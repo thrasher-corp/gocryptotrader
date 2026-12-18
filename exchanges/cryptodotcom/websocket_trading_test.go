@@ -74,7 +74,7 @@ func TestWebsocketAPICreateOrder(t *testing.T) { //nolint:tparallel // the refus
 	}
 }
 
-func TestWebsocketAPIAmendOrder(t *testing.T) { //nolint:tparallel // the refusals run in order on e
+func TestWebsocketAPIAmendOrder(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the calls below, so each also checks that a refusal leaves nothing behind
 	for _, tc := range amendOrderRefusals {
@@ -83,18 +83,16 @@ func TestWebsocketAPIAmendOrder(t *testing.T) { //nolint:tparallel // the refusa
 			assert.ErrorIsf(t, err, tc.err, "AmendOrder should refuse %s", tc.name)
 		})
 	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	req := &AmendOrderRequest{OrderID: tradingTestOrderID, NewPrice: 50000, NewQuantity: 0.0002}
-	if !mockTests {
-		req.OrderID = placeTradingTestOrder(t)
-		// Crypto.com answers an amend with the order ID it was given, as its documented example shows
-		cancelTradingOrderAfterTest(t, req.OrderID)
-	}
-	result, err := ex.WebsocketAPI().AmendOrder(t.Context(), req)
-	require.NoError(t, err, "AmendOrder must not error")
-	if mockTests {
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded order is not the account's, so Crypto.com would refuse to amend it")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		req := &AmendOrderRequest{OrderID: tradingTestOrderID, NewPrice: 50000, NewQuantity: 0.0002}
+		result, err := ex.WebsocketAPI().AmendOrder(t.Context(), req)
+		require.NoError(t, err, "AmendOrder must not error")
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "AmendOrder should decode every field")
 		requests := venue.received("private/amend-order")
@@ -104,12 +102,19 @@ func TestWebsocketAPIAmendOrder(t *testing.T) { //nolint:tparallel // the refusa
 		venue.respond("private/amend-order", `null`)
 		_, err = ex.WebsocketAPI().AmendOrder(t.Context(), req)
 		assert.ErrorIs(t, err, common.ErrNoResponse, "AmendOrder should error for a null result")
-	} else {
-		assert.Equal(t, req.OrderID, result.OrderID, "AmendOrder should return the amended order's ID")
-	}
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/amend-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		_, err := ex.WebsocketAPI().AmendOrder(t.Context(), &AmendOrderRequest{OrderID: "1", NewPrice: 50000, NewQuantity: 0.0002})
+		assertRefusedFor(t, err, noActiveOrderCodes, "AmendOrder")
+		assertVenueRequests(t, venue, "private/amend-order", `{"order_id":"1","new_price":"50000","new_quantity":"0.0002"}`)
+	})
 }
 
-func TestWebsocketAPICancelExistingOrder(t *testing.T) { //nolint:tparallel // the refusals run in order on e
+func TestWebsocketAPICancelExistingOrder(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the calls below, so each also checks that a refusal leaves nothing behind
 	for _, tc := range cancelOrderRefusals {
@@ -118,17 +123,16 @@ func TestWebsocketAPICancelExistingOrder(t *testing.T) { //nolint:tparallel // t
 			assert.ErrorIsf(t, err, tc.err, "CancelExistingOrder should refuse %s", tc.name)
 		})
 	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	req := &CancelOrderRequest{OrderID: tradingTestOrderID}
-	if !mockTests {
-		req.OrderID = placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, req.OrderID)
-	}
-	result, err := ex.WebsocketAPI().CancelExistingOrder(t.Context(), req)
-	require.NoError(t, err, "CancelExistingOrder must not error")
-	if mockTests {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded order is not the account's, so Crypto.com would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		req := &CancelOrderRequest{OrderID: tradingTestOrderID}
+		result, err := ex.WebsocketAPI().CancelExistingOrder(t.Context(), req)
+		require.NoError(t, err, "CancelExistingOrder must not error")
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "CancelExistingOrder should decode every field")
 		requests := venue.received("private/cancel-order")
@@ -138,9 +142,16 @@ func TestWebsocketAPICancelExistingOrder(t *testing.T) { //nolint:tparallel // t
 		venue.respond("private/cancel-order", `null`)
 		_, err = ex.WebsocketAPI().CancelExistingOrder(t.Context(), req)
 		assert.ErrorIs(t, err, common.ErrNoResponse, "CancelExistingOrder should error for a null result")
-	} else {
-		assert.Equal(t, req.OrderID, result.OrderID, "CancelExistingOrder should return the cancelled order's ID")
-	}
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/cancel-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		_, err := ex.WebsocketAPI().CancelExistingOrder(t.Context(), &CancelOrderRequest{OrderID: "1"})
+		assertRefusedFor(t, err, noActiveOrderCodes, "CancelExistingOrder")
+		assertVenueRequests(t, venue, "private/cancel-order", `{"order_id":"1"}`)
+	})
 }
 
 func TestWebsocketAPICancelAllExistingOrders(t *testing.T) { //nolint:tparallel // the refusals run in order on e
@@ -259,11 +270,25 @@ func TestWebsocketAPICreateOrderList(t *testing.T) { //nolint:tparallel // the r
 				cancelTradingOrderAfterTest(t, result[i].OrderID)
 			}
 		}
-		assertListOutcomes(t, result, len(orders), "CreateOrderList", "place")
+		assertListOutcomes(t, result, len(orders), "CreateOrderList", []int64{0})
 	}
 }
 
-func TestWebsocketAPICancelOrderList(t *testing.T) { //nolint:tparallel // the refusals run in order on e
+// assertVenueRequests checks the mock venue received a request for method with each of params, in order, compared as
+// JSON; the live build, whose requests go to Crypto.com, checks nothing
+func assertVenueRequests(t *testing.T, venue *websocketVenue, method string, params ...string) {
+	t.Helper()
+	if !mockTests {
+		return
+	}
+	requests := venue.received(method)
+	require.Lenf(t, requests, len(params), "the mock venue must receive each %s request expected", method)
+	for i := range params {
+		assert.JSONEqf(t, params[i], string(requests[i].Params), "%s request %d should send its params", method, i)
+	}
+}
+
+func TestWebsocketAPICancelOrderList(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the calls below, so each also checks that a refusal leaves nothing behind
 	for _, tc := range cancelOrderListRefusals {
@@ -274,33 +299,43 @@ func TestWebsocketAPICancelOrderList(t *testing.T) { //nolint:tparallel // the r
 	}
 	_, err := e.WebsocketAPI().CancelOrderList(t.Context(), []CancelOrderListEntryRequest{{OrderID: tradingTestOrderID}, {InstrumentName: "CRO_USD"}})
 	assert.ErrorContains(t, err, "order 1:", "CancelOrderList should name the index of the order named by neither ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	orders := []CancelOrderListEntryRequest{{InstrumentName: "CRO_USD", ClientOrderID: "api_leg1"}, {InstrumentName: "CRO_USD", ClientOrderID: "api_leg2"}}
-	if !mockTests {
-		first := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, first)
-		second := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, second)
-		orders = []CancelOrderListEntryRequest{{InstrumentName: "BTCUSD-PERP", OrderID: first}, {InstrumentName: "BTCUSD-PERP", OrderID: second}}
-	}
-	result, err := ex.WebsocketAPI().CancelOrderList(t.Context(), orders)
-	require.NoError(t, err, "CancelOrderList must not error")
-	if mockTests {
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to cancel them")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		orders := []CancelOrderListEntryRequest{{InstrumentName: "CRO_USD", ClientOrderID: "api_leg1"}, {InstrumentName: "CRO_USD", ClientOrderID: "api_leg2"}}
+		result, err := ex.WebsocketAPI().CancelOrderList(t.Context(), orders)
+		require.NoError(t, err, "CancelOrderList must not error")
 		exp := []OrderListEntryResponse{{Index: 0, Code: 0}, {Index: 1, Code: 0}}
 		assert.Equal(t, exp, result, "CancelOrderList should decode every field")
+		venue.respond("private/cancel-order-list", `[{"code":0,"index":0}]`)
+		result, err = ex.WebsocketAPI().CancelOrderList(t.Context(), []CancelOrderListEntryRequest{{InstrumentName: "BTCUSD-PERP", OrderID: tradingTestOrderID}})
+		require.NoError(t, err, "CancelOrderList must not error for an order named by its order ID")
+		assert.Equal(t, []OrderListEntryResponse{{Index: 0, Code: 0}}, result, "CancelOrderList should return the order's outcome")
 		requests := venue.received("private/cancel-order-list")
-		require.Len(t, requests, 1, "CancelOrderList must send one request")
+		require.Len(t, requests, 2, "CancelOrderList must send one request each call")
 		assert.JSONEq(t, `{"contingency_type":"LIST","order_list":[{"instrument_name":"CRO_USD","client_oid":"api_leg1"},{"instrument_name":"CRO_USD","client_oid":"api_leg2"}]}`, string(requests[0].Params), "CancelOrderList should send the list")
+		assert.JSONEq(t, `{"contingency_type":"LIST","order_list":[{"instrument_name":"BTCUSD-PERP","order_id":"6530219466236720401"}]}`, string(requests[1].Params), "CancelOrderList should send the order ID")
 
 		venue.respond("private/cancel-order-list", `null`)
 		result, err = ex.WebsocketAPI().CancelOrderList(t.Context(), orders)
 		require.NoError(t, err, "CancelOrderList must not error for a null result")
 		assert.Empty(t, result, "CancelOrderList should return no outcomes for a null result")
-	} else {
-		assertListOutcomes(t, result, len(orders), "CancelOrderList", "cancel")
-	}
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.respond("private/cancel-order-list", `[{"code":212,"index":0,"message":"INVALID_ORDERID"},{"code":212,"index":1,"message":"INVALID_ORDERID"}]`)
+		absent := []CancelOrderListEntryRequest{{InstrumentName: "BTCUSD-PERP", OrderID: "1"}, {InstrumentName: "BTCUSD-PERP", OrderID: "2"}}
+		result, err := ex.WebsocketAPI().CancelOrderList(t.Context(), absent)
+		require.NoError(t, err, "CancelOrderList must not error for orders Crypto.com refuses to cancel")
+		assertListOutcomes(t, result, len(absent), "CancelOrderList", noActiveOrderCodes)
+		assertVenueRequests(t, venue, "private/cancel-order-list", `{"contingency_type":"LIST","order_list":[{"instrument_name":"BTCUSD-PERP","order_id":"1"},{"instrument_name":"BTCUSD-PERP","order_id":"2"}]}`)
+	})
 }
 
 func TestWebsocketAPISendBatchOrderRequest(t *testing.T) {

@@ -32,14 +32,22 @@ import (
 )
 
 const (
-	// canManipulateRealOrders lets live tests with credentials change the account they act for: place, amend and
-	// cancel orders priced away from the market, and cancel the account's ETHUSD-PERP orders; create, update, pause,
-	// resume and terminate trading bots, a funding arbitrage bot among them, which trades at the market; stake, unstake
-	// and convert staked tokens; request OTC quotes and deals; move funds to an active sub-account and to isolated
-	// positions' margin, and back; withdraw BTC to the donation address and fiat to the first completed bank account
-	// that takes withdrawals; set the tests' websocket connection to cancel its orders when it disconnects; and write
-	// leverage and account settings back as they found them
+	// canManipulateRealOrders lets live tests with credentials change the account they act for: place orders and order
+	// lists at fixed prices chosen to rest away from the market, and request their cancellation; cancel the account's
+	// ETHUSD-PERP orders, its BTCUSD-PERP isolated margin advanced orders, and its BTCUSD-PERP orders with order ID
+	// 6530219466236720401 or client order ID my-client-order-id; create, update, pause, resume and terminate trading bots,
+	// a funding arbitrage bot among them, which holds a spot position and an opposing perpetual swap position; stake,
+	// unstake and convert staked tokens; request OTC quotes and deals; move funds to an active sub-account and to isolated
+	// positions' margin, and back; withdraw BTC to the donation address and fiat to the first completed bank account that
+	// takes withdrawals; set the tests' websocket connection to cancel its orders when it disconnects; and write leverage
+	// and account settings back as they found them. The other tests amending and cancelling orders and order lists name
+	// order IDs 1 and 2 and list ID 1, assumed unused, expecting Crypto.com to refuse them, and could amend or cancel an
+	// active order or list of the account's with one of those IDs
 	canManipulateRealOrders = false
+	// liveTestOrderID is the order ID of a BTCUSD-PERP limit order of the account's, other than a leg of an OCO, OTO or
+	// OTOCO, which TestGetOrderInfo and TestOrderByID look up live, skipping the cases needing one without it; please
+	// supply your own for live testing
+	liveTestOrderID = ""
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"
 	testAPISecret = "mock-api-secret"
@@ -180,6 +188,21 @@ func testResult(result string) testRoute {
 	return func(string) (string, *APIError) { return result, nil }
 }
 
+// testRefusal returns a route refusing every request with code and message
+func testRefusal(code int64, message string) testRoute {
+	return func(string) (string, *APIError) { return "", &APIError{Code: code, Message: message} }
+}
+
+// refusalStatus returns the HTTP status the test server refuses a request with: 500 for INVALID_ORDERID and
+// NO_ACTIVE_ORDER, as Crypto.com's docs give, and 200 otherwise
+func refusalStatus(code int64) int {
+	switch code {
+	case 212, 316:
+		return http.StatusInternalServerError
+	}
+	return http.StatusOK
+}
+
 // testRefusedOnce returns a route refusing its first request and answering later ones with result, so a caller retrying
 // the refusal goes on rather than hangs its test
 func testRefusedOnce(result string) testRoute {
@@ -225,6 +248,7 @@ func newRoutesServerExchange(t *testing.T, routes map[string]testRoute) (ex *Exc
 		switch {
 		case apiErr != nil:
 			response = `{"id":1,"code":` + strconv.FormatInt(apiErr.Code, 10) + `,"message":"` + apiErr.Message + `"}`
+			w.WriteHeader(refusalStatus(apiErr.Code))
 		case result != "":
 			response = `{"id":1,"code":0,"result":` + result + `}`
 		}

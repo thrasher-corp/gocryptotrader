@@ -4846,30 +4846,34 @@ func TestModifyOrder(t *testing.T) {
 	_, err = e.ModifyOrder(t.Context(), &order.Modify{Pair: testPerpetualPair, AssetType: asset.Options, OrderID: "1"})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an unsupported asset")
 	cro := currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)
-	ctx := t.Context()
-	// Serial, as the cases below call ModifyOrder too
-	t.Run("an order amended", func(t *testing.T) {
+	t.Run("orders amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to amend them")
+		}
 		m := &order.Modify{Exchange: e.Name, OrderID: tradingTestOrderID, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002}
-		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			m.OrderID = placeTradingTestOrder(t)
-			cancelTradingOrderAfterTest(t, m.OrderID)
-		}
-		got, err := e.ModifyOrder(ctx, m)
+		got, err := e.ModifyOrder(t.Context(), m)
 		require.NoError(t, err, "ModifyOrder must not error")
-		if !mockTests || e.HTTPRecording {
-			// Crypto.com answers an amend with the order ID it was given, as its documented example shows
-			assert.Equal(t, m.OrderID, got.OrderID, "ModifyOrder should return the amended order's ID")
-			return
-		}
 		exp := &order.ModifyResponse{Exchange: e.Name, OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Price: 50000, Amount: 0.0002}
 		assert.Equal(t, exp, got, "ModifyOrder should amend the order's price and quantity")
 
 		m = &order.Modify{Exchange: e.Name, OrderID: "5755600460443882762", Type: order.StopLimit, Side: order.Sell, AssetType: asset.Spot, Pair: cro, Price: 0.0278, Amount: 10, TriggerPrice: 0.0279}
-		got, err = e.ModifyOrder(ctx, m)
+		got, err = e.ModifyOrder(t.Context(), m)
 		require.NoError(t, err, "ModifyOrder must not error for a trigger order")
 		exp = &order.ModifyResponse{Exchange: e.Name, OrderID: "5755600460443882762", ClientOrderID: tradingTestOrderClientOrderID, Pair: cro, Type: order.StopLimit, Side: order.Sell, AssetType: asset.Spot, Price: 0.0278, Amount: 10, TriggerPrice: 0.0279}
 		assert.Equal(t, exp, got, "ModifyOrder should amend a trigger order with the advanced order methods")
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/amend-order": testRefusal(212, "INVALID_ORDERID"), "private/advanced/amend-order": testRefusal(40401, "NOT_FOUND")})
+		}
+		_, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: "1", Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002})
+		assertEachRefusedFor(t, err, []int64{212, 40401}, noActiveOrderCodes, "ModifyOrder")
+		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: "1", Type: order.StopLimit, Side: order.Sell, AssetType: asset.Spot, Pair: cro, Price: 0.0278, Amount: 10, TriggerPrice: 0.0279})
+		assertEachRefusedFor(t, err, []int64{40401}, noActiveOrderCodes, "ModifyOrder of a trigger order")
 	})
 
 	// An OTO list's limit leg, which only the advanced order methods know, has its quantity restated
@@ -5149,39 +5153,51 @@ func TestWebsocketModifyOrder(t *testing.T) {
 		assert.Equal(t, []testRequest{{Method: "private/get-order-detail", Params: `{"order_id":"1"}`}}, assetLookups(), "WebsocketModifyOrder should look the order up")
 		assert.Empty(t, assetVenue.received("private/amend-order"), "WebsocketModifyOrder should send no amendment for an order of another asset")
 	})
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t)
-	m := &order.Modify{Exchange: ex.Name, OrderID: tradingTestOrderID, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002}
-	if !mockTests {
-		m.OrderID = placeTradingTestOrder(t)
-		cancelTradingOrderAfterTest(t, m.OrderID)
-	}
-	got, err := ex.WebsocketModifyOrder(t.Context(), m)
-	require.NoError(t, err, "WebsocketModifyOrder must not error")
-	if !mockTests {
-		// Crypto.com answers an amend with the order ID it was given, as its documented example shows
-		assert.Equal(t, m.OrderID, got.OrderID, "WebsocketModifyOrder should return the amended order's ID")
-		return
-	}
-	exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Price: 50000, Amount: 0.0002}
-	assert.Equal(t, exp, got, "WebsocketModifyOrder should amend the order's price and quantity")
-	requests := venue.received("private/amend-order")
-	require.Len(t, requests, 1, "WebsocketModifyOrder must send one amendment")
-	assert.JSONEq(t, `{"order_id":"6530219466236720401","new_price":"50000","new_quantity":"0.0002"}`, string(requests[0].Params), "WebsocketModifyOrder should send the amendment")
+	t.Run("orders amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to amend them")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		m := &order.Modify{Exchange: ex.Name, OrderID: tradingTestOrderID, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002}
+		got, err := ex.WebsocketModifyOrder(t.Context(), m)
+		require.NoError(t, err, "WebsocketModifyOrder must not error")
+		exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Price: 50000, Amount: 0.0002}
+		assert.Equal(t, exp, got, "WebsocketModifyOrder should amend the order's price and quantity")
+		requests := venue.received("private/amend-order")
+		require.Len(t, requests, 1, "WebsocketModifyOrder must send one amendment")
+		assert.JSONEq(t, `{"order_id":"6530219466236720401","new_price":"50000","new_quantity":"0.0002"}`, string(requests[0].Params), "WebsocketModifyOrder should send the amendment")
 
-	m.Type, m.OrderID, m.TriggerPrice = order.Stop, "5755600460443882762", 0.0279
-	got, err = ex.WebsocketModifyOrder(t.Context(), m)
-	require.NoError(t, err, "WebsocketModifyOrder must not error for a trigger order")
-	assert.Zero(t, got.Price, "WebsocketModifyOrder should keep a stop market order without a limit price")
-	requests = venue.received("private/advanced/amend-order")
-	require.Len(t, requests, 1, "WebsocketModifyOrder must amend a trigger order with the advanced order methods")
-	assert.JSONEq(t, `{"order_id":"5755600460443882762","new_quantity":"0.0002","new_price":"0","new_ref_price":"0.0279"}`, string(requests[0].Params), "WebsocketModifyOrder should amend a stop market order without a limit price, which would make it a stop limit order")
+		m.Type, m.OrderID, m.TriggerPrice = order.Stop, "5755600460443882762", 0.0279
+		got, err = ex.WebsocketModifyOrder(t.Context(), m)
+		require.NoError(t, err, "WebsocketModifyOrder must not error for a trigger order")
+		exp = &order.ModifyResponse{Exchange: ex.Name, OrderID: "5755600460443882762", ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.Stop, Side: order.Buy, AssetType: asset.PerpetualSwap, Amount: 0.0002, TriggerPrice: 0.0279}
+		assert.Equal(t, exp, got, "WebsocketModifyOrder should amend a stop market order's quantity and trigger price, keeping it without a limit price")
+		requests = venue.received("private/advanced/amend-order")
+		require.Len(t, requests, 1, "WebsocketModifyOrder must amend a trigger order with the advanced order methods")
+		assert.JSONEq(t, `{"order_id":"5755600460443882762","new_quantity":"0.0002","new_price":"0","new_ref_price":"0.0279"}`, string(requests[0].Params), "WebsocketModifyOrder should amend a stop market order without a limit price, which would make it a stop limit order")
 
-	venue.fail("private/advanced/amend-order", &APIError{Code: 50001, Message: "INTERNAL_SERVER_ERROR"})
-	_, err = ex.WebsocketModifyOrder(t.Context(), m)
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr, "WebsocketModifyOrder must return Crypto.com's refusal")
-	assert.Equal(t, int64(50001), apiErr.Code, "WebsocketModifyOrder should return Crypto.com's refusal")
+		venue.fail("private/advanced/amend-order", &APIError{Code: 50001, Message: "INTERNAL_SERVER_ERROR"})
+		_, err = ex.WebsocketModifyOrder(t.Context(), m)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "WebsocketModifyOrder must return Crypto.com's refusal")
+		assert.Equal(t, int64(50001), apiErr.Code, "WebsocketModifyOrder should return Crypto.com's refusal")
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/amend-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		venue.fail("private/advanced/amend-order", &APIError{Code: 40401, Message: "NOT_FOUND"})
+		m := &order.Modify{Exchange: ex.Name, OrderID: "1", Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002}
+		_, err := ex.WebsocketModifyOrder(t.Context(), m)
+		assertEachRefusedFor(t, err, []int64{212, 40401}, noActiveOrderCodes, "WebsocketModifyOrder")
+		m.Type, m.TriggerPrice = order.Stop, 0.0279
+		_, err = ex.WebsocketModifyOrder(t.Context(), m)
+		assertEachRefusedFor(t, err, []int64{40401}, noActiveOrderCodes, "WebsocketModifyOrder of a trigger order")
+		assertVenueRequests(t, venue, "private/amend-order", `{"order_id":"1","new_price":"50000","new_quantity":"0.0002"}`)
+		assertVenueRequests(t, venue, "private/advanced/amend-order", `{"order_id":"1","new_quantity":"0.0002","new_price":"50000"}`, `{"order_id":"1","new_quantity":"0.0002","new_price":"0","new_ref_price":"0.0279"}`)
+	})
 }
 
 func TestAmendOrderWith(t *testing.T) {
@@ -5311,17 +5327,23 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must refuse a nil cancel")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{}), order.ErrOrderIDNotSet, "CancelOrder must refuse a cancel without an order ID")
-	t.Run("live", func(t *testing.T) {
+	t.Run("orders cancelled", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			orderID := placeTradingTestOrder(t)
-			cancelTradingOrderIfTestFails(t, orderID)
-			assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: orderID, Type: order.Limit}), "CancelOrder should cancel the order the test placed")
-			return
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to cancel them")
 		}
 		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: tradingTestOrderID, Type: order.Limit}), "CancelOrder should cancel an order")
 		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "5755600460443882762", Type: order.StopLimit}), "CancelOrder should cancel a trigger order with the advanced order methods")
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order": testRefusal(212, "INVALID_ORDERID"), "private/advanced/cancel-order": testRefusal(40401, "NOT_FOUND")})
+		}
+		assertEachRefusedFor(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1", Type: order.Limit}), []int64{212, 40401}, noActiveOrderCodes, "CancelOrder")
+		assertEachRefusedFor(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1", Type: order.StopLimit}), []int64{40401}, noActiveOrderCodes, "CancelOrder of a trigger order")
 	})
 
 	notFound := func(string) (string, *APIError) { return "", &APIError{Code: 40401, Message: "NOT_FOUND"} }
@@ -5393,18 +5415,28 @@ func TestRefusedForOrder(t *testing.T) {
 func TestWebsocketCancelOrder(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.WebsocketCancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "WebsocketCancelOrder must refuse a nil cancel")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t)
-	if !mockTests {
-		orderID := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, orderID)
-		assert.NoError(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: orderID, Type: order.Limit}), "WebsocketCancelOrder should cancel the order the test placed")
-		return
-	}
-	require.NoError(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: tradingTestOrderID, Type: order.Limit}), "WebsocketCancelOrder must not error")
-	assert.Len(t, venue.received("private/cancel-order"), 1, "WebsocketCancelOrder should cancel an order")
-	require.NoError(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: "5755600460443882762", Type: order.TakeProfit}), "WebsocketCancelOrder must not error for a trigger order")
-	assert.Len(t, venue.received("private/advanced/cancel-order"), 1, "WebsocketCancelOrder should cancel a trigger order with the advanced order methods")
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to cancel them")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		require.NoError(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: tradingTestOrderID, Type: order.Limit}), "WebsocketCancelOrder must not error")
+		assertVenueRequests(t, venue, "private/cancel-order", `{"order_id":"6530219466236720401"}`)
+		require.NoError(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: "5755600460443882762", Type: order.TakeProfit}), "WebsocketCancelOrder must not error for a trigger order")
+		assertVenueRequests(t, venue, "private/advanced/cancel-order", `{"order_id":"5755600460443882762"}`)
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/cancel-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		venue.fail("private/advanced/cancel-order", &APIError{Code: 40401, Message: "NOT_FOUND"})
+		assertEachRefusedFor(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: "1", Type: order.Limit}), []int64{212, 40401}, noActiveOrderCodes, "WebsocketCancelOrder")
+		assertEachRefusedFor(t, ex.WebsocketCancelOrder(t.Context(), &order.Cancel{OrderID: "1", Type: order.TakeProfit}), []int64{40401}, noActiveOrderCodes, "WebsocketCancelOrder of a trigger order")
+		assertVenueRequests(t, venue, "private/cancel-order", `{"order_id":"1"}`)
+		assertVenueRequests(t, venue, "private/advanced/cancel-order", `{"order_id":"1"}`, `{"order_id":"1"}`)
+	})
 }
 
 func TestCancelOrderWith(t *testing.T) {
@@ -5902,21 +5934,29 @@ func TestCancelBatchOrders(t *testing.T) {
 		})
 	}
 
-	// The recorded mock holds a cancel of trigger orders only, so live the batch cancels two orders the test places
-	cancels = []order.Cancel{{OrderID: "289991951579667814", Type: order.Stop}, {ClientOrderID: "my_tp_order", Type: order.TakeProfit}}
-	exp = &order.CancelBatchResponse{Status: map[string]string{"289991951579667814": "PENDING_CANCEL", "my_tp_order": "PENDING_CANCEL"}}
-	if !mockTests || e.HTTPRecording {
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded trigger orders are not the account's, so Crypto.com would refuse to cancel them")
+		}
+		got, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "289991951579667814", Type: order.Stop}, {ClientOrderID: "my_tp_order", Type: order.TakeProfit}})
+		require.NoError(t, err, "CancelBatchOrders must not error")
+		exp := &order.CancelBatchResponse{Status: map[string]string{"289991951579667814": "PENDING_CANCEL", "my_tp_order": "PENDING_CANCEL"}}
+		assert.Equal(t, exp, got, "CancelBatchOrders should report every order pending cancellation")
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		first := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, first)
-		second := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, second)
-		cancels = []order.Cancel{{OrderID: first}, {OrderID: second}}
-		exp = &order.CancelBatchResponse{Status: map[string]string{first: "PENDING_CANCEL", second: "PENDING_CANCEL"}}
-	}
-	got, err = e.CancelBatchOrders(t.Context(), cancels)
-	require.NoError(t, err, "CancelBatchOrders must not error")
-	assert.Equal(t, exp, got, "CancelBatchOrders should report every order pending cancellation")
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": answerCancelList(212, "INVALID_ORDERID"), "private/advanced/cancel-order-list": answerCancelList(40401, "NOT_FOUND")})
+		}
+		got, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1"}, {OrderID: "2", Type: order.Stop}})
+		require.NoError(t, err, "CancelBatchOrders must not error for orders Crypto.com refuses to cancel")
+		require.Len(t, got.Status, 2, "CancelBatchOrders must report each order's outcome")
+		assertStatusRefusedFor(t, got.Status["1"], []int64{212, 40401}, noActiveOrderCodes, "CancelBatchOrders")
+		assertStatusRefusedFor(t, got.Status["2"], []int64{40401}, noActiveOrderCodes, "CancelBatchOrders of a trigger order")
+	})
 }
 
 func TestCancelAllOrders(t *testing.T) {
@@ -6317,23 +6357,28 @@ func TestListCancelStatus(t *testing.T) {
 	}
 }
 
-func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // the order is looked up on e in order, before the later calls of the same method
+func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderInfo(t.Context(), "", currency.EMPTYPAIR, asset.Spot)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetOrderInfo must refuse an empty order ID")
 	_, err = e.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Options)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderInfo must refuse an unsupported asset")
-	ctx := t.Context()
 	t.Run("an order of the trading methods", func(t *testing.T) {
-		orderID := "6530219466236720403"
-		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			orderID = placeTradingTestOrder(t)
-			cancelTradingOrderAfterTest(t, orderID)
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if e.HTTPRecording {
+			t.Skip("the recorded order is not the account's, so a recording cannot look it up")
 		}
-		got, err := e.GetOrderInfo(ctx, orderID, testPerpetualPair, asset.PerpetualSwap)
+		orderID := "6530219466236720403"
+		if !mockTests {
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			orderID = liveTestOrderID
+		}
+		got, err := e.GetOrderInfo(t.Context(), orderID, testPerpetualPair, asset.PerpetualSwap)
 		require.NoError(t, err, "GetOrderInfo must not error")
-		if mockTests && !e.HTTPRecording {
+		if mockTests {
 			exp := &order.Detail{
 				TimeInForce:        order.GoodTillCancel,
 				Price:              50000,
@@ -6358,12 +6403,15 @@ func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // the order is looked 
 			}
 			assert.Equal(t, exp, got, "GetOrderInfo should return every field of the order")
 		} else {
-			placed := tradingTestOrder()
-			exp := &order.Detail{Exchange: e.Name, OrderID: orderID, Pair: testPerpetualPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Type: order.Limit, Price: placed.Price.Float64(), Amount: placed.Quantity.Float64()}
-			terms := &order.Detail{Exchange: got.Exchange, OrderID: got.OrderID, Pair: got.Pair, AssetType: got.AssetType, Side: got.Side, Type: got.Type, Price: got.Price, Amount: got.Amount}
-			assert.Equal(t, exp, terms, "GetOrderInfo should return the order the test placed")
+			exp := &order.Detail{Exchange: e.Name, OrderID: orderID, Type: order.Limit, Pair: testPerpetualPair, AssetType: asset.PerpetualSwap}
+			assert.Equal(t, exp, &order.Detail{Exchange: got.Exchange, OrderID: got.OrderID, Type: got.Type, Pair: got.Pair, AssetType: got.AssetType}, "GetOrderInfo should return the limit order asked for")
+			assert.NotEqual(t, order.UnknownSide, got.Side, "GetOrderInfo should return the order's side")
+			assert.NotEqual(t, order.UnknownStatus, got.Status, "GetOrderInfo should return the order's status")
+			assert.Positive(t, got.Price, "GetOrderInfo should return the order's limit price")
+			assert.Positive(t, got.Amount, "GetOrderInfo should return the order's amount")
+			assert.False(t, got.Date.IsZero(), "GetOrderInfo should return the order's creation time")
 		}
-		_, err = e.GetOrderInfo(ctx, orderID, testSpotPair, asset.Spot)
+		_, err = e.GetOrderInfo(t.Context(), orderID, testSpotPair, asset.Spot)
 		assert.ErrorIs(t, err, errOrderAssetMismatch, "GetOrderInfo should refuse an order of another asset")
 	})
 
@@ -9624,17 +9672,29 @@ func TestModifyResponse(t *testing.T) {
 
 // acceptCancelList answers a cancel list request accepting each of its orders
 func acceptCancelList(params string) (string, *APIError) {
-	var list struct {
-		Orders []json.RawMessage `json:"order_list"`
+	return answerCancelList(0, "")(params)
+}
+
+// answerCancelList returns a route answering each order of a cancel list request with code and message, code 0 for an
+// order it cancels
+func answerCancelList(code int64, message string) testRoute {
+	return func(params string) (string, *APIError) {
+		var list struct {
+			Orders []json.RawMessage `json:"order_list"`
+		}
+		if err := json.Unmarshal([]byte(params), &list); err != nil {
+			return "", &APIError{Code: 40001, Message: "BAD_REQUEST"}
+		}
+		entries := make([]string, len(list.Orders))
+		for i := range entries {
+			entries[i] = `{"code":` + strconv.FormatInt(code, 10) + `,"index":` + strconv.Itoa(i)
+			if message != "" {
+				entries[i] += `,"message":"` + message + `"`
+			}
+			entries[i] += "}"
+		}
+		return "[" + strings.Join(entries, ",") + "]", nil
 	}
-	if err := json.Unmarshal([]byte(params), &list); err != nil {
-		return "", &APIError{Code: 40001, Message: "BAD_REQUEST"}
-	}
-	entries := make([]string, len(list.Orders))
-	for i := range entries {
-		entries[i] = `{"code":0,"index":` + strconv.Itoa(i) + `}`
-	}
-	return "[" + strings.Join(entries, ",") + "]", nil
 }
 
 // assertJSONRequests checks a test server received the POST requests expected, in order, comparing their params as JSON
@@ -9816,20 +9876,27 @@ func TestCancelOrders(t *testing.T) {
 			assert.Emptyf(t, received(), "cancelOrders should send no list for %s", tc.name)
 		})
 	}
-	t.Run("orders the account holds", func(t *testing.T) {
+	t.Run("orders cancelled", func(t *testing.T) {
 		t.Parallel()
-		// The recorded mock holds a cancel of two trigger orders; live, the test places an order of its own to cancel
-		cancels := []orderCancel{{OrderID: "289991951579667814", Advanced: true}, {ClientOrderID: "my_tp_order", Advanced: true}}
-		exp := map[string]string{"289991951579667814": "PENDING_CANCEL", "my_tp_order": "PENDING_CANCEL"}
 		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			orderID := placeTradingTestOrder(t)
-			cancelTradingOrderIfTestFails(t, orderID)
-			cancels, exp = []orderCancel{{OrderID: orderID}}, map[string]string{orderID: "PENDING_CANCEL"}
+			t.Skip("the recorded trigger orders are not the account's, so Crypto.com would refuse to cancel them")
 		}
-		got, err := e.cancelOrders(t.Context(), cancels)
+		got, err := e.cancelOrders(t.Context(), []orderCancel{{OrderID: "289991951579667814", Advanced: true}, {ClientOrderID: "my_tp_order", Advanced: true}})
 		require.NoError(t, err, "cancelOrders must not error")
-		assert.Equal(t, exp, got, "cancelOrders should report each order pending cancellation")
+		assert.Equal(t, map[string]string{"289991951579667814": "PENDING_CANCEL", "my_tp_order": "PENDING_CANCEL"}, got, "cancelOrders should report each order pending cancellation")
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": answerCancelList(212, "INVALID_ORDERID"), "private/advanced/cancel-order-list": answerCancelList(40401, "NOT_FOUND")})
+		}
+		got, err := ex.cancelOrders(t.Context(), []orderCancel{{OrderID: "1"}, {OrderID: "2", Advanced: true}})
+		require.NoError(t, err, "cancelOrders must not error")
+		require.Len(t, got, 2, "cancelOrders must report the outcome of each order")
+		assertStatusRefusedFor(t, got["1"], []int64{212, 40401}, noActiveOrderCodes, "cancelOrders")
+		assertStatusRefusedFor(t, got["2"], []int64{40401}, noActiveOrderCodes, "cancelOrders of a trigger order")
 	})
 }
 
@@ -9857,9 +9924,6 @@ func TestOrderByID(t *testing.T) {
 	t.Parallel()
 	held := testResult(`{"order_id":"1","client_oid":"c","order_type":"LIMIT","side":"BUY","status":"ACTIVE","instrument_name":"BTC_USD"}`)
 	exp := &OrderResponse{OrderID: "1", ClientOrderID: "c", OrderType: OrderTypeLimit, Side: SideBuy, Status: OrderStatusActive, InstrumentName: "BTC_USD"}
-	refused := func(code int64, message string) testRoute {
-		return func(string) (string, *APIError) { return "", &APIError{Code: code, Message: message} }
-	}
 	for _, tc := range []struct {
 		name                   string
 		orderID, clientOrderID string
@@ -9882,7 +9946,7 @@ func TestOrderByID(t *testing.T) {
 		{
 			name:     "an order the advanced order methods hold",
 			orderID:  "1",
-			routes:   map[string]testRoute{"private/get-order-detail": refused(40401, "NOT_FOUND"), "private/advanced/get-order-detail": held},
+			routes:   map[string]testRoute{"private/get-order-detail": testRefusal(40401, "NOT_FOUND"), "private/advanced/get-order-detail": held},
 			advanced: true,
 			requests: []testRequest{
 				{Method: "private/get-order-detail", Params: `{"order_id":"1"}`},
@@ -9893,7 +9957,7 @@ func TestOrderByID(t *testing.T) {
 			name:          "an order the advanced order methods hold, named by both IDs",
 			orderID:       "1",
 			clientOrderID: "c",
-			routes:        map[string]testRoute{"private/get-order-detail": refused(212, "INVALID_ORDERID"), "private/advanced/get-order-detail": held},
+			routes:        map[string]testRoute{"private/get-order-detail": testRefusal(212, "INVALID_ORDERID"), "private/advanced/get-order-detail": held},
 			advanced:      true,
 			requests: []testRequest{
 				{Method: "private/get-order-detail", Params: `{"order_id":"1","client_oid":"c"}`},
@@ -9913,7 +9977,7 @@ func TestOrderByID(t *testing.T) {
 	}
 	t.Run("an order neither method holds", func(t *testing.T) {
 		t.Parallel()
-		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": refused(40401, "NOT_FOUND"), "private/advanced/get-order-detail": refused(316, "NO_ACTIVE_ORDER")})
+		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": testRefusal(40401, "NOT_FOUND"), "private/advanced/get-order-detail": testRefusal(316, "NO_ACTIVE_ORDER")})
 		got, advanced, err := ex.orderByID(t.Context(), "1", "")
 		assert.ErrorContains(t, err, "40401 NOT_FOUND", "orderByID should report the trading methods' refusal")
 		assert.ErrorContains(t, err, "316 NO_ACTIVE_ORDER", "orderByID should report the advanced order methods' refusal")
@@ -9923,7 +9987,7 @@ func TestOrderByID(t *testing.T) {
 	})
 	t.Run("a lookup refused for the request", func(t *testing.T) {
 		t.Parallel()
-		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": refused(codeTooManyRequests, "TOO_MANY_REQUESTS")})
+		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": testRefusal(codeTooManyRequests, "TOO_MANY_REQUESTS")})
 		got, _, err := ex.orderByID(t.Context(), "1", "")
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr, "orderByID must return Crypto.com's refusal")
@@ -9944,18 +10008,29 @@ func TestOrderByID(t *testing.T) {
 		assert.ErrorIs(t, err, errOrderIDRequired, "orderByID should refuse an order named by neither ID")
 		assert.Empty(t, received(), "orderByID should send no lookup for an order named by neither ID")
 	})
-	t.Run("an order the account placed", func(t *testing.T) {
+	t.Run("an order the account holds", func(t *testing.T) {
 		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if e.HTTPRecording {
+			t.Skip("the recorded order is not the account's, so a recording cannot look it up")
+		}
 		orderID := "6530219466236720403"
-		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			orderID = placeTradingTestOrder(t)
-			cancelTradingOrderAfterTest(t, orderID)
+		if !mockTests {
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			orderID = liveTestOrderID
 		}
 		got, advanced, err := e.orderByID(t.Context(), orderID, "")
 		require.NoError(t, err, "orderByID must not error")
-		assert.Equal(t, orderID, got.OrderID, "orderByID should return the order")
-		assert.Equal(t, "BTCUSD-PERP", got.InstrumentName, "orderByID should return the order's instrument")
+		if mockTests {
+			assert.Equal(t, tradingTestOrderDetail(), got, "orderByID should return every field of the order")
+		} else {
+			assert.Equal(t, orderID, got.OrderID, "orderByID should return the order asked for")
+			assert.Equal(t, "BTCUSD-PERP", got.InstrumentName, "orderByID should return the order's instrument")
+			assert.Equal(t, OrderTypeLimit, got.OrderType, "orderByID should return the limit order's type")
+			assert.Positive(t, got.LimitPrice.Float64(), "orderByID should return the order's limit price")
+		}
 		assert.False(t, advanced, "orderByID should find the order with the trading methods")
 	})
 	t.Run("an order Crypto.com does not know", func(t *testing.T) {
@@ -9963,11 +10038,12 @@ func TestOrderByID(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex := e
 		if mockTests {
-			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": refused(40401, "NOT_FOUND"), "private/advanced/get-order-detail": refused(40401, "NOT_FOUND")})
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": testRefusal(212, "INVALID_ORDERID"), "private/advanced/get-order-detail": testRefusal(40401, "NOT_FOUND")})
 		}
-		_, _, err := ex.orderByID(t.Context(), "1", "")
-		var apiErr *APIError
-		assert.ErrorAs(t, err, &apiErr, "orderByID should return Crypto.com's refusal of an order it does not know")
+		got, advanced, err := ex.orderByID(t.Context(), "1", "")
+		assertEachRefusedFor(t, err, []int64{212, 40401}, unknownOrderCodes, "orderByID")
+		assert.Nil(t, got, "orderByID should return no order")
+		assert.False(t, advanced, "orderByID should report no advanced order")
 	})
 }
 

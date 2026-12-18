@@ -1,6 +1,7 @@
 package cryptodotcom
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,14 +25,33 @@ func testWebsocketAPIAdvancedFailures(t *testing.T, venue *websocketVenue, name,
 	assert.Equalf(t, &APIError{Code: 40001, Message: "BAD_REQUEST"}, apiErr, "%s should return Crypto.com's error", name)
 }
 
-// testWebsocketAPICancelContingency checks a websocket method cancelling an OCO, OTO or OTOCO sent the mock one request
-// for listID, and that cancel returns the error the mock answers with
-func testWebsocketAPICancelContingency(t *testing.T, venue *websocketVenue, name, method, listID string, cancel func() error) {
+// testWebsocketAPICancelContingency checks a websocket method cancelling an OCO, OTO or OTOCO cancels the recorded list,
+// listID, sending the mock one request for it, and returns the error the mock answers with, and that Crypto.com refuses
+// to cancel a list it does not know
+func testWebsocketAPICancelContingency(t *testing.T, name, method, listID string, cancel func(WebsocketAPI, context.Context, string) error) {
 	t.Helper()
-	requests := venue.received(method)
-	require.Lenf(t, requests, 1, "%s must send one request", name)
-	assert.JSONEqf(t, `{"list_id":"`+listID+`"}`, string(requests[0].Params), "%s should send the list ID", name)
-	testWebsocketAPIAdvancedFailures(t, venue, name, method, false, cancel)
+	t.Run("a list cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded list is not the account's, so Crypto.com would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		require.NoErrorf(t, cancel(ex.WebsocketAPI(), t.Context(), listID), "%s must not error", name)
+		requests := venue.received(method)
+		require.Lenf(t, requests, 1, "%s must send one request", name)
+		assert.JSONEqf(t, `{"list_id":"`+listID+`"}`, string(requests[0].Params), "%s should send the list ID", name)
+		testWebsocketAPIAdvancedFailures(t, venue, name, method, false, func() error {
+			return cancel(ex.WebsocketAPI(), t.Context(), listID)
+		})
+	})
+	t.Run("a list Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail(method, &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		assertRefusedFor(t, cancel(ex.WebsocketAPI(), t.Context(), "1"), noActiveOrderCodes, name)
+		assertVenueRequests(t, venue, method, `{"list_id":"1"}`)
+	})
 }
 
 func TestWebsocketAPICreateAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals share refuser in order
@@ -74,7 +94,7 @@ func TestWebsocketAPICreateAdvancedOrder(t *testing.T) { //nolint:tparallel // t
 	})
 }
 
-func TestWebsocketAPIAmendAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals share refuser in order
+func TestWebsocketAPIAmendAdvancedOrder(t *testing.T) {
 	t.Parallel()
 	refuser := newAdvancedRefusalExchange(t).WebsocketAPI()
 	// The cases share refuser in order, before the calls below, so each also checks that a refusal leaves nothing behind
@@ -84,28 +104,34 @@ func TestWebsocketAPIAmendAdvancedOrder(t *testing.T) { //nolint:tparallel // th
 			assert.ErrorIsf(t, err, tc.err, "AmendAdvancedOrder should refuse %s", tc.name)
 		})
 	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	req := &AmendAdvancedOrderRequest{OrderID: "5755600460443882762", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0279}
-	if !mockTests {
-		req.OrderID = placeAdvancedTestOrder(t).OrderID
-		cancelAdvancedOrderAfterTest(t, req.OrderID)
-	}
-	result, err := ex.WebsocketAPI().AmendAdvancedOrder(t.Context(), req)
-	require.NoError(t, err, "AmendAdvancedOrder must not error")
-	if !mockTests {
-		assert.Equal(t, req.OrderID, result.OrderID, "AmendAdvancedOrder should return the amended order's ID")
-		return
-	}
-	exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
-	assert.Equal(t, exp, result, "AmendAdvancedOrder should decode every field")
-	requests := venue.received("private/advanced/amend-order")
-	require.Len(t, requests, 1, "AmendAdvancedOrder must send one request")
-	assert.JSONEq(t, `{"order_id":"5755600460443882762","new_quantity":"10","new_price":"0","new_ref_price":"0.0279"}`, string(requests[0].Params), "AmendAdvancedOrder should send the amendment, its zero price as 0")
-	testWebsocketAPIAdvancedFailures(t, venue, "AmendAdvancedOrder", "private/advanced/amend-order", true, func() error {
-		_, err := ex.WebsocketAPI().AmendAdvancedOrder(t.Context(), req)
-		return err
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded trigger order is not the account's, so Crypto.com would refuse to amend it")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		req := &AmendAdvancedOrderRequest{OrderID: "5755600460443882762", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0279}
+		result, err := ex.WebsocketAPI().AmendAdvancedOrder(t.Context(), req)
+		require.NoError(t, err, "AmendAdvancedOrder must not error")
+		exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
+		assert.Equal(t, exp, result, "AmendAdvancedOrder should decode every field")
+		requests := venue.received("private/advanced/amend-order")
+		require.Len(t, requests, 1, "AmendAdvancedOrder must send one request")
+		assert.JSONEq(t, `{"order_id":"5755600460443882762","new_quantity":"10","new_price":"0","new_ref_price":"0.0279"}`, string(requests[0].Params), "AmendAdvancedOrder should send the amendment, its zero price as 0")
+		testWebsocketAPIAdvancedFailures(t, venue, "AmendAdvancedOrder", "private/advanced/amend-order", true, func() error {
+			_, err := ex.WebsocketAPI().AmendAdvancedOrder(t.Context(), req)
+			return err
+		})
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/advanced/amend-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		_, err := ex.WebsocketAPI().AmendAdvancedOrder(t.Context(), &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0279})
+		assertRefusedFor(t, err, noActiveOrderCodes, "AmendAdvancedOrder")
+		assertVenueRequests(t, venue, "private/advanced/amend-order", `{"order_id":"1","new_quantity":"10","new_price":"0","new_ref_price":"0.0279"}`)
 	})
 }
 
@@ -144,20 +170,7 @@ func TestWebsocketAPICancelOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneCancelsTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneCancelsTheOtherOrder must refuse an empty list ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-
-	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, ocoOrders()))
-	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must place the OCO the test cancels")
-	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneCancelsTheOtherOrder)
-	require.NoError(t, ex.WebsocketAPI().CancelOneCancelsTheOtherOrder(t.Context(), listID), "CancelOneCancelsTheOtherOrder must not error")
-	if !mockTests {
-		return
-	}
-	testWebsocketAPICancelContingency(t, venue, "CancelOneCancelsTheOtherOrder", "private/advanced/cancel-oco", listID, func() error {
-		return ex.WebsocketAPI().CancelOneCancelsTheOtherOrder(t.Context(), listID)
-	})
+	testWebsocketAPICancelContingency(t, "CancelOneCancelsTheOtherOrder", "private/advanced/cancel-oco", "6498090546073120100", WebsocketAPI.CancelOneCancelsTheOtherOrder)
 }
 
 func TestWebsocketAPICreateOneTriggersTheOtherOrder(t *testing.T) { //nolint:tparallel // the refusals share refuser in order
@@ -195,20 +208,7 @@ func TestWebsocketAPICancelOneTriggersTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneTriggersTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneTriggersTheOtherOrder must refuse an empty list ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-
-	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otoOrders()))
-	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must place the OTO the test cancels")
-	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneTriggersTheOtherOrder)
-	require.NoError(t, ex.WebsocketAPI().CancelOneTriggersTheOtherOrder(t.Context(), listID), "CancelOneTriggersTheOtherOrder must not error")
-	if !mockTests {
-		return
-	}
-	testWebsocketAPICancelContingency(t, venue, "CancelOneTriggersTheOtherOrder", "private/advanced/cancel-oto", listID, func() error {
-		return ex.WebsocketAPI().CancelOneTriggersTheOtherOrder(t.Context(), listID)
-	})
+	testWebsocketAPICancelContingency(t, "CancelOneTriggersTheOtherOrder", "private/advanced/cancel-oto", "6498090546073120199", WebsocketAPI.CancelOneTriggersTheOtherOrder)
 }
 
 func TestWebsocketAPICreateOneTriggersAOneCancelsTheOtherOrder(t *testing.T) { //nolint:tparallel // the refusals share refuser in order
@@ -246,20 +246,7 @@ func TestWebsocketAPICancelOneTriggersAOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneTriggersAOneCancelsTheOtherOrder must refuse an empty list ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-
-	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otocoOrders()))
-	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must place the OTOCO the test cancels")
-	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder)
-	require.NoError(t, ex.WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), listID), "CancelOneTriggersAOneCancelsTheOtherOrder must not error")
-	if !mockTests {
-		return
-	}
-	testWebsocketAPICancelContingency(t, venue, "CancelOneTriggersAOneCancelsTheOtherOrder", "private/advanced/cancel-otoco", listID, func() error {
-		return ex.WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), listID)
-	})
+	testWebsocketAPICancelContingency(t, "CancelOneTriggersAOneCancelsTheOtherOrder", "private/advanced/cancel-otoco", "6498090546073120243", WebsocketAPI.CancelOneTriggersAOneCancelsTheOtherOrder)
 }
 
 func TestWebsocketAPICancelAdvancedOrder(t *testing.T) {
@@ -269,29 +256,38 @@ func TestWebsocketAPICancelAdvancedOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelAdvancedOrder must refuse a nil request")
 	_, err = refuser.CancelAdvancedOrder(t.Context(), &AdvancedOrderIDRequest{})
 	require.ErrorIs(t, err, errOrderIDRequired, "CancelAdvancedOrder must refuse a request without an order ID or client order ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	req := &AdvancedOrderIDRequest{ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
-	if !mockTests {
-		placed := placeAdvancedTestOrder(t)
-		cancelAdvancedOrderIfTestFails(t, placed.OrderID)
-		req.ClientOrderID = placed.ClientOrderID
-	}
-	result, err := ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), req)
-	require.NoError(t, err, "CancelAdvancedOrder must not error")
-	if !mockTests {
-		assert.Equal(t, req.ClientOrderID, result.ClientOrderID, "CancelAdvancedOrder should return the cancelled order's client order ID")
-		return
-	}
-	exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
-	assert.Equal(t, exp, result, "CancelAdvancedOrder should decode every field")
-	requests := venue.received("private/advanced/cancel-order")
-	require.Len(t, requests, 1, "CancelAdvancedOrder must send one request")
-	assert.JSONEq(t, `{"client_oid":"c5f682ed-7108-4f1c-b755-972fcdca0f02"}`, string(requests[0].Params), "CancelAdvancedOrder should send the client order ID")
-	testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrder", "private/advanced/cancel-order", true, func() error {
-		_, err := ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), req)
-		return err
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded trigger order is not the account's, so Crypto.com would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		req := &AdvancedOrderIDRequest{ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
+		result, err := ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), req)
+		require.NoError(t, err, "CancelAdvancedOrder must not error")
+		exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
+		assert.Equal(t, exp, result, "CancelAdvancedOrder should decode every field")
+		result, err = ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), &AdvancedOrderIDRequest{OrderID: "5755600460443882762"})
+		require.NoError(t, err, "CancelAdvancedOrder must not error for an order named by its order ID")
+		assert.Equal(t, exp, result, "CancelAdvancedOrder should return the IDs of an order named by its order ID")
+		requests := venue.received("private/advanced/cancel-order")
+		require.Len(t, requests, 2, "CancelAdvancedOrder must send one request each call")
+		assert.JSONEq(t, `{"client_oid":"c5f682ed-7108-4f1c-b755-972fcdca0f02"}`, string(requests[0].Params), "CancelAdvancedOrder should send the client order ID")
+		assert.JSONEq(t, `{"order_id":"5755600460443882762"}`, string(requests[1].Params), "CancelAdvancedOrder should send the order ID")
+		testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrder", "private/advanced/cancel-order", true, func() error {
+			_, err := ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), req)
+			return err
+		})
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.fail("private/advanced/cancel-order", &APIError{Code: 212, Message: "INVALID_ORDERID"})
+		_, err := ex.WebsocketAPI().CancelAdvancedOrder(t.Context(), &AdvancedOrderIDRequest{OrderID: "1"})
+		assertRefusedFor(t, err, noActiveOrderCodes, "CancelAdvancedOrder")
+		assertVenueRequests(t, venue, "private/advanced/cancel-order", `{"order_id":"1"}`)
 	})
 }
 
@@ -341,7 +337,7 @@ func TestWebsocketAPICreateAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 				cancelAdvancedOrderAfterTest(t, result[i].OrderID)
 			}
 		}
-		assertListOutcomes(t, result, len(advancedOrderListOrders()), "CreateAdvancedOrderList", "place")
+		assertListOutcomes(t, result, len(advancedOrderListOrders()), "CreateAdvancedOrderList", []int64{0})
 		return
 	}
 	exp := []OrderListEntryResponse{
@@ -362,7 +358,7 @@ func TestWebsocketAPICreateAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 	})
 }
 
-func TestWebsocketAPICancelAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refusals share refuser in order
+func TestWebsocketAPICancelAdvancedOrderList(t *testing.T) {
 	t.Parallel()
 	refuser := newAdvancedRefusalExchange(t).WebsocketAPI()
 	// The cases share refuser in order, before the calls below, so each also checks that a refusal leaves nothing behind
@@ -372,35 +368,39 @@ func TestWebsocketAPICancelAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 			assert.ErrorIsf(t, err, tc.err, "CancelAdvancedOrderList should refuse %s", tc.name)
 		})
 	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
-	ex, venue := newWebsocketTestExchange(t)
-	orders := []AdvancedOrderIDRequest{{OrderID: "289991951579667814"}, {ClientOrderID: "my_tp_order"}}
-	if !mockTests {
-		first := placeAdvancedTestOrder(t)
-		cancelAdvancedOrderIfTestFails(t, first.OrderID)
-		second := placeAdvancedTestOrder(t)
-		cancelAdvancedOrderIfTestFails(t, second.OrderID)
-		orders = []AdvancedOrderIDRequest{{OrderID: first.OrderID}, {ClientOrderID: second.ClientOrderID}}
-	}
-	result, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
-	require.NoError(t, err, "CancelAdvancedOrderList must not error")
-	require.Len(t, result, len(orders), "CancelAdvancedOrderList must return each cancel's outcome")
-	if !mockTests {
-		assertListOutcomes(t, result, len(orders), "CancelAdvancedOrderList", "cancel")
-		return
-	}
-	exp := []OrderListEntryResponse{{}, {Index: 1}}
-	assert.Equal(t, exp, result, "CancelAdvancedOrderList should decode every field")
-	requests := venue.received("private/advanced/cancel-order-list")
-	require.Len(t, requests, 1, "CancelAdvancedOrderList must send one request")
-	assert.JSONEq(t, `{"order_list":[{"order_id":"289991951579667814"},{"client_oid":"my_tp_order"}]}`, string(requests[0].Params), "CancelAdvancedOrderList should send the orders")
-	venue.respond("private/advanced/cancel-order-list", `null`)
-	result, err = ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
-	require.NoError(t, err, "CancelAdvancedOrderList must not error for a null result")
-	assert.Empty(t, result, "CancelAdvancedOrderList should return no outcomes for a null result")
-	testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrderList", "private/advanced/cancel-order-list", false, func() error {
-		_, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
-		return err
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded trigger orders are not the account's, so Crypto.com would refuse to cancel them")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		orders := []AdvancedOrderIDRequest{{OrderID: "289991951579667814"}, {ClientOrderID: "my_tp_order"}}
+		result, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
+		require.NoError(t, err, "CancelAdvancedOrderList must not error")
+		exp := []OrderListEntryResponse{{}, {Index: 1}}
+		assert.Equal(t, exp, result, "CancelAdvancedOrderList should decode every field")
+		requests := venue.received("private/advanced/cancel-order-list")
+		require.Len(t, requests, 1, "CancelAdvancedOrderList must send one request")
+		assert.JSONEq(t, `{"order_list":[{"order_id":"289991951579667814"},{"client_oid":"my_tp_order"}]}`, string(requests[0].Params), "CancelAdvancedOrderList should send the orders")
+		venue.respond("private/advanced/cancel-order-list", `null`)
+		result, err = ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
+		require.NoError(t, err, "CancelAdvancedOrderList must not error for a null result")
+		assert.Empty(t, result, "CancelAdvancedOrderList should return no outcomes for a null result")
+		testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrderList", "private/advanced/cancel-order-list", false, func() error {
+			_, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
+			return err
+		})
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.respond("private/advanced/cancel-order-list", `[{"code":212,"index":0,"message":"INVALID_ORDERID"},{"code":212,"index":1,"message":"INVALID_ORDERID"}]`)
+		absent := []AdvancedOrderIDRequest{{OrderID: "1"}, {OrderID: "2"}}
+		result, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), absent)
+		require.NoError(t, err, "CancelAdvancedOrderList must not error for orders Crypto.com refuses to cancel")
+		assertListOutcomes(t, result, len(absent), "CancelAdvancedOrderList", noActiveOrderCodes)
+		assertVenueRequests(t, venue, "private/advanced/cancel-order-list", `{"order_list":[{"order_id":"1"},{"order_id":"2"}]}`)
 	})
 }

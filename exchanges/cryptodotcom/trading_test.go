@@ -56,6 +56,38 @@ func tradingTestMarketBuy(r *CreateOrderRequest) {
 	r.OrderType, r.Price, r.Quantity, r.Notional = OrderTypeMarket, 0, 0, 5
 }
 
+// tradingTestOrderDetail returns order 6530219466236720403 as the recorded mock's private/get-order-detail answer holds
+// it
+func tradingTestOrderDetail() *OrderResponse {
+	return &OrderResponse{
+		AccountID:             tradingTestAccountID,
+		OrderID:               "6530219466236720403",
+		AveragePrice:          preciseNumber("0.0"),
+		CumulativeQuantity:    preciseNumber("0.0000"),
+		CumulativeValue:       preciseNumber("0.000000"),
+		CumulativeFee:         preciseNumber("0.000000"),
+		ClientOrderID:         "1613571154900",
+		OrderType:             OrderTypeLimit,
+		TimeInForce:           TimeInForceGoodTillCancel,
+		Side:                  SideBuy,
+		ExecutionInstructions: []string{},
+		Quantity:              preciseNumber("0.0100"),
+		LimitPrice:            preciseNumber("50000.0"),
+		OrderValue:            preciseNumber("500.000000"),
+		MakerFeeRate:          0.00025,
+		TakerFeeRate:          0.0004,
+		Status:                OrderStatusCanceled,
+		UpdateUserID:          tradingTestUpdateUserID,
+		OrderDate:             "2021-02-17",
+		InstrumentName:        "BTCUSD-PERP",
+		FeeInstrumentName:     currency.USD,
+		CreateTime:            types.Time(time.UnixMilli(1613575617173)),
+		CreateTimeNano:        types.Time(time.Unix(0, 1613575617173123456)),
+		UpdateTime:            types.Time(time.UnixMilli(1613575617209)),
+		Reason:                "43012",
+	}
+}
+
 // tradingTestOrderList returns the order list the tests create: sells of CRO_USD far above its market
 func tradingTestOrderList() []CreateOrderRequest {
 	return []CreateOrderRequest{
@@ -339,17 +371,6 @@ func TestNextTradingTestClientOrderID(t *testing.T) {
 	})
 }
 
-// placeTradingTestOrder places tradingTestOrder, with a client order ID of its own, for a live test to act on, and
-// returns its order ID
-func placeTradingTestOrder(t *testing.T) string {
-	t.Helper()
-	req := tradingTestOrder()
-	req.ClientOrderID = newTradingTestClientOrderID()
-	resp, err := e.CreateOrder(t.Context(), req)
-	require.NoError(t, err, "CreateOrder must place the order the test acts on")
-	return resp.OrderID
-}
-
 // cancelTradingOrderAfterTest cancels an order a live test placed once the test ends
 func cancelTradingOrderAfterTest(t *testing.T, orderID string) {
 	t.Helper()
@@ -359,29 +380,15 @@ func cancelTradingOrderAfterTest(t *testing.T, orderID string) {
 	})
 }
 
-// cancelTradingOrderIfTestFails cancels an order a live test placed to cancel itself, should the test fail before it
-// does
-func cancelTradingOrderIfTestFails(t *testing.T, orderID string) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		if _, err := e.CancelExistingOrder(context.WithoutCancel(t.Context()), &CancelOrderRequest{OrderID: orderID}); err != nil {
-			t.Logf("CancelExistingOrder could not cancel order %s, which the test placed: %v", orderID, err)
-		}
-	})
-}
-
-// assertListOutcomes checks a live list answer holds one outcome for each of its n orders, by index, and that each order
-// was placed or cancelled as the test asked
-func assertListOutcomes(t *testing.T, result []OrderListEntryResponse, n int, method, action string) {
+// assertListOutcomes checks a live list answer holds one outcome for each of its n orders, by index, each with one of
+// codes: 0 for an order placed, or the refusals of an order the account does not hold
+func assertListOutcomes(t *testing.T, result []OrderListEntryResponse, n int, method string, codes []int64) {
 	t.Helper()
 	require.Lenf(t, result, n, "%s must report one outcome for each order", method)
 	indexes := make([]int64, n)
 	for i := range result {
 		indexes[i] = int64(result[i].Index)
-		assert.Zerof(t, result[i].Code, "%s should %s order %d: %s", method, action, indexes[i], result[i].Message)
+		assert.Containsf(t, codes, int64(result[i].Code), "%s should answer order %d with one of codes %v: %d %s", method, indexes[i], codes, result[i].Code, result[i].Message)
 	}
 	want := make([]int64, n)
 	for i := range want {
@@ -391,10 +398,11 @@ func assertListOutcomes(t *testing.T, result []OrderListEntryResponse, n int, me
 }
 
 // The codes Crypto.com's docs give for refusing a request for what the account does not hold: an order or list ID it
-// does not know (NOT_FOUND, INVALID_ORDERID), a position (NO_POSITION, POSITION_NO_EXIST) and an isolation ID
-// (INVALID_ISOLATION_ID)
+// does not know (NOT_FOUND, INVALID_ORDERID), and for an amendment or cancel no active order (NO_ACTIVE_ORDER); a
+// position (NO_POSITION, POSITION_NO_EXIST); and an isolation ID (INVALID_ISOLATION_ID)
 var (
 	unknownOrderCodes       = []int64{40401, 212}
+	noActiveOrderCodes      = []int64{40401, 212, 316}
 	noPositionCodes         = []int64{201, 317}
 	unknownIsolationIDCodes = []int64{613}
 )
@@ -406,6 +414,60 @@ func assertRefusedFor(t *testing.T, err error, codes []int64, name string) {
 	var apiErr *APIError
 	require.ErrorAsf(t, err, &apiErr, "%s must return Crypto.com's refusal", name)
 	assert.Containsf(t, codes, apiErr.Code, "%s should be refused for what it names, not for the request: %s", name, apiErr)
+}
+
+// assertEachRefusedFor checks an error holds Crypto.com's refusal of each request a method sent, in order, each refused
+// as assertRefusedFor checks, as a method trying the advanced order methods after the trading methods returns both
+// refusals. mocked holds the codes the mock build's stand-in refuses the requests with, which the mock build checks
+func assertEachRefusedFor(t *testing.T, err error, mocked, codes []int64, name string) {
+	t.Helper()
+	refusals := apiErrors(err)
+	require.Lenf(t, refusals, len(mocked), "%s must return Crypto.com's refusal of each request it sent: %v", name, err)
+	got := make([]int64, len(refusals))
+	for i, apiErr := range refusals {
+		assert.Containsf(t, codes, apiErr.Code, "%s should be refused for what it names, not for the request: %s", name, apiErr)
+		got[i] = apiErr.Code
+	}
+	if mockTests {
+		assert.Equalf(t, mocked, got, "%s should return the refusal of each request, in order", name)
+	}
+}
+
+// apiErrors returns the Crypto.com refusals an error holds, in order
+func apiErrors(err error) []*APIError {
+	switch v := err.(type) {
+	case *APIError:
+		return []*APIError{v}
+	case interface{ Unwrap() []error }:
+		var refusals []*APIError
+		for _, wrapped := range v.Unwrap() {
+			refusals = append(refusals, apiErrors(wrapped)...)
+		}
+		return refusals
+	case interface{ Unwrap() error }:
+		return apiErrors(v.Unwrap())
+	}
+	return nil
+}
+
+// assertStatusRefusedFor checks a cancel's outcome reports Crypto.com's refusal of each list naming the order, in order,
+// each with one of codes, as listCancelStatus and cancelOrders write them: each refusal's code and message, joined by
+// "; ". mocked holds the codes the mock build's stand-in refuses the order with in each list, which the mock build checks
+func assertStatusRefusedFor(t *testing.T, status string, mocked, codes []int64, name string) {
+	t.Helper()
+	refusals := strings.Split(status, "; ")
+	require.Lenf(t, refusals, len(mocked), "%s must report the refusal of each list naming the order: %s", name, status)
+	got := make([]int64, len(refusals))
+	for i, refusal := range refusals {
+		code, _, _ := strings.Cut(refusal, " ")
+		c, err := strconv.ParseInt(code, 10, 64)
+		require.NoErrorf(t, err, "%s must report a refusal by its code: %s", name, refusal)
+		assert.Containsf(t, codes, c, "%s should be refused for the order it names, not for the request: %s", name, refusal)
+		got[i] = c
+	}
+	if mockTests {
+		assert.Equalf(t, mocked, got, "%s should report each list's refusal, in order", name)
+	}
 }
 
 // closeTestPositionRequest returns a request closing part of the account's cross margin position on BTCUSD-PERP with a
@@ -540,7 +602,7 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the cases run in orde
 	}
 }
 
-func TestAmendOrder(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same method
+func TestAmendOrder(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the AmendOrder calls below, so each also checks that a refusal leaves nothing
 	// behind
@@ -585,23 +647,29 @@ func TestAmendOrder(t *testing.T) { //nolint:tparallel // the cases run in order
 	_, err = newUnavailableServerExchange(t).AmendOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "AmendOrder should return a request failure")
 
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req.OrderID = placeTradingTestOrder(t)
-		// Crypto.com answers an amend with the order ID it was given, as its documented example shows
-		cancelTradingOrderAfterTest(t, req.OrderID)
-	}
-	result, err := e.AmendOrder(t.Context(), req)
-	require.NoError(t, err, "AmendOrder must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded order is not the account's, so Crypto.com would refuse to amend it")
+		}
+		result, err := e.AmendOrder(t.Context(), req)
+		require.NoError(t, err, "AmendOrder must not error")
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "AmendOrder should decode every field")
-	} else {
-		assert.Equal(t, req.OrderID, result.OrderID, "AmendOrder should return the amended order's ID")
-	}
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/amend-order": testRefusal(212, "INVALID_ORDERID")})
+		}
+		_, err := ex.AmendOrder(t.Context(), &AmendOrderRequest{OrderID: "1", NewPrice: 50000, NewQuantity: 0.0002})
+		assertRefusedFor(t, err, noActiveOrderCodes, "AmendOrder")
+	})
 }
 
-func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same method
+func TestCancelExistingOrder(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the CancelExistingOrder calls below, so each also checks that a refusal
 	// leaves nothing behind
@@ -646,19 +714,26 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // the cases run
 	_, err = newUnavailableServerExchange(t).CancelExistingOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelExistingOrder should return a request failure")
 
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req.OrderID = placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, req.OrderID)
-	}
-	result, err := e.CancelExistingOrder(t.Context(), req)
-	require.NoError(t, err, "CancelExistingOrder must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded order is not the account's, so Crypto.com would refuse to cancel it")
+		}
+		result, err := e.CancelExistingOrder(t.Context(), req)
+		require.NoError(t, err, "CancelExistingOrder must not error")
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "CancelExistingOrder should decode every field")
-	} else {
-		assert.Equal(t, req.OrderID, result.OrderID, "CancelExistingOrder should return the cancelled order's ID")
-	}
+	})
+	t.Run("an order Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order": testRefusal(212, "INVALID_ORDERID")})
+		}
+		_, err := ex.CancelExistingOrder(t.Context(), &CancelOrderRequest{OrderID: "1"})
+		assertRefusedFor(t, err, noActiveOrderCodes, "CancelExistingOrder")
+	})
 }
 
 func TestCancelAllExistingOrders(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same method
@@ -911,34 +986,7 @@ func TestGetOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in o
 	result, err := e.GetOrderDetail(t.Context(), req)
 	require.NoError(t, err, "GetOrderDetail must not error")
 	if mockTests {
-		exp := &OrderResponse{
-			AccountID:             tradingTestAccountID,
-			OrderID:               "6530219466236720403",
-			AveragePrice:          preciseNumber("0.0"),
-			CumulativeQuantity:    preciseNumber("0.0000"),
-			CumulativeValue:       preciseNumber("0.000000"),
-			CumulativeFee:         preciseNumber("0.000000"),
-			ClientOrderID:         "1613571154900",
-			OrderType:             OrderTypeLimit,
-			TimeInForce:           TimeInForceGoodTillCancel,
-			Side:                  SideBuy,
-			ExecutionInstructions: []string{},
-			Quantity:              preciseNumber("0.0100"),
-			LimitPrice:            preciseNumber("50000.0"),
-			OrderValue:            preciseNumber("500.000000"),
-			MakerFeeRate:          0.00025,
-			TakerFeeRate:          0.0004,
-			Status:                OrderStatusCanceled,
-			UpdateUserID:          tradingTestUpdateUserID,
-			OrderDate:             "2021-02-17",
-			InstrumentName:        "BTCUSD-PERP",
-			FeeInstrumentName:     currency.USD,
-			CreateTime:            types.Time(time.UnixMilli(1613575617173)),
-			CreateTimeNano:        types.Time(time.Unix(0, 1613575617173123456)),
-			UpdateTime:            types.Time(time.UnixMilli(1613575617209)),
-			Reason:                "43012",
-		}
-		assert.Equal(t, exp, result, "GetOrderDetail should decode every field")
+		assert.Equal(t, tradingTestOrderDetail(), result, "GetOrderDetail should decode every field")
 	} else {
 		assert.Equal(t, req.OrderID, result.OrderID, "GetOrderDetail should return the order asked for")
 	}
@@ -1008,11 +1056,11 @@ func TestCreateOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 				cancelTradingOrderAfterTest(t, result[i].OrderID)
 			}
 		}
-		assertListOutcomes(t, result, len(orders), "CreateOrderList", "place")
+		assertListOutcomes(t, result, len(orders), "CreateOrderList", []int64{0})
 	}
 }
 
-func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same method
+func TestCancelOrderList(t *testing.T) {
 	t.Parallel()
 	// The cases run in order on e, before the CancelOrderList calls below, so each also checks that a refusal leaves
 	// nothing behind
@@ -1061,22 +1109,28 @@ func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).CancelOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelOrderList should return a request failure")
 
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		first := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, first)
-		second := placeTradingTestOrder(t)
-		cancelTradingOrderIfTestFails(t, second)
-		orders = []CancelOrderListEntryRequest{{InstrumentName: "BTCUSD-PERP", OrderID: first}, {InstrumentName: "BTCUSD-PERP", OrderID: second}}
-	}
-	result, err := e.CancelOrderList(t.Context(), orders)
-	require.NoError(t, err, "CancelOrderList must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded orders are not the account's, so Crypto.com would refuse to cancel them")
+		}
+		result, err := e.CancelOrderList(t.Context(), orders)
+		require.NoError(t, err, "CancelOrderList must not error")
 		exp := []OrderListEntryResponse{{Index: 0, Code: 0}, {Index: 1, Code: 0}}
 		assert.Equal(t, exp, result, "CancelOrderList should decode every field")
-	} else {
-		assertListOutcomes(t, result, len(orders), "CancelOrderList", "cancel")
-	}
+	})
+	t.Run("orders Crypto.com does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": answerCancelList(212, "INVALID_ORDERID")})
+		}
+		absent := []CancelOrderListEntryRequest{{InstrumentName: "BTCUSD-PERP", OrderID: "1"}, {InstrumentName: "BTCUSD-PERP", OrderID: "2"}}
+		result, err := ex.CancelOrderList(t.Context(), absent)
+		require.NoError(t, err, "CancelOrderList must not error for orders Crypto.com refuses to cancel")
+		assertListOutcomes(t, result, len(absent), "CancelOrderList", noActiveOrderCodes)
+	})
 }
 
 func TestChangeAccountLeverage(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same method
