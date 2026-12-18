@@ -214,8 +214,84 @@ func TestQueuedUpdatesPreserveCallerContext(t *testing.T) {
 	}
 }
 
+func TestLoadFallbackSnapshot(t *testing.T) {
+	t.Parallel()
+	t.Run("invalid input", func(t *testing.T) {
+		t.Parallel()
+		params := newTestParams()
+		m := NewUpdateManager(&params)
+		assert.ErrorIs(t, m.LoadFallbackSnapshot(t.Context(), nil, false), common.ErrNilPointer, "a nil book should be rejected")
+		assert.ErrorIs(t, m.LoadFallbackSnapshot(t.Context(), &orderbook.Book{}, false), currency.ErrCurrencyPairEmpty, "an empty pair should be rejected")
+	})
+	for _, tc := range []struct {
+		name   string
+		active bool
+		wantID int64
+	}{
+		{name: "pending feed takes over after sync", active: true, wantID: 1337},
+		{name: "retired feed cannot publish its pending snapshot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				params := newTestParams()
+				params.FetchDelay = time.Second
+				params.FetchOrderbook = fetchOrderbookMock
+				m := NewUpdateManager(&params)
+				pair := currency.NewBTCUSDT()
+				fallback := &orderbook.Book{
+					Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(),
+					Bids: orderbook.Levels{{Price: 1, Amount: 2}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}},
+				}
+				update := &orderbook.Update{Pair: pair, Asset: asset.Spot, UpdateID: 1337, UpdateTime: time.Now(), AllowEmpty: true}
+				require.NoError(t, m.ProcessOrderbookUpdate(t.Context(), 1337, update), "the first delta must start a sync")
+				synctest.Wait()
+				require.NoError(t, m.LoadFallbackSnapshot(t.Context(), fallback, tc.active), "the fallback must load during the delay")
+				id, err := params.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "the fallback must be readable before sync")
+				assert.Zero(t, id, "the fallback should have no incremental sequence")
+				time.Sleep(params.FetchDelay)
+				synctest.Wait()
+				require.NoError(t, m.LoadFallbackSnapshot(t.Context(), fallback, tc.active), "another fallback must be safe after the delay")
+				id, err = params.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "the book must remain readable")
+				assert.Equal(t, tc.wantID, id, "only an active, synced feed should take precedence")
+				require.NoError(t, m.LoadFallbackSnapshot(t.Context(), fallback, false), "the fallback must take over after retirement")
+				id, err = params.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "the book must remain readable after retirement")
+				assert.Zero(t, id, "the retired feed should release its sequence")
+				require.NoError(t, m.ProcessOrderbookUpdate(t.Context(), 1337, update), "a replacement feed must be able to sync again")
+				time.Sleep(params.FetchDelay)
+				synctest.Wait()
+				id, err = params.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "the new book must be available")
+				assert.Equal(t, int64(1337), id, "the replacement should own the sequence")
+			})
+		})
+	}
+}
+
 func TestLoadCache(t *testing.T) {
 	t.Parallel()
+
+	t.Run("simultaneous first updates share a single cache", func(t *testing.T) {
+		t.Parallel()
+		params := newTestParams()
+		m := NewUpdateManager(&params)
+		var caches [16]*updateCache
+		var wg sync.WaitGroup
+		for i := range caches {
+			wg.Go(func() {
+				var err error
+				caches[i], err = m.loadCache(currency.NewBTCUSDT(), asset.Spot)
+				assert.NoError(t, err, "a valid pair should have a cache")
+			})
+		}
+		wg.Wait()
+		for _, cache := range caches[1:] {
+			assert.Same(t, caches[0], cache, "all writers should use the same lock")
+		}
+	})
 
 	tp := newTestParams()
 	m := NewUpdateManager(&tp)
