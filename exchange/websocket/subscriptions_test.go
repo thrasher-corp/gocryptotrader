@@ -1519,8 +1519,17 @@ func TestAbsorbTrackedSubscriptions(t *testing.T) {
 func TestRepackStaticConnections(t *testing.T) {
 	t.Parallel()
 
-	for _, delayed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("venue delays releasing a slot %t", delayed), func(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		delayed bool
+	}{
+		{status: http.StatusTooManyRequests},
+		{status: http.StatusTooManyRequests, delayed: true},
+		{status: http.StatusServiceUnavailable},
+		{status: http.StatusUnauthorized},
+		{status: http.StatusForbidden},
+	} {
+		t.Run(fmt.Sprintf("upgrade returns %d with delayed slot release %t", tc.status, tc.delayed), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var live, rejected atomic.Int64
@@ -1528,7 +1537,7 @@ func TestRepackStaticConnections(t *testing.T) {
 				release := sync.OnceFunc(func() { close(free) })
 				srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if rejected.Load() == 1 {
-						if delayed {
+						if tc.delayed {
 							rejected.Add(1)
 							w.WriteHeader(http.StatusTooManyRequests)
 							return
@@ -1541,7 +1550,7 @@ func TestRepackStaticConnections(t *testing.T) {
 					}
 					if live.Load() >= 2 {
 						rejected.Add(1)
-						w.WriteHeader(http.StatusTooManyRequests)
+						w.WriteHeader(tc.status)
 						return
 					}
 					live.Add(1)
@@ -1564,8 +1573,16 @@ func TestRepackStaticConnections(t *testing.T) {
 				require.NoError(t, m.FlushChannels(t.Context()), "the second channel must connect")
 				desired = channels
 				err := m.FlushChannels(t.Context())
+				if tc.status != http.StatusTooManyRequests {
+					require.ErrorIs(t, err, gws.ErrBadHandshake, "the refresh must report the handshake failure")
+					assert.NotErrorIs(t, err, errUpgradeRefused, "the failure should not indicate a socket limit")
+					assert.Empty(t, ws.subscriptions.Missing(channels[:2]), "both original feeds should stay live")
+					assert.Equal(t, int64(1), rejected.Load(), "the refresh should not attempt a replacement")
+					assert.Empty(t, drainReports(m), "no working socket should be retired")
+					return
+				}
 				expectedRejections := 1
-				if delayed {
+				if tc.delayed {
 					expectedRejections++
 					require.ErrorIs(t, err, errUpgradeRefused, "the venue must refuse the first replacement")
 					assert.NotNil(t, ws.subscriptions.Get(channels[1]), "the sibling should keep serving during the refusal")
