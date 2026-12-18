@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -46,6 +45,11 @@ func (e *Exchange) processBooks(ctx context.Context, updates *WsOrderbooks) erro
 
 // UpdateLocalBuffer updates and returns the most recent iteration of the orderbook
 func (e *Exchange) UpdateLocalBuffer(ctx context.Context, wsdp *WsOrderbooks) (bool, error) {
+	e.obm.Lock()
+	defer e.obm.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if len(wsdp.List) < 1 {
 		return false, errors.New("insufficient data to process")
 	}
@@ -105,12 +109,16 @@ func (e *Exchange) applyBufferUpdate(ctx context.Context, pair currency.Pair) er
 // SynchroniseWebsocketOrderbook synchronises full orderbook for currency pair
 // asset
 func (e *Exchange) SynchroniseWebsocketOrderbook(ctx context.Context) {
+	// A retired worker must only drain jobs from its own socket.
+	e.obm.Lock()
+	jobs := e.obm.jobs
+	e.obm.Unlock()
 	e.Websocket.Wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
 			case <-e.Websocket.ShutdownC:
-			case j := <-e.obm.jobs:
+			case j := <-jobs:
 				if err := e.processJob(ctx, j.Pair); err != nil {
 					log.Errorf(log.WebsocketMgr, "%s processing websocket orderbook error: %v", e.Name, err)
 				}
@@ -118,7 +126,7 @@ func (e *Exchange) SynchroniseWebsocketOrderbook(ctx context.Context) {
 			}
 			for { // Discard pending jobs on cancellation or websocket shutdown.
 				select {
-				case <-e.obm.jobs:
+				case <-jobs:
 				default:
 					return
 				}
@@ -129,21 +137,23 @@ func (e *Exchange) SynchroniseWebsocketOrderbook(ctx context.Context) {
 
 // processJob fetches and processes orderbook updates
 func (e *Exchange) processJob(ctx context.Context, p currency.Pair) error {
-	err := e.SeedLocalCache(ctx, p)
-	if err != nil {
-		return fmt.Errorf("%s %s seeding local cache for orderbook error: %v",
+	if err := e.SeedLocalCache(ctx, p); err != nil {
+		return fmt.Errorf("%s %s seeding local cache for orderbook error: %w",
 			p, asset.Spot, err)
 	}
 
-	err = e.obm.stopFetchingBook(p)
-	if err != nil {
+	e.obm.Lock()
+	defer e.obm.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.obm.stopFetchingBook(p); err != nil {
 		return err
 	}
 
 	// Immediately apply the buffer updates so we don't wait for a
 	// new update to initiate this.
-	err = e.applyBufferUpdate(ctx, p)
-	if err != nil {
+	if err := e.applyBufferUpdate(ctx, p); err != nil {
 		e.invalidateAndCleanupOrderbook(p)
 		return err
 	}
@@ -161,21 +171,12 @@ func (e *Exchange) invalidateAndCleanupOrderbook(p currency.Pair) {
 }
 
 func (e *Exchange) setupOrderbookManager(ctx context.Context) {
-	if e.obm.state == nil {
-		e.obm.state = make(map[currency.Code]map[currency.Code]map[asset.Item]*update)
-		e.obm.jobs = make(chan job, maxWSOrderbookJobs)
-	} else {
-		// Change state on reconnect for initial sync.
-		for _, m1 := range e.obm.state {
-			for _, m2 := range m1 {
-				for _, update := range m2 {
-					update.initialSync = true
-					update.needsFetchingBook = true
-					update.lastUpdated = time.Time{}
-				}
-			}
-		}
-	}
+	// Each socket needs a fresh queue and buffers. A cancelled REST seed can leave
+	// fetchingBook set and the previous socket's buffer full.
+	e.obm.Lock()
+	e.obm.state = make(map[currency.Code]map[currency.Code]map[asset.Item]*update)
+	e.obm.jobs = make(chan job, maxWSOrderbookJobs)
+	e.obm.Unlock()
 
 	for range maxWSOrderbookWorkers {
 		// 10 workers for synchronising book
@@ -186,8 +187,6 @@ func (e *Exchange) setupOrderbookManager(ctx context.Context) {
 // stageWsUpdate stages websocket update to roll through updates that need to
 // be applied to a fetched orderbook via REST.
 func (o *orderbookManager) stageWsUpdate(u *WsOrderbooks, pair currency.Pair, a asset.Item) error {
-	o.Lock()
-	defer o.Unlock()
 	m1, ok := o.state[pair.Base]
 	if !ok {
 		m1 = make(map[currency.Code]map[asset.Item]*update)
@@ -231,8 +230,6 @@ func (o *orderbookManager) stageWsUpdate(u *WsOrderbooks, pair currency.Pair, a 
 // handleFetchingBook checks if a full book is being fetched or needs to be
 // fetched
 func (o *orderbookManager) handleFetchingBook(pair currency.Pair) (fetching, needsFetching bool, err error) {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return false,
@@ -256,8 +253,6 @@ func (o *orderbookManager) handleFetchingBook(pair currency.Pair) (fetching, nee
 
 // stopFetchingBook completes the book fetching.
 func (o *orderbookManager) stopFetchingBook(pair currency.Pair) error {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("could not match pair %s and asset type %s in hash table",
@@ -275,8 +270,6 @@ func (o *orderbookManager) stopFetchingBook(pair currency.Pair) error {
 
 // completeInitialSync sets if an asset type has completed its initial sync
 func (o *orderbookManager) completeInitialSync(pair currency.Pair) error {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("complete initial sync cannot match currency pair %s asset type %s",
@@ -295,8 +288,6 @@ func (o *orderbookManager) completeInitialSync(pair currency.Pair) error {
 // checkIsInitialSync checks status if the book is Initial Sync being via the REST
 // protocol.
 func (o *orderbookManager) checkIsInitialSync(pair currency.Pair) (bool, error) {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return false,
@@ -310,9 +301,6 @@ func (o *orderbookManager) checkIsInitialSync(pair currency.Pair) (bool, error) 
 // fetchBookViaREST pushes a job of fetching the orderbook via the REST protocol
 // to get an initial full book that we can apply our buffered updates too.
 func (o *orderbookManager) fetchBookViaREST(pair currency.Pair) error {
-	o.Lock()
-	defer o.Unlock()
-
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("fetch book via rest cannot match currency pair %s asset type %s",
@@ -334,8 +322,6 @@ func (o *orderbookManager) fetchBookViaREST(pair currency.Pair) error {
 }
 
 func (o *orderbookManager) checkAndProcessOrderbookUpdate(ctx context.Context, processor func(context.Context, *WsOrderbooks) error, pair currency.Pair, recent *orderbook.Book) error {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("could not match pair [%s] asset type [%s] in hash table to process websocket orderbook update",
@@ -370,10 +356,8 @@ func (u *update) validate(updt *WsOrderbooks, recent *orderbook.Book) bool {
 
 // cleanup cleans up buffer and reset fetch and init
 func (o *orderbookManager) cleanup(pair currency.Pair) error {
-	o.Lock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
-		o.Unlock()
 		return fmt.Errorf("cleanup cannot match %s %s to hash table",
 			pair,
 			asset.Spot)
@@ -388,7 +372,6 @@ bufferEmpty:
 			break bufferEmpty
 		}
 	}
-	o.Unlock()
 	// disable rest orderbook synchronisation
 	_ = o.stopFetchingBook(pair)
 	_ = o.completeInitialSync(pair)
@@ -424,13 +407,18 @@ func (e *Exchange) SeedLocalCacheWithBook(ctx context.Context, p currency.Pair, 
 		ob.Asks[i].Price = o.Data.Asks[i].Price
 		ob.Asks[i].Amount = o.Data.Asks[i].Quantity
 	}
+	// Socket retirement cancels ctx before the next dial resets the manager.
+	// Check under the same lock so a late REST seed cannot replace a newer book.
+	e.obm.Lock()
+	defer e.obm.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return e.Websocket.Orderbook.LoadSnapshot(ctx, ob)
 }
 
 // setNeedsFetchingBook completes the book fetching initiation.
 func (o *orderbookManager) setNeedsFetchingBook(pair currency.Pair) error {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("could not match pair %s and asset type %s in hash table",
@@ -443,8 +431,6 @@ func (o *orderbookManager) setNeedsFetchingBook(pair currency.Pair) error {
 
 // stopNeedsFetchingBook completes the book fetching initiation.
 func (o *orderbookManager) stopNeedsFetchingBook(pair currency.Pair) error {
-	o.Lock()
-	defer o.Unlock()
 	state, ok := o.state[pair.Base][pair.Quote][asset.Spot]
 	if !ok {
 		return fmt.Errorf("could not match pair %s and asset type %s in hash table",
