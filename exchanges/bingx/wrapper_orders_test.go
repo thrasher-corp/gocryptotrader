@@ -4567,28 +4567,42 @@ func TestCancelAllOrders(t *testing.T) {
 		ex, requests := wrapperTestServer(t, map[string][]string{
 			"POST /openApi/spot/v1/trade/cancelOpenOrders": slices.Clone(busy),
 			"DELETE /openApi/swap/v2/trade/allOpenOrders":  slices.Concat(busy, busy),
+			"GET /openApi/swap/v2/trade/openOrders":        slices.Concat(busy, busy),
 			"DELETE /openApi/cswap/v1/trade/allOpenOrders": slices.Clone(busy),
 		})
-		for _, tc := range []struct {
+		cases := []struct {
 			a    asset.Item
 			pair currency.Pair
+			sent wrapperRequest
 		}{
-			{asset.Spot, currency.EMPTYPAIR},
+			{asset.Spot, currency.EMPTYPAIR, wrapperRequest{method: http.MethodPost, path: "/openApi/spot/v1/trade/cancelOpenOrders", params: url.Values{}}},
 			// USDT-M and USDC-M cancel a pair's orders alone through the cancel-all endpoint
-			{asset.USDTMarginedFutures, currency.NewBTCUSDT()},
-			{asset.USDCMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)},
-			{asset.CoinMarginedFutures, currency.EMPTYPAIR},
-		} {
-			for _, c := range []order.Cancel{{Side: order.AnySide, Type: order.AnyType}, {Side: order.AnySide}, {Type: order.AnyType}} {
-				// The cases share the exchange and its server, whose requests are counted below, so they run in order
-				t.Run(tc.a.String()+" side "+c.Side.String()+" type "+c.Type.String(), func(t *testing.T) {
+			{asset.USDTMarginedFutures, currency.NewBTCUSDT(), wrapperRequest{method: http.MethodDelete, path: "/openApi/swap/v2/trade/allOpenOrders", params: url.Values{"symbol": {"BTC-USDT"}}}},
+			{asset.USDCMarginedFutures, testUSDCMarginedPair, wrapperRequest{method: http.MethodDelete, path: "/openApi/swap/v2/trade/allOpenOrders", params: url.Values{"symbol": {"BTC-USDC"}}}},
+			// and every symbol's by listing them first, as the cancel-all endpoint takes no settlement currency
+			{asset.USDTMarginedFutures, currency.EMPTYPAIR, wrapperRequest{method: http.MethodGet, path: "/openApi/swap/v2/trade/openOrders", params: url.Values{}}},
+			{asset.USDCMarginedFutures, currency.EMPTYPAIR, wrapperRequest{method: http.MethodGet, path: "/openApi/swap/v2/trade/openOrders", params: url.Values{}}},
+			{asset.CoinMarginedFutures, currency.EMPTYPAIR, wrapperRequest{method: http.MethodDelete, path: "/openApi/cswap/v1/trade/allOpenOrders", params: url.Values{}}},
+		}
+		cancels := []order.Cancel{{Side: order.AnySide, Type: order.AnyType}, {Side: order.AnySide}, {Type: order.AnyType}}
+		exp := make([]wrapperRequest, 0, len(cases)*len(cancels))
+		for _, tc := range cases {
+			tc.sent.apiKey = testAPIKey
+			name := tc.a.String() + " without a pair"
+			if !tc.pair.IsEmpty() {
+				name = tc.a.String() + " " + tc.pair.String()
+			}
+			for _, c := range cancels {
+				// The cases share the exchange and its server, whose requests are compared below, so they run in order
+				t.Run(name+" side "+c.Side.String()+" type "+c.Type.String(), func(t *testing.T) {
 					c.AssetType, c.Pair = tc.a, tc.pair
 					_, err := ex.CancelAllOrders(t.Context(), &c)
-					assert.ErrorIsf(t, err, errAPIResponse, "CancelAllOrders should cancel every %s order with side %s and type %s through the cancel-all endpoint", tc.a, c.Side, c.Type)
+					assert.ErrorIsf(t, err, errAPIResponse, "CancelAllOrders should return the request's error for %s orders with side %s and type %s", tc.a, c.Side, c.Type)
+					exp = append(exp, tc.sent)
 				})
 			}
 		}
-		assert.Len(t, requests(), 12, "CancelAllOrders should send one cancel-all request for each and list nothing")
+		assert.Equal(t, exp, requests(), "CancelAllOrders should send a cancel-all request for each pair and spot or coin-M asset, and list a USDT-M or USDC-M asset's open orders without a pair")
 	})
 
 	t.Run("USDT- and USDC-settled orders of every symbol", func(t *testing.T) {
@@ -4833,55 +4847,61 @@ func TestSpotOrderDetail(t *testing.T) {
 func TestSwapOrderDetail(t *testing.T) {
 	t.Parallel()
 	pair := currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
-	o := &SwapOrderResponse{
-		Symbol: "BTC-USDC", OrderID: 6, Side: SideBuy, PositionSide: PositionSideLong, Type: OrderTypeLimit, OriginalQuantity: 2, Price: 10,
-		ExecutedQuantity: 0.5, AveragePrice: 10, CumulativeQuote: 5, StopPrice: 0, Commission: -0.003779, Status: "PARTIALLY_FILLED",
-		Time: types.Time(time.UnixMilli(1)), UpdateTime: types.Time(time.UnixMilli(2)), ClientOrderID: "c6", Leverage: "20X", PostOnly: true,
-		ClosePosition: true,
-	}
-	d, err := e.swapOrderDetail(o, pair, asset.USDCMarginedFutures)
-	require.NoError(t, err, "swapOrderDetail must not error")
-	assert.Equal(t, order.Detail{
-		TimeInForce: order.PostOnly, ReduceOnly: true, Leverage: 20, Price: 10, Amount: 2, AverageExecutedPrice: 10, ExecutedAmount: 0.5,
-		RemainingAmount: 1.5, Cost: 5, CostAsset: currency.USDC, Fee: 0.003779, FeeAsset: currency.USDC, Exchange: e.Name, OrderID: "6",
-		ClientOrderID: "c6", Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, AssetType: asset.USDCMarginedFutures,
-		Date: time.UnixMilli(1), LastUpdated: time.UnixMilli(2), Pair: pair, SettlementCurrency: currency.USDC,
-	}, d, "swapOrderDetail should convert every value, in the settlement currency and the asset given")
-	trailing := &SwapOrderResponse{OrderID: 7, Type: OrderTypeTrailingStopMarket, Side: SideSell, Status: "NEW", Price: 5, ActivationPrice: 100}
-	d, err = e.swapOrderDetail(trailing, pair, asset.USDCMarginedFutures)
-	require.NoError(t, err, "swapOrderDetail must not error")
-	assert.Zero(t, d.Price, "swapOrderDetail should leave a trailing stop's distance out of its price")
-	assert.Equal(t, 100.0, d.TriggerPrice, "swapOrderDetail should trigger a trailing stop at its activation price")
-	assert.Equal(t, order.TrailingStop, d.Type, "swapOrderDetail should convert a trailing stop")
-	o.Status, o.Type, o.Side, o.Leverage = "ODD", "ODD", "ODD", "highX"
-	_, err = e.swapOrderDetail(o, pair, asset.USDCMarginedFutures)
-	assert.ErrorIs(t, err, order.ErrUnsupportedStatusType, "swapOrderDetail should report a status it cannot convert")
-	assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "swapOrderDetail should report a type it cannot convert")
-	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "swapOrderDetail should report a side it cannot convert")
-	assert.ErrorIs(t, err, errInvalidOrderLeverage, "swapOrderDetail should report a leverage it cannot read")
+	// USDT-M takes a USDC-settled pair too, whose values stay in its own settlement currency
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			o := &SwapOrderResponse{
+				Symbol: "BTC-USDC", OrderID: 6, Side: SideBuy, PositionSide: PositionSideLong, Type: OrderTypeLimit, OriginalQuantity: 2, Price: 10,
+				ExecutedQuantity: 0.5, AveragePrice: 10, CumulativeQuote: 5, StopPrice: 0, Commission: -0.003779, Status: "PARTIALLY_FILLED",
+				Time: types.Time(time.UnixMilli(1)), UpdateTime: types.Time(time.UnixMilli(2)), ClientOrderID: "c6", Leverage: "20X", PostOnly: true,
+				ClosePosition: true,
+			}
+			d, err := e.swapOrderDetail(o, pair, a)
+			require.NoError(t, err, "swapOrderDetail must not error")
+			assert.Equal(t, order.Detail{
+				TimeInForce: order.PostOnly, ReduceOnly: true, Leverage: 20, Price: 10, Amount: 2, AverageExecutedPrice: 10, ExecutedAmount: 0.5,
+				RemainingAmount: 1.5, Cost: 5, CostAsset: currency.USDC, Fee: 0.003779, FeeAsset: currency.USDC, Exchange: e.Name, OrderID: "6",
+				ClientOrderID: "c6", Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, AssetType: a,
+				Date: time.UnixMilli(1), LastUpdated: time.UnixMilli(2), Pair: pair, SettlementCurrency: currency.USDC,
+			}, d, "swapOrderDetail should convert every value, in the settlement currency and the asset given")
+			trailing := &SwapOrderResponse{OrderID: 7, Type: OrderTypeTrailingStopMarket, Side: SideSell, Status: "NEW", Price: 5, ActivationPrice: 100}
+			d, err = e.swapOrderDetail(trailing, pair, a)
+			require.NoError(t, err, "swapOrderDetail must not error")
+			assert.Zero(t, d.Price, "swapOrderDetail should leave a trailing stop's distance out of its price")
+			assert.Equal(t, 100.0, d.TriggerPrice, "swapOrderDetail should trigger a trailing stop at its activation price")
+			assert.Equal(t, order.TrailingStop, d.Type, "swapOrderDetail should convert a trailing stop")
+			o.Status, o.Type, o.Side, o.Leverage = "ODD", "ODD", "ODD", "highX"
+			_, err = e.swapOrderDetail(o, pair, a)
+			assert.ErrorIs(t, err, order.ErrUnsupportedStatusType, "swapOrderDetail should report a status it cannot convert")
+			assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "swapOrderDetail should report a type it cannot convert")
+			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "swapOrderDetail should report a side it cannot convert")
+			assert.ErrorIs(t, err, errInvalidOrderLeverage, "swapOrderDetail should report a leverage it cannot read")
 
-	t.Run("time in force in the order store", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name        string
-			stored, exp order.TimeInForce
-			read        *SwapOrderResponse
-		}{
-			{"FOK stop limit order read back untriggered", order.FillOrKill, order.FillOrKill, &SwapOrderResponse{OrderID: 8, Type: OrderTypeStop, Side: SideSell, Status: "PENDING", OriginalQuantity: 2, Price: 99, StopPrice: 100}},
-			{"IOC limit order read back cancelled", order.ImmediateOrCancel, order.ImmediateOrCancel, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "CANCELLED", OriginalQuantity: 2, Price: 10}},
-			{"FOK limit order read back filled", order.FillOrKill, order.FillOrKill, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "FILLED", OriginalQuantity: 2, ExecutedQuantity: 2, Price: 10}},
-			{"open limit order read back", order.UnknownTIF, order.GoodTillCancel, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "NEW", OriginalQuantity: 2, Price: 10}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run("time in force in the order store", func(t *testing.T) {
 				t.Parallel()
-				read, err := e.swapOrderDetail(tc.read, pair, asset.USDCMarginedFutures)
-				require.NoError(t, err, "swapOrderDetail must not error")
-				stored := &order.Detail{Exchange: e.Name, OrderID: "8", AssetType: asset.USDCMarginedFutures, Pair: pair, TimeInForce: tc.stored}
-				require.NoError(t, stored.UpdateOrderFromDetail(&read), "the order store must take the read")
-				assert.Equal(t, tc.exp, stored.TimeInForce, "the order store should keep a time in force the query cannot tell")
+				for _, tc := range []struct {
+					name        string
+					stored, exp order.TimeInForce
+					read        *SwapOrderResponse
+				}{
+					{"FOK stop limit order read back untriggered", order.FillOrKill, order.FillOrKill, &SwapOrderResponse{OrderID: 8, Type: OrderTypeStop, Side: SideSell, Status: "PENDING", OriginalQuantity: 2, Price: 99, StopPrice: 100}},
+					{"IOC limit order read back cancelled", order.ImmediateOrCancel, order.ImmediateOrCancel, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "CANCELLED", OriginalQuantity: 2, Price: 10}},
+					{"FOK limit order read back filled", order.FillOrKill, order.FillOrKill, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "FILLED", OriginalQuantity: 2, ExecutedQuantity: 2, Price: 10}},
+					{"open limit order read back", order.UnknownTIF, order.GoodTillCancel, &SwapOrderResponse{OrderID: 8, Type: OrderTypeLimit, Side: SideBuy, Status: "NEW", OriginalQuantity: 2, Price: 10}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						t.Parallel()
+						read, err := e.swapOrderDetail(tc.read, pair, a)
+						require.NoError(t, err, "swapOrderDetail must not error")
+						stored := &order.Detail{Exchange: e.Name, OrderID: "8", AssetType: a, Pair: pair, TimeInForce: tc.stored}
+						require.NoError(t, stored.UpdateOrderFromDetail(&read), "the order store must take the read")
+						assert.Equal(t, tc.exp, stored.TimeInForce, "the order store should keep a time in force the query cannot tell")
+					})
+				}
 			})
-		}
-	})
+		})
+	}
 }
 
 func TestCoinMarginedOrderDetail(t *testing.T) {
@@ -5280,6 +5300,19 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, url.Values{"orderId": {"3"}, "pageIndex": {"1"}, "pageSize": {"100"}}, requests()[1].params, "GetOrderHistory should page every symbol's orders from the order ID")
 		_, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType})
 		assert.ErrorIs(t, err, errAPIResponse, "GetOrderHistory should return a request's error")
+	})
+
+	t.Run("USDC-settled error after an empty USDT-settled listing", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/trade/allOrders": {`{"code":0,"data":{"orders":[]}}`, `{"code":100500,"msg":"busy"}`},
+		})
+		_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Pairs: currency.Pairs{testSwapPair, testUSDCMarginedPair}, Side: order.AnySide, Type: order.AnyType})
+		assert.ErrorIs(t, err, errAPIResponse, "GetOrderHistory should return a later settlement currency's error after an empty listing")
+		got := requests()
+		require.Len(t, got, 2, "GetOrderHistory must list each settlement currency after an empty listing")
+		assert.Equal(t, url.Values{"currency": {"USDT"}, "limit": {"1000"}}, got[0].params, "GetOrderHistory should list USDT-settled orders first")
+		assert.Equal(t, url.Values{"currency": {"USDC"}, "limit": {"1000"}}, got[1].params, "GetOrderHistory should list USDC-settled orders after an empty USDT-settled listing")
 	})
 
 	t.Run("every symbol's perpetual orders", func(t *testing.T) {
@@ -5720,6 +5753,7 @@ func TestSwapHistorySettlements(t *testing.T) {
 		exp       []currency.Code
 	}{
 		{"pair", asset.USDTMarginedFutures, testUSDCMarginedPair, currency.Pairs{testUSDCMarginedPair}, []currency.Code{currency.USDC}},
+		{"pair without a delimiter", asset.USDTMarginedFutures, currency.NewPair(currency.BTC, currency.USDC), nil, []currency.Code{currency.USDC}},
 		{"USDT-M without a pair", asset.USDTMarginedFutures, currency.EMPTYPAIR, nil, []currency.Code{currency.USDT}},
 		{"USDC-M without a pair", asset.USDCMarginedFutures, currency.EMPTYPAIR, nil, []currency.Code{currency.USDC}},
 		{"USDT-M with an empty pair", asset.USDTMarginedFutures, currency.EMPTYPAIR, currency.Pairs{currency.EMPTYPAIR}, []currency.Code{currency.USDT}},
@@ -5857,6 +5891,39 @@ func TestSwapOrderHistory(t *testing.T) {
 		assert.Equal(t, url.Values{"currency": {"USDC"}, "orderId": {"9"}, "limit": {"1000"}}, got[2].params, "swapOrderHistory should page USDC-M's USDC-settled orders from the order ID")
 		_, err = ex.swapOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures}, currency.NewBTCUSDT(), 9)
 		assert.ErrorIs(t, err, errAPIResponse, "swapOrderHistory should return a page's error")
+	})
+
+	t.Run("from an order ID in USDT- and USDC-settled pairs", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/trade/allOrders": {
+				wrapperPerpetualHistoryPage(8, perpetualOrderHistoryLimit, "BTC-USDT"),
+				wrapperPerpetualHistoryPage(1007, 2, "BTC-USDT"),
+				wrapperPerpetualHistoryPage(2000, 1, "BTC-USDC"),
+			},
+		})
+		req := &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Pairs: currency.Pairs{testSwapPair, testUSDCMarginedPair}}
+		orders, err := ex.swapOrderHistory(t.Context(), req, currency.EMPTYPAIR, 9)
+		require.NoError(t, err, "swapOrderHistory must not error")
+		orderIDs := make([]string, len(orders))
+		for i := range orders {
+			orderIDs[i] = orders[i].OrderID
+		}
+		exp := make([]string, 0, perpetualOrderHistoryLimit+2)
+		for id := 9; id <= 1009; id++ {
+			exp = append(exp, strconv.Itoa(id))
+		}
+		exp = append(exp, "2001")
+		assert.Equal(t, exp, orderIDs, "swapOrderHistory should collect every order of each settlement currency from the order ID once")
+		got := requests()
+		require.Len(t, got, 3, "swapOrderHistory must page each settlement currency until a page comes back short")
+		for i, params := range []url.Values{
+			{"currency": {"USDT"}, "orderId": {"9"}, "limit": {"1000"}},
+			{"currency": {"USDT"}, "orderId": {"1008"}, "limit": {"1000"}},
+			{"currency": {"USDC"}, "orderId": {"9"}, "limit": {"1000"}},
+		} {
+			assert.Equalf(t, params, got[i].params, "swapOrderHistory should page each settlement currency from the order ID in request %d", i)
+		}
 	})
 }
 

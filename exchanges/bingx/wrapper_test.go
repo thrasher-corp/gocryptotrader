@@ -867,21 +867,27 @@ func TestSpotTickerPrice(t *testing.T) {
 
 func TestSwapTickerPrice(t *testing.T) {
 	t.Parallel()
-	for a, pair := range map[asset.Item]currency.Pair{
-		asset.USDTMarginedFutures: currency.NewBTCUSDT(),
-		asset.USDCMarginedFutures: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter),
+	for _, tc := range []struct {
+		a      asset.Item
+		pair   currency.Pair
+		symbol string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "BTCUSDT"},
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "BTC-USDT"},
+		{asset.USDCMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter), "BTC-USDC"},
+		{asset.USDCMarginedFutures, currency.NewPair(currency.BTC, currency.USDC), "BTC-USDC"},
 	} {
-		t.Run(a.String(), func(t *testing.T) {
+		t.Run(tc.a.String()+" "+tc.pair.String()+" from "+tc.symbol, func(t *testing.T) {
 			t.Parallel()
 			resp := &Swap24HourTickerResponse{
-				Symbol: pair.String(), PriceChange: 0.5, PriceChangePercent: 50, LastPrice: 1.5, LastQuantity: 0.1, HighPrice: 2, LowPrice: 0.5,
+				Symbol: tc.symbol, PriceChange: 0.5, PriceChangePercent: 50, LastPrice: 1.5, LastQuantity: 0.1, HighPrice: 2, LowPrice: 0.5,
 				Volume: 10, QuoteVolume: 15, OpenPrice: 1, OpenTime: types.Time(time.UnixMilli(1)), CloseTime: types.Time(time.UnixMilli(2)),
 				BidPrice: 1.4, BidQuantity: 3, AskPrice: 1.6, AskQuantity: 4,
 			}
 			assert.Equal(t, ticker.Price{
 				Last: 1.5, LastSize: 0.1, High: 2, Low: 0.5, Bid: 1.4, BidSize: 3, Ask: 1.6, AskSize: 4, BaseVolume: 10, QuoteVolume: 15,
-				Open: 1, PercentChange24Hour: 50, Pair: pair, ExchangeName: e.Name, AssetType: a, LastUpdated: time.UnixMilli(2),
-			}, e.swapTickerPrice(resp, pair, a), "swapTickerPrice should convert every field, for the asset given")
+				Open: 1, PercentChange24Hour: 50, Pair: tc.pair, ExchangeName: e.Name, AssetType: tc.a, LastUpdated: time.UnixMilli(2),
+			}, e.swapTickerPrice(resp, tc.pair, tc.a), "swapTickerPrice should convert every field, for the pair and asset given")
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // GetSwapContracts returns the USDT- and USDC-settled perpetual contracts from USDT-M Perp Futures symbols, or the one
@@ -217,7 +218,9 @@ func (e *Exchange) GetSwapTradingRules(ctx context.Context, symbol currency.Pair
 		return nil, err
 	}
 	var resp *SwapTradingRulesResponse
-	return resp, e.SendTimestampedHTTPRequest(ctx, exchange.RestUSDTMargined, "/openApi/swap/v1/tradingRules", params, swapTradingRulesRate, &resp)
+	// Not retried by sendRequest or the requester: BingX blocks Trading Rules for 300 s after a sixth request in 10 s,
+	// and a retry could be that request
+	return resp, e.SendTimestampedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, "/openApi/swap/v1/tradingRules", params, swapTradingRulesRate, &resp)
 }
 
 // GetSwapTradingSchedule returns the trading schedule of one non-crypto (TradFi) perpetual contract or, with an empty

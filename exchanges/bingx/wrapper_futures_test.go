@@ -854,9 +854,10 @@ func TestGetOpenInterest(t *testing.T) {
 			enabled asset.Item
 			pair    currency.Pair
 			routes  map[string][]string
+			amount  float64
 		}{
-			{asset.CoinMarginedFutures, btcUSD, map[string][]string{"GET /openApi/cswap/v1/market/openInterest": {`{"code":0,"data":[{"symbol":"BTC-USD","openInterest":"698.8058"}]}`}}},
-			{asset.USDCMarginedFutures, btcUSDC, map[string][]string{"GET /openApi/swap/v2/quote/openInterest": {`{"code":0,"msg":"","data":{"openInterest":"2943068.2","symbol":"BTC-USDC","time":1797550362922}}`}}},
+			{asset.CoinMarginedFutures, btcUSD, map[string][]string{"GET /openApi/cswap/v1/market/openInterest": {`{"code":0,"data":[{"symbol":"BTC-USD","openInterest":"698.8058"}]}`}}, 698.8058},
+			{asset.USDCMarginedFutures, btcUSDC, map[string][]string{"GET /openApi/swap/v2/quote/openInterest": {`{"code":0,"msg":"","data":{"openInterest":"2943068.2","symbol":"BTC-USDC","time":1797550362922}}`}}, 2943068.2},
 		} {
 			t.Run(tc.enabled.String()+" enabled", func(t *testing.T) {
 				t.Parallel()
@@ -870,6 +871,7 @@ func TestGetOpenInterest(t *testing.T) {
 				require.NoError(t, err, "GetOpenInterest must not error with futures assets disabled")
 				require.Len(t, resp, 1, "GetOpenInterest must return the enabled asset's enabled pair alone")
 				assert.Equal(t, key.NewExchangeAssetPair(ex.Name, tc.enabled, tc.pair), resp[0].Key, "GetOpenInterest should return the enabled asset's enabled pair alone")
+				assert.Equal(t, tc.amount, resp[0].OpenInterest, "GetOpenInterest should return the enabled pair's open interest")
 				got := requests()
 				require.Len(t, got, 1, "GetOpenInterest must request the enabled asset's pair alone")
 				assert.Equalf(t, url.Values{"symbol": {tc.pair.String()}}, got[0].params, "GetOpenInterest should request the enabled %s pair", tc.enabled)

@@ -206,35 +206,52 @@ func (e *Exchange) SendAuthJSONBodyHTTPRequest(ctx context.Context, ePath exchan
 }
 
 // sendRequest sends a request and decodes its response into result. BingX reports errors as a non-zero code beside msg,
-// on an HTTP 200 or an error status, so the body is checked whichever status it came with. A failure before the request
-// was built while ctx is live, such as the rate limiter refusing a wait past ctx's deadline, returns errRequestNotSent,
-// as nothing was sent; the error of an ended ctx is returned as it is, so callers matching it find it alone
+// on an HTTP 200 or an error status, so a body the requester decodes is checked whichever status it came with. A
+// failure before the request was built while ctx is live, such as the rate limiter refusing a wait past ctx's deadline,
+// returns errRequestNotSent, as nothing was sent; once ctx has ended, such a failure is returned as the requester gave
+// it, without errRequestNotSent. BingX refuses some public requests with 100410, too many requests, on an HTTP 200
+// without Retry-After, which the requester's retry policy does not retry, so when the requester returns a public
+// request's 100410 refusal without an error of its own and ctx allows retries, the request is passed to the requester
+// again after its default backoff, while the requester has built it no more than request.DefaultMaxRetryAttempts times,
+// its own retries included; if ctx ends during that wait, the refusal is returned with ctx's error
 func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, auth request.AuthType, result any, newItem func() (*request.Item, error)) error {
 	var raw json.RawMessage
-	var built bool
-	err := e.SendPayload(ctx, f, func() (*request.Item, error) {
-		raw = nil
-		item, err := newItem()
-		if err != nil {
-			return nil, err
+	var built int
+	backoff := request.DefaultBackoff()
+	for {
+		err := e.SendPayload(ctx, f, func() (*request.Item, error) {
+			raw = nil
+			item, err := newItem()
+			if err != nil {
+				return nil, err
+			}
+			built++
+			item.Result = &raw
+			return item, nil
+		}, auth)
+		if err != nil && built == 0 && ctx.Err() == nil {
+			return fmt.Errorf("%w: %w", errRequestNotSent, err)
 		}
-		built = true
-		item.Result = &raw
-		return item, nil
-	}, auth)
-	if err != nil && !built && ctx.Err() == nil {
-		return fmt.Errorf("%w: %w", errRequestNotSent, err)
-	}
-	if apiErr := checkErrorResponse(raw); apiErr != nil {
-		if err != nil {
-			return fmt.Errorf("%w: %w", apiErr, err)
+		if apiErr := checkErrorResponse(raw); apiErr != nil {
+			if err != nil {
+				return fmt.Errorf("%w: %w", apiErr, err)
+			}
+			code, _ := responseCode(raw)
+			if code != 100410 || auth != request.UnauthenticatedRequest || built > request.DefaultMaxRetryAttempts || request.IsRetryNotAllowed(ctx) {
+				return apiErr
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: %w", apiErr, ctx.Err())
+			case <-time.After(backoff(built)):
+			}
+			continue
 		}
-		return apiErr
+		if err != nil {
+			return err
+		}
+		return decodeResponse(raw, result)
 	}
-	if err != nil {
-		return err
-	}
-	return decodeResponse(raw, result)
 }
 
 // cloneParams returns a copy of params a request can add its defaults, timestamp and signature to, so the caller's

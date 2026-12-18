@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -717,6 +718,27 @@ func TestGetSwapTradingRules(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetSwapTradingRules must reject an empty symbol")
 	_, err = new(Exchange).GetSwapTradingRules(t.Context(), currency.NewBTCUSDT())
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "GetSwapTradingRules must return the symbol formatting error")
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"refused request not sent again", http.StatusOK},
+		{"refusal on HTTP 429 not sent again", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v1/tradingRules": {wrapperStatusReply(tc.status, `{"code":100410,"msg":"Too many requests, please retry later","data":{}}`)},
+			})
+			_, err := ex.GetSwapTradingRules(t.Context(), currency.NewBTCUSDT())
+			require.ErrorIs(t, err, errAPIResponse, "GetSwapTradingRules must return the refusal")
+			if tc.status != http.StatusOK {
+				assert.ErrorIs(t, err, request.ErrBadStatus, "GetSwapTradingRules should return the HTTP status error with the refusal")
+			}
+			assert.Len(t, requests(), 1, "GetSwapTradingRules should not send a refused request again")
+		})
+	}
 
 	result, err := e.GetSwapTradingRules(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetSwapTradingRules must not error")

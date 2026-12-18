@@ -461,6 +461,237 @@ func TestSendRequest(t *testing.T) {
 		assert.ErrorIs(t, err, context.Canceled, "sendRequest should return an ended context's error")
 		assert.NotErrorIs(t, err, errRequestNotSent, "sendRequest should return an ended context's error as it is, so callers matching it find it alone")
 	})
+
+	const tooManyRequests = `{"code":100410,"msg":"Too many requests, please retry later","data":{}}`
+	backoff := request.DefaultBackoff()
+	b1, b2, b3 := backoff(1), backoff(2), backoff(3)
+	t.Run("too many requests", func(t *testing.T) {
+		t.Parallel()
+		public := func(ctx context.Context, ex *Exchange, resp any) error {
+			return ex.SendHTTPRequest(ctx, exchange.RestSpot, "/openApi/test", systemTimeRate, resp)
+		}
+		for _, tc := range []struct {
+			name    string
+			refusal string
+			// throttled holds the first and last requests refused on an HTTP 429, which the requester resends itself until
+			// its retries run out
+			throttled [2]int
+			// answered is the request answered, those before it being refused, or 0 to refuse every request the row expects
+			answered int
+			send     func(context.Context, *Exchange, any) error
+			// arrivals holds when each request arrives, from the call's start
+			arrivals     []time.Duration
+			timestamped  bool
+			code         int64
+			requesterErr bool
+			// firstReplyDelay holds back the first reply, so a resend timed from the request's build rather than its reply
+			// arrives early
+			firstReplyDelay   time.Duration
+			secondReply       string
+			secondReplyStatus int
+		}{
+			{name: "public request answered after two refusals", answered: 3, send: public, arrivals: []time.Duration{0, b1, b1 + b2}},
+			{name: "backoff starts when the first refusal arrives", firstReplyDelay: 40 * time.Millisecond, answered: 2, send: public, arrivals: []time.Duration{0, 40*time.Millisecond + b1}},
+			{name: "timestamped public request answered after a refusal", answered: 2, send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return ex.SendTimestampedHTTPRequest(ctx, exchange.RestSpot, "/openApi/test", nil, systemTimeRate, resp)
+			}, arrivals: []time.Duration{0, b1}, timestamped: true},
+			{name: "public request answered on its last resend", answered: 4, send: public, arrivals: []time.Duration{0, b1, b1 + b2, b1 + b2 + b3}},
+			{name: "public request refused every time", send: public, arrivals: []time.Duration{0, b1, b1 + b2, b1 + b2 + b3}, code: 100410},
+			{name: "public request answered after a refusal with a quoted code", refusal: `{"code":"100410","msg":"Too many requests, please retry later","data":{}}`, answered: 2, send: public, arrivals: []time.Duration{0, b1}},
+			{name: "public request refused after the requester's own resends", throttled: [2]int{1, 2}, send: public, arrivals: []time.Duration{0, b1, b1 + b2, b1 + b2 + b3}, code: 100410},
+			{name: "requester crosses the bound before a further refusal", throttled: [2]int{4, 4}, send: public, arrivals: []time.Duration{0, b1, b1 + b2, b1 + b2 + b3, 2*b1 + b2 + b3}, code: 100410},
+			{name: "refusal on HTTP 429 resent by the requester alone", throttled: [2]int{1, 4}, send: public, arrivals: []time.Duration{0, b1, b1 + b2, b1 + b2 + b3}, requesterErr: true},
+			{name: "refusal then HTTP 429 until the requester gives up", throttled: [2]int{2, 5}, send: public, arrivals: []time.Duration{0, b1, 2 * b1, 2*b1 + b2, 2*b1 + b2 + b3}, requesterErr: true},
+			{name: "busy response ends retries after a refusal", secondReply: `{"code":100500,"msg":"System busy","data":{}}`, send: public, arrivals: []time.Duration{0, b1}, code: 100500},
+			{name: "refusal on HTTP 400 ends retries", secondReply: tooManyRequests, secondReplyStatus: http.StatusBadRequest, send: public, arrivals: []time.Duration{0, b1}, code: 100410},
+			{name: "bad status on a resend retains both errors", secondReply: `{"code":104414,"msg":"Invalid parameter","retryable":0}`, secondReplyStatus: http.StatusBadRequest, send: public, arrivals: []time.Duration{0, b1}, code: 104414},
+			{name: "public request with retries not allowed sent once", send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return public(request.WithRetryNotAllowed(ctx), ex, resp)
+			}, arrivals: []time.Duration{0}, code: 100410},
+			{name: "public request with retries and delays not allowed sent once", send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return public(request.WithDelayNotAllowed(request.WithRetryNotAllowed(ctx)), ex, resp)
+			}, arrivals: []time.Duration{0}, code: 100410},
+			{name: "public request with delays not allowed answered after a refusal", answered: 2, send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return public(request.WithDelayNotAllowed(ctx), ex, resp)
+			}, arrivals: []time.Duration{0, b1}},
+			{name: "signed read sent once", send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return ex.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/test", nil, systemTimeRate, resp)
+			}, arrivals: []time.Duration{0}, code: 100410},
+			{name: "signed write sent once", send: func(ctx context.Context, ex *Exchange, resp any) error {
+				return ex.SendAuthJSONBodyHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/test", nil, createSubAccountRate, resp)
+			}, arrivals: []time.Duration{0}, code: 100410},
+			{name: "public request refused as busy sent once", refusal: `{"code":100500,"msg":"System busy","data":{}}`, send: public, arrivals: []time.Duration{0}, code: 100500},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					var mu sync.Mutex
+					var start time.Time
+					var arrivals []time.Duration
+					ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						arrivals = append(arrivals, time.Since(start))
+						n := len(arrivals)
+						mu.Unlock()
+						if tc.timestamped {
+							assert.Equalf(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.URL.Query().Get("timestamp"), "request %d should carry the time it was sent", n)
+						}
+						// A resend loop that never waits stops the bubble's clock, so an extra request is answered to end it
+						if n > len(tc.arrivals) {
+							t.Errorf("sendRequest should stop after %d requests, received request %d at %v", len(tc.arrivals), n, time.Since(start))
+						}
+						if n == tc.answered || n > len(tc.arrivals) {
+							_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"serverTime":1794406598194}}`)
+							return
+						}
+						if n == 1 {
+							time.Sleep(tc.firstReplyDelay)
+						}
+						if n == 2 && tc.secondReply != "" {
+							if tc.secondReplyStatus != 0 {
+								w.WriteHeader(tc.secondReplyStatus)
+							}
+							_, _ = io.WriteString(w, tc.secondReply)
+							return
+						}
+						if n >= tc.throttled[0] && n <= tc.throttled[1] {
+							w.WriteHeader(http.StatusTooManyRequests)
+						}
+						refusal := tooManyRequests
+						if tc.refusal != "" {
+							refusal = tc.refusal
+						}
+						_, _ = io.WriteString(w, refusal)
+					})
+					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+					defer cancel()
+					var resp *SystemTimeResponse
+					mu.Lock()
+					start = time.Now()
+					mu.Unlock()
+					err := tc.send(ctx, ex, &resp)
+					elapsed := time.Since(start)
+					switch {
+					case tc.code != 0:
+						requireAPIErrorCode(t, err, tc.code)
+						assert.ErrorIs(t, err, errAPIResponse, "sendRequest should return the refusal as an API error")
+						if tc.secondReplyStatus != 0 {
+							assert.ErrorIs(t, err, request.ErrBadStatus, "a refused resend should keep its HTTP status error")
+						}
+					case tc.requesterErr:
+						require.Error(t, err, "sendRequest must return the requester's error")
+						// The requester's exhaustion sentinels are private.
+						assert.ErrorContains(t, err, `exceeds maximum retry attempts: status "429 Too Many Requests"`, "sendRequest should return the requester's error for its last HTTP 429")
+						assert.NotErrorIs(t, err, errRequestNotSent, "sendRequest should not report an answered request as unsent")
+						assert.NotErrorIs(t, err, errAPIResponse, "sendRequest should not return a refusal the requester's resends followed")
+					default:
+						require.NoError(t, err, "sendRequest must not error")
+						assert.Equal(t, &SystemTimeResponse{ServerTime: types.Time(time.UnixMilli(1794406598194))}, resp, "sendRequest should decode the answer")
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					assert.Equal(t, tc.arrivals, arrivals, "sendRequest should send each request after the requester's backoff")
+					assert.Equal(t, tc.arrivals[len(tc.arrivals)-1], elapsed, "sendRequest should return on the last reply")
+				})
+			})
+		}
+	})
+
+	t.Run("deadline during a backoff", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = io.WriteString(w, tooManyRequests)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), b1/2)
+			defer cancel()
+			start := time.Now()
+			var resp *SystemTimeResponse
+			err := ex.SendHTTPRequest(ctx, exchange.RestSpot, "/openApi/test", systemTimeRate, &resp)
+			assert.Equal(t, b1/2, time.Since(start), "sendRequest should return once the deadline passes during a backoff")
+			requireAPIErrorCode(t, err, 100410)
+			assert.ErrorIs(t, err, errAPIResponse, "sendRequest should return the refusal as an API error")
+			assert.ErrorIs(t, err, context.DeadlineExceeded, "sendRequest should return the deadline's error with the refusal")
+			assert.Equal(t, int32(1), requests.Load(), "sendRequest should not send a refused request again after its deadline")
+		})
+	})
+
+	t.Run("context ended before a refused public request is sent again", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = io.WriteString(w, tooManyRequests)
+			}))
+			ctx, cancelCause := context.WithCancelCause(t.Context())
+			cancel := func() { cancelCause(errors.New("caller stopped")) }
+			defer cancel()
+			ex := new(Exchange)
+			var err error
+			ex.Requester, err = request.New(t.Name(), &http.Client{Transport: cancelAfterReply{RoundTripper: server.Client().Transport, cancel: cancel}})
+			require.NoError(t, err, "request.New must not error")
+			start := time.Now()
+			err = ex.sendRequest(ctx, systemTimeRate, request.UnauthenticatedRequest, nil, func() (*request.Item, error) {
+				return &request.Item{Method: http.MethodGet, Path: server.URL + "/openApi/test"}, nil
+			})
+			assert.Zero(t, time.Since(start), "sendRequest should not wait to resend once its context has ended")
+			requireAPIErrorCode(t, err, 100410)
+			assert.ErrorIs(t, err, errAPIResponse, "sendRequest should return the refusal as an API error")
+			assert.ErrorIs(t, err, context.Canceled, "sendRequest should return the ended context's error with the refusal")
+			assert.Equal(t, int32(1), requests.Load(), "sendRequest should not send a refused request again once its context has ended")
+		})
+	})
+
+	t.Run("rate limiter refusing a resend", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = io.WriteString(w, tooManyRequests)
+			}))
+			ex := new(Exchange)
+			var err error
+			ex.Requester, err = request.New(t.Name(), server.Client(), request.WithLimiter(request.RateLimitDefinitions{systemTimeRate: request.NewRateLimitWithWeight(time.Hour, 1, 1)}))
+			require.NoError(t, err, "request.New must not error")
+			err = ex.sendRequest(request.WithDelayNotAllowed(t.Context()), systemTimeRate, request.UnauthenticatedRequest, nil, func() (*request.Item, error) {
+				return &request.Item{Method: http.MethodGet, Path: server.URL + "/openApi/test"}, nil
+			})
+			requireAPIErrorCode(t, err, 100410)
+			assert.ErrorIs(t, err, errAPIResponse, "sendRequest should return the refusal as an API error")
+			assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "sendRequest should return the rate limiter's refusal of the resend")
+			assert.NotErrorIs(t, err, errRequestNotSent, "sendRequest should not report a request it sent as not sent")
+			assert.Equal(t, int32(1), requests.Load(), "sendRequest should send nothing the rate limiter refused")
+		})
+	})
+}
+
+// cancelAfterReply is a transport whose replies cancel a context once the requester has read and closed them, so the
+// context ends after the refusal arrives and before sendRequest waits to send it again
+type cancelAfterReply struct {
+	http.RoundTripper
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(r)
+	if err == nil {
+		resp.Body = cancellingBody{ReadCloser: resp.Body, cancel: c.cancel}
+	}
+	return resp, err
+}
+
+type cancellingBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancellingBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // TestTimedOutRequestRetries checks that a write BingX may already have carried out is not sent again after its reply
