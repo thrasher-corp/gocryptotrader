@@ -75,3 +75,6 @@ type (
 	// an empty message for trailing data
 	SyntaxError = jsonv1.SyntaxError
 )
+
+// Null is the JSON null literal
+const Null = "null"

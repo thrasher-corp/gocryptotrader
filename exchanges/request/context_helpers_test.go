@@ -149,7 +149,24 @@ func TestWithHeaders(t *testing.T) {
 
 func TestWithRetryNotAllowed(t *testing.T) {
 	t.Parallel()
-	assert.True(t, hasRetryNotAllowed(WithRetryNotAllowed(t.Context())))
-	assert.False(t, hasRetryNotAllowed(t.Context()))
-	assert.False(t, hasRetryNotAllowed(WithDelayNotAllowed(WithVerbose(t.Context()))))
+	assert.True(t, IsRetryNotAllowed(WithRetryNotAllowed(t.Context())), "WithRetryNotAllowed should mark the context as forbidding retries")
+}
+
+func TestIsRetryNotAllowed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ctx  func(context.Context) context.Context
+		exp  bool
+	}{
+		{name: "retries not allowed", ctx: WithRetryNotAllowed, exp: true},
+		{name: "retries and delays not allowed", ctx: func(ctx context.Context) context.Context { return WithRetryNotAllowed(WithDelayNotAllowed(ctx)) }, exp: true},
+		{name: "no values", ctx: func(ctx context.Context) context.Context { return ctx }},
+		{name: "other values", ctx: func(ctx context.Context) context.Context { return WithDelayNotAllowed(WithVerbose(ctx)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, IsRetryNotAllowed(tc.ctx(t.Context())), "IsRetryNotAllowed should report whether the context forbids retries")
+		})
+	}
 }

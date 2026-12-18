@@ -231,7 +231,9 @@ func WithRetryNotAllowed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, retryNotAllowedKey{}, struct{}{})
 }
 
-func hasRetryNotAllowed(ctx context.Context) bool {
+// IsRetryNotAllowed reports whether ctx carries the value WithRetryNotAllowed adds, for callers that send a request
+// again themselves
+func IsRetryNotAllowed(ctx context.Context) bool {
 	_, ok := ctx.Value(retryNotAllowedKey{}).(struct{})
 	return ok
 }
