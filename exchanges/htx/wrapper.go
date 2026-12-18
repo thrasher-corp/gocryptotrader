@@ -247,6 +247,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		}
 		setup := &websocket.ConnectionSetup{
 			URL:                      runningURL,
+			PeerHeartbeatInterval:    5 * time.Second, // HTX market data and derivatives notifications
 			RateLimit:                request.NewWeightedRateLimitByDuration(rateLimitDuration),
 			ResponseCheckTimeout:     exch.WebsocketResponseCheckTimeout,
 			ResponseMaxLimit:         exch.WebsocketResponseMaxLimit,
@@ -266,6 +267,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		if ws.private {
 			if ws.asset == asset.Spot {
 				setup.Authenticate = e.wsLogin
+				setup.PeerHeartbeatInterval = 20 * time.Second
 			} else {
 				setup.Authenticate = e.wsFuturesLogin
 			}
@@ -274,6 +276,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			// A logical subscription lets asset changes close and recreate the
 			// request-only socket without sending a market subscription to HTX.
 			setup.SubscriptionsNotRequired = false
+			setup.PeerHeartbeatInterval = 0
 			setup.Authenticated = true
 			setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
 				if err := e.CurrencyPairs.IsAssetEnabled(asset.USDTMarginedFutures); err != nil {

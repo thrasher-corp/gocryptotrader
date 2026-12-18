@@ -132,9 +132,10 @@ func (e *Exchange) WsConnect(ctx context.Context, conn websocket.Connection) err
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		Delay:       time.Millisecond * time.Duration(instances.InstanceServers[0].PingInterval),
-		Message:     []byte(`{"type":"ping"}`),
-		MessageType: gws.TextMessage,
+		ExpectsResponse: true,
+		Delay:           time.Millisecond * time.Duration(instances.InstanceServers[0].PingInterval),
+		Message:         []byte(`{"type":"ping"}`),
+		MessageType:     gws.TextMessage,
 	})
 	return nil
 }
@@ -873,6 +874,12 @@ func (e *Exchange) processSpotOrderbookWithDepth(ctx context.Context, respData [
 		// A subscribed pair outside the enabled lists has always been booked as spot.
 		assets = []asset.Item{asset.Spot}
 	}
+	e.spotDepthMu.Lock()
+	defer e.spotDepthMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.spotDepth[spotDepthFeed{marketOrderbookChannel, instrument}] = ctx.Done()
 	// Each asset gets its own level slices to prevent sharing mutable state.
 	for _, a := range assets {
 		if err := e.wsOBUpdateMgr.ProcessOrderbookUpdate(ctx, resp.Result.SequenceStart, &orderbook.Update{
@@ -892,9 +899,27 @@ func (e *Exchange) processSpotOrderbookWithDepth(ctx context.Context, respData [
 
 // processOrderbook processes orderbook data for a specific symbol.
 func (e *Exchange) processOrderbook(ctx context.Context, respData []byte, symbol, topic string) error {
-	var resp Level2Depth5Or20
-	if err := json.Unmarshal(respData, &resp); err != nil {
-		return err
+	var asks, bids orderbook.Levels
+	var lastUpdatedTime time.Time
+	if topic == marketOrderbookDepth1Channel {
+		var resp wsLevel1
+		if err := json.Unmarshal(respData, &resp); err != nil {
+			return err
+		}
+		if len(resp.Asks) != 2 || len(resp.Bids) != 2 {
+			return common.ErrMalformedData
+		}
+		asks = orderbook.Levels{{Price: resp.Asks[0].Float64(), Amount: resp.Asks[1].Float64()}}
+		bids = orderbook.Levels{{Price: resp.Bids[0].Float64(), Amount: resp.Bids[1].Float64()}}
+		lastUpdatedTime = resp.Timestamp.Time()
+	} else {
+		var resp Level2Depth5Or20
+		if err := json.Unmarshal(respData, &resp); err != nil {
+			return err
+		}
+		asks = mergeRoundedOrderbookLevels(resp.Asks.Levels())
+		bids = mergeRoundedOrderbookLevels(resp.Bids.Levels())
+		lastUpdatedTime = resp.Timestamp.Time()
 	}
 
 	pair, err := currency.NewPairFromString(symbol)
@@ -907,24 +932,55 @@ func (e *Exchange) processOrderbook(ctx context.Context, respData []byte, symbol
 		return err
 	}
 
-	lastUpdatedTime := resp.Timestamp.Time()
 	if lastUpdatedTime.IsZero() {
 		lastUpdatedTime = time.Now()
 	}
-	asks := mergeRoundedOrderbookLevels(resp.Asks.Levels())
-	bids := mergeRoundedOrderbookLevels(resp.Bids.Levels())
+	// A push can precede its subscription acknowledgement. Once a deeper feed
+	// starts, keep level 1 from replacing its snapshot or resetting its sequence
+	// until that feed unsubscribes or its socket retires. Hold the lock through
+	// each load so another socket cannot take over the book mid-write.
+	e.spotDepthMu.Lock()
+	defer e.spotDepthMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var incrementalActive bool
+	if topic == marketOrderbookDepth1Channel {
+		for _, channel := range []string{marketOrderbookChannel, marketOrderbookDepth5Channel, marketOrderbookDepth50Channel} {
+			feed := spotDepthFeed{channel, symbol}
+			if done, ok := e.spotDepth[feed]; ok {
+				select {
+				case <-done:
+					delete(e.spotDepth, feed)
+				default:
+					if channel != marketOrderbookChannel {
+						return nil
+					}
+					incrementalActive = true
+				}
+			}
+		}
+	}
 	for x := range assets {
-		err = e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
+		book := &orderbook.Book{
 			Exchange:    e.Name,
 			Asks:        asks,
 			Bids:        bids,
 			Pair:        pair,
 			Asset:       assets[x],
 			LastUpdated: lastUpdatedTime,
-		})
+		}
+		if topic == marketOrderbookDepth1Channel {
+			err = e.wsOBUpdateMgr.LoadFallbackSnapshot(ctx, book, incrementalActive)
+		} else {
+			err = e.Websocket.Orderbook.LoadSnapshot(ctx, book)
+		}
 		if err != nil {
 			return err
 		}
+	}
+	if topic != marketOrderbookDepth1Channel {
+		e.spotDepth[spotDepthFeed{topic, symbol}] = ctx.Done()
 	}
 	return nil
 }
@@ -1016,6 +1072,14 @@ func (e *Exchange) manageSubscriptions(ctx context.Context, conn websocket.Conne
 		case "ack":
 			if operation == "unsubscribe" {
 				err = e.Websocket.RemoveSubscriptions(conn, *assoc...)
+				if err == nil {
+					channel, symbols, _ := strings.Cut(req.Topic, ":")
+					e.spotDepthMu.Lock()
+					for symbol := range strings.SplitSeq(symbols, ",") {
+						delete(e.spotDepth, spotDepthFeed{channel, symbol})
+					}
+					e.spotDepthMu.Unlock()
+				}
 			} else {
 				err = e.Websocket.AddSuccessfulSubscriptions(conn, *assoc...)
 				if e.Verbose {
@@ -1076,7 +1140,7 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 	// Depth channels reload the whole book on every push, which would clobber a realtime book for the same pair, so
 	// the realtime upgrade leaves pairs an explicit depth channel already feeds to that channel. Symbols are matched as
 	// the depth topic spells them, so a topic KuCoin will not serve, such as a config-format pair or a candle suffix,
-	// keeps its realtime feed. Level 1 is left out: its best bid and ask never decode as a book.
+	// keeps its realtime feed. A level 1 subscription only requests the best bid and ask.
 	depthFed := make(map[bool]map[string]struct{}, 2)
 	depthTopics := make(map[string]struct{})
 	for _, s := range subs {

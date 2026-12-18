@@ -396,7 +396,7 @@ func TestWebsocketConnect(t *testing.T) {
 		conn := &recordingConnection{}
 		require.NoError(t, e.wsConnect(t.Context(), conn), "wsConnect must not error")
 		assert.Equal(t, 1, conn.dialled, "wsConnect should dial the connection")
-		exp := &websocket.PingHandler{MessageType: gws.TextMessage, Message: []byte(`{"action":"ping","ping":"gct"}`), Delay: wsPingDelay}
+		exp := &websocket.PingHandler{ExpectsResponse: true, MessageType: gws.TextMessage, Message: []byte(`{"action":"ping","ping":"gct"}`), Delay: wsPingDelay}
 		assert.Equal(t, exp, conn.pingHandler, "wsConnect should ping the connection")
 	})
 	t.Run("failed dial", func(t *testing.T) {

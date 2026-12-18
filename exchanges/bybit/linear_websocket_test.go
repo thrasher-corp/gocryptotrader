@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -55,6 +56,9 @@ func TestLinearSubscribe(t *testing.T) {
 
 	err = e.LinearSubscribe(t.Context(), &FixtureConnection{}, asset.USDTMarginedFutures, subs)
 	require.NoError(t, err, "LinearSubscribe must not error")
+	for _, s := range subs {
+		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed once acknowledged", s)
+	}
 }
 
 func TestLinearUnsubscribe(t *testing.T) {

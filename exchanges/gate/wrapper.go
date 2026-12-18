@@ -225,7 +225,18 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		FillsFeed:                    e.Features.Enabled.FillsFeed,
 		TradeFeed:                    e.Features.Enabled.TradeFeed,
 		UseMultiConnectionManagement: true,
-		RateLimitDefinitions:         packageRateLimits,
+		OrderbookChannels: map[string]asset.Items{
+			spotOrderbookTickerChannel:    nil,
+			spotOrderbookUpdateChannel:    nil,
+			spotOrderbookV2:               nil,
+			futuresOrderbookChannel:       nil,
+			futuresOrderbookUpdateChannel: nil,
+			futuresOrderbookV2:            nil,
+			optionsOrderbookChannel:       nil,
+			optionsOrderbookUpdateChannel: nil,
+			spotOrderbookChannel:          standardMarginAssetTypes,
+		},
+		RateLimitDefinitions: packageRateLimits,
 	}); err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -690,7 +691,7 @@ func TestGenerateRealtimeOrderbooksLeavesDepthFedPairs(t *testing.T) {
 	}
 }
 
-func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
+func TestGenerateRealtimeOrderbooksKeepsRequestedRealtimePairs(t *testing.T) {
 	t.Parallel()
 	configFormat, err := currency.NewPairFromString("XBT_USDCM")
 	require.NoError(t, err, "config-format futures pair must parse")
@@ -714,7 +715,7 @@ func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
 			require.NoError(t, err, "generateSubscriptions must not error")
 			assert.True(t, slices.ContainsFunc(subs, func(sub *subscription.Subscription) bool {
 				return sub.QualifiedChannel == test.topic
-			}), "a depth topic that cannot feed the book should not displace its realtime feed")
+			}), "the requested realtime feed should remain subscribed")
 		})
 	}
 }
@@ -1221,6 +1222,88 @@ func TestCheckSubscriptionsOverlappingCoverage(t *testing.T) {
 func TestProcessOrderbook(t *testing.T) {
 	t.Parallel()
 
+	for _, tc := range []struct {
+		name          string
+		channel       string
+		topic         string
+		authenticated bool
+	}{
+		{name: "public orderbook", channel: subscription.OrderbookChannel, topic: marketOrderbookDepth5Channel},
+		{name: "explicit depth 50", channel: marketOrderbookDepth50Channel, topic: marketOrderbookDepth50Channel, authenticated: true},
+	} {
+		t.Run("level 1 alongside "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ku := testInstance(t)
+			ku.Name = t.Name()
+			ku.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			pair := currency.NewPairWithDelimiter("ETH", "BTC", "-")
+			ku.Features.Subscriptions = subscription.List{
+				{Channel: marketOrderbookDepth1Channel, Asset: asset.Spot},
+				{Channel: tc.channel, Asset: asset.Margin, Pairs: currency.Pairs{pair}},
+			}
+			subs, err := ku.generateSubscriptions(t.Context())
+			require.NoError(t, err, "both requested subscriptions must expand")
+			require.Contains(t, subs.QualifiedChannels(), marketOrderbookDepth1Channel+":ETH-BTC", "the level 1 feed must remain subscribed")
+			require.Contains(t, subs.QualifiedChannels(), tc.topic+":ETH-BTC", "the depth feed must remain subscribed")
+			conn := &ConnectionFixture{messageResponse: `{"type":"ack"}`}
+			require.NoError(t, ku.Subscribe(t.Context(), conn, subs), "both subscriptions must be acknowledged")
+			depth := []byte(`{"asks":[["12","3"],["13","4"]],"bids":[["10","5"],["9","6"]],"timestamp":1729816058766}`)
+			best := []byte(`{"asks":["13","4"],"bids":["10","7"],"timestamp":1729816058767}`)
+			require.NoError(t, ku.processOrderbook(t.Context(), depth, "ETH-BTC", tc.topic), "depth snapshot must load")
+			retired, retire := context.WithCancel(t.Context())
+			retire()
+			require.ErrorIs(t, ku.processOrderbook(retired, depth, "ETH-BTC", tc.topic), context.Canceled, "a retired socket must not reclaim the depth feed")
+			require.NoError(t, ku.processOrderbook(t.Context(), best, "ETH-BTC", marketOrderbookDepth1Channel), "level 1 must decode alongside the depth feed")
+			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+				book, err := ku.Websocket.Orderbook.GetOrderbook(pair, a)
+				require.NoErrorf(t, err, "the %s book must be available", a)
+				assert.Len(t, book.Asks, 2, "level 1 should preserve all asks")
+				assert.Len(t, book.Bids, 2, "level 1 should preserve all bids")
+				assert.Equal(t, time.UnixMilli(1729816058766), book.LastUpdated, "level 1 should preserve the depth timestamp")
+			}
+			require.NoError(t, ku.processOrderbook(t.Context(), best, "BTC-USDT", marketOrderbookDepth1Channel), "level 1 must load for another pair")
+			_, err = ku.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSDT(), asset.Spot)
+			require.NoError(t, err, "the unrelated spot book must be available")
+			deeper := slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.Channel == marketOrderbookDepth1Channel })
+			require.NoError(t, ku.Unsubscribe(t.Context(), conn, deeper), "depth unsubscribe must succeed")
+			require.NoError(t, ku.processOrderbook(t.Context(), best, "ETH-BTC", marketOrderbookDepth1Channel), "the remaining level 1 feed must resume")
+			book, err := ku.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+			require.NoError(t, err, "the level 1 book must be available")
+			assert.Equal(t, orderbook.Levels{{Price: 10, Amount: 7}}, book.Bids, "level 1 should take over after the depth feed ends")
+		})
+	}
+
+	t.Run("level 1", func(t *testing.T) {
+		t.Parallel()
+		ku := testInstance(t)
+		ku.Name = t.Name()
+		ku.Features.Subscriptions = subscription.List{{Enabled: true, Channel: marketOrderbookDepth1Channel, Asset: asset.Spot}}
+		subs, err := ku.generateSubscriptions(t.Context())
+		require.NoError(t, err, "level 1 subscriptions must expand")
+		require.True(t, slices.ContainsFunc(subs, func(s *subscription.Subscription) bool {
+			return s.QualifiedChannel == "/spotMarket/level1:BTC-USDT"
+		}), "a standalone level 1 subscription must generate the spot topic")
+
+		msg := []byte(`{"topic":"/spotMarket/level1:BTC-USDT","type":"message","subject":"level1","data":{"asks":["68145.8","0.51987471"],"bids":["68145.7","1.29267802"],"timestamp":1729816058766}}`)
+		require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "the level 1 push must load a snapshot")
+		book, err := ku.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSDT(), asset.Spot)
+		require.NoError(t, err, "the spot book must be available")
+		assert.Equal(t, orderbook.Levels{{Price: 68145.8, Amount: 0.51987471}}, book.Asks, "the book should contain the best ask")
+		assert.Equal(t, orderbook.Levels{{Price: 68145.7, Amount: 1.29267802}}, book.Bids, "the book should contain the best bid")
+		assert.Equal(t, time.UnixMilli(1729816058766), book.LastUpdated, "the book should use the exchange timestamp")
+	})
+
+	for _, tc := range []struct{ name, data string }{
+		{"incomplete level 1 ask", `{"asks":["2"],"bids":["1","4"]}`},
+		{"incomplete level 1 bid", `{"asks":["2","3"],"bids":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := testInstance(t).processOrderbook(t.Context(), []byte(tc.data), "BTC-USDT", marketOrderbookDepth1Channel)
+			require.ErrorIs(t, err, common.ErrMalformedData, "incomplete levels must be rejected")
+		})
+	}
+
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 		ku := testInstance(t)
@@ -1323,6 +1406,63 @@ func TestProcessOrderbook(t *testing.T) {
 
 func TestProcessSpotOrderbookWithDepth(t *testing.T) {
 	t.Parallel()
+	for _, scenario := range []string{"unsubscribe", "retire", "fetch failure"} {
+		t.Run("level 1 survives a pending realtime seed on "+scenario, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ku := testInstance(t)
+				ku.Name = t.Name()
+				pair := currency.NewBTCUSDT()
+				release := make(chan struct{})
+				ku.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+					FetchDeadline: time.Second,
+					FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
+						select {
+						case <-release:
+						case <-time.After(time.Second):
+							return nil, context.DeadlineExceeded
+						}
+						if scenario == "fetch failure" {
+							return nil, context.DeadlineExceeded
+						}
+						return &orderbook.Book{
+							Exchange: ku.Name, Pair: p, Asset: a, LastUpdateID: 100, LastUpdated: time.UnixMilli(1663747970272),
+							Bids: orderbook.Levels{{Price: 10, Amount: 1}}, Asks: orderbook.Levels{{Price: 14, Amount: 1}},
+						}, nil
+					},
+					CheckPendingUpdate: checkPendingUpdate,
+					Orderbook:          &ku.Websocket.Orderbook,
+				})
+				depth := subscription.List{{Channel: marketOrderbookChannel, QualifiedChannel: marketOrderbookChannel + ":BTC-USDT", Asset: asset.Spot, Pairs: currency.Pairs{pair}}}
+				conn := &ConnectionFixture{messageResponse: `{"type":"ack"}`}
+				require.NoError(t, ku.Subscribe(t.Context(), conn, depth), "depth subscription must succeed")
+				ctx, retire := context.WithCancel(t.Context())
+				defer retire()
+				delta := []byte(`{"data":{"changes":{"bids":[["11","3","101"]]},"sequenceStart":101,"sequenceEnd":101,"time":1663747970273}}`)
+				require.NoError(t, ku.processSpotOrderbookWithDepth(ctx, delta, "BTC-USDT"), "the delta must start a sync")
+				synctest.Wait()
+				switch scenario {
+				case "unsubscribe":
+					require.NoError(t, ku.Unsubscribe(t.Context(), conn, depth), "the realtime unsubscribe must succeed")
+				case "retire":
+					retire()
+				case "fetch failure":
+					close(release)
+					synctest.Wait()
+				}
+				best := []byte(`{"asks":["13","4"],"bids":["12","2"],"timestamp":1663747970274}`)
+				require.NoError(t, ku.processOrderbook(t.Context(), best, "BTC-USDT", marketOrderbookDepth1Channel), "the level 1 update must succeed")
+				if scenario != "fetch failure" {
+					close(release)
+					synctest.Wait()
+				}
+				book, err := ku.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+				require.NoError(t, err, "a live level 1 book must be available")
+				assert.Equal(t, orderbook.Levels{{Price: 12, Amount: 2}}, book.Bids, "the latest level 1 bid should survive the abandoned seed")
+			})
+		})
+	}
+
 	newUpdateManager := func(ku *Exchange) *orderbookmanager.UpdateManager {
 		return orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
 			FetchDelay:    0,
@@ -1338,6 +1478,52 @@ func TestProcessSpotOrderbookWithDepth(t *testing.T) {
 			Orderbook:          &ku.Websocket.Orderbook,
 		})
 	}
+
+	t.Run("level 1 preserves realtime sequence until the socket retires", func(t *testing.T) {
+		t.Parallel()
+		ku := testInstance(t)
+		ku.Name = t.Name()
+		ku.wsOBUpdateMgr = newUpdateManager(ku)
+		ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ku.Features.Subscriptions = subscription.List{
+			{Channel: subscription.OrderbookChannel, Asset: asset.All},
+			{Channel: marketOrderbookDepth1Channel, Asset: asset.Spot},
+		}
+		subs, err := ku.generateSubscriptions(t.Context())
+		require.NoError(t, err, "both requested subscriptions must expand")
+		require.Contains(t, subs.QualifiedChannels(), marketOrderbookDepth1Channel+":BTC-USDT", "level 1 must remain subscribed")
+		require.Contains(t, subs.QualifiedChannels(), marketOrderbookChannel+":BTC-USDT", "the realtime feed must remain subscribed")
+		ctx, retire := context.WithCancel(t.Context())
+		defer retire()
+		update := func(id int64) {
+			t.Helper()
+			msg := fmt.Appendf(nil, `{"type":"message","topic":"/market/level2:BTC-USDT","data":{"changes":{"bids":[["18891.9","1","%d"]]},"sequenceEnd":%d,"sequenceStart":%d,"time":1663747970273}}`, id, id, id)
+			require.NoError(t, ku.wsHandleData(ctx, nil, msg), "realtime update must succeed")
+		}
+		pair := currency.NewBTCUSDT()
+		update(14103844)
+		require.Eventually(t, func() bool {
+			id, err := ku.Websocket.Orderbook.LastUpdateID(pair, asset.Spot)
+			return err == nil && id == 14103844
+		}, time.Second, time.Millisecond*10, "the first realtime update must sync")
+		retired, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, ku.processSpotOrderbookWithDepth(retired, []byte(`{"data":{"sequenceStart":14103844,"sequenceEnd":14103844}}`), "BTC-USDT"), context.Canceled, "a late delta must not reclaim the realtime feed")
+		best := []byte(`{"type":"message","topic":"/spotMarket/level1:BTC-USDT","data":{"asks":["18910","2"],"bids":["18895","3"],"timestamp":1663747970274}}`)
+		require.NoError(t, ku.wsHandleData(t.Context(), nil, best), "the level 1 push must decode")
+		id, err := ku.Websocket.Orderbook.LastUpdateID(pair, asset.Spot)
+		require.NoError(t, err, "the realtime book must remain available")
+		require.Equal(t, int64(14103844), id, "the realtime sequence must survive a level 1 push")
+		update(14103845)
+		id, err = ku.Websocket.Orderbook.LastUpdateID(pair, asset.Spot)
+		require.NoError(t, err, "the next delta must apply without a resync")
+		assert.Equal(t, int64(14103845), id, "the sequence should advance")
+		retire()
+		require.NoError(t, ku.wsHandleData(t.Context(), nil, best), "level 1 must resume after retirement")
+		book, err := ku.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+		require.NoError(t, err, "the remaining feed must provide a book")
+		assert.Equal(t, orderbook.Levels{{Price: 18895, Amount: 3}}, book.Bids, "level 1 should take over after the realtime socket retires")
+	})
 
 	t.Run("spot_and_margin", func(t *testing.T) {
 		t.Parallel()

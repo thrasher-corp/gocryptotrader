@@ -428,7 +428,11 @@ func (e *Exchange) fetchOrderTotals(ctx context.Context, closed *order.Detail, e
 	e.orderTotalFetches.Go(func() {
 		e.orderTotalFetchMu.Lock()
 		defer e.orderTotalFetchMu.Unlock()
-		fetched, err := e.GetOrderInfo(ctx, closed.OrderID, closed.Pair, closed.AssetType)
+		// A closed order still needs its totals after its socket retires. Give each read its own
+		// request deadline once it reaches the front of the queue.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.Config.HTTPTimeout)
+		defer cancel()
+		fetched, err := e.GetOrderInfo(readCtx, closed.OrderID, closed.Pair, closed.AssetType)
 		if err != nil {
 			log.Errorf(log.WebsocketMgr, "%s unable to fetch the totals of closed order %s: %v", e.Name, closed.OrderID, err)
 			return
@@ -474,7 +478,7 @@ func (e *Exchange) fetchOrderTotals(ctx context.Context, closed *order.Detail, e
 		d.CostAsset = fetched.CostAsset
 		d.AverageExecutedPrice = fetched.AverageExecutedPrice
 		d.Trades = nil
-		if err := e.Websocket.DataHandler.Send(ctx, &d); err != nil {
+		if err := e.Websocket.DataHandler.Send(readCtx, &d); err != nil {
 			log.Errorf(log.WebsocketMgr, "%s unable to relay the totals of closed order %s: %v", e.Name, closed.OrderID, err)
 		}
 	})

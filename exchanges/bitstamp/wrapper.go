@@ -206,6 +206,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,
 		UseMultiConnectionManagement:           true,
+		OrderbookChannels:                      map[string]asset.Items{channelDetailOrderbook: nil},
 		MaxWebsocketSubscriptionsPerConnection: maxSubscriptionsPerConnection,
 	})
 	if err != nil {

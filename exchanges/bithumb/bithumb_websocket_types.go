@@ -78,7 +78,8 @@ type WsSubscribe struct {
 }
 
 // orderbookManager defines a way of managing and maintaining synchronisation
-// across connections and assets.
+// across connections and assets. Callers hold the lock across each complete
+// update so a reconnect cannot reset state halfway through a batch.
 type orderbookManager struct {
 	state map[currency.Code]map[currency.Code]map[asset.Item]*update
 	sync.Mutex
