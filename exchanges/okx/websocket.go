@@ -511,6 +511,10 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, connection string, 
 	if err := e.checkWebsocketLogin(ctx, conn); err != nil {
 		return err
 	}
+	// GetConnection can wait behind a subscription flush awaiting OKX's replies
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id := e.MessageID()
 	incoming, err := conn.SendMessageReturnResponse(ctx, epl, id, &WebsocketOperationRequest{ID: id, Operation: operation, Arguments: payload})
 	if err != nil {
@@ -845,6 +849,14 @@ func (r *subscriptionRequests) unansweredArguments(conn websocket.Connection) ma
 	return maps.Clone(r.unanswered[conn])
 }
 
+// unansweredConnections returns the connections recorded with arguments whose
+// last unsubscribe request on them OKX left unanswered
+func (r *subscriptionRequests) unansweredConnections() []websocket.Connection {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.unanswered))
+}
+
 // request counts the order book arguments of subscriptions being subscribed
 // until they are released
 func (r *subscriptionRequests) request(arguments []string) {
@@ -974,6 +986,77 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 	return errs
 }
 
+// subscribeAgain sends subscribe requests on conn, in its turn, for the
+// subscriptions both stores hold which choose returns once the turn is taken,
+// as OKX may have ended their feed on conn while they stay tracked, and marks
+// those OKX acknowledges subscribed which both stores still hold. Each request
+// sends every argument its subscriptions have, even one conn keeps subscribed
+// for another subscription, so OKX pushes their channel afresh. Each is built
+// when chosen, from the subscriptions choose then returns which no earlier
+// request carried, and carries every one of them having an argument it sends,
+// so a refused or unanswered argument is not sent again for another of them
+// and a subscription whose channel OKX ends meanwhile is left untracked, as
+// endChannelSubscriptions leaves it. A spot or margin subscription OKX
+// acknowledges to an order book channel whose pushes are relayed alone takes
+// its equivalent asset's book, as handleSubscription gives it. It returns the
+// subscriptions its requests carried.
+func (e *Exchange) subscribeAgain(ctx context.Context, conn websocket.Connection, choose func() subscription.List) (subscription.List, error) {
+	endTurn, err := e.subscriptionTurns.begin(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer endTurn()
+	var carried subscription.List
+	outcomes := make(map[SubscriptionArgument]bool)
+	var errs error
+	for {
+		if err := ctx.Err(); err != nil {
+			return carried, common.AppendError(errs, err)
+		}
+		subs := slices.DeleteFunc(choose(), func(s *subscription.Subscription) bool {
+			return slices.Contains(carried, s)
+		})
+		if len(subs) == 0 {
+			return carried, errs
+		}
+		// A nil connection keeps no argument subscribed, so each is sent
+		requests, err := e.chunkRequests(nil, subs, operationSubscribe)
+		if err != nil {
+			return carried, common.AppendError(errs, err)
+		}
+		req := &requests[0]
+		// Later requests' subscriptions having an argument this one sends go
+		// with it, so its outcome reaches each of them
+		for _, later := range requests[1:] {
+			for _, s := range later.subs {
+				var arg SubscriptionArgument
+				if json.Unmarshal([]byte(s.QualifiedChannel), &arg) == nil && slices.Contains(req.Arguments, arg) && !slices.Contains(req.subs, s) {
+					req.subs = append(req.subs, s)
+				}
+			}
+		}
+		carried = append(carried, req.subs...)
+		done, err := e.sendSubscriptionRequest(ctx, conn, req, outcomes)
+		errs = common.AppendError(errs, err)
+		e.subscriptionRequests.answer(conn, req, outcomes)
+		ended, endErr := endedSubscriptions(done, e.subscriptionRequests.settle(req.ID))
+		errs = common.AppendError(errs, endErr)
+		// The reader handles a channel end before the replies OKX sends after it,
+		// so a channel ended before the request was recorded has left the stores.
+		// They are searched by pointer, as a broader key can find a neighbour
+		tracked, held := e.trackedSubscriptions(), conn.Subscriptions().List()
+		kept := slices.DeleteFunc(done, func(s *subscription.Subscription) bool {
+			return slices.Contains(ended, s) || !slices.Contains(held, s) || !tracked[s]
+		})
+		for _, s := range kept {
+			if err := s.SetState(subscription.SubscribedState); !errors.Is(err, subscription.ErrInStateAlready) {
+				errs = common.AppendError(errs, err)
+			}
+		}
+		errs = common.AppendError(errs, e.refreshRelayedOrderbooks(ctx, kept, nil))
+	}
+}
+
 // endedSubscriptions returns the subscriptions to the channels OKX ended, with
 // an error naming them
 func endedSubscriptions(subs subscription.List, ended map[string]error) (subscription.List, error) {
@@ -1100,9 +1183,9 @@ func subscriptionArgumentIdentity(a *SubscriptionArgument) SubscriptionArgument 
 // within maxConnByteLen as the connection sends them. An argument OKX may
 // echo as another of a request's is sent in a later request, so each reply
 // names its argument, and a subscription whose argument another sends, or
-// keeps subscribed on the connection, sends none. An argument which OKX would
-// refuse to subscribe, or which no request can carry, is refused before any
-// request is sent.
+// keeps subscribed on the connection, sends none; a nil connection keeps none
+// subscribed. An argument which OKX would refuse to subscribe, or which no
+// request can carry, is refused before any request is sent.
 func (e *Exchange) chunkRequests(conn websocket.Connection, subs subscription.List, operation string) ([]WebsocketSubscriptionRequest, error) {
 	sent := e.sentSubscriptions(conn, subs, operation)
 	var requests []WebsocketSubscriptionRequest
@@ -1176,12 +1259,16 @@ func (e *Exchange) sentSubscriptions(conn websocket.Connection, subs subscriptio
 
 // servedArguments returns the arguments conn keeps subscribed: those of the
 // subscriptions it holds which the manager tracks, as the requests decode them,
-// apart from those whose last unsubscribe request on conn OKX left unanswered,
-// those of the subscriptions in subs and of the ones standing for a subscription in subs
-// that conn does not hold: for a subscribe operation one held with its key
-// and argument, as an equivalent generated again is, and for an unsubscribe
-// operation the one its own key finds, which the stores take off with it. It
-// is called in conn's turn, so no request on conn is awaiting its outcome.
+// apart from those of the subscriptions in subs and of the ones standing for a
+// subscription in subs that conn does not hold: for a subscribe operation one
+// held with its key and argument, as an equivalent generated again is, and for
+// an unsubscribe operation the one its own key finds, which the stores take
+// off with it. A subscribe operation also leaves out those whose last
+// unsubscribe request on conn OKX left unanswered, as OKX may have ended their
+// feed there. An unsubscribe operation keeps them, so it sends no request for
+// an argument a subscription it leaves on conn still has, which stays recorded
+// as unanswered for that subscription to be subscribed again. It is called in
+// conn's turn, so no request on conn is awaiting its outcome.
 func (e *Exchange) servedArguments(conn websocket.Connection, subs subscription.List, operation string) map[SubscriptionArgument]bool {
 	served := make(map[SubscriptionArgument]bool)
 	if common.NilGuard(conn) != nil {
@@ -1215,8 +1302,10 @@ func (e *Exchange) servedArguments(conn websocket.Connection, subs subscription.
 			served[arg] = true
 		}
 	}
-	for arg := range e.subscriptionRequests.unansweredArguments(conn) {
-		delete(served, arg)
+	if operation == operationSubscribe {
+		for arg := range e.subscriptionRequests.unansweredArguments(conn) {
+			delete(served, arg)
+		}
 	}
 	return served
 }
@@ -1571,7 +1660,9 @@ func (k subscriptionKey) GetQualifiedChannel() string {
 // candles of a spread whose listing cannot be read are named in an error the
 // manager reports once it has subscribed the rest, and are left out unless
 // already subscribed with the key and argument generation gives them, to be
-// generated again by its next flush.
+// generated again by its next flush. A subscription generated again whose
+// unsubscribe request OKX left unanswered is subscribed again first, as
+// resubscribeUnanswered does, since the manager finds it held.
 func (e *Exchange) generateSubscriptions(ctx context.Context, connection string) (subscription.List, error) {
 	// A connect or flush dialling no connection retires the books a shutdown ended
 	e.retireOrderBooks(true)
@@ -1607,10 +1698,41 @@ func (e *Exchange) generateSubscriptions(ctx context.Context, connection string)
 		}
 	}
 	read, err := e.readSpreadCandleListings(ctx, served, true)
+	err = common.AppendError(err, e.resubscribeUnanswered(ctx, read))
 	if err != nil {
 		err = fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, err)
 	}
 	return read, err
+}
+
+// resubscribeUnanswered subscribes again, on each connection, the
+// subscriptions it holds for those in wanted, by their keys, whose argument's
+// last unsubscribe request there OKX left unanswered, as OKX may have ended
+// their feed there while both stores hold them
+func (e *Exchange) resubscribeUnanswered(ctx context.Context, wanted subscription.List) error {
+	var errs error
+	for _, conn := range e.subscriptionRequests.unansweredConnections() {
+		held := func() subscription.List {
+			unanswered := e.subscriptionRequests.unansweredArguments(conn)
+			tracked := e.trackedSubscriptions()
+			var subs subscription.List
+			for _, s := range wanted {
+				var arg SubscriptionArgument
+				if json.Unmarshal([]byte(s.QualifiedChannel), &arg) != nil || !unanswered[arg] {
+					continue
+				}
+				if h := conn.Subscriptions().Get(subscriptionKey{s}); tracked[h] {
+					subs = append(subs, h)
+				}
+			}
+			return subs
+		}
+		if len(held()) != 0 {
+			_, err := e.subscribeAgain(ctx, conn, held)
+			errs = common.AppendError(errs, err)
+		}
+	}
+	return errs
 }
 
 // GetSubscriptionTemplate returns a subscription channel template

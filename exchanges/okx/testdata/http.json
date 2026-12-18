@@ -2613,7 +2613,7 @@
        }
       ]
      },
-     "queryString": "page=1\u0026limit=1\u0026periodType=custom\u0026begin=1775001600000\u0026end=1777593599999\u0026keyword=X2UWA2T89\u0026commissionCategory=SPOT\u0026orderBy=vol\u0026orderDir=desc\u0026kycStatus=verified\u0026subAffiliateUid=668418489887292061\u0026uid=835449167911924693,835449167911924700\u0026joinTimeBegin=1777400000000\u0026joinTimeEnd=1777500000000",
+     "queryString": "page=1\u0026limit=1\u0026periodType=custom\u0026begin=1775001600000\u0026end=1777593599999\u0026commissionCategory=SPOT\u0026orderBy=vol\u0026orderDir=desc\u0026kycStatus=verified\u0026subAffiliateUid=668418489887292061\u0026uid=835449167911924693,835449167911924700\u0026joinTimeBegin=1777400000000\u0026joinTimeEnd=1777500000000",
      "bodyParams": "",
      "headers": null
     }

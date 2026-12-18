@@ -123,7 +123,6 @@ func TestGetInviteeList(t *testing.T) {
 		PeriodType:         affiliatePeriodTypeCustom,
 		Begin:              affiliatePeriodBegin,
 		End:                affiliatePeriodEnd,
-		Keyword:            "X2UWA2T89",
 		CommissionCategory: "SPOT",
 		OrderBy:            "vol",
 		OrderDirection:     "desc",
@@ -322,6 +321,34 @@ func TestSetAffiliatePeriod(t *testing.T) {
 		{name: "custom period without begin", periodType: affiliatePeriodTypeCustom, end: affiliatePeriodEnd, err: common.ErrDateUnset},
 		{name: "custom period without end", periodType: affiliatePeriodTypeCustom, begin: affiliatePeriodBegin, err: common.ErrDateUnset},
 		{name: "begin after end", periodType: affiliatePeriodTypeCustom, begin: affiliatePeriodEnd, end: affiliatePeriodBegin, err: common.ErrStartAfterEnd},
+		{
+			name:  "begin and end without a period type",
+			begin: affiliatePeriodBegin,
+			end:   affiliatePeriodEnd,
+			exp:   url.Values{"begin": {"1775001600000"}, "end": {"1777593599999"}},
+		},
+		{name: "begin without end or a period type", begin: affiliatePeriodBegin, err: common.ErrDateUnset},
+		{name: "end without begin or a period type", end: affiliatePeriodEnd, err: common.ErrDateUnset},
+		{name: "begin and end beside a named period", periodType: "last_7d", begin: affiliatePeriodBegin, end: affiliatePeriodEnd, err: errAffiliatePeriodConflict},
+		{name: "another named period", periodType: "this_month", exp: url.Values{"periodType": {"this_month"}}},
+		{name: "begin and end beside the total period", periodType: "total", begin: affiliatePeriodBegin, end: affiliatePeriodEnd, err: errAffiliatePeriodConflict},
+		{name: "begin alone beside a named period", periodType: "last_7d", begin: affiliatePeriodBegin, err: common.ErrDateUnset},
+		{name: "end alone beside another named period", periodType: "last_30d", end: affiliatePeriodEnd, err: common.ErrDateUnset},
+		{name: "custom period without begin or end", periodType: affiliatePeriodTypeCustom, err: common.ErrDateUnset},
+		{name: "begin after end without a period type", begin: affiliatePeriodEnd, end: affiliatePeriodBegin, err: common.ErrStartAfterEnd},
+		{
+			name:       "begin equal to end",
+			periodType: affiliatePeriodTypeCustom,
+			begin:      affiliatePeriodEnd,
+			end:        affiliatePeriodEnd,
+			exp:        url.Values{"periodType": {"custom"}, "begin": {"1777593599999"}, "end": {"1777593599999"}},
+		},
+		{
+			name:  "begin equal to end without a period type",
+			begin: affiliatePeriodEnd,
+			end:   affiliatePeriodEnd,
+			exp:   url.Values{"begin": {"1777593599999"}, "end": {"1777593599999"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

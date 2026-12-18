@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -95,7 +94,7 @@ func TestNewRateLimits(t *testing.T) {
 
 func TestWebsocketControlLimiter(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
+	boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 		limiter := websocketControlLimiter()
 		start := time.Now()
 		for range 20 {
@@ -157,7 +156,7 @@ func TestBatchLimitersTrackOrderBudgets(t *testing.T) {
 			assert.Equal(t, tc.maxOrders, orderBudgets[tc.epl], "the budget should hold a request's most orders")
 			refill := float64(tc.budget-tc.maxOrders) / twoSecondsInterval.Seconds()
 			assert.InEpsilon(t, refill, float64(rateLimits[tc.epl].Limit()), 1e-9, "the budget should refill all but one request's orders every 2 seconds")
-			synctest.Test(t, func(t *testing.T) {
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 				definitions := newRateLimits()
 				type send struct {
 					at     time.Duration

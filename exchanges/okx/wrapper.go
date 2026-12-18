@@ -1088,7 +1088,14 @@ func (e *Exchange) checkSubmitPrelude(s *order.Submit) (*submitPrelude, error) {
 	}
 	switch s.AssetType {
 	case asset.Spot, asset.Margin, asset.Spread:
-		p.sideType = s.Side.String()
+		switch s.Side {
+		case order.Bid:
+			p.sideType = order.Buy.String()
+		case order.Ask:
+			p.sideType = order.Sell.String()
+		default:
+			p.sideType = s.Side.String()
+		}
 	case asset.Futures, asset.PerpetualSwap, asset.Options:
 		// OKX requires side for every instrument type, and a contract's
 		// posSide comes from the account's position mode in the order
@@ -2054,10 +2061,10 @@ func amendedOrderID(row *orderOutcome, orderID, clientOrderID string) (string, e
 	return row.orderID, nil
 }
 
-// ModifyOrder modifies an existing order via the exchange REST API. A
-// conditional order's amendment, and an algo order's size change, read the
-// order first, as an order modification states neither the leg a conditional
-// order executes nor the currency an algo order is sized in.
+// ModifyOrder modifies an existing order via the exchange REST API. A trigger,
+// conditional or OCO order's amendment reads the order first, as an order
+// modification states neither the leg a conditional order executes nor the
+// currency an algo order is sized in, which new prices can change.
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	ctx, err := e.withAccountCredentials(ctx)
 	if err != nil {
@@ -2112,17 +2119,15 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		if algoAmend, err = deriveAmendAlgoOrderRequest(action); err != nil {
 			return nil, err
 		}
-		if action.Type == order.ConditionalStop || action.Amount > 0 {
-			var algo *AlgoOrderResponse
-			if algo, err = e.amendedAlgoOrder(ctx, action); err != nil {
-				return nil, err
-			}
-			if err := fitAlgoAmendment(algoAmend, action, algo); err != nil {
-				return nil, err
-			}
-			// OKX amends by algoId when both IDs are sent, so the amendment reaches the order read
-			algoAmend.AlgoID = algo.AlgoID
+		var algo *AlgoOrderResponse
+		if algo, err = e.amendedAlgoOrder(ctx, action); err != nil {
+			return nil, err
 		}
+		if err := fitAlgoAmendment(algoAmend, action, algo); err != nil {
+			return nil, err
+		}
+		// OKX amends by algoId when both IDs are sent, so the amendment reaches the order read
+		algoAmend.AlgoID = algo.AlgoID
 		if len(algoAmend.AttachAlgoOrders) != 0 {
 			if err := e.checkTriggerAttachmentAccountLevel(ctx); err != nil {
 				return nil, err
@@ -2210,10 +2215,12 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 // tolerance on an amendment, which OKX's amendments have no field for
 var errAmendmentFieldUnsupported = fmt.Errorf("%w: OKX amends neither an order's client order ID nor its slippage tolerance", common.ErrFunctionNotSupported)
 
-// errQuoteSizedAlgoAmendment reports a size change of an algo order OKX sizes
-// in the quote currency, which an order modification's base currency amount
-// cannot state; AmendAlgoOrder's newSz amends it in the quote currency
-var errQuoteSizedAlgoAmendment = fmt.Errorf("%w: the algo order is sized in the quote currency, which AmendAlgoOrder amends", common.ErrFunctionNotSupported)
+// errQuoteSizedAlgoAmendment reports an algo amendment an order
+// modification's base currency amount cannot state: a new size for an order
+// OKX sizes in the quote currency, or new prices moving the order between
+// quote and base currency sizing. AmendAlgoOrder's newSz amends the size in
+// the currency OKX reads it in
+var errQuoteSizedAlgoAmendment = fmt.Errorf("%w: the algo order is or would be sized in the quote currency, which AmendAlgoOrder amends", common.ErrFunctionNotSupported)
 
 // errAmendedAlgoOrderMismatch reports an algo order read for an amendment
 // which is not the one the amendment names
@@ -2231,18 +2238,39 @@ func (e *Exchange) amendedAlgoOrder(ctx context.Context, action *order.Modify) (
 	return algo, nil
 }
 
-// fitAlgoAmendment fits an algo amendment to the order it amends. A size
-// change of an order OKX sizes in the quote currency is refused, and a
+// fitAlgoAmendment fits an algo amendment to the order it amends. A
 // conditional order without a stop-loss leg has its take-profit leg amended,
-// the leg conditionalLeg reads its prices from.
+// the leg conditionalLeg reads its prices from. An amendment is refused when
+// it gives a new size to an order algoQuoteSized calls quote sized, when its
+// prices change what algoQuoteSized says of the order, as the order's size
+// would then be read in the other currency, or when it leaves a spot or margin
+// OCO buy with one leg at market and one at a limit price, which SubmitOrder
+// refuses to place as one size cannot serve both legs.
 func fitAlgoAmendment(algoAmend *AmendAlgoOrderRequest, action *order.Modify, algo *AlgoOrderResponse) error {
-	if algoAmend.NewSize > 0 && algoQuoteSized(action.AssetType, algo) {
-		return errQuoteSizedAlgoAmendment
-	}
 	if action.Type == order.ConditionalStop && algo.StopLossOrderPrice.Float64() == 0 && algo.StopLossTriggerPrice.Float64() == 0 {
 		algoAmend.NewTakeProfitTriggerPrice, algoAmend.NewStopLossTriggerPrice = algoAmend.NewStopLossTriggerPrice, 0
 		algoAmend.NewTakeProfitOrderPrice, algoAmend.NewStopLossOrderPrice = algoAmend.NewStopLossOrderPrice, 0
 		algoAmend.NewTakeProfitTriggerPriceType, algoAmend.NewStopLossTriggerPriceType = algoAmend.NewStopLossTriggerPriceType, ""
+	}
+	amended := *algo
+	for _, price := range [][2]*types.Number{
+		{&amended.OrderPrice, &algoAmend.NewOrderPrice},
+		{&amended.TakeProfitTriggerPrice, &algoAmend.NewTakeProfitTriggerPrice},
+		{&amended.TakeProfitOrderPrice, &algoAmend.NewTakeProfitOrderPrice},
+		{&amended.StopLossTriggerPrice, &algoAmend.NewStopLossTriggerPrice},
+		{&amended.StopLossOrderPrice, &algoAmend.NewStopLossOrderPrice},
+	} {
+		if *price[1] != 0 {
+			*price[0] = *price[1]
+		}
+	}
+	spotOrMarginOCOBuy := strings.EqualFold(amended.OrderType, orderOCO) && amended.Side.IsLong() && (action.AssetType == asset.Spot || action.AssetType == asset.Margin)
+	if spotOrMarginOCOBuy && (amended.TakeProfitOrderPrice.Float64() == marketOrderPrice) != (amended.StopLossOrderPrice.Float64() == marketOrderPrice) {
+		return fmt.Errorf("%w: an OCO buy with one leg at market and one at a limit price", order.ErrUnknownSubmissionAmountType)
+	}
+	quoteSized, amendedQuoteSized := algoQuoteSized(action.AssetType, algo), algoQuoteSized(action.AssetType, &amended)
+	if quoteSized != amendedQuoteSized || (algoAmend.NewSize > 0 && quoteSized) {
+		return errQuoteSizedAlgoAmendment
 	}
 	return nil
 }

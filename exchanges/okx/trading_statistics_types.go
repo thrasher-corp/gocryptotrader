@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -192,7 +193,19 @@ type TakerFlowResponse struct {
 	PutBlockVolume  types.Number
 }
 
-// UnmarshalJSON decodes the option taker flow from its array form
+// UnmarshalJSON decodes the option taker flow from its array form, a timestamp
+// and six volumes. An empty array or null is common.ErrNoResponse and a shorter
+// array is refused, as each would leave volumes unstated.
 func (t *TakerFlowResponse) UnmarshalJSON(data []byte) error {
+	var fields []json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	switch {
+	case len(fields) == 0:
+		return common.ErrNoResponse
+	case len(fields) < 7:
+		return fmt.Errorf("%w: taker flow holds %d of its 7 fields", common.ErrInvalidResponse, len(fields))
+	}
 	return json.Unmarshal(data, &[7]any{&t.Timestamp, &t.CallBuyVolume, &t.CallSellVolume, &t.PutBuyVolume, &t.PutSellVolume, &t.CallBlockVolume, &t.PutBlockVolume})
 }

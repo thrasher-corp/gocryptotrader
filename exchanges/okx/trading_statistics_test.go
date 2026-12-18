@@ -647,6 +647,58 @@ func TestGetTakerFlow(t *testing.T) {
 	} else {
 		assert.False(t, result.Timestamp.Time().IsZero(), "Timestamp should not be zero")
 	}
+
+	t.Run("an empty flow is no response", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeOKXData(t, w, []string{})
+		}))
+		_, err := ex.GetTakerFlow(t.Context(), &OptionStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetTakerFlow should report an empty flow as no response")
+	})
+}
+
+func TestTakerFlowResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  *TakerFlowResponse
+		err  error
+	}{
+		{
+			name: "a timestamp and six volumes",
+			data: `["1795363200000","955.24","1405.1","942.33","1114.12","4599.65","4022.64"]`,
+			exp: &TakerFlowResponse{
+				Timestamp:       types.Time(time.UnixMilli(1795363200000)),
+				CallBuyVolume:   955.24,
+				CallSellVolume:  1405.1,
+				PutBuyVolume:    942.33,
+				PutSellVolume:   1114.12,
+				CallBlockVolume: 4599.65,
+				PutBlockVolume:  4022.64,
+			},
+		},
+		{name: "empty", data: `[]`, err: common.ErrNoResponse},
+		{name: "null", data: `null`, err: common.ErrNoResponse},
+		{name: "a timestamp alone", data: `["1795363200000"]`, err: common.ErrInvalidResponse},
+		{name: "short", data: `["1795363200000","955.24","1405.1","942.33","1114.12","4599.65"]`, err: common.ErrInvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := new(TakerFlowResponse)
+			err := json.Unmarshal([]byte(tc.data), got)
+			require.ErrorIs(t, err, tc.err, "Unmarshal must return the expected error")
+			if tc.exp != nil {
+				assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+			}
+		})
+	}
+
+	t.Run("not an array", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, json.Unmarshal([]byte(`{"ts":"1795363200000"}`), new(TakerFlowResponse)), "Unmarshal should refuse an object")
+	})
 }
 
 func TestContractStatisticsParams(t *testing.T) {

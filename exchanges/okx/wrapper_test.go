@@ -3448,11 +3448,12 @@ func newAccountPinExchange(t *testing.T, accountLevel, path, body string, data a
 	}))
 }
 
-// recordedRequest holds the path and body of a REST request a mock exchange
-// received
+// recordedRequest holds the method, path and body of a REST request a mock
+// exchange received
 type recordedRequest struct {
-	path string
-	body string
+	method string
+	path   string
+	body   string
 }
 
 // newRecordingExchange returns a mock exchange answering each REST request with
@@ -3466,7 +3467,7 @@ func newRecordingExchange(t *testing.T, reply func(path string) any) (ex *Exchan
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err, "reading the request body should not error")
 		mu.Lock()
-		received = append(received, recordedRequest{path: r.URL.Path, body: string(body)})
+		received = append(received, recordedRequest{method: r.Method, path: r.URL.Path, body: string(body)})
 		mu.Unlock()
 		writeOKXData(t, w, reply(r.URL.Path))
 	}))
@@ -3478,14 +3479,31 @@ func newRecordingExchange(t *testing.T, reply func(path string) any) (ex *Exchan
 }
 
 // newAlgoAmendExchange returns a mock exchange answering the read of the algo
-// order an amendment makes with algo, and the amendment, whose body must be
-// want, with a success row
-func newAlgoAmendExchange(t *testing.T, algo map[string]string, want string) *Exchange {
+// order an amendment makes with algo, the account configuration read with
+// accountLevel, and the amendment, whose body must be want, with a success row.
+// The test fails unless the order is read first and the one amendment comes
+// last, after the account configuration read an attached order needs.
+func newAlgoAmendExchange(t *testing.T, accountLevel string, algo map[string]string, want string) *Exchange {
 	t.Helper()
+	var mu sync.Mutex
+	var calls []string
+	t.Cleanup(func() {
+		expCalls := []string{"GET /trade/order-algo", "POST /trade/amend-algos"}
+		if strings.Contains(want, "attachAlgoOrds") {
+			expCalls = []string{"GET /trade/order-algo", "GET /account/config", "POST /trade/amend-algos"}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, expCalls, calls, "the algo order should be read before its one amendment")
+	})
 	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
 		switch r.URL.Path {
+		case "/account/config":
+			writeOKXData(t, w, []map[string]string{{"acctLv": accountLevel, "posMode": positionModeNet}})
 		case "/trade/order-algo":
-			assert.Equal(t, http.MethodGet, r.Method, "the algo order should be read with a GET")
 			writeOKXData(t, w, []map[string]string{algo})
 		case "/trade/amend-algos":
 			body, err := io.ReadAll(r.Body)
@@ -6299,8 +6317,15 @@ func TestModifyOrder(t *testing.T) {
 	t.Run("oco amends the stop-loss order price", func(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
-		var bodies []string
+		var calls, bodies []string
 		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			if r.URL.Path == "/trade/order-algo" {
+				writeOKXData(t, w, []map[string]string{{"algoId": "1", "instId": "BTC-USDT", "ordType": orderOCO, "side": "buy", "sz": "1", "tpTriggerPx": "105", "tpOrdPx": "106", "slTriggerPx": "95", "slOrdPx": "94"}})
+				return
+			}
 			if r.URL.Path != "/trade/amend-algos" {
 				t.Errorf("unexpected request path %s", r.URL.Path)
 				http.NotFound(w, r)
@@ -6340,6 +6365,7 @@ func TestModifyOrder(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		require.Len(t, bodies, 2, "both amends must reach OKX")
+		assert.Equal(t, []string{"GET /trade/order-algo", "POST /trade/amend-algos", "GET /trade/order-algo", "POST /trade/amend-algos"}, calls, "each amendment should follow its own read of the order")
 		var sent AmendAlgoOrderRequest
 		require.NoError(t, json.Unmarshal([]byte(bodies[0]), &sent), "the algo amend request body must decode")
 		assert.Equal(t, types.Number(111), sent.NewTakeProfitOrderPrice, "the take profit leg should amend to its limit price")
@@ -6352,9 +6378,17 @@ func TestModifyOrder(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
 		var body []byte
+		var calls []string
 		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			mu.Unlock()
 			if r.URL.Path == "/account/config" {
 				writeOKXData(t, w, []map[string]string{{"acctLv": "2", "posMode": positionModeNet}})
+				return
+			}
+			if r.URL.Path == "/trade/order-algo" {
+				writeOKXData(t, w, []map[string]string{{"algoId": "1", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "buy", "sz": "1", "ordPx": "100", "triggerPx": "99"}})
 				return
 			}
 			if r.URL.Path != "/trade/amend-algos" {
@@ -6385,6 +6419,7 @@ func TestModifyOrder(t *testing.T) {
 		require.NoError(t, err, "ModifyOrder must not error")
 		mu.Lock()
 		defer mu.Unlock()
+		assert.Equal(t, []string{"GET /trade/order-algo", "GET /account/config", "POST /trade/amend-algos"}, calls, "the order should be read before its one amendment")
 		var sent AmendAlgoOrderRequest
 		require.NoError(t, json.Unmarshal(body, &sent), "the algo amend request body must decode")
 		require.Len(t, sent.AttachAlgoOrders, 1, "the amend must attach the take profit and stop loss legs")
@@ -6415,7 +6450,7 @@ func TestModifyOrder(t *testing.T) {
 
 	t.Run("amends the algo order read for a client order ID", func(t *testing.T) {
 		t.Parallel()
-		ex := newAlgoAmendExchange(t, map[string]string{"algoId": "803", "algoClOrdId": "algo803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}, `{"instId":"BTC-USDT","algoId":"803","algoClOrdId":"algo803","newSz":"2"}`)
+		ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "803", "algoClOrdId": "algo803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}, `{"instId":"BTC-USDT","algoId":"803","algoClOrdId":"algo803","newSz":"2"}`)
 		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, ClientOrderID: "algo803", Amount: 2})
 		require.NoError(t, err, "ModifyOrder must amend the order read")
 		assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", ClientOrderID: "algo803", Pair: mainPair, Amount: 2}, resp, "ModifyOrder should report the order amended")
@@ -6432,7 +6467,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.oType.String(), func(t *testing.T) {
 				t.Parallel()
-				ex := newAlgoAmendExchange(t, tc.algo, `{"instId":"BTC-USDT","algoId":"803","newSz":"2"}`)
+				ex := newAlgoAmendExchange(t, "2", tc.algo, `{"instId":"BTC-USDT","algoId":"803","newSz":"2"}`)
 				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: tc.oType, OrderID: "803", Amount: 2})
 				require.NoError(t, err, "ModifyOrder must amend the size alone")
 				exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", Pair: mainPair, Amount: 2}
@@ -6462,7 +6497,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newAlgoAmendExchange(t, tc.algo, tc.want)
+				ex := newAlgoAmendExchange(t, "2", tc.algo, tc.want)
 				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{
 					Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "803", TriggerPrice: 90, Price: 89, TriggerPriceType: order.MarkPrice,
 				})
@@ -6563,6 +6598,22 @@ func TestModifyOrder(t *testing.T) {
 		triggerByID := func() *order.Modify {
 			return &order.Modify{AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: -1}
 		}
+		calls := func(reqs []recordedRequest) []string {
+			c := make([]string, len(reqs))
+			for i, req := range reqs {
+				c[i] = req.method + " " + req.path
+			}
+			return c
+		}
+		expCalls := func(m *order.Modify) []string {
+			switch {
+			case m.AssetType == asset.Spread:
+				return []string{"POST /sprd/amend-order"}
+			case m.Type == order.Trigger || m.Type == order.ConditionalStop:
+				return []string{"GET /trade/order-algo", "POST /trade/amend-algos"}
+			}
+			return []string{"POST /trade/amend-order"}
+		}
 		for _, tc := range []struct {
 			name   string
 			modify *order.Modify
@@ -6585,13 +6636,7 @@ func TestModifyOrder(t *testing.T) {
 				tc.modify.Exchange = ex.Name
 				resp, err := ex.ModifyOrder(t.Context(), tc.modify)
 				require.NoError(t, err, "ModifyOrder must not error")
-				var amendments int
-				for _, req := range requests() {
-					if req.path != "/trade/order-algo" {
-						amendments++
-					}
-				}
-				require.Equal(t, 1, amendments, "one amendment must be sent")
+				require.Equal(t, expCalls(tc.modify), calls(requests()), "one amendment must be sent, after any read of the order")
 				assert.Equal(t, tc.expID, resp.OrderID, "the response should name the amended order")
 			})
 		}
@@ -6619,10 +6664,15 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex, requests := newRecordingExchange(t, func(string) any { return tc.reply })
+				ex, requests := newRecordingExchange(t, func(path string) any {
+					if path == "/trade/order-algo" {
+						return []map[string]string{{"algoId": "806", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "sell", "sz": "1", "ordPx": "-1", "triggerPx": "109"}}
+					}
+					return tc.reply
+				})
 				tc.modify.Exchange = ex.Name
 				resp, err := ex.ModifyOrder(t.Context(), tc.modify)
-				require.Len(t, requests(), 1, "one amendment must be sent")
+				require.Equal(t, expCalls(tc.modify), calls(requests()), "one amendment must be sent, after any read of the order")
 				assert.ErrorIs(t, err, tc.expErr, "a reply which confirms no amendment should not be reported as one")
 				assert.Nil(t, resp, "a reply which confirms no amendment should give no response")
 			})
@@ -6633,7 +6683,7 @@ func TestModifyOrder(t *testing.T) {
 				return []map[string]string{{"ordId": "1301", "sCode": "51503", "sMsg": "Order modification failed as the order has been filled, canceled or does not exist."}}
 			})
 			_, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.Limit, OrderID: "1301", Amount: 1})
-			require.Len(t, requests(), 1, "one amendment must be sent")
+			require.Equal(t, []string{"POST /trade/amend-order"}, calls(requests()), "one amendment must be sent")
 			assert.ErrorContains(t, err, "51503", "a failed row should be reported rather than an amendment")
 		})
 	})
@@ -6659,12 +6709,12 @@ func TestModifyOrder(t *testing.T) {
 				require.ErrorIs(t, err, errQuoteSizedAlgoAmendment, "ModifyOrder must refuse a base currency amount for an algo order sized in the quote currency")
 				reqs := requests()
 				require.Len(t, reqs, 1, "the algo order must be read alone")
-				assert.Equal(t, "/trade/order-algo", reqs[0].path, "no amendment should be sent")
+				assert.Equal(t, recordedRequest{method: http.MethodGet, path: "/trade/order-algo"}, reqs[0], "the algo order should be read and no amendment sent")
 			})
 		}
 		t.Run("a quote-sized conditional order's prices", func(t *testing.T) {
 			t.Parallel()
-			ex := newAlgoAmendExchange(t, map[string]string{"algoId": "820", "instId": "BTC-USDT", "ordType": orderConditional, "side": "buy", "tgtCcy": "quote_ccy", "sz": "100", "slTriggerPx": "95", "slOrdPx": "-1"}, `{"instId":"BTC-USDT","algoId":"820","newSlTriggerPx":"96","newSlOrdPx":"-1","newSlTriggerPxType":"last"}`)
+			ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "820", "instId": "BTC-USDT", "ordType": orderConditional, "side": "buy", "tgtCcy": "quote_ccy", "sz": "100", "slTriggerPx": "95", "slOrdPx": "-1"}, `{"instId":"BTC-USDT","algoId":"820","newSlTriggerPx":"96","newSlOrdPx":"-1","newSlTriggerPxType":"last"}`)
 			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "820", TriggerPrice: 96, Price: -1})
 			require.NoError(t, err, "ModifyOrder must amend a quote-sized conditional order's prices")
 			assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "820", Pair: mainPair, Price: -1, TriggerPrice: 96}, resp, "ModifyOrder should report the amended prices")
@@ -6729,6 +6779,138 @@ func TestModifyOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses prices changing the currency an algo order's size is read in", func(t *testing.T) {
+		t.Parallel()
+		limitTriggerBuy := func() map[string]string {
+			return map[string]string{"algoId": "806", "ordType": orderTrigger, "side": "buy", "ordPx": "100", "triggerPx": "109"}
+		}
+		for _, tc := range []struct {
+			name   string
+			algo   map[string]string
+			modify order.Modify
+			err    error
+		}{
+			{
+				name:   "a limit trigger buy amended to a market price",
+				algo:   limitTriggerBuy(),
+				modify: order.Modify{Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: marketOrderPrice},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a limit trigger margin buy amended to a market price",
+				algo:   limitTriggerBuy(),
+				modify: order.Modify{AssetType: asset.Margin, Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: marketOrderPrice},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a limit trigger buy amended by client order ID to a market price",
+				algo:   map[string]string{"algoId": "806", "algoClOrdId": "client806", "ordType": orderTrigger, "side": "buy", "ordPx": "100", "triggerPx": "109"},
+				modify: order.Modify{Type: order.Trigger, ClientOrderID: "client806", TriggerPrice: 110, Price: marketOrderPrice},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "a limit trigger buy with an attached stop loss amended to a market price",
+				algo: limitTriggerBuy(),
+				modify: order.Modify{Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: marketOrderPrice, RiskManagementModes: order.RiskManagementModes{
+					StopLoss: order.RiskManagement{Price: 90, LimitPrice: 89},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a limit trigger buy named by both IDs amended to a market price",
+				algo:   map[string]string{"algoId": "806", "algoClOrdId": "client806", "ordType": orderTrigger, "side": "buy", "ordPx": "100", "triggerPx": "109"},
+				modify: order.Modify{Type: order.Trigger, OrderID: "806", ClientOrderID: "client806", TriggerPrice: 110, Price: marketOrderPrice},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "a market trigger buy with an attached stop loss amended to a limit price",
+				algo: map[string]string{"algoId": "806", "ordType": orderTrigger, "side": "buy", "ordPx": "-1", "triggerPx": "109"},
+				modify: order.Modify{Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: 101, RiskManagementModes: order.RiskManagementModes{
+					StopLoss: order.RiskManagement{Price: 90, LimitPrice: 89},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a market trigger buy amended to a limit price",
+				algo:   map[string]string{"algoId": "806", "ordType": orderTrigger, "side": "buy", "ordPx": "-1", "triggerPx": "109"},
+				modify: order.Modify{Type: order.Trigger, OrderID: "806", TriggerPrice: 110, Price: 101},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a conditional buy amended to a market order price alone",
+				algo:   map[string]string{"algoId": "806", "ordType": orderConditional, "side": "buy", "slTriggerPx": "110", "slOrdPx": "111"},
+				modify: order.Modify{Type: order.ConditionalStop, OrderID: "806", Price: marketOrderPrice},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name:   "a conditional buy at market amended to a limit order price alone",
+				algo:   map[string]string{"algoId": "806", "ordType": orderConditional, "side": "buy", "slTriggerPx": "110", "slOrdPx": "-1"},
+				modify: order.Modify{Type: order.ConditionalStop, OrderID: "806", Price: 111},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "an oco buy amended to market prices",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "120", "tpOrdPx": "119", "slTriggerPx": "90", "slOrdPx": "91"},
+				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 125, LimitPrice: marketOrderPrice},
+					StopLoss:   order.RiskManagement{Price: 85, LimitPrice: marketOrderPrice},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "an oco buy at market amended to limit prices",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "90", "tpOrdPx": "-1", "slTriggerPx": "110", "slOrdPx": "-1"},
+				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 89, LimitPrice: 90},
+					StopLoss:   order.RiskManagement{Price: 112, LimitPrice: 113},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "a margin oco buy amended to market prices",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "120", "tpOrdPx": "119", "slTriggerPx": "90", "slOrdPx": "91"},
+				modify: order.Modify{AssetType: asset.Margin, Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 125, LimitPrice: marketOrderPrice},
+					StopLoss:   order.RiskManagement{Price: 85, LimitPrice: marketOrderPrice},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "an oco buy with a market take profit amended to a market stop loss",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "90", "tpOrdPx": "-1", "slTriggerPx": "110", "slOrdPx": "111"},
+				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 89},
+					StopLoss:   order.RiskManagement{Price: 112, LimitPrice: marketOrderPrice},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "an oco buy amended to one market price",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "120", "tpOrdPx": "119", "slTriggerPx": "90", "slOrdPx": "91"},
+				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 125, LimitPrice: 124},
+					StopLoss:   order.RiskManagement{Price: 85, LimitPrice: marketOrderPrice},
+				}},
+				err: order.ErrUnknownSubmissionAmountType,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.algo["instId"], tc.algo["sz"] = "BTC-USDT", "2"
+				ex, requests := newRecordingExchange(t, func(string) any { return []map[string]string{tc.algo} })
+				tc.modify.Exchange, tc.modify.Pair = ex.Name, mainPair
+				if tc.modify.AssetType == asset.Empty {
+					tc.modify.AssetType = asset.Spot
+				}
+				_, err := ex.ModifyOrder(t.Context(), &tc.modify)
+				require.ErrorIs(t, err, tc.err, "ModifyOrder must refuse prices changing the currency the order's size is read in")
+				reqs := requests()
+				require.Len(t, reqs, 1, "the algo order must be read alone")
+				assert.Equal(t, recordedRequest{method: http.MethodGet, path: "/trade/order-algo"}, reqs[0], "the algo order should be read and no amendment sent")
+			})
+		}
+	})
+
 	t.Run("a trigger amendment states its order price", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -6741,7 +6923,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newRequestPinExchange(t, "/trade/amend-algos", tc.expRequest, []map[string]string{{"algoId": "806", "sCode": "0", "sMsg": ""}})
+				ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "806", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "sell", "sz": "1", "ordPx": "104", "triggerPx": "99"}, tc.expRequest)
 				_, err := ex.ModifyOrder(t.Context(), &order.Modify{
 					Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger, OrderID: "806", Price: tc.price, TriggerPrice: 100,
 				})
@@ -6763,9 +6945,8 @@ func TestModifyOrder(t *testing.T) {
 
 	t.Run("attached legs with only a trigger price execute at market", func(t *testing.T) {
 		t.Parallel()
-		ex := newAccountPinExchange(t, "2", "/trade/amend-algos",
-			`{"instId":"BTC-USDT","algoId":"806","newTriggerPx":"100","newOrdPx":"101","newTriggerPxType":"last","attachAlgoOrds":[{"newTpTriggerPx":"110","newTpOrdPx":"-1","newSlTriggerPx":"90","newSlOrdPx":"-1","newTpTriggerPxType":"last","newSlTriggerPxType":"last"}]}`,
-			[]map[string]string{{"algoId": "806", "sCode": "0", "sMsg": ""}})
+		ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "806", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "buy", "sz": "1", "ordPx": "102", "triggerPx": "99"},
+			`{"instId":"BTC-USDT","algoId":"806","newTriggerPx":"100","newOrdPx":"101","newTriggerPxType":"last","attachAlgoOrds":[{"newTpTriggerPx":"110","newTpOrdPx":"-1","newSlTriggerPx":"90","newSlOrdPx":"-1","newTpTriggerPxType":"last","newSlTriggerPxType":"last"}]}`)
 		_, err := ex.ModifyOrder(t.Context(), &order.Modify{
 			Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100,
 			RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}, StopLoss: order.RiskManagement{Price: 90}},
@@ -6793,7 +6974,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newAccountPinExchange(t, "3", "/trade/amend-algos", tc.expRequest, []map[string]string{{"algoId": "806", "sCode": "0", "sMsg": ""}})
+				ex := newAlgoAmendExchange(t, "3", map[string]string{"algoId": "806", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "buy", "sz": "1", "ordPx": "101", "triggerPx": "104"}, tc.expRequest)
 				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{
 					Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger, OrderID: "806", Price: 102, TriggerPrice: 105, RiskManagementModes: tc.modes,
 				})
@@ -6822,8 +7003,12 @@ func TestModifyOrder(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/account/config" {
+					switch r.URL.Path {
+					case "/account/config":
 						writeOKXData(t, w, []map[string]string{{"acctLv": tc.accountLevel, "posMode": positionModeNet}})
+						return
+					case "/trade/order-algo":
+						writeOKXData(t, w, []map[string]string{{"algoId": "806", "instId": "BTC-USDT", "ordType": orderTrigger, "side": "buy", "sz": "1", "ordPx": "101", "triggerPx": "104"}})
 						return
 					}
 					t.Errorf("a refused amendment should not reach OKX: %s", r.URL.Path)
@@ -12781,6 +12966,10 @@ func TestCheckSubmitPrelude(t *testing.T) {
 			name: "perpetual swap leaves its position mode to the account", s: &order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Sell, Type: order.Limit, Amount: 1, Price: 1},
 			exp: &submitPrelude{pairString: "BTC-USDT-SWAP", sideType: "sell"},
 		},
+		{name: "spot bid buys", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Bid, Type: order.Limit, Amount: 1, Price: 1}, exp: &submitPrelude{pairString: "BTC-USDT", sideType: "BUY"}},
+		{name: "margin ask sells", s: &order.Submit{AssetType: asset.Margin, Pair: mainPair, Side: order.Ask, Type: order.Limit, Amount: 1, Price: 1, MarginType: margin.Multi}, exp: &submitPrelude{pairString: "BTC-USDT", tradeMode: TradeModeCross, sideType: "SELL"}},
+		{name: "spread bid buys", s: &order.Submit{AssetType: asset.Spread, Pair: spreadPair, Side: order.Bid, Type: order.Limit, Amount: 1, Price: 1}, exp: &submitPrelude{pairString: spreadPair.String(), sideType: "BUY"}},
+		{name: "spread ask sells", s: &order.Submit{AssetType: asset.Spread, Pair: spreadPair, Side: order.Ask, Type: order.Limit, Amount: 1, Price: 1}, exp: &submitPrelude{pairString: spreadPair.String(), sideType: "SELL"}},
 		{
 			name: "cross margin leaves its margin currency to the account", s: &order.Submit{AssetType: asset.Margin, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, MarginType: margin.Multi},
 			exp: &submitPrelude{pairString: "BTC-USDT", tradeMode: TradeModeCross, sideType: "BUY"},
@@ -13936,6 +14125,7 @@ func TestFitAlgoAmendment(t *testing.T) {
 		name  string
 		amend *AmendAlgoOrderRequest
 		oType order.Type
+		asset asset.Item
 		algo  *AlgoOrderResponse
 		exp   *AmendAlgoOrderRequest
 		err   error
@@ -13972,10 +14162,126 @@ func TestFitAlgoAmendment(t *testing.T) {
 			name: "the size of an order stating its quote currency", amend: &AmendAlgoOrderRequest{NewSize: 2}, oType: order.OCO,
 			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TargetCurrency: targetCurrencyQuote}, err: errQuoteSizedAlgoAmendment,
 		},
+		{
+			name: "the size of a base-sized order amended to another limit price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: 101}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: 101},
+		},
+		{
+			name: "the size of a base-sized order amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a base-sized order amended to a market price", amend: &AmendAlgoOrderRequest{NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a quote-sized order amended to a limit price", amend: &AmendAlgoOrderRequest{NewTriggerPrice: 110, NewOrderPrice: 101}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a quote-sized order amended to a limit price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: 101}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a sell amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Sell, OrderPrice: 100}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1},
+		},
+		{
+			name: "the size of a margin buy amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger, asset: asset.Margin,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a perpetual swap buy amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger, asset: asset.PerpetualSwap,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1},
+		},
+		{
+			name: "the size of an order stating its base currency amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100, TargetCurrency: targetCurrencyBase}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewTriggerPrice: 110, NewOrderPrice: -1},
+		},
+		{
+			name: "the size of a take-profit-only conditional order amended to a market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossTriggerPrice: 130, NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a take-profit-only conditional order amended to a market order price alone", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of an oco order amended to market prices", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: -1}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of an oco order amended to one market price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: 119, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: -1}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco order amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco order at market amended to one limit price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: 124, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: -1}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: -1}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the trigger prices of an oco order with one leg at market", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewStopLossTriggerPrice: 85}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: -1}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of a margin oco order amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO, asset: asset.Margin,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco sell amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 85, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 125, NewStopLossOrderPrice: 124}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 90, TakeProfitOrderPrice: 91, StopLossTriggerPrice: 120, StopLossOrderPrice: 119},
+			exp:  &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 85, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 125, NewStopLossOrderPrice: 124},
+		},
+		{
+			name: "the prices of a perpetual swap oco buy amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO, asset: asset.PerpetualSwap,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91},
+			exp:  &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91},
+		},
+		{
+			name: "the prices of an oco buy stating its base currency amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TargetCurrency: targetCurrencyBase, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco buy stating its quote currency amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TargetCurrency: targetCurrencyQuote, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco buy whose type is in capitals amended to one market price", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: 91}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: "OCO", Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: order.ErrUnknownSubmissionAmountType,
+		},
+		{
+			name: "the prices of an oco order amended to market prices", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 85, NewStopLossOrderPrice: -1}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the trigger prices of an oco order at market", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewStopLossTriggerPrice: 85}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: -1},
+			exp:  &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 125, NewStopLossTriggerPrice: 85},
+		},
+		{
+			name: "the prices of a conditional buy with a limit take profit amended to a triggered market price", amend: &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 108, NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TakeProfitOrderPrice: 105}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a conditional order amended to a market price", amend: &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 96, NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, StopLossTriggerPrice: 95, StopLossOrderPrice: 94}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a take-profit-only conditional order", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossTriggerPrice: 130, NewStopLossOrderPrice: 129, NewStopLossTriggerPriceType: "mark"}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119},
+			exp:  &AmendAlgoOrderRequest{NewSize: 2, NewTakeProfitTriggerPrice: 130, NewTakeProfitOrderPrice: 129, NewTakeProfitTriggerPriceType: "mark"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := fitAlgoAmendment(tc.amend, &order.Modify{AssetType: asset.Spot, Type: tc.oType}, tc.algo)
+			a := tc.asset
+			if a == asset.Empty {
+				a = asset.Spot
+			}
+			err := fitAlgoAmendment(tc.amend, &order.Modify{AssetType: a, Type: tc.oType}, tc.algo)
 			require.ErrorIs(t, err, tc.err, "fitAlgoAmendment must return the expected error")
 			if tc.err == nil {
 				assert.Equal(t, tc.exp, tc.amend, "fitAlgoAmendment should amend the legs the order has")
@@ -14247,7 +14553,7 @@ func TestWithAccountCredentials(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				synctest.Test(t, func(t *testing.T) {
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 					var mu sync.Mutex
 					var sent []string
 					mock := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

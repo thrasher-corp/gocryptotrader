@@ -1210,7 +1210,10 @@ func (e *Exchange) unloadedEquivalentOrderbook(conn websocket.Connection, channe
 // recovery whose subscription is being subscribed on conn is deferred to the
 // channel's next push. One whose subscription is tracked but not for conn is
 // deferred too, as the connection may not hold it yet or holds one no longer
-// tracked, and is reported as not found.
+// tracked, and is reported as not found. A resubscription whose unsubscribe
+// OKX leaves unacknowledged subscribes again, as subscribeAgain does, those
+// still resubscribing which both stores hold once conn's turn is taken, as
+// OKX may have ended the feed or kept it without a snapshot.
 func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connection, channel string, pair currency.Pair, assets []asset.Item, cause error) error {
 	argument := orderBookArgument(channel, pair)
 	matches := func(sub *subscription.Subscription) bool {
@@ -1246,7 +1249,21 @@ func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connecti
 		log.Debugf(log.ExchangeSys, "Resubscribing to %v due to orderbook error: %v", resubscribe.Strings(), cause)
 	}
 	go func() {
-		if err := e.Websocket.ResubscribeFromConnection(ctx, conn, resubscribe); err != nil {
+		err := e.Websocket.ResubscribeFromConnection(ctx, conn, resubscribe)
+		if errors.Is(err, errSubscriptionNotAcknowledged) {
+			again, againErr := e.subscribeAgain(ctx, conn, func() subscription.List {
+				// Searched by pointer, as a broader key can find a neighbour
+				tracked, held := e.trackedSubscriptions(), conn.Subscriptions().List()
+				return slices.DeleteFunc(slices.Clone(resubscribe), func(s *subscription.Subscription) bool {
+					return s.State() != subscription.ResubscribingState || !slices.Contains(held, s) || !tracked[s]
+				})
+			})
+			if againErr == nil && len(again) != 0 {
+				return
+			}
+			err = common.AppendError(err, againErr)
+		}
+		if err != nil {
 			log.Errorf(log.ExchangeSys, "Failed to resubscribe %v: %v", resubscribe.Strings(), err)
 		}
 	}()

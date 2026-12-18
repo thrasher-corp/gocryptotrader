@@ -65,7 +65,6 @@ type InviteeListRequest struct {
 	// Begin and End bound a custom period, inclusively
 	Begin              time.Time
 	End                time.Time
-	Keyword            string
 	CommissionCategory string
 	OrderBy            string
 	OrderDirection     string

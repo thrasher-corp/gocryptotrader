@@ -16,7 +16,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
-var errUserIDRequired = errors.New("uid is required")
+var (
+	errUserIDRequired          = errors.New("uid is required")
+	errAffiliatePeriodConflict = errors.New("begin and end set a custom period")
+)
 
 const (
 	affiliatePeriodTypeCustom = "custom"
@@ -76,9 +79,6 @@ func (e *Exchange) GetInviteeList(ctx context.Context, req *InviteeListRequest) 
 	}
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Keyword != "" {
-		params.Set("keyword", req.Keyword)
 	}
 	if req.CommissionCategory != "" {
 		params.Set("commissionCategory", req.CommissionCategory)
@@ -215,12 +215,16 @@ func (e *Exchange) GetUserAffiliateRebateInformation(ctx context.Context, apiKey
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getUserAffiliateRebateInformationEPL, http.MethodGet, common.EncodeURLValues("users/partner/if-rebate", params), nil, &resp, request.AuthenticatedRequest)
 }
 
-// setAffiliatePeriod adds an affiliate statistics window to params
+// setAffiliatePeriod adds an affiliate statistics window to params. OKX takes
+// begin and end only together, with the custom period type or none
 func setAffiliatePeriod(params url.Values, periodType string, begin, end time.Time) error {
-	if periodType == affiliatePeriodTypeCustom && (begin.IsZero() || end.IsZero()) {
-		return fmt.Errorf("%w: a custom period needs begin and end", common.ErrDateUnset)
+	if begin.IsZero() != end.IsZero() || (periodType == affiliatePeriodTypeCustom && begin.IsZero()) {
+		return fmt.Errorf("%w: a custom period needs begin and end together", common.ErrDateUnset)
 	}
-	if !end.IsZero() && begin.After(end) {
+	if !begin.IsZero() && periodType != "" && periodType != affiliatePeriodTypeCustom {
+		return fmt.Errorf("%w, not period type %q", errAffiliatePeriodConflict, periodType)
+	}
+	if begin.After(end) {
 		return common.ErrStartAfterEnd
 	}
 	if periodType != "" {
