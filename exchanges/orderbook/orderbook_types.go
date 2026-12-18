@@ -124,11 +124,15 @@ type Book struct {
 	// an update cannot be applied via websocket mechanics and a resubscription
 	// would need to take place to maintain book integrity
 	RestSnapshot bool
-	// DeferToWebsocketWithin keeps in place, when this REST snapshot is processed, a valid book that a websocket loaded
-	// and has updated within this long: the snapshot is then neither loaded nor published, so the websocket's update
-	// sequence carries on. A book the websocket has not updated for longer, as one it stopped maintaining, takes the
-	// snapshot. An exchange setting it has its websocket manager invalidate those books when it shuts down, see
-	// websocket.ManagerSetup.InvalidateOrderbooksOnShutdown, so REST snapshots replace them at once
+	// DeferToWebsocketWithin specifies how recently a valid orderbook must have
+	// been updated by the websocket to take precedence over a REST snapshot.
+	// If updated within this duration, the REST snapshot is neither loaded nor
+	// published, preserving the websocket's update sequence.
+	//
+	// Stale or invalid orderbooks are replaced by the REST snapshot.
+	// Exchanges using this setting should enable
+	// websocket.ManagerSetup.InvalidateOrderbooksOnShutdown so REST snapshots
+	// can immediately replace orderbooks when the websocket shuts down.
 	DeferToWebsocketWithin time.Duration
 	// Checks if the orderbook needs ID alignment as well as price alignment
 	IDAlignment bool

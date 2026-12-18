@@ -10,10 +10,7 @@ func (w WebsocketAPI) CreateAdvancedOrder(ctx context.Context, req *CreateAdvanc
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/create-order", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/create-order", req, &resp)
 }
 
 // AmendAdvancedOrder amends a trigger order over the websocket, as Exchange.AmendAdvancedOrder does over REST
@@ -23,10 +20,7 @@ func (w WebsocketAPI) AmendAdvancedOrder(ctx context.Context, req *AmendAdvanced
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/amend-order", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/amend-order", params, &resp)
 }
 
 // CreateOneCancelsTheOtherOrder places a one-cancels-the-other strategy over the websocket, as
@@ -37,10 +31,7 @@ func (w WebsocketAPI) CreateOneCancelsTheOtherOrder(ctx context.Context, orders 
 		return nil, err
 	}
 	var resp *AdvancedOrderListIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/create-oco", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/create-oco", params, &resp)
 }
 
 // CancelOneCancelsTheOtherOrder cancels an OCO's orders by its list ID over the websocket, as
@@ -61,10 +52,7 @@ func (w WebsocketAPI) CreateOneTriggersTheOtherOrder(ctx context.Context, orders
 		return nil, err
 	}
 	var resp *AdvancedOrderListIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/create-oto", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/create-oto", params, &resp)
 }
 
 // CancelOneTriggersTheOtherOrder cancels a SPOT_ATTACH's or DERIV_ATTACH's orders by its list ID over the websocket, as
@@ -85,10 +73,7 @@ func (w WebsocketAPI) CreateOneTriggersAOneCancelsTheOtherOrder(ctx context.Cont
 		return nil, err
 	}
 	var resp *AdvancedOrderListIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/create-otoco", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/create-otoco", params, &resp)
 }
 
 // CancelOneTriggersAOneCancelsTheOtherOrder cancels a SPOT_ATTACH's or DERIV_ATTACH's orders by its list ID over the
@@ -108,10 +93,7 @@ func (w WebsocketAPI) CancelAdvancedOrder(ctx context.Context, req *AdvancedOrde
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/cancel-order", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/cancel-order", req, &resp)
 }
 
 // CancelAllAdvancedOrders cancels the advanced orders a request selects over the websocket, as
@@ -131,10 +113,7 @@ func (w WebsocketAPI) CreateAdvancedOrderList(ctx context.Context, orders []Crea
 		return nil, err
 	}
 	var resp []OrderListEntryResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/create-order-list", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/create-order-list", params, &resp)
 }
 
 // CancelAdvancedOrderList cancels up to 10 orders of advanced orders over the websocket, as
@@ -145,8 +124,5 @@ func (w WebsocketAPI) CancelAdvancedOrderList(ctx context.Context, orders []Adva
 		return nil, err
 	}
 	var resp []OrderListEntryResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/advanced/cancel-order-list", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/advanced/cancel-order-list", params, &resp)
 }

@@ -1566,6 +1566,7 @@ func TestCreateAdvancedOrderRequestValidate(t *testing.T) {
 			assert.ErrorIsf(t, req.validate(), errInvalidSelfTradePreventionID, "validate should refuse %s", tc.name)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, tc := range []struct {
 		name   string
 		change func(*CreateAdvancedOrderRequest)
@@ -1619,6 +1620,7 @@ func TestAdvancedOrderLegRequestValidate(t *testing.T) {
 			assert.ErrorIsf(t, leg.validate(), tc.err, "validate should refuse %s", tc.name)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, tc := range []struct {
 		name   string
 		change func(*AdvancedOrderLegRequest)

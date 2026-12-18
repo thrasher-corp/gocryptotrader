@@ -11,10 +11,7 @@ func (w WebsocketAPI) CreateOrder(ctx context.Context, r *CreateOrderRequest) (*
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/create-order", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/create-order", params, &resp)
 }
 
 // AmendOrder amends an order's price and quantity over the websocket, as Exchange.AmendOrder does over REST
@@ -23,10 +20,7 @@ func (w WebsocketAPI) AmendOrder(ctx context.Context, r *AmendOrderRequest) (*Or
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/amend-order", r, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/amend-order", r, &resp)
 }
 
 // CancelExistingOrder cancels an order over the websocket, as Exchange.CancelExistingOrder does over REST
@@ -35,10 +29,7 @@ func (w WebsocketAPI) CancelExistingOrder(ctx context.Context, r *CancelOrderReq
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/cancel-order", r, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/cancel-order", r, &resp)
 }
 
 // CancelAllExistingOrders cancels the orders of an instrument, or of every instrument, over the websocket, as
@@ -56,10 +47,7 @@ func (w WebsocketAPI) ClosePosition(ctx context.Context, r *ClosePositionRequest
 		return nil, err
 	}
 	var resp *OrderIDResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/close-position", r, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/close-position", r, &resp)
 }
 
 // CreateOrderList creates a list of 1 to 10 orders over the websocket, as Exchange.CreateOrderList does over REST
@@ -69,10 +57,7 @@ func (w WebsocketAPI) CreateOrderList(ctx context.Context, orders []CreateOrderR
 		return nil, err
 	}
 	var resp []OrderListEntryResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/create-order-list", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/create-order-list", params, &resp)
 }
 
 // CancelOrderList cancels a list of 1 to 10 orders over the websocket, as Exchange.CancelOrderList does over REST
@@ -82,10 +67,7 @@ func (w WebsocketAPI) CancelOrderList(ctx context.Context, orders []CancelOrderL
 		return nil, err
 	}
 	var resp []OrderListEntryResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/cancel-order-list", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/cancel-order-list", params, &resp)
 }
 
 // SendBatchOrderRequest cancels and creates orders of one instrument in one request, which only the websocket offers.
@@ -98,8 +80,5 @@ func (w WebsocketAPI) SendBatchOrderRequest(ctx context.Context, r *BatchOrderRe
 		return nil, err
 	}
 	var resp *BatchOrderResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/batch-order-request", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/batch-order-request", params, &resp)
 }

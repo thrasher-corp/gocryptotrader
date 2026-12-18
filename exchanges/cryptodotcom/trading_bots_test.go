@@ -250,7 +250,7 @@ func terminateTradingBotAfterTest(t *testing.T, botID, botType string) {
 	})
 }
 
-func TestCreateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in order on e and before the later calls of CreateTradingBot
+func TestCreateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of CreateTradingBot
 	t.Parallel()
 	_, err := e.CreateTradingBot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateTradingBot must error for a nil request")
@@ -383,7 +383,7 @@ func TestTradingBotRequestSignature(t *testing.T) {
 	require.NoError(t, err, "CreateTradingBot must not error against the test server")
 }
 
-func TestUpdateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in order on e and before the later calls of UpdateTradingBot
+func TestUpdateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of UpdateTradingBot
 	t.Parallel()
 	require.ErrorIs(t, e.UpdateTradingBot(t.Context(), nil), common.ErrNilPointer, "UpdateTradingBot must error for a nil request")
 	// The cases run in order on e, before the calls below, so each also checks that a refusal leaves nothing behind
@@ -508,23 +508,6 @@ func TestTerminateTradingBot(t *testing.T) {
 	requireTradingBotIdentityValidation(t, "TerminateTradingBot", func(botID, botType string) error {
 		return e.TerminateTradingBot(t.Context(), &TerminateTradingBotRequest{BotID: botID, BotType: botType})
 	})
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		req := &TerminateTradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
-		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			req.BotID = createTradingTestBot(t, dcaBotSettings())
-			t.Cleanup(func() {
-				if !t.Failed() {
-					return
-				}
-				if err := e.TerminateTradingBot(context.WithoutCancel(t.Context()), req); err != nil {
-					t.Logf("TerminateTradingBot could not terminate bot %s, which the test created: %v", req.BotID, err)
-				}
-			})
-		}
-		require.NoError(t, e.TerminateTradingBot(t.Context(), req), "TerminateTradingBot must not error")
-	})
 
 	// The cases run in order, before the call of TerminateTradingBot below, which parallel cases would follow
 	for _, tc := range []struct {
@@ -547,6 +530,24 @@ func TestTerminateTradingBot(t *testing.T) {
 	}
 	err := newUnavailableServerExchange(t).TerminateTradingBot(t.Context(), &TerminateTradingBotRequest{BotID: "1", BotType: TradingBotTypeDollarCostAveraging})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "TerminateTradingBot should return a request failure")
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		req := &TerminateTradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			req.BotID = createTradingTestBot(t, dcaBotSettings())
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				if err := e.TerminateTradingBot(context.WithoutCancel(t.Context()), req); err != nil {
+					t.Logf("TerminateTradingBot could not terminate bot %s, which the test created: %v", req.BotID, err)
+				}
+			})
+		}
+		require.NoError(t, e.TerminateTradingBot(t.Context(), req), "TerminateTradingBot must not error")
+	})
 }
 
 func TestPauseTradingBot(t *testing.T) {
@@ -618,6 +619,50 @@ func TestGetTradingBots(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "GetTradingBots must error %s", tc.name)
 		})
 	}
+
+	// The cases run in order, before the calls of GetTradingBots below, which parallel cases would follow
+	for _, tc := range []struct {
+		name string
+		req  *TradingBotsRequest
+		exp  string
+	}{
+		{
+			name: "every param",
+			req:  &TradingBotsRequest{BotID: "4611686018431234561", BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}, Page: 2, PageSize: 50},
+			exp:  `{"bot_id":4611686018431234561,"bot_types":["DCA"],"state":["RUNNING"],"page":2,"page_size":50}`,
+		},
+		{
+			name: "bot types and states",
+			req:  &TradingBotsRequest{BotTypes: []string{TradingBotTypeGrid}, States: []string{TradingBotStatePaused}},
+			exp:  `{"bot_types":["GRID"],"state":["PAUSED"]}`,
+		},
+		{
+			name: "a bot ID without states",
+			req:  &TradingBotsRequest{BotID: "4611686018431234563", BotTypes: []string{TradingBotTypeGrid}},
+			exp:  `{"bot_id":4611686018431234563,"bot_types":["GRID"]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/bot/get-trading-bots", tc.exp, `{"id":1,"method":"private/bot/get-trading-bots","code":0,"result":{"bot_list":[]}}`)
+			_, err := ex.GetTradingBots(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetTradingBots must not error against the test server for %+v", tc.req)
+		})
+	}
+	// Serial too, so the case runs before the GetTradingBots calls below
+	t.Run("bare executed order count", func(t *testing.T) {
+		ex := newResponseServerExchange(t, testResponse("private/bot/get-trading-bots",
+			`{"bot_list":[{"bot_id":"1","bot_type":"DCA","state":"RUNNING","execution_summary":{"executed_order":5}}]}`))
+		got, err := ex.GetTradingBots(t.Context(), &TradingBotsRequest{BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}})
+		require.NoError(t, err, "GetTradingBots must accept a bare executed order count")
+		exp := []TradingBotResponse{{BotID: "1", BotType: TradingBotTypeDollarCostAveraging, State: TradingBotStateRunning, ExecutionSummary: TradingBotExecutionSummary{ExecutedOrders: 5}}}
+		assert.Equal(t, exp, got, "GetTradingBots should decode a bare executed order count")
+	})
+	minimal := &TradingBotsRequest{BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/bot/get-trading-bots","code":0,"result":null}`).GetTradingBots(t.Context(), minimal)
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTradingBots should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetTradingBots(t.Context(), minimal)
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTradingBots should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -678,49 +723,6 @@ func TestGetTradingBots(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetTradingBots below, which parallel cases would follow
-	for _, tc := range []struct {
-		name string
-		req  *TradingBotsRequest
-		exp  string
-	}{
-		{
-			name: "every param",
-			req:  &TradingBotsRequest{BotID: "4611686018431234561", BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}, Page: 2, PageSize: 50},
-			exp:  `{"bot_id":4611686018431234561,"bot_types":["DCA"],"state":["RUNNING"],"page":2,"page_size":50}`,
-		},
-		{
-			name: "bot types and states",
-			req:  &TradingBotsRequest{BotTypes: []string{TradingBotTypeGrid}, States: []string{TradingBotStatePaused}},
-			exp:  `{"bot_types":["GRID"],"state":["PAUSED"]}`,
-		},
-		{
-			name: "a bot ID without states",
-			req:  &TradingBotsRequest{BotID: "4611686018431234563", BotTypes: []string{TradingBotTypeGrid}},
-			exp:  `{"bot_id":4611686018431234563,"bot_types":["GRID"]}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/bot/get-trading-bots", tc.exp, `{"id":1,"method":"private/bot/get-trading-bots","code":0,"result":{"bot_list":[]}}`)
-			_, err := ex.GetTradingBots(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetTradingBots must not error against the test server for %+v", tc.req)
-		})
-	}
-	// Serial too, so the case runs before the GetTradingBots calls below
-	t.Run("bare executed order count", func(t *testing.T) {
-		ex := newResponseServerExchange(t, testResponse("private/bot/get-trading-bots",
-			`{"bot_list":[{"bot_id":"1","bot_type":"DCA","state":"RUNNING","execution_summary":{"executed_order":5}}]}`))
-		got, err := ex.GetTradingBots(t.Context(), &TradingBotsRequest{BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}})
-		require.NoError(t, err, "GetTradingBots must accept a bare executed order count")
-		exp := []TradingBotResponse{{BotID: "1", BotType: TradingBotTypeDollarCostAveraging, State: TradingBotStateRunning, ExecutionSummary: TradingBotExecutionSummary{ExecutedOrders: 5}}}
-		assert.Equal(t, exp, got, "GetTradingBots should decode a bare executed order count")
-	})
-	minimal := &TradingBotsRequest{BotTypes: []string{TradingBotTypeDollarCostAveraging}, States: []string{TradingBotStateRunning}}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/bot/get-trading-bots","code":0,"result":null}`).GetTradingBots(t.Context(), minimal)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTradingBots should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetTradingBots(t.Context(), minimal)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTradingBots should return a request failure")
 }
 
 func TestGetTradingBotExecutions(t *testing.T) {
@@ -733,6 +735,35 @@ func TestGetTradingBotExecutions(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidTradingBotID, "GetTradingBotExecutions must error for a bot ID that is not a number")
 	_, err = e.GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "1", PageSize: tradingBotMaximumPageSize + 1})
 	require.ErrorIs(t, err, errInvalidCount, "GetTradingBotExecutions must error for a page size above the maximum")
+
+	// The cases run in order, before the calls of GetTradingBotExecutions below, which parallel cases would follow
+	for _, tc := range []struct {
+		name string
+		req  *TradingBotExecutionsRequest
+		exp  string
+	}{
+		{
+			name: "every param",
+			req:  &TradingBotExecutionsRequest{BotID: "4611686018431234561", OrderStatuses: []string{OrderStatusFilled, OrderStatusCanceled}, BasketInstrumentNames: []string{"BTC_USDT", "ETH_USDT"}, Page: 1, PageSize: 100},
+			exp:  `{"bot_id":4611686018431234561,"order_status":["FILLED","CANCELED"],"basket_bot_filter":{"include_child_symbols":["BTC_USDT","ETH_USDT"]},"page":1,"page_size":100}`,
+		},
+		{
+			name: "only the bot ID",
+			req:  &TradingBotExecutionsRequest{BotID: "4611686018431234561"},
+			exp:  `{"bot_id":4611686018431234561}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/bot/get-trading-bot-executions", tc.exp, `{"id":1,"method":"private/bot/get-trading-bot-executions","code":0,"result":{"execution_list":[]}}`)
+			_, err := ex.GetTradingBotExecutions(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetTradingBotExecutions must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/bot/get-trading-bot-executions","code":0,"result":null}`).GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "1"})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTradingBotExecutions should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "1"})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTradingBotExecutions should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -763,34 +794,6 @@ func TestGetTradingBotExecutions(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetTradingBotExecutions below, which parallel cases would follow
-	for _, tc := range []struct {
-		name string
-		req  *TradingBotExecutionsRequest
-		exp  string
-	}{
-		{
-			name: "every param",
-			req:  &TradingBotExecutionsRequest{BotID: "4611686018431234561", OrderStatuses: []string{OrderStatusFilled, OrderStatusCanceled}, BasketInstrumentNames: []string{"BTC_USDT", "ETH_USDT"}, Page: 1, PageSize: 100},
-			exp:  `{"bot_id":4611686018431234561,"order_status":["FILLED","CANCELED"],"basket_bot_filter":{"include_child_symbols":["BTC_USDT","ETH_USDT"]},"page":1,"page_size":100}`,
-		},
-		{
-			name: "only the bot ID",
-			req:  &TradingBotExecutionsRequest{BotID: "4611686018431234561"},
-			exp:  `{"bot_id":4611686018431234561}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/bot/get-trading-bot-executions", tc.exp, `{"id":1,"method":"private/bot/get-trading-bot-executions","code":0,"result":{"execution_list":[]}}`)
-			_, err := ex.GetTradingBotExecutions(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetTradingBotExecutions must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/bot/get-trading-bot-executions","code":0,"result":null}`).GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "1"})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTradingBotExecutions should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "1"})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTradingBotExecutions should return a request failure")
 }
 
 func TestTradingBotDollarCostAveragingSettingsValidateSettings(t *testing.T) {

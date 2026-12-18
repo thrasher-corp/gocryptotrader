@@ -176,6 +176,27 @@ func TestGetStakingPosition(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetStakingPosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetStakingPosition must error for a nil request")
+
+	// The cases run in order, before the calls of GetStakingPosition below, which parallel cases would follow
+	for _, tc := range []struct {
+		name string
+		req  *StakingPositionRequest
+		exp  string
+	}{
+		{name: "an instrument", req: &StakingPositionRequest{InstrumentName: "SOL.staked"}, exp: `{"instrument_name":"SOL.staked"}`},
+		{name: "every instrument", req: &StakingPositionRequest{}, exp: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-staking-position", tc.exp, `{"id":1,"method":"private/staking/get-staking-position","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetStakingPosition(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetStakingPosition must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-staking-position","code":0,"result":null}`).GetStakingPosition(t.Context(), &StakingPositionRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingPosition should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetStakingPosition(t.Context(), &StakingPositionRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingPosition should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -199,26 +220,6 @@ func TestGetStakingPosition(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetStakingPosition below, which parallel cases would follow
-	for _, tc := range []struct {
-		name string
-		req  *StakingPositionRequest
-		exp  string
-	}{
-		{name: "an instrument", req: &StakingPositionRequest{InstrumentName: "SOL.staked"}, exp: `{"instrument_name":"SOL.staked"}`},
-		{name: "every instrument", req: &StakingPositionRequest{}, exp: `{}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-staking-position", tc.exp, `{"id":1,"method":"private/staking/get-staking-position","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetStakingPosition(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetStakingPosition must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-staking-position","code":0,"result":null}`).GetStakingPosition(t.Context(), &StakingPositionRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingPosition should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetStakingPosition(t.Context(), &StakingPositionRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingPosition should return a request failure")
 }
 
 func TestGetStakingInstruments(t *testing.T) {
@@ -299,6 +300,20 @@ func TestGetOpenStakes(t *testing.T) {
 		_, err := e.GetOpenStakes(t.Context(), req)
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOpenStakes below, which parallel cases would follow
+	for _, tc := range stakingHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-open-stake", tc.exp, `{"id":1,"method":"private/staking/get-open-stake","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetOpenStakes(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOpenStakes must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-open-stake","code":0,"result":null}`).GetOpenStakes(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOpenStakes should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOpenStakes(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenStakes should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -337,19 +352,6 @@ func TestGetOpenStakes(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOpenStakes below, which parallel cases would follow
-	for _, tc := range stakingHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-open-stake", tc.exp, `{"id":1,"method":"private/staking/get-open-stake","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetOpenStakes(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOpenStakes must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-open-stake","code":0,"result":null}`).GetOpenStakes(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOpenStakes should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOpenStakes(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenStakes should return a request failure")
 }
 
 func TestGetStakeHistory(t *testing.T) {
@@ -358,6 +360,20 @@ func TestGetStakeHistory(t *testing.T) {
 		_, err := e.GetStakeHistory(t.Context(), req)
 		return err
 	})
+
+	// The cases run in order, before the calls of GetStakeHistory below, which parallel cases would follow
+	for _, tc := range stakingHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-stake-history", tc.exp, `{"id":1,"method":"private/staking/get-stake-history","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetStakeHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetStakeHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-stake-history","code":0,"result":null}`).GetStakeHistory(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakeHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetStakeHistory(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakeHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -396,19 +412,6 @@ func TestGetStakeHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetStakeHistory below, which parallel cases would follow
-	for _, tc := range stakingHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-stake-history", tc.exp, `{"id":1,"method":"private/staking/get-stake-history","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetStakeHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetStakeHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-stake-history","code":0,"result":null}`).GetStakeHistory(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakeHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetStakeHistory(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakeHistory should return a request failure")
 }
 
 func TestGetStakingRewardHistory(t *testing.T) {
@@ -417,6 +420,20 @@ func TestGetStakingRewardHistory(t *testing.T) {
 		_, err := e.GetStakingRewardHistory(t.Context(), req)
 		return err
 	})
+
+	// The cases run in order, before the calls of GetStakingRewardHistory below, which parallel cases would follow
+	for _, tc := range stakingHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-reward-history", tc.exp, `{"id":1,"method":"private/staking/get-reward-history","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetStakingRewardHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetStakingRewardHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-reward-history","code":0,"result":null}`).GetStakingRewardHistory(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingRewardHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetStakingRewardHistory(t.Context(), &StakingHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingRewardHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -441,19 +458,6 @@ func TestGetStakingRewardHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetStakingRewardHistory below, which parallel cases would follow
-	for _, tc := range stakingHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-reward-history", tc.exp, `{"id":1,"method":"private/staking/get-reward-history","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetStakingRewardHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetStakingRewardHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-reward-history","code":0,"result":null}`).GetStakingRewardHistory(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingRewardHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetStakingRewardHistory(t.Context(), &StakingHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingRewardHistory should return a request failure")
 }
 
 func TestConvertStakedToken(t *testing.T) {
@@ -480,26 +484,6 @@ func TestConvertStakedToken(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "ConvertStakedToken must error %s", tc.name)
 		})
 	}
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.ConvertStakedToken(t.Context(), req)
-		require.NoError(t, err, "ConvertStakedToken must not error")
-		if mockTests && !e.HTTPRecording {
-			exp := &ConvertStakedTokenResponse{
-				FromInstrumentName:           "ETH.staked",
-				ToInstrumentName:             "CDCETH",
-				ExpectedRate:                 1.0203,
-				FromQuantity:                 preciseNumber("3.14159265"),
-				SlippageToleranceBasisPoints: 3,
-				ConvertID:                    "4611686018445302411",
-				Reason:                       "NO_ERROR",
-			}
-			assert.Equal(t, exp, result, "ConvertStakedToken should decode every field")
-		} else {
-			assert.NotEmpty(t, result.ConvertID, "ConvertStakedToken should return the convert request's ID")
-		}
-	})
 
 	zeroSlippage := *req
 	zeroSlippage.SlippageToleranceBasisPoints = 0
@@ -524,6 +508,27 @@ func TestConvertStakedToken(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "ConvertStakedToken should error for a null result")
 	_, err = newUnavailableServerExchange(t).ConvertStakedToken(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ConvertStakedToken should return a request failure")
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		result, err := e.ConvertStakedToken(t.Context(), req)
+		require.NoError(t, err, "ConvertStakedToken must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &ConvertStakedTokenResponse{
+				FromInstrumentName:           "ETH.staked",
+				ToInstrumentName:             "CDCETH",
+				ExpectedRate:                 1.0203,
+				FromQuantity:                 preciseNumber("3.14159265"),
+				SlippageToleranceBasisPoints: 3,
+				ConvertID:                    "4611686018445302411",
+				Reason:                       "NO_ERROR",
+			}
+			assert.Equal(t, exp, result, "ConvertStakedToken should decode every field")
+		} else {
+			assert.NotEmpty(t, result.ConvertID, "ConvertStakedToken should return the convert request's ID")
+		}
+	})
 }
 
 // stakingConvertHistoryParamCases are a convert history query with every param set and with none, and the params each
@@ -547,6 +552,20 @@ func TestGetOpenStakingConverts(t *testing.T) {
 		_, err := e.GetOpenStakingConverts(t.Context(), req)
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOpenStakingConverts below, which parallel cases would follow
+	for _, tc := range stakingConvertHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-open-convert", tc.exp, `{"id":1,"method":"private/staking/get-open-convert","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetOpenStakingConverts(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOpenStakingConverts must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-open-convert","code":0,"result":null}`).GetOpenStakingConverts(t.Context(), &StakingConvertHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOpenStakingConverts should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOpenStakingConverts(t.Context(), &StakingConvertHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenStakingConverts should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -574,19 +593,6 @@ func TestGetOpenStakingConverts(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOpenStakingConverts below, which parallel cases would follow
-	for _, tc := range stakingConvertHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-open-convert", tc.exp, `{"id":1,"method":"private/staking/get-open-convert","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetOpenStakingConverts(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOpenStakingConverts must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-open-convert","code":0,"result":null}`).GetOpenStakingConverts(t.Context(), &StakingConvertHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOpenStakingConverts should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOpenStakingConverts(t.Context(), &StakingConvertHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenStakingConverts should return a request failure")
 }
 
 func TestGetStakingConvertHistory(t *testing.T) {
@@ -595,6 +601,20 @@ func TestGetStakingConvertHistory(t *testing.T) {
 		_, err := e.GetStakingConvertHistory(t.Context(), req)
 		return err
 	})
+
+	// The cases run in order, before the calls of GetStakingConvertHistory below, which parallel cases would follow
+	for _, tc := range stakingConvertHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/staking/get-convert-history", tc.exp, `{"id":1,"method":"private/staking/get-convert-history","code":0,"result":{"data":[]}}`)
+			_, err := ex.GetStakingConvertHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetStakingConvertHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-convert-history","code":0,"result":null}`).GetStakingConvertHistory(t.Context(), &StakingConvertHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingConvertHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetStakingConvertHistory(t.Context(), &StakingConvertHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingConvertHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -623,19 +643,6 @@ func TestGetStakingConvertHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetStakingConvertHistory below, which parallel cases would follow
-	for _, tc := range stakingConvertHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/staking/get-convert-history", tc.exp, `{"id":1,"method":"private/staking/get-convert-history","code":0,"result":{"data":[]}}`)
-			_, err := ex.GetStakingConvertHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetStakingConvertHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err := newResponseServerExchange(t, `{"id":1,"method":"private/staking/get-convert-history","code":0,"result":null}`).GetStakingConvertHistory(t.Context(), &StakingConvertHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetStakingConvertHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetStakingConvertHistory(t.Context(), &StakingConvertHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetStakingConvertHistory should return a request failure")
 }
 
 func TestValidateStakingQuantity(t *testing.T) {

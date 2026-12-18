@@ -288,9 +288,7 @@ func TestWebsocketCandleTimeframe(t *testing.T) { //nolint:tparallel // the case
 			})
 		}
 	}
-	t.Run("the channel's timeframes", func(t *testing.T) {
-		assert.Equal(t, timeframes, websocketCandleTimeframes, "websocketCandleTimeframes should hold each timeframe the candlestick channel serves, once")
-	})
+	assert.Equal(t, timeframes, websocketCandleTimeframes, "websocketCandleTimeframes should hold each timeframe the candlestick channel serves, once")
 	_, err = websocketCandleInterval("1d")
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "websocketCandleInterval should refuse a timeframe Crypto.com does not name")
 }
@@ -1640,7 +1638,7 @@ func TestWebsocketCandleInterval(t *testing.T) { //nolint:tparallel // the cases
 	}
 }
 
-func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // the cases change one exchange's books in order
+func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // the cases run in order on one exchange, each checking its books against the last snapshot loaded
 	t.Parallel()
 	ex := newTestExchange(t)
 	// bookState is what the ETH_USD books hold once a snapshot loads them
@@ -1654,7 +1652,7 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // the cases cha
 	untimed := &bookState{bids: orderbook.Levels{{Price: 2398, Amount: 2.5, OrderCount: 3}}, asks: orderbook.Levels{{Price: 2401, Amount: 1.5, OrderCount: 2}}, updated: 1792893041000, published: 1792893041000, updateID: 390670048300001}
 	last := &bookState{bids: orderbook.Levels{{Price: 2396, Amount: 2, OrderCount: 2}}, asks: orderbook.Levels{{Price: 2403, Amount: 2, OrderCount: 2}}, updated: 1792893042990, published: 1792893043000, updateID: 390670048300003}
 	var state *bookState
-	// The cases change the books ex holds in order
+	// The cases run in order on ex, each checking ex's books against the last snapshot loaded so far
 	for _, tc := range []struct {
 		name string
 		push *websocketChannelPush
@@ -2186,7 +2184,7 @@ func TestIsConfiguredMarketDataChannel(t *testing.T) {
 	}
 }
 
-func TestWebsocketHandleTicker(t *testing.T) { //nolint:tparallel // the cases share one exchange, whose tickers they store, and its data handler in order
+func TestWebsocketHandleTicker(t *testing.T) { //nolint:tparallel // the cases share one exchange and its data handler in order
 	t.Parallel()
 	ex := newTestExchange(t)
 	btcUSD := func(a asset.Item) ticker.Price {
@@ -2198,7 +2196,7 @@ func TestWebsocketHandleTicker(t *testing.T) { //nolint:tparallel // the cases s
 	firstSpotBTCUSD := btcUSD(asset.Spot)
 	later := `{"h":"81007.04","l":"79128.21","a":"80787.84","c":"-0.0002","b":"80787.84","bs":"0.05030","k":"80787.85","ks":"0.54183","i":"BTC_USD","v":"2215.1469","vv":"177736579.59","oi":"0","t":1792892978822}`
 	crossed := `{"h":"81007.04","l":"79128.21","a":"80787.84","c":"-0.0002","b":"80787.85","bs":"0.05030","k":"80787.85","ks":"0.54183","i":"BTC_USD","v":"2215.1469","vv":"177736579.59","oi":"0","t":1792892978923}`
-	// The cases share ex, whose tickers they store, and drain its data handler in order
+	// The cases share ex and drain its data handler in order
 	for _, tc := range []struct {
 		name    string
 		push    *websocketChannelPush

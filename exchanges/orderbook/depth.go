@@ -95,7 +95,7 @@ func (d *Depth) LoadSnapshot(incoming *Book) error {
 	return err
 }
 
-// loadUnlessStreamed flushes the bids and asks with a snapshot and reports whether it did: a snapshot that defers to a
+// loadUnlessStreamed flushes the bids and asks with a snapshot and reports whether it did by the returning bool. A snapshot that defers to a
 // websocket (Book.DeferToWebsocketWithin) is not loaded over a valid book a websocket loaded and has updated within that
 // long
 func (d *Depth) loadUnlessStreamed(incoming *Book) (bool, error) {

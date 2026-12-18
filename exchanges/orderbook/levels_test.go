@@ -101,6 +101,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestUpdateInsertByPrice(t *testing.T) {
+	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
 		{Price: 1, Amount: 1},
@@ -235,8 +236,8 @@ func TestUpdateInsertByPrice(t *testing.T) {
 
 	Check(t, b, 6, 36, 6)
 
-	// Serial, as its parent test is
 	t.Run("order count", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			side    string
 			compare comparison
@@ -388,6 +389,7 @@ func TestUpdateInsertByID(t *testing.T) {
 }
 
 func TestUpdateInsertByIDAsk(t *testing.T) {
+	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
 		{Price: 1, Amount: 1, ID: 1},
@@ -639,8 +641,8 @@ func TestUpdateInsertByIDAsk(t *testing.T) {
 
 	Check(t, a, 14, 87, 7)
 
-	// Serial, as its parent test is
 	t.Run("order count", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			side    string
 			compare comparison

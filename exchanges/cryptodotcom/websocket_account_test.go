@@ -153,6 +153,7 @@ func TestUserChannel(t *testing.T) {
 			assert.ErrorIsf(t, err, subscription.ErrUseConstChannelName, "userChannel should refuse Crypto.com's name for %s", channel)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, channel := range []string{"nope", subscription.TickerChannel, "user.advanced.order"} {
 		t.Run(channel, func(t *testing.T) {
 			t.Parallel()
@@ -1267,7 +1268,7 @@ func TestWebsocketHandleUserOrders(t *testing.T) { //nolint:tparallel // the cas
 	})
 }
 
-func TestUserOrderDetail(t *testing.T) { //nolint:tparallel // the cases share one exchange and the margin orders it tracks in order
+func TestUserOrderDetail(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	perpetualOrder := documentedOrders(t, accountFrame(t, "user.order", 0))[0]
@@ -1361,6 +1362,7 @@ func TestUserOrderDetail(t *testing.T) { //nolint:tparallel // the cases share o
 	}
 
 	t.Run("an accepted leg pushed again is kept over an order tracked before that push", func(t *testing.T) {
+		t.Parallel()
 		ex := newTestExchange(t)
 		// Room for the leg's two IDs and one other order
 		ex.marginOrders = cache.New(3)
@@ -1386,7 +1388,7 @@ func TestUntrackClientOrderID(t *testing.T) {
 	c2 := ex.trackClientOrderID(asset.Margin, "c2", "", "")
 	c2Again := ex.trackClientOrderID(asset.Margin, "c2", "", "")
 	ex.trackMarginOrder(asset.Margin, "c1")
-	// The cases untrack the orders ex tracks in order
+	// The cases call untrackClientOrderID on ex in order, each checking what ex still tracks after
 	for _, tc := range []struct {
 		name string
 		sent clientOrderSend
@@ -1726,7 +1728,7 @@ func TestWebsocketHandleUserTrades(t *testing.T) { //nolint:tparallel // the cas
 	}
 }
 
-func TestUserTradeFill(t *testing.T) { //nolint:tparallel // the cases share one exchange and the margin orders it tracks
+func TestUserTradeFill(t *testing.T) { //nolint:tparallel // the cases run in order on one exchange, so each also checks that a call keeps nothing from the last
 	t.Parallel()
 	ex := newTestExchange(t)
 	perpetualTrade := documentedTrades(t, accountFrame(t, "user.trade", 0))[0]
@@ -1771,7 +1773,8 @@ func TestUserTradeFill(t *testing.T) { //nolint:tparallel // the cases share one
 	ex.trackMarginOrder(asset.Margin, spotTrade.OrderID)
 	ex.trackMarginOrder(asset.Spot, "19848600")
 	ex.trackClientOrderID(asset.Margin, "c-margin", "BTC_USD", "SELL")
-	// The cases read the orders ex tracks in order
+	// The cases run in order on ex, whose tracked orders the spot trades' cases read, so each also checks that a call
+	// keeps nothing from the last
 	for _, tc := range []struct {
 		name  string
 		trade *WebsocketUserTrade
@@ -1890,7 +1893,7 @@ func TestWebsocketHandleUserBalance(t *testing.T) {
 	usd := accounts.Balance{Currency: currency.USD, Total: 3113.50747209, Free: 3113.50747209}
 	heldUSD := accounts.Balance{Currency: currency.USD, Total: 3113.50747209, Hold: 100, Free: 3013.50747209}
 	usdOnly := `[{"instrument_name":"USD","position_balances":[{"instrument_name":"USD","quantity":"3113.50747209","reserved_qty":"0.00000000"}]}]`
-	// The cases change the balances ex stores, and count its saves, in order
+	// The cases run in order on ex, each counting its balance saves and draining its data handler
 	for _, tc := range []struct {
 		name string
 		push *websocketChannelPush
@@ -1941,7 +1944,9 @@ func TestWebsocketHandleUserBalance(t *testing.T) {
 		})
 	}
 
+	// A parallel subtest waits for its parent to return, so this follows the cases above on ex
 	t.Run("balances that cannot be relayed", func(t *testing.T) {
+		t.Parallel()
 		full := fillDataHandler(t, ex)
 		saves := countedWalletSaves(ex, creds)
 		assert.ErrorIs(t, ex.wsHandleUserBalance(t.Context(), channelPush(t, accountFrame(t, "user.balance", 1))), full, "wsHandleUserBalance should report balances it cannot relay")

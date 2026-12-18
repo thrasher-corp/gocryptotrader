@@ -122,24 +122,6 @@ func TestRequestOTCQuote(t *testing.T) {
 		_, err := e.RequestOTCQuote(t.Context(), req)
 		return err
 	})
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req := validOTCQuoteRequest()
-		if !mockTests || e.HTTPRecording {
-			// Crypto.com asks for a client ID unique among the active quote requests
-			req.ClientQuoteRequestID = newTradingTestClientOrderID()
-		}
-		result, err := e.RequestOTCQuote(t.Context(), req)
-		require.NoError(t, err, "RequestOTCQuote must not error")
-		if mockTests && !e.HTTPRecording {
-			exp := []OTCQuoteRequestResponse{{QuoteRequestID: "4611686018427626536", ClientQuoteRequestID: "abcd13456"}}
-			assert.Equal(t, exp, result, "RequestOTCQuote should decode every field")
-		} else {
-			require.NotEmpty(t, result, "RequestOTCQuote must return the quote request")
-			assert.NotEmpty(t, result[0].QuoteRequestID, "RequestOTCQuote should return the quote request's ID")
-		}
-	})
 
 	// The cases run in order, before the calls of RequestOTCQuote below, which parallel cases would follow
 	for _, tc := range []struct {
@@ -178,6 +160,25 @@ func TestRequestOTCQuote(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestOTCQuote should error for a null result")
 	_, err = newUnavailableServerExchange(t).RequestOTCQuote(t.Context(), validOTCQuoteRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "RequestOTCQuote should return a request failure")
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		req := validOTCQuoteRequest()
+		if !mockTests || e.HTTPRecording {
+			// Crypto.com asks for a client ID unique among the active quote requests
+			req.ClientQuoteRequestID = newTradingTestClientOrderID()
+		}
+		result, err := e.RequestOTCQuote(t.Context(), req)
+		require.NoError(t, err, "RequestOTCQuote must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := []OTCQuoteRequestResponse{{QuoteRequestID: "4611686018427626536", ClientQuoteRequestID: "abcd13456"}}
+			assert.Equal(t, exp, result, "RequestOTCQuote should decode every field")
+		} else {
+			require.NotEmpty(t, result, "RequestOTCQuote must return the quote request")
+			assert.NotEmpty(t, result[0].QuoteRequestID, "RequestOTCQuote should return the quote request's ID")
+		}
+	})
 }
 
 func TestGetOTCInstruments(t *testing.T) {
@@ -238,6 +239,20 @@ func TestGetOTCOpenQuoteRequests(t *testing.T) {
 		_, err := e.GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{StartTime: start, EndTime: end, Limit: limit})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCOpenQuoteRequests below, which parallel cases would follow
+	for _, tc := range otcQuoteRequestHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-open-quote-requests", tc.exp, `{"id":1,"method":"private/otc/get-open-quote-requests","code":0,"result":{"count":0,"quote_request_list":[]}}`)
+			_, err := ex.GetOTCOpenQuoteRequests(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCOpenQuoteRequests must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-quote-requests","code":0,"result":null}`).GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenQuoteRequests should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenQuoteRequests should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -262,19 +277,6 @@ func TestGetOTCOpenQuoteRequests(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCOpenQuoteRequests below, which parallel cases would follow
-	for _, tc := range otcQuoteRequestHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-open-quote-requests", tc.exp, `{"id":1,"method":"private/otc/get-open-quote-requests","code":0,"result":{"count":0,"quote_request_list":[]}}`)
-			_, err := ex.GetOTCOpenQuoteRequests(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCOpenQuoteRequests must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-quote-requests","code":0,"result":null}`).GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenQuoteRequests should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenQuoteRequests should return a request failure")
 }
 
 // otcQuoteHistoryParamCases are a quote query with every param set and with none, and the params each sends
@@ -299,6 +301,20 @@ func TestGetOTCOpenQuotes(t *testing.T) {
 		_, err := e.GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{StartTime: start, EndTime: end, Limit: limit})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCOpenQuotes below, which parallel cases would follow
+	for _, tc := range otcQuoteHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-open-quotes", tc.exp, `{"id":1,"method":"private/otc/get-open-quotes","code":0,"result":{"count":0,"quote_list":[]}}`)
+			_, err := ex.GetOTCOpenQuotes(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCOpenQuotes must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-quotes","code":0,"result":null}`).GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenQuotes should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenQuotes should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -324,19 +340,6 @@ func TestGetOTCOpenQuotes(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCOpenQuotes below, which parallel cases would follow
-	for _, tc := range otcQuoteHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-open-quotes", tc.exp, `{"id":1,"method":"private/otc/get-open-quotes","code":0,"result":{"count":0,"quote_list":[]}}`)
-			_, err := ex.GetOTCOpenQuotes(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCOpenQuotes must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-quotes","code":0,"result":null}`).GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenQuotes should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenQuotes should return a request failure")
 }
 
 func TestGetOTCQuoteHistory(t *testing.T) {
@@ -347,6 +350,20 @@ func TestGetOTCQuoteHistory(t *testing.T) {
 		_, err := e.GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{StartTime: start, EndTime: end, Limit: limit})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCQuoteHistory below, which parallel cases would follow
+	for _, tc := range otcQuoteHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-quote-history", tc.exp, `{"id":1,"method":"private/otc/get-quote-history","code":0,"result":{"count":0,"quote_list":[]}}`)
+			_, err := ex.GetOTCQuoteHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCQuoteHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-quote-history","code":0,"result":null}`).GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCQuoteHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCQuoteHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -372,19 +389,6 @@ func TestGetOTCQuoteHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCQuoteHistory below, which parallel cases would follow
-	for _, tc := range otcQuoteHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-quote-history", tc.exp, `{"id":1,"method":"private/otc/get-quote-history","code":0,"result":{"count":0,"quote_list":[]}}`)
-			_, err := ex.GetOTCQuoteHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCQuoteHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-quote-history","code":0,"result":null}`).GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCQuoteHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCQuoteHistory should return a request failure")
 }
 
 func TestGetOTCQuoteRequestHistory(t *testing.T) {
@@ -395,6 +399,20 @@ func TestGetOTCQuoteRequestHistory(t *testing.T) {
 		_, err := e.GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{StartTime: start, EndTime: end, Limit: limit})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCQuoteRequestHistory below, which parallel cases would follow
+	for _, tc := range otcQuoteRequestHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-quote-request-history", tc.exp, `{"id":1,"method":"private/otc/get-quote-request-history","code":0,"result":{"count":0,"quote_request_list":[]}}`)
+			_, err := ex.GetOTCQuoteRequestHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCQuoteRequestHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-quote-request-history","code":0,"result":null}`).GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCQuoteRequestHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCQuoteRequestHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -427,19 +445,6 @@ func TestGetOTCQuoteRequestHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCQuoteRequestHistory below, which parallel cases would follow
-	for _, tc := range otcQuoteRequestHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-quote-request-history", tc.exp, `{"id":1,"method":"private/otc/get-quote-request-history","code":0,"result":{"count":0,"quote_request_list":[]}}`)
-			_, err := ex.GetOTCQuoteRequestHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCQuoteRequestHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-quote-request-history","code":0,"result":null}`).GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCQuoteRequestHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCQuoteRequestHistory should return a request failure")
 }
 
 func TestRequestOTCDeal(t *testing.T) {
@@ -447,31 +452,6 @@ func TestRequestOTCDeal(t *testing.T) {
 	requireOTCDealValidation(t, "RequestOTCDeal", func(req *OTCDealRequest) error {
 		_, err := e.RequestOTCDeal(t.Context(), req)
 		return err
-	})
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		if e.HTTPRecording {
-			t.Skip("the recorded quote is not the account's, so a recording cannot deal on it")
-		}
-		result, err := e.RequestOTCDeal(t.Context(), validOTCDealRequest())
-		require.NoError(t, err, "RequestOTCDeal must not error")
-		if mockTests {
-			exp := &OTCDealResponse{
-				DealID:         "4611686018429016536",
-				ClientDealID:   "client_id_1",
-				QuoteID:        "4611686018492073851",
-				QuoteRequestID: "4611686018427623960",
-				DealType:       OTCDealTypeQuoteRequest,
-				DealStatus:     OTCDealStatusAccepted,
-				Reason:         "NO_ERROR",
-				UpdateTime:     types.Time(time.Unix(0, 1739329285207188882)),
-				Legs:           []OTCDealLeg{{InstrumentName: "BTC_USD", Side: SideBuy, Price: preciseNumber("95734.2"), Quantity: preciseNumber("1"), Type: OTCLegTypePrice}},
-			}
-			assert.Equal(t, exp, result, "RequestOTCDeal should decode every field")
-		} else {
-			assert.NotEmpty(t, result.DealID, "RequestOTCDeal should return the deal's ID")
-		}
 	})
 
 	everyLeg := validOTCDealRequest()
@@ -508,6 +488,32 @@ func TestRequestOTCDeal(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestOTCDeal should error for a null result")
 	_, err = newUnavailableServerExchange(t).RequestOTCDeal(t.Context(), validOTCDealRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "RequestOTCDeal should return a request failure")
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		if e.HTTPRecording {
+			t.Skip("the recorded quote is not the account's, so a recording cannot deal on it")
+		}
+		result, err := e.RequestOTCDeal(t.Context(), validOTCDealRequest())
+		require.NoError(t, err, "RequestOTCDeal must not error")
+		if mockTests {
+			exp := &OTCDealResponse{
+				DealID:         "4611686018429016536",
+				ClientDealID:   "client_id_1",
+				QuoteID:        "4611686018492073851",
+				QuoteRequestID: "4611686018427623960",
+				DealType:       OTCDealTypeQuoteRequest,
+				DealStatus:     OTCDealStatusAccepted,
+				Reason:         "NO_ERROR",
+				UpdateTime:     types.Time(time.Unix(0, 1739329285207188882)),
+				Legs:           []OTCDealLeg{{InstrumentName: "BTC_USD", Side: SideBuy, Price: preciseNumber("95734.2"), Quantity: preciseNumber("1"), Type: OTCLegTypePrice}},
+			}
+			assert.Equal(t, exp, result, "RequestOTCDeal should decode every field")
+		} else {
+			assert.NotEmpty(t, result.DealID, "RequestOTCDeal should return the deal's ID")
+		}
+	})
 }
 
 // otcDealHistoryParamCases are a deal query with every param set and with none, and the params each sends, which always
@@ -533,6 +539,20 @@ func TestGetOTCOpenDeals(t *testing.T) {
 		_, err := e.GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{StartTime: start, EndTime: end})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCOpenDeals below, which parallel cases would follow
+	for _, tc := range otcDealHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-open-deals", tc.exp, `{"id":1,"method":"private/otc/get-open-deals","code":0,"result":{"deal_list":[]}}`)
+			_, err := ex.GetOTCOpenDeals(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCOpenDeals must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-deals","code":0,"result":null}`).GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenDeals should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenDeals should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -562,19 +582,6 @@ func TestGetOTCOpenDeals(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCOpenDeals below, which parallel cases would follow
-	for _, tc := range otcDealHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-open-deals", tc.exp, `{"id":1,"method":"private/otc/get-open-deals","code":0,"result":{"deal_list":[]}}`)
-			_, err := ex.GetOTCOpenDeals(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCOpenDeals must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-open-deals","code":0,"result":null}`).GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCOpenDeals should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCOpenDeals should return a request failure")
 }
 
 func TestGetOTCDealHistory(t *testing.T) {
@@ -585,6 +592,20 @@ func TestGetOTCDealHistory(t *testing.T) {
 		_, err := e.GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{StartTime: start, EndTime: end})
 		return err
 	})
+
+	// The cases run in order, before the calls of GetOTCDealHistory below, which parallel cases would follow
+	for _, tc := range otcDealHistoryParamCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newSignedParamsServer(t, "private/otc/get-deal-history", tc.exp, `{"id":1,"method":"private/otc/get-deal-history","code":0,"result":{"deal_list":[]}}`)
+			_, err := ex.GetOTCDealHistory(t.Context(), tc.req)
+			require.NoErrorf(t, err, "GetOTCDealHistory must not error against the test server for %+v", tc.req)
+		})
+	}
+	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-deal-history","code":0,"result":null}`).GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{})
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCDealHistory should error for a null result")
+	_, err = newUnavailableServerExchange(t).GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{})
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCDealHistory should return a request failure")
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -615,19 +636,6 @@ func TestGetOTCDealHistory(t *testing.T) {
 			}
 		}
 	})
-
-	// The cases run in order, before the calls of GetOTCDealHistory below, which parallel cases would follow
-	for _, tc := range otcDealHistoryParamCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ex := newSignedParamsServer(t, "private/otc/get-deal-history", tc.exp, `{"id":1,"method":"private/otc/get-deal-history","code":0,"result":{"deal_list":[]}}`)
-			_, err := ex.GetOTCDealHistory(t.Context(), tc.req)
-			require.NoErrorf(t, err, "GetOTCDealHistory must not error against the test server for %+v", tc.req)
-		})
-	}
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/otc/get-deal-history","code":0,"result":null}`).GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{})
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOTCDealHistory should error for a null result")
-	_, err = newUnavailableServerExchange(t).GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{})
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOTCDealHistory should return a request failure")
 }
 
 func TestGetOTCSettleLaterLimit(t *testing.T) {
@@ -716,6 +724,7 @@ func TestOTCUnsettledAmountsResponseAmounts(t *testing.T) {
 			assert.Equalf(t, tc.exp, amounts, "amounts should order the amounts of %s by date and currency", tc.payload)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, date := range []string{"tomorrow", "12345", "1764057600x"} {
 		t.Run(date, func(t *testing.T) {
 			t.Parallel()

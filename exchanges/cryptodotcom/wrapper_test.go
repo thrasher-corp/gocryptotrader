@@ -2714,27 +2714,6 @@ func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.SubmitOrder(t.Context(), nil)
 	require.ErrorIs(t, err, order.ErrSubmissionIsNil, "SubmitOrder must refuse a nil order")
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		s := testSubmit()
-		if !mockTests || e.HTTPRecording {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			s.ClientOrderID = newTradingTestClientOrderID()
-		}
-		got, err := e.SubmitOrder(t.Context(), s)
-		require.NoError(t, err, "SubmitOrder must not error")
-		if !mockTests || e.HTTPRecording {
-			cancelTradingOrderAfterTest(t, got.OrderID)
-			return
-		}
-		clearSubmitTimes(t, got)
-		assert.Equal(t, testSubmitResponse(t, s, tradingTestOrderID), got, "SubmitOrder should return the order's ID")
-
-		trigger := testTriggerSubmit()
-		trigger.TriggerPriceType = order.UnknownPriceType
-		_, err = e.SubmitOrder(t.Context(), trigger)
-		require.ErrorIs(t, err, errInvalidPriceType, "SubmitOrder must refuse an order it cannot place")
-	})
 
 	ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/advanced/create-order": testResult(advancedOrderIDResult)})
 	trigger := testTriggerSubmit()
@@ -2751,41 +2730,6 @@ func TestSubmitOrder(t *testing.T) {
 	}}
 	assert.Equal(t, expRequests, received(), "SubmitOrder should place a trigger order with the advanced order methods")
 
-	t.Run("refuses a sell stop triggering as the price rises before any request", func(t *testing.T) {
-		t.Parallel()
-		refuser, refused := newRoutesServerExchange(t, nil)
-		s := testTriggerSubmit()
-		s.Exchange, s.StopDirection = refuser.Name, order.StopUp
-		_, err := refuser.SubmitOrder(t.Context(), s)
-		assert.ErrorIs(t, err, errStopDirectionUnsupported, "SubmitOrder should refuse a sell stop triggering as the price rises")
-		assert.Empty(t, refused(), "SubmitOrder should send no request for a stop direction it refuses")
-	})
-
-	t.Run("refuses an order on a margin type its asset does not trade on before any request", func(t *testing.T) {
-		t.Parallel()
-		// The margin types the RPC server parses, each refused for one of the assets
-		refusedTypes := map[asset.Item][]string{
-			asset.Spot:          {"isolated", "multi", "cross", "crossed", "spot_isolated"},
-			asset.Margin:        {"isolated", "spot_isolated", "cash"},
-			asset.PerpetualSwap: {"spot_isolated", "cash"},
-		}
-		pairs := map[asset.Item]currency.Pair{asset.Spot: testSpotPair, asset.Margin: testSpotPair, asset.PerpetualSwap: testPerpetualPair}
-		for a, names := range refusedTypes {
-			for _, name := range names {
-				t.Run(a.String()+" on "+name, func(t *testing.T) {
-					t.Parallel()
-					mt, err := margin.StringToMarginType(name)
-					require.NoErrorf(t, err, "StringToMarginType must parse %q", name)
-					refuser, refused := newRoutesServerExchange(t, nil)
-					s := &order.Submit{Exchange: refuser.Name, Type: order.Limit, Side: order.Buy, Pair: pairs[a], AssetType: a, Price: 50000, Amount: 0.001, ClientOrderID: "margin_type", MarginType: mt}
-					_, err = refuser.SubmitOrder(t.Context(), s)
-					assert.ErrorIsf(t, err, margin.ErrMarginTypeUnsupported, "SubmitOrder should refuse a %s order on margin type %q", a, name)
-					assert.Empty(t, refused(), "SubmitOrder should send no request for an order on a margin type it refuses")
-				})
-			}
-		}
-	})
-
 	// Crypto.com answers before matching an order, so a market order is reported new rather than filled
 	ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/create-order": testResult(`{"order_id":"1","client_oid":"market"}`)})
 	got, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Market, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, Amount: 0.001, ClientOrderID: "market"})
@@ -2793,8 +2737,8 @@ func TestSubmitOrder(t *testing.T) {
 	assert.Equal(t, order.New, got.Status, "SubmitOrder should report a market order new, as Crypto.com answers before matching it")
 
 	// An isolated margin order names the instrument's isolated position, listed after its cross margin position, as
-	// Crypto.com opens a new isolated position for an order naming none; the cases run in order, as SubmitOrder is
-	// called again below
+	// Crypto.com opens a new isolated position for an order naming none; the cases run in order, as they set ex,
+	// received, err and expRequests, and SubmitOrder is called again below
 	for _, tc := range []struct {
 		name      string
 		positions testRoute
@@ -2835,6 +2779,64 @@ func TestSubmitOrder(t *testing.T) {
 	var lookupErr *APIError
 	require.ErrorAs(t, err, &lookupErr, "SubmitOrder must return the error looking up the isolated position")
 	assert.Equal(t, []testRequest{{Method: "private/get-positions", Params: `{"instrument_name":"BTCUSD-PERP"}`}}, received(), "SubmitOrder should not place an isolated margin order whose isolated position it could not look up")
+
+	// A parallel subtest waits for its parent to return, so these follow the cases above
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		s := testSubmit()
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			s.ClientOrderID = newTradingTestClientOrderID()
+		}
+		got, err := e.SubmitOrder(t.Context(), s)
+		require.NoError(t, err, "SubmitOrder must not error")
+		if !mockTests || e.HTTPRecording {
+			cancelTradingOrderAfterTest(t, got.OrderID)
+			return
+		}
+		clearSubmitTimes(t, got)
+		assert.Equal(t, testSubmitResponse(t, s, tradingTestOrderID), got, "SubmitOrder should return the order's ID")
+
+		trigger := testTriggerSubmit()
+		trigger.TriggerPriceType = order.UnknownPriceType
+		_, err = e.SubmitOrder(t.Context(), trigger)
+		require.ErrorIs(t, err, errInvalidPriceType, "SubmitOrder must refuse an order it cannot place")
+	})
+
+	t.Run("refuses a sell stop triggering as the price rises before any request", func(t *testing.T) {
+		t.Parallel()
+		refuser, refused := newRoutesServerExchange(t, nil)
+		s := testTriggerSubmit()
+		s.Exchange, s.StopDirection = refuser.Name, order.StopUp
+		_, err := refuser.SubmitOrder(t.Context(), s)
+		assert.ErrorIs(t, err, errStopDirectionUnsupported, "SubmitOrder should refuse a sell stop triggering as the price rises")
+		assert.Empty(t, refused(), "SubmitOrder should send no request for a stop direction it refuses")
+	})
+
+	t.Run("refuses an order on a margin type its asset does not trade on before any request", func(t *testing.T) {
+		t.Parallel()
+		// The margin types the RPC server parses, each refused for one of the assets
+		refusedTypes := map[asset.Item][]string{
+			asset.Spot:          {"isolated", "multi", "cross", "crossed", "spot_isolated"},
+			asset.Margin:        {"isolated", "spot_isolated", "cash"},
+			asset.PerpetualSwap: {"spot_isolated", "cash"},
+		}
+		pairs := map[asset.Item]currency.Pair{asset.Spot: testSpotPair, asset.Margin: testSpotPair, asset.PerpetualSwap: testPerpetualPair}
+		for a, names := range refusedTypes {
+			for _, name := range names {
+				t.Run(a.String()+" on "+name, func(t *testing.T) {
+					t.Parallel()
+					mt, err := margin.StringToMarginType(name)
+					require.NoErrorf(t, err, "StringToMarginType must parse %q", name)
+					refuser, refused := newRoutesServerExchange(t, nil)
+					s := &order.Submit{Exchange: refuser.Name, Type: order.Limit, Side: order.Buy, Pair: pairs[a], AssetType: a, Price: 50000, Amount: 0.001, ClientOrderID: "margin_type", MarginType: mt}
+					_, err = refuser.SubmitOrder(t.Context(), s)
+					assert.ErrorIsf(t, err, margin.ErrMarginTypeUnsupported, "SubmitOrder should refuse a %s order on margin type %q", a, name)
+					assert.Empty(t, refused(), "SubmitOrder should send no request for an order on a margin type it refuses")
+				})
+			}
+		}
+	})
 }
 
 func TestSubmitOrderWith(t *testing.T) {
@@ -3308,6 +3310,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 	_, err = e.WebsocketSubmitOrders(t.Context(), []*order.Submit{testSubmit(), nil})
 	require.ErrorIs(t, err, order.ErrSubmissionIsNil, "WebsocketSubmitOrders must refuse a nil order")
 	t.Run("orders placed in a list", func(t *testing.T) {
+		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, venue := newWebsocketTestExchange(t)
 		orders := []*order.Submit{testSubmit(), testSubmit()}
@@ -3926,6 +3929,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			}
 		})
 	}
+	// These cases share ex and its venue in order too
 	for _, tc := range []struct {
 		name   string
 		orders []*order.Submit
@@ -4445,7 +4449,7 @@ func TestNewOrderAmendment(t *testing.T) {
 		ex, _ := newRoutesServerExchange(t, map[string]testRoute{"private/get-order-detail": notFound, "private/advanced/get-order-detail": testResult(detail)})
 		return ex
 	}
-	// The refusals share refuser in order
+	// The refusals run in order, as the cases below call newOrderAmendment too
 	for _, tc := range []struct {
 		name string
 		ex   *Exchange
@@ -4477,6 +4481,7 @@ func TestNewOrderAmendment(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "newOrderAmendment should refuse %s", tc.name)
 		})
 	}
+	// These run in order too, as the cases below call newOrderAmendment
 	for name, modes := range riskManagementFieldSettings() {
 		t.Run("refuses "+name, func(t *testing.T) {
 			// Without an amount, which the order's lookup would restate, so a lookup before the refusal fails the test
@@ -4494,6 +4499,7 @@ func TestNewOrderAmendment(t *testing.T) {
 		asset.Futures:       `"instrument_name":"CROUSD-261030"`,
 	}
 
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	t.Run("takes a type of the kind of the order it looks up and refuses another", func(t *testing.T) {
 		t.Parallel()
 		// Each order type Crypto.com reports, the kind of order an amendment keeps it, its limit price, and whether it is a
@@ -4841,6 +4847,7 @@ func TestModifyOrder(t *testing.T) {
 	require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an unsupported asset")
 	cro := currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)
 	ctx := t.Context()
+	// Serial, as the cases below call ModifyOrder too
 	t.Run("an order amended", func(t *testing.T) {
 		m := &order.Modify{Exchange: e.Name, OrderID: tradingTestOrderID, Type: order.Limit, Side: order.Buy, AssetType: asset.PerpetualSwap, Pair: testPerpetualPair, Price: 50000, Amount: 0.0002}
 		if !mockTests || e.HTTPRecording {
@@ -4945,7 +4952,8 @@ func TestModifyOrder(t *testing.T) {
 
 	// An order modified without its type, as the order manager modifies one, is amended as the type it has, which is
 	// reported, and a trigger market order is sent no limit price, which would make it a trigger limit order; the cases
-	// and their modification types run in order, as ModifyOrder is called again below
+	// and their modification types run in order, as they set ex, received, got, err and requests, and ModifyOrder is
+	// called again below
 	for orderType, exp := range map[string]order.Type{"STOP_LOSS": order.Stop, "TAKE_PROFIT": order.TakeProfit} {
 		t.Run(orderType, func(t *testing.T) {
 			for _, typ := range []order.Type{order.UnknownType, order.AnyType} {
@@ -4967,7 +4975,8 @@ func TestModifyOrder(t *testing.T) {
 	}
 
 	// An order is amended by its order ID or its client order ID, and takes any new client order ID the modification
-	// gives; the cases and their assets run in order, as ModifyOrder is called again below
+	// gives; the cases and their assets run in order, as they set ex, received and err, and ModifyOrder is called again
+	// below
 	for _, tc := range []struct {
 		name string
 		m    order.Modify
@@ -5018,8 +5027,41 @@ func TestModifyOrder(t *testing.T) {
 	}
 	assert.Equal(t, expRequests, received(), "ModifyOrder should name an order to the advanced order methods by its client order ID")
 
+	// A trigger order the trading methods' order detail reports is amended by the advanced order methods
+	ex, received = newRoutesServerExchange(t, map[string]testRoute{
+		"private/get-order-detail":     testResult(`{"order_id":"1","order_type":"STOP_LOSS","side":"SELL","quantity":"10","limit_price":"0","ref_price":"0.028","status":"ACTIVE","instrument_name":"CRO_USD"}`),
+		"private/advanced/amend-order": testResult(`{"order_id":"1"}`),
+	})
+	_, err = ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: "1", AssetType: asset.Spot, Pair: cro, Price: 0.0279, Amount: 10})
+	require.NoError(t, err, "ModifyOrder must not error for a trigger order the trading methods report")
+	expRequests = []testRequest{
+		{Method: "private/get-order-detail", Params: `{"order_id":"1"}`},
+		{Method: "private/advanced/amend-order", Params: `{"order_id":"1","new_quantity":"10","new_price":"0"}`},
+	}
+	assert.Equal(t, expRequests, received(), "ModifyOrder should amend a trigger order the trading methods report with the advanced order methods")
+
+	ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/amend-order": notFound, "private/advanced/amend-order": notFound})
+	_, err = ex.ModifyOrder(t.Context(), m)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr, "ModifyOrder must return Crypto.com's error when neither amend accepts the order")
+	assert.Equal(t, int64(212), apiErr.Code, "ModifyOrder should return Crypto.com's code")
+	_, err = newUnavailableServerExchange(t).ModifyOrder(t.Context(), m)
+	assert.ErrorIs(t, err, request.ErrBadStatus, "ModifyOrder should return a failed request's error without falling back")
+
+	ex, received = newRoutesServerExchange(t, map[string]testRoute{
+		"private/amend-order": func(string) (string, *APIError) {
+			return "", &APIError{Code: codeTooManyRequests, Message: "TOO_MANY_REQUESTS"}
+		},
+		"private/advanced/amend-order": notFound,
+	})
+	_, err = ex.ModifyOrder(t.Context(), m)
+	require.ErrorAs(t, err, &apiErr, "ModifyOrder must return Crypto.com's refusal of the request")
+	assert.Equal(t, int64(codeTooManyRequests), apiErr.Code, "ModifyOrder should return the rate limit's code")
+	assert.Len(t, received(), 1, "ModifyOrder should not retry a request Crypto.com refused as a whole with the advanced order methods")
+
 	// An order ID names an order whatever its asset, and the order manager, which sends the stored order's side and time in
-	// force, stores the asset a modification reports
+	// force, stores the asset a modification reports; a parallel subtest waits for its parent to return, so these
+	// follow the cases above
 	for _, tc := range []struct {
 		name       string
 		detail     string
@@ -5089,38 +5131,6 @@ func TestModifyOrder(t *testing.T) {
 			assert.Equalf(t, append(lookups, amendment), assetRequests(), "ModifyOrder should look up and amend %s", tc.name)
 		})
 	}
-
-	// A trigger order the trading methods' order detail reports is amended by the advanced order methods
-	ex, received = newRoutesServerExchange(t, map[string]testRoute{
-		"private/get-order-detail":     testResult(`{"order_id":"1","order_type":"STOP_LOSS","side":"SELL","quantity":"10","limit_price":"0","ref_price":"0.028","status":"ACTIVE","instrument_name":"CRO_USD"}`),
-		"private/advanced/amend-order": testResult(`{"order_id":"1"}`),
-	})
-	_, err = ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: "1", AssetType: asset.Spot, Pair: cro, Price: 0.0279, Amount: 10})
-	require.NoError(t, err, "ModifyOrder must not error for a trigger order the trading methods report")
-	expRequests = []testRequest{
-		{Method: "private/get-order-detail", Params: `{"order_id":"1"}`},
-		{Method: "private/advanced/amend-order", Params: `{"order_id":"1","new_quantity":"10","new_price":"0"}`},
-	}
-	assert.Equal(t, expRequests, received(), "ModifyOrder should amend a trigger order the trading methods report with the advanced order methods")
-
-	ex, _ = newRoutesServerExchange(t, map[string]testRoute{"private/amend-order": notFound, "private/advanced/amend-order": notFound})
-	_, err = ex.ModifyOrder(t.Context(), m)
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr, "ModifyOrder must return Crypto.com's error when neither amend accepts the order")
-	assert.Equal(t, int64(212), apiErr.Code, "ModifyOrder should return Crypto.com's code")
-	_, err = newUnavailableServerExchange(t).ModifyOrder(t.Context(), m)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "ModifyOrder should return a failed request's error without falling back")
-
-	ex, received = newRoutesServerExchange(t, map[string]testRoute{
-		"private/amend-order": func(string) (string, *APIError) {
-			return "", &APIError{Code: codeTooManyRequests, Message: "TOO_MANY_REQUESTS"}
-		},
-		"private/advanced/amend-order": notFound,
-	})
-	_, err = ex.ModifyOrder(t.Context(), m)
-	require.ErrorAs(t, err, &apiErr, "ModifyOrder must return Crypto.com's refusal of the request")
-	assert.Equal(t, int64(codeTooManyRequests), apiErr.Code, "ModifyOrder should return the rate limit's code")
-	assert.Len(t, received(), 1, "ModifyOrder should not retry a request Crypto.com refused as a whole with the advanced order methods")
 }
 
 func TestWebsocketModifyOrder(t *testing.T) {
@@ -5225,6 +5235,7 @@ func TestAmendOrderWith(t *testing.T) {
 
 	renamed := leg()
 	renamed.order.ClientOrderID = "renamed"
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, tc := range []struct {
 		name      string
 		amendment *orderAmendment
@@ -5287,6 +5298,7 @@ func TestIsTriggerOrder(t *testing.T) {
 			assert.Truef(t, isTriggerOrder(orderType), "isTriggerOrder should report %s a trigger order", orderType)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, orderType := range []order.Type{order.Limit, order.Market, order.UnknownType, order.AnyType, order.TrailingStop} {
 		t.Run(orderType.String(), func(t *testing.T) {
 			t.Parallel()
@@ -5369,6 +5381,7 @@ func TestRefusedForOrder(t *testing.T) {
 			assert.Falsef(t, refusedForOrder(fmt.Errorf("wrapped: %w", &APIError{Code: code})), "refusedForOrder should not report a request refused with code %d", code)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, code := range []int64{40401, 212, 316} {
 		t.Run(strconv.FormatInt(code, 10), func(t *testing.T) {
 			t.Parallel()
@@ -6551,6 +6564,7 @@ func TestOrderSideString(t *testing.T) {
 			assert.Equalf(t, exp, got, "orderSideString should map %s", side)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, side := range []order.Side{order.UnknownSide, order.AnySide, order.ClosePosition} {
 		t.Run(side.String(), func(t *testing.T) {
 			t.Parallel()
@@ -6600,6 +6614,7 @@ func TestOrderTypeString(t *testing.T) {
 			assert.Equalf(t, tc.trigger, trigger, "orderTypeString should tell whether %s is a trigger order", tc.orderType)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, orderType := range []order.Type{order.UnknownType, order.TrailingStop, order.OCO, order.AnyType} {
 		t.Run(orderType.String(), func(t *testing.T) {
 			t.Parallel()
@@ -6665,6 +6680,7 @@ func TestTimeInForceParams(t *testing.T) {
 			assert.ErrorIsf(t, err, order.ErrUnsupportedTimeInForce, "timeInForceParams should refuse %s", tif)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, tif := range []order.TimeInForce{order.TimeInForce(1 << 15), order.ImmediateOrCancel | order.PostOnly, order.FillOrKill | order.PostOnly, order.GoodTillCancel | order.FillOrKill} {
 		t.Run(tif.String(), func(t *testing.T) {
 			t.Parallel()
@@ -8229,55 +8245,49 @@ func TestChangePositionMargin(t *testing.T) { //nolint:tparallel // the cases sh
 	assert.Equal(t, exp, received(), "ChangePositionMargin should look the position up before each transfer, crediting it the margin's difference and debiting it back")
 }
 
-// TestOrderAndAccountRequestFailures holds the order and account paths to the failure of each request they make. Each row
+// TestOrderAndAccountRequestFailures holds order and account paths to the failure of a request they make. Each row
 // answers the other requests and refuses the one it names, once, so a path retrying the refusal fails its row rather than
 // hangs the test
-func TestOrderAndAccountRequestFailures(t *testing.T) { //nolint:tparallel // the cases share one listing request
+func TestOrderAndAccountRequestFailures(t *testing.T) {
 	t.Parallel()
-	listing := &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType}
-	activeOrders := func(ex *Exchange) error {
-		_, err := ex.GetActiveOrders(t.Context(), listing)
-		return err
+	listing := func() *order.MultiOrderRequest {
+		return &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType}
 	}
-	cancelAll := func(ex *Exchange) error {
-		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot})
-		return err
+	activeOrders := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetActiveOrders(ctx, listing())
 	}
-	orderHistory := func(ex *Exchange) error {
-		_, err := ex.GetOrderHistory(t.Context(), listing)
-		return err
+	cancelAll := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Spot})
 	}
-	positionOrders := func(ex *Exchange) error {
-		_, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.PerpetualSwap, Pairs: currency.Pairs{testPerpetualPair}})
-		return err
+	orderHistory := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetOrderHistory(ctx, listing())
 	}
-	positionSummary := func(ex *Exchange) error {
-		_, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: testPerpetualPair})
-		return err
+	positionOrders := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.PerpetualSwap, Pairs: currency.Pairs{testPerpetualPair}})
 	}
-	leverage := func(ex *Exchange) error {
-		_, err := ex.GetLeverage(t.Context(), asset.PerpetualSwap, testPerpetualPair, margin.Multi, order.UnknownSide)
-		return err
+	positionSummary := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesPositionSummary(ctx, &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: testPerpetualPair})
 	}
-	setLeverage := func(marginType margin.Type) func(*Exchange) error {
-		return func(ex *Exchange) error {
-			return ex.SetLeverage(t.Context(), asset.PerpetualSwap, testPerpetualPair, marginType, 2, order.UnknownSide)
+	leverage := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetLeverage(ctx, asset.PerpetualSwap, testPerpetualPair, margin.Multi, order.UnknownSide)
+	}
+	setLeverage := func(marginType margin.Type) func(context.Context, *Exchange) (any, error) {
+		return func(ctx context.Context, ex *Exchange) (any, error) {
+			return nil, ex.SetLeverage(ctx, asset.PerpetualSwap, testPerpetualPair, marginType, 2, order.UnknownSide)
 		}
 	}
-	depositAddress := func(ex *Exchange) error {
-		_, err := ex.GetDepositAddress(t.Context(), currency.BTC, "", "")
-		return err
+	depositAddress := func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetDepositAddress(ctx, currency.BTC, "", "")
 	}
 	// The listings answered before a refusal hold an order, so a path returning what it has despite the refusal fails its
 	// row; an hour ago lies within the window a history request defaults to
 	listed := testResult(`{"data":[{"order_id":"1","order_type":"LIMIT","side":"BUY","status":"ACTIVE","instrument_name":"BTC_USD","create_time":` + strconv.FormatInt(time.Now().Add(-time.Hour).UnixMilli(), 10) + `}]}`)
 	open := map[string]testRoute{"private/get-open-orders": listed, "private/advanced/get-open-orders": listed}
 	history := map[string]testRoute{"private/get-order-history": listed, "private/advanced/get-order-history": listed}
-	// The listing cases share one request, which their calls could change, so the cases run one at a time
 	for name, tc := range map[string]struct {
 		routes  map[string]testRoute
 		refused string
-		call    func(*Exchange) error
+		call    func(context.Context, *Exchange) (any, error)
 	}{
 		"GetActiveOrders' open orders":               {open, "private/get-open-orders", activeOrders},
 		"GetActiveOrders' open trigger orders":       {open, "private/advanced/get-open-orders", activeOrders},
@@ -8295,12 +8305,22 @@ func TestOrderAndAccountRequestFailures(t *testing.T) { //nolint:tparallel // th
 		"GetDepositAddress' addresses":               {map[string]testRoute{}, "private/get-deposit-address", depositAddress},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			routes := maps.Clone(tc.routes)
 			routes[tc.refused] = testRefusedOnce(`{"data":[]}`)
-			ex, _ := newRoutesServerExchange(t, routes)
+			ex, received := newRoutesServerExchange(t, routes)
+			got, err := tc.call(t.Context(), ex)
 			var apiErr *APIError
-			require.ErrorAsf(t, tc.call(ex), &apiErr, "%s must return the request's failure", name)
+			require.ErrorAsf(t, err, &apiErr, "%s must return the request's failure", name)
 			assert.Equalf(t, int64(50001), apiErr.Code, "%s should return Crypto.com's refusal", name)
+			assert.Zerof(t, got, "%s should return nothing beside the request's failure", name)
+			var sent int
+			for _, r := range received() {
+				if r.Method == tc.refused {
+					sent++
+				}
+			}
+			assert.Equalf(t, 1, sent, "%s should send the refused request once, not retry it", name)
 		})
 	}
 
@@ -8309,9 +8329,10 @@ func TestOrderAndAccountRequestFailures(t *testing.T) { //nolint:tparallel // th
 		"private/get-order-detail":          func(string) (string, *APIError) { return "", &APIError{Code: 212, Message: "INVALID_ORDERID"} },
 		"private/advanced/get-order-detail": testRefusedOnce(`{}`),
 	})
-	_, err := ex.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Spot)
+	got, err := ex.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Spot)
 	assert.ErrorContains(t, err, "INVALID_ORDERID", "GetOrderInfo should report the trading methods' refusal")
 	assert.ErrorContains(t, err, "INTERNAL_SERVER_ERROR", "GetOrderInfo should report the advanced order methods' refusal")
+	assert.Nil(t, got, "GetOrderInfo should return no order beside its refusals")
 }
 
 // TestWrapperRefusals holds the wrapper to the sentinel errors of what it cannot use: an asset, a pair or a reply
@@ -10059,7 +10080,7 @@ func TestOpenOrders(t *testing.T) {
 	})
 }
 
-func TestOrderDetails(t *testing.T) { //nolint:tparallel // the cases share e and the orders in order
+func TestOrderDetails(t *testing.T) { //nolint:tparallel // the cases run in order on e before the later calls of orderDetails
 	t.Parallel()
 	orders := []OrderResponse{
 		{OrderID: "1", OrderType: OrderTypeLimit, Side: SideBuy, Status: OrderStatusActive, InstrumentName: "BTC_USD", Quantity: preciseNumber("0.01"), LimitPrice: preciseNumber("78000")},

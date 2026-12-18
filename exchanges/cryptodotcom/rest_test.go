@@ -181,7 +181,7 @@ func testResult(result string) testRoute {
 }
 
 // testRefusedOnce returns a route refusing its first request and answering later ones with result, so a caller retrying
-// the refusal goes on and fails its test rather than hangs it
+// the refusal goes on rather than hangs its test
 func testRefusedOnce(result string) testRoute {
 	var requests atomic.Int64
 	return func(string) (string, *APIError) {
@@ -498,6 +498,7 @@ func TestParamString(t *testing.T) {
 			assert.Equalf(t, v.paramsStr, got, "paramString should build the params string of %s", v.name)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for name, params := range map[string]string{
 		"truncated":                 `{"a":`,
 		"invalid escape in a value": `{"a":"\uZZZZ"}`,

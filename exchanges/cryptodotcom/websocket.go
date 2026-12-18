@@ -273,19 +273,13 @@ func (w WebsocketAPI) SetCancelOnDisconnect(ctx context.Context, scope string) (
 		return nil, errScopeRequired
 	}
 	var resp *CancelOnDisconnectResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/set-cancel-on-disconnect", &cancelOnDisconnectRequest{Scope: scope}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/set-cancel-on-disconnect", &cancelOnDisconnectRequest{Scope: scope}, &resp)
 }
 
 // GetCancelOnDisconnect returns the scope of the trade connection's cancel on disconnect
 func (w WebsocketAPI) GetCancelOnDisconnect(ctx context.Context) (*CancelOnDisconnectResponse, error) {
 	var resp *CancelOnDisconnectResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/get-cancel-on-disconnect", nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/get-cancel-on-disconnect", nil, &resp)
 }
 
 // SendWebsocketRequest sends a private method's request over the authenticated trade connection, with params, which

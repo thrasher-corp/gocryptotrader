@@ -26,8 +26,5 @@ func (w WebsocketAPI) RequestOTCDeal(ctx context.Context, req *OTCDealRequest) (
 		return nil, err
 	}
 	var resp *OTCDealResponse
-	if err := w.e.SendWebsocketRequest(ctx, "private/otc/request-deal", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, "private/otc/request-deal", params, &resp)
 }

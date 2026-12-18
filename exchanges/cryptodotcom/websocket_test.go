@@ -59,6 +59,7 @@ func TestWebsocketMessageID(t *testing.T) {
 			assert.Equalf(t, tc.exp, id, "websocketMessageID should read the ID of %s", tc.msg)
 		})
 	}
+	// A parallel subtest waits for its parent to return, so these follow the cases above
 	for _, tc := range []struct{ name, msg string }{
 		{"a quoted ID that is no number", `{"id":"x"}`},
 		{"a boolean ID", `{"id":true}`},
@@ -1395,7 +1396,6 @@ func TestChannelServesAsset(t *testing.T) { //nolint:tparallel // the cases run 
 		t.Run(channel, func(t *testing.T) {
 			for _, a := range everyAsset {
 				t.Run(a.String(), func(t *testing.T) {
-					t.Parallel()
 					serves := slices.Contains(served, a)
 					got, err := channelServesAsset(&subscription.Subscription{Channel: channel, Asset: asset.All}, a)
 					require.NoErrorf(t, err, "channelServesAsset must not error for a %s subscription of every asset", channel)
@@ -2128,7 +2128,7 @@ type subscriptionTemplateContext struct {
 	AssetSeparator string
 }
 
-func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // the cases run in order on one exchange, whose pair formats the templates read
+func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // the cases run in order on one exchange, so each also checks that a call keeps nothing from the last
 	t.Parallel()
 	ex := newTestExchange(t)
 	_, err := ex.GetSubscriptionTemplate(nil)
@@ -2137,7 +2137,7 @@ func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // the cases
 	user := func(channel string, a asset.Item) *subscription.Subscription {
 		return &subscription.Subscription{Channel: channel, Asset: a, Authenticated: true}
 	}
-	// The cases run in order on ex, whose pair formats the templates read
+	// The cases run in order on ex, so each also checks that a call keeps nothing from the last
 	for _, tc := range []struct {
 		name       string
 		sub        *subscription.Subscription

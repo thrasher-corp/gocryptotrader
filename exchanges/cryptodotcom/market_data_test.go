@@ -180,14 +180,15 @@ func TestGetInstruments(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetInstruments should return a request failure")
 }
 
-func TestGetOrderbook(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetOrderbook(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	_, err := e.GetOrderbook(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrderbook must refuse a nil request")
 	_, err = e.GetOrderbook(t.Context(), &OrderbookRequest{Depth: 3})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetOrderbook must refuse a request without an instrument name")
 
-	// The cases share e and its recorded mock in order, before the GetOrderbook calls below
+	// The cases run in order before the GetOrderbook calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *OrderbookRequest
 		exp *OrderbookResponse
@@ -259,7 +260,7 @@ func TestGetOrderbook(t *testing.T) { //nolint:tparallel // the cases share e's 
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderbook should return a request failure")
 }
 
-func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetCandlestick(t.Context(), nil)
@@ -273,7 +274,8 @@ func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases share e'
 	_, err = e.GetCandlestick(t.Context(), &CandlestickRequest{InstrumentName: "BTC_USD", StartTime: time.UnixMilli(-1)})
 	require.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetCandlestick must refuse a time before the Unix epoch")
 
-	// The cases share e and its recorded mock in order, before the GetCandlestick calls below
+	// The cases run in order before the GetCandlestick calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *CandlestickRequest
 		exp *CandlestickResponse
@@ -323,7 +325,7 @@ func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases share e'
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetCandlestick should return a request failure")
 }
 
-func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	start := time.Date(2026, 10, 25, 1, 46, 26, 0, time.UTC)
 	_, err := e.GetTrades(t.Context(), nil)
@@ -335,7 +337,8 @@ func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases share e's rec
 	_, err = e.GetTrades(t.Context(), &TradesRequest{InstrumentName: "BTC_USD", EndTime: time.Unix(0, -1)})
 	require.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetTrades must refuse a time before the Unix epoch")
 
-	// The cases share e and its recorded mock in order, before the GetTrades calls below
+	// The cases run in order before the GetTrades calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *TradesRequest
 		exp []TradeResponse
@@ -378,12 +381,13 @@ func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases share e's rec
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTrades should return a request failure")
 }
 
-func TestGetTickers(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetTickers(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	_, err := e.GetTickers(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTickers must refuse a nil request")
 
-	// The cases share e and its recorded mock in order, before the GetTickers calls below
+	// The cases run in order before the GetTickers calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *TickersRequest
 		exp []TickerResponse
@@ -432,7 +436,7 @@ func TestGetTickers(t *testing.T) { //nolint:tparallel // the cases share e's re
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTickers should return a request failure")
 }
 
-func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetValuations(t.Context(), nil)
@@ -446,7 +450,8 @@ func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases share e's
 	_, err = e.GetValuations(t.Context(), &ValuationsRequest{InstrumentName: "BTCUSD-PERP", ValuationType: ValuationTypeFundingHistory, StartTime: time.UnixMilli(-1)})
 	require.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetValuations must refuse a time before the Unix epoch")
 
-	// The cases share e and its recorded mock in order, before the GetValuations calls below
+	// The cases run in order before the GetValuations calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *ValuationsRequest
 		exp *ValuationsResponse
@@ -504,14 +509,15 @@ func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases share e's
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetValuations should return a request failure")
 }
 
-func TestGetExpiredSettlementPrice(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetExpiredSettlementPrice(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	_, err := e.GetExpiredSettlementPrice(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetExpiredSettlementPrice must refuse a nil request")
 	_, err = e.GetExpiredSettlementPrice(t.Context(), &ExpiredSettlementPriceRequest{Page: 1})
 	require.ErrorIs(t, err, errInstrumentTypeRequired, "GetExpiredSettlementPrice must refuse a request without an instrument type")
 
-	// The cases share e and its recorded mock in order, before the GetExpiredSettlementPrice calls below
+	// The cases run in order before the GetExpiredSettlementPrice calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *ExpiredSettlementPriceRequest
 		exp []ExpiredSettlementPriceResponse
@@ -611,7 +617,7 @@ func TestGetDepositInstruments(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositInstruments should return a request failure")
 }
 
-func TestGetInsurance(t *testing.T) { //nolint:tparallel // the cases share e's recorded mock in order
+func TestGetInsurance(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetInsurance(t.Context(), nil)
@@ -623,7 +629,8 @@ func TestGetInsurance(t *testing.T) { //nolint:tparallel // the cases share e's 
 	_, err = e.GetInsurance(t.Context(), &InsuranceRequest{Currency: currency.USD, EndTime: time.UnixMilli(-1)})
 	require.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetInsurance must refuse a time before the Unix epoch")
 
-	// The cases share e and its recorded mock in order, before the GetInsurance calls below
+	// The cases run in order before the GetInsurance calls below, so each also checks that a call keeps
+	// nothing from the last
 	for _, tc := range []struct {
 		req *InsuranceRequest
 		exp *InsuranceResponse
@@ -725,7 +732,8 @@ func TestIntervalToTimeframe(t *testing.T) {
 			assert.Equalf(t, tc.timeframe, timeframe, "intervalToTimeframe should name %s as Crypto.com does", tc.interval)
 		})
 	}
-	// Crypto.com also serves 6h candles, which its docs leave out
+	// A parallel subtest waits for its parent to return, so these follow the cases above; Crypto.com also serves 6h
+	// candles, which its docs leave out
 	for _, interval := range []kline.Interval{0, kline.ThreeMin, kline.SixHour, kline.ThreeDay} {
 		t.Run("unsupported "+interval.Short(), func(t *testing.T) {
 			t.Parallel()
