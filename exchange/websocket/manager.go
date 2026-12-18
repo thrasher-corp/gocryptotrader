@@ -632,17 +632,17 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 			}
 			errs = err
 		}
-		defer m.reportConnectionsRestored(ctx, ws, ws.matchLostSubscriptions(subs), err != nil)
 		if recovering && err == nil {
 			_, obsolete := ws.subscriptions.Diff(subs)
 			if len(obsolete) > 0 || ws.repackPending {
-				if err := m.scaleConnectionsToSubscriptions(ctx, ws, subs); err != nil {
+				if err := m.refreshManagedSubscriptions(ctx, ws, subs, false); err != nil {
 					return err
 				}
 				ws.retry = false
 				return nil
 			}
 		}
+		defer m.reportConnectionsRestored(ctx, ws, ws.matchLostSubscriptions(subs), err != nil)
 		subs = ws.subscriptions.Missing(subs)
 		if len(subs) == 0 {
 			ws.retry = errors.Is(errs, ErrSubscriptionDeferred)
@@ -852,6 +852,11 @@ func (ws *websocket) matchLostSubscriptions(desired subscription.List) map[*subs
 // A partial generator cannot tell us which of the lost subscriptions the operator has disabled.
 func (m *Manager) reportConnectionsRestored(ctx context.Context, ws *websocket, desired map[*subscription.Subscription]*subscription.Subscription, partial bool) {
 	if ws.downSince.IsZero() {
+		return
+	}
+	// Retiring every lost feed ends the outage without a restoration, even if no socket remains.
+	if !partial && len(desired) == 0 && ws.lostSubscriptions.Len() != 0 {
+		ws.downSince, ws.lostSubscriptions = time.Time{}, nil
 		return
 	}
 	conns := m.snapshotManagedConnections(ws)

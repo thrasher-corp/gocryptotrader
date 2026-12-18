@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1732,6 +1733,59 @@ func TestRetireConnection(t *testing.T) {
 
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
+
+	t.Run("static rescale during repair loses a different feed", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.features.Subscribe, m.features.Unsubscribe = false, false
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			ws.setup.MaxSubscriptions = 2
+			desired := subscription.List{{Channel: "orders"}, {Channel: "obsolete"}, {Channel: "balances"}, {Channel: "fills"}, {Channel: "ticker"}}
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+			require.NoError(t, m.Connect(t.Context()), "all three sockets must connect")
+			conns := m.snapshotManagedConnections(ws)
+			require.Len(t, conns, 3, "ticker must have its own socket")
+			desired = slices.Delete(desired, 1, 2)
+			refusals := 2
+			ws.setup.Subscriber = func(_ context.Context, c Connection, batch subscription.List) error {
+				var refused bool
+				for _, sub := range batch {
+					if sub.Channel == "orders" && refusals > 0 {
+						refusals--
+						refused = true
+						continue
+					}
+					if err := m.AddSuccessfulSubscriptions(c, sub); err != nil {
+						return err
+					}
+				}
+				if refused {
+					return errSubscriptionRejected
+				}
+				return nil
+			}
+			require.NoError(t, conns[2].Shutdown(), "the ticker socket must close")
+			require.ErrorIs(t, m.repairManagedConnections(t.Context(), false), errSubscriptionRejected, "repair must report the orders refusal")
+			lost := requireConnectionReport[ConnectionLost](t, m)
+			require.Len(t, lost.Subscriptions, 1, "only ticker must be lost initially")
+			require.Equal(t, "ticker", lost.Subscriptions[0].Channel, "ticker must be reported lost first")
+			up := requireConnectionReport[ConnectionRestored](t, m)
+			assert.Equal(t, subscription.List{ws.subscriptions.Get(desired[3])}, up.Subscriptions, "only ticker should be restored")
+			lost = requireConnectionReport[ConnectionLost](t, m)
+			require.Len(t, lost.Subscriptions, 1, "only the still-wanted order feed must be missing")
+			assert.Equal(t, "orders", lost.Subscriptions[0].Channel, "orders should start a separate outage")
+			assert.ErrorIs(t, lost.Err, errSubscriptionRejected, "the new loss should explain the refusal")
+			time.Sleep(4 * m.connectionMonitorDelay)
+			synctest.Wait()
+			require.Empty(t, ws.subscriptions.Missing(desired), "orders must recover after repeated refusal")
+			up = requireConnectionReport[ConnectionRestored](t, m)
+			assert.Equal(t, subscription.List{ws.subscriptions.Get(desired[0])}, up.Subscriptions, "only orders should be restored")
+			assert.Empty(t, drainReports(m), "healthy feeds should remain unaffected")
+		})
+	})
 
 	for _, tc := range []struct {
 		name    string

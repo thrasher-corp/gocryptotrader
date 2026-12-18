@@ -423,23 +423,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			}
 		}
 
-		// Case if there is nothing to unsubscribe from and the connection is nil
-		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
-			continue
-		}
-
-		// Removing a static channel also retires any still-wanted feeds sharing its socket.
-		var live subscription.List
-		if !m.features.Unsubscribe {
-			live = ws.subscriptions.Contained(newSubs)
-		}
-		recovering := ws.matchLostSubscriptions(newSubs)
-		scaleErr := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
-		m.reportConnectionsRestored(ctx, ws, recovering, err != nil)
-		if scaleErr != nil {
-			if missing := ws.subscriptions.Missing(live); len(missing) > 0 {
-				scaleErr = common.AppendError(scaleErr, m.reportManagedConnectionLost(ctx, ws, ConnectionLost{Subscriptions: missing, Err: scaleErr}))
-			}
+		if scaleErr := m.refreshManagedSubscriptions(ctx, ws, newSubs, err != nil); scaleErr != nil {
 			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, scaleErr))
 			continue
@@ -447,6 +431,25 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		ws.retry = deferred // A successful refresh can complete a pending recovery before the next monitor cycle.
 	}
 	return subscriptionError
+}
+
+// refreshManagedSubscriptions accounts for feeds restored and lost by the same rescale.
+func (m *Manager) refreshManagedSubscriptions(ctx context.Context, ws *websocket, desired subscription.List, partial bool) error {
+	// Removing a static channel also retires still-wanted feeds sharing its socket.
+	var live subscription.List
+	if !m.features.Unsubscribe {
+		live = ws.subscriptions.Contained(desired)
+	}
+	recovering := ws.matchLostSubscriptions(desired)
+	err := m.scaleConnectionsToSubscriptions(ctx, ws, desired)
+	// Finish the previous outage before recording any losses caused by this attempt.
+	m.reportConnectionsRestored(ctx, ws, recovering, partial)
+	if err != nil {
+		if missing := ws.subscriptions.Missing(live); len(missing) > 0 {
+			return common.AppendError(err, m.reportManagedConnectionLost(ctx, ws, ConnectionLost{Subscriptions: missing, Err: err}))
+		}
+	}
+	return err
 }
 
 // updateChannelSubscriptions subscribes or unsubscribes from channels and checks that the correct number of channels

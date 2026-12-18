@@ -683,6 +683,42 @@ func TestFlushChannelsConcurrentReaders(t *testing.T) {
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
 
+	for _, flush := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all lost channels disabled with explicit flush %t", flush), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.features.Subscribe, m.features.Unsubscribe = false, false
+				ws := m.connectionManager[0]
+				desired := subscription.List{{Channel: "orders"}, {Channel: "remove"}}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+				require.NoError(t, m.Connect(t.Context()), "both channels must connect")
+				subscribe := ws.setup.Subscriber
+				ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error { return errSubscriptionRejected }
+				desired = desired[:1]
+				require.ErrorIs(t, m.FlushChannels(t.Context()), errSubscriptionRejected, "orders must fail to return")
+				requireConnectionReport[ConnectionLost](t, m)
+				require.Empty(t, m.snapshotManagedConnections(ws), "the failed refresh must leave no sockets")
+				m.m.Lock()
+				desired = nil
+				m.m.Unlock()
+				if flush {
+					require.NoError(t, m.FlushChannels(t.Context()), "an empty refresh must succeed")
+				} else {
+					time.Sleep(m.connectionMonitorDelay)
+					synctest.Wait()
+				}
+				assert.True(t, ws.downSince.IsZero(), "the abandoned outage should end")
+				assert.False(t, ws.retry, "there should be no pending retry")
+				ws.setup.Subscriber = subscribe
+				desired = subscription.List{{Channel: "unrelated"}}
+				require.NoError(t, m.FlushChannels(t.Context()), "the new channel must connect")
+				assert.Empty(t, drainReports(m), "an unrelated feed should not report a restoration")
+			})
+		})
+	}
+
 	for _, tc := range []struct {
 		name          string
 		acceptPartial bool
@@ -1157,7 +1193,8 @@ func TestFlushChannels(t *testing.T) {
 							},
 							GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 								if filter == "dropped" && dropped.Load() && !tc.refuseReplacement {
-									return nil, nil
+									// A complete empty list would remove the feed and end the outage.
+									return nil, ErrSubscriptionPartial
 								}
 								if flushing.Load() {
 									switch filter {
@@ -1230,6 +1267,24 @@ func TestFlushChannels(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestRefreshManagedSubscriptions(t *testing.T) {
+	t.Parallel()
+	for _, partial := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost feed omitted from partial list %t", partial), func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+			lost := subscription.List{{Channel: "orders"}}
+			require.NoError(t, m.reportManagedConnectionLost(t.Context(), ws, ConnectionLost{Subscriptions: lost, Err: errConnectionFault}), "loss must be recorded")
+			requireConnectionReport[ConnectionLost](t, m)
+			require.NoError(t, m.refreshManagedSubscriptions(t.Context(), ws, nil, partial), "empty refresh must succeed")
+			assert.Equal(t, partial, !ws.downSince.IsZero(), "only an incomplete list should leave the outage open")
+			assert.Equal(t, partial, ws.lostSubscriptions.Get(lost[0]) != nil, "only an incomplete list should retain the missing feed")
+			assert.Empty(t, drainReports(m), "a removed or unavailable feed should not be reported restored")
+		})
+	}
 }
 
 // fakeConnection is a minimal Connection implementation used in cleanup tests.
