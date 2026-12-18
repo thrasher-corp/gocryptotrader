@@ -2796,6 +2796,13 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 	for i := range 31 {
 		coins = append(coins, miniTicker("COIN"+strconv.Itoa(i)+"USDT"))
 	}
+	defaultTopics := []string{
+		"spot@public.limit.depth.v3.api.pb@BTCUSDT@20", "spot@public.limit.depth.v3.api.pb@ETHUSDT@20",
+		"spot@public.kline.v3.api.pb@BTCUSDT@Min15", "spot@public.kline.v3.api.pb@ETHUSDT@Min15",
+		"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.bookTicker.v3.api.pb@100ms@ETHUSDT",
+		miniTicker("BTCUSDT"), miniTicker("ETHUSDT"),
+		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.deals.v3.api.pb@100ms@ETHUSDT",
+	}
 	for _, tc := range []struct {
 		name                  string
 		enabled               currency.Pairs
@@ -2803,6 +2810,19 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 		subs                  subscription.List
 		want                  []string
 	}{
+		{
+			name:    "the default subscriptions for two enabled pairs",
+			enabled: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			subs:    defaultSubscriptions,
+			want:    defaultTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs without authentication",
+			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  defaultTopics,
+		},
 		{
 			name: "a row's own pairs subscribed rather than the enabled pair, in the venue's symbol format",
 			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: currency.Pairs{ethUSDT[0], currency.NewPairWithDelimiter("xrp", "usdt", currency.ForwardSlashDelimiter)}}},
@@ -2917,7 +2937,9 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 			t.Parallel()
 			ex := newFuturesWebsocketTestExchange(t)
 			if tc.enabled != nil {
-				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, false), "storing the available spot pairs must not error")
+				// XRP-USDT is available but not enabled, so a row given the available pairs in place of the enabled ones fails
+				available := append(slices.Clone(tc.enabled), currency.NewPair(currency.XRP, currency.USDT))
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, available, false), "storing the available spot pairs must not error")
 				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, true), "storing the enabled spot pairs must not error")
 			}
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.withoutAuthentication)

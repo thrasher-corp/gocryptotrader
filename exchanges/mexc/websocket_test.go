@@ -377,15 +377,20 @@ func TestWebsocketDial(t *testing.T) {
 			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 		})
 
+		want := map[string][]bool{
+			"spot@public.miniTicker.v3.api.pb@BTCUSDT@UTC+8": {false},
+			"spot@public.miniTicker.v3.api.pb@ETHUSDT@UTC+8": {false},
+			"spot@private.orders.v3.api.pb":                  {true},
+			"spot@private.deals.v3.api.pb":                   {true},
+			"spot@private.account.v3.api.pb":                 {true},
+		}
 		subs, err := ex.generateSubscriptions(nil)
-		require.NoError(t, err, "generateSubscriptions must not error")
-		want := make(map[string][]bool, len(subs))
+		require.NoError(t, err, "generateSubscriptions must not error after connecting")
+		regenerated := make(map[string][]bool, len(subs))
 		for _, s := range subs {
-			want[s.QualifiedChannel] = []bool{strings.Contains(s.QualifiedChannel, "@private.")}
+			regenerated[s.QualifiedChannel] = append(regenerated[s.QualifiedChannel], isPrivateChannel(s))
 		}
-		for _, channel := range []string{channelPrivateOrdersAPI, channelPrivateDealsV3, channelAccountV3} {
-			require.Containsf(t, want, "spot@"+channel, "the %s channel must be configured", channel)
-		}
+		assert.Equal(t, want, regenerated, "generateSubscriptions should still give each topic once after connecting, private only for the private channels")
 		mu.Lock()
 		defer mu.Unlock()
 		assert.Equal(t, 1, minted, "one listen key should be minted, for the private connection")
