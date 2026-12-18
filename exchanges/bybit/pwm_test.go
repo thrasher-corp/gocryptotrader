@@ -520,7 +520,6 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 		assert.Fail(t, "RedeemPrivateWealthManagementInvestmentPlan should not send a redemption its product's rules refuse")
 	})
 	ctx := t.Context()
-	// Cases share unsent's server and come before more redemptions, so they run in order
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementRedeemRequest
@@ -532,6 +531,7 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 		{name: "an On-chain Earn product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 1, OrderLinkID: "pwm-redeem-006"}, err: errPositionIDRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := unsent.RedeemPrivateWealthManagementInvestmentPlan(ctx, tc.req)
 			require.ErrorIsf(t, err, tc.err, "RedeemPrivateWealthManagementInvestmentPlan must reject %s", tc.name)
 		})

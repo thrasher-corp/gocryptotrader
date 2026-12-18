@@ -1858,9 +1858,9 @@ func TestP2PFieldsDecodeEitherForm(t *testing.T) {
 // requireDecodesEachForm decodes every form into a T, in a subtest named after the form, and compares each with exp
 func requireDecodesEachForm[T any](t *testing.T, exp T, forms ...string) {
 	t.Helper()
-	// Forms decode in turn, and a caller may decode more after them, so they run in order
 	for _, data := range forms {
 		t.Run(data, func(t *testing.T) {
+			t.Parallel()
 			var got T
 			require.NoErrorf(t, json.Unmarshal([]byte(data), &got), "Unmarshal must decode %s", data)
 			assert.Equalf(t, exp, got, "Unmarshal should decode %s", data)

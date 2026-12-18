@@ -392,9 +392,8 @@ func TestReferralAwardTimeUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, result.UnmarshalJSON([]byte(`1790000000000`)), types.ErrInvalidTimestampFormat, "UnmarshalJSON should reject a Unix timestamp")
 }
 
-func TestReferralAwardTimeMarshalJSON(t *testing.T) { //nolint:tparallel // Cases precede a later call of the same function
+func TestReferralAwardTimeMarshalJSON(t *testing.T) {
 	t.Parallel()
-	// Cases come before the rejected year below, so they run in order
 	for _, tc := range []struct {
 		input time.Time
 		exp   string
@@ -403,6 +402,7 @@ func TestReferralAwardTimeMarshalJSON(t *testing.T) { //nolint:tparallel // Case
 		{exp: `"0001-01-01T00:00:00Z"`},
 	} {
 		t.Run(tc.input.Format(time.RFC3339), func(t *testing.T) {
+			t.Parallel()
 			data, err := json.Marshal(ReferralAwardTime(tc.input))
 			require.NoError(t, err, "Marshal must not error")
 			assert.Equal(t, tc.exp, string(data), "Marshal should encode the time in RFC 3339 format")

@@ -172,9 +172,8 @@ func TestWebsocketAuthenticateTradeConnection(t *testing.T) {
 	require.ErrorContains(t, err, "connection lost", "WebsocketAuthenticateTradeConnection must return a failed send")
 }
 
-func TestWebsocketHandleTradeData(t *testing.T) { //nolint:tparallel // Subtests share the package exchange e, so they run in order
+func TestWebsocketHandleTradeData(t *testing.T) {
 	t.Parallel()
-	// Cases share the package exchange e, so they run in order
 	for _, tc := range []struct {
 		name  string
 		input string
@@ -190,6 +189,7 @@ func TestWebsocketHandleTradeData(t *testing.T) { //nolint:tparallel // Subtests
 		{name: "an operation that is not a string", input: `{"op":1}`, err: errors.New("op")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			conn := &FixtureConnection{match: websocket.NewMatch()}
 			var ch <-chan []byte
 			if tc.match != "" {
@@ -349,7 +349,7 @@ func batchResults(createAt time.Time) []WebsocketBatchOrderResult {
 	}
 }
 
-func TestWebsocketCreateBatchOrders(t *testing.T) { //nolint:tparallel // Subtests share the package exchange e, so they run in order
+func TestWebsocketCreateBatchOrders(t *testing.T) {
 	t.Parallel()
 	item := BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.001, Price: 82000, OrderLinkID: "batch-000"}
 	_, err := e.WebsocketCreateBatchOrders(t.Context(), nil)
@@ -361,7 +361,6 @@ func TestWebsocketCreateBatchOrders(t *testing.T) { //nolint:tparallel // Subtes
 	_, err = e.WebsocketCreateBatchOrders(t.Context(), &BatchPlaceOrderRequest{Category: cLinear})
 	require.ErrorIs(t, err, errNoOrderPassed, "WebsocketCreateBatchOrders must require orders")
 	ctx := t.Context()
-	// Cases share the package exchange e and item, which the calls after the loop use too, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*BatchPlaceOrderItem)
@@ -373,6 +372,7 @@ func TestWebsocketCreateBatchOrders(t *testing.T) { //nolint:tparallel // Subtes
 		{name: "an order without a quantity", mutate: func(i *BatchPlaceOrderItem) { i.Quantity = 0 }, err: limits.ErrAmountBelowMin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			bad := item
 			tc.mutate(&bad)
 			_, err := e.WebsocketCreateBatchOrders(ctx, &BatchPlaceOrderRequest{Category: cLinear, Request: []BatchPlaceOrderItem{item, bad}})
@@ -499,11 +499,11 @@ func TestWebsocketCancelBatchTradeOrders(t *testing.T) {
 	require.ErrorIs(t, err, errBatchOutcomeMismatch, "WebsocketCancelBatchTradeOrders must reject a reply for more orders than it sent")
 }
 
-func TestWebsocketOrderEPL(t *testing.T) { //nolint:tparallel // websocketOrderEPL is called again after the subtests, so they run one at a time
+func TestWebsocketOrderEPL(t *testing.T) {
 	t.Parallel()
-	// websocketOrderEPL is called again after the loop, so the cases run one at a time
 	for category, exp := range map[string]any{cSpot: wsCreateSpotOrderEPL, cLinear: wsCreateOrderEPL, cInverse: wsCreateOrderEPL, cOption: wsCreateOptionOrderEPL} {
 		t.Run(category, func(t *testing.T) {
+			t.Parallel()
 			epl, err := websocketOrderEPL("order.create", category)
 			require.NoErrorf(t, err, "websocketOrderEPL must not error for %s", category)
 			assert.Equalf(t, exp, epl, "websocketOrderEPL should return the %s limit", category)

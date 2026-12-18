@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -35,7 +36,8 @@ func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, chan
 		return m.unsubscribeChannels(ctx, conn, channels)
 	}
 	store := conn.Subscriptions()
-	recorded := store.Contained(channels)
+	// Contained returns a stored subscription once for each of channels matching it, and a second removal would fail
+	recorded := slices.DeleteFunc(store.Contained(channels), make(common.Seen[*subscription.Subscription]).CheckAndRecord)
 	if err := m.unsubscribeChannels(ctx, conn, channels); err != nil {
 		return common.AppendError(err, releaseConnectionSubscriptions(store, m.subscriptionStore(conn), recorded))
 	}
@@ -147,6 +149,8 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 	if err != nil {
 		return err
 	}
+	// subs can name a subscription twice, and recording it again would fail before the rest are recorded
+	pending = slices.DeleteFunc(pending, make(common.Seen[*subscription.Subscription]).CheckAndRecord)
 	store := conn.Subscriptions()
 	if err := m.subscribeChannels(ctx, conn, subs); err != nil {
 		return common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
@@ -294,6 +298,8 @@ func (m *Manager) GetSubscriptions() subscription.List {
 func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) error {
 	var subscriptionStore *subscription.Store
 	var usedCapacity int
+	var pastLimit bool
+	incoming := len(subs)
 	maxSubs := m.MaxSubscriptionsPerConnection
 	if ws, ok := m.managedWebsocket(conn); ok {
 		if ws.subscriptions == nil {
@@ -312,6 +318,15 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 		subscriptionStore = ws.subscriptions
 		usedCapacity = connSubStore.Len()
 		maxSubs = m.maxSubscriptions(ws)
+		if weighted(ws) {
+			load := newConnectionLoad(ws, connSubStore.List())
+			usedCapacity, incoming = load.weight, 0
+			for _, s := range subs {
+				incoming += min(load.adds(s), math.MaxInt-incoming)
+				load.add(s)
+			}
+			pastLimit = maxSubs > 0 && load.exceeds(maxSubs)
+		}
 	} else {
 		subscriptionStore = m.subscriptionStore(nil)
 		if subscriptionStore == nil {
@@ -320,11 +335,11 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 		usedCapacity = subscriptionStore.Len()
 	}
 
-	if maxSubs > 0 && usedCapacity+len(subs) > maxSubs {
+	if pastLimit || (maxSubs > 0 && usedCapacity+incoming > maxSubs) {
 		return fmt.Errorf("%w: current subscriptions: %v, incoming subscriptions: %v, max subscriptions per connection: %v",
 			errSubscriptionsExceedsLimit,
 			usedCapacity,
-			len(subs),
+			incoming,
 			maxSubs)
 	}
 
@@ -574,7 +589,9 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
-		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
+		batches, err := m.subscriptionBatches(ws, currentSubs)
+		subscribeErrs = common.AppendError(subscribeErrs, err)
+		for _, batch := range batches {
 			if err := ctx.Err(); err != nil {
 				return common.AppendError(subscribeErrs, err)
 			}
@@ -723,28 +740,35 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 
 	ws, _ := m.managedWebsocket(conn)
 	maxSubs := m.maxSubscriptions(ws)
-	usedCap := store.Len()
-	if maxSubs > 0 && usedCap >= maxSubs {
-		return subs, nil // No capacity left for this connection
+	var toSubscribe, rest subscription.List
+	if weighted(ws) && maxSubs > 0 {
+		if toSubscribe, rest = fitSubscriptions(ws, maxSubs, store.List(), m.heldElsewhere(ws, conn), subs); len(toSubscribe) == 0 {
+			return rest, nil // No capacity left for this connection
+		}
+	} else {
+		usedCap := store.Len()
+		if maxSubs > 0 && usedCap >= maxSubs {
+			return subs, nil // No capacity left for this connection
+		}
+
+		availableCap := len(subs)
+		if maxSubs > 0 {
+			availableCap = maxSubs - usedCap
+		}
+
+		if availableCap > len(subs) {
+			availableCap = len(subs)
+		}
+		toSubscribe, rest = subs[:availableCap], subs[availableCap:]
 	}
 
-	availableCap := len(subs)
-	if maxSubs > 0 {
-		availableCap = maxSubs - usedCap
-	}
-
-	if availableCap > len(subs) {
-		availableCap = len(subs)
-	}
-
-	toSubscribe := subs[:availableCap]
 	managerStore := m.subscriptionStore(conn)
 	pending, err := unheldSubscriptions(managerStore, toSubscribe)
 	if err != nil {
 		return nil, err
 	}
 	if err := m.subscribeChannels(ctx, conn, toSubscribe); err != nil {
-		return subs[availableCap:], common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
+		return rest, common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 
 	for _, s := range toSubscribe {
@@ -753,7 +777,7 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 		}
 	}
 
-	return subs[availableCap:], nil
+	return rest, nil
 }
 
 // unheldSubscriptions returns the subscriptions in subs that the manager's store does not hold as the exact instance

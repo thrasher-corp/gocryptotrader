@@ -16196,109 +16196,173 @@
     {
      "data": {
       "retCode": 0,
-      "retMsg": "OK",
+      "retMsg": "success",
       "result": {
+       "nextPageCursor": "",
        "list": [
         {
-         "category": "option",
-         "symbol": "AAPLUSDT",
-         "baseCoin": "AAPL",
-         "actionType": "ForwardSplit",
-         "status": "Completed",
-         "effectiveTime": 1788278400000,
+         "category": "linear",
+         "symbol": "CYPHUSDT",
+         "baseCoin": "CYPH",
+         "actionType": "ReverseSplit",
+         "status": "SUCCESS",
+         "effectiveTime": 1796968800000,
          "details": {
-          "splitFactor": "4",
-          "splitType": "FORWARD"
+          "splitFactor": "10",
+          "splitType": "REVERSE"
+         }
+        },
+        {
+         "category": "linear",
+         "symbol": "SNXXUSDT",
+         "baseCoin": "SNXX",
+         "actionType": "ReverseSplit",
+         "status": "SUCCESS",
+         "effectiveTime": 1796709600000,
+         "details": {
+          "splitFactor": "8",
+          "splitType": "REVERSE"
          }
         }
-       ],
-       "nextPageCursor": "eyJpZCI6MTJ9"
+       ]
       },
       "retExtInfo": {},
-      "time": 1788300000000
+      "time": 1797592884958
      },
-     "queryString": "baseCoin=AAPL\u0026category=option\u0026limit=1",
+     "queryString": "actionType=ReverseSplit",
      "bodyParams": "",
      "headers": {}
     },
     {
      "data": {
       "retCode": 0,
-      "retMsg": "OK",
+      "retMsg": "success",
       "result": {
+       "nextPageCursor": "",
        "list": [
         {
+         "category": "linear",
+         "symbol": "CYPHUSDT",
+         "baseCoin": "CYPH",
+         "actionType": "ReverseSplit",
+         "status": "SUCCESS",
+         "effectiveTime": 1796968800000,
+         "details": {
+          "splitFactor": "10",
+          "splitType": "REVERSE"
+         }
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1797592912880
+     },
+     "queryString": "baseCoin=CYPH\u0026category=linear\u0026limit=1",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "nextPageCursor": "0%2C1",
+       "list": [
+        {
+         "category": "linear",
+         "symbol": "CYPHUSDT",
+         "baseCoin": "CYPH",
+         "actionType": "ReverseSplit",
+         "status": "SUCCESS",
+         "effectiveTime": 1796968800000,
+         "details": {
+          "splitFactor": "10",
+          "splitType": "REVERSE"
+         }
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1797592886200
+     },
+     "queryString": "limit=1",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "nextPageCursor": "",
+       "list": [
+        {
+         "category": "linear",
+         "symbol": "SNXXUSDT",
+         "baseCoin": "SNXX",
+         "actionType": "ReverseSplit",
+         "status": "SUCCESS",
+         "effectiveTime": 1796709600000,
+         "details": {
+          "splitFactor": "8",
+          "splitType": "REVERSE"
+         }
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1797592910400
+     },
+     "queryString": "cursor=0%252C1\u0026limit=1",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "nextPageCursor": "",
+       "list": [
+        {
+         "category": "linear",
          "symbol": "AAPLUSDT",
          "baseCoin": "AAPL",
          "actionType": "Dividend",
-         "status": "Announced",
-         "effectiveTime": 1788278400000,
+         "status": "SUCCESS",
+         "effectiveTime": 1790751600000,
          "details": {
-          "dividendAmountPerShare": "0.25",
+          "dividendAmountPerShare": "3.5722",
           "dividendCurrency": "USD",
-          "installmentCount": 4,
-          "installmentAmountPerShare": "5.00000",
+          "installmentCount": 3,
+          "installmentAmountPerShare": "1.19117",
           "installmentCoin": "USDT",
-          "firstSettlementTimeUtc": 1788134400000,
+          "firstSettlementTimeUtc": 1790751600000,
           "installments": [
            {
             "installmentNo": 1,
-            "settlementTimeUtc": 1788134400000,
+            "settlementTimeUtc": 1790751600000,
             "status": "SUCCESS"
            },
            {
             "installmentNo": 2,
-            "settlementTimeUtc": 1788138000000,
-            "status": "WAITING"
+            "settlementTimeUtc": 1790752200000,
+            "status": "SUCCESS"
            },
            {
             "installmentNo": 3,
-            "settlementTimeUtc": 1788141600000,
-            "status": "WAITING"
-           },
-           {
-            "installmentNo": 4,
-            "settlementTimeUtc": 1788145200000,
-            "status": "WAITING"
+            "settlementTimeUtc": 1790752800000,
+            "status": "SUCCESS"
            }
           ]
          }
         }
-       ],
-       "nextPageCursor": ""
+       ]
       },
       "retExtInfo": {},
-      "time": 1788300000000
+      "time": 1797592914302
      },
-     "queryString": "baseCoin=AAPL\u0026category=option\u0026cursor=eyJpZCI6MTJ9\u0026limit=1",
-     "bodyParams": "",
-     "headers": {}
-    },
-    {
-     "data": {
-      "retCode": 0,
-      "retMsg": "OK",
-      "result": {
-       "list": [
-        {
-         "category": "option",
-         "symbol": "GMEUSDT",
-         "baseCoin": "GME",
-         "actionType": "ReverseSplit",
-         "status": "PROCESSING",
-         "effectiveTime": "1790000000000",
-         "details": {
-          "splitFactor": 0.25,
-          "splitType": "REVERSE"
-         }
-        }
-       ],
-       "nextPageCursor": ""
-      },
-      "retExtInfo": {},
-      "time": 1789990000000
-     },
-     "queryString": "actionType=ReverseSplit",
+     "queryString": "actionType=Dividend\u0026baseCoin=AAPL",
      "bodyParams": "",
      "headers": {}
     },

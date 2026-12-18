@@ -963,7 +963,7 @@ func waitingBatchInstance(t *testing.T, budget orderBudget) (*Exchange, *batchTr
 	return ex, transport
 }
 
-func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in order before PlaceBatchOrder is called again
+func TestPlaceBatchOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.PlaceBatchOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceBatchOrder must reject a nil request")
@@ -984,7 +984,7 @@ func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in orde
 	})
 	testCtx := t.Context()
 	// Bybit reports one result and one outcome for each order, so a reply with more or fewer of either cannot be matched
-	// to the orders sent. PlaceBatchOrder is called again below, so the cases run in order before those calls
+	// to the orders sent
 	for _, tc := range []struct {
 		name    string
 		reply   string
@@ -1024,6 +1024,7 @@ func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in orde
 		// The test builds each case's exchange, as the loop did, so the exchange keeps the test's name and server
 		ex := restReplyTestInstance(t, map[string]string{"/v5/order/create-batch": tc.reply})
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			unmatched, err := ex.PlaceBatchOrder(testCtx, &BatchPlaceOrderRequest{Category: cSpot, Request: tc.request})
 			require.ErrorIsf(t, err, errBatchOutcomeMismatch, "PlaceBatchOrder must reject a reply with %s", tc.name)
 			assert.Nilf(t, unmatched, "PlaceBatchOrder should return no result for a reply with %s", tc.name)
@@ -1137,7 +1138,7 @@ func TestBatchPlaceOrderItemPayload(t *testing.T) {
 	assert.Equal(t, exp, body, "Payload should send every documented parameter, and a zero quantity to close the position")
 }
 
-func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or input orders, and run before BatchAmendOrder is called again
+func TestBatchAmendOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.BatchAmendOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "BatchAmendOrder must reject a nil request")
@@ -1161,7 +1162,6 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 	first := BatchAmendOrderItem{Symbol: "ETH-30DEC22-500-C", OrderImpliedVolatility: 6.8, OrderID: "b551f227-7059-4fb5-a6a6-699c04dbd2f2"}
 	second := BatchAmendOrderItem{Symbol: "ETH-30DEC22-700-C", Price: 650, OrderID: "fa6a595f-1a57-483f-b9d3-30e9c8235a52"}
 	testCtx := t.Context()
-	// Cases share the orders above, and BatchAmendOrder is called again below, so they run in order
 	for _, tc := range []struct {
 		name    string
 		reply   string
@@ -1181,6 +1181,7 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 		// The test builds each case's exchange, as the loop did, so the exchange keeps the test's name and server
 		ex := restReplyTestInstance(t, map[string]string{"/v5/order/amend-batch": tc.reply})
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			unmatched, err := ex.BatchAmendOrder(testCtx, &BatchAmendOrderRequest{Category: cOption, Request: tc.request})
 			require.ErrorIsf(t, err, errBatchOutcomeMismatch, "BatchAmendOrder must reject a reply for %s orders than it sent", tc.name)
 			assert.Nilf(t, unmatched, "BatchAmendOrder should return no result for %s orders than it sent", tc.name)
@@ -1189,7 +1190,6 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
-		// Cases share e, which is called again below, so they run in order
 		for _, tc := range []struct {
 			name    string
 			orderID string
@@ -1199,6 +1199,7 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 			{name: "null result", orderID: "c0ffee00-0000-4000-8000-000000000002", err: common.ErrNoResponse},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				_, err := e.BatchAmendOrder(testCtx, &BatchAmendOrderRequest{Category: cLinear, Request: []BatchAmendOrderItem{{Symbol: "BTCUSDT", OrderID: tc.orderID, Price: 61000}}})
 				require.ErrorIsf(t, err, tc.err, "BatchAmendOrder must return the expected error for a reply with an %s", tc.name)
 			})
@@ -1460,7 +1461,7 @@ func TestCheckBatchCounts(t *testing.T) {
 	}
 }
 
-func TestApplyBatchOrderOutcomes(t *testing.T) { //nolint:tparallel // Cases run in order before applyBatchOrderOutcomes is called again
+func TestApplyBatchOrderOutcomes(t *testing.T) {
 	t.Parallel()
 	orders := func() *BatchOrderResponse {
 		return &BatchOrderResponse{List: []BatchOrderResult{
@@ -1468,7 +1469,6 @@ func TestApplyBatchOrderOutcomes(t *testing.T) { //nolint:tparallel // Cases run
 			{Category: "spot", Symbol: "ATOMUSDT", OrderLinkID: "1666800494330512129"},
 		}}
 	}
-	// applyBatchOrderOutcomes is called again below, so the cases run in order before that call
 	for _, tc := range []struct {
 		name     string
 		resp     *BatchOrderResponse
@@ -1493,6 +1493,7 @@ func TestApplyBatchOrderOutcomes(t *testing.T) { //nolint:tparallel // Cases run
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			result, err := applyBatchOrderOutcomes(tc.resp, tc.outcomes, 2)
 			assert.ErrorIsf(t, err, errBatchOutcomeMismatch, "applyBatchOrderOutcomes should reject %s", tc.name)
 			assert.Nilf(t, result, "applyBatchOrderOutcomes should return no result with %s", tc.name)
@@ -1540,7 +1541,7 @@ func TestGetBorrowQuota(t *testing.T) {
 	assert.Equal(t, "BTCUSDT", result.Symbol, "GetBorrowQuota should return the requested symbol")
 }
 
-func TestSetDisconnectCancelAll(t *testing.T) { //nolint:tparallel // Cases share e
+func TestSetDisconnectCancelAll(t *testing.T) {
 	t.Parallel()
 	err := e.SetDisconnectCancelAll(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDisconnectCancelAll must reject a nil request")
@@ -1549,12 +1550,12 @@ func TestSetDisconnectCancelAll(t *testing.T) { //nolint:tparallel // Cases shar
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
-	// Cases share e, so they run in order
 	for _, req := range []*SetDisconnectCancelAllRequest{
 		{TimeWindow: 300 * time.Second},
 		{Product: "DERIVATIVES", TimeWindow: 40 * time.Second},
 	} {
 		t.Run(fmt.Sprintf("product %q", req.Product), func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, e.SetDisconnectCancelAll(ctx, req), "SetDisconnectCancelAll should not error for product %q", req.Product)
 		})
 	}

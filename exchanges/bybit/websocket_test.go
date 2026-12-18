@@ -1050,15 +1050,48 @@ func TestSpotOrderbookDepthFlush(t *testing.T) {
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, carried, "the stream should carry the held depth only")
 }
 
-// TestPublicConnectionsUncapped checks through the websocket manager that the spot and option public connections each
-// take every topic generated for them, when connecting and when flushing, in requests of at most ten topics
-func TestPublicConnectionsUncapped(t *testing.T) {
+func TestTopicLength(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
-		require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+	spotPairs := currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}
+	enableTestPairs(t, ex, asset.Spot, spotPairs)
+	enableTestPairs(t, ex, asset.USDTMarginedFutures, spotPairs[:1])
+	option := currency.NewPairWithDelimiter("BTC", "10OCT26-80000-C-USDT", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name  string
+		asset asset.Item
+		s     *subscription.Subscription
+		exp   int
+	}{
+		{name: "spot ticker", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "tickers.BTCUSDT"}, exp: 15},
+		{name: "option orderbook", asset: asset.Options, s: &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: "orderbook.25.BTC-10OCT26-80000-C-USDT"}, exp: 37},
+		{name: "spot ticker without a topic", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: spotPairs[:1]}, exp: len("tickers.BTCUSDT")},
+		{name: "spot tickers of two pairs without a topic", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: spotPairs}, exp: len("tickers.BTCUSDT") + len("tickers.ETHUSDT")},
+		{name: "a spot ticker naming its pair twice without a topic", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPairs[0], spotPairs[0]}}, exp: len("tickers.BTCUSDT")},
+		{name: "tickers of every asset sharing a topic without one", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.All, Pairs: spotPairs[:1]}, exp: len("tickers.BTCUSDT")},
+		{name: "linear ticker without a topic", asset: asset.USDTMarginedFutures, s: &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, exp: len("tickers.BTCUSDT")},
+		{name: "inverse orderbook without a topic", asset: asset.CoinMarginedFutures, s: &subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 200, Pairs: currency.Pairs{currency.NewBTCUSD()}}, exp: len("orderbook.200.BTCUSD")},
+		{name: "option trades without a topic", asset: asset.Options, s: &subscription.Subscription{Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{option}}, exp: len("publicTrade.BTC")},
+		{name: "linear ticker without a topic or a pair", asset: asset.USDTMarginedFutures, s: &subscription.Subscription{Channel: subscription.TickerChannel}},
+		{name: "spot candles without a topic at an interval Bybit lacks", asset: asset.Spot, s: &subscription.Subscription{Channel: subscription.CandlesChannel, Asset: asset.Spot, Pairs: spotPairs[:1], Interval: kline.TenSecond}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := tc.s.Clone()
+			assert.Equal(t, tc.exp, ex.topicLength(tc.asset)(tc.s), "topicLength should return the length of the topics the subscription subscribes to")
+			assert.Equal(t, before, tc.s, "topicLength should leave the subscription unchanged")
+		})
 	}
+}
+
+// TestPublicConnectionTopicLength checks through the websocket manager that the spot, futures and option public
+// connections each take every topic generated for them while their topics come to at most 21,000 characters, and
+// spread them over connections past that, each topic on one connection, when connecting and when flushing, in
+// requests of at most ten topics
+func TestPublicConnectionTopicLength(t *testing.T) {
+	t.Parallel()
+	ex, stream := topicLengthTestInstance(t)
 	spot := make(currency.Pairs, 230)
 	for i := range spot {
 		spot[i] = currency.NewPair(currency.NewCode("ARGS"+strconv.Itoa(i)), currency.USDT)
@@ -1067,57 +1100,18 @@ func TestPublicConnectionsUncapped(t *testing.T) {
 	for i := range options {
 		options[i] = currency.NewPairWithDelimiter("BTC", "10OCT26-"+strconv.Itoa(80000+500*i)+"-C-USDT", currency.DashDelimiter)
 	}
-	enable := func(a asset.Item, pairs currency.Pairs) {
-		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, false), "StorePairs must not error for the available %s pairs", a)
-		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, true), "StorePairs must not error for the enabled %s pairs", a)
-	}
-	enable(asset.Spot, spot[:150])
-	enable(asset.Options, options)
+	enableTestPairs(t, ex, asset.Spot, spot[:150])
+	enableTestPairs(t, ex, asset.Options, options)
 	ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}
 	optionSubs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
 	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
 	optionTopics := optionSubs.QualifiedChannels()
-	isOption := func(topic string) bool { return slices.Contains(optionTopics, topic) }
-
-	var (
-		mu      sync.Mutex
-		held    = make(map[*gws.Conn][]string) // The topics each connection to the mock stream holds
-		largest int                            // The most topics one request carries
-	)
-	s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
-		var req SubscriptionRequest
-		if err := json.Unmarshal(msg, &req); err != nil {
-			return err
-		}
-		if req.Operation != subscribeOperation && req.Operation != unsubscribeOperation {
-			return nil
-		}
-		mu.Lock()
-		largest = max(largest, len(req.Arguments))
-		for _, topic := range req.Arguments {
-			if req.Operation == subscribeOperation {
-				held[c] = append(held[c], topic)
-			} else {
-				held[c] = slices.DeleteFunc(held[c], func(h string) bool { return h == topic })
-			}
-		}
-		mu.Unlock()
-		// The option stream answers with the topics it applied, and the spot stream with the request ID
-		if slices.ContainsFunc(req.Arguments, isOption) {
-			return c.WriteJSON(&CommandResponse{Success: true, ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: commandResponseType, Data: CommandResponseTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
-		}
-		return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "d9avrat34tmf5pih98i0-gsmne", RequestID: req.RequestID, Operation: req.Operation})
-	}))
-	s.Start()
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
 	// loads returns the number of topics each spot and option connection holds, the most topics a request carried, and
 	// any topic held more than once
 	loads := func() (spotLoads, optionLoads []int, requestSize int, repeated []string) {
-		mu.Lock()
-		defer mu.Unlock()
 		seen := make(map[string]bool)
-		for _, topics := range held {
-			if slices.ContainsFunc(topics, isOption) {
+		for _, topics := range stream.held() {
+			if slices.ContainsFunc(topics, func(topic string) bool { return slices.Contains(optionTopics, topic) }) {
 				optionLoads = append(optionLoads, len(topics))
 			} else {
 				spotLoads = append(spotLoads, len(topics))
@@ -1130,10 +1124,9 @@ func TestPublicConnectionsUncapped(t *testing.T) {
 			}
 		}
 		slices.Sort(spotLoads)
-		return spotLoads, optionLoads, largest, repeated
+		return spotLoads, optionLoads, stream.largestRequest(), repeated
 	}
 
-	t.Cleanup(func() { stopWebsocket(t, ex) })
 	require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
 	spotLoads, optionLoads, requestSize, repeated := loads()
 	assert.Equal(t, []int{150}, spotLoads, "Connect should keep every spot topic on one connection")
@@ -1141,7 +1134,7 @@ func TestPublicConnectionsUncapped(t *testing.T) {
 	assert.LessOrEqual(t, requestSize, 10, "Connect should send at most the 10 topics a request that Bybit's spot stream accepts")
 	assert.Empty(t, repeated, "Connect should subscribe each topic on one connection only")
 
-	enable(asset.Spot, spot)
+	enableTestPairs(t, ex, asset.Spot, spot)
 	require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
 	spotLoads, optionLoads, requestSize, repeated = loads()
 	assert.Equal(t, []int{len(spot)}, spotLoads, "FlushChannels should keep every spot topic on one connection")
@@ -1149,6 +1142,245 @@ func TestPublicConnectionsUncapped(t *testing.T) {
 	assert.LessOrEqual(t, requestSize, 10, "FlushChannels should send at most the 10 topics a request that Bybit's spot stream accepts")
 	assert.Empty(t, repeated, "FlushChannels should subscribe each topic on one connection only")
 	assert.Len(t, ex.Websocket.GetSubscriptions(), len(spot)+len(optionTopics), "the websocket should store every spot and option subscription")
+
+	// tickerPairs returns spot pairs whose ticker topics, tickers.{base}USDT, have the lengths given, each base naming
+	// its place after prefix so that the pairs sort in the order given
+	tickerPairs := func(prefix string, lengths ...int) currency.Pairs {
+		pairs := make(currency.Pairs, len(lengths))
+		for i, l := range lengths {
+			base := fmt.Sprintf("%s%04d", prefix, i)
+			pairs[i] = currency.NewPair(currency.NewCode(base+strings.Repeat("X", l-len("tickers.USDT")-len(base))), currency.USDT)
+		}
+		return pairs
+	}
+	// lengths returns n topic lengths of length followed by more
+	lengths := func(n, length int, more ...int) []int {
+		return append(slices.Repeat([]int{length}, n), more...)
+	}
+
+	for _, tc := range []struct {
+		name string
+		// connected are the lengths of the topics enabled when connecting, and flushed those enabled after them before
+		// flushing, if any
+		connected, flushed []int
+		exp                []int
+	}{
+		{name: "connect topics coming to one below the limit and one that would take them over it", connected: lengths(999, 21, 20, 21), exp: []int{21, 20999}},
+		{name: "connect topics coming to the limit and one more", connected: lengths(1000, 21, 21), exp: []int{21, 21000}},
+		{name: "connect topics coming to one above the limit", connected: lengths(999, 21, 22), exp: []int{22, 20979}},
+		{name: "flush topics bringing a connection to one below the limit and one that would take it over", connected: lengths(999, 21), flushed: []int{20, 21}, exp: []int{21, 20999}},
+		{name: "flush topics bringing a connection to the limit and one more", connected: lengths(999, 21), flushed: []int{21, 21}, exp: []int{21, 21000}},
+		{name: "flush a topic bringing a connection to one above the limit", connected: lengths(999, 21), flushed: []int{22}, exp: []int{22, 20979}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, stream := topicLengthTestInstance(t)
+			pairs := tickerPairs("B", slices.Concat(tc.connected, tc.flushed)...)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}
+			enableTestPairs(t, ex, asset.Spot, pairs[:len(tc.connected)])
+			require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+			if len(tc.flushed) != 0 {
+				enableTestPairs(t, ex, asset.Spot, pairs)
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+			}
+			assertTopicLoads(t, stream.held(), tc.exp, len(pairs))
+			assert.Len(t, ex.Websocket.GetSubscriptions(), len(pairs), "the websocket should store every subscription")
+		})
+	}
+
+	t.Run("connect a topic shared with one on a full connection", func(t *testing.T) {
+		t.Parallel()
+		ex, stream := topicLengthTestInstance(t)
+		pairs := tickerPairs("S", lengths(1001, 21)...)
+		// Bybit's own name for the ticker channel and the generic one both expand to the ticker topic, here of the first
+		// pair, whose subscription fills the first connection to the limit
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: chanPublicTicker, Pairs: pairs[:1]},
+		}
+		enableTestPairs(t, ex, asset.Spot, pairs)
+		require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+		assertTopicLoads(t, stream.held(), []int{21, 21000}, len(pairs))
+		assert.Len(t, ex.Websocket.GetSubscriptions(), len(pairs)+1, "the websocket should store both subscriptions to the shared topic")
+	})
+
+	t.Run("flush a topic shared with one on a later connection", func(t *testing.T) {
+		t.Parallel()
+		ex, stream := topicLengthTestInstance(t)
+		pairs := tickerPairs("L", lengths(1001, 21)...)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}
+		enableTestPairs(t, ex, asset.Spot, pairs)
+		require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+		require.Len(t, stream.held(), 2, "Connect must spread the topics over two connections")
+		// Dropping the first pair leaves room on the first connection for the shared topic, which the second holds
+		enableTestPairs(t, ex, asset.Spot, pairs[1:])
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: chanPublicTicker, Pairs: pairs[1000:]})
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assertTopicLoads(t, stream.held(), []int{21, 20979}, len(pairs)-1)
+		assert.Len(t, ex.Websocket.GetSubscriptions(), len(pairs), "the websocket should store both subscriptions to the shared topic")
+	})
+
+	t.Run("subscribe linear tickers without a topic to a connection without room for them", func(t *testing.T) {
+		t.Parallel()
+		ex, stream := topicLengthTestInstance(t)
+		pairs := make(currency.Pairs, 400)
+		for i := range pairs {
+			pairs[i] = currency.NewPair(currency.NewCode(fmt.Sprintf("T%07d", i)), currency.USDT)
+		}
+		enableTestPairs(t, ex, asset.USDTMarginedFutures, pairs[:350])
+		require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+		connected := len(ex.Websocket.GetSubscriptions())
+		conn, err := ex.Websocket.GetConnection(asset.USDTMarginedFutures)
+		require.NoError(t, err, "GetConnection must not error")
+		subs := make(subscription.List, 0, len(pairs)-350)
+		for _, p := range pairs[350:] {
+			subs = append(subs, &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: currency.Pairs{p}})
+		}
+		err = ex.Websocket.SubscribeToChannels(t.Context(), conn, subs)
+		require.ErrorContains(t, err, "subscriptions exceeds limit", "SubscribeToChannels must refuse topics past what the connection has room for")
+		assertTopicLoads(t, stream.held(), nil, connected)
+	})
+
+	for _, tc := range []struct {
+		asset asset.Item
+		pairs func(i int) currency.Pair
+	}{
+		{asset: asset.USDTMarginedFutures, pairs: func(i int) currency.Pair {
+			return currency.NewPair(currency.NewCode(fmt.Sprintf("T%07d", i)), currency.USDT)
+		}},
+		{asset: asset.USDCMarginedFutures, pairs: func(i int) currency.Pair {
+			return currency.NewPairWithDelimiter(fmt.Sprintf("C%07d", i), "PERP", currency.DashDelimiter)
+		}},
+		{asset: asset.CoinMarginedFutures, pairs: func(i int) currency.Pair {
+			return currency.NewPair(currency.NewCode(fmt.Sprintf("I%07d", i)), currency.USD)
+		}},
+		{asset: asset.Options, pairs: func(i int) currency.Pair {
+			return currency.NewPairWithDelimiter("BTC", "10OCT26-"+strconv.Itoa(80000+100*i)+"-C-USDT", currency.DashDelimiter)
+		}},
+	} {
+		t.Run("connect "+tc.asset.String()+" topics past the limit", func(t *testing.T) {
+			t.Parallel()
+			ex, stream := topicLengthTestInstance(t)
+			pairs := make(currency.Pairs, 400)
+			for i := range pairs {
+				pairs[i] = tc.pairs(i)
+			}
+			enableTestPairs(t, ex, tc.asset, pairs)
+			subs, err := ex.generatePublicDefaultSubscriptions(tc.asset)
+			require.NoError(t, err, "generatePublicDefaultSubscriptions must not error")
+			var characters int
+			for _, s := range subs {
+				characters += len(s.QualifiedChannel)
+			}
+			require.Greater(t, characters, 21000, "the topics must come to more than the limit")
+			require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+			held := stream.held()
+			assert.Greater(t, len(held), 1, "Connect should spread the topics over connections")
+			assertTopicLoads(t, held, nil, len(subs))
+			assert.Len(t, ex.Websocket.GetSubscriptions(), len(subs), "the websocket should store every subscription")
+		})
+	}
+}
+
+// topicStream records the topics each connection to a mock public stream holds and the most topics a request carries
+type topicStream struct {
+	mu      sync.Mutex
+	topics  map[*gws.Conn][]string
+	largest int
+}
+
+// held returns the topics of each connection that holds any
+func (s *topicStream) held() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var held [][]string
+	for _, topics := range s.topics {
+		if len(topics) != 0 {
+			held = append(held, slices.Clone(topics))
+		}
+	}
+	return held
+}
+
+// largestRequest returns the most topics a request has carried
+func (s *topicStream) largestRequest() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.largest
+}
+
+// topicLengthTestInstance returns an exchange of its own with no asset enabled and every connection to a mock stream
+// that accepts each subscription, and the stream's record of the topics each connection holds
+func topicLengthTestInstance(t *testing.T) (*Exchange, *topicStream) {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	for _, a := range ex.GetAssetTypes(false) {
+		require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+	}
+	ex.Features.Subscriptions = nil
+	stream := &topicStream{topics: make(map[*gws.Conn][]string)}
+	s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+		var req SubscriptionRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		if req.Operation != subscribeOperation && req.Operation != unsubscribeOperation {
+			return nil
+		}
+		stream.mu.Lock()
+		stream.largest = max(stream.largest, len(req.Arguments))
+		for _, topic := range req.Arguments {
+			if req.Operation == subscribeOperation {
+				stream.topics[c] = append(stream.topics[c], topic)
+			} else {
+				stream.topics[c] = slices.DeleteFunc(stream.topics[c], func(h string) bool { return h == topic })
+			}
+		}
+		stream.mu.Unlock()
+		// The option stream answers with the topics it applied, and the others with the request ID
+		if slices.ContainsFunc(req.Arguments, func(topic string) bool { return strings.HasSuffix(topic, "-C-USDT") || topic == "publicTrade.BTC" }) {
+			return c.WriteJSON(&CommandResponse{Success: true, ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: commandResponseType, Data: CommandResponseTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
+		}
+		return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "d9avrat34tmf5pih98i0-gsmne", RequestID: req.RequestID, Operation: req.Operation})
+	}))
+	s.Start()
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
+	t.Cleanup(func() { stopWebsocket(t, ex) })
+	return ex, stream
+}
+
+// enableTestPairs makes pairs the available and enabled pairs of asset a, and enables the asset
+func enableTestPairs(t *testing.T, ex *Exchange, a asset.Item, pairs currency.Pairs) {
+	t.Helper()
+	require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, false), "StorePairs must not error for the available %s pairs", a)
+	require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, true), "StorePairs must not error for the enabled %s pairs", a)
+	require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, true), "SetAssetEnabled must not error for %s", a)
+}
+
+// assertTopicLoads checks that the connections, holding the topics in held, together hold count topics, each once, and
+// that each holds at most 21,000 characters of topics, and if exp is set, as many as exp lists in ascending order
+func assertTopicLoads(t *testing.T, held [][]string, exp []int, count int) {
+	t.Helper()
+	seen := make(map[string]bool)
+	loads := make([]int, 0, len(held))
+	var total int
+	for _, topics := range held {
+		var characters int
+		for _, topic := range topics {
+			assert.Falsef(t, seen[topic], "topic %s should be held on one connection only", topic)
+			seen[topic] = true
+			characters += len(topic)
+		}
+		assert.LessOrEqual(t, characters, 21000, "a connection should hold at most 21,000 characters of topics")
+		loads = append(loads, characters)
+		total += len(topics)
+	}
+	assert.Equal(t, count, total, "the connections should hold every topic")
+	if exp != nil {
+		slices.Sort(loads)
+		assert.Equal(t, exp, loads, "the connections should hold topics of these lengths")
+	}
 }
 
 func TestSplitRejectedSubscriptions(t *testing.T) {
@@ -3645,6 +3877,163 @@ func TestManageCommandSubscriptions(t *testing.T) {
 	require.Len(t, once.sent, 1, "manageCommandSubscriptions must send one request")
 	assert.Equal(t, []string{"orderbook.25." + eventTestTargetSymbol}, once.sent[0].Arguments, "manageCommandSubscriptions should name a repeated topic once")
 	assert.NotNil(t, ex.Websocket.GetSubscription(repeated[0]), "manageCommandSubscriptions should store a topic its batch names twice")
+	t.Run("repeated topics", func(t *testing.T) {
+		t.Parallel()
+		// B is this orderbook, first at its default depth and then at 25 levels, E this orderbook at 25 levels, C another
+		// contract's orderbook, T this contract's trades and each other letter another contract's trades, so that the
+		// batches repeat topics together and apart, at either end and in the middle of the sorted topics, three times
+		// over, with either depth first, in a full batch alone and followed by another, and with the repeated topic or
+		// another rejected
+		subscriptionFor := func(letter rune, repeated bool) *subscription.Subscription {
+			switch letter {
+			case 'B':
+				if repeated {
+					return ethBook(25)
+				}
+				return ethBook(0)
+			case 'E':
+				return ethBook(25)
+			case 'C':
+				return topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": eventTestRangeSymbol}, Levels: 25}, "orderbook.25."+eventTestRangeSymbol)
+			}
+			symbol := eventTestTargetSymbol
+			if letter != 'T' {
+				symbol = string(letter) + "USDT-6NOV26-2200-BELOW"
+			}
+			return topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": symbol}}, "publicTrade."+symbol)
+		}
+		// causes counts the errors err joins that wrap no other, one for each failure it reports
+		causes := func(err error) map[error]int {
+			n := make(map[error]int)
+			for pending := []error{err}; len(pending) != 0; {
+				e := pending[len(pending)-1]
+				pending = pending[:len(pending)-1]
+				switch e := e.(type) {
+				case interface{ Unwrap() error }:
+					pending = append(pending, e.Unwrap())
+				case interface{ Unwrap() []error }:
+					pending = append(pending, e.Unwrap()...)
+				default:
+					n[e]++
+				}
+			}
+			return n
+		}
+		for _, tc := range []struct {
+			batch    string
+			rejected rune
+		}{
+			{batch: "BB"},
+			{batch: "TT"},
+			{batch: "BTB"},
+			{batch: "TBT"},
+			{batch: "BBT"},
+			{batch: "BTBB"},
+			{batch: "BTBT"},
+			{batch: "BTBX"},
+			{batch: "BTXT"},
+			{batch: "BCB"},
+			{batch: "ETB"},
+			{batch: "BTXYZUVWQB"},
+			{batch: "BTXYZUVWQBF"},
+			{batch: "BTB", rejected: 'B'},
+			{batch: "BTB", rejected: 'T'},
+		} {
+			name := tc.batch
+			if tc.rejected != 0 {
+				name += " rejecting " + string(tc.rejected)
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ex := testInstance(t)
+				var rejected string
+				if tc.rejected != 0 {
+					rejected = subscriptionFor(tc.rejected, false).QualifiedChannel
+				}
+				var sent []*SubscriptionRequest
+				conn := &topicFixtureConnection{match: websocket.NewMatch(), handler: ex.wsHandleEventPublicData, reply: func(req *SubscriptionRequest) []byte {
+					// Each request is copied as it is sent, as the caller may change it once it has the reply
+					sent = append(sent, &SubscriptionRequest{Operation: req.Operation, Arguments: slices.Clone(req.Arguments)})
+					data := CommandResponseTopics{SuccessTopics: []string{}, FailTopics: []string{}}
+					for _, topic := range slices.Compact(slices.Sorted(slices.Values(req.Arguments))) {
+						if topic == rejected {
+							data.FailTopics = append(data.FailTopics, topic)
+						} else {
+							data.SuccessTopics = append(data.SuccessTopics, topic)
+						}
+					}
+					b, err := json.Marshal(&CommandResponse{Success: true, ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: "COMMAND_RESP", Data: data})
+					require.NoError(t, err, "Marshal must not error")
+					return b
+				}}
+				subs := make(subscription.List, len(tc.batch))
+				first := make(map[string]*subscription.Subscription)
+				keys := make(map[string]*subscription.Subscription)
+				var topics []string
+				var repeats int
+				for i, letter := range tc.batch {
+					subs[i] = subscriptionFor(letter, strings.ContainsRune(tc.batch[:i], letter))
+					topic := subs[i].QualifiedChannel
+					switch {
+					case first[topic] == nil:
+						first[topic] = subs[i]
+						keys[topic] = topicSubscription(subs[i], topic)
+						topics = append(topics, topic)
+					case topic != rejected:
+						repeats++
+					}
+				}
+				before := subs.Clone()
+				for _, step := range []struct {
+					operation string
+					state     subscription.State
+					repeatErr error
+				}{
+					{operation: "subscribe", state: subscription.SubscribedState, repeatErr: subscription.ErrDuplicate},
+					{operation: "unsubscribe", state: subscription.UnsubscribedState, repeatErr: subscription.ErrNotFound},
+				} {
+					sent = nil
+					err := ex.manageCommandSubscriptions(t.Context(), conn, step.operation, subs)
+					want := make(map[error]int)
+					if repeats != 0 {
+						want[step.repeatErr] = repeats
+						assert.ErrorIsf(t, err, step.repeatErr, "manageCommandSubscriptions should report a repeat when it %ss", step.operation)
+					}
+					if rejected != "" {
+						want[errTopicsRejected] = 1
+						assert.ErrorIsf(t, err, errTopicsRejected, "manageCommandSubscriptions should report the rejection when it %ss", step.operation)
+					}
+					assert.Equalf(t, want, causes(err), "manageCommandSubscriptions should report each repeat and any rejection, and nothing else, when it %ss", step.operation)
+					var arguments []string
+					for _, req := range sent {
+						assert.Equalf(t, step.operation, req.Operation, "manageCommandSubscriptions should send %s requests", step.operation)
+						arguments = append(arguments, req.Arguments...)
+					}
+					assert.ElementsMatchf(t, topics, arguments, "manageCommandSubscriptions should %s each topic once", step.operation)
+					for i, s := range subs {
+						state := step.state
+						if s.QualifiedChannel == rejected {
+							state = subscription.InactiveState
+						}
+						assert.Equalf(t, state, s.State(), "manageCommandSubscriptions should leave subscription %d in the expected state when it %ss", i, step.operation)
+						assert.Equalf(t, before[i].QualifiedChannel, s.QualifiedChannel, "manageCommandSubscriptions should keep the topic of subscription %d when it %ss", i, step.operation)
+						assert.Equalf(t, before[i].Levels, s.Levels, "manageCommandSubscriptions should keep the depth of subscription %d when it %ss", i, step.operation)
+						assert.Equalf(t, before[i].Params, s.Params, "manageCommandSubscriptions should keep the parameters of subscription %d when it %ss", i, step.operation)
+					}
+					var stored int
+					for _, topic := range topics {
+						if step.operation == "subscribe" && topic != rejected {
+							stored++
+							assert.Samef(t, first[topic], ex.Websocket.GetSubscription(keys[topic]), "manageCommandSubscriptions should store the first subscription to %s", topic)
+						} else {
+							assert.Nilf(t, ex.Websocket.GetSubscription(keys[topic]), "manageCommandSubscriptions should not hold %s after it %ss", topic, step.operation)
+						}
+					}
+					assert.Lenf(t, ex.Websocket.GetSubscriptions(), stored, "manageCommandSubscriptions should hold nothing else after it %ss", step.operation)
+				}
+			})
+		}
+	})
 
 	eventTrades := func(t *testing.T, symbols []string) subscription.List {
 		t.Helper()
@@ -3738,6 +4127,18 @@ func TestManageCommandSubscriptions(t *testing.T) {
 		require.Len(t, conn.sent, 2, "manageCommandSubscriptions must send the request after one whose reply does not decode")
 		assert.Equal(t, "subscribe", conn.sent[1].Operation, "manageCommandSubscriptions should send the operation in that request")
 		assert.Equal(t, before.topics[10:], conn.sent[1].Arguments, "manageCommandSubscriptions should send that batch's topic")
+	})
+
+	t.Run("requests failing in turn", func(t *testing.T) {
+		t.Parallel()
+		requireFailedRequestsReported(t, failingRequestManager{
+			manage:           (*Exchange).manageCommandSubscriptions,
+			steps:            slices.Concat(replySteps, []string{"partly failed reply"}),
+			batch:            10,
+			newSubscriptions: numberedTopics(ChannelEventPublicTrade, "publicTrade.BTCUSDT-6NOV26-2200-BELOW"),
+			causes:           map[string][]error{"failed send": {errFixtureSend}, "timed-out send": {context.DeadlineExceeded}, "null reply": {errTopicsRejected}, "rejected reply": {errTopicsRejected}, "partly failed reply": {errTopicsRejected}},
+			decodeErr:        json.Unmarshal([]byte(`{"success":`), new(*CommandResponse)),
+		})
 	})
 }
 
@@ -3842,6 +4243,167 @@ func holdsError(err, want error) bool {
 		}
 	}
 	return false
+}
+
+// stepConnection answers each subscription request with the next of its steps and records the request's operation and
+// topics, so that a call's requests can fail in turn and each be checked for what it carried
+type stepConnection struct {
+	websocket.Connection
+	steps        []string
+	operations   []string
+	topics       [][]string
+	failedTopics []string
+}
+
+func (c *stepConnection) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+	var operation string
+	var arguments []string
+	switch req := payload.(type) {
+	case *SubscriptionRequest:
+		operation, arguments = req.Operation, req.Arguments
+	case *AdvancedEarnSubscriptionRequest:
+		operation, arguments = req.Operation, req.Arguments
+	default:
+		return nil, errUnexpectedRequest
+	}
+	c.operations, c.topics = append(c.operations, operation), append(c.topics, slices.Clone(arguments))
+	if len(c.topics) > len(c.steps) || len(arguments) == 0 {
+		return nil, errUnexpectedRequest
+	}
+	switch c.steps[len(c.topics)-1] {
+	case "failed send":
+		return nil, errFixtureSend
+	case "timed-out send":
+		return nil, context.DeadlineExceeded
+	case "undecodable reply":
+		return []byte(`{"success":`), nil
+	case "null reply":
+		return []byte(`null`), nil
+	case "rejected reply":
+		return []byte(`{"success":false,"ret_msg":"Params Error"}`), nil
+	case "accepted reply":
+		return []byte(`{"success":true}`), nil
+	case "partly failed reply":
+		c.failedTopics = append(c.failedTopics, arguments[0])
+		return json.Marshal(&CommandResponse{Success: true, Data: CommandResponseTopics{FailTopics: arguments[:1], SuccessTopics: arguments[1:]}})
+	}
+	return nil, errUnexpectedRequest
+}
+
+// replySteps are the steps a stepConnection takes for every manager's requests; it can also fail the first topic of a
+// command request's reply, as only the command manager reads the topics a reply fails
+var replySteps = []string{"failed send", "timed-out send", "undecodable reply", "null reply", "rejected reply", "accepted reply"}
+
+// failingRequestSequences returns the steps of calls whose requests fail in turn: every pair of steps but two accepted
+// replies, so that each kind of failure is followed by every kind of reply and an accepted request by each failure, and
+// two calls of three requests, so that a manager is seen to carry on past a second failure
+func failingRequestSequences(steps []string) [][]string {
+	var sequences [][]string
+	for _, first := range steps {
+		for _, second := range steps {
+			if first != "accepted reply" || second != "accepted reply" {
+				sequences = append(sequences, []string{first, second})
+			}
+		}
+	}
+	return append(sequences, []string{"failed send", "failed send", "accepted reply"}, []string{"failed send", "failed send", "failed send"})
+}
+
+// failingRequestManager holds what differs between the managers requireFailedRequestsReported checks: how many topics
+// a request carries, the subscriptions to call them with and the errors their failures wrap
+type failingRequestManager struct {
+	manage func(*Exchange, context.Context, websocket.Connection, string, subscription.List) error
+	steps  []string
+	// batch is the most topics a request carries
+	batch int
+	// newSubscriptions returns n subscriptions, copies of them to look them up in the store by the keys they have before
+	// a call, and their topics
+	newSubscriptions func(n int) (subs, keys subscription.List, topics []string)
+	// causes are the errors a failure at each step must leave in the call's error
+	causes    map[string][]error
+	decodeErr error
+}
+
+// requireFailedRequestsReported runs m.manage to subscribe and to unsubscribe through each of failingRequestSequences,
+// with a last request of two topics where a request carries more, so that batching at another size or cutting a request
+// short changes the requests sent. It checks that each request the connection records carries the call's operation and
+// its own topics, that the error names the operation and each failed topic in full, but no accepted one, and holds each
+// kind of cause expected, that each topic keeps its channel, that a failed topic keeps its state and stays stored, or
+// unstored, as it was while an accepted one is stored and subscribed, or removed and unsubscribed, and that the store
+// holds nothing else
+func requireFailedRequestsReported(t *testing.T, m failingRequestManager) {
+	t.Helper()
+	for _, operations := range [][2]string{{"subscribe", "unsubscribe"}, {"unsubscribe", "subscribe"}} {
+		operation, other := operations[0], operations[1]
+		for _, steps := range failingRequestSequences(m.steps) {
+			t.Run(operation+": "+strings.Join(steps, ", then "), func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				count := (len(steps)-1)*m.batch + min(2, m.batch)
+				subs, keys, topics := m.newSubscriptions(count)
+				conn := &stepConnection{steps: steps}
+				if operation == "unsubscribe" {
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+				}
+				before := recordBatch(subs)
+				err := m.manage(ex, t.Context(), conn, operation, subs)
+				require.Error(t, err, "a call with a failed request must error")
+				require.Len(t, conn.topics, len(steps), "every request must be sent")
+				assert.Regexpf(t, wholeName(operation), err.Error(), "the error should name the operation %s", operation)
+				assert.NotRegexpf(t, wholeName(other), err.Error(), "the error should not name the operation %s", other)
+				var held int
+				for i, step := range steps {
+					first, last := i*m.batch, min((i+1)*m.batch, count)
+					assert.Equalf(t, operation, conn.operations[i], "request %d should carry the operation", i)
+					assert.ElementsMatchf(t, topics[first:last], conn.topics[i], "request %d should carry its own topics", i)
+					for _, cause := range m.causes[step] {
+						assert.ErrorIsf(t, err, cause, "the error should hold the cause of request %d, %v", i, cause)
+					}
+					if step == "undecodable reply" {
+						assertDecodeErrorKept(t, err, m.decodeErr)
+					}
+					for j := first; j < last; j++ {
+						s, stored := subs[j], ex.Websocket.GetSubscription(keys[j])
+						assert.Equalf(t, keys[j].Channel, s.Channel, "topic %s should keep its channel", topics[j])
+						if step == "accepted reply" || step == "partly failed reply" && !slices.Contains(conn.failedTopics, topics[j]) {
+							assert.NotRegexpf(t, wholeName(topics[j]), err.Error(), "the error should not name accepted topic %s", topics[j])
+							if operation == "unsubscribe" {
+								assert.Nilf(t, stored, "accepted topic %s should be removed", topics[j])
+								assert.Equalf(t, subscription.UnsubscribedState, s.State(), "accepted topic %s should be unsubscribed", topics[j])
+							} else {
+								assert.Samef(t, s, stored, "accepted topic %s should be stored", topics[j])
+								assert.Equalf(t, subscription.SubscribedState, s.State(), "accepted topic %s should be subscribed", topics[j])
+								held++
+							}
+							continue
+						}
+						assert.Regexpf(t, wholeName(topics[j]), err.Error(), "the error should name failed topic %s", topics[j])
+						assert.Equalf(t, before.states[j], s.State(), "failed topic %s should keep its state", topics[j])
+						if operation == "unsubscribe" {
+							assert.Samef(t, s, stored, "failed topic %s should stay stored", topics[j])
+							held++
+						} else {
+							assert.Nilf(t, stored, "failed topic %s should not be stored", topics[j])
+						}
+					}
+				}
+				assert.Len(t, ex.Websocket.GetSubscriptions(), held, "the store should hold only the topics left subscribed")
+			})
+		}
+	}
+}
+
+// numberedTopics returns a func making n subscriptions to channel, each to a topic of its own, so that the topics of
+// each request, and an error naming them, tell its subscriptions apart
+func numberedTopics(channel, prefix string) func(int) (subs, keys subscription.List, topics []string) {
+	return func(n int) (subs, keys subscription.List, topics []string) {
+		for i := range n {
+			topic := fmt.Sprintf("%s.%02d", prefix, i)
+			s := topicSubscription(&subscription.Subscription{Enabled: true, Channel: channel}, topic)
+			subs, keys, topics = append(subs, s), append(keys, topicSubscription(s, topic)), append(topics, topic)
+		}
+		return subs, keys, topics
+	}
 }
 
 func TestApplyTopicResults(t *testing.T) {

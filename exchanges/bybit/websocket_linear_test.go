@@ -38,9 +38,9 @@ func TestGenerateLinearDefaultSubscriptions(t *testing.T) {
 
 func TestCheckLinearAsset(t *testing.T) {
 	t.Parallel()
-	// The next loop calls checkLinearAsset again, so these cases run in order before it
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
 		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, checkLinearAsset(a), "checkLinearAsset should accept %s, which the linear stream serves", a)
 		})
 	}

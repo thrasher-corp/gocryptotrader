@@ -26,7 +26,7 @@ var (
 	rfqTestEnd   = time.UnixMilli(1791331200000)
 )
 
-func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the requests that follow them
+func TestCreateRFQ(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateRFQ(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateRFQ must reject a nil request")
@@ -36,7 +36,6 @@ func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the 
 	_, err = e.CreateRFQ(t.Context(), &CreateRFQRequest{Counterparties: []string{"SPMAKERTEST"}})
 	require.ErrorIs(t, err, errRFQLegsRequired, "CreateRFQ must reject a request without legs")
 	ctx := t.Context()
-	// Cases share e and come before its requests below, so they run in order
 	for _, tc := range []struct {
 		name string
 		leg  RFQLegRequest
@@ -48,6 +47,7 @@ func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the 
 		{name: "quantity", leg: RFQLegRequest{Category: "option", Symbol: rfqTestOption, Side: "Buy"}, err: order.ErrAmountIsInvalid},
 	} {
 		t.Run("leg without a "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := e.CreateRFQ(ctx, &CreateRFQRequest{Counterparties: []string{"SPMAKERTEST"}, List: []RFQLegRequest{tc.leg}})
 			require.ErrorIsf(t, err, tc.err, "CreateRFQ must reject a leg without a %s", tc.name)
 		})
@@ -83,9 +83,8 @@ func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the 
 	assert.NotEmpty(t, result.RFQID, "CreateRFQ should return an RFQ ID")
 }
 
-func TestRFQLegBody(t *testing.T) { //nolint:tparallel // Cases precede a later call of the same function
+func TestRFQLegBody(t *testing.T) {
 	t.Parallel()
-	// Cases come before the leg built below, so they run in order
 	for _, tc := range []struct {
 		name             string
 		category, symbol string
@@ -100,6 +99,7 @@ func TestRFQLegBody(t *testing.T) { //nolint:tparallel // Cases precede a later 
 		{name: "a negative quantity", category: "option", symbol: rfqTestOption, side: "Buy", quantity: -10, err: order.ErrAmountIsInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			body, err := rfqLegBody(tc.category, tc.symbol, tc.side, tc.quantity)
 			assert.ErrorIsf(t, err, tc.err, "rfqLegBody should reject a leg with %s", tc.name)
 			assert.Nilf(t, body, "rfqLegBody should return no body for a leg with %s", tc.name)
@@ -224,9 +224,8 @@ func TestCreateRFQQuote(t *testing.T) {
 	}
 }
 
-func TestRFQQuoteLegsBody(t *testing.T) { //nolint:tparallel // Cases precede a later call of the same function
+func TestRFQQuoteLegsBody(t *testing.T) {
 	t.Parallel()
-	// Cases come before the legs built below, so they run in order
 	for _, tc := range []struct {
 		name string
 		legs []RFQQuoteLegRequest
@@ -236,6 +235,7 @@ func TestRFQQuoteLegsBody(t *testing.T) { //nolint:tparallel // Cases precede a 
 		{name: "a leg without a symbol", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1250.5}, {Category: "linear"}}, err: errSymbolMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			body, err := rfqQuoteLegsBody(tc.legs)
 			assert.ErrorIsf(t, err, tc.err, "rfqQuoteLegsBody should reject %s", tc.name)
 			assert.ErrorContainsf(t, err, "leg 1", "rfqQuoteLegsBody should name the leg it rejects for %s", tc.name)

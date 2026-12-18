@@ -18,9 +18,8 @@ import (
 
 const testBotBanReason = "Bots are not available to your account in its current region"
 
-func TestBotStatusError(t *testing.T) { //nolint:tparallel // Cases run in order before botStatusError is called again
+func TestBotStatusError(t *testing.T) {
 	t.Parallel()
-	// botStatusError is called again below, so the cases run in order before that call
 	for _, tc := range []struct {
 		statusCode uint64
 		mapped     error
@@ -37,6 +36,7 @@ func TestBotStatusError(t *testing.T) { //nolint:tparallel // Cases run in order
 		{statusCode: 503, mapped: errBotNotClosable, exp: "bot request failed: bot cannot be closed in its current state: status code 503: detail"},
 	} {
 		t.Run(fmt.Sprintf("status code %d", tc.statusCode), func(t *testing.T) {
+			t.Parallel()
 			err := botStatusError(tc.statusCode, "", "detail")
 			if tc.exp == "" {
 				assert.NoErrorf(t, err, "botStatusError should accept status code %d", tc.statusCode)
@@ -74,7 +74,6 @@ func testFuturesComboBotRequest() *CreateFuturesComboBotRequest {
 func requireFuturesComboBotValidation(t *testing.T, method string, call func(context.Context, *CreateFuturesComboBotRequest) error) {
 	t.Helper()
 	ctx := t.Context()
-	// Every caller calls its function again after these cases, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CreateFuturesComboBotRequest)
@@ -89,6 +88,7 @@ func requireFuturesComboBotValidation(t *testing.T, method string, call func(con
 		{name: "a setting's side", mutate: func(r *CreateFuturesComboBotRequest) { r.SymbolSettings[1].Side = 0 }, err: order.ErrSideIsInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesComboBotRequest()
 			tc.mutate(r)
 			require.ErrorIsf(t, call(ctx, r), tc.err, "%s must reject a request without %s", method, tc.name)
@@ -96,7 +96,7 @@ func requireFuturesComboBotValidation(t *testing.T, method string, call func(con
 	}
 }
 
-func TestFuturesComboBotBody(t *testing.T) { //nolint:tparallel // Cases run in order before futuresComboBotBody is called again
+func TestFuturesComboBotBody(t *testing.T) {
 	t.Parallel()
 	requireFuturesComboBotValidation(t, "futuresComboBotBody", func(_ context.Context, r *CreateFuturesComboBotRequest) error {
 		_, err := futuresComboBotBody(r)
@@ -141,7 +141,7 @@ func TestFuturesComboBotBody(t *testing.T) { //nolint:tparallel // Cases run in 
 	assert.Equal(t, exp, body, "futuresComboBotBody should leave out the optional settings left unset")
 }
 
-func TestGetFuturesComboBotLimit(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestGetFuturesComboBotLimit(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesComboBotLimit(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesComboBotLimit must reject a nil request")
@@ -213,7 +213,7 @@ func TestGetFuturesComboBotLimit(t *testing.T) { //nolint:tparallel // Cases sha
 	assert.NotEmpty(t, result.CheckCode, "GetFuturesComboBotLimit should return a check code")
 }
 
-func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share e or one reply server, each called again after them
+func TestCreateFuturesComboBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateFuturesComboBot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateFuturesComboBot must reject a nil request")
@@ -222,7 +222,6 @@ func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share
 		return err
 	})
 	testCtx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mode   uint64
@@ -235,6 +234,7 @@ func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share
 		{name: "mode 3 without its percent", mode: 3, mutate: func(r *CreateFuturesComboBotRequest) { r.AdjustPositionPercent = 0 }, err: errAdjustPositionPercentRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesComboBotRequest()
 			r.AdjustPositionMode = tc.mode
 			tc.mutate(r)
@@ -244,9 +244,9 @@ func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share
 	}
 	// Modes 4 to 6 rebalance by hand, on a settings change or on a transfer, and need neither trigger
 	created := restReplyTestInstance(t, map[string]string{"/v5/fcombobot/create": `{"retCode":0,"retMsg":"OK","result":{"status_code":200,"bot_id":"612323083000239723","debug_msg":"bot created"},"retExtInfo":{},"time":1760000000000}`})
-	// Cases here and in the next loop share created, so they run in order
 	for _, mode := range []uint64{4, 5, 6} {
 		t.Run(fmt.Sprintf("mode %d without a trigger", mode), func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesComboBotRequest()
 			r.AdjustPositionMode, r.AdjustPositionPercent, r.AdjustPositionTimeInterval = mode, 0, 0
 			_, err := created.CreateFuturesComboBot(testCtx, r)
@@ -263,6 +263,7 @@ func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share
 		{mode: 2, percent: 0.05},
 	} {
 		t.Run(fmt.Sprintf("mode %d with only its own trigger", tc.mode), func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesComboBotRequest()
 			r.AdjustPositionMode, r.AdjustPositionPercent, r.AdjustPositionTimeInterval = tc.mode, tc.percent, tc.interval
 			_, err := created.CreateFuturesComboBot(testCtx, r)
@@ -412,12 +413,11 @@ func TestGetFuturesComboBotDetail(t *testing.T) {
 	assert.NotEmpty(t, result.Detail.BotID, "GetFuturesComboBotDetail should return the bot")
 }
 
-func TestValidateFuturesGridInput(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestValidateFuturesGridInput(t *testing.T) {
 	t.Parallel()
 	_, err := e.ValidateFuturesGridInput(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ValidateFuturesGridInput must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*ValidateFuturesGridInputRequest)
@@ -432,6 +432,7 @@ func TestValidateFuturesGridInput(t *testing.T) { //nolint:tparallel // Cases sh
 		{name: "grid mode", mutate: func(r *ValidateFuturesGridInputRequest) { r.GridMode = 0 }, err: errGridModeRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &ValidateFuturesGridInputRequest{Symbol: "BTCUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2}
 			tc.mutate(r)
 			_, err := e.ValidateFuturesGridInput(ctx, r)
@@ -564,12 +565,11 @@ func testFuturesGridBotRequest() *CreateFuturesGridBotRequest {
 	}
 }
 
-func TestCreateFuturesGridBot(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestCreateFuturesGridBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateFuturesGridBot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateFuturesGridBot must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CreateFuturesGridBotRequest)
@@ -585,6 +585,7 @@ func TestCreateFuturesGridBot(t *testing.T) { //nolint:tparallel // Cases share 
 		{name: "total investment", mutate: func(r *CreateFuturesGridBotRequest) { r.TotalInvestment = 0 }, err: errGridTotalInvestmentRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesGridBotRequest()
 			tc.mutate(r)
 			_, err := e.CreateFuturesGridBot(ctx, r)
@@ -748,12 +749,11 @@ func TestGetFuturesGridBotDetail(t *testing.T) {
 	assert.NotEmpty(t, result.Detail.BotID, "GetFuturesGridBotDetail should return the bot")
 }
 
-func TestGetFuturesMartingaleBotLimit(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestGetFuturesMartingaleBotLimit(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesMartingaleBotLimit(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesMartingaleBotLimit must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*GetFuturesMartingaleBotLimitRequest)
@@ -764,6 +764,7 @@ func TestGetFuturesMartingaleBotLimit(t *testing.T) { //nolint:tparallel // Case
 		{name: "leverage", mutate: func(r *GetFuturesMartingaleBotLimitRequest) { r.Leverage = 0 }, err: errInvalidLeverage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &GetFuturesMartingaleBotLimitRequest{Symbol: "MNTUSDT", MartingaleMode: 1, Leverage: 5}
 			tc.mutate(r)
 			_, err := e.GetFuturesMartingaleBotLimit(ctx, r)
@@ -857,12 +858,11 @@ func testFuturesMartingaleBotRequest() *CreateFuturesMartingaleBotRequest {
 	}
 }
 
-func TestCreateFuturesMartingaleBot(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestCreateFuturesMartingaleBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateFuturesMartingaleBot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateFuturesMartingaleBot must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CreateFuturesMartingaleBotRequest)
@@ -878,6 +878,7 @@ func TestCreateFuturesMartingaleBot(t *testing.T) { //nolint:tparallel // Cases 
 		{name: "round take-profit percent", mutate: func(r *CreateFuturesMartingaleBotRequest) { r.RoundTPPercent = 0 }, err: errRoundTPPercentRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := testFuturesMartingaleBotRequest()
 			tc.mutate(r)
 			_, err := e.CreateFuturesMartingaleBot(ctx, r)
@@ -1013,12 +1014,11 @@ func TestGetFuturesMartingaleBotDetail(t *testing.T) {
 	assert.NotEmpty(t, result.FuturesMartingaleDetail.BotID, "GetFuturesMartingaleBotDetail should return the bot")
 }
 
-func TestValidateSpotGridInput(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestValidateSpotGridInput(t *testing.T) {
 	t.Parallel()
 	_, err := e.ValidateSpotGridInput(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ValidateSpotGridInput must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*ValidateSpotGridInputRequest)
@@ -1030,6 +1030,7 @@ func TestValidateSpotGridInput(t *testing.T) { //nolint:tparallel // Cases share
 		{name: "max price", mutate: func(r *ValidateSpotGridInputRequest) { r.MaxPrice = 0 }, err: errGridMaxPriceRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2}
 			tc.mutate(r)
 			_, err := e.ValidateSpotGridInput(ctx, r)
@@ -1140,12 +1141,11 @@ func testSpotGridBotRequest() *CreateSpotGridBotRequest {
 	}
 }
 
-func TestCreateSpotGridBot(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestCreateSpotGridBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateSpotGridBot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateSpotGridBot must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CreateSpotGridBotRequest)
@@ -1162,6 +1162,7 @@ func TestCreateSpotGridBot(t *testing.T) { //nolint:tparallel // Cases share e, 
 		{name: "quote investment in base and quote mode", mutate: func(r *CreateSpotGridBotRequest) { r.QuoteInvestment = 0 }, err: errGridQuoteInvestmentRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := testSpotGridBotRequest()
 			tc.mutate(r)
 			_, err := e.CreateSpotGridBot(ctx, r)
@@ -1304,12 +1305,11 @@ func TestGetSpotGridBotDetail(t *testing.T) {
 	assert.NotEmpty(t, result.Detail.GridID, "GetSpotGridBotDetail should return the grid")
 }
 
-func TestCreateDCABot(t *testing.T) { //nolint:tparallel // Cases share e, which is called again after them
+func TestCreateDCABot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateDCABot(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateDCABot must reject a nil request")
 	ctx := t.Context()
-	// Cases share e, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*CreateDCABotRequest)
@@ -1325,6 +1325,7 @@ func TestCreateDCABot(t *testing.T) { //nolint:tparallel // Cases share e, which
 		{name: "a pair's amount", mutate: func(r *CreateDCABotRequest) { r.Pairs[0].Amount = 0 }, err: order.ErrAmountIsInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &CreateDCABotRequest{Frequency: time.Hour, QuoteCoin: currency.USDT, Pairs: []DCABotPairRequest{{Base: currency.BTC, Amount: 10}}}
 			tc.mutate(r)
 			_, err := e.CreateDCABot(ctx, r)

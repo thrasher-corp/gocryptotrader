@@ -731,7 +731,7 @@ type OptionBaseCoin struct {
 
 // CorporateActionsRequest holds the parameters for GetCorporateActions; every field is optional
 type CorporateActionsRequest struct {
-	// Category is option
+	// Category is linear, under which Bybit lists the actions, although the docs give option
 	Category string
 	// BaseCoin is the underlying asset's ticker, such as AAPL
 	BaseCoin currency.Code
@@ -747,8 +747,7 @@ type CorporateActionsResponse struct {
 	NextPageCursor string            `json:"nextPageCursor"`
 }
 
-// CorporateAction holds a forward split, reverse split or dividend of a TradFi option's underlying asset. Its numbers
-// decode whether quoted or bare, since its shape is known only from the docs
+// CorporateAction holds a forward split, reverse split or dividend of the asset underlying a TradFi contract
 type CorporateAction struct {
 	Category string `json:"category"`
 	// Symbol is the asset's TradFi perpetual contract, such as NVDAUSDT
@@ -773,7 +772,7 @@ type CorporateActionDetails struct {
 	DividendCurrency       currency.Code `json:"dividendCurrency"`
 	// InstallmentCount is the number of instalments the dividend is paid in, and InstallmentAmountPerShare what each
 	// pays a share, in InstallmentCoin
-	InstallmentCount          types.Number                 `json:"installmentCount"`
+	InstallmentCount          uint64                       `json:"installmentCount"`
 	InstallmentAmountPerShare types.Number                 `json:"installmentAmountPerShare"`
 	InstallmentCoin           currency.Code                `json:"installmentCoin"`
 	FirstSettlementTimeUTC    types.Time                   `json:"firstSettlementTimeUtc"`
@@ -782,8 +781,8 @@ type CorporateActionDetails struct {
 
 // CorporateActionInstallment holds one instalment of a dividend
 type CorporateActionInstallment struct {
-	InstallmentNumber types.Number `json:"installmentNo"`
-	SettlementTimeUTC types.Time   `json:"settlementTimeUtc"`
+	InstallmentNumber uint64     `json:"installmentNo"`
+	SettlementTimeUTC types.Time `json:"settlementTimeUtc"`
 	// Status is SUCCESS once paid, or WAITING
 	Status string `json:"status"`
 }

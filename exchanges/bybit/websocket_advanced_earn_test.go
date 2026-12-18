@@ -146,9 +146,9 @@ func TestWebsocketHandleAdvancedEarnData(t *testing.T) {
 	}
 	assert.Error(t, ex.wsHandleAdvancedEarnData(t.Context(), nil, []byte(`not json`)), "wsHandleAdvancedEarnData should error on a frame that is not JSON")
 	testCtx := t.Context()
-	// Cases share ex, so they run in order
 	for _, channel := range advancedEarnChannels {
 		t.Run("undecodable "+channel, func(t *testing.T) {
+			t.Parallel()
 			frame := []byte(`{"topic":"` + channel + `","data":{}}`)
 			assert.Errorf(t, ex.wsHandleAdvancedEarnData(testCtx, nil, frame), "wsHandleAdvancedEarnData should error on %s offers that do not decode", channel)
 		})
@@ -222,14 +222,31 @@ func TestManageAdvancedEarnSubscriptions(t *testing.T) {
 
 	err = ex.manageAdvancedEarnSubscriptions(t.Context(), &FixtureConnection{reply: advancedEarnReply}, "subscribe", subscription.List{doubleWin})
 	require.ErrorIs(t, err, subscription.ErrDuplicate, "manageAdvancedEarnSubscriptions must report a subscription it holds already")
+
+	t.Run("requests failing in turn", func(t *testing.T) {
+		t.Parallel()
+		requireFailedRequestsReported(t, failingRequestManager{
+			manage: (*Exchange).manageAdvancedEarnSubscriptions,
+			steps:  replySteps,
+			batch:  1,
+			newSubscriptions: func(n int) (subs, keys subscription.List, topics []string) {
+				for _, channel := range []string{AdvancedEarnDiscountBuyOffersChannel, AdvancedEarnDualAssetsOffersChannel, AdvancedEarnDoubleWinOffersChannel}[:n] {
+					s := &subscription.Subscription{Enabled: true, Channel: channel}
+					subs, keys, topics = append(subs, s), append(keys, s.Clone()), append(topics, channel)
+				}
+				return subs, keys, topics
+			},
+			causes:    map[string][]error{"failed send": {errFixtureSend}, "timed-out send": {context.DeadlineExceeded}, "null reply": {errAdvancedEarnSubscriptionRejected, common.ErrNoResponse}, "rejected reply": {errAdvancedEarnSubscriptionRejected}},
+			decodeErr: json.Unmarshal([]byte(`{"success":`), new(*WebsocketAdvancedEarnResponse)),
+		})
+	})
 }
 
-func TestSendAdvancedEarnSubscription(t *testing.T) { //nolint:tparallel // Subtests share ex and req, so they run in order
+func TestSendAdvancedEarnSubscription(t *testing.T) {
 	t.Parallel()
 	ex := newAdvancedEarnTestExchange(t)
 	req := &AdvancedEarnSubscriptionRequest{RequestID: "2f9d3c1e", Operation: "subscribe", Arguments: []string{AdvancedEarnDualAssetsOffersChannel}}
 	ctx := t.Context()
-	// Cases share ex and req, which the calls after the loop use too, so they run in order
 	for _, tc := range []struct {
 		name  string
 		reply string // an empty reply fails the send
@@ -241,6 +258,7 @@ func TestSendAdvancedEarnSubscription(t *testing.T) { //nolint:tparallel // Subt
 		{name: "failed send", err: errFixtureSend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			conn := &signatureConnection{FixtureConnection: &FixtureConnection{reply: replySequence(tc.reply)}}
 			err := ex.sendAdvancedEarnSubscription(ctx, conn, req)
 			require.ErrorIsf(t, err, tc.err, "sendAdvancedEarnSubscription must return the expected error (%s)", tc.name)

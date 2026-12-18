@@ -66,38 +66,40 @@ func livePrivateSubscription(t *testing.T, topics ...string) {
 	}
 }
 
-func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // Subtests share ex and conn or replay fixtures in turn, so they run in order
+func TestWebsocketHandleAuthenticatedData(t *testing.T) {
 	t.Parallel()
-	// Cases share ex, and the pong and undecodable pushes share conn, so they run in order
 	ex := websocketTestInstance(t)
 	ctx := t.Context()
 	// The appeal topic is matched whole, so topics it shares a prefix with are not taken for it
 	for _, topic := range []string{"dcp.future", "fiat.compliance", "fiat.compliance.appeal.v2"} {
 		t.Run("a topic without documented pushes: "+topic, func(t *testing.T) {
+			t.Parallel()
 			err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"id":"1","topic":"`+topic+`","creationTime":1672364262482,"data":[]}`))
 			require.ErrorIsf(t, err, errUnhandledStreamData, "wsHandleAuthenticatedData must error for %s, a topic without documented pushes", topic)
 			assert.ErrorContains(t, err, topic, "error should name the topic")
 		})
 	}
 	t.Run("a topic that is not a string", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"topic":1}`))
 		require.Error(t, err, "wsHandleAuthenticatedData must error for a topic that is not a string")
 	})
 	conn := &FixtureConnection{match: websocket.NewMatch()}
 	t.Run("a pong", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"req_id":"test","op":"pong","args":["1675418560633"],"conn_id":"cfcb4ocsvfriu23r3er0-1b"}`))
 		require.NoError(t, err, "wsHandleAuthenticatedData must handle a pong")
 	})
 	for _, topic := range []string{"position", "execution", "execution.fast", "order", "wallet", "greeks", "strategy", "fiat.compliance.appeal"} {
 		t.Run("an undecodable "+topic+" push", func(t *testing.T) {
+			t.Parallel()
 			err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"topic":"`+topic+`","data":"bad"}`))
 			assert.Errorf(t, err, "wsHandleAuthenticatedData should error for an undecodable %s push", topic)
 		})
 	}
 
 	// RFQ and event contract pushes share the private connection and are relayed as their own frames; event
-	// executions and orders also arrive on the generic execution and order topics. The handler is not a pure function,
-	// so these cases run in fixture order too
+	// executions and orders also arrive on the generic execution and order topics
 	for _, tc := range []struct {
 		name    string
 		fixture string
@@ -107,6 +109,7 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // 
 		{name: "event contract pushes", fixture: "testdata/wsEventPrivate.jsonl", exp: []any{new(WebsocketEventPositionUpdate), new(WebsocketEventExecutionUpdate), new(WebsocketEventExecutionUpdate), new(WebsocketEventOrderUpdate), new(WebsocketEventOrderUpdate)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			frames := fixtureFrames(t, tc.fixture)
 			require.Lenf(t, frames, len(tc.exp), "%s must hold one push per expected frame", tc.fixture)
 			ex := websocketTestInstance(t)
@@ -399,7 +402,7 @@ func TestPositionCollateralCurrency(t *testing.T) {
 	}
 }
 
-func TestWebsocketExecution(t *testing.T) { //nolint:tparallel // Subtests share ex, so they run in order
+func TestWebsocketExecution(t *testing.T) {
 	t.Parallel()
 	if !mockTests {
 		livePrivateSubscription(t, "execution")
@@ -567,9 +570,9 @@ func TestWebsocketExecution(t *testing.T) { //nolint:tparallel // Subtests share
 	}
 	assert.Equal(t, exp, relayed(ex), "wsHandleAuthenticatedData should relay each execution as a fill")
 	ctx := t.Context()
-	// Cases share ex, which the calls after the loop use too, so they run in order
 	for _, execType := range []string{"Funding", "Settle", "Delivery", "ForwardSplitOpen"} {
 		t.Run(execType, func(t *testing.T) {
+			t.Parallel()
 			require.NoErrorf(t, ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"topic":"execution","data":[{"category":"linear","symbol":"BTCUSDT","side":"Sell","execType":"`+execType+`"}]}`)), "wsHandleAuthenticatedData must not error for a %s execution", execType)
 			assert.Emptyf(t, relayed(ex), "wsHandleAuthenticatedData should not relay a %s execution as a fill", execType)
 		})
@@ -745,10 +748,9 @@ func TestIsTradeExecution(t *testing.T) {
 	}
 }
 
-func TestExtraFeesUnmarshalJSON(t *testing.T) { //nolint:tparallel // UnmarshalJSON is called again after the subtests, so they run in order
+func TestExtraFeesUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	exp := ExtraFees{{FeeCoin: currency.USDT, FeeType: "GST", SubFeeType: "IND_GST", FeeRate: 0.0000675, Fee: 0.006403779}}
-	// UnmarshalJSON is called again after each loop, so the cases run in order
 	for _, tc := range []struct {
 		name string
 		data string
@@ -757,6 +759,7 @@ func TestExtraFeesUnmarshalJSON(t *testing.T) { //nolint:tparallel // UnmarshalJ
 		{name: "list encoded in a string", data: `"[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.006403779\"}]"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var fees ExtraFees
 			require.NoErrorf(t, fees.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error for %s", tc.data)
 			assert.Equalf(t, exp, fees, "UnmarshalJSON should decode %s", tc.data)
@@ -764,6 +767,7 @@ func TestExtraFeesUnmarshalJSON(t *testing.T) { //nolint:tparallel // UnmarshalJ
 	}
 	for _, data := range []string{`""`, `null`} {
 		t.Run(data, func(t *testing.T) {
+			t.Parallel()
 			fees := ExtraFees{{}}
 			require.NoErrorf(t, fees.UnmarshalJSON([]byte(data)), "UnmarshalJSON must not error for %s", data)
 			assert.Nilf(t, fees, "UnmarshalJSON should decode %s as no fees", data)
@@ -923,10 +927,9 @@ func TestWebsocketProcessFastExecution(t *testing.T) { //nolint:tparallel // Sub
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "wsProcessFastExecution should still report the failed execution when the relay fails")
 }
 
-func TestExecutionFill(t *testing.T) { //nolint:tparallel // Subtests share ex, so they run in order
+func TestExecutionFill(t *testing.T) {
 	t.Parallel()
 	ex := fixtureStreamInstance(t)
-	// Cases share ex, so they run in order
 	for _, tc := range []struct {
 		category string
 		symbol   string
@@ -946,6 +949,7 @@ func TestExecutionFill(t *testing.T) { //nolint:tparallel // Subtests share ex, 
 		{category: cLinear, symbol: "BTCUSDT", side: "Hold", err: order.ErrSideIsInvalid},
 	} {
 		t.Run(tc.category+" "+tc.symbol+" "+tc.side, func(t *testing.T) {
+			t.Parallel()
 			f, err := ex.executionFill(tc.category, tc.symbol, tc.side, "0ab1bdf7-4219-438b-b30a-32ec863018f7", "9aac161b-8ed6-450d-9cab-c5cc67c21784", "linear-close-001")
 			require.ErrorIsf(t, err, tc.err, "executionFill must return the expected error for %s %s", tc.category, tc.symbol)
 			var exp fill.Data
@@ -965,7 +969,7 @@ func TestExecutionFill(t *testing.T) { //nolint:tparallel // Subtests share ex, 
 	}
 }
 
-func TestWebsocketOrder(t *testing.T) { //nolint:tparallel // Subtests share ex and conn, so they run in order
+func TestWebsocketOrder(t *testing.T) {
 	t.Parallel()
 	if !mockTests {
 		livePrivateSubscription(t, "order")
@@ -1049,7 +1053,6 @@ func TestWebsocketOrder(t *testing.T) { //nolint:tparallel // Subtests share ex 
 	exp := []any{[]order.Detail{linear}, []order.Detail{spot}, []order.Detail{option}}
 	assert.Equal(t, exp, relayed(ex), "wsHandleAuthenticatedData should relay each order as an order detail")
 	ctx := t.Context()
-	// Cases share ex and conn, so they run in order
 	for _, tc := range []struct {
 		name string
 		data string
@@ -1061,6 +1064,7 @@ func TestWebsocketOrder(t *testing.T) { //nolint:tparallel // Subtests share ex 
 		{name: "an unknown time in force", data: `{"category":"linear","symbol":"BTCUSDT","side":"Sell","orderType":"Limit","timeInForce":"Forever"}`, err: order.ErrInvalidTimeInForce},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"topic":"order","data":[`+tc.data+`]}`))
 			require.ErrorIsf(t, err, tc.err, "wsHandleAuthenticatedData must reject %s", tc.data)
 		})
@@ -1530,13 +1534,13 @@ func fixtureWebsocketOrders() []WebsocketOrderUpdate {
 	}
 }
 
-func TestWebsocketEntries(t *testing.T) { //nolint:tparallel // websocketEntries is called again after the subtests, so they run in order
+func TestWebsocketEntries(t *testing.T) {
 	t.Parallel()
 	_, err := websocketEntries[WebsocketOrder]([]byte(`{"topic":"order","data":"bad"}`), "order", "orderId")
 	require.Error(t, err, "websocketEntries must error for a push whose data is not a list")
-	// websocketEntries is called again after the loop, so the cases run in order
 	for _, creationTime := range []string{`"bad"`, `42`} {
 		t.Run(creationTime, func(t *testing.T) {
+			t.Parallel()
 			_, err := websocketEntries[WebsocketOrder]([]byte(`{"topic":"order","creationTime":`+creationTime+`,"data":[]}`), "order", "orderId")
 			require.Errorf(t, err, "websocketEntries must error for a push whose creation time %s is not a time", creationTime)
 		})
@@ -1552,11 +1556,11 @@ func TestWebsocketEntries(t *testing.T) { //nolint:tparallel // websocketEntries
 	assert.Equal(t, exp, entries, "websocketEntries should decode the other entries in turn")
 }
 
-func TestTimeInForceFromString(t *testing.T) { //nolint:tparallel // timeInForceFromString is called again after the subtests, so they run one at a time
+func TestTimeInForceFromString(t *testing.T) {
 	t.Parallel()
-	// timeInForceFromString is called again after the loop, so the cases run one at a time
 	for in, exp := range map[string]order.TimeInForce{"RPI": order.PostOnly, "PostOnly": order.PostOnly, "GTC": order.GoodTillCancel, "IOC": order.ImmediateOrCancel, "FOK": order.FillOrKill} {
 		t.Run(in, func(t *testing.T) {
+			t.Parallel()
 			tif, err := timeInForceFromString(in)
 			require.NoErrorf(t, err, "timeInForceFromString must not error for %s", in)
 			assert.Equalf(t, exp, tif, "timeInForceFromString should map %s", in)

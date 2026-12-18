@@ -47,6 +47,11 @@ const (
 	// limit so a rejected request costs at most ten topics a resend
 	subscriptionBatchSize = 10
 
+	// publicConnectionTopicLength is the most characters the topics of one connection to the spot, futures or option
+	// stream can add up to, the limit Bybit sets for every public connection:
+	// https://bybit-exchange.github.io/docs/v5/ws/connect#args-limits
+	publicConnectionTopicLength = 21000
+
 	subscribeOperation   = "subscribe"
 	unsubscribeOperation = "unsubscribe"
 	authOperation        = "auth"
@@ -809,6 +814,34 @@ func (k topicKey) Match(eachKey subscription.MatchableKey) bool {
 	}
 	s := eachKey.GetSubscription()
 	return s != nil && s.Channel == k.Channel && s.QualifiedChannel == k.QualifiedChannel
+}
+
+// topicLength returns how much of publicConnectionTopicLength a public subscription for asset a takes on a connection:
+// the bytes of its topics, never fewer than their characters. A subscription passed in without a topic is weighed,
+// without changing it, by the topics the asset's subscriber gives it, each once, so one it gives none takes nothing
+func (e *Exchange) topicLength(a asset.Item) func(*subscription.Subscription) int {
+	return func(s *subscription.Subscription) int {
+		if s.QualifiedChannel != "" {
+			return len(s.QualifiedChannel)
+		}
+		c := s.Clone()
+		if a != asset.Spot {
+			topic, err := e.publicTopic(c, a)
+			if err != nil {
+				return 0
+			}
+			return len(topic)
+		}
+		expanded, err := subscription.List{c}.ExpandTemplates(e)
+		if err != nil {
+			return 0
+		}
+		var length int
+		for _, topic := range uniqueTopics(expanded) {
+			length += len(topic)
+		}
+		return length
+	}
 }
 
 // topicSubscription returns a copy of s qualified and keyed by the Bybit topic it subscribes to

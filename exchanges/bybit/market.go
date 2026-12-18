@@ -586,8 +586,8 @@ func (e *Exchange) GetOptionBaseCoins(ctx context.Context, underlyingTypes []uin
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/option-base-coins", params), defaultEPL, &resp)
 }
 
-// GetCorporateActions returns a page of the forward splits, reverse splits and dividends of TradFi options'
-// underlying assets, newest effective time first; Bybit keeps them for 14 days (Query Corporate Action)
+// GetCorporateActions returns a page of the forward splits, reverse splits and dividends of the assets underlying
+// TradFi contracts, newest effective time first (Query Corporate Action)
 func (e *Exchange) GetCorporateActions(ctx context.Context, req *CorporateActionsRequest) (*CorporateActionsResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

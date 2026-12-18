@@ -378,9 +378,9 @@ func TestGetAdvancedEarnProductQuote(t *testing.T) {
 	_, err := e.GetAdvancedEarnProductQuote(t.Context(), "", "155525")
 	require.ErrorIs(t, err, errCategoryNotSet, "GetAdvancedEarnProductQuote must require a category")
 	ctx := t.Context()
-	// Cases share e and come before its quotes below, so they run in order
 	for _, category := range []string{AdvancedEarnCategoryDualAssets, AdvancedEarnCategorySmartLeverage, AdvancedEarnCategoryDoubleWin} {
 		t.Run(category+" without a product ID", func(t *testing.T) {
+			t.Parallel()
 			_, err := e.GetAdvancedEarnProductQuote(ctx, category, "")
 			require.ErrorIsf(t, err, errAdvancedEarnProductIDNotSet, "GetAdvancedEarnProductQuote must require a %s product ID", category)
 		})
@@ -1716,9 +1716,8 @@ func TestAddLiquidityMiningMargin(t *testing.T) {
 	assert.NotEmpty(t, result.OrderID, "AddLiquidityMiningMargin should return an order ID")
 }
 
-func TestLiquidityMiningPositionOrderBody(t *testing.T) { //nolint:tparallel // Cases precede a later call of the same function
+func TestLiquidityMiningPositionOrderBody(t *testing.T) {
 	t.Parallel()
-	// Cases come before the body built below, so they run in order
 	for _, tc := range []struct {
 		name                               string
 		productID, orderLinkID, positionID string
@@ -1729,6 +1728,7 @@ func TestLiquidityMiningPositionOrderBody(t *testing.T) { //nolint:tparallel // 
 		{name: "a position ID", productID: "5", orderLinkID: "lm-reinvest-01", err: errAdvancedEarnPositionIDNotSet},
 	} {
 		t.Run("without "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			body, err := liquidityMiningPositionOrderBody(tc.productID, tc.orderLinkID, tc.positionID)
 			assert.ErrorIsf(t, err, tc.err, "liquidityMiningPositionOrderBody should require %s", tc.name)
 			assert.Nilf(t, body, "liquidityMiningPositionOrderBody should return no body without %s", tc.name)

@@ -100,39 +100,45 @@ func fillDataHandler(t *testing.T, ex *Exchange) error {
 	return errBufferFull
 }
 
-func TestWebsocketHandleData(t *testing.T) { //nolint:tparallel // cases share ex, so the subtests run in order
+func TestWebsocketHandleData(t *testing.T) {
 	t.Parallel()
 	ex := streamTestInstance(t)
 	ctx := t.Context()
-	// The cases share ex, so they run in order
 	t.Run("retired topic", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":"liquidation.BTCUSDT","ts":1673251091822,"type":"snapshot","data":{}}`))
 		require.ErrorIs(t, err, errUnhandledStreamData, "wsHandleData must error for a topic Bybit retired")
 		assert.ErrorContains(t, err, "liquidation.BTCUSDT", "error should name the topic")
 	})
 	t.Run("retired leveraged token topic", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":"tickers_lt.BTC3LUSDT","ts":1672325446847,"type":"snapshot","data":{}}`))
 		require.ErrorIs(t, err, errUnhandledStreamData, "wsHandleData must error for the retired leveraged token topics")
 	})
 	t.Run("topic that is not a string", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":1}`))
 		require.Error(t, err, "wsHandleData must error for a topic that is not a string")
 	})
 	t.Run("pong", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleData(ctx, &FixtureConnection{}, asset.Spot, []byte(`{"success":true,"ret_msg":"pong","conn_id":"0970e817-426e-429a-a679-ff7f55e0b16a","op":"ping"}`))
 		require.NoError(t, err, "wsHandleData must handle a pong")
 	})
 	t.Run("kline topic without a symbol", func(t *testing.T) {
+		t.Parallel()
 		err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":"kline.1","data":[],"ts":1672324988882,"type":"snapshot"}`))
 		require.ErrorIs(t, err, errMalformedTopic, "wsHandleData must error for a kline topic without a symbol")
 	})
 	for _, topic := range []string{"orderbook.50.BTCUSDT", "orderbook.rpi.BTCUSDT", "orderbook.full.BTCUSDT", "tickers.BTCUSDT", "kline.1.BTCUSDT", "allLiquidation.BTCUSDT", "insurance.USDT", "priceLimit.BTCUSDT", "adlAlert.USDT"} {
 		t.Run("undecodable "+topic+" push", func(t *testing.T) {
+			t.Parallel()
 			err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":"`+topic+`","data":"bad"}`))
 			assert.Errorf(t, err, "wsHandleData should error for an undecodable %s push", topic)
 		})
 	}
 	t.Run("undecodable trade push", func(t *testing.T) {
+		t.Parallel()
 		ex.SetTradeFeedStatus(true)
 		err := ex.wsHandleData(ctx, nil, asset.Spot, []byte(`{"topic":"publicTrade.BTCUSDT","data":"bad"}`))
 		assert.Error(t, err, "wsHandleData should error for an undecodable trade push")
@@ -166,7 +172,7 @@ func TestRelayWebsocketResponse(t *testing.T) {
 	require.ErrorIs(t, err, errBufferFull, "relayWebsocketResponse must return the data handler's error")
 }
 
-func TestWebsocketOrderbook(t *testing.T) { //nolint:tparallel // live cases share ex, so the subtests run in order
+func TestWebsocketOrderbook(t *testing.T) {
 	t.Parallel()
 	ex := streamTestInstance(t)
 	ctx := t.Context()
@@ -174,7 +180,6 @@ func TestWebsocketOrderbook(t *testing.T) { //nolint:tparallel // live cases sha
 		option := liveOptionPair(t, ex)
 		optionSymbol, err := ex.symbol(option, asset.Options)
 		require.NoError(t, err, "symbol must not error")
-		// The cases share ex, so they run in order
 		for _, tc := range []struct {
 			streamURL string
 			topic     string
@@ -186,6 +191,7 @@ func TestWebsocketOrderbook(t *testing.T) { //nolint:tparallel // live cases sha
 			{optionPublic, "orderbook.25." + optionSymbol, asset.Options, option, 1},
 		} {
 			t.Run(tc.asset.String(), func(t *testing.T) {
+				t.Parallel()
 				frames, _ := liveStreamFrames(t, tc.streamURL, 20*time.Second, tc.frames, tc.topic)
 				require.NotEmptyf(t, frames, "%s must push", tc.topic)
 				for _, frame := range frames {
@@ -797,7 +803,7 @@ func TestWebsocketPublicTrade(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "wsHandleData must error for an unknown trade side")
 }
 
-func TestWebsocketProcessPublicTrade(t *testing.T) { //nolint:tparallel // cases share ex, so the subtests run in order
+func TestWebsocketProcessPublicTrade(t *testing.T) {
 	t.Parallel()
 	frames := fixtureFrames(t, "testdata/wsPublicTrade.jsonl")
 	require.Len(t, frames, 3, "the trade fixture must hold a spot, a linear and an option push")
@@ -865,7 +871,6 @@ func TestWebsocketProcessPublicTrade(t *testing.T) { //nolint:tparallel // cases
 	require.NoError(t, ex.wsProcessPublicTrade(asset.Options, noEnabledContract), "wsProcessPublicTrade must not error for an option push without an enabled contract")
 	assert.Empty(t, relayed(ex), "wsProcessPublicTrade should not relay an empty batch")
 
-	// The cases share ex, so they run in order
 	for _, tc := range []struct {
 		name  string
 		asset asset.Item
@@ -878,6 +883,7 @@ func TestWebsocketProcessPublicTrade(t *testing.T) { //nolint:tparallel // cases
 		{name: "an undecodable push", asset: asset.Spot, frame: []byte(`{"topic":"publicTrade.BTCUSDT","data":"bad"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := ex.wsProcessPublicTrade(tc.asset, tc.frame)
 			if tc.err == nil {
 				require.Errorf(t, err, "wsProcessPublicTrade must error for %s", tc.name)
@@ -889,14 +895,13 @@ func TestWebsocketProcessPublicTrade(t *testing.T) { //nolint:tparallel // cases
 	}
 }
 
-func TestPublicTradePair(t *testing.T) { //nolint:tparallel // cases share ex, so the subtests run in order
+func TestPublicTradePair(t *testing.T) {
 	t.Parallel()
 	ex := fixtureStreamInstance(t)
 	listedContract := currency.NewPairWithDelimiter("BTC", "10OCT26-82750-C-USDT", currency.DashDelimiter)
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{fixtureOptionPair, listedContract}, false), "StorePairs must not error for the listed option contracts")
 	datedFutures := currency.NewPair(currency.BTC, currency.NewCode("25DEC26"))
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{fixtureUSDCPerpetualPair, datedFutures}, false), "StorePairs must not error for the listed USDC contracts")
-	// The cases share ex, so they run in order
 	for _, tc := range []struct {
 		symbol string
 		asset  asset.Item
@@ -912,6 +917,7 @@ func TestPublicTradePair(t *testing.T) { //nolint:tparallel // cases share ex, s
 		{symbol: "", asset: asset.Options, err: currency.ErrSymbolStringEmpty},
 	} {
 		t.Run(tc.asset.String()+" "+strconv.Quote(tc.symbol), func(t *testing.T) {
+			t.Parallel()
 			p, err := ex.publicTradePair(tc.symbol, tc.asset)
 			require.ErrorIsf(t, err, tc.err, "publicTradePair must return the expected error for %s %q", tc.asset, tc.symbol)
 			assert.Equalf(t, tc.exp, p, "publicTradePair should return the pair of %s %q, or an empty pair for an option trade to skip", tc.asset, tc.symbol)
@@ -939,7 +945,6 @@ func TestWebsocketTicker(t *testing.T) {
 		option := liveOptionPair(t, ex)
 		optionSymbol, err := ex.symbol(option, asset.Options)
 		require.NoError(t, err, "symbol must not error")
-		// The cases share ex, so they run in order
 		for _, tc := range []struct {
 			streamURL string
 			topic     string
@@ -952,6 +957,7 @@ func TestWebsocketTicker(t *testing.T) {
 			{optionPublic, "tickers." + optionSymbol, asset.Options, option},
 		} {
 			t.Run(tc.asset.String(), func(t *testing.T) {
+				t.Parallel()
 				frames, _ := liveStreamFrames(t, tc.streamURL, 20*time.Second, 1, tc.topic)
 				require.NotEmptyf(t, frames, "%s must push", tc.topic)
 				for _, frame := range frames {
@@ -1417,10 +1423,10 @@ func TestUpdateTickerDelta(t *testing.T) {
 	assert.Equal(t, &ticker.Price{AssetType: asset.Options, Bid: 83310, BidSize: 18.55, Ask: 85565, AskSize: 2.5}, option, "an option ticker's best bid and ask should be mapped")
 
 	// Linear and inverse tickers count open interest on both sides of each contract and on one side, which GCT reports;
-	// an option ticker's open interest, its only figure, counts one side. updateTicker is called again after these
-	// cases, so they run in order
+	// an option ticker's open interest, its only figure, counts one side
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		t.Run(a.String()+" open interest", func(t *testing.T) {
+			t.Parallel()
 			contract := &ticker.Price{AssetType: a}
 			updateTicker(contract, &WebsocketTicker{OpenInterest: 57991.212, OpenInterestValue: 4787737065.36, SingleOpenInterest: 28995.606, SingleOpenInterestValue: 2393868532.68}, carried("openInterest", "openInterestValue", "singleOpenInterest", "singleOpenInterestValue"))
 			assert.Equalf(t, &ticker.Price{AssetType: a, OpenInterest: 28995.606, OpenInterestValue: 2393868532.68}, contract, "a %s ticker should report its single side open interest", a)
@@ -1859,10 +1865,9 @@ func testRelayedPublicStream[T any](t *testing.T, ex *Exchange, fixture string, 
 	}
 }
 
-func TestPublicTopic(t *testing.T) { //nolint:tparallel // cases share e, so the subtests run in order
+func TestPublicTopic(t *testing.T) {
 	t.Parallel()
 	btc := currency.Pairs{currency.NewBTCUSDT()}
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		name  string
 		sub   *subscription.Subscription
@@ -1892,6 +1897,7 @@ func TestPublicTopic(t *testing.T) { //nolint:tparallel // cases share e, so the
 		{name: "unsupported asset", sub: &subscription.Subscription{Channel: chanPublicTicker, Pairs: btc}, asset: asset.Binary, err: asset.ErrNotSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			topic, err := e.publicTopic(tc.sub, tc.asset)
 			require.ErrorIsf(t, err, tc.err, "publicTopic must return the expected error for %s %s", tc.asset, tc.sub.Channel)
 			assert.Equalf(t, tc.exp, topic, "publicTopic should return the topic for %s %s", tc.asset, tc.sub.Channel)

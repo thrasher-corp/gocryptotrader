@@ -510,8 +510,7 @@ func TestGetAllowedDepositCoinInfo(t *testing.T) {
 	_, err := e.GetAllowedDepositCoinInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllowedDepositCoinInfo must reject a nil request")
 	ctx := t.Context()
-	// The route answers a coin or a chain alone: coin=USDT lists the coin's chains and chain=ETH the chain's coins. Cases
-	// come before more requests below, so they run in order
+	// The route answers a coin or a chain alone: coin=USDT lists the coin's chains and chain=ETH the chain's coins
 	for _, tc := range []struct {
 		req   *AllowedDepositCoinInfoRequest
 		query string
@@ -526,6 +525,7 @@ func TestGetAllowedDepositCoinInfo(t *testing.T) {
 			assert.NoError(t, err, "writing the reply should not error")
 		})
 		t.Run(tc.query, func(t *testing.T) {
+			t.Parallel()
 			_, err := ex.GetAllowedDepositCoinInfo(ctx, tc.req)
 			require.NoErrorf(t, err, "GetAllowedDepositCoinInfo must accept the lone filter %s", tc.query)
 		})

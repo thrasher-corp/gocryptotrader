@@ -76,9 +76,16 @@ type ConnectionSetup struct {
 	SubscriptionsNotRequired bool
 	ConnectionLevelReporter  Reporter
 	// MaxSubscriptions is the most subscriptions each connection made from this setup can hold, for endpoints whose
-	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
-	// management only; SetupNewConnection rejects a positive value otherwise.
+	// limit differs from the manager's, or with SubscriptionWeight the most their weights can add up to. Zero uses the
+	// manager's MaxSubscriptionsPerConnection. Multi-connection management only; SetupNewConnection rejects a positive
+	// value otherwise.
 	MaxSubscriptions int
+	// SubscriptionWeight returns how much of MaxSubscriptions a subscription takes, for endpoints that limit what a
+	// connection's subscriptions add up to rather than their number, such as the length of their topics. Subscriptions
+	// sharing a QualifiedChannel share one topic, which is weighed once, so they should weigh the same; connecting and
+	// flushing add them to one connection. A weight below zero takes none. It needs a positive MaxSubscriptions, and nil
+	// counts each subscription as one
+	SubscriptionWeight func(*subscription.Subscription) int
 
 	// URL defines the websocket server URL to connect to
 	URL string

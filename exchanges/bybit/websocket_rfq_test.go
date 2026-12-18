@@ -201,6 +201,18 @@ func TestManageRFQSubscriptions(t *testing.T) {
 		assert.Equal(t, "subscribe", conn.sent[1].Operation, "manageRFQSubscriptions should send the operation in that request")
 		assert.Equal(t, before.topics[10:], conn.sent[1].Arguments, "manageRFQSubscriptions should send that batch's topic")
 	})
+
+	t.Run("requests failing in turn", func(t *testing.T) {
+		t.Parallel()
+		requireFailedRequestsReported(t, failingRequestManager{
+			manage:           (*Exchange).manageRFQSubscriptions,
+			steps:            replySteps,
+			batch:            10,
+			newSubscriptions: numberedTopics(ChannelRFQPublicTrades, ChannelRFQPublicTrades),
+			causes:           map[string][]error{"failed send": {errFixtureSend}, "timed-out send": {context.DeadlineExceeded}, "null reply": {errTopicsRejected, common.ErrNoResponse}, "rejected reply": {errTopicsRejected}},
+			decodeErr:        json.Unmarshal([]byte(`{"success":`), new(*SubscriptionResponse)),
+		})
+	})
 }
 
 // rfqTrades returns a public RFQ trade subscription for each topic

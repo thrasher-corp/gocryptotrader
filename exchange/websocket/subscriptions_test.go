@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -288,12 +290,61 @@ func TestCheckSubscriptions(t *testing.T) {
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}})
 				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should error past the connection subscription limit")
 
+				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one", QualifiedChannel: "t"}, {Channel: "two", QualifiedChannel: "t"}, {Channel: "three", QualifiedChannel: "t"}})
+				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should count each subscription sharing a topic against the connection subscription limit")
+
 				require.NoError(t, conn.subscriptions.Add(&subscription.Subscription{Channel: "existing"}), "Add must not error")
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}})
 				assert.NoError(t, err, "checkSubscriptions should allow subscriptions filling an occupied connection to its limit")
 
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}, {Channel: "two"}})
 				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should count the connection's subscriptions against its limit")
+			})
+		}
+	})
+
+	t.Run("weighted connection subscription limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		wide := &fakeConnection{subscriptions: subscription.NewStore()}
+		weight := func(s *subscription.Subscription) int {
+			switch s.Channel {
+			case "huge":
+				return math.MaxInt
+			case "rest":
+				return math.MaxInt - 4
+			}
+			return topicLength(s)
+		}
+		m.trackConnection(conn, &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		m.trackConnection(wide, &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		for _, c := range []*fakeConnection{conn, wide} {
+			require.NoError(t, c.subscriptions.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
+		}
+		for _, tc := range []struct {
+			name string
+			conn *fakeConnection
+			subs subscription.List
+			err  string
+		}{
+			{name: "a topic filling the connection to its limit", conn: conn, subs: topicSubscriptions("bbbbbb")},
+			{name: "a topic taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic the connection holds beside one filling it", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "a topic weighing the largest int", conn: conn, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
+			{name: "a topic filling a connection to a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
+			{name: "a topic taking a connection past a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := m.checkSubscriptions(tc.conn, tc.subs)
+				if tc.err == "" {
+					assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+					return
+				}
+				require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+				assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
 			})
 		}
 	})
@@ -1387,6 +1438,21 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
 		return m, ws
 	}
+	// heldTopics returns the sorted topics each of ws's connections holds
+	heldTopics := func(m *Manager, ws *websocket) [][]string {
+		conns := m.snapshotManagedConnections(ws)
+		held := make([][]string, 0, len(conns))
+		for _, conn := range conns {
+			subs := conn.Subscriptions().List()
+			topics := make([]string, 0, len(subs))
+			for _, s := range subs {
+				topics = append(topics, s.QualifiedChannel)
+			}
+			slices.Sort(topics)
+			held = append(held, topics)
+		}
+		return held
+	}
 
 	t.Run("Nil ws", func(t *testing.T) {
 		t.Parallel()
@@ -1440,6 +1506,27 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 				assert.Equal(t, 3, ws.connections[1].Subscriptions().Len(), "second connection should take the new subscription")
 			})
 		}
+	})
+
+	t.Run("Scale Up weighs the topics of a weighted setup", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+
+		subs := topicSubscriptions("aaaa", "bbbbb", "ccc")
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subs), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"aaaa", "bbbbb"}, {"ccc"}}, heldTopics(m, ws), "new connections should be batched by the weight of their topics")
+
+		// Dropping the first topic leaves room on the first connection for an alias of the topic the second holds
+		alias := &subscription.Subscription{Channel: "alias", QualifiedChannel: "ccc"}
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subs[1], subs[2], alias}), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"bbbbb"}, {"ccc", "ccc"}}, heldTopics(m, ws), "a subscription sharing a topic should join the connection holding it")
+
+		heavy := &subscription.Subscription{Channel: "heavy", QualifiedChannel: strings.Repeat("x", 11)}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subs[1], subs[2], alias, heavy})
+		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "scaleConnectionsToSubscriptions must report a subscription too heavy for a connection")
+		assert.Equal(t, [][]string{{"bbbbb"}, {"ccc", "ccc"}}, heldTopics(m, ws), "a subscription too heavy for a connection should be left out")
 	})
 
 	t.Run("Scale Down (Remove Subs)", func(t *testing.T) {
@@ -1732,6 +1819,29 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Refused Subscription On A Weighted Setup", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+		subs := topicSubscriptions(strings.Repeat("r", 10), strings.Repeat("a", 10), strings.Repeat("b", 10))
+		ws.setup.Subscriber = func(_ context.Context, c Connection, l subscription.List) error {
+			var errs error
+			for _, s := range l {
+				if s == subs[0] {
+					errs = common.AppendError(errs, fmt.Errorf("%w: %s", errSubscriptionRejected, s.Channel))
+					continue
+				}
+				errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, s))
+			}
+			return errs
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subs)
+		require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must report the refused subscription")
+		assert.Nil(t, ws.subscriptions.Get(subs[0]), "the refused subscription should not be stored")
+		assert.Equal(t, [][]string{{strings.Repeat("a", 10)}, {strings.Repeat("b", 10)}}, heldTopics(m, ws), "the connection a refused batch left empty should take the next batch")
+	})
 
 	// A flush whose context ends sends nothing more, to an existing connection or a new one
 	for _, tc := range []struct {
@@ -2616,6 +2726,52 @@ func TestSubscribeToConnection(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("weighted connection subscription limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		store := subscription.NewStore()
+		require.NoError(t, store.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
+		conn := &fakeConnection{subscriptions: store}
+		m.trackConnection(conn, ws)
+		other := &fakeConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, other.subscriptions.Add(&subscription.Subscription{Channel: "held elsewhere", QualifiedChannel: "zz"}), "Add must not error")
+		m.trackConnection(other, ws)
+
+		// The connection holds 4 of its 10: the alias shares that topic, the third topic is another connection's and the
+		// fourth would take it past its limit, which the fifth fills
+		subs := append(subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, topicSubscriptions("bbbb", "zz", "ccc", "dd")...)
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error within the weighted limit")
+		assert.Equal(t, subs[2:4], remaining, "should return a topic another connection holds and one past the weighted limit")
+		assert.Equal(t, []subscription.List{{subs[0], subs[1], subs[4]}}, subscribed, "should send the subscriptions sharing a held topic or fitting the weighted limit")
+		assert.Equal(t, 4, store.Len(), "store should record the subscriptions sent")
+
+		sharing := &subscription.Subscription{Channel: "alias too", QualifiedChannel: "aaaa"}
+		remaining, err = m.subscribeToConnection(t.Context(), conn, subscription.List{subs[3], sharing})
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs[3:4], remaining, "should return a topic past the weighted limit of a full connection")
+		require.Len(t, subscribed, 2, "must call the subscriber for a topic a full connection holds")
+		assert.Equal(t, subscription.List{sharing}, subscribed[1], "should send a subscription sharing a topic a full connection holds")
+
+		remaining, err = m.subscribeToConnection(t.Context(), conn, subs[3:4])
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs[3:4], remaining, "should return every subscription when nothing fits the weighted limit")
+		assert.Len(t, subscribed, 2, "should not call the subscriber when nothing fits the weighted limit")
+	})
 }
 
 var errSubscriptionRejected = errors.New("subscription rejected")
@@ -2970,6 +3126,79 @@ func TestCreateConnectAndSubscribeRecordsEquivalentSubscriptions(t *testing.T) {
 	assert.Equal(t, len(subs), ws.connections[0].Subscriptions().Len(), "connection store should record the copies the subscriber registered")
 }
 
+// topicTestKey matches a subscription with the same channel and wire topic, as an exchange keying its subscriptions by
+// topic does, so a store can hold subscriptions alike in every field the default key compares
+type topicTestKey struct {
+	*subscription.Subscription
+}
+
+// Match returns whether eachKey has k's channel and wire topic
+func (k topicTestKey) Match(eachKey subscription.MatchableKey) bool {
+	s := eachKey.GetSubscription()
+	return s != nil && s.Channel == k.Channel && s.QualifiedChannel == k.QualifiedChannel
+}
+
+// GetSubscription returns the subscription k keys
+func (k topicTestKey) GetSubscription() *subscription.Subscription {
+	return k.Subscription
+}
+
+// String returns k's channel and wire topic
+func (k topicTestKey) String() string {
+	return k.Channel + " " + k.QualifiedChannel
+}
+
+// repeatTestSubscriptions returns subscriptions by letter for naming one twice among others: b differs from a only in
+// depth and c shares a's wire topic, so taking each once by a key ignoring depth drops one of them, and d and e, keyed
+// by topic as two contracts' orderbooks can be, differ only in their topics, so taking each once by the default key
+// drops one of them
+func repeatTestSubscriptions() map[rune]*subscription.Subscription {
+	subs := map[rune]*subscription.Subscription{
+		'a': {Channel: "a", QualifiedChannel: "t", Levels: 25},
+		'b': {Channel: "a", QualifiedChannel: "t", Levels: 50},
+		'c': {Channel: "c", QualifiedChannel: "t"},
+		'd': {Channel: "d", QualifiedChannel: "t1"},
+		'e': {Channel: "d", QualifiedChannel: "t2"},
+		'z': {Channel: "z"},
+	}
+	for _, l := range "de" {
+		subs[l].SetKey(topicTestKey{subs[l]})
+	}
+	return subs
+}
+
+// repeatTestCauses returns which of ErrDuplicate, ErrInStateAlready, ErrNotFound, ErrSubscriptionFailure and
+// errSubscriptionRejected err wraps, in that order
+func repeatTestCauses(err error) []error {
+	var causes []error
+	for _, cause := range []error{subscription.ErrDuplicate, subscription.ErrInStateAlready, subscription.ErrNotFound, ErrSubscriptionFailure, errSubscriptionRejected} {
+		if errors.Is(err, cause) {
+			causes = append(causes, cause)
+		}
+	}
+	return causes
+}
+
+// repeatTestErrorCount returns how many errors err joins, counting an error wrapping one other as that one, so an error
+// wrapped for context counts as itself
+func repeatTestErrorCount(err error) int {
+	switch e := err.(type) {
+	case nil:
+		return 0
+	case interface{ Unwrap() []error }:
+		var count int
+		for _, joined := range e.Unwrap() {
+			count += repeatTestErrorCount(joined)
+		}
+		return count
+	case interface{ Unwrap() error }:
+		if wrapped := e.Unwrap(); wrapped != nil {
+			return repeatTestErrorCount(wrapped)
+		}
+	}
+	return 1
+}
+
 func TestSubscribeToChannels(t *testing.T) {
 	t.Parallel()
 
@@ -3022,6 +3251,98 @@ func TestSubscribeToChannels(t *testing.T) {
 		require.ErrorIs(t, err, subscription.ErrDuplicate, "SubscribeToChannels must report a subscription the connection already records")
 		assert.Same(t, sub, m.GetSubscription(sub), "SubscribeToChannels should still subscribe")
 	})
+
+	t.Run("ManagedConnectionRecordsASubscriptionNamedTwiceOnce", func(t *testing.T) {
+		t.Parallel()
+		for _, names := range []struct {
+			name    string
+			letters string
+		}{
+			{name: "itself next to it", letters: "aabcde"},
+			{name: "itself after the others", letters: "abcdea"},
+			{name: "a copy next to it", letters: "aAbcde"},
+			{name: "a copy after the others", letters: "abcdeA"},
+		} {
+			for _, tc := range []struct {
+				name      string
+				subscribe func(m *Manager, c Connection, subs subscription.List) error
+				err       error
+				adds      []error
+				keepsCopy bool
+			}{
+				{
+					name: "a subscriber adding each as named",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(c, subs...)
+					},
+					err: subscription.ErrDuplicate,
+				},
+				{
+					// A copy added in place of the subscription it copies is the one the manager holds, and so the one to record
+					name: "a subscriber rejecting the first and adding the rest",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(m.AddSuccessfulSubscriptions(c, subs[1:]...), fmt.Errorf("%w: %s", errSubscriptionRejected, subs[0]))
+					},
+					err:       errSubscriptionRejected,
+					keepsCopy: true,
+				},
+				{
+					// Recording each subscription as named then fails for the repeat, which the call reports
+					name: "a subscriber adding each once and accepting the call",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						for _, s := range subs {
+							if m.subscriptionStore(c).Get(s) != nil {
+								continue
+							}
+							if err := m.AddSuccessfulSubscriptions(c, s); err != nil {
+								return err
+							}
+						}
+						return nil
+					},
+					err:  subscription.ErrDuplicate,
+					adds: []error{subscription.ErrDuplicate},
+				},
+			} {
+				t.Run(names.name+" with "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					m, conn := newManagedSubscriptionTestManager(t)
+					subs := repeatTestSubscriptions()
+					require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{subs['z']}), "SubscribeToChannels must not error")
+					subs['A'] = subs['a'].Clone()
+					named := make(subscription.List, 0, len(names.letters))
+					for _, l := range names.letters {
+						named = append(named, subs[l])
+					}
+					want := slices.Clone(named)
+					var received subscription.List
+					var count int
+					var causes []error
+					m.connections[conn].setup.Subscriber = func(_ context.Context, c Connection, l subscription.List) error {
+						received = slices.Clone(l)
+						err := tc.subscribe(m, c, l)
+						count, causes = repeatTestErrorCount(err), repeatTestCauses(err)
+						return err
+					}
+					err := m.SubscribeToChannels(t.Context(), conn, named)
+					assert.True(t, slices.Equal(want, received), "SubscribeToChannels should give the subscriber the subscriptions as named")
+					assert.ErrorIs(t, err, tc.err, "SubscribeToChannels should return the expected error")
+					assert.Equal(t, append(causes, tc.adds...), repeatTestCauses(err), "SubscribeToChannels should keep the subscriber's causes and add only the expected ones")
+					assert.Equal(t, count+len(tc.adds), repeatTestErrorCount(err), "SubscribeToChannels should add only the expected errors to the subscriber's")
+					held := "abcdez"
+					if tc.keepsCopy && slices.Contains([]rune(names.letters), 'A') {
+						held = "Abcdez"
+					}
+					for _, l := range held {
+						assert.Samef(t, subs[l], m.GetSubscription(subs[l]), "the subscriber should add %c to the manager's store", l)
+						assert.Samef(t, subs[l], conn.Subscriptions().Get(subs[l]), "SubscribeToChannels should record %c in the connection's store", l)
+					}
+					assert.Len(t, m.GetSubscriptions(), len(held), "the subscriber should add nothing else to the manager's store")
+					assert.Equal(t, len(held), conn.Subscriptions().Len(), "SubscribeToChannels should record nothing else in the connection's store")
+				})
+			}
+		}
+	})
 }
 
 func TestSubscribeChannels(t *testing.T) {
@@ -3070,6 +3391,93 @@ func TestUnsubscribeChannels(t *testing.T) {
 		err := m.UnsubscribeChannels(t.Context(), conn, subs)
 		require.ErrorIs(t, err, errSubscriptionRejected, "UnsubscribeChannels must return the unsubscriber's error")
 		assert.Equal(t, subs[1:], conn.Subscriptions().List(), "UnsubscribeChannels should drop only what the unsubscriber removed from the connection's store")
+	})
+
+	t.Run("ManagedConnectionDropsASubscriptionNamedTwiceOnce", func(t *testing.T) {
+		t.Parallel()
+		removeEachOnce := func(m *Manager, c Connection, subs subscription.List) error {
+			return m.RemoveSubscriptions(c, slices.DeleteFunc(m.subscriptionStore(c).Contained(subs), make(common.Seen[*subscription.Subscription]).CheckAndRecord)...)
+		}
+		for _, names := range []struct {
+			name    string
+			letters string
+		}{
+			{name: "a copy next to it", letters: "aAbcde"},
+			{name: "a copy between the others", letters: "abAcde"},
+			{name: "a copy after the others", letters: "abcdeA"},
+			{name: "itself next to it", letters: "aabcde"},
+			{name: "itself after the others", letters: "abcdea"},
+		} {
+			for _, tc := range []struct {
+				name        string
+				unsubscribe func(m *Manager, c Connection, subs subscription.List) error
+				err         error
+				kept        string
+			}{
+				{
+					name: "an unsubscriber removing each as named",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return m.RemoveSubscriptions(c, subs...)
+					},
+					err:  subscription.ErrNotFound,
+					kept: "z",
+				},
+				{name: "an unsubscriber removing each once", unsubscribe: removeEachOnce, kept: "z"},
+				{
+					name: "an unsubscriber removing each once and rejecting the call",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(removeEachOnce(m, c, subs), errSubscriptionRejected)
+					},
+					err:  errSubscriptionRejected,
+					kept: "z",
+				},
+				{
+					name: "an unsubscriber removing the first twice and rejecting the rest",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(m.RemoveSubscriptions(c, subs[0], subs[0]), fmt.Errorf("%w: %s", errSubscriptionRejected, subs[1:]))
+					},
+					err:  errSubscriptionRejected,
+					kept: "bcdez",
+				},
+			} {
+				t.Run(names.name+" with "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					m, conn := newManagedSubscriptionTestManager(t)
+					held := repeatTestSubscriptions()
+					require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{held['a'], held['b'], held['c'], held['d'], held['e'], held['z']}), "SubscribeToChannels must not error")
+					held['A'] = held['a'].Clone()
+					channels := make(subscription.List, 0, len(names.letters))
+					for _, l := range names.letters {
+						channels = append(channels, held[l])
+					}
+					want := slices.Clone(channels)
+					var received subscription.List
+					var count int
+					var causes []error
+					m.connections[conn].setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+						received = slices.Clone(subs)
+						err := tc.unsubscribe(m, c, subs)
+						count, causes = repeatTestErrorCount(err), repeatTestCauses(err)
+						return err
+					}
+					err := m.UnsubscribeChannels(t.Context(), conn, channels)
+					assert.True(t, slices.Equal(want, received), "UnsubscribeChannels should give the unsubscriber the channels as named")
+					if tc.err == nil {
+						assert.NoError(t, err, "UnsubscribeChannels should not error when the unsubscriber does not")
+					} else {
+						assert.ErrorIs(t, err, tc.err, "UnsubscribeChannels should return the unsubscriber's error")
+					}
+					assert.Equal(t, causes, repeatTestCauses(err), "UnsubscribeChannels should keep the unsubscriber's causes and add none")
+					assert.Equal(t, count, repeatTestErrorCount(err), "UnsubscribeChannels should add no error to the unsubscriber's")
+					for _, l := range tc.kept {
+						assert.Samef(t, held[l], m.GetSubscription(held[l]), "the unsubscriber should leave %c in the manager's store", l)
+						assert.Samef(t, held[l], conn.Subscriptions().Get(held[l]), "UnsubscribeChannels should leave %c in the connection's store", l)
+					}
+					assert.Len(t, m.GetSubscriptions(), len(tc.kept), "the unsubscriber should remove the rest from the manager's store")
+					assert.Equal(t, len(tc.kept), conn.Subscriptions().Len(), "UnsubscribeChannels should drop the rest from the connection's store")
+				})
+			}
+		}
 	})
 
 	t.Run("unsubscribeChannelsNeedsAManagedConnection", func(t *testing.T) {

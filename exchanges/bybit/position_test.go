@@ -362,7 +362,7 @@ func TestSetTradingStop(t *testing.T) {
 	}
 }
 
-func TestSetAutoAddMargin(t *testing.T) { //nolint:tparallel // Cases share e and change the account in turn
+func TestSetAutoAddMargin(t *testing.T) {
 	t.Parallel()
 	err := e.SetAutoAddMargin(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetAutoAddMargin must reject a nil request")
@@ -373,7 +373,6 @@ func TestSetAutoAddMargin(t *testing.T) { //nolint:tparallel // Cases share e an
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
-	// Cases share e and change the account in turn, so they run in order
 	for _, tc := range []struct {
 		name string
 		req  *SetAutoAddMarginRequest
@@ -382,6 +381,7 @@ func TestSetAutoAddMargin(t *testing.T) { //nolint:tparallel // Cases share e an
 		{name: "on", req: &SetAutoAddMarginRequest{Category: cLinear, Symbol: "BTCUSDT", AutoAddMargin: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, e.SetAutoAddMargin(ctx, tc.req), "SetAutoAddMargin should not error turning it %t", tc.req.AutoAddMargin)
 		})
 	}

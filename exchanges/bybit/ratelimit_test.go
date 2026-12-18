@@ -496,9 +496,9 @@ func TestRateLimitDefinitions(t *testing.T) {
 			}
 			assert.Equalf(t, exp, definitions[epl].Limit(), "endpoint limit %d should allow its budget", epl)
 		}
-		// Cases share the definitions and their limiters, so they run serially
 		for key, limiter := range definitions {
 			t.Run(fmt.Sprintf("endpoint limit %v", key), func(t *testing.T) {
+				t.Parallel()
 				epl, ok := key.(request.EndpointLimit)
 				require.Truef(t, ok, "definition key %v must be an endpoint limit", key)
 				// Each pairing is checked here rather than in a subtest of its own, as one per pair would be over 100,000
@@ -852,7 +852,7 @@ func TestBatchOrderLimit(t *testing.T) {
 	}
 }
 
-func TestWithBatchOrderWeight(t *testing.T) { //nolint:tparallel // Cases run in order before withBatchOrderWeight is called again
+func TestWithBatchOrderWeight(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	for _, tc := range []struct {
@@ -871,8 +871,8 @@ func TestWithBatchOrderWeight(t *testing.T) { //nolint:tparallel // Cases run in
 		{cLinear, math.MaxUint8 + 1, math.MaxUint8},
 		{cLinear, -1, math.MaxUint8},
 	} {
-		// withBatchOrderWeight is called again below, so the cases run serially before those calls
 		t.Run(fmt.Sprintf("%s batch of %d orders", tc.category, tc.orders), func(t *testing.T) {
+			t.Parallel()
 			weight, err := weightOf(withBatchOrderWeight(ctx, tc.category, tc.orders))
 			require.NoErrorf(t, err, "a %s batch of %d orders must fit an idle budget of the largest weight", tc.category, tc.orders)
 			assert.Equalf(t, tc.exp, weight, "a %s batch of %d orders should weigh %d", tc.category, tc.orders, tc.exp)
@@ -1069,12 +1069,11 @@ func TestBatchOrderBudgetsUnderLoad(t *testing.T) {
 	})
 }
 
-func TestRateLimitsWithRequester(t *testing.T) { //nolint:tparallel // Cases share the requester, which is called again after them
+func TestRateLimitsWithRequester(t *testing.T) {
 	t.Parallel()
 	r, err := request.New(t.Name(), &http.Client{}, request.WithLimiter(rateLimitDefinitions()))
 	require.NoError(t, err, "request.New must not error")
 	ctx := t.Context()
-	// Cases share the requester, which is called again below, so they run in order
 	for _, tc := range []struct {
 		name string
 		epl  request.EndpointLimit
@@ -1084,6 +1083,7 @@ func TestRateLimitsWithRequester(t *testing.T) { //nolint:tparallel // Cases sha
 		{"UnAuth", request.UnAuth},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert.ErrorIsf(t, r.InitiateRateLimit(ctx, tc.epl), common.ErrNilPointer, "generic endpoint limit %d should find no Bybit limiter", tc.epl)
 		})
 	}

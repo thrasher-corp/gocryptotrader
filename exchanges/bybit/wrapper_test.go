@@ -50,10 +50,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
-func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The cases share e and run before its later deriveSubmitOrderArguments calls, so they run in order
+func TestDeriveSubmitOrderArguments(t *testing.T) {
 	t.Parallel()
 
-	// The cases share e, and deriveSubmitOrderArguments is called again after them, so they run in order
 	for _, tc := range []struct {
 		name   string
 		submit *order.Submit
@@ -543,6 +542,7 @@ func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := e.deriveSubmitOrderArguments(tc.submit)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "deriveSubmitOrderArguments must return the expected error")
@@ -553,8 +553,7 @@ func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 		})
 	}
 
-	// A conditional order takes the times in force of the order type Bybit places it as. The cases share e, and
-	// deriveSubmitOrderArguments is called again after them, so they run in order
+	// A conditional order takes the times in force of the order type Bybit places it as
 	for _, tc := range []struct {
 		orderType order.Type
 		market    bool
@@ -566,8 +565,10 @@ func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 		{orderType: order.StopMarket, market: true},
 	} {
 		t.Run(tc.orderType.String(), func(t *testing.T) {
+			t.Parallel()
 			for _, tif := range timeInForceTestCases {
 				t.Run(fmt.Sprintf("%q", tif.timeInForce), func(t *testing.T) {
+					t.Parallel()
 					s := &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Buy, Type: tc.orderType, Amount: 1, Price: 80000, TimeInForce: tif.timeInForce}
 					if tc.orderType.Is(order.Stop) {
 						s.TriggerPrice = 79000
@@ -605,7 +606,6 @@ func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 
 func TestRiskOrderType(t *testing.T) {
 	t.Parallel()
-	// riskOrderType is called again in the loop after these cases, so they run in order
 	for _, tc := range []struct {
 		orderType order.Type
 		exp       string
@@ -616,6 +616,7 @@ func TestRiskOrderType(t *testing.T) {
 		{orderType: order.Market, exp: "Market"},
 	} {
 		t.Run(tc.orderType.String(), func(t *testing.T) {
+			t.Parallel()
 			got, err := riskOrderType(tc.orderType)
 			require.NoErrorf(t, err, "riskOrderType must not error for %s", tc.orderType)
 			assert.Equalf(t, tc.exp, got, "riskOrderType should return Bybit's name for %s", tc.orderType)
@@ -648,7 +649,6 @@ func TestOrderTypeToString(t *testing.T) {
 
 func TestBybitOrderType(t *testing.T) {
 	t.Parallel()
-	// bybitOrderType is called again in the loop after these cases, so they run in order
 	for _, tc := range []struct {
 		orderType   order.Type
 		exp         string
@@ -662,6 +662,7 @@ func TestBybitOrderType(t *testing.T) {
 		{orderType: order.StopMarket, exp: "Market", conditional: true},
 	} {
 		t.Run(tc.orderType.String(), func(t *testing.T) {
+			t.Parallel()
 			got, conditional, err := bybitOrderType(tc.orderType)
 			require.NoErrorf(t, err, "bybitOrderType must not error for %s", tc.orderType)
 			assert.Equalf(t, tc.exp, got, "bybitOrderType should return Bybit's order type for %s", tc.orderType)
@@ -706,15 +707,16 @@ var timeInForceTestCases = []struct {
 
 func TestBybitTimeInForce(t *testing.T) {
 	t.Parallel()
-	// bybitTimeInForce is called again in the loop after these cases, so they run in order
 	for _, tc := range timeInForceTestCases {
 		t.Run(fmt.Sprintf("%q", tc.timeInForce), func(t *testing.T) {
+			t.Parallel()
 			for _, o := range []struct {
 				kind   string
 				market bool
 				exp    string
 			}{{kind: "limit", exp: tc.limit}, {kind: "market", market: true, exp: tc.market}} {
 				t.Run(o.kind, func(t *testing.T) {
+					t.Parallel()
 					got, err := bybitTimeInForce(tc.timeInForce, o.market)
 					if o.exp == "" {
 						assert.ErrorIsf(t, err, order.ErrUnsupportedTimeInForce, "bybitTimeInForce should refuse a %s order with time in force %q", o.kind, tc.timeInForce)
@@ -741,9 +743,8 @@ func TestBybitTimeInForce(t *testing.T) {
 	}
 }
 
-func TestDeriveAmendOrderArguments(t *testing.T) { //nolint:tparallel // The cases share e, so they run in order
+func TestDeriveAmendOrderArguments(t *testing.T) {
 	t.Parallel()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		name   string
 		action *order.Modify
@@ -829,6 +830,7 @@ func TestDeriveAmendOrderArguments(t *testing.T) { //nolint:tparallel // The cas
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := e.deriveAmendOrderArguments(tc.action)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "deriveAmendOrderArguments must return the expected error")
@@ -840,16 +842,16 @@ func TestDeriveAmendOrderArguments(t *testing.T) { //nolint:tparallel // The cas
 	}
 }
 
-func TestOrderIDRequired(t *testing.T) { //nolint:tparallel // orderIDRequired is called again after the cases, so they run in order
+func TestOrderIDRequired(t *testing.T) {
 	t.Parallel()
-	// Bybit names an order by its order ID or client order ID, and takes either or both. orderIDRequired is called again
-	// after these cases, so they run in order
+	// Bybit names an order by its order ID or client order ID, and takes either or both
 	for _, c := range []*order.Cancel{
 		{OrderID: "1321003749386327552"},
 		{ClientOrderID: "spot-test-01"},
 		{OrderID: "1321003749386327552", ClientOrderID: "spot-test-01"},
 	} {
 		t.Run(fmt.Sprintf("order ID %q and client order ID %q", c.OrderID, c.ClientOrderID), func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, orderIDRequired(c).Check(), "orderIDRequired should accept order ID %q and client order ID %q", c.OrderID, c.ClientOrderID)
 		})
 	}
@@ -857,9 +859,8 @@ func TestOrderIDRequired(t *testing.T) { //nolint:tparallel // orderIDRequired i
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "orderIDRequired should reject a cancellation that names no order")
 }
 
-func TestDeriveCancelOrderArguments(t *testing.T) { //nolint:tparallel // The cases share e, so they run in order
+func TestDeriveCancelOrderArguments(t *testing.T) {
 	t.Parallel()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		name   string
 		action *order.Cancel
@@ -941,6 +942,7 @@ func TestDeriveCancelOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := e.deriveCancelOrderArguments(tc.action)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "deriveCancelOrderArguments must return the expected error")
@@ -960,10 +962,10 @@ func TestSetDefaults(t *testing.T) {
 		ex.SetDefaults()
 		// The intervals Get Kline serves; the request builder makes any other interval from one of them
 		served := []kline.Interval{kline.OneMin, kline.ThreeMin, kline.FiveMin, kline.FifteenMin, kline.ThirtyMin, kline.OneHour, kline.TwoHour, kline.FourHour, kline.SixHour, kline.TwelveHour, kline.OneDay, kline.OneWeek, kline.OneMonth}
-		// kline.SupportedIntervals lists some intervals twice, so each case is named by its index as well. The cases share
-		// ex, so they run in order
+		// kline.SupportedIntervals lists some intervals twice, so each case is named by its index as well
 		for i, interval := range kline.SupportedIntervals {
 			t.Run(fmt.Sprintf("%s at index %d", interval, i), func(t *testing.T) {
+				t.Parallel()
 				assert.Equalf(t, slices.Contains(served, interval), ex.Features.Enabled.Kline.Intervals.ExchangeSupported(interval), "SetDefaults should enable %s only if Bybit serves candles at it", interval)
 			})
 		}
@@ -1145,8 +1147,7 @@ func TestSetup(t *testing.T) {
 			mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade, websocketPrivate,
 		}
 		assert.ElementsMatch(t, exp, registered, "Setup should register a connection to every stream")
-		// USDT and USDC margined futures share the linear stream, so their connections are told apart by message filter.
-		// The cases share ex, so they run in order
+		// USDT and USDC margined futures share the linear stream, so their connections are told apart by message filter
 		for filter, url := range map[any]string{
 			asset.USDTMarginedFutures:    linearPublic,
 			asset.USDCMarginedFutures:    linearPublic,
@@ -1155,6 +1156,7 @@ func TestSetup(t *testing.T) {
 			InboundPrivateConnection:     websocketPrivate,
 		} {
 			t.Run(fmt.Sprint(filter), func(t *testing.T) {
+				t.Parallel()
 				conn, err := ex.Websocket.CreateTestConnection(filter)
 				require.NoErrorf(t, err, "CreateTestConnection must not error for %v", filter)
 				assert.Equalf(t, url, conn.GetURL(), "Setup should connect %v to its stream", filter)
@@ -1162,7 +1164,7 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
-	t.Run("no subscription caps", func(t *testing.T) {
+	t.Run("public connections capped by the length of their topics", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
@@ -1171,23 +1173,37 @@ func TestSetup(t *testing.T) {
 		require.NoError(t, ex.Setup(cfg), "Setup must not error")
 		registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
+		topic := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "tickers.BTCUSDT"}
 		caps := make(map[string]map[any]int, len(registered))
+		weights := make(map[string]map[any]int, len(registered))
 		for _, u := range registered {
 			caps[u], err = ex.Websocket.ConnectionSubscriptionCaps(u)
 			require.NoErrorf(t, err, "ConnectionSubscriptionCaps must not error for %s", u)
+			weights[u], err = ex.Websocket.ConnectionSubscriptionWeights(u, topic)
+			require.NoErrorf(t, err, "ConnectionSubscriptionWeights must not error for %s", u)
 		}
-		exp := map[string]map[any]int{
-			spotPublic:                             {nil: 0},
-			optionPublic:                           {nil: 0},
-			linearPublic:                           {asset.USDTMarginedFutures: 0, asset.USDCMarginedFutures: 0},
-			inversePublic:                          {nil: 0},
+		assert.Equal(t, map[string]map[any]int{
+			spotPublic:                             {nil: 21000},
+			optionPublic:                           {nil: 21000},
+			linearPublic:                           {asset.USDTMarginedFutures: 21000, asset.USDCMarginedFutures: 21000},
+			inversePublic:                          {nil: 21000},
 			mainnetStreamOrigin + advancedEarnPath: {AdvancedEarnOffersConnection: 0},
 			mainnetStreamOrigin + rfqPublicPath:    {nil: 0},
 			mainnetStreamOrigin + eventPublicPath:  {nil: 0},
 			websocketTrade:                         {OutboundTradeConnection: 0},
 			websocketPrivate:                       {InboundPrivateConnection: 0},
-		}
-		assert.Equal(t, exp, caps, "Setup should leave every connection uncapped")
+		}, caps, "Setup should cap the spot, futures and option connections at 21,000 characters of topics and leave the rest uncapped")
+		assert.Equal(t, map[string]map[any]int{
+			spotPublic:                             {nil: 15},
+			optionPublic:                           {nil: 15},
+			linearPublic:                           {asset.USDTMarginedFutures: 15, asset.USDCMarginedFutures: 15},
+			inversePublic:                          {nil: 15},
+			mainnetStreamOrigin + advancedEarnPath: {AdvancedEarnOffersConnection: 1},
+			mainnetStreamOrigin + rfqPublicPath:    {nil: 1},
+			mainnetStreamOrigin + eventPublicPath:  {nil: 1},
+			websocketTrade:                         {OutboundTradeConnection: 1},
+			websocketPrivate:                       {InboundPrivateConnection: 1},
+		}, weights, "Setup should weigh a subscription on the capped connections by the characters of its topic and count it once elsewhere")
 	})
 
 	// The streams without an endpoint of their own follow the configured spot stream to testnet or another host, but
@@ -2329,7 +2345,7 @@ func TestUpdateAccountBalancesKeepsNewerWalletPush(t *testing.T) { //nolint:tpar
 	}
 }
 
-func TestGetCachedSubAccounts(t *testing.T) { //nolint:tparallel // The cases share ex, so they run in order
+func TestGetCachedSubAccounts(t *testing.T) {
 	t.Parallel()
 	ex := withMockCredentials(websocketTestInstance(t))
 	_, err := ex.GetCachedSubAccounts(t.Context(), asset.Margin)
@@ -2339,9 +2355,9 @@ func TestGetCachedSubAccounts(t *testing.T) { //nolint:tparallel // The cases sh
 	futuresCopy.Balances.Set(currency.USDT, accounts.Balance{Total: 7})
 	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{unified, futuresCopy}, true), "Accounts.Save must not error")
 	ctx := t.Context()
-	// The cases share ex, so they run in order
 	for _, a := range []asset.Item{asset.All, asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
 			got, err := ex.GetCachedSubAccounts(ctx, a)
 			require.NoErrorf(t, err, "GetCachedSubAccounts must not error for %s", a)
 			assert.Equalf(t, accounts.SubAccounts{unified}, got, "GetCachedSubAccounts should return the unified account for %s", a)
@@ -2349,7 +2365,7 @@ func TestGetCachedSubAccounts(t *testing.T) { //nolint:tparallel // The cases sh
 	}
 }
 
-func TestGetCachedCurrencyBalances(t *testing.T) { //nolint:tparallel // The cases share ex, so they run in order
+func TestGetCachedCurrencyBalances(t *testing.T) {
 	t.Parallel()
 	ex := withMockCredentials(websocketTestInstance(t))
 	_, err := ex.GetCachedCurrencyBalances(t.Context(), asset.Margin)
@@ -2359,9 +2375,9 @@ func TestGetCachedCurrencyBalances(t *testing.T) { //nolint:tparallel // The cas
 	futuresCopy.Balances.Set(currency.USDT, accounts.Balance{Total: 7})
 	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{unified, futuresCopy}, true), "Accounts.Save must not error")
 	ctx := t.Context()
-	// The cases share ex, so they run in order
 	for _, a := range []asset.Item{asset.All, asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
 			got, err := ex.GetCachedCurrencyBalances(ctx, a)
 			require.NoErrorf(t, err, "GetCachedCurrencyBalances must not error for %s", a)
 			assert.Equalf(t, unified.Balances, got, "GetCachedCurrencyBalances should return the unified account's balances for %s", a)
@@ -3191,10 +3207,10 @@ func appliedSubmissions(exchangeName string, a asset.Item, pair currency.Pair) m
 
 func TestWebsocketOrderEntrySupported(t *testing.T) {
 	t.Parallel()
-	// Bybit's websocket order entry trades spot, USDT and USDC contracts, inverse contracts and options.
-	// websocketOrderEntrySupported is called again in the loop after these cases, so they run in order
+	// Bybit's websocket order entry trades spot, USDT and USDC contracts, inverse contracts and options
 	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, websocketOrderEntrySupported(a), "websocketOrderEntrySupported should accept %s", a)
 		})
 	}
@@ -3320,7 +3336,6 @@ func TestCancelOrder(t *testing.T) {
 	err = e.CancelOrder(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "c1956690-b731-4191-97c0-94b00422231b"})
 	require.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder must report an order Bybit cannot find")
 	ctx := t.Context()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		name   string
 		cancel *order.Cancel
@@ -3333,6 +3348,7 @@ func TestCancelOrder(t *testing.T) {
 		{name: "options", cancel: &order.Cancel{Exchange: e.Name, AssetType: asset.Options, Pair: optionsTradablePair, OrderID: "8d3a3cbd-14ac-4f3e-a72b-3a5b1a4d1f9a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert.NoErrorf(t, e.CancelOrder(ctx, tc.cancel), "CancelOrder should not error for %s", tc.name)
 		})
 	}
@@ -4211,7 +4227,6 @@ func TestGetOrderInfo(t *testing.T) {
 	closedOrder := `{"retCode":0,"retMsg":"OK","result":{"category":"%s","nextPageCursor":"","list":[{"orderId":"d1c2b8f4-5a6e-4f3b-9c7d-2e1f0a9b8c7d","orderLinkId":"","symbol":"%s","side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"Filled","qty":"0.1","price":"100","avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10","leavesQty":"0","cumExecFee":"0.05","createdTime":"1792108800000","updatedTime":"1792108801000"}]},"retExtInfo":{},"time":1792700000000}`
 	expiredOption := currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", "-")
 	ctx := t.Context()
-	// GetOrderInfo is called again after these cases, so they run in order
 	for _, tc := range []struct {
 		name    string
 		asset   asset.Item
@@ -4261,6 +4276,7 @@ func TestGetOrderInfo(t *testing.T) {
 		// The test builds each case's exchange, as the loop did, so the exchange keeps the test's name and server
 		expired := restReplyTestInstance(t, tc.replies)
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			require.NoError(t, expired.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{currency.NewPairWithDelimiter("BTC", "30OCT26-70000-C", "-")}, false), "StorePairs must not error")
 			got, err := expired.GetOrderInfo(ctx, "d1c2b8f4-5a6e-4f3b-9c7d-2e1f0a9b8c7d", tc.pair, tc.asset)
 			require.ErrorIsf(t, err, tc.err, "GetOrderInfo must return the expected error for an %s order", tc.name)
@@ -4387,9 +4403,8 @@ func TestRequestedPair(t *testing.T) {
 	assert.Equal(t, currency.EMPTYPAIR, requestedPair(&OpenOrder{Symbol: "BTC-30OCT26-70000-C"}, "BTC-16OCT26-70000-C", pair), "requestedPair should return no pair for an order of another symbol")
 }
 
-func TestOrderSymbol(t *testing.T) { //nolint:tparallel // The cases share e and run before its later orderSymbol call, so they run in order
+func TestOrderSymbol(t *testing.T) {
 	t.Parallel()
-	// The cases share e, and orderSymbol is called again after them, so they run in order
 	for _, tc := range []struct {
 		asset asset.Item
 		pair  currency.Pair
@@ -4406,6 +4421,7 @@ func TestOrderSymbol(t *testing.T) { //nolint:tparallel // The cases share e and
 		{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "13MAR26-48000-C-USDT", "-"), exp: "BTC-13MAR26-48000-C-USDT"},
 	} {
 		t.Run(tc.asset.String()+" "+tc.pair.String(), func(t *testing.T) {
+			t.Parallel()
 			symbol, err := e.orderSymbol(tc.pair, tc.asset)
 			require.NoErrorf(t, err, "orderSymbol must not error for %s %s", tc.asset, tc.pair)
 			assert.Equalf(t, tc.exp, symbol, "orderSymbol should return Bybit's symbol for %s %s", tc.asset, tc.pair)
@@ -4433,14 +4449,13 @@ func TestOrderSettleCoin(t *testing.T) {
 	}
 }
 
-func TestMatchSymbol(t *testing.T) { //nolint:tparallel // The cases share ex and run before its later matchSymbol call, so they run in order
+func TestMatchSymbol(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)
 	usdcDated := currency.NewPairWithDelimiter("BTC", "25DEC26", "-")
 	usdc, err := ex.GetAvailablePairs(asset.USDCMarginedFutures)
 	require.NoError(t, err, "GetAvailablePairs must not error")
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, append(usdc, usdcDated), false), "StorePairs must not error")
-	// The cases share ex, and matchSymbol is called again after them, so they run in order
 	for _, tc := range []struct {
 		asset  asset.Item
 		symbol string
@@ -4457,6 +4472,7 @@ func TestMatchSymbol(t *testing.T) { //nolint:tparallel // The cases share ex an
 		{asset: asset.CoinMarginedFutures, symbol: "BTCUSDH26", exp: currency.NewPairWithDelimiter("BTC", "USDH26", "_")},
 	} {
 		t.Run(tc.asset.String()+" "+tc.symbol, func(t *testing.T) {
+			t.Parallel()
 			pair, err := ex.matchSymbol(tc.symbol, tc.asset)
 			require.NoErrorf(t, err, "matchSymbol must not error for %s %s", tc.asset, tc.symbol)
 			assert.Equalf(t, tc.exp, pair, "matchSymbol should return the available %s pair that %s names", tc.asset, tc.symbol)
@@ -4466,13 +4482,12 @@ func TestMatchSymbol(t *testing.T) { //nolint:tparallel // The cases share ex an
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "matchSymbol should reject a symbol that names no available pair")
 }
 
-func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex and run between its other orderDetail calls, so they run in order
+func TestOrderDetail(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)
 	spotPairs, err := ex.GetAvailablePairs(asset.Spot)
 	require.NoError(t, err, "GetAvailablePairs must not error")
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, append(spotPairs, currency.NewPairWithDelimiter("XRP", "USDT", "_")), false), "StorePairs must not error")
-	// The cases share ex, and orderDetail is called again after them, so they run in order
 	for _, tc := range []struct {
 		name  string
 		asset asset.Item
@@ -4839,6 +4854,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := ex.orderDetail(&tc.order, tc.asset, currency.EMPTYPAIR)
 			require.NoErrorf(t, err, "orderDetail must not error for a %s", tc.name)
 			exp := tc.exp
@@ -4875,8 +4891,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 
 	// An asset Bybit does not trade has no cost currency, even when its pairs are stored
 	require.NoError(t, ex.CurrencyPairs.Store(asset.Margin, &currency.PairStore{AssetEnabled: true, Available: currency.Pairs{currency.NewBTCUSDT()}}), "Store must not error")
-	// The cases share ex, so they run in order. Their names say they are rejected, as the cases above include an unknown
-	// order type that orderDetail accepts
+	// Their names say they are rejected, as the cases above include an unknown order type that orderDetail accepts
 	for _, tc := range []struct {
 		name  string
 		asset asset.Item
@@ -4891,15 +4906,15 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 		{name: "fee without a coin", asset: asset.Spot, order: OpenOrder{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", TimeInForce: "GTC", CumulativeFeeDetail: map[currency.Code]types.Number{currency.EMPTYCODE: 0.1}}, err: currency.ErrCurrencyCodeEmpty},
 	} {
 		t.Run("rejects "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := ex.orderDetail(&tc.order, tc.asset, currency.EMPTYPAIR)
 			assert.ErrorIsf(t, err, tc.err, "orderDetail should reject an order with a %s", tc.name)
 		})
 	}
 }
 
-func TestOrderCostCurrency(t *testing.T) { //nolint:tparallel // orderCostCurrency is called again after the cases, so they run in order
+func TestOrderCostCurrency(t *testing.T) {
 	t.Parallel()
-	// orderCostCurrency is called again after these cases, so they run in order
 	for _, tc := range []struct {
 		asset  asset.Item
 		pair   currency.Pair
@@ -4919,6 +4934,7 @@ func TestOrderCostCurrency(t *testing.T) { //nolint:tparallel // orderCostCurren
 		{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "13MAR26-48000-C-USDT", "-"), symbol: "BTC-13MAR26-48000-C-USDT", exp: currency.USDT},
 	} {
 		t.Run(tc.asset.String()+" "+tc.symbol, func(t *testing.T) {
+			t.Parallel()
 			got, err := orderCostCurrency(tc.asset, tc.pair, tc.symbol)
 			require.NoErrorf(t, err, "orderCostCurrency must not error for %s %s", tc.asset, tc.symbol)
 			assert.Equalf(t, tc.exp, got, "orderCostCurrency should return the currency %s %s orders cost", tc.asset, tc.symbol)
@@ -5001,7 +5017,7 @@ func TestOrderFees(t *testing.T) {
 	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "orderFees should reject a fee without a coin")
 }
 
-func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share e, so they run in order
+func TestGetDepositAddress(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "ETH")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must require a currency")
@@ -5020,7 +5036,6 @@ func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share
 		require.ErrorIs(t, err, deposit.ErrAddressNotFound, "GetDepositAddress must report a chain without an address")
 	}
 	ctx := t.Context()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		coin  currency.Code
 		chain string
@@ -5030,6 +5045,7 @@ func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share
 		{coin: currency.XRP, chain: "XRP", exp: &deposit.Address{Address: "XXXXXX", Tag: "100000123", Chain: "XRP"}},
 	} {
 		t.Run(tc.coin.String()+" on "+tc.chain, func(t *testing.T) {
+			t.Parallel()
 			addr, err := e.GetDepositAddress(ctx, tc.coin, "", tc.chain)
 			require.NoErrorf(t, err, "GetDepositAddress must not error for %s on %s", tc.coin, tc.chain)
 			if e.HTTPRecording {
@@ -5157,9 +5173,9 @@ func TestGetActiveOrders(t *testing.T) {
 	ctx := t.Context()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		// The cases share e, so they run in order
 		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 			t.Run("live "+a.String(), func(t *testing.T) {
+				t.Parallel()
 				_, err := e.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: a, Side: order.AnySide, Type: order.AnyType})
 				assert.NoErrorf(t, err, "GetActiveOrders should not error for %s", a)
 			})
@@ -5220,7 +5236,7 @@ func TestGetActiveOrders(t *testing.T) {
 	}
 }
 
-func TestConstructOrderDetails(t *testing.T) { //nolint:tparallel // The cases share ex and its orders, so they run in order
+func TestConstructOrderDetails(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)
 	btcOrder := OpenOrder{
@@ -5248,8 +5264,6 @@ func TestConstructOrderDetails(t *testing.T) { //nolint:tparallel // The cases s
 		Date: time.UnixMilli(1684738600000), LastUpdated: time.UnixMilli(1684738600000),
 	}
 	eth.SetFees(mustFees(t))
-	// The cases share ex and the orders above, and ConstructOrderDetails is called again in the loop after them, so they
-	// run in order
 	for _, tc := range []struct {
 		name        string
 		pair        currency.Pair
@@ -5261,12 +5275,12 @@ func TestConstructOrderDetails(t *testing.T) { //nolint:tparallel // The cases s
 		{name: "every pair", exp: order.FilteredOrders{btc, eth}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := ex.ConstructOrderDetails([]OpenOrder{btcOrder, ethOrder, delistedOrder}, asset.Spot, tc.pair, tc.filterPairs)
 			require.NoErrorf(t, err, "ConstructOrderDetails must not error for %s", tc.name)
 			assert.Equalf(t, tc.exp, got, "ConstructOrderDetails should keep the orders of the %s", tc.name)
 		})
 	}
-	// The cases share ex, so they run in order
 	for _, tc := range []struct {
 		field string
 		order OpenOrder
@@ -5277,6 +5291,7 @@ func TestConstructOrderDetails(t *testing.T) { //nolint:tparallel // The cases s
 		{field: "time in force", order: OpenOrder{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", TimeInForce: "Forever"}, err: order.ErrInvalidTimeInForce},
 	} {
 		t.Run("unknown "+tc.field, func(t *testing.T) {
+			t.Parallel()
 			_, err := ex.ConstructOrderDetails([]OpenOrder{tc.order}, asset.Spot, currency.EMPTYPAIR, nil)
 			assert.ErrorIsf(t, err, tc.err, "ConstructOrderDetails should reject an order with an unknown %s", tc.field)
 		})
@@ -5970,9 +5985,9 @@ func TestGetOrderHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		// The cases share e, so they run in order
 		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 			t.Run("live "+a.String(), func(t *testing.T) {
+				t.Parallel()
 				_, err := e.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: a, Side: order.AnySide, Type: order.AnyType})
 				assert.NoErrorf(t, err, "GetOrderHistory should not error for %s", a)
 			})
@@ -6086,7 +6101,7 @@ func TestExcludedOrdersRange(t *testing.T) {
 	}
 }
 
-func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exchanges and run between its other GetFeeByType calls, so they run in order
+func TestGetFeeByType(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFeeByType(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType must reject a nil fee builder")
@@ -6099,7 +6114,6 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	offline := testInstance(t)
 	offline.SkipAuthCheck = true
 	ctx := t.Context()
-	// The cases share offline, and GetFeeByType is called again after them, so they run in order
 	for _, tc := range []struct {
 		name    string
 		feeType exchange.FeeType
@@ -6108,6 +6122,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 		{name: "cryptocurrency trade fee", feeType: exchange.CryptocurrencyTradeFee},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fee, err := offline.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: tc.feeType, Pair: currency.NewBTCUSDT(), Amount: 2, PurchasePrice: 30000})
 			require.NoErrorf(t, err, "GetFeeByType must not error for fee type %v", tc.feeType)
 			assert.Equalf(t, 600.0, fee, "GetFeeByType should estimate the offline fee for fee type %v", tc.feeType)
@@ -6120,6 +6135,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewPair(currency.XRP, currency.JPY), Amount: 1, PurchasePrice: 1})
 	require.ErrorIs(t, err, currency.ErrPairNotFound, "GetFeeByType must reject a pair Bybit does not list")
 	t.Run("spot pair without a request format", func(t *testing.T) {
+		t.Parallel()
 		noFormat := noRequestFormatTestInstance(t, asset.Spot)
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, noFormat, mockTests)
 		noFormat.SkipAuthCheck = false
@@ -6151,7 +6167,6 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 		_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: solOption, Amount: 1, PurchasePrice: 1})
 		require.ErrorIs(t, err, errFeeRateNotFound, "GetFeeByType must report a pair without a fee rate")
 	}
-	// The cases share ex, and GetFeeByType is called again after them, so they run in order
 	for _, tc := range []struct {
 		name  string
 		pair  currency.Pair
@@ -6171,6 +6186,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 		{name: "options maker", pair: optionsTradablePair, maker: true, exp: 0.0002 * 82551.02154501 * 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if ex.HTTPRecording && tc.pair.Equal(optionsTradablePair) {
 				t.Skip("the fixture's replies are checked on replay")
 			}
@@ -6193,7 +6209,6 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	assert.InDelta(t, 0.07*30*2, offlineOption, 1e-9, "GetFeeByType should estimate an offline option fee at Bybit's cap of 7 percent of its price")
 	// An option's fee needs its underlying's index price, from the option's ticker
 	optionFeeRate := `{"retCode":0,"retMsg":"OK","result":{"category":"option","list":[{"baseCoin":"BTC","takerFeeRate":"0.0003","makerFeeRate":"0.0002"}]},"retExtInfo":{},"time":1760000000000}`
-	// GetFeeByType is called again after these cases, so they run in order
 	for _, tc := range []struct {
 		name    string
 		tickers string
@@ -6205,15 +6220,15 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 		// The test builds each case's exchange, as the loop did, so the exchange keeps the test's name and server
 		noTicker := restReplyTestInstance(t, map[string]string{"/v5/account/fee-rate": optionFeeRate, "/v5/market/tickers": tc.tickers})
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			noTicker.SkipAuthCheck = false
 			require.NoErrorf(t, noTicker.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{optionsTradablePair}, false), "StorePairs must not error for %s", tc.name)
 			_, err := noTicker.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 1, PurchasePrice: 30})
 			assert.ErrorIsf(t, err, tc.err, "GetFeeByType should report %s", tc.name)
 		})
 	}
-	// Pro accounts' option fees are capped at a smaller share of the option's price, so the account's tier is read.
-	// GetFeeByType is called again after these cases, so they run in order; Pro 5 is tried at two prices, so each case
-	// is named by its price as well
+	// Pro 2 to 6 accounts' option fees are capped at a smaller share of the option's price, so the account's tier is
+	// read. Pro 5 is tried at two prices, so each case is named by its price as well
 	optionTicker := `{"retCode":0,"retMsg":"OK","result":{"category":"option","list":[{"symbol":"BTC-26NOV24-92000-C","indexPrice":"82551.02154501"}]},"retExtInfo":{},"time":1760000000000}`
 	for _, tc := range []struct {
 		name, vipLevel string
@@ -6232,6 +6247,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 			"/v5/user/query-api":   `{"retCode":0,"retMsg":"","result":{"vipLevel":"` + tc.vipLevel + `"},"retExtInfo":{},"time":1760000000000}`,
 		})
 		t.Run(fmt.Sprintf("%s at %v", tc.name, tc.price), func(t *testing.T) {
+			t.Parallel()
 			tiered.SkipAuthCheck = false
 			require.NoErrorf(t, tiered.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{optionsTradablePair}, false), "StorePairs must not error for %s", tc.name)
 			fee, err := tiered.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: tc.price})
@@ -6253,6 +6269,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	require.NoError(t, err, "GetFeeByType must not need the account's tier for a fee below every tier's cap")
 	assert.InDelta(t, 0.0003*82551.02154501*2, uncapped, 1e-9, "GetFeeByType should charge the fee rate on the index price below every tier's cap")
 	t.Run("option without a request format", func(t *testing.T) {
+		t.Parallel()
 		noOptionFormat := noRequestFormatTestInstance(t, asset.Options)
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, noOptionFormat, mockTests)
 		noOptionFormat.SkipAuthCheck = false
@@ -6663,11 +6680,10 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	require.ErrorIs(t, err, errAPIResponse, "GetHistoricCandlesExtended must return the error of a refused request")
 }
 
-func TestKlineCandles(t *testing.T) { //nolint:tparallel // klineCandles is called again after the cases, so they run in order
+func TestKlineCandles(t *testing.T) {
 	t.Parallel()
 	assert.Empty(t, klineCandles(nil, asset.Spot), "klineCandles should return no candles for none")
-	// Bybit's BTCUSDT spot and BTCUSD inverse candles of the first hour of 1 October 2026. klineCandles is called again
-	// after these cases, so they run in order
+	// Bybit's BTCUSDT spot and BTCUSD inverse candles of the first hour of 1 October 2026
 	for _, tc := range []struct {
 		asset asset.Item
 		item  KlineItem
@@ -6686,6 +6702,7 @@ func TestKlineCandles(t *testing.T) { //nolint:tparallel // klineCandles is call
 		},
 	} {
 		t.Run(tc.asset.String(), func(t *testing.T) {
+			t.Parallel()
 			assert.Equalf(t, []kline.Candle{tc.exp}, klineCandles([]KlineItem{tc.item}, tc.asset), "klineCandles should convert a %s candle", tc.asset)
 		})
 	}
@@ -6829,9 +6846,9 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 	ctx := t.Context()
 	if !mockTests {
 		ex := tradablePairsTestInstance(t)
-		// The cases share ex, so they run in order
 		for _, a := range ex.GetAssetTypes(false) {
 			t.Run("live "+a.String(), func(t *testing.T) {
+				t.Parallel()
 				require.NoErrorf(t, ex.UpdateOrderExecutionLimits(ctx, a), "UpdateOrderExecutionLimits must not error for %s", a)
 				pairs, err := ex.GetEnabledPairs(a)
 				require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
@@ -7092,9 +7109,8 @@ func TestSetLeverage(t *testing.T) {
 	}
 }
 
-func TestIsPerpetualFutureCurrency(t *testing.T) { //nolint:tparallel // The cases share e, so they run in order
+func TestIsPerpetualFutureCurrency(t *testing.T) {
 	t.Parallel()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		asset asset.Item
 		pair  currency.Pair
@@ -7109,6 +7125,7 @@ func TestIsPerpetualFutureCurrency(t *testing.T) { //nolint:tparallel // The cas
 		{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.ETH, currency.PERP), exp: true},
 	} {
 		t.Run(tc.asset.String()+" "+tc.pair.String(), func(t *testing.T) {
+			t.Parallel()
 			is, err := e.IsPerpetualFutureCurrency(tc.asset, tc.pair)
 			require.NoErrorf(t, err, "IsPerpetualFutureCurrency must not error for %s %s", tc.asset, tc.pair)
 			assert.Equalf(t, tc.exp, is, "IsPerpetualFutureCurrency should report whether %s %s is perpetual", tc.asset, tc.pair)
@@ -7291,9 +7308,9 @@ func TestGetLatestFundingRates(t *testing.T) {
 	_, err = e.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures, IncludePredictedRate: true})
 	require.ErrorIs(t, err, common.ErrFunctionNotSupported, "GetLatestFundingRates must reject a predicted rate request")
 	ctx := t.Context()
-	// The cases share e, and GetLatestFundingRates is called again after them, so they run in order
 	for _, a := range []asset.Item{asset.Futures, asset.Spot, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
 			_, err := e.GetLatestFundingRates(ctx, &fundingrate.LatestRateRequest{Asset: a})
 			require.ErrorIsf(t, err, asset.ErrNotSupported, "GetLatestFundingRates must reject %s, which has no funding rates", a)
 		})
@@ -7640,9 +7657,9 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 	ctx := t.Context()
 	if !mockTests {
 		ex := tradablePairsTestInstance(t)
-		// The cases share ex, and GetCurrencyTradeURL is called again after them, so they run in order
 		for _, a := range ex.GetAssetTypes(false) {
 			t.Run("live "+a.String(), func(t *testing.T) {
+				t.Parallel()
 				pairs, err := ex.GetEnabledPairs(a)
 				require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
 				require.NotEmptyf(t, pairs, "GetEnabledPairs must return pairs for %s", a)
@@ -7666,7 +7683,6 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 	if !e.HTTPRecording {
 		require.ErrorIs(t, err, currency.ErrCurrencyNotFound, "GetCurrencyTradeURL must report a dated inverse contract Bybit does not list")
 	}
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		asset asset.Item
 		pair  currency.Pair
@@ -7681,6 +7697,7 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 		{asset: asset.Options, pair: optionsTradablePair, exp: "https://www.bybit.com/trade/option/usdc/BTC"},
 	} {
 		t.Run(tc.asset.String()+" "+tc.pair.String(), func(t *testing.T) {
+			t.Parallel()
 			u, err := e.GetCurrencyTradeURL(ctx, tc.asset, tc.pair)
 			require.NoErrorf(t, err, "GetCurrencyTradeURL must not error for %s %s", tc.asset, tc.pair)
 			if e.HTTPRecording {

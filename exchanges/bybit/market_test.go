@@ -902,10 +902,10 @@ func TestGetInstrumentSummary(t *testing.T) {
 	_, err = e.GetInstrumentSummary(t.Context(), &InstrumentSummaryRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetInstrumentSummary must reject an empty category")
 	ctx := t.Context()
-	// Bybit answers these with 10001, its own categories in another case among them. Cases share e and come before its
-	// requests below, so they run in order
+	// Bybit answers these with 10001, its own categories in another case among them
 	for _, category := range []string{cSpot, cInverse, "LINEAR", "Option"} {
 		t.Run("unsupported category "+category, func(t *testing.T) {
+			t.Parallel()
 			_, err := e.GetInstrumentSummary(ctx, &InstrumentSummaryRequest{Category: category})
 			require.ErrorIsf(t, err, errUnsupportedCategory, "GetInstrumentSummary must reject category %q", category)
 		})
@@ -1625,9 +1625,9 @@ func TestGetPublicTradingHistory(t *testing.T) {
 	_, err = e.GetPublicTradingHistory(t.Context(), &PublicTradingHistoryRequest{Symbol: "BTCUSDT"})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetPublicTradingHistory must reject an empty category")
 	ctx := t.Context()
-	// Cases share e and come before its requests below, so they run in order
 	for _, category := range []string{cSpot, cLinear, cInverse} {
 		t.Run(category+" without a symbol", func(t *testing.T) {
+			t.Parallel()
 			_, err := e.GetPublicTradingHistory(ctx, &PublicTradingHistoryRequest{Category: category})
 			require.ErrorIsf(t, err, errSymbolMissing, "GetPublicTradingHistory must require a symbol for %s", category)
 		})
@@ -2259,80 +2259,77 @@ func TestGetCorporateActions(t *testing.T) {
 	_, err := e.GetCorporateActions(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCorporateActions must reject a nil request")
 
+	cyph := CorporateAction{
+		Category:      cLinear,
+		Symbol:        "CYPHUSDT",
+		BaseCoin:      currency.NewCode("CYPH"),
+		ActionType:    "ReverseSplit",
+		Status:        "SUCCESS",
+		EffectiveTime: types.Time(time.UnixMilli(1796968800000)),
+		Details:       CorporateActionDetails{SplitFactor: 10, SplitType: "REVERSE"},
+	}
+	snxx := CorporateAction{
+		Category:      cLinear,
+		Symbol:        "SNXXUSDT",
+		BaseCoin:      currency.NewCode("SNXX"),
+		ActionType:    "ReverseSplit",
+		Status:        "SUCCESS",
+		EffectiveTime: types.Time(time.UnixMilli(1796709600000)),
+		Details:       CorporateActionDetails{SplitFactor: 8, SplitType: "REVERSE"},
+	}
 	for _, tc := range []struct {
 		name string
 		req  *CorporateActionsRequest
-		// mockOnly marks requests with a placeholder cursor that Bybit could reject live
-		mockOnly bool
-		exp      *CorporateActionsResponse
+		// testnet marks a reply captured from Bybit's testnet, as mainnet lists no dividends, which a recording would
+		// replace with mainnet's empty page
+		testnet bool
+		exp     *CorporateActionsResponse
 	}{
 		{
 			name: "base coin",
-			req:  &CorporateActionsRequest{Category: cOption, BaseCoin: currency.NewCode("aapl"), Limit: 1},
-			exp: &CorporateActionsResponse{
-				List: []CorporateAction{
-					{
-						Category:      "option",
-						Symbol:        "AAPLUSDT",
-						BaseCoin:      currency.NewCode("AAPL"),
-						ActionType:    "ForwardSplit",
-						Status:        "Completed",
-						EffectiveTime: types.Time(time.UnixMilli(1788278400000)),
-						Details: CorporateActionDetails{
-							SplitFactor: 4,
-							SplitType:   "FORWARD",
-						},
-					},
-				},
-				NextPageCursor: "eyJpZCI6MTJ9",
-			},
+			req:  &CorporateActionsRequest{Category: cLinear, BaseCoin: currency.NewCode("cyph"), Limit: 1},
+			exp:  &CorporateActionsResponse{List: []CorporateAction{cyph}},
 		},
 		{
-			name:     "next page of a base coin",
-			req:      &CorporateActionsRequest{Category: cOption, BaseCoin: currency.NewCode("AAPL"), Limit: 1, Cursor: "eyJpZCI6MTJ9"},
-			mockOnly: true,
+			name: "first page",
+			req:  &CorporateActionsRequest{Limit: 1},
+			exp:  &CorporateActionsResponse{List: []CorporateAction{cyph}, NextPageCursor: "0%2C1"},
+		},
+		{
+			name: "next page",
+			req:  &CorporateActionsRequest{Limit: 1, Cursor: "0%2C1"},
+			exp:  &CorporateActionsResponse{List: []CorporateAction{snxx}},
+		},
+		{
+			name: "action type",
+			req:  &CorporateActionsRequest{ActionType: "ReverseSplit"},
+			exp:  &CorporateActionsResponse{List: []CorporateAction{cyph, snxx}},
+		},
+		{
+			name:    "dividends of a base coin",
+			req:     &CorporateActionsRequest{ActionType: "Dividend", BaseCoin: currency.NewCode("aapl")},
+			testnet: true,
 			exp: &CorporateActionsResponse{
 				List: []CorporateAction{
 					{
+						Category:      cLinear,
 						Symbol:        "AAPLUSDT",
 						BaseCoin:      currency.NewCode("AAPL"),
 						ActionType:    "Dividend",
-						Status:        "Announced",
-						EffectiveTime: types.Time(time.UnixMilli(1788278400000)),
+						Status:        "SUCCESS",
+						EffectiveTime: types.Time(time.UnixMilli(1790751600000)),
 						Details: CorporateActionDetails{
-							DividendAmountPerShare:    0.25,
+							DividendAmountPerShare:    3.5722,
 							DividendCurrency:          currency.USD,
-							InstallmentCount:          4,
-							InstallmentAmountPerShare: 5,
+							InstallmentCount:          3,
+							InstallmentAmountPerShare: 1.19117,
 							InstallmentCoin:           currency.USDT,
-							FirstSettlementTimeUTC:    types.Time(time.UnixMilli(1788134400000)),
+							FirstSettlementTimeUTC:    types.Time(time.UnixMilli(1790751600000)),
 							Installments: []CorporateActionInstallment{
-								{InstallmentNumber: 1, SettlementTimeUTC: types.Time(time.UnixMilli(1788134400000)), Status: "SUCCESS"},
-								{InstallmentNumber: 2, SettlementTimeUTC: types.Time(time.UnixMilli(1788138000000)), Status: "WAITING"},
-								{InstallmentNumber: 3, SettlementTimeUTC: types.Time(time.UnixMilli(1788141600000)), Status: "WAITING"},
-								{InstallmentNumber: 4, SettlementTimeUTC: types.Time(time.UnixMilli(1788145200000)), Status: "WAITING"},
+								{InstallmentNumber: 1, SettlementTimeUTC: types.Time(time.UnixMilli(1790751600000)), Status: "SUCCESS"},
+								{InstallmentNumber: 2, SettlementTimeUTC: types.Time(time.UnixMilli(1790752200000)), Status: "SUCCESS"},
+								{InstallmentNumber: 3, SettlementTimeUTC: types.Time(time.UnixMilli(1790752800000)), Status: "SUCCESS"},
 							},
-						},
-					},
-				},
-			},
-		},
-		{
-			// Only the docs show the shape, so a quoted time and a bare split factor must decode as well
-			name: "action type",
-			req:  &CorporateActionsRequest{ActionType: "ReverseSplit"},
-			exp: &CorporateActionsResponse{
-				List: []CorporateAction{
-					{
-						Category:      "option",
-						Symbol:        "GMEUSDT",
-						BaseCoin:      currency.NewCode("GME"),
-						ActionType:    "ReverseSplit",
-						Status:        "PROCESSING",
-						EffectiveTime: types.Time(time.UnixMilli(1790000000000)),
-						Details: CorporateActionDetails{
-							SplitFactor: 0.25,
-							SplitType:   "REVERSE",
 						},
 					},
 				},
@@ -2346,8 +2343,8 @@ func TestGetCorporateActions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !sendsReplayInputs(e) {
-				t.Skip("request carries a placeholder cursor")
+			if tc.testnet {
+				skipWhileRecording(t, e)
 			}
 			result, err := e.GetCorporateActions(t.Context(), tc.req)
 			require.NoError(t, err, "GetCorporateActions must not error")
@@ -2394,11 +2391,11 @@ func TestPriceKlineItemUnmarshalJSON(t *testing.T) {
 	assert.Error(t, k.UnmarshalJSON([]byte(`["bad"]`)), "UnmarshalJSON should reject an invalid timestamp")
 }
 
-func TestIntervalToString(t *testing.T) { //nolint:tparallel // Cases precede a later call of the same function
+func TestIntervalToString(t *testing.T) {
 	t.Parallel()
-	// Cases come before the unsupported interval below, so they run in order
 	for interval, exp := range map[kline.Interval]string{kline.OneMin: "1", kline.SixHour: "360", kline.TwelveHour: "720", kline.OneDay: "D", kline.OneWeek: "W", kline.OneMonth: "M"} {
 		t.Run(interval.Word(), func(t *testing.T) {
+			t.Parallel()
 			got, err := intervalToString(interval)
 			require.NoErrorf(t, err, "intervalToString must not error for %s", interval)
 			assert.Equalf(t, exp, got, "intervalToString should convert %s", interval)

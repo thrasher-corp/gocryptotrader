@@ -271,12 +271,11 @@ func TestGetBrokerSubAccountDepositRecords(t *testing.T) {
 	assert.NotNil(t, result, "GetBrokerSubAccountDepositRecords should return a result")
 }
 
-func TestSetBrokerRateLimit(t *testing.T) { //nolint:tparallel // Cases share e with the requests that follow them
+func TestSetBrokerRateLimit(t *testing.T) {
 	t.Parallel()
 	_, err := e.SetBrokerRateLimit(t.Context(), nil)
 	require.ErrorIs(t, err, errBrokerRateLimitsRequired, "SetBrokerRateLimit must reject no rate limits")
 	ctx := t.Context()
-	// Cases share e and come before its requests below, so they run in order
 	for _, tc := range []struct {
 		name  string
 		limit BrokerRateLimitRequest
@@ -287,6 +286,7 @@ func TestSetBrokerRateLimit(t *testing.T) { //nolint:tparallel // Cases share e 
 		{name: "rate", limit: BrokerRateLimitRequest{UIDs: []string{"100000002"}, BusinessType: "SPOT"}, err: errBrokerRateRequired},
 	} {
 		t.Run("without "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := e.SetBrokerRateLimit(ctx, []BrokerRateLimitRequest{tc.limit})
 			require.ErrorIsf(t, err, tc.err, "SetBrokerRateLimit must reject a rate limit without %s", tc.name)
 		})
@@ -420,12 +420,11 @@ func TestGetBrokerVoucherSpec(t *testing.T) {
 	assert.NotEmpty(t, result.ID, "GetBrokerVoucherSpec should return the voucher")
 }
 
-func TestIssueBrokerVoucher(t *testing.T) { //nolint:tparallel // Cases share e with the request that follows them
+func TestIssueBrokerVoucher(t *testing.T) {
 	t.Parallel()
 	err := e.IssueBrokerVoucher(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "IssueBrokerVoucher must reject a nil request")
 	ctx := t.Context()
-	// Cases share e and come before its request below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*IssueBrokerVoucherRequest)
@@ -438,6 +437,7 @@ func TestIssueBrokerVoucher(t *testing.T) { //nolint:tparallel // Cases share e 
 		{name: "broker ID", mutate: func(r *IssueBrokerVoucherRequest) { r.BrokerID = "" }, err: errBrokerIDRequired},
 	} {
 		t.Run("without "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &IssueBrokerVoucherRequest{AccountID: "100000002", AwardID: "123456", SpecCode: "award001", Amount: 100, BrokerID: "v-28478"}
 			tc.mutate(r)
 			require.ErrorIsf(t, e.IssueBrokerVoucher(ctx, r), tc.err, "IssueBrokerVoucher must reject a request without %s", tc.name)
@@ -449,12 +449,11 @@ func TestIssueBrokerVoucher(t *testing.T) { //nolint:tparallel // Cases share e 
 	assert.NoError(t, err, "IssueBrokerVoucher should not error")
 }
 
-func TestGetBrokerIssuedVoucher(t *testing.T) { //nolint:tparallel // Cases share e with the request that follows them
+func TestGetBrokerIssuedVoucher(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetBrokerIssuedVoucher(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBrokerIssuedVoucher must reject a nil request")
 	ctx := t.Context()
-	// Cases share e and come before its request below, so they run in order
 	for _, tc := range []struct {
 		name   string
 		mutate func(*GetBrokerIssuedVoucherRequest)
@@ -465,6 +464,7 @@ func TestGetBrokerIssuedVoucher(t *testing.T) { //nolint:tparallel // Cases shar
 		{name: "spec code", mutate: func(r *GetBrokerIssuedVoucherRequest) { r.SpecCode = "" }, err: errBrokerSpecCodeRequired},
 	} {
 		t.Run("without "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &GetBrokerIssuedVoucherRequest{AccountID: "100000002", AwardID: "189528", SpecCode: "demo000"}
 			tc.mutate(r)
 			_, err := e.GetBrokerIssuedVoucher(ctx, r)

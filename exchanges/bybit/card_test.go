@@ -23,7 +23,6 @@ func TestGetCardAssetRecords(t *testing.T) {
 	_, err = e.GetCardAssetRecords(t.Context(), &CardAssetRecordsRequest{})
 	require.ErrorIs(t, err, errCardQueryTypeRequired, "GetCardAssetRecords must require a query type without a transaction ID or order number")
 	ctx := t.Context()
-	// Cases share e and come before its requests below, so they run in order
 	for _, req := range []*CardAssetRecordsRequest{
 		{Type: "SIDE_QUERY_FINANCIAL", TransactionID: "txn-0001"},
 		{Type: "SIDE_QUERY_FINANCIAL", OrderNumber: "order-0001"},
@@ -31,14 +30,15 @@ func TestGetCardAssetRecords(t *testing.T) {
 		{Type: "SIDE_QUERY_REFUND", OrderNumber: "order-0001"},
 	} {
 		t.Run(req.Type+" "+req.TransactionID+req.OrderNumber, func(t *testing.T) {
+			t.Parallel()
 			_, err := e.GetCardAssetRecords(ctx, req)
 			require.ErrorIsf(t, err, errCardTransactionIDAndOrderNotSet, "GetCardAssetRecords must require a transaction ID and order number for %s", req.Type)
 		})
 	}
 	queried := restReplyTestInstance(t, map[string]string{"/v5/card/transaction/query-asset-records": `{"retCode":0,"retMsg":"success","result":{},"retExtInfo":{},"time":1760000000000}`})
-	// Cases share queried's server and come before more requests, so they run in order
 	for _, queryType := range []string{"SIDE_QUERY_FINANCIAL", "SIDE_QUERY_REFUND"} {
 		t.Run(queryType+" with a transaction ID and order number", func(t *testing.T) {
+			t.Parallel()
 			_, err := queried.GetCardAssetRecords(ctx, &CardAssetRecordsRequest{Type: queryType, TransactionID: "txn-0001", OrderNumber: "order-0001"})
 			require.NoErrorf(t, err, "GetCardAssetRecords must accept %s with a transaction ID and order number", queryType)
 		})
