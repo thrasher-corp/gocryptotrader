@@ -202,6 +202,8 @@ func TestFormatOrderType(t *testing.T) {
 		{asset.USDTMarginedFutures, order.TakeProfit, OrderTypeTakeProfit},
 		{asset.USDTMarginedFutures, order.TakeProfitMarket, OrderTypeTakeProfitMarket},
 		{asset.USDTMarginedFutures, order.TrailingStop, OrderTypeTrailingStopMarket},
+		{asset.USDCMarginedFutures, order.Limit, OrderTypeLimit},
+		{asset.USDCMarginedFutures, order.TrailingStop, OrderTypeTrailingStopMarket},
 		{asset.CoinMarginedFutures, order.Market, OrderTypeMarket},
 		{asset.CoinMarginedFutures, order.StopLimit, OrderTypeStop},
 		{asset.CoinMarginedFutures, order.StopMarket, OrderTypeStopMarket},

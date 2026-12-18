@@ -19,7 +19,7 @@ var (
 	e *Exchange
 
 	// enabled and active tradable pairs used to test endpoints
-	spotTradablePair, usdtMarginedTradablePair, coinMarginedTradablePair currency.Pair
+	spotTradablePair, usdtMarginedTradablePair, usdcMarginedTradablePair, coinMarginedTradablePair currency.Pair
 
 	assetToTradablePairMap map[asset.Item]currency.Pair
 )

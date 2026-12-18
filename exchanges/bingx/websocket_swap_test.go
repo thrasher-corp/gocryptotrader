@@ -118,6 +118,17 @@ func TestWebsocketProcessSwapTrades(t *testing.T) {
 	assert.Equal(t, order.Buy, got[0].Side, "a buyer that was the taker should make a buy")
 	assert.ErrorIs(t, ex.wsProcessSwapTrades([]byte(`[{"s":"DOGE-USDT"}]`)), currency.ErrPairNotFound, "wsProcessSwapTrades should error for an unknown pair")
 	assert.Error(t, ex.wsProcessSwapTrades([]byte(`{"t":"1"}`)), "wsProcessSwapTrades should error for a push that is not an array")
+
+	t.Run("USDC-settled trade", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		enableTestTradeFeed(ex)
+		require.NoError(t, ex.wsProcessSwapTrades([]byte(`[{"t":"3","q":"3","p":"3","T":1794390762867,"m":true,"s":"BTC-USDC"}]`)), "wsProcessSwapTrades must not error")
+		got := waitForWebsocketPayload[[]trade.Data](t, ex, nil)
+		require.Len(t, got, 1, "the USDC-settled trade must be relayed")
+		assert.Equal(t, testUSDCMarginedPair, got[0].CurrencyPair, "the USDC-settled trade should be relayed for its pair")
+		assert.Equal(t, asset.USDCMarginedFutures, got[0].AssetType, "a USDC-settled trade should be relayed as USDC-M")
+	})
 }
 
 func TestWebsocketProcessSwapTicker(t *testing.T) {
@@ -149,6 +160,17 @@ func TestWebsocketProcessSwapTicker(t *testing.T) {
 	require.NoError(t, ex.wsProcessSwapTicker(t.Context(), []byte(`{"s":"ETH-USDT","c":"1"}`)), "wsProcessSwapTicker must not error for a disabled pair")
 	assert.Empty(t, websocketPayloads(ex), "a disabled pair's ticker should not be relayed")
 	assert.Error(t, ex.wsProcessSwapTicker(t.Context(), []byte(`{"c":true}`)), "wsProcessSwapTicker should error for a ticker that does not decode")
+
+	t.Run("USDC-settled ticker", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsProcessSwapTicker(t.Context(), []byte(`{"E":1794390763664,"s":"BTC-USDC","c":"45000"}`)), "wsProcessSwapTicker must not error")
+		usdc := waitForWebsocketPayload[*ticker.Price](t, ex, nil)
+		assert.Equal(t, testUSDCMarginedPair, usdc.Pair, "the USDC-settled ticker should be relayed for its pair")
+		assert.Equal(t, asset.USDCMarginedFutures, usdc.AssetType, "a USDC-settled ticker should be relayed as USDC-M")
+		_, err := ticker.GetTicker(ex.Name, testUSDCMarginedPair, asset.USDCMarginedFutures)
+		assert.NoError(t, err, "the USDC-settled ticker should be stored as USDC-M")
+	})
 }
 
 func TestWebsocketProcessSwapKlines(t *testing.T) {
@@ -180,6 +202,15 @@ func TestWebsocketProcessSwapKlines(t *testing.T) {
 	assert.Empty(t, websocketPayloads(ex), "an empty push or a disabled pair should relay nothing")
 	assert.ErrorIs(t, ex.wsProcessSwapKlines(t.Context(), "BTC-USDT", "1min", nil), kline.ErrInvalidInterval, "wsProcessSwapKlines should reject another product's interval")
 	assert.Error(t, ex.wsProcessSwapKlines(t.Context(), "BTC-USDT", "1m", []byte(`{}`)), "wsProcessSwapKlines should error for a push that is not an array")
+
+	t.Run("USDC-settled candle", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsProcessSwapKlines(t.Context(), "BTC-USDC", "1m", []byte(`[{"c":"2","o":"1","h":"3","l":"1","v":"4","T":1794390720000}]`)), "wsProcessSwapKlines must not error")
+		usdc := waitForWebsocketPayload[kline.Item](t, ex, nil)
+		assert.Equal(t, testUSDCMarginedPair, usdc.Pair, "the USDC-settled candle should be relayed for its pair")
+		assert.Equal(t, asset.USDCMarginedFutures, usdc.Asset, "a USDC-settled candle should be relayed as USDC-M")
+	})
 }
 
 func TestWebsocketProcessSwapOrderbook(t *testing.T) {
@@ -209,6 +240,21 @@ func TestWebsocketProcessSwapOrderbook(t *testing.T) {
 
 	require.NoError(t, ex.wsProcessSwapOrderbook(t.Context(), conn, "ETH-USDT@depth5", nil, nil), "wsProcessSwapOrderbook must not error for a disabled pair")
 	assert.Error(t, ex.wsProcessSwapOrderbook(t.Context(), conn, "BTC-USDT@depth5", nil, []byte(`{"bids":"x"}`)), "wsProcessSwapOrderbook should error for a push that does not decode")
+
+	t.Run("USDC-settled book", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &testWebsocketConnection{}
+		state, _ := trackTestConnection(t, ex, conn, false)
+		require.NoError(t, ex.wsClaimBook(conn, state.generation, testOrderbookSubscription(testUSDCMarginedPair, asset.USDCMarginedFutures, 5)), "wsClaimBook must not error")
+		frame := []byte(`{"code":0,"dataType":"BTC-USDC@depth5","ts":1794390763277,"data":{"bids":[["45000","1"]],"asks":[["45001","2"]]}}`)
+		data, _, _, err := jsonparser.Get(frame, "data")
+		require.NoError(t, err, "the push must have data")
+		require.NoError(t, ex.wsProcessSwapOrderbook(t.Context(), conn, "BTC-USDC@depth5", frame, data), "wsProcessSwapOrderbook must not error")
+		book, err := ex.Websocket.Orderbook.GetOrderbook(testUSDCMarginedPair, asset.USDCMarginedFutures)
+		require.NoError(t, err, "the USDC-settled push must load the USDC-M book")
+		assert.Equal(t, orderbook.Levels{{Price: 45000, Amount: 1}}, book.Bids, "the USDC-settled push should load the USDC-M book's bids")
+	})
 }
 
 func TestWebsocketHandleSwapAccountData(t *testing.T) {
@@ -767,6 +813,19 @@ func TestWebsocketProcessPerpetualOrderUpdate(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("USDC-settled order event", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &testWebsocketConnection{}
+		state, _ := trackTestConnection(t, ex, conn, false)
+		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1758608899360,"o":{"s":"BTC-USDC","i":4,"S":"BUY","o":"LIMIT","q":"2","p":"10","ap":"10","z":"1","x":"TRADE","X":"PARTIALLY_FILLED","n":"-0.01","N":"USDC"}}`)
+		require.NoError(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), state, asset.USDTMarginedFutures, event), "wsProcessPerpetualOrderUpdate must not error")
+		got := waitForWebsocketPayload[*order.Detail](t, ex, nil)
+		assert.Equal(t, asset.USDCMarginedFutures, got.AssetType, "a USDC-settled order event on the USDT-M product's connection should be relayed as USDC-M")
+		assert.Equal(t, testUSDCMarginedPair, got.Pair, "the USDC-settled order event should be relayed for its pair")
+		assert.InDelta(t, 10, got.Cost, 1e-9, "a USDC-M order event should carry its cost, as a USDT-M one does")
+	})
 }
 
 func TestWebsocketPerpetualOrderStatus(t *testing.T) {
@@ -849,7 +908,10 @@ type testPerpetualOrderServer struct {
 func newTestPerpetualOrderServer(tb testing.TB, ex *Exchange, a asset.Item, quantity bool) *testPerpetualOrderServer {
 	tb.Helper()
 	s := &testPerpetualOrderServer{a: a, pair: currency.NewBTCUSDT(), symbol: "BTC-USDT", listPath: "/openApi/swap/v2/trade/openOrders", getPath: "/openApi/swap/v2/trade/order", quantity: quantity}
-	if a == asset.CoinMarginedFutures {
+	switch a {
+	case asset.USDCMarginedFutures:
+		s.pair, s.symbol = testUSDCMarginedPair, "BTC-USDC"
+	case asset.CoinMarginedFutures:
 		s.pair, s.symbol, s.listPath, s.getPath = currency.NewBTCUSD(), "BTC-USD", "/openApi/cswap/v1/trade/openOrders", "/openApi/cswap/v1/trade/orderDetail"
 	}
 	server := httptest.NewTestServer(tb, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1266,6 +1328,20 @@ func TestBeginPerpetualOrderFeeRead(t *testing.T) {
 		}
 	})
 
+	t.Run("USDC-M", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		session := newTestSession(t, ex).ch
+		up := ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.USDTMarginedFutures, creds)
+		ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.CoinMarginedFutures, creds)
+		_, read := ex.beginPerpetualOrderFeeRead(t.Context(), asset.USDCMarginedFutures)
+		require.NotNil(t, read, "a read with credentials must be returned")
+		defer read.end()
+		assert.Equal(t, []*perpetualOrderFeeTotals{&up.fees}, read.totals, "a USDC-M read should start the totals of the USDT-M product's connection, which streams USDC-M's orders")
+	})
+
 	t.Run("the connection whose own read it is", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
@@ -1351,17 +1427,31 @@ func TestWebsocketReadOpenOrderFees(t *testing.T) {
 	for _, tc := range []struct {
 		a     asset.Item
 		event string
+		// enabled, when set, holds the assets enabled, which are otherwise every asset
+		enabled []asset.Item
 	}{
-		{asset.USDTMarginedFutures, "ORDER_TRADE_UPDATE"},
-		{asset.USDTMarginedFutures, "TRADE_UPDATE"},
-		{asset.CoinMarginedFutures, "ORDER_TRADE_UPDATE"},
-		{asset.CoinMarginedFutures, "TRADE_UPDATE"},
+		{asset.USDTMarginedFutures, "ORDER_TRADE_UPDATE", nil},
+		{asset.USDTMarginedFutures, "TRADE_UPDATE", nil},
+		// The USDT-M product's connection reads and streams USDC-M's orders too, whether or not USDC-M is enabled
+		{asset.USDCMarginedFutures, "ORDER_TRADE_UPDATE", nil},
+		{asset.USDCMarginedFutures, "TRADE_UPDATE", nil},
+		{asset.USDCMarginedFutures, "ORDER_TRADE_UPDATE", []asset.Item{asset.USDTMarginedFutures}},
+		{asset.CoinMarginedFutures, "ORDER_TRADE_UPDATE", nil},
+		{asset.CoinMarginedFutures, "TRADE_UPDATE", nil},
 	} {
-		a := tc.a
-		t.Run(a.String()+" "+tc.event, func(t *testing.T) {
+		a := wsProduct(tc.a)
+		name := tc.a.String() + " " + tc.event
+		if tc.enabled != nil {
+			name = tc.a.String() + " disabled " + tc.event
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-			server := newTestPerpetualOrderServer(t, ex, a, false)
+			configure := []func(*config.Exchange){testWebsocketAuthenticated}
+			if tc.enabled != nil {
+				configure = append(configure, testWebsocketAssets(tc.enabled...))
+			}
+			ex := newWebsocketTestExchange(t, configure...)
+			server := newTestPerpetualOrderServer(t, ex, tc.a, false)
 			creds, err := ex.GetCredentials(t.Context())
 			require.NoError(t, err, "GetCredentials must not error")
 			conn := &testWebsocketConnection{}
@@ -1380,7 +1470,9 @@ func TestWebsocketReadOpenOrderFees(t *testing.T) {
 			assert.Empty(t, websocketPayloads(ex), "the order event should be held while the read is in flight")
 			releaseOnce.Do(func() { close(release) })
 			testWaitBackground(t, ex)
-			assert.InDelta(t, 0.33, waitForWebsocketPayload[*order.Detail](t, ex, nil).Fee, 1e-12, "the held event should carry the fees the read found and its own fill's")
+			held := waitForWebsocketPayload[*order.Detail](t, ex, nil)
+			assert.InDelta(t, 0.33, held.Fee, 1e-12, "the held event should carry the fees the read found and its own fill's")
+			assert.Equal(t, tc.a, held.AssetType, "the held event should be relayed as its symbol's asset")
 			assert.Equal(t, []string{creds.Key}, server.requestKeys(), "the open orders should be read once, with the context's credentials")
 			state.fees.mu.Lock()
 			assert.Empty(t, state.fees.orders, "the order should be forgotten once its held closing event is handled")
@@ -2275,6 +2367,12 @@ func TestPerpetualOrderRelayRelay(t *testing.T) {
 			relayed: []int{0},
 		},
 		{
+			name:    "a USDC-M order the USDT-M product's connection holds events of",
+			held:    usdtOrder,
+			events:  []event{{asset.USDCMarginedFutures, "42", "3", "2", order.PartiallyFilled}, {asset.USDCMarginedFutures, "42", "3", "1", order.PartiallyFilled}},
+			relayed: []int{0},
+		},
+		{
 			name:    "the same order ID on two products",
 			held:    []perpetualOrderKey{{asset: asset.USDTMarginedFutures, orderID: "42"}, {asset: asset.CoinMarginedFutures, orderID: "42"}},
 			events:  []event{usdt("3", order.Filled), {asset.CoinMarginedFutures, "42", "3", "1", order.PartiallyFilled}},
@@ -2478,6 +2576,84 @@ func TestWebsocketProcessPerpetualAccountUpdate(t *testing.T) {
 	testWaitBackground(t, ex)
 	assert.Equal(t, 1, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "an event without balances should not refresh them")
 
+	t.Run("USDC-settled balance and position on the USDT-M product", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			// enabled, when set, holds the assets enabled, which are otherwise every asset
+			enabled []asset.Item
+		}{
+			{"every asset enabled", nil},
+			{"USDC-M disabled", []asset.Item{asset.USDTMarginedFutures}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				server := newTestListenKeyServer(t)
+				configure := []func(*config.Exchange){testWebsocketAuthenticated}
+				if tc.enabled != nil {
+					configure = append(configure, testWebsocketAssets(tc.enabled...))
+				}
+				ex := newWebsocketTestExchange(t, configure...)
+				testRESTEndpoints(t, ex, server.URL)
+				creds, err := ex.GetCredentials(t.Context())
+				require.NoError(t, err, "GetCredentials must not error")
+				conn := &testWebsocketConnection{}
+				ex.wsTrackConnection(conn, newTestSession(t, ex).ch, false, asset.USDTMarginedFutures, creds)
+				event := []byte(`{"e":"ACCOUNT_UPDATE","E":1758608899352,"a":{"m":"ORDER","B":[{"a":"USDC","wb":"10","cw":"9","bc":"0"}],"P":[{"s":"BTC-USDC","pa":"0.002","ep":"45000","up":"0","mt":"cross","iw":"0","ps":"LONG","cr":"0"}]}}`)
+				require.NoError(t, ex.wsProcessPerpetualAccountUpdate(t.Context(), conn, asset.USDTMarginedFutures, event), "wsProcessPerpetualAccountUpdate must not error")
+				waitForWebsocketPayload[[]WebsocketPerpetualBalance](t, ex, nil)
+				positions := waitForWebsocketPayload[[]futures.Position](t, ex, nil)
+				require.Len(t, positions, 1, "the USDC-settled position must be relayed")
+				assert.Equal(t, asset.USDCMarginedFutures, positions[0].Asset, "a USDC-settled position should be relayed as USDC-M")
+				assert.Equal(t, testUSDCMarginedPair, positions[0].Pair, "the USDC-settled position should be relayed for its pair")
+				testWaitBackground(t, ex)
+				assert.Equal(t, 1, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "a USDC balance event should refresh the balances once")
+				assert.Equal(t, uint64(1), ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.USDCMarginedFutures)], "a USDC balance event should refresh the USDC-M balances")
+				assert.Zero(t, ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.USDTMarginedFutures)], "a USDC balance event should leave the USDT-M balances alone")
+			})
+		}
+	})
+
+	t.Run("USDT- and USDC-settled balances and positions in one event", func(t *testing.T) {
+		t.Parallel()
+		server := newTestListenKeyServer(t)
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		testRESTEndpoints(t, ex, server.URL)
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		storeSlashFormat(t, ex, asset.USDCMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDC", "/"))
+		conn := &testWebsocketConnection{}
+		ex.wsTrackConnection(conn, newTestSession(t, ex).ch, false, asset.USDTMarginedFutures, creds)
+		event := []byte(`{"e":"ACCOUNT_UPDATE","E":1758608899352,"a":{"m":"ORDER","B":[` +
+			`{"a":"USDT","wb":"10","cw":"9","bc":"0"},{"a":"USDC","wb":"10","cw":"9","bc":"0"},{"a":"BTC","wb":"1","cw":"1","bc":"0"}],"P":[` +
+			`{"s":"BTC-USDT","pa":"0.001","ep":"45000","up":"0","mt":"cross","iw":"0","ps":"LONG","cr":"0"},` +
+			`{"s":"BTC-USDC","pa":"0.002","ep":"45000","up":"0","mt":"cross","iw":"0","ps":"LONG","cr":"0"}]}}`)
+		require.NoError(t, ex.wsProcessPerpetualAccountUpdate(t.Context(), conn, asset.USDTMarginedFutures, event), "wsProcessPerpetualAccountUpdate must not error")
+		waitForWebsocketPayload[[]WebsocketPerpetualBalance](t, ex, nil)
+		positions := waitForWebsocketPayload[[]futures.Position](t, ex, nil)
+		got := make([]string, len(positions))
+		for i := range positions {
+			got[i] = positions[i].Pair.String() + " " + positions[i].Asset.String()
+		}
+		assert.Equal(t, []string{"BTC-USDT usdtmarginedfutures", "BTC/USDC usdcmarginedfutures"}, got, "each position should be relayed as its symbol's asset, under the pair that asset stores")
+		testWaitBackground(t, ex)
+		assert.Equal(t, 2, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "the event should refresh the balances once for each asset whose balances it changes")
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
+			assert.Equalf(t, uint64(1), ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, a)], "the event should refresh the %s balances", a)
+		}
+	})
+
+	t.Run("coin-M position", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		event := []byte(`{"e":"ACCOUNT_UPDATE","E":1758608899352,"a":{"m":"ORDER","B":[],"P":[{"s":"SUI-USD","pa":"1","ep":"3","up":"0","mt":"cross","iw":"0","ps":"LONG","cr":"0"}]}}`)
+		require.NoError(t, ex.wsProcessPerpetualAccountUpdate(t.Context(), &testWebsocketConnection{}, asset.CoinMarginedFutures, event), "wsProcessPerpetualAccountUpdate must not error")
+		positions := waitForWebsocketPayload[[]futures.Position](t, ex, nil)
+		require.Len(t, positions, 1, "the coin-M position must be relayed")
+		assert.Equal(t, asset.CoinMarginedFutures, positions[0].Asset, "a coin-M account event's position should be relayed as coin-M")
+		assert.Equal(t, "SUI-USD", positions[0].Pair.String(), "the coin-M position should be relayed for its pair")
+	})
+
 	t.Run("balances the data handler refuses", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
@@ -2509,6 +2685,35 @@ func TestWebsocketProcessPerpetualAccountUpdate(t *testing.T) {
 		_, err = ex.Accounts.GetBalance("", second, asset.USDTMarginedFutures, currency.USDT)
 		assert.ErrorIs(t, err, accounts.ErrNoBalances, "no balances should be refreshed for the exchange's new default credentials")
 	})
+}
+
+func TestWebsocketBalanceAssets(t *testing.T) {
+	t.Parallel()
+	balances := func(codes ...string) []WebsocketPerpetualBalance {
+		b := make([]WebsocketPerpetualBalance, len(codes))
+		for i, code := range codes {
+			b[i].Asset = currency.NewCode(code)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		name     string
+		a        asset.Item
+		balances []WebsocketPerpetualBalance
+		exp      []asset.Item
+	}{
+		{"USDT-M product USDT", asset.USDTMarginedFutures, balances("USDT"), []asset.Item{asset.USDTMarginedFutures}},
+		{"USDT-M product USDC", asset.USDTMarginedFutures, balances("USDC"), []asset.Item{asset.USDCMarginedFutures}},
+		{"USDT-M product USDC, BTC and USDT", asset.USDTMarginedFutures, balances("USDC", "BTC", "USDT"), []asset.Item{asset.USDCMarginedFutures, asset.USDTMarginedFutures}},
+		{"USDT-M product BTC", asset.USDTMarginedFutures, balances("BTC"), []asset.Item{asset.USDTMarginedFutures}},
+		{"USDT-M product USDC twice", asset.USDTMarginedFutures, balances("USDC", "USDC"), []asset.Item{asset.USDCMarginedFutures}},
+		{"coin-M product", asset.CoinMarginedFutures, balances("BTC", "USDC"), []asset.Item{asset.CoinMarginedFutures}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, wsBalanceAssets(tc.a, tc.balances), "wsBalanceAssets should return each asset whose balances the event changes once")
+		})
+	}
 }
 
 func TestWebsocketPerpetualPosition(t *testing.T) {
@@ -2596,5 +2801,10 @@ func TestWebsocketSwapIntegration(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		testLiveMarketStreams(t, asset.USDTMarginedFutures, testSwapPair, 20)
+	})
+
+	t.Run("live USDC-M", func(t *testing.T) {
+		t.Parallel()
+		testLiveMarketStreams(t, asset.USDCMarginedFutures, testUSDCMarginedPair, 50)
 	})
 }

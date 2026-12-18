@@ -52,6 +52,7 @@ func ensureTradablePairs(tb testing.TB) {
 		}
 		spotTradablePair = assetToTradablePairMap[asset.Spot]
 		usdtMarginedTradablePair = assetToTradablePairMap[asset.USDTMarginedFutures]
+		usdcMarginedTradablePair = assetToTradablePairMap[asset.USDCMarginedFutures]
 		coinMarginedTradablePair = assetToTradablePairMap[asset.CoinMarginedFutures]
 	})
 }

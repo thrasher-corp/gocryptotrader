@@ -112,10 +112,12 @@ func setupMockExchange(ex *Exchange) error {
 	}
 	spotTradablePair = currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
 	usdtMarginedTradablePair = currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+	usdcMarginedTradablePair = currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
 	coinMarginedTradablePair = currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 	assetToTradablePairMap = map[asset.Item]currency.Pair{
 		asset.Spot:                spotTradablePair,
 		asset.USDTMarginedFutures: usdtMarginedTradablePair,
+		asset.USDCMarginedFutures: usdcMarginedTradablePair,
 		asset.CoinMarginedFutures: coinMarginedTradablePair,
 	}
 	for a, p := range assetToTradablePairMap {

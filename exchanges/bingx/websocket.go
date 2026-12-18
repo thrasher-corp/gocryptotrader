@@ -118,6 +118,12 @@ var defaultSubscriptions = subscription.List{
 	{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.OrderbookChannel, Levels: 50},
 	{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.MyOrdersChannel, Authenticated: true},
 	{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.MyAccountChannel, Authenticated: true},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.TickerChannel},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.AllTradesChannel},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.OrderbookChannel, Levels: 50},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.MyOrdersChannel, Authenticated: true},
+	{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.MyAccountChannel, Authenticated: true},
 	{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: subscription.TickerChannel},
 	{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: subscription.AllTradesChannel},
 	{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
@@ -178,8 +184,8 @@ type websocketConnection struct {
 	// credentials are those of the listen key an account connection was dialled with, whose account its events report;
 	// they are nil on market connections
 	credentials *accounts.Credentials
-	// account is the asset whose product's account events an account connection streams, asset.Empty on market
-	// connections
+	// account is the asset keying the product whose account events an account connection streams, as wsProduct returns
+	// it, asset.Empty on market connections
 	account asset.Item
 	// fees totals the fees of the open orders a perpetual account connection streams, whose events report each fill's
 	// fee alone
@@ -230,9 +236,11 @@ type websocketListenKeyRetry struct {
 }
 
 // wsConnectionSetups returns the connection setups of each product's market and account data, in the order the
-// manager connects them. A generator returns nothing for a disabled asset, or for an account connection without
-// authenticated websocket use, so the manager skips that connection. Spot account streams take subscription
-// requests; the perpetual account connections are pushed every event, so their subscriptions are recorded alone
+// manager connects them. The USDT-M product's connections carry USDC-M's streams too, as BingX's USDT-M Perp Futures
+// API serves both on one websocket and account. A generator returns nothing for a disabled asset, or for an account
+// connection without authenticated websocket use, so the manager skips a connection none of whose assets generates
+// any. Spot account streams take subscription requests; the perpetual account connections are pushed every event, so
+// their subscriptions are recorded alone
 func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.ConnectionSetup, error) {
 	if err := common.NilGuard(exch); err != nil {
 		return nil, err
@@ -265,12 +273,14 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 				Connector: func(ctx context.Context, conn websocket.Connection) error {
 					return e.wsConnectMarket(ctx, conn, p.serialRequests)
 				},
-				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return e.wsGenerateMarketSubscriptions(p.asset) },
-				Subscriber:            e.wsSubscribe,
-				Unsubscriber:          e.wsUnsubscribe,
-				Handler:               p.marketHandler,
-				ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-				ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return wsProductSubscriptions(p.asset, e.wsGenerateMarketSubscriptions)
+				},
+				Subscriber:           e.wsSubscribe,
+				Unsubscriber:         e.wsUnsubscribe,
+				Handler:              p.marketHandler,
+				ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
+				ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
 			},
 			&websocket.ConnectionSetup{
 				MessageFilter: p.accountFilter,
@@ -279,7 +289,9 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 					return e.wsConnectAccount(ctx, conn, p.asset, p.restURL)
 				},
 				GenerateSubscriptions: func(ctx context.Context) (subscription.List, error) {
-					return e.wsGenerateAccountSubscriptions(ctx, p.asset, p.restURL)
+					return wsProductSubscriptions(p.asset, func(a asset.Item) (subscription.List, error) {
+						return e.wsGenerateAccountSubscriptions(ctx, a, p.restURL)
+					})
 				},
 				Subscriber:           p.accountSubscriber,
 				Unsubscriber:         p.accountUnsubscriber,
@@ -289,6 +301,45 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 			})
 	}
 	return setups, nil
+}
+
+// wsProduct returns the asset keying the product whose connections carry asset a's streams: USDT-M for USDC-M, whose
+// contracts BingX's USDT-M Perp Futures API serves alongside USDT-M's, and a otherwise
+func wsProduct(a asset.Item) asset.Item {
+	if a == asset.USDCMarginedFutures {
+		return asset.USDTMarginedFutures
+	}
+	return a
+}
+
+// wsProductAssets returns the assets whose streams the connections of the product keyed by asset a carry
+func wsProductAssets(a asset.Item) []asset.Item {
+	if a == asset.USDTMarginedFutures {
+		return []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}
+	}
+	return []asset.Item{a}
+}
+
+// wsEventAsset returns the asset of a product's account event for a symbol: on the USDT-M product, the asset
+// swapSymbolAsset gives the symbol, and otherwise the product's
+func wsEventAsset(product asset.Item, symbol string) asset.Item {
+	if product == asset.USDTMarginedFutures {
+		return swapSymbolAsset(symbol)
+	}
+	return product
+}
+
+// wsProductSubscriptions returns the subscriptions generate returns for each asset whose streams the connections of
+// the product keyed by asset a carry, with the errors it returns
+func wsProductSubscriptions(a asset.Item, generate func(asset.Item) (subscription.List, error)) (subscription.List, error) {
+	var subs subscription.List
+	var errs error
+	for _, productAsset := range wsProductAssets(a) {
+		generated, err := generate(productAsset)
+		subs = append(subs, generated...)
+		errs = common.AppendError(errs, err)
+	}
+	return subs, errs
 }
 
 // wsDialer returns the dialer of every connection
@@ -309,9 +360,10 @@ func (e *Exchange) wsConnectMarket(ctx context.Context, conn websocket.Connectio
 // the product's account endpoints, ePath. The key is passed as a dial query value, keeping it out of the connection's
 // URL, and out of the error a failed dial returns. The connection streams the account of the credentials the key was
 // created for, which it keeps, so the balances its events store and refresh are that account's whatever the exchange's
-// default credentials become. Once a perpetual product's account connection is up, its balances are refreshed for the
-// connection's session, fetching the changes made while it was disconnected, which include those of a refresh the end
-// of the previous session cut off, and its open orders are read to start their fee totals
+// default credentials become. Once a perpetual product's account connection is up, the balances of each asset it
+// streams are refreshed for the connection's session, fetching the changes made while it was disconnected, which
+// include those of a refresh the end of the previous session cut off, and its open orders are read to start their fee
+// totals
 func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connection, a asset.Item, ePath exchange.URL) error {
 	session := e.Websocket.ShutdownC
 	keeper, err := e.wsListenKey(ctx, ePath, session)
@@ -326,23 +378,26 @@ func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connecti
 	e.wsEndKeeperDial(keeper, conn)
 	if a == asset.USDTMarginedFutures || a == asset.CoinMarginedFutures {
 		ctx = accounts.DeployCredentialsToContext(ctx, keeper.credentials)
-		e.refreshBalances(ctx, a, session)
+		for _, streamed := range wsProductAssets(a) {
+			e.refreshBalances(ctx, streamed, session)
+		}
 		e.wsReadOpenOrderFees(ctx, state)
 	}
 	return nil
 }
 
-// wsReadOpenOrderFees reads the open orders of a perpetual account connection's account once the connection is up, so
-// the fee totals of the orders placed before it start from the fees each had paid rather than from the first fill it
-// streams. The connection's order events are held until the read ends and then handled in turn, so their fills add to
-// the totals the read starts, while its other frames, heartbeats included, are handled as they arrive. A held fill of
-// an order the read did not list, such as one that closed while the read was in flight, would start a total without
-// the fills before the connection came up, so that order is looked up before its events are handled. The read and the
-// lookups are sent once and end websocketOpenOrderReadTimeout after the read begins, or with the connection's session,
-// as order events wait for them; the held events are then handled without what they did not return. The manager waits
-// for the read before starting another session, so the held events are relayed before that session's. The read starts
-// the connection's totals although the connection closes first, and within the session a held event that a connection
-// dialled since has taken its order past is dropped (perpetualOrderRelay)
+// wsReadOpenOrderFees reads the open orders of a perpetual account connection's account once the connection is up, of
+// each asset it streams in one read, so the fee totals of the orders placed before it start from the fees each had paid
+// rather than from the first fill it streams. The connection's order events are held until the read ends and then
+// handled in turn, so their fills add to the totals the read starts, while its other frames, heartbeats included, are
+// handled as they arrive. A held fill of an order the read did not list, such as one that closed while the read was in
+// flight, would start a total without the fills before the connection came up, so that order is looked up before its
+// events are handled. The read and the lookups are sent once and end websocketOpenOrderReadTimeout after the read
+// begins, or with the connection's session, as order events wait for them; the held events are then handled without
+// what they did not return. The manager waits for the read before starting another session, so the held events are
+// relayed before that session's. The read starts the connection's totals although the connection closes first, and
+// within the session a held event that a connection dialled since has taken its order past is dropped
+// (perpetualOrderRelay)
 func (e *Exchange) wsReadOpenOrderFees(ctx context.Context, state *websocketConnection) {
 	// The read outlives the connection attempt, whose context ends with it, and ends with the session instead
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -367,7 +422,7 @@ func (e *Exchange) wsReadOpenOrderFees(ctx context.Context, state *websocketConn
 			}
 		}()
 		settled := make(map[string]bool)
-		orders, err := e.GetActiveOrders(readCtx, &order.MultiOrderRequest{AssetType: state.account, Side: order.AnySide, Type: order.AnyType})
+		orders, err := e.activeOrders(readCtx, state.account, nil, wsProductAssets(state.account)...)
 		if err != nil {
 			log.Errorf(log.WebsocketMgr, "%s %s open order fee read failed: %v", e.Name, state.account, err)
 		}
@@ -466,9 +521,10 @@ func (e *Exchange) wsAccountConnections(a asset.Item, creds *accounts.Credential
 	s := &e.wsState
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	product := wsProduct(a)
 	var states []*websocketConnection
 	for conn, state := range s.connections {
-		if state.account == a && state.credentials.Equal(creds) && wsIsConnected(conn) {
+		if state.account == product && state.credentials.Equal(creds) && wsIsConnected(conn) {
 			states = append(states, state)
 		}
 	}

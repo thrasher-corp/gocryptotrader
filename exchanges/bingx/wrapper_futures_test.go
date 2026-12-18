@@ -29,13 +29,13 @@ import (
 )
 
 // wrapperPerpetualAssets are the perpetual assets BingX offers
-var wrapperPerpetualAssets = []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures}
+var wrapperPerpetualAssets = []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures}
 
 // wrapperLiveMarginType returns the margin type of a perpetual asset's live test pair
 func wrapperLiveMarginType(t *testing.T, ex *Exchange, a asset.Item) margin.Type {
 	t.Helper()
 	var mt MarginType
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		resp, err := ex.GetSwapMarginType(t.Context(), assetToTradablePairMap[a])
 		require.NoError(t, err, "GetSwapMarginType must not error")
 		mt = resp.MarginType
@@ -99,6 +99,20 @@ func TestGetFuturesContractDetails(t *testing.T) {
 			LatestRate:         fundingrate.Rate{Time: wrapperNextFundingTime.Add(-8 * time.Hour)},
 		}, c, "GetFuturesContractDetails should convert the USDT-M contract")
 	})
+	t.Run(asset.USDCMarginedFutures.String(), func(t *testing.T) {
+		t.Parallel()
+		contracts, err := ex.GetFuturesContractDetails(t.Context(), asset.USDCMarginedFutures)
+		require.NoError(t, err, "GetFuturesContractDetails must not error")
+		if mockTests {
+			// The recorded USDT-M Perp Futures contracts are all USDT-settled
+			assert.Empty(t, contracts, "GetFuturesContractDetails should leave USDT-settled contracts out of USDC-M")
+			return
+		}
+		require.NotEmpty(t, contracts, "GetFuturesContractDetails must return contracts")
+		for i := range contracts {
+			assert.Equalf(t, currency.USDC, contracts[i].SettlementCurrency, "GetFuturesContractDetails should return USDC-settled contracts alone, not %s", contracts[i].Name)
+		}
+	})
 	t.Run(asset.CoinMarginedFutures.String(), func(t *testing.T) {
 		t.Parallel()
 		contracts, err := ex.GetFuturesContractDetails(t.Context(), asset.CoinMarginedFutures)
@@ -129,16 +143,45 @@ func TestGetFuturesContractDetails(t *testing.T) {
 		assert.True(t, contracts[1].LatestRate.Rate.IsZero(), "GetFuturesContractDetails should leave out the rate of a contract without one")
 	})
 
+	t.Run("USDT- and USDC-settled contracts", func(t *testing.T) {
+		t.Parallel()
+		contracts := `{"code":0,"data":[{"symbol":"BTC-USDT","status":1,"currency":"USDT"},{"symbol":"BTC-USDC","status":1,"currency":"USDC"}]}`
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/quote/contracts":    {contracts, contracts},
+			"GET /openApi/swap/v2/quote/premiumIndex": {`{"code":0,"data":[]}`, `{"code":0,"data":[]}`},
+		})
+		for a, exp := range map[asset.Item]struct {
+			name       string
+			settlement currency.Code
+		}{
+			asset.USDTMarginedFutures: {"BTC-USDT", currency.USDT},
+			asset.USDCMarginedFutures: {"BTC-USDC", currency.USDC},
+		} {
+			// Serial, as the cases share one test server
+			t.Run(a.String(), func(t *testing.T) {
+				contracts, err := ex.GetFuturesContractDetails(t.Context(), a)
+				require.NoErrorf(t, err, "GetFuturesContractDetails must not error for %s", a)
+				require.Lenf(t, contracts, 1, "GetFuturesContractDetails must return the %s contract alone", a)
+				assert.Equalf(t, exp.name, contracts[0].Name.String(), "GetFuturesContractDetails should return the %s contract as %s", exp.name, a)
+				assert.Equalf(t, a, contracts[0].Asset, "GetFuturesContractDetails should return the %s contract as %s", exp.name, a)
+				assert.Equalf(t, exp.settlement, contracts[0].SettlementCurrency, "GetFuturesContractDetails should settle the %s contract in %s", exp.name, exp.settlement)
+			})
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/quote/contracts":      {`{"code":100500,"msg":"busy"}`, `{"code":0,"data":[{"symbol":"NODASH"}]}`, `{"code":0,"data":[]}`},
-			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`},
+			"GET /openApi/swap/v2/quote/contracts": {
+				`{"code":100500,"msg":"busy"}`, `{"code":0,"data":[{"symbol":"NODASH"}]}`, `{"code":0,"data":[]}`,
+				`{"code":100500,"msg":"busy"}`, `{"code":0,"data":[{"symbol":"NODASH"}]}`, `{"code":0,"data":[]}`,
+			},
+			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`, `{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`},
 			"GET /openApi/cswap/v1/market/contracts":    {`{"code":100500,"msg":"busy"}`, `{"code":0,"data":[{"symbol":"NODASH"}]}`, `{"code":0,"data":[]}`},
 			"GET /openApi/cswap/v1/market/premiumIndex": {`{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`},
 		})
 		// Serial, as the cases share one test server
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
 				_, err := ex.GetFuturesContractDetails(t.Context(), a)
 				assert.ErrorIsf(t, err, errAPIResponse, "GetFuturesContractDetails should return the %s contracts request's error", a)
@@ -188,7 +231,7 @@ func TestSwapFundingPeriodStart(t *testing.T) {
 
 func TestIsPerpetualFutureCurrency(t *testing.T) {
 	t.Parallel()
-	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		t.Run(a.String(), func(t *testing.T) {
 			t.Parallel()
 			isPerpetual, err := e.IsPerpetualFutureCurrency(a, currency.NewBTCUSDT())
@@ -207,11 +250,16 @@ func TestIsPerpetualFutureCurrency(t *testing.T) {
 
 func TestGetCollateralCurrencyForContract(t *testing.T) {
 	t.Parallel()
-	code, a, err := e.GetCollateralCurrencyForContract(asset.USDTMarginedFutures, currency.NewPair(currency.BTC, currency.USDC))
-	require.NoError(t, err, "GetCollateralCurrencyForContract must not error")
-	assert.Equal(t, currency.USDC, code, "GetCollateralCurrencyForContract should margin a USDT-M contract in its settlement currency")
-	assert.Equal(t, asset.USDTMarginedFutures, a, "GetCollateralCurrencyForContract should hold the collateral in the USDT-M account")
-	_, _, err = e.GetCollateralCurrencyForContract(asset.Spot, currency.NewBTCUSDT())
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
+		t.Run("USDC-settled contract as "+a.String(), func(t *testing.T) {
+			t.Parallel()
+			code, held, err := e.GetCollateralCurrencyForContract(a, currency.NewPair(currency.BTC, currency.USDC))
+			require.NoError(t, err, "GetCollateralCurrencyForContract must not error")
+			assert.Equal(t, currency.USDC, code, "GetCollateralCurrencyForContract should margin the contract in its settlement currency")
+			assert.Equal(t, asset.USDCMarginedFutures, held, "GetCollateralCurrencyForContract should hold the collateral as USDC-M, where the USDC balance is")
+		})
+	}
+	_, _, err := e.GetCollateralCurrencyForContract(asset.Spot, currency.NewBTCUSDT())
 	assert.ErrorIs(t, err, futures.ErrNotFuturesAsset, "GetCollateralCurrencyForContract should reject a spot pair")
 }
 
@@ -221,6 +269,13 @@ func TestGetCurrencyForRealisedPNL(t *testing.T) {
 	require.NoError(t, err, "GetCurrencyForRealisedPNL must not error")
 	assert.Equal(t, currency.ETH, code, "GetCurrencyForRealisedPNL should pay a coin-M contract's profit in its base coin")
 	assert.Equal(t, asset.CoinMarginedFutures, a, "GetCurrencyForRealisedPNL should pay into the coin-M account")
+	t.Run("USDC-settled contract as USDT-M", func(t *testing.T) {
+		t.Parallel()
+		code, a, err := e.GetCurrencyForRealisedPNL(asset.USDTMarginedFutures, currency.NewPair(currency.BTC, currency.USDC))
+		require.NoError(t, err, "GetCurrencyForRealisedPNL must not error")
+		assert.Equal(t, currency.USDC, code, "GetCurrencyForRealisedPNL should pay the contract's profit in its settlement currency")
+		assert.Equal(t, asset.USDCMarginedFutures, a, "GetCurrencyForRealisedPNL should pay into USDC-M, where the USDC balance is")
+	})
 	_, _, err = e.GetCurrencyForRealisedPNL(asset.Futures, currency.NewBTCUSDT())
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "GetCurrencyForRealisedPNL should reject an unsupported asset")
 }
@@ -228,20 +283,25 @@ func TestGetCurrencyForRealisedPNL(t *testing.T) {
 func TestContractSettlement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		a    asset.Item
-		pair currency.Pair
-		exp  currency.Code
+		a       asset.Item
+		pair    currency.Pair
+		exp     currency.Code
+		account asset.Item
 	}{
-		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), currency.USDT},
-		{asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDC), currency.USDC},
-		{asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter), currency.BTC},
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), currency.USDT, asset.USDTMarginedFutures},
+		{asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDC), currency.USDC, asset.USDCMarginedFutures},
+		{asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC), currency.USDC, asset.USDCMarginedFutures},
+		{asset.USDCMarginedFutures, currency.NewBTCUSDT(), currency.USDT, asset.USDTMarginedFutures},
+		{asset.USDTMarginedFutures, currency.NewPairWithDelimiter("btc", "usdc", currency.DashDelimiter), currency.NewCode("usdc"), asset.USDCMarginedFutures},
+		{asset.USDCMarginedFutures, currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), currency.NewCode("usdt"), asset.USDTMarginedFutures},
+		{asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter), currency.BTC, asset.CoinMarginedFutures},
 	} {
 		t.Run(tc.a.String()+" "+tc.pair.String(), func(t *testing.T) {
 			t.Parallel()
 			code, a, err := contractSettlement(tc.a, tc.pair)
 			require.NoErrorf(t, err, "contractSettlement must not error for %s %s", tc.a, tc.pair)
 			assert.Equalf(t, tc.exp, code, "contractSettlement should settle %s %s in %s", tc.a, tc.pair, tc.exp)
-			assert.Equalf(t, tc.a, a, "contractSettlement should settle %s into its own account", tc.a)
+			assert.Equalf(t, tc.account, a, "contractSettlement should settle %s %s into %s, where its balance is", tc.a, tc.pair, tc.account)
 		})
 	}
 	_, _, err := contractSettlement(asset.USDTMarginedFutures, currency.EMPTYPAIR)
@@ -260,14 +320,16 @@ func TestGetLatestFundingRates(t *testing.T) {
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetLatestFundingRates must reject an unsupported asset")
 
 	ex := newWrapperTestExchange(t)
+	usdcNextFundingTime := time.UnixMilli(1797552000000)
 	for _, tc := range []struct {
-		a           asset.Item
-		periodStart time.Time
-		rate        string
+		a                 asset.Item
+		periodStart, next time.Time
+		rate              string
 	}{
-		{asset.USDTMarginedFutures, wrapperNextFundingTime.Add(-8 * time.Hour), "0.000056"},
+		{asset.USDTMarginedFutures, wrapperNextFundingTime.Add(-8 * time.Hour), wrapperNextFundingTime, "0.000056"},
+		{asset.USDCMarginedFutures, usdcNextFundingTime.Add(-8 * time.Hour), usdcNextFundingTime, "0.000069"},
 		// Coin-M reports no funding interval, so the period's start is unknown
-		{asset.CoinMarginedFutures, time.Time{}, "0.0001"},
+		{asset.CoinMarginedFutures, time.Time{}, wrapperNextFundingTime, "0.0001"},
 	} {
 		t.Run(tc.a.String(), func(t *testing.T) {
 			t.Parallel()
@@ -288,8 +350,8 @@ func TestGetLatestFundingRates(t *testing.T) {
 				Asset:                 tc.a,
 				Pair:                  pair,
 				LatestRate:            fundingrate.Rate{Time: tc.periodStart},
-				PredictedUpcomingRate: fundingrate.Rate{Time: wrapperNextFundingTime},
-				TimeOfNextRate:        wrapperNextFundingTime,
+				PredictedUpcomingRate: fundingrate.Rate{Time: tc.next},
+				TimeOfNextRate:        tc.next,
 			}, r, "GetLatestFundingRates should date the latest rate by its period and the predicted rate by the next funding time")
 		})
 	}
@@ -297,8 +359,10 @@ func TestGetLatestFundingRates(t *testing.T) {
 	t.Run("every enabled pair", func(t *testing.T) {
 		t.Parallel()
 		for a, expSymbols := range map[asset.Item][]string{
-			// Only BTC-USDT is enabled among the recorded USDT-M rates, and no recorded coin-M rate is enabled
+			// Only BTC-USDT is enabled among the recorded USDT-M Perp Futures rates, which are all USDT-settled, and no
+			// recorded coin-M rate is enabled
 			asset.USDTMarginedFutures: {"BTC-USDT"},
+			asset.USDCMarginedFutures: {},
 			asset.CoinMarginedFutures: {},
 		} {
 			t.Run(a.String(), func(t *testing.T) {
@@ -322,11 +386,11 @@ func TestGetLatestFundingRates(t *testing.T) {
 	t.Run("request errors", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":100500,"msg":"busy"}`},
+			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":100500,"msg":"busy"}`, `{"code":100500,"msg":"busy"}`},
 			"GET /openApi/cswap/v1/market/premiumIndex": {`{"code":100500,"msg":"busy"}`},
 		})
 		// Serial, as the cases share one test server
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
 				_, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: a})
 				assert.ErrorIsf(t, err, errAPIResponse, "GetLatestFundingRates should return the %s request's error", a)
@@ -337,12 +401,12 @@ func TestGetLatestFundingRates(t *testing.T) {
 	t.Run("pairs never loaded", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":0,"data":[{"symbol":"BTC-USDT","lastFundingRate":"0.0001"}]}`},
+			"GET /openApi/swap/v2/quote/premiumIndex":   {`{"code":0,"data":[{"symbol":"BTC-USDT","lastFundingRate":"0.0001"}]}`, `{"code":0,"data":[{"symbol":"BTC-USDC","lastFundingRate":"0.0001"}]}`},
 			"GET /openApi/cswap/v1/market/premiumIndex": {`{"code":0,"data":[{"symbol":"BTC-USD","lastFundingRate":"0.0001"}]}`},
 		})
 		ex.CurrencyPairs = currency.PairsManager{}
 		// Serial, as the cases share one test server
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
 				_, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: a})
 				assert.ErrorContainsf(t, err, "pair matcher is nil", "GetLatestFundingRates should return the %s pair lookup's error", a)
@@ -458,17 +522,21 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			t.Skip("the recorded rates are a past window; the live case fetches the latest")
 		}
 		ex := newWrapperTestExchange(t)
-		pair := assetToTradablePairMap[asset.USDTMarginedFutures]
 		end := time.Now().UTC().Truncate(time.Hour)
 		start := end.Add(-72 * time.Hour)
-		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: pair, StartDate: start, EndDate: end})
-		require.NoError(t, err, "GetHistoricalFundingRates must not error")
-		require.NotEmpty(t, rates.FundingRates, "GetHistoricalFundingRates must return the range's rates")
-		assert.True(t, slices.IsSortedFunc(rates.FundingRates, func(a, b fundingrate.Rate) int { return a.Time.Compare(b.Time) }), "GetHistoricalFundingRates should return the rates in ascending time")
-		for i := range rates.FundingRates {
-			assert.WithinRangef(t, rates.FundingRates[i].Time, start, end, "GetHistoricalFundingRates should return rate %d within the range", i)
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: a, Pair: assetToTradablePairMap[a], StartDate: start, EndDate: end})
+				require.NoErrorf(t, err, "GetHistoricalFundingRates must not error for %s", a)
+				require.NotEmptyf(t, rates.FundingRates, "GetHistoricalFundingRates must return the range's %s rates", a)
+				assert.Truef(t, slices.IsSortedFunc(rates.FundingRates, func(a, b fundingrate.Rate) int { return a.Time.Compare(b.Time) }), "GetHistoricalFundingRates should return the %s rates in ascending time", a)
+				for i := range rates.FundingRates {
+					assert.WithinRangef(t, rates.FundingRates[i].Time, start, end, "GetHistoricalFundingRates should return %s rate %d within the range", a, i)
+				}
+				assert.Falsef(t, rates.LatestRate.Time.IsZero(), "GetHistoricalFundingRates should report the latest %s rate", a)
+			})
 		}
-		assert.False(t, rates.LatestRate.Time.IsZero(), "GetHistoricalFundingRates should report the latest rate")
 	})
 
 	start := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
@@ -476,24 +544,33 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	premium := `{"code":0,"data":{"symbol":"BTC-USDT","lastFundingRate":"0.0002","nextFundingTime":` + wrapperMilliseconds(end.Add(8*time.Hour)) + `,"fundingIntervalHours":8}}`
 	t.Run("payments", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(start.Add(8*time.Hour), start.Add(16*time.Hour), end), wrapperFundingRatePage()},
-			"GET /openApi/swap/v2/quote/premiumIndex": {premium},
-			"GET /openApi/swap/v2/user/income": {`{"code":0,"data":[
-				{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"-0.5","asset":"USDT","time":` + wrapperMilliseconds(start.Add(8*time.Hour+time.Second)) + `},
-				{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"0.25","asset":"USDT","time":` + wrapperMilliseconds(start.Add(16*time.Hour)) + `},
-				{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"9","asset":"USDT","time":` + wrapperMilliseconds(start.Add(20*time.Hour)) + `}]}`},
-		})
-		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: start, EndDate: end, IncludePayments: true})
-		require.NoError(t, err, "GetHistoricalFundingRates must not error")
-		require.Len(t, rates.FundingRates, 3, "GetHistoricalFundingRates must return every rate in the range")
-		assert.Equal(t, []string{"-0.5", "0.25", "0"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.FundingRates[1].Payment, rates.FundingRates[2].Payment), "GetHistoricalFundingRates should add each fee to the rate it was paid at, leaving out fees half an interval from every rate")
-		assert.Equal(t, "-0.25", rates.PaymentSum.String(), "GetHistoricalFundingRates should sum the fees paid at the rates")
-		assert.Equal(t, currency.USDT, rates.PaymentCurrency, "GetHistoricalFundingRates should report payments in the settlement currency")
-		assert.True(t, rates.PredictedUpcomingRate.Time.IsZero(), "GetHistoricalFundingRates should leave out a predicted rate not requested")
-		got := requests()
-		require.Len(t, got, 4, "GetHistoricalFundingRates must request the rates back to the range's start, the current rate and the payments")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "currency": {"USDT"}, "incomeType": {"FUNDING_FEE"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(end)}, "limit": {"1000"}}, got[3].params, "GetHistoricalFundingRates should request the range's funding fees")
+		for a, pair := range map[asset.Item]currency.Pair{
+			asset.USDTMarginedFutures: currency.NewBTCUSDT(),
+			asset.USDCMarginedFutures: currency.NewPair(currency.BTC, currency.USDC),
+		} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				symbol, settlement := pair.Base.String()+"-"+pair.Quote.String(), pair.Quote.String()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/quote/fundingRate":  {strings.ReplaceAll(wrapperFundingRatePage(start.Add(8*time.Hour), start.Add(16*time.Hour), end), "BTC-USDT", symbol), wrapperFundingRatePage()},
+					"GET /openApi/swap/v2/quote/premiumIndex": {strings.ReplaceAll(premium, "BTC-USDT", symbol)},
+					"GET /openApi/swap/v2/user/income": {`{"code":0,"data":[
+						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"-0.5","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(8*time.Hour+time.Second)) + `},
+						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"0.25","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(16*time.Hour)) + `},
+						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"9","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(20*time.Hour)) + `}]}`},
+				})
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: a, Pair: pair, StartDate: start, EndDate: end, IncludePayments: true})
+				require.NoError(t, err, "GetHistoricalFundingRates must not error")
+				require.Len(t, rates.FundingRates, 3, "GetHistoricalFundingRates must return every rate in the range")
+				assert.Equal(t, []string{"-0.5", "0.25", "0"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.FundingRates[1].Payment, rates.FundingRates[2].Payment), "GetHistoricalFundingRates should add each fee to the rate it was paid at, leaving out fees half an interval from every rate")
+				assert.Equal(t, "-0.25", rates.PaymentSum.String(), "GetHistoricalFundingRates should sum the fees paid at the rates")
+				assert.Equal(t, pair.Quote, rates.PaymentCurrency, "GetHistoricalFundingRates should report payments in the settlement currency")
+				assert.True(t, rates.PredictedUpcomingRate.Time.IsZero(), "GetHistoricalFundingRates should leave out a predicted rate not requested")
+				got := requests()
+				require.Len(t, got, 4, "GetHistoricalFundingRates must request the rates back to the range's start, the current rate and the payments")
+				assert.Equal(t, url.Values{"symbol": {symbol}, "currency": {settlement}, "incomeType": {"FUNDING_FEE"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(end)}, "limit": {"1000"}}, got[3].params, "GetHistoricalFundingRates should request the range's funding fees in the settlement currency")
+			})
+		}
 	})
 
 	t.Run("payments by funding interval", func(t *testing.T) {
@@ -698,6 +775,7 @@ func TestGetOpenInterest(t *testing.T) {
 	t.Parallel()
 	btcUSD := currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 	usdtMargined := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDT.Item, Asset: asset.USDTMarginedFutures}
+	usdcMargined := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDC.Item, Asset: asset.USDCMarginedFutures}
 	coinMargined := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.CoinMarginedFutures}
 	_, err := e.GetOpenInterest(t.Context(), usdtMargined, key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDT.Item, Asset: asset.Spot})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOpenInterest must reject an unsupported asset")
@@ -706,21 +784,23 @@ func TestGetOpenInterest(t *testing.T) {
 	t.Run("pairs", func(t *testing.T) {
 		t.Parallel()
 		// Copies, as live tests replace them while the other subtests read them
-		usdtMargined, coinMargined := usdtMargined, coinMargined
+		usdtMargined, usdcMargined, coinMargined := usdtMargined, usdcMargined, coinMargined
 		if !mockTests {
 			usdtMargined = key.PairAsset{Base: usdtMarginedTradablePair.Base.Item, Quote: usdtMarginedTradablePair.Quote.Item, Asset: asset.USDTMarginedFutures}
+			usdcMargined = key.PairAsset{Base: usdcMarginedTradablePair.Base.Item, Quote: usdcMarginedTradablePair.Quote.Item, Asset: asset.USDCMarginedFutures}
 			coinMargined = key.PairAsset{Base: coinMarginedTradablePair.Base.Item, Quote: coinMarginedTradablePair.Quote.Item, Asset: asset.CoinMarginedFutures}
 		}
-		resp, err := ex.GetOpenInterest(t.Context(), usdtMargined, coinMargined)
+		resp, err := ex.GetOpenInterest(t.Context(), usdtMargined, usdcMargined, coinMargined)
 		require.NoError(t, err, "GetOpenInterest must not error")
-		require.Len(t, resp, 2, "GetOpenInterest must return each pair's open interest")
+		require.Len(t, resp, 3, "GetOpenInterest must return each pair's open interest")
 		if !mockTests || ex.HTTPRecording {
 			return
 		}
 		assert.Equal(t, []futures.OpenInterest{
 			{Key: key.NewExchangeAssetPair(ex.Name, asset.USDTMarginedFutures, usdtMargined.Pair()), OpenInterest: 634048539.6},
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.USDCMarginedFutures, usdcMargined.Pair()), OpenInterest: 2943068.2},
 			{Key: key.NewExchangeAssetPair(ex.Name, asset.CoinMarginedFutures, btcUSD), OpenInterest: 698.8058},
-		}, resp, "GetOpenInterest should return the USDT-M value and the coin-M base coin amount")
+		}, resp, "GetOpenInterest should return the USDT-M and USDC-M values and the coin-M base coin amount")
 	})
 	t.Run("enabled pairs", func(t *testing.T) {
 		t.Parallel()
@@ -759,18 +839,42 @@ func TestGetOpenInterest(t *testing.T) {
 		assert.ErrorIs(t, err, errAPIResponse, "GetOpenInterest should return a USDT-M request's error")
 	})
 
-	t.Run("disabled asset", func(t *testing.T) {
+	t.Run("futures asset refused before any request", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/cswap/v1/market/openInterest": {`{"code":0,"data":[{"symbol":"BTC-USD","openInterest":"698.8058"}]}`},
-		})
-		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.USDTMarginedFutures, false), "SetAssetEnabled must not error")
-		resp, err := ex.GetOpenInterest(t.Context())
-		require.NoError(t, err, "GetOpenInterest must not error with a futures asset disabled")
-		assert.Equal(t, []futures.OpenInterest{{Key: key.NewExchangeAssetPair(ex.Name, asset.CoinMarginedFutures, btcUSD), OpenInterest: 698.8058}}, resp, "GetOpenInterest should return the enabled asset's enabled pairs alone")
-		got := requests()
-		require.Len(t, got, 1, "GetOpenInterest must request the enabled asset's pair alone")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USD"}}, got[0].params, "GetOpenInterest should request the enabled coin-M pair")
+		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/cswap/v1/market/openInterest": {`{"code":0,"data":[{"symbol":"BTC-USD","openInterest":"698.8058"}]}`}})
+		_, err := ex.GetOpenInterest(t.Context(), coinMargined, key.PairAsset{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.Futures})
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "GetOpenInterest should reject a futures asset BingX lists no contracts under")
+		assert.Empty(t, requests(), "GetOpenInterest should send nothing for a list holding an asset it rejects")
+	})
+
+	t.Run("disabled assets", func(t *testing.T) {
+		t.Parallel()
+		btcUSDC := currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
+		for _, tc := range []struct {
+			enabled asset.Item
+			pair    currency.Pair
+			routes  map[string][]string
+		}{
+			{asset.CoinMarginedFutures, btcUSD, map[string][]string{"GET /openApi/cswap/v1/market/openInterest": {`{"code":0,"data":[{"symbol":"BTC-USD","openInterest":"698.8058"}]}`}}},
+			{asset.USDCMarginedFutures, btcUSDC, map[string][]string{"GET /openApi/swap/v2/quote/openInterest": {`{"code":0,"msg":"","data":{"openInterest":"2943068.2","symbol":"BTC-USDC","time":1797550362922}}`}}},
+		} {
+			t.Run(tc.enabled.String()+" enabled", func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, tc.routes)
+				for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
+					if a != tc.enabled {
+						require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+					}
+				}
+				resp, err := ex.GetOpenInterest(t.Context())
+				require.NoError(t, err, "GetOpenInterest must not error with futures assets disabled")
+				require.Len(t, resp, 1, "GetOpenInterest must return the enabled asset's enabled pair alone")
+				assert.Equal(t, key.NewExchangeAssetPair(ex.Name, tc.enabled, tc.pair), resp[0].Key, "GetOpenInterest should return the enabled asset's enabled pair alone")
+				got := requests()
+				require.Len(t, got, 1, "GetOpenInterest must request the enabled asset's pair alone")
+				assert.Equalf(t, url.Values{"symbol": {tc.pair.String()}}, got[0].params, "GetOpenInterest should request the enabled %s pair", tc.enabled)
+			})
+		}
 	})
 
 	t.Run("pair store missing", func(t *testing.T) {
@@ -803,6 +907,8 @@ func TestLeveragePositionSides(t *testing.T) { //nolint:tparallel // The cases r
 		{"USDT-M hedge sell", hedge, asset.USDTMarginedFutures, order.Sell, []PositionSide{PositionSideShort}},
 		{"USDT-M hedge without a direction", hedge, asset.USDTMarginedFutures, order.UnknownSide, []PositionSide{PositionSideLong, PositionSideShort}},
 		{"USDT-M one-way long", oneWay, asset.USDTMarginedFutures, order.Long, []PositionSide{PositionSideBoth}},
+		{"USDC-M hedge short", hedge, asset.USDCMarginedFutures, order.Short, []PositionSide{PositionSideShort}},
+		{"USDC-M one-way short", oneWay, asset.USDCMarginedFutures, order.Short, []PositionSide{PositionSideBoth}},
 		{"coin-M any side", oneWay, asset.CoinMarginedFutures, order.AnySide, []PositionSide{PositionSideLong, PositionSideShort}},
 		{"coin-M short", oneWay, asset.CoinMarginedFutures, order.Short, []PositionSide{PositionSideShort}},
 	} {
@@ -875,22 +981,44 @@ func TestSetLeverage(t *testing.T) {
 		assert.ErrorIs(t, failing.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, 3, order.Long), errAPIResponse, "SetLeverage should return the position mode lookup's error")
 	})
 
+	t.Run("USDC-M in the position mode USDT-M shares", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v1/positionSide/dual": {wrapperOneWayModeReply},
+			"POST /openApi/swap/v2/trade/leverage":   {`{"code":0,"data":{"leverage":3,"symbol":"BTC-USDT"}}`, `{"code":0,"data":{"leverage":3,"symbol":"BTC-USDC"}}`},
+		})
+		require.NoError(t, ex.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, 3, order.Long), "SetLeverage must not error")
+		require.NoError(t, ex.SetLeverage(t.Context(), asset.USDCMarginedFutures, testUSDCMarginedPair, margin.Multi, 3, order.Short), "SetLeverage must not error for USDC-M")
+		got := requests()
+		require.Len(t, got, 3, "SetLeverage must look the mode up once for both assets")
+		assert.Equal(t, "/openApi/swap/v2/trade/leverage", got[2].path, "SetLeverage should set USDC-M leverage through the USDT-M Perp Futures API")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}, "side": {"BOTH"}, "leverage": {"3"}}, got[2].params, "SetLeverage should set USDC-M leverage on BOTH in the position mode USDT-M shares")
+	})
+
 	t.Run("position mode rejection", func(t *testing.T) {
 		t.Parallel()
 		rejection := `{"code":109400,"msg":"In the one-way mode, the 'PositionSide' field can only be set to BOTH."}`
-		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v1/positionSide/dual": {wrapperHedgeModeReply, wrapperOneWayModeReply, wrapperOneWayModeReply},
-			"POST /openApi/swap/v2/trade/leverage":   {rejection, `{"code":0,"data":{"leverage":3,"symbol":"BTC-USDT"}}`, rejection, rejection, `{"code":101204,"msg":"leverage too high"}`},
-		})
-		require.NoError(t, ex.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, 3, order.Long), "SetLeverage must not error")
-		got := requests()
-		require.Len(t, got, 4, "SetLeverage must look the mode up again and set the leverage once more")
-		assert.Equal(t, "LONG", got[1].params.Get("side"), "SetLeverage should first set the leverage for the cached hedge mode")
-		assert.Equal(t, "BOTH", got[3].params.Get("side"), "SetLeverage should set the leverage again for the mode looked up")
-		assert.ErrorIs(t, ex.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, 3, order.Long), errAPIResponse, "SetLeverage should return a second refusal")
-		assert.Len(t, requests(), 7, "SetLeverage should set the leverage twice at most")
-		assert.ErrorIs(t, ex.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, 3, order.Long), errAPIResponse, "SetLeverage should return another refusal")
-		assert.Len(t, requests(), 8, "SetLeverage should not set the leverage again after a refusal for another reason")
+		for a, pair := range map[asset.Item]currency.Pair{
+			asset.USDTMarginedFutures: currency.NewBTCUSDT(),
+			asset.USDCMarginedFutures: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter),
+		} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v1/positionSide/dual": {wrapperHedgeModeReply, wrapperOneWayModeReply, wrapperOneWayModeReply},
+					"POST /openApi/swap/v2/trade/leverage":   {rejection, `{"code":0,"data":{"leverage":3,"symbol":"` + pair.String() + `"}}`, rejection, rejection, `{"code":101204,"msg":"leverage too high"}`},
+				})
+				require.NoError(t, ex.SetLeverage(t.Context(), a, pair, margin.Multi, 3, order.Long), "SetLeverage must not error")
+				got := requests()
+				require.Len(t, got, 4, "SetLeverage must look the mode up again and set the leverage once more")
+				assert.Equal(t, "LONG", got[1].params.Get("side"), "SetLeverage should first set the leverage for the cached hedge mode")
+				assert.Equal(t, "BOTH", got[3].params.Get("side"), "SetLeverage should set the leverage again for the mode looked up")
+				assert.ErrorIs(t, ex.SetLeverage(t.Context(), a, pair, margin.Multi, 3, order.Long), errAPIResponse, "SetLeverage should return a second refusal")
+				assert.Len(t, requests(), 7, "SetLeverage should set the leverage twice at most")
+				assert.ErrorIs(t, ex.SetLeverage(t.Context(), a, pair, margin.Multi, 3, order.Long), errAPIResponse, "SetLeverage should return another refusal")
+				assert.Len(t, requests(), 8, "SetLeverage should not set the leverage again after a refusal for another reason")
+			})
+		}
 	})
 
 	t.Run("credentials changing during the change", func(t *testing.T) {
@@ -908,6 +1036,14 @@ func TestSetLeverage(t *testing.T) {
 				routes: map[string][]string{
 					"GET /openApi/swap/v1/positionSide/dual": {wrapperCredentialsChange + wrapperHedgeModeReply, wrapperOneWayModeReply},
 					"POST /openApi/swap/v2/trade/leverage":   {wrapperCredentialsChange + rejection, `{"code":0,"data":{"leverage":3,"symbol":"BTC-USDT"}}`},
+				},
+				requests: 4,
+			},
+			{
+				name: "USDC-M", a: asset.USDCMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter),
+				routes: map[string][]string{
+					"GET /openApi/swap/v1/positionSide/dual": {wrapperCredentialsChange + wrapperHedgeModeReply, wrapperOneWayModeReply},
+					"POST /openApi/swap/v2/trade/leverage":   {wrapperCredentialsChange + rejection, `{"code":0,"data":{"leverage":3,"symbol":"BTC-USDC"}}`},
 				},
 				requests: 4,
 			},
@@ -961,6 +1097,20 @@ func TestSetPerpetualLeverage(t *testing.T) {
 	assert.ErrorIs(t, ex.setPerpetualLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), 4, order.Short), errAPIResponse, "setPerpetualLeverage should return the request's error")
 	failing, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v1/positionSide/dual": {`{"code":100500,"msg":"busy"}`}})
 	assert.ErrorIs(t, failing.setPerpetualLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), 4, order.Short), errAPIResponse, "setPerpetualLeverage should return the position mode lookup's error")
+
+	t.Run("USDC-M in the position mode USDT-M shares", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v1/positionSide/dual": {wrapperHedgeModeReply},
+			"POST /openApi/swap/v2/trade/leverage":   {`{"code":0,"data":{"leverage":4,"symbol":"BTC-USDT"}}`, `{"code":0,"data":{"leverage":4,"symbol":"BTC-USDC"}}`},
+		})
+		require.NoError(t, ex.setPerpetualLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), 4, order.Short), "setPerpetualLeverage must not error")
+		require.NoError(t, ex.setPerpetualLeverage(t.Context(), asset.USDCMarginedFutures, testUSDCMarginedPair, 4, order.Long), "setPerpetualLeverage must not error for USDC-M")
+		got := requests()
+		require.Len(t, got, 3, "setPerpetualLeverage must look the USDT-M Perp Futures mode up once for both assets")
+		assert.Equal(t, "/openApi/swap/v2/trade/leverage", got[2].path, "setPerpetualLeverage should set USDC-M leverage through the USDT-M Perp Futures API")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}, "side": {"LONG"}, "leverage": {"4"}}, got[2].params, "setPerpetualLeverage should set the long side's USDC-M leverage in the hedge mode USDT-M shares")
+	})
 }
 
 func TestGetLeverage(t *testing.T) {
@@ -975,7 +1125,7 @@ func TestGetLeverage(t *testing.T) {
 		ex := newWrapperTestExchange(t)
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
 		if !mockTests {
-			for a, p := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: usdtMarginedTradablePair, asset.CoinMarginedFutures: coinMarginedTradablePair} {
+			for a, p := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: usdtMarginedTradablePair, asset.USDCMarginedFutures: usdcMarginedTradablePair, asset.CoinMarginedFutures: coinMarginedTradablePair} {
 				t.Run(a.String(), func(t *testing.T) {
 					t.Parallel()
 					leverage, err := ex.GetLeverage(t.Context(), a, p, margin.Multi, order.Long)
@@ -1007,14 +1157,27 @@ func TestGetLeverage(t *testing.T) {
 		}
 	})
 
+	t.Run(asset.USDCMarginedFutures.String(), func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/trade/leverage": {`{"code":0,"data":{"longLeverage":6,"shortLeverage":7}}`},
+		})
+		leverage, err := ex.GetLeverage(t.Context(), asset.USDCMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter), margin.Multi, order.Short)
+		require.NoError(t, err, "GetLeverage must not error")
+		assert.Equal(t, 7.0, leverage, "GetLeverage should return the short side's USDC-M leverage")
+		got := requests()
+		require.Len(t, got, 1, "GetLeverage must request the leverage once")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}}, got[0].params, "GetLeverage should request the USDC-M symbol's leverage")
+	})
+
 	t.Run("request errors", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/trade/leverage":  {`{"code":100500,"msg":"busy"}`},
+			"GET /openApi/swap/v2/trade/leverage":  {`{"code":100500,"msg":"busy"}`, `{"code":100500,"msg":"busy"}`},
 			"GET /openApi/cswap/v1/trade/leverage": {`{"code":100500,"msg":"busy"}`},
 		})
 		// Serial, as the cases share one test server
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
 				_, err := ex.GetLeverage(t.Context(), a, currency.NewBTCUSDT(), margin.Multi, order.Long)
 				assert.ErrorIsf(t, err, errAPIResponse, "GetLeverage should return the %s request's error", a)
@@ -1102,14 +1265,23 @@ func TestSetMarginType(t *testing.T) {
 		}
 	})
 
+	t.Run(asset.USDCMarginedFutures.String(), func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/swap/v2/trade/marginType": {`{"code":0,"msg":""}`}})
+		require.NoError(t, ex.SetMarginType(t.Context(), asset.USDCMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter), margin.Isolated), "SetMarginType must not error")
+		got := requests()
+		require.Len(t, got, 1, "SetMarginType must make one request")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}, "marginType": {"ISOLATED"}}, got[0].params, "SetMarginType should set the USDC-M symbol's margin type")
+	})
+
 	t.Run("request errors", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
-			"POST /openApi/swap/v2/trade/marginType":  {`{"code":100500,"msg":"busy"}`},
+			"POST /openApi/swap/v2/trade/marginType":  {`{"code":100500,"msg":"busy"}`, `{"code":100500,"msg":"busy"}`},
 			"POST /openApi/cswap/v1/trade/marginType": {`{"code":100500,"msg":"busy"}`},
 		})
 		// Serial, as the cases share one test server
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
 				assert.ErrorIsf(t, ex.SetMarginType(t.Context(), a, currency.NewBTCUSDT(), margin.Isolated), errAPIResponse, "SetMarginType should return the %s request's error", a)
 			})
@@ -1176,6 +1348,7 @@ func TestChangePositionMargin(t *testing.T) {
 			margin float64
 		}{
 			{asset.USDTMarginedFutures, 10.1},
+			{asset.USDCMarginedFutures, 10.1},
 			{asset.CoinMarginedFutures, 1.0001},
 		} {
 			t.Run(tc.a.String(), func(t *testing.T) {
@@ -1208,6 +1381,17 @@ func TestChangePositionMargin(t *testing.T) {
 		assert.Equal(t, url.Values{"symbol": {"BTC-USD"}, "amount": {"0.3"}, "type": {"Decrease"}, "positionSide": {"SHORT"}}, got[1].params, "ChangePositionMargin should remove the exact difference from a coin-M position side")
 		_, err = ex.ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OriginalAllocatedMargin: 1, NewAllocatedMargin: 2})
 		assert.ErrorIs(t, err, errAPIResponse, "ChangePositionMargin should return the request's error")
+	})
+
+	t.Run("USDC-M decrease", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/swap/v2/trade/positionMargin": {`{"code":0,"msg":"","amount":0.3,"type":2}`}})
+		_, err := ex.ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Asset: asset.USDCMarginedFutures, Pair: testUSDCMarginedPair, OriginalAllocatedMargin: 0.4, NewAllocatedMargin: 0.1})
+		require.NoError(t, err, "ChangePositionMargin must not error")
+		got := requests()
+		require.Len(t, got, 1, "ChangePositionMargin must make one request")
+		assert.Equal(t, "/openApi/swap/v2/trade/positionMargin", got[0].path, "ChangePositionMargin should change USDC-M margin through the USDT-M Perp Futures API")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}, "amount": {"0.3"}, "type": {"2"}}, got[0].params, "ChangePositionMargin should remove the exact difference from a USDC-M one-way position")
 	})
 }
 
@@ -1255,11 +1439,20 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded positions are documented examples, which need open positions")
 		}
+		// The recorded perpetual balances hold no USDC, the recorded position's settlement currency
+		for _, a := range []asset.Item{asset.USDCMarginedFutures, asset.USDTMarginedFutures} {
+			t.Run("USDC-settled position as "+a.String(), func(t *testing.T) {
+				t.Parallel()
+				_, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: a, Pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)})
+				if ex.HTTPRecording {
+					return
+				}
+				assert.ErrorIsf(t, err, currency.ErrCurrencyNotFound, "GetFuturesPositionSummary should report a USDC-settled position as %s without collateral", a)
+			})
+		}
 		btcUSD := currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 		summary, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: btcUSD})
 		require.NoError(t, err, "GetFuturesPositionSummary must not error")
-		// The recorded USDT-M balances hold no USDC, the recorded position's settlement currency
-		_, usdcErr := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)})
 		if ex.HTTPRecording {
 			return
 		}
@@ -1272,7 +1465,6 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			[]string{"4", "0.00110845", "2024.7812708419876", "0.00110845", "66098.9", "3", "67662", "-0.00010485", "0.14438227", "0.14317271", "0.00120956", "0"},
 			wrapperDecimals(summary.Leverage, summary.InitialMarginRequirement, summary.EstimatedLiquidationPrice, summary.CollateralUsed, summary.MarkPrice, summary.CurrentSize, summary.AverageOpenPrice, summary.UnrealisedPNL, summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance, summary.IsolatedMargin),
 			"GetFuturesPositionSummary should convert the coin-M position and balance")
-		assert.ErrorIs(t, usdcErr, currency.ErrCurrencyNotFound, "GetFuturesPositionSummary should report a position without collateral")
 	})
 
 	t.Run("live", func(t *testing.T) {
@@ -1434,7 +1626,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		}
 		ex := newWrapperTestExchange(t)
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		settlement := map[asset.Item]futures.ContractSettlementType{asset.USDTMarginedFutures: futures.Linear, asset.CoinMarginedFutures: futures.Inverse}
+		settlement := map[asset.Item]futures.ContractSettlementType{asset.USDTMarginedFutures: futures.Linear, asset.USDCMarginedFutures: futures.Linear, asset.CoinMarginedFutures: futures.Inverse}
 		for _, a := range wrapperPerpetualAssets {
 			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
@@ -1472,6 +1664,27 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesPositionOrders should return the orders request's error")
 		_, err = ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartDate: start, EndDate: start.Add(time.Hour)})
 		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesPositionOrders should return the margin type request's error")
+	})
+
+	t.Run(asset.USDCMarginedFutures.String(), func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/trade/allOrders":  {wrapperPerpetualHistoryPage(0, 1, "BTC-USDC")},
+			"GET /openApi/swap/v2/trade/marginType": {`{"code":0,"data":{"marginType":"ISOLATED"}}`},
+		})
+		pair := currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
+		resp, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{pair}, StartDate: start, EndDate: start.Add(time.Hour)})
+		require.NoError(t, err, "GetFuturesPositionOrders must not error")
+		require.Len(t, resp, 1, "GetFuturesPositionOrders must return the pair's position")
+		assert.Equal(t, asset.USDCMarginedFutures, resp[0].Asset, "GetFuturesPositionOrders should return the USDC-M position")
+		assert.Equal(t, futures.Linear, resp[0].ContractSettlementType, "GetFuturesPositionOrders should report a linear contract")
+		require.Len(t, resp[0].Orders, 1, "GetFuturesPositionOrders must return the position's order")
+		assert.Equal(t, asset.USDCMarginedFutures, resp[0].Orders[0].AssetType, "GetFuturesPositionOrders should return USDC-M orders")
+		assert.Equal(t, margin.Isolated, resp[0].Orders[0].MarginType, "GetFuturesPositionOrders should give each order the pair's margin type")
+		got := requests()
+		require.Len(t, got, 2, "GetFuturesPositionOrders must request the orders and the margin type")
+		assert.Equal(t, "USDC", got[0].params.Get("currency"), "GetFuturesPositionOrders should request the USDC-settled orders")
+		assert.Equal(t, "BTC-USDC", got[1].params.Get("symbol"), "GetFuturesPositionOrders should request the USDC-M symbol's margin type")
 	})
 
 	t.Run("coin-M", func(t *testing.T) {
@@ -1515,8 +1728,19 @@ func TestSetCollateralMode(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/swap/v1/trade/assetMode": {`{"code":0,"data":{"assetMode":"singleAssetMode"}}`, `{"code":100500,"msg":"busy"}`}})
 		require.NoError(t, ex.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.SingleMode), "SetCollateralMode must not error")
-		assert.Equal(t, url.Values{"assetMode": {"singleAssetMode"}}, requests()[0].params, "SetCollateralMode should switch the account to single asset mode")
+		got := requests()
+		require.Len(t, got, 1, "SetCollateralMode must make one request")
+		assert.Equal(t, url.Values{"assetMode": {"singleAssetMode"}}, got[0].params, "SetCollateralMode should switch the account to single asset mode")
 		assert.ErrorIs(t, ex.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.SingleMode), errAPIResponse, "SetCollateralMode should return the request's error")
+	})
+
+	t.Run("USDC-M single asset mode", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/swap/v1/trade/assetMode": {`{"code":0,"data":{"assetMode":"singleAssetMode"}}`}})
+		require.NoError(t, ex.SetCollateralMode(t.Context(), asset.USDCMarginedFutures, collateral.SingleMode), "SetCollateralMode must not error")
+		got := requests()
+		require.Len(t, got, 1, "SetCollateralMode must make one request")
+		assert.Equal(t, url.Values{"assetMode": {"singleAssetMode"}}, got[0].params, "SetCollateralMode should switch the perpetual account USDC-M shares to single asset mode")
 	})
 }
 
@@ -1550,6 +1774,14 @@ func TestGetCollateralMode(t *testing.T) {
 		assert.ErrorIs(t, err, order.ErrCollateralInvalid, "GetCollateralMode should reject a mode it does not know")
 		_, err = ex.GetCollateralMode(t.Context(), asset.USDTMarginedFutures)
 		assert.ErrorIs(t, err, errAPIResponse, "GetCollateralMode should return the request's error")
+	})
+
+	t.Run("USDC-M", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v1/trade/assetMode": {`{"code":0,"data":{"assetMode":"multiAssetsMode"}}`}})
+		mode, err := ex.GetCollateralMode(t.Context(), asset.USDCMarginedFutures)
+		require.NoError(t, err, "GetCollateralMode must not error")
+		assert.Equal(t, collateral.MultiMode, mode, "GetCollateralMode should report the mode of the perpetual account USDC-M shares")
 	})
 }
 

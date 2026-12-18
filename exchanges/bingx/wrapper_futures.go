@@ -44,13 +44,13 @@ var (
 )
 
 // GetFuturesContractDetails returns the contracts of a futures asset with their funding rate limits and current rates:
-// USDT- and USDC-settled linear perpetuals, settled and margined in their quote, and inverse coin-M perpetuals,
-// settled and margined in their base, whose multiplier is a contract's USD value
+// the USDT-M or USDC-M linear perpetuals swapSymbolAsset gives the asset, settled and margined in their quote, and
+// inverse coin-M perpetuals, settled and margined in their base, whose multiplier is a contract's USD value
 func (e *Exchange) GetFuturesContractDetails(ctx context.Context, item asset.Item) ([]futures.Contract, error) {
 	switch {
 	case !item.IsFutures():
 		return nil, futures.ErrNotFuturesAsset
-	case item != asset.USDTMarginedFutures && item != asset.CoinMarginedFutures:
+	case !isSwapAsset(item) && item != asset.CoinMarginedFutures:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, item)
 	}
 	format, err := e.GetPairFormat(item, false)
@@ -58,7 +58,7 @@ func (e *Exchange) GetFuturesContractDetails(ctx context.Context, item asset.Ite
 		return nil, err
 	}
 	switch item {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		contracts, err := e.GetSwapContracts(ctx, currency.EMPTYPAIR)
 		if err != nil {
 			return nil, err
@@ -74,6 +74,9 @@ func (e *Exchange) GetFuturesContractDetails(ctx context.Context, item asset.Ite
 		resp := make([]futures.Contract, 0, len(contracts))
 		for i := range contracts {
 			c := &contracts[i]
+			if swapSymbolAsset(c.Symbol) != item {
+				continue
+			}
 			name, err := symbolPair(c.Symbol, format)
 			if err != nil {
 				e.logOrderIssue(item, c.Symbol, err)
@@ -145,7 +148,7 @@ func (e *Exchange) GetFuturesContractDetails(ctx context.Context, item asset.Ite
 	}
 }
 
-// swapContractStatusString returns the name of a USDT-M contract status, or the code of an undocumented one
+// swapContractStatusString returns the name of a USDT-M or USDC-M contract status, or the code of an undocumented one
 func swapContractStatusString(status SwapContractStatus) string {
 	switch status {
 	case SwapContractStatusOffline:
@@ -161,8 +164,8 @@ func swapContractStatusString(status SwapContractStatus) string {
 	}
 }
 
-// swapFundingPeriodStart returns the start of the funding period a USDT-M contract's current rate applies to, taking a
-// negative interval as none
+// swapFundingPeriodStart returns the start of the funding period a USDT-M or USDC-M contract's current rate applies to,
+// taking a negative interval as none
 func swapFundingPeriodStart(r *SwapMarkPriceAndFundingRateResponse) time.Time {
 	return r.NextFundingTime.Time().Add(-max(r.FundingInterval.Duration(), 0))
 }
@@ -170,7 +173,7 @@ func swapFundingPeriodStart(r *SwapMarkPriceAndFundingRateResponse) time.Time {
 // IsPerpetualFutureCurrency reports whether a pair is a perpetual future, which every BingX futures contract is
 func (e *Exchange) IsPerpetualFutureCurrency(a asset.Item, cp currency.Pair) (bool, error) {
 	switch a {
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		if cp.IsEmpty() {
 			return false, currency.ErrCurrencyPairEmpty
 		}
@@ -182,27 +185,29 @@ func (e *Exchange) IsPerpetualFutureCurrency(a asset.Item, cp currency.Pair) (bo
 	}
 }
 
-// GetCollateralCurrencyForContract returns the currency a contract is margined in: a USDT-M contract's settlement
-// currency, the quote its symbol ends in, or a coin-M contract's base coin
+// GetCollateralCurrencyForContract returns the currency a contract is margined in, a USDT-M or USDC-M contract's
+// settlement currency, the quote its symbol ends in, or a coin-M contract's base coin, and the asset holding the
+// account's balance in it
 func (e *Exchange) GetCollateralCurrencyForContract(a asset.Item, cp currency.Pair) (currency.Code, asset.Item, error) {
 	return contractSettlement(a, cp)
 }
 
 // GetCurrencyForRealisedPNL returns the currency and asset a contract's realised profit and loss is paid in: its
-// settlement currency, into the perpetual account it trades in
+// settlement currency, into the asset holding the account's balance in it
 func (e *Exchange) GetCurrencyForRealisedPNL(a asset.Item, cp currency.Pair) (currency.Code, asset.Item, error) {
 	return contractSettlement(a, cp)
 }
 
-// contractSettlement returns a contract's settlement currency and the asset its account is: a USDT-M contract's quote,
-// as every USDT-M symbol ends in its settlement currency, or a coin-M contract's base
+// contractSettlement returns a contract's settlement currency and the asset holding the account's balance in it: a
+// USDT-M or USDC-M contract's quote, as every such symbol ends in its settlement currency, held by the asset
+// swapCurrencyAsset gives it whichever of the two names the contract, or a coin-M contract's base
 func contractSettlement(a asset.Item, cp currency.Pair) (currency.Code, asset.Item, error) {
 	if cp.IsEmpty() {
 		return currency.EMPTYCODE, asset.Empty, currency.ErrCurrencyPairEmpty
 	}
 	switch a {
-	case asset.USDTMarginedFutures:
-		return cp.Quote, a, nil
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
+		return cp.Quote, swapCurrencyAsset(cp.Quote.String()), nil
 	case asset.CoinMarginedFutures:
 		return cp.Base, a, nil
 	case asset.Spot:
@@ -223,7 +228,7 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 	var resp []fundingrate.LatestRateResponse
 	checked := time.Now()
 	switch r.Asset {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		rates, err := e.GetSwapMarkPriceAndFundingRate(ctx, r.Pair)
 		if err != nil {
 			return nil, err
@@ -290,15 +295,15 @@ func latestFundingRate(exchangeName string, r *fundingrate.LatestRateRequest, pa
 	return resp
 }
 
-// GetHistoricalFundingRates returns a USDT-M perpetual's settled funding rates from StartDate to EndDate, paging back
-// from the latest, with its current rate as the latest rate and, when requested, the predicted rate and the funding
-// fees paid or received, which BingX keeps for 90 days. Coin-M serves no funding rate history
+// GetHistoricalFundingRates returns a USDT-M or USDC-M perpetual's settled funding rates from StartDate to EndDate,
+// paging back from the latest, with its current rate as the latest rate and, when requested, the predicted rate and the
+// funding fees paid or received, which BingX keeps for 90 days. Coin-M serves no funding rate history
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
 	switch r.Asset {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 	case asset.CoinMarginedFutures:
 		return nil, fmt.Errorf("%w: BingX serves no %s funding rate history", common.ErrFunctionNotSupported, r.Asset)
 	default:
@@ -368,9 +373,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	return resp, nil
 }
 
-// swapFundingRates returns a USDT-M perpetual's funding rates from start to end in ascending time. BingX returns the
-// latest records of a range, newest first and both bounds included, so pages are requested back from end until one
-// is empty or reaches start, as a page can come back short of the limit with older records still in the range
+// swapFundingRates returns a USDT-M or USDC-M perpetual's funding rates from start to end in ascending time. BingX
+// returns the latest records of a range, newest first and both bounds included, so pages are requested back from end
+// until one is empty or reaches start, as a page can come back short of the limit with older records still in the range
 func (e *Exchange) swapFundingRates(ctx context.Context, pair currency.Pair, start, end time.Time) ([]fundingrate.Rate, error) {
 	var rates []fundingrate.Rate
 	for pageEnd := end; !pageEnd.Before(start); {
@@ -417,18 +422,18 @@ func addFundingPayment(resp *fundingrate.HistoricalRates, at time.Time, amount d
 	resp.PaymentSum = resp.PaymentSum.Add(amount)
 }
 
-// GetOpenInterest returns the open interest of each pair, or of every enabled pair of both futures assets without
-// any: USDT-M open interest is its value in the settlement currency, as BingX reports it, and coin-M open interest is
-// in the base coin. Coin-M pairs come from one request for every symbol when more than one is asked for
+// GetOpenInterest returns the open interest of each pair, or of every enabled pair of the futures assets without any:
+// USDT-M and USDC-M open interest is its value in the settlement currency, as BingX reports it, and coin-M open
+// interest is in the base coin. Coin-M pairs come from one request for every symbol when more than one is asked for
 func (e *Exchange) GetOpenInterest(ctx context.Context, k ...key.PairAsset) ([]futures.OpenInterest, error) {
 	for i := range k {
-		if k[i].Asset != asset.USDTMarginedFutures && k[i].Asset != asset.CoinMarginedFutures {
+		if !isSwapAsset(k[i].Asset) && k[i].Asset != asset.CoinMarginedFutures {
 			// Checked before any request, so no request is made for a list that cannot be answered in full
 			return nil, fmt.Errorf("%w: %s %s", asset.ErrNotSupported, k[i].Asset, k[i].Pair())
 		}
 	}
 	if len(k) == 0 {
-		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 			pairs, err := e.GetEnabledPairs(a)
 			if errors.Is(err, asset.ErrNotEnabled) {
 				// A disabled asset has no enabled pairs
@@ -463,7 +468,7 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, k ...key.PairAsset) ([]f
 	for i := range k {
 		pair := k[i].Pair()
 		var openInterest float64
-		if k[i].Asset == asset.USDTMarginedFutures {
+		if isSwapAsset(k[i].Asset) {
 			oi, err := e.GetSwapOpenInterest(ctx, pair)
 			if err != nil {
 				return nil, err
@@ -497,10 +502,11 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, k ...key.PairAsset) ([]f
 	return resp, nil
 }
 
-// leveragePositionSides returns the position sides a leverage change applies to: BOTH in USDT-M one-way mode, and in
-// hedge mode, which coin-M always takes, the side of the order direction, or both sides without one
+// leveragePositionSides returns the position sides a leverage change applies to: BOTH in one-way mode, which the
+// USDT-M and USDC-M contracts share, and in hedge mode, which coin-M always takes, the side of the order direction, or
+// both sides without one
 func (e *Exchange) leveragePositionSides(ctx context.Context, a asset.Item, side order.Side) ([]PositionSide, error) {
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		hedgeMode, err := e.swapHedgeMode(ctx)
 		if err != nil {
 			return nil, err
@@ -520,11 +526,11 @@ func (e *Exchange) leveragePositionSides(ctx context.Context, a asset.Item, side
 }
 
 // SetLeverage sets a perpetual's leverage, a whole number, for the position sides leveragePositionSides returns; BingX
-// sets leverage per symbol, whatever the margin type. A USDT-M change BingX refuses for the account's position mode is
-// made once more after looking the mode up again, as a change of mode made elsewhere leaves the cached one stale. Every
-// request goes to the account of the credentials ctx names when the change starts
+// sets leverage per symbol, whatever the margin type. A USDT-M or USDC-M change BingX refuses for the account's
+// position mode is made once more after looking the mode up again, as a change of mode made elsewhere leaves the cached
+// one stale. Every request goes to the account of the credentials ctx names when the change starts
 func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair currency.Pair, _ margin.Type, amount float64, side order.Side) error {
-	if item != asset.USDTMarginedFutures && item != asset.CoinMarginedFutures {
+	if !isSwapAsset(item) && item != asset.CoinMarginedFutures {
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, item)
 	}
 	if pair.IsEmpty() {
@@ -538,7 +544,7 @@ func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair curren
 		return err
 	}
 	err = e.setPerpetualLeverage(ctx, item, pair, uint64(amount), side)
-	if item == asset.USDTMarginedFutures && isPositionModeRejection(err) {
+	if isSwapAsset(item) && isPositionModeRejection(err) {
 		e.forgetSwapPositionMode(ctx)
 		err = e.setPerpetualLeverage(ctx, item, pair, uint64(amount), side)
 	}
@@ -552,7 +558,7 @@ func (e *Exchange) setPerpetualLeverage(ctx context.Context, item asset.Item, pa
 		return err
 	}
 	for _, positionSide := range sides {
-		if item == asset.USDTMarginedFutures {
+		if isSwapAsset(item) {
 			_, err = e.SetSwapLeverage(ctx, pair, positionSide, leverage)
 		} else {
 			_, err = e.SetCoinMarginedLeverage(ctx, pair, positionSide, leverage)
@@ -567,14 +573,14 @@ func (e *Exchange) setPerpetualLeverage(ctx context.Context, item asset.Item, pa
 // GetLeverage returns a perpetual's leverage for the side of the order direction; without a direction the long and
 // short leverage must agree, as they do in one-way mode
 func (e *Exchange) GetLeverage(ctx context.Context, item asset.Item, pair currency.Pair, _ margin.Type, side order.Side) (float64, error) {
-	if item != asset.USDTMarginedFutures && item != asset.CoinMarginedFutures {
+	if !isSwapAsset(item) && item != asset.CoinMarginedFutures {
 		return 0, fmt.Errorf("%w: %s", asset.ErrNotSupported, item)
 	}
 	if pair.IsEmpty() {
 		return 0, currency.ErrCurrencyPairEmpty
 	}
 	var long, short uint64
-	if item == asset.USDTMarginedFutures {
+	if isSwapAsset(item) {
 		resp, err := e.GetSwapLeverage(ctx, pair)
 		if err != nil {
 			return 0, err
@@ -626,14 +632,14 @@ func convertMarginType(mt MarginType) (margin.Type, error) {
 
 // SetMarginType sets a perpetual's margin type, isolated or cross
 func (e *Exchange) SetMarginType(ctx context.Context, item asset.Item, pair currency.Pair, tp margin.Type) error {
-	if item != asset.USDTMarginedFutures && item != asset.CoinMarginedFutures {
+	if !isSwapAsset(item) && item != asset.CoinMarginedFutures {
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, item)
 	}
 	mt, err := formatMarginType(tp)
 	if err != nil {
 		return err
 	}
-	if item == asset.USDTMarginedFutures {
+	if isSwapAsset(item) {
 		return e.ChangeSwapMarginType(ctx, pair, mt)
 	}
 	return e.SetCoinMarginedMarginType(ctx, pair, mt)
@@ -641,12 +647,12 @@ func (e *Exchange) SetMarginType(ctx context.Context, item asset.Item, pair curr
 
 // ChangePositionMargin adds margin to or removes margin from an isolated position: the difference between its
 // original and its new allocated margin. MarginSide is the position side, LONG or SHORT in hedge mode, which coin-M
-// always takes, and BOTH or empty in USDT-M one-way mode
+// always takes, and BOTH or empty in USDT-M or USDC-M one-way mode
 func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.PositionChangeRequest) (*margin.PositionChangeResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Asset != asset.USDTMarginedFutures && req.Asset != asset.CoinMarginedFutures {
+	if !isSwapAsset(req.Asset) && req.Asset != asset.CoinMarginedFutures {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.Asset)
 	}
 	if req.Pair.IsEmpty() {
@@ -674,7 +680,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.Positio
 	amount := change.Abs().InexactFloat64()
 	positionSide := PositionSide(strings.ToUpper(req.MarginSide))
 	var err error
-	if req.Asset == asset.USDTMarginedFutures {
+	if isSwapAsset(req.Asset) {
 		adjustment := SwapMarginAdjustmentTypeIncrease
 		if change.IsNegative() {
 			adjustment = SwapMarginAdjustmentTypeDecrease
@@ -727,8 +733,8 @@ func summaryPositionSide(direction order.Side, sides []PositionSide) (PositionSi
 
 // GetFuturesPositionSummary returns a perpetual position's summary, its collateral being its settlement currency's
 // balance. A direction selects a hedge mode side, and without one, as the RPC server sends, the summary is of the
-// one-way position or of the one open hedge mode side; a direction is required while both sides are open. A USDT-M
-// summary reports the account's collateral mode, and a coin-M summary's sizes count contracts
+// one-way position or of the one open hedge mode side; a direction is required while both sides are open. A USDT-M or
+// USDC-M summary reports the account's collateral mode, and a coin-M summary's sizes count contracts
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -740,7 +746,7 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.P
 		return nil, currency.ErrCurrencyPairEmpty
 	}
 	switch req.Asset {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		return e.swapPositionSummary(ctx, req)
 	case asset.CoinMarginedFutures:
 		return e.coinMarginedPositionSummary(ctx, req)
@@ -749,7 +755,7 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.P
 	}
 }
 
-// swapPositionSummary returns a USDT-M position's summary
+// swapPositionSummary returns a USDT-M or USDC-M position's summary
 func (e *Exchange) swapPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	symbol, err := e.FormatSymbol(req.Pair, req.Asset)
 	if err != nil {
@@ -894,7 +900,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.Po
 	}
 	var settlementType futures.ContractSettlementType
 	switch req.Asset {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		settlementType = futures.Linear
 	case asset.CoinMarginedFutures:
 		settlementType = futures.Inverse
@@ -917,7 +923,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.Po
 		var orders []order.Detail
 		var mt margin.Type
 		var err error
-		if req.Asset == asset.USDTMarginedFutures {
+		if isSwapAsset(req.Asset) {
 			if orders, err = e.swapOrderHistory(ctx, history, p, 0); err != nil {
 				return nil, err
 			}
@@ -955,12 +961,13 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.Po
 	return resp, nil
 }
 
-// SetCollateralMode sets the USDT-M account's collateral mode: multi-assets mode, in which every asset the multi-assets
-// rules list margins every contract, or single asset mode, in which each contract is margined in its settlement
-// currency. Coin-M contracts are margined in their base coin alone
+// SetCollateralMode sets the collateral mode of the perpetual account USDT-M and USDC-M share, which BingX keeps one
+// mode for: multi-assets mode, in which every asset the multi-assets rules list margins every contract, or single asset
+// mode, in which each contract is margined in its settlement currency. Coin-M contracts are margined in their base coin
+// alone
 func (e *Exchange) SetCollateralMode(ctx context.Context, a asset.Item, mode collateral.Mode) error {
 	switch a {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 	case asset.CoinMarginedFutures:
 		return fmt.Errorf("%w: %s contracts are margined in their base coin alone", common.ErrFunctionNotSupported, a)
 	default:
@@ -979,10 +986,11 @@ func (e *Exchange) SetCollateralMode(ctx context.Context, a asset.Item, mode col
 	return err
 }
 
-// GetCollateralMode returns the USDT-M account's collateral mode: multi-assets mode or single asset mode
+// GetCollateralMode returns the collateral mode of the perpetual account USDT-M and USDC-M share: multi-assets mode or
+// single asset mode
 func (e *Exchange) GetCollateralMode(ctx context.Context, a asset.Item) (collateral.Mode, error) {
 	switch a {
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 	case asset.CoinMarginedFutures:
 		return collateral.UnknownMode, fmt.Errorf("%w: %s contracts are margined in their base coin alone", common.ErrFunctionNotSupported, a)
 	default:

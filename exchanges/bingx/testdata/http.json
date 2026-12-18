@@ -4890,6 +4890,74 @@
      "queryString": "limit=1000&symbol=BTC-USDT",
      "bodyParams": "",
      "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": {
+       "T": 1797550419384,
+       "bids": [
+        [
+         "45016.1",
+         "0.3959"
+        ],
+        [
+         "45013.1",
+         "0.1455"
+        ],
+        [
+         "45009.7",
+         "7.1529"
+        ]
+       ],
+       "asks": [
+        [
+         "45016.3",
+         "0.0850"
+        ],
+        [
+         "45016.5",
+         "0.0050"
+        ],
+        [
+         "45024.9",
+         "10.4857"
+        ]
+       ],
+       "bidsCoin": [
+        [
+         "45016.1",
+         "0.3959"
+        ],
+        [
+         "45013.1",
+         "0.1455"
+        ],
+        [
+         "45009.7",
+         "7.1529"
+        ]
+       ],
+       "asksCoin": [
+        [
+         "45016.3",
+         "0.0850"
+        ],
+        [
+         "45016.5",
+         "0.0050"
+        ],
+        [
+         "45024.9",
+         "10.4857"
+        ]
+       ]
+      }
+     },
+     "queryString": "limit=1000&symbol=BTC-USDC",
+     "bodyParams": "",
+     "headers": {}
     }
    ]
   },
@@ -4982,6 +5050,20 @@
      "queryString": "symbol=BTC-USDT",
      "bodyParams": "",
      "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": {
+       "openInterest": "2943068.2",
+       "symbol": "BTC-USDC",
+       "time": 1797550419041
+      }
+     },
+     "queryString": "symbol=BTC-USDC",
+     "bodyParams": "",
+     "headers": {}
     }
    ]
   },
@@ -5037,6 +5119,26 @@
       ]
      },
      "queryString": "",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": {
+       "symbol": "BTC-USDC",
+       "markPrice": "44825.4",
+       "indexPrice": "44847.5",
+       "lastFundingRate": "0.00006900",
+       "nextFundingTime": 1797552000000,
+       "fundingIntervalHours": 8,
+       "minFundingRate": "-0.003000",
+       "maxFundingRate": "0.003000",
+       "updateTime": 1797523200000
+      }
+     },
+     "queryString": "symbol=BTC-USDC",
      "bodyParams": "",
      "headers": {}
     }
@@ -5117,6 +5219,33 @@
      "queryString": "",
      "bodyParams": "",
      "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": {
+       "symbol": "BTC-USDC",
+       "priceChange": "1074.5",
+       "priceChangePercent": "2.45",
+       "lastPrice": "45007.2",
+       "lastQty": "0.0002",
+       "highPrice": "46420.7",
+       "lowPrice": "43798.4",
+       "volume": "76.3400",
+       "quoteVolume": "3463131.16",
+       "openPrice": "43932.7",
+       "openTime": 1797464017000,
+       "closeTime": 1797550417000,
+       "askPrice": "45016.9",
+       "askQty": "0.0687",
+       "bidPrice": "45016.7",
+       "bidQty": "0.0893"
+      }
+     },
+     "queryString": "symbol=BTC-USDC",
+     "bodyParams": "",
+     "headers": {}
     }
    ]
   },
@@ -5195,6 +5324,44 @@
       ]
      },
      "queryString": "limit=1000&symbol=BTC-USDT",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": [
+       {
+        "time": 1797543006293,
+        "isBuyerMaker": false,
+        "price": "45957.5",
+        "qty": "0.0003",
+        "quoteQty": "13.79",
+        "fillId": "144718669",
+        "ts": 1797543006293
+       },
+       {
+        "time": 1797543010369,
+        "isBuyerMaker": false,
+        "price": "45958.3",
+        "qty": "0.0002",
+        "quoteQty": "9.19",
+        "fillId": "144718670",
+        "ts": 1797543010369
+       },
+       {
+        "time": 1797543021370,
+        "isBuyerMaker": true,
+        "price": "45944.7",
+        "qty": "0.0002",
+        "quoteQty": "9.19",
+        "fillId": "144718671",
+        "ts": 1797543021370
+       }
+      ]
+     },
+     "queryString": "limit=1000&symbol=BTC-USDC",
      "bodyParams": "",
      "headers": {}
     }
@@ -6631,6 +6798,76 @@
       ]
      },
      "queryString": "endTime=1794355200000&interval=1d&limit=1440&startTime=1794096000000&symbol=BTC-USDT",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": [
+       {
+        "open": "75255.6",
+        "close": "73691.8",
+        "high": "75320.4",
+        "low": "72669.0",
+        "volume": "42.9840",
+        "time": 1794268800000
+       },
+       {
+        "open": "74691.6",
+        "close": "75255.6",
+        "high": "75489.6",
+        "low": "73629.0",
+        "volume": "34.4930",
+        "time": 1794182400000
+       },
+       {
+        "open": "75749.6",
+        "close": "74691.6",
+        "high": "76088.0",
+        "low": "73405.3",
+        "volume": "26.4934",
+        "time": 1794096000000
+       }
+      ]
+     },
+     "queryString": "endTime=1794355200000&interval=1d&limit=1000&startTime=1794096000000&symbol=BTC-USDC",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "code": 0,
+      "msg": "",
+      "data": [
+       {
+        "open": "75255.6",
+        "close": "73691.8",
+        "high": "75320.4",
+        "low": "72669.0",
+        "volume": "42.9840",
+        "time": 1794268800000
+       },
+       {
+        "open": "74691.6",
+        "close": "75255.6",
+        "high": "75489.6",
+        "low": "73629.0",
+        "volume": "34.4930",
+        "time": 1794182400000
+       },
+       {
+        "open": "75749.6",
+        "close": "74691.6",
+        "high": "76088.0",
+        "low": "73405.3",
+        "volume": "26.4934",
+        "time": 1794096000000
+       }
+      ]
+     },
+     "queryString": "endTime=1794355200000&interval=1d&limit=1440&startTime=1794096000000&symbol=BTC-USDC",
      "bodyParams": "",
      "headers": {}
     }

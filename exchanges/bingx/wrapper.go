@@ -77,7 +77,7 @@ func (e *Exchange) SetDefaults() {
 	e.API.CredentialsValidator.RequiresSecret = true
 
 	pairFormat := &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}
-	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		if err := e.SetAssetPairStore(a, currency.PairStore{AssetEnabled: true, RequestFormat: pairFormat, ConfigFormat: pairFormat}); err != nil {
 			log.Errorf(log.ExchangeSys, "%s error storing %q default asset formats: %s", e.Name, a, err)
 		}
@@ -139,6 +139,7 @@ func (e *Exchange) SetDefaults() {
 				},
 				FundingRateBatching: map[asset.Item]bool{
 					asset.USDTMarginedFutures: true,
+					asset.USDCMarginedFutures: true,
 					asset.CoinMarginedFutures: true,
 				},
 				OpenInterest: exchange.OpenInterestSupport{
@@ -149,7 +150,8 @@ func (e *Exchange) SetDefaults() {
 		Enabled: exchange.FeaturesEnabled{
 			AutoPairUpdates: true,
 			Kline: kline.ExchangeCapabilitiesEnabled{
-				// Three day candles are built from daily ones, as USDT-M three day candles open on another grid than GCT's
+				// Three day candles are built from daily ones, as USDT-M and USDC-M three day candles open on another
+				// grid than GCT's
 				Intervals: kline.DeployExchangeIntervals(
 					kline.IntervalCapacity{Interval: kline.OneMin},
 					kline.IntervalCapacity{Interval: kline.ThreeMin},
@@ -234,7 +236,8 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 }
 
 // FetchTradablePairs returns the tradable pairs of an asset: spot symbols online with buying or selling open to the
-// API, USDT- and USDC-settled perpetuals online and open to the API, and coin-M perpetuals online
+// API, USDT-M and USDC-M perpetuals online and open to the API, each asset's those swapSymbolAsset gives it, and coin-M
+// perpetuals online
 func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (currency.Pairs, error) {
 	var symbols []string
 	switch a {
@@ -248,13 +251,13 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 				symbols = append(symbols, resp[i].Symbol)
 			}
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwapContracts(ctx, currency.EMPTYPAIR)
 		if err != nil {
 			return nil, err
 		}
 		for i := range resp {
-			if resp[i].Status == SwapContractStatusOnline && resp[i].APIStateOpen.Bool() {
+			if resp[i].Status == SwapContractStatusOnline && resp[i].APIStateOpen.Bool() && swapSymbolAsset(resp[i].Symbol) == a {
 				symbols = append(symbols, resp[i].Symbol)
 			}
 		}
@@ -285,6 +288,42 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 		pairs = append(pairs, pair)
 	}
 	return pairs, nil
+}
+
+// isSwapAsset reports whether BingX's USDT-M Perp Futures API serves an asset's contracts: USDT-M, or USDC-M, whose
+// USDC-settled contracts the API lists alongside the USDT-settled ones
+func isSwapAsset(a asset.Item) bool {
+	return a == asset.USDTMarginedFutures || a == asset.USDCMarginedFutures
+}
+
+// swapCurrencyAsset returns the asset of the USDT-M Perp Futures API's contracts settled in a currency, or of its
+// account balance in that currency: USDC-M for USDC, and USDT-M for any other, as BingX settles its other contracts in
+// USDT and margins them with the account's other balances
+func swapCurrencyAsset(code string) asset.Item {
+	if strings.EqualFold(code, currency.USDC.String()) {
+		return asset.USDCMarginedFutures
+	}
+	return asset.USDTMarginedFutures
+}
+
+// swapSymbolAsset returns the asset of a USDT-M Perp Futures API contract from its symbol, which ends in its settlement
+// currency
+func swapSymbolAsset(symbol string) asset.Item {
+	_, quote, _ := wsSplitSymbol(symbol)
+	return swapCurrencyAsset(quote)
+}
+
+// swapSettlementCurrency returns the settlement currency a USDT-M Perp Futures API query covers: a pair's, its quote,
+// or for every symbol the currency the asset's contracts settle in, USDC for USDC-M and USDT for USDT-M
+func swapSettlementCurrency(a asset.Item, pair currency.Pair) currency.Code {
+	switch {
+	case !pair.IsEmpty():
+		return pair.Quote
+	case a == asset.USDCMarginedFutures:
+		return currency.USDC
+	default:
+		return currency.USDT
+	}
 }
 
 // symbolPair returns the pair of a BingX symbol in format, split at its last dash, as a few spot bases contain one
@@ -355,7 +394,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				prices = append(prices, e.spotTickerPrice(&resp[i], pair))
 			}
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwap24HourTicker(ctx, currency.EMPTYPAIR)
 		if err != nil {
 			return err
@@ -367,7 +406,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				return err
 			}
 			if ok {
-				prices = append(prices, e.swapTickerPrice(&resp[i], pair))
+				prices = append(prices, e.swapTickerPrice(&resp[i], pair, a))
 			}
 		}
 	case asset.CoinMarginedFutures:
@@ -409,7 +448,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 			return nil, fmt.Errorf("%w: %s %s", ticker.ErrTickerNotFound, a, p)
 		}
 		price = e.spotTickerPrice(&resp[0], p)
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwap24HourTicker(ctx, p)
 		if err != nil {
 			return nil, err
@@ -417,7 +456,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 		if len(resp) == 0 {
 			return nil, fmt.Errorf("%w: %s %s", ticker.ErrTickerNotFound, a, p)
 		}
-		price = e.swapTickerPrice(&resp[0], p)
+		price = e.swapTickerPrice(&resp[0], p, a)
 	case asset.CoinMarginedFutures:
 		resp, err := e.GetCoinMargined24HourPriceChange(ctx, p)
 		if err != nil {
@@ -457,8 +496,8 @@ func (e *Exchange) spotTickerPrice(t *SpotTickerResponse, pair currency.Pair) ti
 	}
 }
 
-// swapTickerPrice converts a USDT-M perpetual 24 hour ticker
-func (e *Exchange) swapTickerPrice(t *Swap24HourTickerResponse, pair currency.Pair) ticker.Price {
+// swapTickerPrice converts a USDT-M or USDC-M perpetual 24 hour ticker
+func (e *Exchange) swapTickerPrice(t *Swap24HourTickerResponse, pair currency.Pair, a asset.Item) ticker.Price {
 	return ticker.Price{
 		Last:                t.LastPrice.Float64(),
 		LastSize:            t.LastQuantity.Float64(),
@@ -474,7 +513,7 @@ func (e *Exchange) swapTickerPrice(t *Swap24HourTickerResponse, pair currency.Pa
 		PercentChange24Hour: t.PriceChangePercent.Float64(),
 		Pair:                pair,
 		ExchangeName:        e.Name,
-		AssetType:           asset.USDTMarginedFutures,
+		AssetType:           a,
 		LastUpdated:         t.CloseTime.Time(),
 	}
 }
@@ -523,7 +562,7 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 		book.Bids, book.Asks = resp.Bids.Levels(), resp.Asks.Levels()
 		book.LastUpdated = resp.Timestamp.Time()
 		book.LastUpdateID = int64(min(resp.LastUpdateID, math.MaxInt64))
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwapOrderBook(ctx, p, orderbookDepth)
 		if err != nil {
 			return nil, err
@@ -582,7 +621,9 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	}
 }
 
-// accountBalances returns an asset's balances as BingX's REST balance endpoints report them
+// accountBalances returns an asset's balances as BingX's REST balance endpoints report them. USDT-M and USDC-M share
+// BingX's perpetual account, whose balances are split by swapCurrencyAsset: its USDC balance margins USDC-M and its
+// others USDT-M
 func (e *Exchange) accountBalances(ctx context.Context, a asset.Item) (*accounts.SubAccount, error) {
 	subAccount := accounts.NewSubAccount(a, "")
 	switch a {
@@ -599,13 +640,15 @@ func (e *Exchange) accountBalances(ctx context.Context, a asset.Item) (*accounts
 				Free:  free,
 			})
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwapAccountData(ctx)
 		if err != nil {
 			return nil, err
 		}
 		for i := range resp {
-			subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FrozenMargin, resp[i].AvailableMargin))
+			if swapCurrencyAsset(resp[i].Asset.String()) == a {
+				subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FrozenMargin, resp[i].AvailableMargin))
+			}
 		}
 	case asset.CoinMarginedFutures:
 		resp, err := e.GetCoinMarginedAccountAssets(ctx, currency.EMPTYPAIR)
@@ -683,7 +726,7 @@ type balanceRefresh struct {
 // all name one account although the exchange's default credentials change meanwhile
 func (e *Exchange) accountBalanceContext(ctx context.Context, a asset.Item) (context.Context, balanceKey, error) {
 	switch a {
-	case asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return nil, balanceKey{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
@@ -1000,7 +1043,7 @@ func (e *Exchange) GetRecentTrades(ctx context.Context, p currency.Pair, a asset
 				Timestamp:    trades[i].Time.Time(),
 			}
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		trades, err := e.GetSwapRecentTrades(ctx, p, swapRecentTradesLimit)
 		if err != nil {
 			return nil, err
@@ -1040,12 +1083,12 @@ func spotRecentTradeSide(buyerMaker bool) order.Side {
 }
 
 // GetHistoricTrades returns the spot trades from startTime to endTime, paging back from the most recent trades until
-// one older than startTime. BingX's USDT-M trade endpoints return at most their latest 1000 trades, and coin-M has
-// none, so neither can serve a time range
+// one older than startTime. BingX's USDT-M Perp Futures trade endpoints, which serve USDC-M too, return at most their
+// latest 1000 trades, and coin-M has none, so neither can serve a time range
 func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a asset.Item, startTime, endTime time.Time) ([]trade.Data, error) {
 	switch a {
 	case asset.Spot:
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		return nil, fmt.Errorf("%w: BingX serves no %s trades by time", common.ErrFunctionNotSupported, a)
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
@@ -1125,7 +1168,7 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 // GetServerTime returns the current exchange server time, which every product shares
 func (e *Exchange) GetServerTime(ctx context.Context, a asset.Item) (time.Time, error) {
 	switch a {
-	case asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return time.Time{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
@@ -1137,10 +1180,10 @@ func (e *Exchange) GetServerTime(ctx context.Context, a asset.Item) (time.Time, 
 }
 
 // GetHistoricCandles returns candles between a time period for a set time interval, in UTC periods. A range starting
-// before the candles BingX holds is reported, rather than padded. A USDT-M contract with a trading schedule has no
-// candles while its market is closed, so a range whose first candle opens after its start, aligned to the interval, is
-// padded only when BingX lists the contract's launch time at or before that start and returns a BTC-USDT candle opening
-// less than one interval of the fetched candles after it, a month counting as 30 days
+// before the candles BingX holds is reported, rather than padded. A USDT-M or USDC-M contract with a trading schedule
+// has no candles while its market is closed, so a range whose first candle opens after its start, aligned to the
+// interval, is padded only when BingX lists the contract's launch time at or before that start and returns a BTC-USDT
+// candle opening less than one interval of the fetched candles after it, a month counting as 30 days
 func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
 	req, err := e.GetKlineRequest(pair, a, interval, start, end, false)
 	if err != nil {
@@ -1158,10 +1201,10 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 
 // GetHistoricCandlesExtended returns candles between a time period for a set time interval, in UTC periods, paging by
 // the most candles each product's endpoint returns a request. A range starting before the candles BingX holds is
-// reported, rather than padded. A USDT-M contract with a trading schedule has no candles while its market is closed, so
-// a range whose first candle opens after its start, aligned to the interval, is padded only when BingX lists the
-// contract's launch time at or before that start and returns a BTC-USDT candle opening less than one interval of the
-// fetched candles after it, a month counting as 30 days
+// reported, rather than padded. A USDT-M or USDC-M contract with a trading schedule has no candles while its market is
+// closed, so a range whose first candle opens after its start, aligned to the interval, is padded only when BingX lists
+// the contract's launch time at or before that start and returns a BTC-USDT candle opening less than one interval of
+// the fetched candles after it, a month counting as 30 days
 func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
 	limit, err := candleLimit(a)
 	if err != nil {
@@ -1193,7 +1236,7 @@ func candleLimit(a asset.Item) (uint64, error) {
 	switch a {
 	case asset.Spot:
 		return spotCandleLimit, nil
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		return swapCandleLimit, nil
 	case asset.CoinMarginedFutures:
 		return coinMarginedCandleLimit, nil
@@ -1232,7 +1275,7 @@ func (e *Exchange) candles(ctx context.Context, a asset.Item, pair currency.Pair
 				QuoteVolume: resp[i].QuoteVolume,
 			}
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		resp, err := e.GetSwapKlines(ctx, &SwapKlinesRequest{
 			Symbol:    pair,
 			Interval:  interval,
@@ -1284,11 +1327,11 @@ func (e *Exchange) candles(ctx context.Context, a asset.Item, pair currency.Pair
 
 // checkCandleHistory returns errCandlesBeforeHistory when a range's candles start after the range does. BingX sends a
 // candle for every period of a crypto symbol, traded or not, so a late first candle means it holds none before it: its
-// retention for the interval ends there, or the symbol was listed later. A USDT-M contract with a trading schedule, such
-// as a forex contract, has no candles while its market is closed, so its late first candle is left for the request
-// processing to pad when BingX lists the contract's launch time at or before the range's start and returns a BTC-USDT
-// candle opening less than the interval's duration after the start, assuming BingX keeps an interval for the same span
-// on every contract. An empty series is left for the request processing to report
+// retention for the interval ends there, or the symbol was listed later. A USDT-M or USDC-M contract with a trading
+// schedule, such as a forex contract, has no candles while its market is closed, so its late first candle is left for
+// the request processing to pad when BingX lists the contract's launch time at or before the range's start and returns
+// a BTC-USDT candle opening less than the interval's duration after the start, assuming BingX keeps an interval for the
+// same span on every contract. An empty series is left for the request processing to report
 func (e *Exchange) checkCandleHistory(ctx context.Context, a asset.Item, pair currency.Pair, interval kline.Interval, candles []kline.Candle, start time.Time) error {
 	if len(candles) == 0 {
 		return nil
@@ -1297,7 +1340,7 @@ func (e *Exchange) checkCandleHistory(ctx context.Context, a asset.Item, pair cu
 	if !first.After(start) {
 		return nil
 	}
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		schedules, err := e.GetSwapTradingSchedule(ctx, pair)
 		var apiErr *APIError
 		switch {
@@ -1466,12 +1509,12 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(context.Context, *withdr
 }
 
 // UpdateOrderExecutionLimits loads the order execution limits of an asset's symbols: spot tick, step and notional
-// limits, USDT-M price and quantity precisions with the minimum quantity and value, and coin-M price precisions with
-// the minimum contract count. Spot minimum and maximum quantities are left out, as BingX derives them from the
-// notional limits and the price
+// limits, USDT-M and USDC-M price and quantity precisions with the minimum quantity and value, and coin-M price
+// precisions with the minimum contract count. Spot minimum and maximum quantities are left out, as BingX derives them
+// from the notional limits and the price
 func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item) error {
 	switch a {
-	case asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
@@ -1505,7 +1548,7 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 				Delisting:          s.OffTime.Time(),
 			})
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		contracts, err := e.GetSwapContracts(ctx, currency.EMPTYPAIR)
 		if err != nil {
 			return err
@@ -1513,6 +1556,9 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 		l = make([]limits.MinMaxLevel, 0, len(contracts))
 		for i := range contracts {
 			c := &contracts[i]
+			if swapSymbolAsset(c.Symbol) != a {
+				continue
+			}
 			pair, err := symbolPair(c.Symbol, format)
 			if err != nil {
 				log.Warnf(log.ExchangeSys, "%s skipping %s symbol limits: %s", e.Name, a, err)
@@ -1563,7 +1609,7 @@ func precisionStep(places uint64) float64 {
 func (e *Exchange) UpdateCurrencyStates(ctx context.Context, a asset.Item) error {
 	switch a {
 	case asset.Spot:
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		return fmt.Errorf("%w: BingX keeps no %s currency states", common.ErrFunctionNotSupported, a)
 	default:
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
@@ -1595,7 +1641,7 @@ func (e *Exchange) GetCurrencyTradeURL(_ context.Context, a asset.Item, cp curre
 	switch a {
 	case asset.Spot:
 		return tradeBaseURL + "spot/" + cp.Base.Upper().String() + cp.Quote.Upper().String(), nil
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		symbol, err := e.FormatSymbol(cp, a)
 		if err != nil {
 			return "", err

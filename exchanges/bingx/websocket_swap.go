@@ -26,7 +26,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
-// wsHandleSwapData routes a USDT-M perpetual market data frame
+// wsHandleSwapData routes a USDT-M Perp Futures market data frame, whose streams are each the asset's swapSymbolAsset
+// gives their symbol: USDT-M or USDC-M
 func (e *Exchange) wsHandleSwapData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
 	if handled, err := e.wsHandleControlFrame(ctx, conn, respRaw); handled {
 		return err
@@ -54,7 +55,7 @@ func (e *Exchange) wsHandleSwapData(ctx context.Context, conn websocket.Connecti
 	return fmt.Errorf("%w: %s", errWebsocketUnhandledMessage, respRaw)
 }
 
-// wsProcessSwapTrades relays the trades of a USDT-M perpetual trade push, an array, for an enabled pair
+// wsProcessSwapTrades relays the trades of a USDT-M or USDC-M perpetual trade push, an array, for an enabled pair
 func (e *Exchange) wsProcessSwapTrades(data []byte) error {
 	saveTradeData := e.IsSaveTradeDataEnabled()
 	if !saveTradeData && !e.IsTradeFeedEnabled() {
@@ -66,7 +67,8 @@ func (e *Exchange) wsProcessSwapTrades(data []byte) error {
 	}
 	trades := make([]trade.Data, 0, len(resp))
 	for i := range resp {
-		pair, enabled, err := e.wsMatchPair(resp[i].Symbol, asset.USDTMarginedFutures)
+		a := swapSymbolAsset(resp[i].Symbol)
+		pair, enabled, err := e.wsMatchPair(resp[i].Symbol, a)
 		if err != nil {
 			return err
 		}
@@ -77,7 +79,7 @@ func (e *Exchange) wsProcessSwapTrades(data []byte) error {
 			TID:          resp[i].TradeID.String(),
 			Exchange:     e.Name,
 			CurrencyPair: pair,
-			AssetType:    asset.USDTMarginedFutures,
+			AssetType:    a,
 			Side:         wsTakerSide(resp[i].IsBuyerMaker.Bool()),
 			Price:        resp[i].Price.Float64(),
 			Amount:       resp[i].Quantity.Float64(),
@@ -87,13 +89,14 @@ func (e *Exchange) wsProcessSwapTrades(data []byte) error {
 	return e.Websocket.Trade.Update(saveTradeData, trades...)
 }
 
-// wsProcessSwapTicker stores a USDT-M perpetual 24 hour ticker of an enabled pair and relays it
+// wsProcessSwapTicker stores a USDT-M or USDC-M perpetual 24 hour ticker of an enabled pair and relays it
 func (e *Exchange) wsProcessSwapTicker(ctx context.Context, data []byte) error {
 	var resp WebsocketSwapTicker
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
-	pair, enabled, err := e.wsMatchPair(resp.Symbol, asset.USDTMarginedFutures)
+	a := swapSymbolAsset(resp.Symbol)
+	pair, enabled, err := e.wsMatchPair(resp.Symbol, a)
 	if err != nil || !enabled {
 		return err
 	}
@@ -112,15 +115,16 @@ func (e *Exchange) wsProcessSwapTicker(ctx context.Context, data []byte) error {
 		PercentChange24Hour: resp.PriceChangePercentage.Float64(),
 		Pair:                pair,
 		ExchangeName:        e.Name,
-		AssetType:           asset.USDTMarginedFutures,
+		AssetType:           a,
 		LastUpdated:         resp.EventTime.Time(),
 	})
 }
 
-// wsProcessSwapKlines relays the candles of a USDT-M perpetual candle push, an array, for an enabled pair. The push
-// carries no time of its own, so a candle is partial while it is received before its end
+// wsProcessSwapKlines relays the candles of a USDT-M or USDC-M perpetual candle push, an array, for an enabled pair.
+// The push carries no time of its own, so a candle is partial while it is received before its end
 func (e *Exchange) wsProcessSwapKlines(ctx context.Context, symbol, intervalName string, data []byte) error {
-	pair, enabled, err := e.wsMatchPair(symbol, asset.USDTMarginedFutures)
+	a := swapSymbolAsset(symbol)
+	pair, enabled, err := e.wsMatchPair(symbol, a)
 	if err != nil || !enabled {
 		return err
 	}
@@ -151,17 +155,19 @@ func (e *Exchange) wsProcessSwapKlines(ctx context.Context, symbol, intervalName
 	return e.Websocket.DataHandler.Send(ctx, kline.Item{
 		Exchange: e.Name,
 		Pair:     pair,
-		Asset:    asset.USDTMarginedFutures,
+		Asset:    a,
 		Interval: interval,
 		Candles:  candles,
 	})
 }
 
-// wsProcessSwapOrderbook loads a USDT-M perpetual partial depth push of an enabled pair as its book's snapshot, dated by
-// ts, the time the server built the message. The data carries no symbol, so it comes from the dataType
+// wsProcessSwapOrderbook loads a USDT-M or USDC-M perpetual partial depth push of an enabled pair as its book's
+// snapshot, dated by ts, the time the server built the message. The data carries no symbol, so it comes from the
+// dataType
 func (e *Exchange) wsProcessSwapOrderbook(ctx context.Context, conn websocket.Connection, dataType string, respRaw, data []byte) error {
 	symbol, _, _ := strings.Cut(dataType, "@")
-	pair, enabled, err := e.wsMatchPair(symbol, asset.USDTMarginedFutures)
+	a := swapSymbolAsset(symbol)
+	pair, enabled, err := e.wsMatchPair(symbol, a)
 	if err != nil || !enabled {
 		return err
 	}
@@ -177,21 +183,21 @@ func (e *Exchange) wsProcessSwapOrderbook(ctx context.Context, conn websocket.Co
 		Asks:              asks,
 		Exchange:          e.Name,
 		Pair:              pair,
-		Asset:             asset.USDTMarginedFutures,
+		Asset:             a,
 		LastUpdated:       pushed,
 		LastPushed:        pushed,
 		ValidateOrderbook: e.ValidateOrderbook,
 	})
 }
 
-// wsHandleSwapAccountData routes a USDT-M perpetual account data frame
+// wsHandleSwapAccountData routes a USDT-M Perp Futures account data frame, whose events are USDT-M's and USDC-M's
 func (e *Exchange) wsHandleSwapAccountData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
 	return e.wsHandlePerpetualAccountData(ctx, conn, respRaw, asset.USDTMarginedFutures)
 }
 
-// wsHandlePerpetualAccountData routes a USDT-M or coin-M perpetual account data frame, which BingX pushes every event to
-// without a subscription. Order events arrive as ORDER_TRADE_UPDATE, or TRADE_UPDATE as the USDT-M docs example names
-// them, with or without an envelope
+// wsHandlePerpetualAccountData routes an account data frame of the perpetual product keyed by asset a, USDT-M, whose
+// frames carry USDC-M's events too, or coin-M, which BingX pushes every event to without a subscription. Order events
+// arrive as ORDER_TRADE_UPDATE, or TRADE_UPDATE as the USDT-M docs example names them, with or without an envelope
 func (e *Exchange) wsHandlePerpetualAccountData(ctx context.Context, conn websocket.Connection, respRaw []byte, a asset.Item) error {
 	if handled, err := e.wsHandleControlFrame(ctx, conn, respRaw); handled {
 		return err
@@ -221,19 +227,21 @@ func (e *Exchange) wsHandlePerpetualAccountData(ctx context.Context, conn websoc
 //   - p, q, sp, ap and z are the order's price, quantity, trigger price, average price and executed quantity
 //   - the remaining amount is q less z, and ro marks a reduce only order
 //   - the event carries no creation time, so the order is dated by its update: the event's T, or E when T is unset
-//   - a USDT-M order's cost is ap times z in the quote currency; a coin-M order's cost needs the contract size the event
-//     lacks
+//   - a USDT-M or USDC-M order's cost is ap times z in the quote currency; a coin-M order's cost needs the contract size
+//     the event lacks
 //
 // The event reports a fill's fee alone, while an order detail carries the order's fee, so the fee of a TRADE or
 // CALCULATED fill is added to the order's running total on state, the account connection the event arrived on, which
 // the detail carries; nil, for a connection no longer tracked, keeps no totals. BingX reports a charged fee as a
-// negative amount. The detail is relayed through the exchange's perpetualOrderRelay
+// negative amount. The detail is relayed through the exchange's perpetualOrderRelay. The event is of the product keyed
+// by a, and of the asset wsEventAsset gives its symbol
 func (e *Exchange) wsProcessPerpetualOrderUpdate(ctx context.Context, state *websocketConnection, a asset.Item, data []byte) error {
 	var resp WebsocketPerpetualOrderUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	o := &resp.Order
+	a = wsEventAsset(a, o.Symbol)
 	orderID := o.OrderID.String()
 	pair, err := e.wsAccountPair(o.Symbol, a)
 	if err != nil {
@@ -276,7 +284,7 @@ func (e *Exchange) wsProcessPerpetualOrderUpdate(ctx context.Context, state *web
 		LastUpdated:          updated,
 		Pair:                 pair,
 	}
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		d.Cost = o.AverageFilled.Decimal().Mul(executed).InexactFloat64()
 	}
 	if orderTypeTrails(o.OrderType) {
@@ -470,7 +478,7 @@ type perpetualOrderRelay struct {
 	relayed map[perpetualOrderKey]perpetualOrderProgress
 }
 
-// perpetualOrderKey is a perpetual order of a product
+// perpetualOrderKey is a perpetual order of the product keyed by asset, as wsProduct returns it
 type perpetualOrderKey struct {
 	asset   asset.Item
 	orderID string
@@ -528,7 +536,7 @@ func (r *perpetualOrderRelay) unhold(state *websocketConnection) {
 func (r *perpetualOrderRelay) relay(d *order.Detail, executed decimal.Decimal, send func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	k := perpetualOrderKey{asset: d.AssetType, orderID: d.OrderID}
+	k := perpetualOrderKey{asset: wsProduct(d.AssetType), orderID: d.OrderID}
 	if r.heldBy[k] == 0 {
 		return send()
 	}
@@ -756,11 +764,13 @@ func (r *perpetualOrderFeeRead) end() {
 	}
 }
 
-// wsProcessPerpetualAccountUpdate relays a perpetual ACCOUNT_UPDATE event's balances and positions. A balance's wb is
-// its wallet balance, and nothing in the event gives the margin available or held, so the balances are relayed as the
-// event reports them rather than stored, and the asset's balances are refreshed over REST instead, once for a burst of
-// events, for the account of the credentials the connection's listen key was created for. A connection no longer
-// tracked refreshes nothing, as its session has ended. A position whose symbol cannot be read is left out
+// wsProcessPerpetualAccountUpdate relays an ACCOUNT_UPDATE event's balances and positions, of the perpetual product
+// keyed by a. A balance's wb is its wallet balance, and nothing in the event gives the margin available or held, so the
+// balances are relayed as the event reports them rather than stored, and the balances of the assets they are of,
+// those swapCurrencyAsset gives their currencies on the USDT-M product, are refreshed over REST instead, once for a
+// burst of events, for the account of the credentials the connection's listen key was created for. A connection no
+// longer tracked refreshes nothing, as its session has ended. A position is of the asset wsEventAsset gives its
+// symbol, and one whose symbol cannot be read is left out
 func (e *Exchange) wsProcessPerpetualAccountUpdate(ctx context.Context, conn websocket.Connection, a asset.Item, data []byte) error {
 	var resp WebsocketPerpetualAccountUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -768,7 +778,10 @@ func (e *Exchange) wsProcessPerpetualAccountUpdate(ctx context.Context, conn web
 	}
 	if len(resp.Account.Balances) != 0 {
 		if state, err := e.wsConnection(conn); err == nil {
-			e.refreshBalances(accounts.DeployCredentialsToContext(ctx, state.credentials), a, state.session)
+			credsCtx := accounts.DeployCredentialsToContext(ctx, state.credentials)
+			for _, refreshed := range wsBalanceAssets(a, resp.Account.Balances) {
+				e.refreshBalances(credsCtx, refreshed, state.session)
+			}
 		}
 		if err := e.Websocket.DataHandler.Send(ctx, resp.Account.Balances); err != nil {
 			return err
@@ -777,17 +790,34 @@ func (e *Exchange) wsProcessPerpetualAccountUpdate(ctx context.Context, conn web
 	positions := make([]futures.Position, 0, len(resp.Account.Positions))
 	for i := range resp.Account.Positions {
 		p := &resp.Account.Positions[i]
-		pair, err := e.wsAccountPair(p.Symbol, a)
+		positionAsset := wsEventAsset(a, p.Symbol)
+		pair, err := e.wsAccountPair(p.Symbol, positionAsset)
 		if err != nil {
 			log.Warnf(log.WebsocketMgr, "%s %s account update: leaving out a position: %v", e.Name, a, err)
 			continue
 		}
-		positions = append(positions, wsPerpetualPosition(e.Name, a, pair, p, resp.EventTime.Time()))
+		positions = append(positions, wsPerpetualPosition(e.Name, positionAsset, pair, p, resp.EventTime.Time()))
 	}
 	if len(positions) == 0 {
 		return nil
 	}
 	return e.Websocket.DataHandler.Send(ctx, positions)
+}
+
+// wsBalanceAssets returns the assets whose balances an account event of the perpetual product keyed by a changes, each
+// once: on the USDT-M product, those swapCurrencyAsset gives the currencies of its balances, and otherwise the
+// product's
+func wsBalanceAssets(a asset.Item, balances []WebsocketPerpetualBalance) []asset.Item {
+	if a != asset.USDTMarginedFutures {
+		return []asset.Item{a}
+	}
+	var changed []asset.Item
+	for i := range balances {
+		if balanceAsset := swapCurrencyAsset(balances[i].Asset.String()); !slices.Contains(changed, balanceAsset) {
+			changed = append(changed, balanceAsset)
+		}
+	}
+	return changed
 }
 
 // wsPerpetualPosition builds a position from a perpetual account event's: pa is its signed size, ep its entry price,

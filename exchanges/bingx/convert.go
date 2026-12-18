@@ -140,7 +140,7 @@ func resolveOrderType(orderType order.Type, price float64) order.Type {
 
 // formatOrderType returns the order type of an asset BingX takes for a resolved order type, the inverse of
 // convertOrderType: spot stop orders are its TAKE_STOP orders, which trigger in either direction, perpetual stop and
-// take profit limit orders STOP and TAKE_PROFIT, and USDT-M trailing stops TRAILING_STOP_MARKET
+// take profit limit orders STOP and TAKE_PROFIT, and USDT-M and USDC-M trailing stops TRAILING_STOP_MARKET
 func formatOrderType(a asset.Item, orderType order.Type) (OrderType, error) {
 	switch orderType {
 	case order.Limit:
@@ -156,7 +156,7 @@ func formatOrderType(a asset.Item, orderType order.Type) (OrderType, error) {
 		case order.StopMarket:
 			return OrderTypeTakeStopMarket, nil
 		}
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		switch orderType {
 		case order.StopLimit:
 			return OrderTypeStop, nil
@@ -167,7 +167,7 @@ func formatOrderType(a asset.Item, orderType order.Type) (OrderType, error) {
 		case order.TakeProfitMarket:
 			return OrderTypeTakeProfitMarket, nil
 		case order.TrailingStop:
-			if a == asset.USDTMarginedFutures {
+			if isSwapAsset(a) {
 				return OrderTypeTrailingStopMarket, nil
 			}
 		}

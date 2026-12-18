@@ -62,6 +62,7 @@ var testAccountRESTPaths = map[asset.Item]exchange.URL{
 var (
 	testSpotPair         = currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
 	testSwapPair         = currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+	testUSDCMarginedPair = currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
 	testCoinMarginedPair = currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 	errTestDial          = errors.New("test dial failure")
 )
@@ -600,14 +601,14 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 	require.Len(t, setups, 6, "wsConnectionSetups must return a market and an account setup for each product")
 	for i, exp := range []struct {
 		filter, url   string
-		subscriptions int
+		subscriptions map[asset.Item]int
 	}{
-		{websocketSpotFilter, spotWebsocketURL, 4},
-		{websocketSpotAccountFilter, spotWebsocketURL, 0},
-		{websocketSwapFilter, usdtMarginedWebsocketURL, 4},
-		{websocketSwapAccountFilter, usdtMarginedWebsocketURL, 0},
-		{websocketCoinMarginedFilter, coinMarginedWebsocketURL, 4},
-		{websocketCoinMarginedAccountFilter, coinMarginedWebsocketURL, 0},
+		{websocketSpotFilter, spotWebsocketURL, map[asset.Item]int{asset.Spot: 4}},
+		{websocketSpotAccountFilter, spotWebsocketURL, map[asset.Item]int{}},
+		{websocketSwapFilter, usdtMarginedWebsocketURL, map[asset.Item]int{asset.USDTMarginedFutures: 4, asset.USDCMarginedFutures: 4}},
+		{websocketSwapAccountFilter, usdtMarginedWebsocketURL, map[asset.Item]int{}},
+		{websocketCoinMarginedFilter, coinMarginedWebsocketURL, map[asset.Item]int{asset.CoinMarginedFutures: 4}},
+		{websocketCoinMarginedAccountFilter, coinMarginedWebsocketURL, map[asset.Item]int{}},
 	} {
 		t.Run(exp.filter, func(t *testing.T) {
 			t.Parallel()
@@ -624,7 +625,11 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 			}
 			subs, err := s.GenerateSubscriptions(t.Context())
 			require.NoErrorf(t, err, "setup %d GenerateSubscriptions must not error", i)
-			assert.Lenf(t, subs, exp.subscriptions, "setup %d should generate its enabled pair's market subscriptions, and no account ones without authentication", i)
+			got := make(map[asset.Item]int)
+			for _, sub := range subs {
+				got[sub.Asset]++
+			}
+			assert.Equalf(t, exp.subscriptions, got, "setup %d should generate the market subscriptions of each asset's enabled pair it carries, and no account ones without authentication", i)
 		})
 	}
 
@@ -646,6 +651,21 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "wsConnectionSetups should error without the websocket endpoints")
 	})
 
+	t.Run("USDC-M enabled alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated, testWebsocketAssets(asset.USDCMarginedFutures))
+		setups, err := ex.wsConnectionSetups(ex.Config)
+		require.NoError(t, err, "wsConnectionSetups must not error")
+		for i, exp := range map[int]int{2: 4, 3: 2} {
+			subs, err := setups[i].GenerateSubscriptions(t.Context())
+			require.NoErrorf(t, err, "setup %d GenerateSubscriptions must not error", i)
+			assert.Lenf(t, subs, exp, "setup %d should generate USDC-M's subscriptions with USDT-M disabled", i)
+			for _, sub := range subs {
+				assert.Equalf(t, asset.USDCMarginedFutures, sub.Asset, "setup %d should generate subscriptions for USDC-M alone", i)
+			}
+		}
+	})
+
 	t.Run("account subscriptions with credentials in a cancelled context", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
@@ -655,12 +675,106 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "context-api-key", Secret: "context-api-secret"})
-		for i := 1; i < len(setups); i += 2 {
+		for i, assets := range map[int][]asset.Item{1: {asset.Spot}, 3: {asset.USDTMarginedFutures, asset.USDCMarginedFutures}, 5: {asset.CoinMarginedFutures}} {
 			subs, err := setups[i].GenerateSubscriptions(ctx)
 			require.NoErrorf(t, err, "setup %d GenerateSubscriptions must not error", i)
-			assert.Lenf(t, subs, 2, "setup %d should generate its account subscriptions with the context's credentials", i)
+			assert.Lenf(t, subs, 2*len(assets), "setup %d should generate the account subscriptions of each asset it carries with the context's credentials", i)
+			for _, sub := range subs {
+				assert.Containsf(t, assets, sub.Asset, "setup %d should generate account subscriptions for the assets it carries alone", i)
+			}
 		}
 	})
+}
+
+func TestWebsocketProduct(t *testing.T) {
+	t.Parallel()
+	for a, exp := range map[asset.Item]asset.Item{
+		asset.Spot:                asset.Spot,
+		asset.USDTMarginedFutures: asset.USDTMarginedFutures,
+		asset.USDCMarginedFutures: asset.USDTMarginedFutures,
+		asset.CoinMarginedFutures: asset.CoinMarginedFutures,
+	} {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, wsProduct(a), "wsProduct should return the asset keying the product whose connections carry the asset's streams")
+		})
+	}
+}
+
+func TestWebsocketProductAssets(t *testing.T) {
+	t.Parallel()
+	for a, exp := range map[asset.Item][]asset.Item{
+		asset.Spot:                {asset.Spot},
+		asset.USDTMarginedFutures: {asset.USDTMarginedFutures, asset.USDCMarginedFutures},
+		asset.CoinMarginedFutures: {asset.CoinMarginedFutures},
+	} {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, wsProductAssets(a), "wsProductAssets should return the assets whose streams the product's connections carry")
+		})
+	}
+}
+
+func TestWebsocketEventAsset(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		product asset.Item
+		symbol  string
+		exp     asset.Item
+	}{
+		{asset.USDTMarginedFutures, "BTC-USDT", asset.USDTMarginedFutures},
+		{asset.USDTMarginedFutures, "BTC-USDC", asset.USDCMarginedFutures},
+		{asset.CoinMarginedFutures, "BTC-USD", asset.CoinMarginedFutures},
+		{asset.CoinMarginedFutures, "USDC-USD", asset.CoinMarginedFutures},
+		{asset.Spot, "BTC-USDC", asset.Spot},
+	} {
+		t.Run(tc.product.String()+" "+tc.symbol, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, wsEventAsset(tc.product, tc.symbol), "wsEventAsset should return the asset of the symbol on the USDT-M product, and the product's otherwise")
+		})
+	}
+}
+
+func TestWebsocketProductSubscriptions(t *testing.T) {
+	t.Parallel()
+	errGenerate := map[asset.Item]error{
+		asset.USDTMarginedFutures: errors.New("USDT-M generation failed"),
+		asset.USDCMarginedFutures: errors.New("USDC-M generation failed"),
+	}
+	for _, tc := range []struct {
+		name    string
+		a       asset.Item
+		failing []asset.Item
+		exp     []asset.Item
+	}{
+		{"spot", asset.Spot, nil, []asset.Item{asset.Spot}},
+		{"USDT-M with USDT-M failing", asset.USDTMarginedFutures, []asset.Item{asset.USDTMarginedFutures}, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}},
+		{"USDT-M with USDC-M failing", asset.USDTMarginedFutures, []asset.Item{asset.USDCMarginedFutures}, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}},
+		{"USDT-M with both failing", asset.USDTMarginedFutures, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}},
+		{"coin-M", asset.CoinMarginedFutures, nil, []asset.Item{asset.CoinMarginedFutures}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			subs, err := wsProductSubscriptions(tc.a, func(a asset.Item) (subscription.List, error) {
+				var err error
+				if slices.Contains(tc.failing, a) {
+					err = errGenerate[a]
+				}
+				return subscription.List{{Asset: a, Channel: subscription.TickerChannel}}, err
+			})
+			for _, a := range tc.failing {
+				assert.ErrorIsf(t, err, errGenerate[a], "wsProductSubscriptions should return the %s generation error", a)
+			}
+			if len(tc.failing) == 0 {
+				assert.NoError(t, err, "wsProductSubscriptions should not error")
+			}
+			got := make([]asset.Item, len(subs))
+			for i := range subs {
+				got[i] = subs[i].Asset
+			}
+			assert.Equal(t, tc.exp, got, "wsProductSubscriptions should return the subscriptions of each asset the product's connections carry")
+		})
+	}
 }
 
 func TestWebsocketDialer(t *testing.T) {
@@ -792,36 +906,56 @@ func TestWebsocketConnectAccount(t *testing.T) {
 
 	t.Run("balance refresh", func(t *testing.T) {
 		t.Parallel()
-		rest := newTestListenKeyServer(t)
-		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-		testRESTEndpoints(t, ex, rest.URL)
-		ex.balances.interval = time.Millisecond
-		s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-		}))
-		s.Start()
-		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
-		t.Cleanup(func() {
-			close(ex.Websocket.ShutdownC)
-			waitForSessionEnd(t, ex, ex.Websocket.ShutdownC)
-		})
-		connect := func(a asset.Item, filter string, ePath exchange.URL) {
-			conn, err := ex.Websocket.CreateTestConnection(filter)
-			require.NoError(t, err, "CreateTestConnection must not error")
-			require.NoErrorf(t, ex.wsConnectAccount(t.Context(), conn, a, ePath), "wsConnectAccount must not error for %s", a)
-			t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
+		for _, tc := range []struct {
+			name string
+			// enabled, when set, holds the assets enabled, which are otherwise every asset
+			enabled []asset.Item
+		}{
+			{"every asset enabled", nil},
+			// The USDT-M product's connection streams USDC-M's account events whether or not USDC-M is enabled
+			{"USDC-M disabled", []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				rest := newTestListenKeyServer(t)
+				configure := []func(*config.Exchange){testWebsocketAuthenticated}
+				if tc.enabled != nil {
+					configure = append(configure, testWebsocketAssets(tc.enabled...))
+				}
+				ex := newWebsocketTestExchange(t, configure...)
+				testRESTEndpoints(t, ex, rest.URL)
+				ex.balances.interval = time.Millisecond
+				s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+				}))
+				s.Start()
+				require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
+				t.Cleanup(func() {
+					close(ex.Websocket.ShutdownC)
+					waitForSessionEnd(t, ex, ex.Websocket.ShutdownC)
+				})
+				connect := func(a asset.Item, filter string, ePath exchange.URL) {
+					conn, err := ex.Websocket.CreateTestConnection(filter)
+					require.NoError(t, err, "CreateTestConnection must not error")
+					require.NoErrorf(t, ex.wsConnectAccount(t.Context(), conn, a, ePath), "wsConnectAccount must not error for %s", a)
+					t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
+				}
+				connect(asset.Spot, websocketSpotAccountFilter, exchange.RestSpot)
+				connect(asset.USDTMarginedFutures, websocketSwapAccountFilter, exchange.RestUSDTMargined)
+				connect(asset.CoinMarginedFutures, websocketCoinMarginedAccountFilter, exchange.RestCoinMargined)
+				testWaitBackground(t, ex)
+				assert.Equal(t, 2, rest.balanceRequestCount("/openApi/swap/v3/user/balance"), "wsConnectAccount should refresh the USDT-M and the USDC-M balances once the account connection is up")
+				assert.Equal(t, 1, rest.balanceRequestCount("/openApi/cswap/v1/user/balance"), "wsConnectAccount should refresh the coin-M balances once the account connection is up")
+				for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
+					assert.Equalf(t, uint64(1), ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, a)], "wsConnectAccount should refresh the %s balances once", a)
+				}
+				assert.Zero(t, ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.Spot)], "wsConnectAccount should not refresh spot balances, which spot's account events carry")
+				creds, err := ex.GetCredentials(t.Context())
+				require.NoError(t, err, "GetCredentials must not error")
+				_, err = ex.Accounts.GetBalance("", creds, asset.USDTMarginedFutures, currency.USDT)
+				assert.NoError(t, err, "wsConnectAccount should store the refreshed balances")
+			})
 		}
-		connect(asset.Spot, websocketSpotAccountFilter, exchange.RestSpot)
-		connect(asset.USDTMarginedFutures, websocketSwapAccountFilter, exchange.RestUSDTMargined)
-		connect(asset.CoinMarginedFutures, websocketCoinMarginedAccountFilter, exchange.RestCoinMargined)
-		testWaitBackground(t, ex)
-		assert.Equal(t, 1, rest.balanceRequestCount("/openApi/swap/v3/user/balance"), "wsConnectAccount should refresh the USDT-M balances once the account connection is up")
-		assert.Equal(t, 1, rest.balanceRequestCount("/openApi/cswap/v1/user/balance"), "wsConnectAccount should refresh the coin-M balances once the account connection is up")
-		assert.Zero(t, ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.Spot)], "wsConnectAccount should not refresh spot balances, which spot's account events carry")
-		creds, err := ex.GetCredentials(t.Context())
-		require.NoError(t, err, "GetCredentials must not error")
-		_, err = ex.Accounts.GetBalance("", creds, asset.USDTMarginedFutures, currency.USDT)
-		assert.NoError(t, err, "wsConnectAccount should store the refreshed balances")
 	})
 
 	t.Run("refresh the previous session's end cut off", func(t *testing.T) {
@@ -895,7 +1029,7 @@ func TestWebsocketConnectAccount(t *testing.T) {
 			_, err := ex.Accounts.GetBalance("", creds, asset.USDTMarginedFutures, currency.USDT)
 			return err == nil
 		}, 5*time.Second, 10*time.Millisecond, "wsConnectAccount should refresh the balances the previous session's end cut off once the next account connection is up")
-		assert.Equal(t, int32(2), requests.Load(), "wsConnectAccount should refresh the balances once for the next session")
+		assert.Eventually(t, func() bool { return requests.Load() == 3 }, 5*time.Second, 10*time.Millisecond, "wsConnectAccount should refresh the USDT-M and the USDC-M balances once each for the next session")
 	})
 
 	t.Run("credentials changing while connected", func(t *testing.T) {
@@ -940,7 +1074,7 @@ func TestWebsocketConnectAccount(t *testing.T) {
 			return len(rest.requestKeys("PUT /openApi/user/auth/userDataStream")) >= extensions+2
 		}, 5*time.Second, time.Millisecond, "the keeper must extend the listen key after the default credentials change")
 		testWaitBackground(t, ex)
-		assert.Len(t, rest.requestKeys("GET /openApi/swap/v3/user/balance"), 2, "the USDT-M balances should be refreshed once the connection is up and once after its balance event")
+		assert.Len(t, rest.requestKeys("GET /openApi/swap/v3/user/balance"), 3, "the USDT-M and USDC-M balances should be refreshed once the connection is up, and the USDT-M balances once after its USDT balance event")
 		assert.Len(t, rest.requestKeys("GET /openApi/swap/v2/trade/openOrders"), 1, "the USDT-M open orders should be read once the connection is up")
 		assert.Len(t, rest.requestKeys("GET /openApi/cswap/v1/trade/openOrders"), 1, "the coin-M open orders should be read once the connection is up")
 		for _, tc := range []struct {
@@ -1157,6 +1291,14 @@ func TestWebsocketAccountConnections(t *testing.T) {
 			}
 		})
 	}
+	t.Run("USDC-M", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		session := newTestSession(t, ex).ch
+		state := ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.USDTMarginedFutures, creds)
+		ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.CoinMarginedFutures, creds)
+		assert.Equal(t, []*websocketConnection{state}, ex.wsAccountConnections(asset.USDCMarginedFutures, creds), "wsAccountConnections should return the USDT-M product's connection, which streams USDC-M's account events")
+	})
 	t.Run("several connections", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)

@@ -5,14 +5,16 @@
 
 ### Current Features
 
-+ Spot, USDT-M perpetual futures (`usdtmarginedfutures`, which also lists BingX's USDC-settled perpetuals) and coin-M
-  perpetual futures (`coinmarginedfutures`)
++ Spot, USDT-M perpetual futures (`usdtmarginedfutures`), USDC-M perpetual futures (`usdcmarginedfutures`) and coin-M
+  perpetual futures (`coinmarginedfutures`). BingX serves its USDT- and USDC-settled perpetuals through one API, so
+  USDC-M behaves as USDT-M does below and shares its websocket connections, position mode and multi-assets mode; USDC-M
+  holds the perpetual account's USDC balance, and USDT-M its other balances
 + REST market data: tickers, order books, recent and historical trades, candles, mark price candles, funding rates,
   open interest, contract details, trading rules and non-crypto trading sessions
 + Websocket market data: tickers, trades, candles and order books, with last price, book ticker and mark price channels
 + Account balances, positions, fund flows and commission rates, and account order and balance streams
 + Orders on every asset, with batch orders, cancel-replace, countdown cancellation, OCO orders on spot and TWAP orders,
-  position closing and reversal, leverage, margin type, position mode and multi-assets mode on USDT-M
+  position closing and reversal, leverage, margin type, position mode and multi-assets mode on USDT-M and USDC-M
 + Deposits, withdrawals, transfers between accounts and sub-account management
 + Agent, copy trading, dual-currency wealth products, signals and platform activities
 
@@ -92,10 +94,12 @@ over REST follow UTC periods.
   the modification's time in force, or else the one its lookup shows, or else BingX's default. A USDT-M replacement of
   an order that triggers or trails triggers on the modification's `TriggerPriceType` when it names one other than the
   last price, and on the order's otherwise. Coin-M orders cannot be modified.
-+ `CancelAllOrders` cancels every open order of the pair, or of every symbol without one. With a `Side` or `Type` it
-  cancels, by order ID, the open orders `GetActiveOrders` reports with that side and type.
-+ `GetHistoricTrades` is supported for spot only: BingX's USDT-M trade endpoints return at most their latest 1000
-  trades, and coin-M has no trade endpoints.
++ `CancelAllOrders` cancels every open order of the pair, or of every symbol without one. BingX's perpetual cancel-all
+  takes no settlement currency, so without a pair USDT-M and USDC-M cancel their own orders by order ID, as
+  `GetActiveOrders` reports them. With a `Side` or `Type` it cancels, by order ID, the open orders `GetActiveOrders`
+  reports with that side and type.
++ `GetHistoricTrades` is supported for spot only: BingX's USDT-M trade endpoints, which serve USDC-M too, return at
+  most their latest 1000 trades, and coin-M has no trade endpoints.
 + `GetFeeByType` uses the account's commission rates when credentials are set, and BingX's standard spot rate otherwise.
 
 ### Not supported

@@ -60,10 +60,11 @@ var (
 	errSpotReduceOnly               = errors.New("spot orders cannot be reduce only")
 )
 
-// positionModeCache holds the position mode of each USDT-M or coin-M account orders were placed for, keyed by the
-// product's endpoint and API key, as context credentials can switch the account per call and a demo trading endpoint
-// holds accounts of its own. A lookup keeps the mode it fetched only when the account's mode was not forgotten while it
-// was in flight, so a lookup overlapping a change of mode cannot keep the mode the change replaced
+// positionModeCache holds the position mode of each perpetual account, which USDT-M and USDC-M share, or coin-M account
+// orders were placed for, keyed by the product's endpoint and API key, as context credentials can switch the account
+// per call and a demo trading endpoint holds accounts of its own. A lookup keeps the mode it fetched only when the
+// account's mode was not forgotten while it was in flight, so a lookup overlapping a change of mode cannot keep the
+// mode the change replaced
 type positionModeCache struct {
 	mu          sync.Mutex
 	hedgeMode   map[string]bool
@@ -111,7 +112,8 @@ type orderModificationLocks struct {
 }
 
 // orderModificationKey names the order a modification changes: its account on its product, as productAccount keys it,
-// its asset, and its order ID, which modifiedOrderID resolves however the modification names the order
+// the asset keying its product, as wsProduct gives it, so a USDC-settled order named as USDT-M or USDC-M takes one
+// lock, and its order ID, which modifiedOrderID resolves however the modification names the order
 type orderModificationKey struct {
 	account string
 	asset   asset.Item
@@ -182,7 +184,8 @@ func (e *Exchange) productAccount(ctx context.Context, ePath exchange.URL) (stri
 	return endpoint + " " + creds.Key, nil
 }
 
-// swapHedgeMode returns whether ctx's USDT-M account is in hedge mode, from the cache or else from Query Position Mode
+// swapHedgeMode returns whether ctx's perpetual account, which USDT-M and USDC-M share, is in hedge mode, from the
+// cache or else from Query Position Mode
 func (e *Exchange) swapHedgeMode(ctx context.Context) (bool, error) {
 	account, err := e.productAccount(ctx, exchange.RestUSDTMargined)
 	if err != nil {
@@ -200,7 +203,7 @@ func (e *Exchange) swapHedgeMode(ctx context.Context) (bool, error) {
 	return resp.DualSidePosition.Bool(), nil
 }
 
-// forgetSwapPositionMode drops the cached position mode of ctx's USDT-M account, so the next order looks it up
+// forgetSwapPositionMode drops the cached position mode of ctx's perpetual account, so the next order looks it up
 func (e *Exchange) forgetSwapPositionMode(ctx context.Context) {
 	if account, err := e.productAccount(ctx, exchange.RestUSDTMargined); err == nil {
 		e.positionModes.forget(account)
@@ -231,14 +234,14 @@ func (e *Exchange) recordCoinMarginedPositionMode(ctx context.Context, hedgeMode
 
 // perpetualPositionSide returns the position side and reduce only flag a perpetual order is sent with. BingX takes an
 // order without a position side as one on the LONG side, so every order carries one: BOTH in one-way mode, with reduce
-// only as asked, and in hedge mode the side of the position the order opens, LONG for Buy or Long and SHORT for Sell
-// or Short, or with ReduceOnly the side it closes, without reduceOnly, which hedge mode refuses. A USDT-M account's
-// mode is looked up, while coin-M accounts, which have no position mode query, are taken to be in hedge mode until
-// BingX refuses an order for its position side
+// only as asked, and in hedge mode the side of the position the order opens, LONG for Buy or Long and SHORT for Sell or
+// Short, or with ReduceOnly the side it closes, without reduceOnly, which hedge mode refuses. The mode of the account
+// USDT-M and USDC-M share is looked up, while coin-M accounts, which have no position mode query, are taken to be in
+// hedge mode until BingX refuses an order for its position side
 func (e *Exchange) perpetualPositionSide(ctx context.Context, a asset.Item, side order.Side, reduceOnly bool) (PositionSide, bool, error) {
 	var hedgeMode bool
 	var err error
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		hedgeMode, err = e.swapHedgeMode(ctx)
 	} else {
 		hedgeMode, err = e.coinMarginedHedgeMode(ctx)
@@ -333,17 +336,18 @@ func (e *Exchange) logOrderIssue(a asset.Item, orderID string, err error) {
 // or the amount it executed; spot stop orders are BingX's TAKE_STOP orders, which trigger in either direction.
 // Perpetual orders trade Amount, which counts contracts on coin-M, and a bare Stop or TakeProfit is placed as its limit
 // form when Price is set and its market form otherwise, triggered at TriggerPrice on the price TriggerPriceType names.
-// USDT-M trailing stops trail by TrackingValue, a price distance or a percentage, from TriggerPrice or the latest
-// price, and only USDT-M LIMIT and MARKET orders take a ClientOrderID, others being refused before anything is sent.
-// Perpetual orders carry the position side perpetualPositionSide returns, and an order BingX refuses for its
-// position mode is placed once more: a USDT-M one after looking the mode up again, and a coin-M one for the other mode,
-// as coin-M has no position mode query. Coin-M orders have no reduce only flag, so a reduce only coin-M order is placed
-// on the hedge mode side it closes whichever mode the account is taken to be in: BingX accepting it shows hedge mode,
-// and refusing it for its position side shows one-way mode, which cannot mark it reduce only, and returns an error. A
-// perpetual order's position mode lookup and placements all go to the account of the credentials ctx names when it is
-// submitted. Orders carry no margin type, so a MarginType is refused other than a spot order's NoMargin, as is a reduce
-// only spot order, and are placed without a take profit, stop loss or stop entry, so RiskManagementModes setting any
-// value is refused, as is a spot order's TriggerPriceType other than the last price, which spot stop orders trigger on
+// USDT-M and USDC-M trailing stops trail by TrackingValue, a price distance or a percentage, from TriggerPrice or the
+// latest price, and only USDT-M and USDC-M LIMIT and MARKET orders take a ClientOrderID, others being refused before
+// anything is sent. Perpetual orders carry the position side perpetualPositionSide returns, and an order BingX refuses
+// for its position mode is placed once more: a USDT-M or USDC-M one after looking the mode up again, and a coin-M one
+// for the other mode, as coin-M has no position mode query. Coin-M orders have no reduce only flag, so a reduce only
+// coin-M order is placed on the hedge mode side it closes whichever mode the account is taken to be in: BingX accepting
+// it shows hedge mode, and refusing it for its position side shows one-way mode, which cannot mark it reduce only, and
+// returns an error. A perpetual order's position mode lookup and placements all go to the account of the credentials
+// ctx names when it is submitted. Orders carry no margin type, so a MarginType is refused other than a spot order's
+// NoMargin, as is a reduce only spot order, and are placed without a take profit, stop loss or stop entry, so
+// RiskManagementModes setting any value is refused, as is a spot order's TriggerPriceType other than the last price,
+// which spot stop orders trigger on
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -376,7 +380,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	switch s.AssetType {
 	case asset.Spot:
 		return e.submitSpotOrder(ctx, s)
-	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, s.AssetType)
 	}
@@ -384,7 +388,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
-	if s.AssetType == asset.USDTMarginedFutures {
+	if isSwapAsset(s.AssetType) {
 		return e.submitSwapOrder(ctx, s)
 	}
 	return e.submitCoinMarginedOrder(ctx, s)
@@ -517,7 +521,7 @@ func perpetualOrderValues(s *order.Submit) (side Side, orderType OrderType, time
 	return side, orderType, timeInForce, nil
 }
 
-// swapOrderRequest returns the USDT-M order a resolved submission places
+// swapOrderRequest returns the USDT-M or USDC-M order a resolved submission places
 func (e *Exchange) swapOrderRequest(ctx context.Context, s *order.Submit) (*SwapOrderRequest, error) {
 	side, orderType, timeInForce, err := perpetualOrderValues(s)
 	if err != nil {
@@ -567,8 +571,8 @@ func (e *Exchange) swapOrderRequest(ctx context.Context, s *order.Submit) (*Swap
 	return req, nil
 }
 
-// submitSwapOrder places a USDT-M order, once more after looking the position mode up again when BingX refuses it for
-// the mode, which a change made elsewhere leaves stale in the cache
+// submitSwapOrder places a USDT-M or USDC-M order, once more after looking the position mode up again when BingX
+// refuses it for the mode, which a change made elsewhere leaves stale in the cache
 func (e *Exchange) submitSwapOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	req, err := e.swapOrderRequest(ctx, s)
 	if err != nil {
@@ -713,8 +717,8 @@ func (e *Exchange) submitCoinMarginedOrder(ctx context.Context, s *order.Submit)
 // post-only order, and of an open LIMIT order, which is GTC, and spot lookups none, so a replacement takes the
 // modification's time in force, or else the one its lookup shows, or else BingX's default, GTC. RiskManagementModes
 // setting any value, and a spot modification's TriggerPriceType other than the last price, are refused before anything
-// is sent. Every request a modification sends goes to the account of the credentials ctx names when it starts. Coin-M
-// orders cannot be modified
+// is sent. Every request a modification sends goes to the account of the credentials ctx names when it starts. USDC-M
+// orders are modified as USDT-M orders are, and coin-M orders cannot be modified
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -735,7 +739,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	switch action.AssetType {
 	case asset.Spot:
 		ePath = exchange.RestSpot
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		ePath = exchange.RestUSDTMargined
 	case asset.CoinMarginedFutures:
 		return nil, fmt.Errorf("%w: BingX modifies no %s orders", common.ErrFunctionNotSupported, action.AssetType)
@@ -754,7 +758,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := e.orderModifications.lock(ctx, orderModificationKey{account: account, asset: action.AssetType, orderID: orderID})
+	unlock, err := e.orderModifications.lock(ctx, orderModificationKey{account: account, asset: wsProduct(action.AssetType), orderID: orderID})
 	if err != nil {
 		return nil, err
 	}
@@ -765,8 +769,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	return e.amendOrReplaceSwapOrder(ctx, action, orderID)
 }
 
-// modifiedOrderID returns the order ID of the order a spot or USDT-M modification names: its order ID, or without one
-// the order ID a lookup by its client order ID returns, so modifications naming one order either way take one lock
+// modifiedOrderID returns the order ID of the order a spot, USDT-M or USDC-M modification names: its order ID, or
+// without one the order ID a lookup by its client order ID returns, so modifications naming one order either way take
+// one lock
 func (e *Exchange) modifiedOrderID(ctx context.Context, action *order.Modify) (uint64, error) {
 	orderID, err := parseOrderID(action.OrderID)
 	if err != nil || orderID != 0 {
@@ -965,14 +970,14 @@ func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, o
 	return resp, nil
 }
 
-// swapModificationChanges reports whether a modification changes a USDT-M order's amount, and whether it changes
-// anything else, leaving out what the order's type does not take: a price unless the type takes one or trails by it, a
-// trigger price unless the type triggers or trails from it, a trigger price type unless the type triggers or trails,
-// and an amount for a guaranteed stop, whose quantity BingX ignores. The order queries report a time in force only for
-// a post-only order or an open limit order, and the order manager hands every modification the time in force it stored,
-// so a time in force changes only such an order: timeInForce is the one the replacement would carry as BingX takes it,
-// the modification's or else the order's, and workingType the price type it would trigger on. BingX converts USDT-M
-// client order IDs to lower case, so a client order ID differing only in case changes nothing
+// swapModificationChanges reports whether a modification changes a USDT-M or USDC-M order's amount, and whether it
+// changes anything else, leaving out what the order's type does not take: a price unless the type takes one or trails
+// by it, a trigger price unless the type triggers or trails from it, a trigger price type unless the type triggers or
+// trails, and an amount for a guaranteed stop, whose quantity BingX ignores. The order queries report a time in force
+// only for a post-only order or an open limit order, and the order manager hands every modification the time in force
+// it stored, so a time in force changes only such an order: timeInForce is the one the replacement would carry as BingX
+// takes it, the modification's or else the order's, and workingType the price type it would trigger on. BingX converts
+// USDT-M and USDC-M client order IDs to lower case, so a client order ID differing only in case changes nothing
 func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, timeInForce TimeInForce, workingType WorkingType) (amount, other bool) {
 	trails, triggers := orderTypeTrails(existing.Type), orderTypeTakesTrigger(existing.Type)
 	trigger, price := existing.StopPrice, existing.Price
@@ -998,8 +1003,8 @@ func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, 
 	return amount, other
 }
 
-// swapGuaranteedStop reports whether a USDT-M order is a conditional order with a guaranteed stop, whose quantity BingX
-// ignores
+// swapGuaranteedStop reports whether a USDT-M or USDC-M order is a conditional order with a guaranteed stop, whose
+// quantity BingX ignores
 func swapGuaranteedStop(o *SwapOrderResponse) bool {
 	return orderTypeTakesTrigger(o.Type) && (o.StopGuaranteed == StopGuaranteedTrue || o.StopGuaranteed == StopGuaranteedCutFee)
 }
@@ -1015,9 +1020,9 @@ func spotModificationChanges(existing *SpotOrderDetailResponse, action *order.Mo
 		action.NewClientOrderID != "" && action.NewClientOrderID != existing.ClientOrderID
 }
 
-// swapOrderTimeInForce returns the time in force of a USDT-M order, which the order queries report only as postOnly. An
-// open LIMIT order without it is GTC, as IOC and FOK orders never rest, while a closed or conditional order without it
-// may have been placed with any time in force, which is unknown
+// swapOrderTimeInForce returns the time in force of a USDT-M or USDC-M order, which the order queries report only as
+// postOnly. An open LIMIT order without it is GTC, as IOC and FOK orders never rest, while a closed or conditional
+// order without it may have been placed with any time in force, which is unknown
 func swapOrderTimeInForce(o *SwapOrderResponse) order.TimeInForce {
 	if o.PostOnly {
 		return order.PostOnly
@@ -1028,7 +1033,8 @@ func swapOrderTimeInForce(o *SwapOrderResponse) order.TimeInForce {
 	return order.UnknownTIF
 }
 
-// swapAttachedOrder returns a USDT-M order's attached take profit or stop loss as a request, or nil without one
+// swapAttachedOrder returns a USDT-M or USDC-M order's attached take profit or stop loss as a request, or nil without
+// one
 func swapAttachedOrder(attached *SwapTakeProfitStopLossResponse) *SwapTakeProfitStopLossRequest {
 	if attached.Type == "" {
 		return nil
@@ -1043,8 +1049,8 @@ func swapAttachedOrder(attached *SwapTakeProfitStopLossResponse) *SwapTakeProfit
 	}
 }
 
-// swapOrderCloses reports whether a USDT-M order closes a position: a reduce only or close position order, or in hedge
-// mode a sell on the LONG side or a buy on the SHORT side
+// swapOrderCloses reports whether a USDT-M or USDC-M order closes a position: a reduce only or close position order, or
+// in hedge mode a sell on the LONG side or a buy on the SHORT side
 func swapOrderCloses(o *SwapOrderResponse) bool {
 	switch {
 	case o.ReduceOnly.Bool(), o.ClosePosition.Bool():
@@ -1058,9 +1064,10 @@ func swapOrderCloses(o *SwapOrderResponse) bool {
 	}
 }
 
-// cancelSwapOrderForReplacement cancels a USDT-M order to be replaced and returns the quantity it had executed when
-// cancelled. CancelSwapOrder sends the cancellation once, so how it failed shows whether it can have cancelled the
-// order, and one that fails is checked by looking the order up again, as failedCancellationExecuted sets out
+// cancelSwapOrderForReplacement cancels a USDT-M or USDC-M order to be replaced and returns the quantity it had
+// executed when cancelled. CancelSwapOrder sends the cancellation once, so how it failed shows whether it can have
+// cancelled the order, and one that fails is checked by looking the order up again, as failedCancellationExecuted sets
+// out
 func (e *Exchange) cancelSwapOrderForReplacement(ctx context.Context, pair currency.Pair, orderID NumericID) (types.Number, error) {
 	cancelled, err := e.CancelSwapOrder(ctx, pair, uint64(orderID), "")
 	if err == nil {
@@ -1073,8 +1080,8 @@ func (e *Exchange) cancelSwapOrderForReplacement(ctx context.Context, pair curre
 	return failedCancellationExecuted(orderID.String(), lookedUp.Status, lookedUp.ExecutedQuantity, err, nil)
 }
 
-// amendOrReplaceSwapOrder amends USDT-M order orderID, the order a modification names, when it is a LIMIT order whose
-// amount alone changes, and otherwise cancels and replaces it
+// amendOrReplaceSwapOrder amends USDT-M or USDC-M order orderID, the order a modification names, when it is a LIMIT
+// order whose amount alone changes, and otherwise cancels and replaces it
 func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Modify, orderID uint64) (*order.ModifyResponse, error) {
 	existing, err := e.GetSwapOrderDetails(ctx, action.Pair, orderID, "")
 	if err != nil {
@@ -1243,7 +1250,7 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	switch o.AssetType {
 	case asset.Spot:
 		_, err = e.CancelSpotOrder(ctx, &CancelSpotOrderRequest{Symbol: o.Pair, OrderID: orderID, ClientOrderID: clientOrderID})
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		_, err = e.CancelSwapOrder(ctx, o.Pair, orderID, clientOrderID)
 	case asset.CoinMarginedFutures:
 		_, err = e.CancelCoinMarginedOrder(ctx, o.Pair, orderID, clientOrderID)
@@ -1261,18 +1268,18 @@ type batchCancelGroup struct {
 }
 
 // CancelBatchOrders cancels orders of one asset and pair in one request, as each of BingX's batch cancellations takes
-// one symbol: spot orders, whose request reports each order's outcome, and USDT-M orders, at most ten by order ID and
-// ten by client order ID. BingX has no coin-M batch cancellation, so coin-M orders are refused. Each order's status is
-// its cancelled status or why its cancellation failed, keyed by the ID it was requested with; a failed request's error
-// is returned with the response. Cancellations whose Type is order.TWAP or order.OCO are refused too, as BingX cancels
-// TWAP orders and OCO order lists one at a time on endpoints of their own
+// one symbol: spot orders, whose request reports each order's outcome, and USDT-M or USDC-M orders, at most ten by
+// order ID and ten by client order ID. BingX has no coin-M batch cancellation, so coin-M orders are refused. Each
+// order's status is its cancelled status or why its cancellation failed, keyed by the ID it was requested with; a
+// failed request's error is returned with the response. Cancellations whose Type is order.TWAP or order.OCO are refused
+// too, as BingX cancels TWAP orders and OCO order lists one at a time on endpoints of their own
 func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(cancels) == 0 {
 		return nil, order.ErrCancelOrderIsNil
 	}
 	a := cancels[0].AssetType
 	switch a {
-	case asset.Spot, asset.USDTMarginedFutures:
+	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 	case asset.CoinMarginedFutures:
 		return nil, fmt.Errorf("%w: BingX has no %s batch cancellation", common.ErrFunctionNotSupported, a)
 	default:
@@ -1306,7 +1313,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 			g.clientOrderIDs = append(g.clientOrderIDs, c.ClientOrderID)
 		}
 	}
-	if a == asset.USDTMarginedFutures {
+	if isSwapAsset(a) {
 		if err := swapTradeCheckListLength("order IDs", len(g.orderIDs), swapTradeBatchCancelLimit); err != nil {
 			return nil, err
 		}
@@ -1378,7 +1385,8 @@ func (e *Exchange) cancelSpotBatch(ctx context.Context, g *batchCancelGroup, res
 	return nil
 }
 
-// cancelSwapBatch cancels up to ten of a pair's USDT-M orders by order ID and ten by client order ID in one request
+// cancelSwapBatch cancels up to ten of a pair's USDT-M or USDC-M orders by order ID and ten by client order ID in one
+// request
 func (e *Exchange) cancelSwapBatch(ctx context.Context, pair currency.Pair, orderIDs []uint64, clientOrderIDs []string, resp *order.CancelBatchResponse) error {
 	keys := batchKeys(orderIDs, clientOrderIDs)
 	cancelled, err := e.CancelSwapBatchOrders(ctx, pair, orderIDs, clientOrderIDs)
@@ -1407,9 +1415,9 @@ func (e *Exchange) cancelSwapBatch(ctx context.Context, pair currency.Pair, orde
 	return nil
 }
 
-// cancelMatchedOrders cancels the open orders a narrowed CancelAllOrders matched in the batches each product takes: a
-// pair's spot orders in one request, its USDT-M orders ten a request, and coin-M orders, which BingX has no batch
-// cancellation for, one a request. Each order's status is recorded by its order ID
+// cancelMatchedOrders cancels the open orders a CancelAllOrders listing matched in the batches each product takes: a
+// pair's spot orders in one request, its USDT-M or USDC-M orders ten a request, and coin-M orders, which BingX has no
+// batch cancellation for, one a request. Each order's status is recorded by its order ID
 func (e *Exchange) cancelMatchedOrders(ctx context.Context, a asset.Item, matched []order.Cancel, status map[string]string) error {
 	var errs error
 	if a == asset.CoinMarginedFutures {
@@ -1420,7 +1428,7 @@ func (e *Exchange) cancelMatchedOrders(ctx context.Context, a asset.Item, matche
 	}
 	for _, pairOrders := range ordersByPair(matched) {
 		size := len(pairOrders)
-		if a == asset.USDTMarginedFutures {
+		if isSwapAsset(a) {
 			size = swapTradeBatchCancelLimit
 		}
 		for batch := range slices.Chunk(pairOrders, size) {
@@ -1464,20 +1472,22 @@ func (e *Exchange) cancelCoinMarginedOpenOrder(ctx context.Context, c *order.Can
 	return nil
 }
 
-// CancelAllOrders cancels the open orders of a pair, or of every symbol when the pair is empty. A Side or Type narrows it
-// to the open orders GetActiveOrders reports with that side and type, which are cancelled by order ID, as BingX's
-// cancel-all endpoints take no side; the listing and its cancellations go to the account of the credentials ctx names
-// when it starts. Each order's status is its cancelled status or why its cancellation failed
+// CancelAllOrders cancels the open orders of a pair, or of every symbol when the pair is empty. A Side or Type narrows
+// it to the open orders GetActiveOrders reports with that side and type, which are cancelled by order ID, as BingX's
+// cancel-all endpoints take no side, and so are the USDT-M or USDC-M open orders of every symbol, as BingX's USDT-M
+// Perp Futures cancel-all takes no settlement currency and would cancel the other asset's orders too; the listing and
+// its cancellations go to the account of the credentials ctx names when it starts. Each order's status is its cancelled
+// status or why its cancellation failed
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
 	if err := req.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
 	}
 	switch req.AssetType {
-	case asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
 	}
-	if (req.Side != order.UnknownSide && req.Side != order.AnySide) || (req.Type != order.UnknownType && req.Type != order.AnyType) {
+	if (req.Side != order.UnknownSide && req.Side != order.AnySide) || (req.Type != order.UnknownType && req.Type != order.AnyType) || (isSwapAsset(req.AssetType) && req.Pair.IsEmpty()) {
 		var err error
 		if ctx, err = e.credentialsContext(ctx); err != nil {
 			return order.CancelAllResponse{}, err
@@ -1511,7 +1521,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 		for i := range cancelled {
 			resp.Add(cancelled[i].OrderID.String(), string(cancelled[i].Status))
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		cancelled, err := e.CancelAllSwapOpenOrders(ctx, req.Pair, "")
 		if err != nil {
 			return resp, err
@@ -1552,7 +1562,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		return nil, err
 	}
 	var fees *perpetualOrderFeeRead
-	if a == asset.USDTMarginedFutures || a == asset.CoinMarginedFutures {
+	if isSwapAsset(a) || a == asset.CoinMarginedFutures {
 		ctx, fees = e.beginPerpetualOrderFeeRead(ctx, a)
 		defer fees.end()
 	}
@@ -1567,12 +1577,12 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if err != nil {
 			return nil, fmt.Errorf("error converting %s order %s: %w", a, orderID, err)
 		}
-	case asset.USDTMarginedFutures:
+	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 		o, err := e.GetSwapOrderDetails(ctx, pair, id, "")
 		if err != nil {
 			return nil, err
 		}
-		d, err = e.swapOrderDetail(o, pair)
+		d, err = e.swapOrderDetail(o, pair, a)
 		if err != nil {
 			return nil, fmt.Errorf("error converting %s order %s: %w", a, orderID, err)
 		}
@@ -1634,10 +1644,10 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pai
 	return d, common.AppendError(common.AppendError(statusErr, typeErr), sideErr)
 }
 
-// swapOrderDetail converts a USDT-M order, whose cost and fee are in its settlement currency, the pair's quote. A
-// trailing stop's price is its trailing distance, which order details hold no field for, and it triggers at its
-// activation price. Values that cannot be converted are left unset and returned as the error
-func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair) (order.Detail, error) {
+// swapOrderDetail converts a USDT-M or USDC-M order, whose cost and fee are in its settlement currency, the pair's
+// quote. A trailing stop's price is its trailing distance, which order details hold no field for, and it triggers at
+// its activation price. Values that cannot be converted are left unset and returned as the error
+func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair, a asset.Item) (order.Detail, error) {
 	status, statusErr := convertOrderStatus(o.Status)
 	orderType, typeErr := convertOrderType(o.Type)
 	side, sideErr := convertOrderSide(o.Side)
@@ -1662,7 +1672,7 @@ func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair) (or
 		Type:                 orderType,
 		Side:                 side,
 		Status:               status,
-		AssetType:            asset.USDTMarginedFutures,
+		AssetType:            a,
 		Date:                 o.Time.Time(),
 		LastUpdated:          o.UpdateTime.Time(),
 		Pair:                 pair,
@@ -1738,8 +1748,9 @@ func (e *Exchange) appendListedOrder(orders []order.Detail, a asset.Item, orderI
 	return append(orders, d)
 }
 
-// listingPairs returns the pairs to request orders for: the one pair requested, or every symbol in one request when
-// several or none are requested, as each request lists every symbol's orders as cheaply as one symbol's
+// listingPairs returns the pairs to request orders for: the one pair requested, or every symbol in one listing when
+// several or none are requested, as each request lists every symbol's orders as cheaply as one symbol's. A USDT-M or
+// USDC-M history listing of every symbol requests each settlement currency swapHistorySettlements gives on its own
 func listingPairs(pairs currency.Pairs) currency.Pairs {
 	if len(pairs) == 1 {
 		return pairs
@@ -1752,14 +1763,26 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	orders, err := e.activeOrders(ctx, req.AssetType, req.Pairs, req.AssetType)
+	if err != nil {
+		return nil, err
+	}
+	return req.Filter(e.Name, orders), nil
+}
+
+// activeOrders returns the open orders of asset a's pairs, or of every symbol when none are given. BingX lists the open
+// orders of every USDT-M Perp Futures symbol, USDT- and USDC-settled alike, so a USDT-M or USDC-M listing for no pair
+// keeps the orders of the listed assets, each of the asset swapSymbolAsset gives its symbol. Orders listed for
+// requested pairs keep asset a, as the caller narrows a listing of several pairs' orders to the pairs it requested
+func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currency.Pairs, listed ...asset.Item) ([]order.Detail, error) {
 	var fees *perpetualOrderFeeRead
-	if req.AssetType == asset.USDTMarginedFutures || req.AssetType == asset.CoinMarginedFutures {
-		ctx, fees = e.beginPerpetualOrderFeeRead(ctx, req.AssetType)
+	if isSwapAsset(a) || a == asset.CoinMarginedFutures {
+		ctx, fees = e.beginPerpetualOrderFeeRead(ctx, a)
 		defer fees.end()
 	}
 	var orders []order.Detail
-	for _, p := range listingPairs(req.Pairs) {
-		switch req.AssetType {
+	for _, p := range listingPairs(pairs) {
+		switch a {
 		case asset.Spot:
 			open, err := e.GetSpotOpenOrders(ctx, p)
 			if err != nil {
@@ -1767,19 +1790,25 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			}
 			for i := range open {
 				o := &open[i]
-				orders = e.appendListedOrder(orders, req.AssetType, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, a, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.spotOrderDetail(o, pair)
 				})
 			}
-		case asset.USDTMarginedFutures:
+		case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 			open, err := e.GetSwapOpenOrders(ctx, p, "")
 			if err != nil {
 				return nil, err
 			}
 			for i := range open {
 				o := &open[i]
-				orders = e.appendListedOrder(orders, req.AssetType, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					d, err := e.swapOrderDetail(o, pair)
+				orderAsset := a
+				if p.IsEmpty() && len(pairs) <= 1 {
+					if orderAsset = swapSymbolAsset(o.Symbol); !slices.Contains(listed, orderAsset) {
+						continue
+					}
+				}
+				orders = e.appendListedOrder(orders, orderAsset, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+					d, err := e.swapOrderDetail(o, pair, orderAsset)
 					fees.seed(&d, o.ExecutedQuantity, o.Commission)
 					return d, err
 				})
@@ -1791,28 +1820,29 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			}
 			for i := range open {
 				o := &open[i]
-				orders = e.appendListedOrder(orders, req.AssetType, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, a, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					d, err := e.coinMarginedOrderDetail(o, pair)
 					fees.seed(&d, o.ExecutedQuantity, o.Commission)
 					return d, err
 				})
 			}
 		default:
-			return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
+			return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 		}
 	}
-	return req.Filter(e.Name, orders), nil
+	return orders, nil
 }
 
 // GetOrderHistory returns the orders of the requested pairs, or of every symbol when none are requested: those from
-// FromOrderID on, filtered to the request's time window, or those within the window, collected in windows the
-// endpoints take (spot pages of 100 up to the 10,000th order, USDT-M and coin-M spans of seven days of up to 1000
-// orders), each split while it holds more than the endpoint returns. Orders from FromOrderID on are paged: spot up to
-// its 10,000th order, beyond which the history is reported truncated, and USDT-M and coin-M from the highest order ID
-// each page returns until a page comes back short or adds no later order. Without a window or an order ID, BingX's
-// most recent orders are returned. A StartTime or EndTime at the Unix epoch, which common.StartEndTimeCheck counts as
-// unset, is taken as unset. Orders dated after EndTime are left out, as a request without a start, or one paging from
-// an order ID, sends BingX no end. USDT-M listings of every symbol cover USDT- and USDC-settled contracts
+// FromOrderID on, filtered to the request's time window, or those within the window, collected in windows the endpoints
+// take (spot pages of 100 up to the 10,000th order, USDT-M and coin-M spans of seven days of up to 1000 orders), each
+// split while it holds more than the endpoint returns. Orders from FromOrderID on are paged: spot up to its 10,000th
+// order, beyond which the history is reported truncated, and USDT-M and coin-M from the highest order ID each page
+// returns until a page comes back short or adds no later order. Without a window or an order ID, BingX's most recent
+// orders are returned. A StartTime or EndTime at the Unix epoch, which common.StartEndTimeCheck counts as unset, is
+// taken as unset. Orders dated after EndTime are left out, as a request without a start, or one paging from an order
+// ID, sends BingX no end. USDC-M orders are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every
+// symbol covers the contracts settled in the currencies swapHistorySettlements gives
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1846,7 +1876,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		switch req.AssetType {
 		case asset.Spot:
 			listed, err = e.spotOrderHistory(ctx, req, p, fromID)
-		case asset.USDTMarginedFutures:
+		case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
 			listed, err = e.swapOrderHistory(ctx, req, p, fromID)
 		case asset.CoinMarginedFutures:
 			listed, err = e.coinMarginedOrderHistory(ctx, req, p, fromID)
@@ -1993,19 +2023,31 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRe
 	return orders, nil
 }
 
-// swapSettlementCurrencies returns the settlement currencies a USDT-M query covers: a pair's, its quote, as every
-// contract's symbol ends in its settlement currency, or both USDT and USDC for every symbol
-func swapSettlementCurrencies(pair currency.Pair) []currency.Code {
-	if pair.IsEmpty() {
-		return []currency.Code{currency.USDT, currency.USDC}
+// swapHistorySettlements returns the settlement currencies a USDT-M or USDC-M order history listing for pair asks for:
+// the pair's, or for a listing of every symbol, which several requested pairs share, the quotes of the requested pairs,
+// or without any the currency asset a's contracts settle in. A requested pair without a quote names no settlement, as a
+// request without one lists BingX's default, USDT
+func swapHistorySettlements(a asset.Item, pair currency.Pair, requested currency.Pairs) []currency.Code {
+	if !pair.IsEmpty() {
+		return []currency.Code{pair.Quote}
 	}
-	return []currency.Code{pair.Quote}
+	var settlements []currency.Code
+	for _, p := range requested {
+		if !p.Quote.IsEmpty() && !slices.ContainsFunc(settlements, p.Quote.Equal) {
+			settlements = append(settlements, p.Quote)
+		}
+	}
+	if len(settlements) == 0 {
+		return []currency.Code{swapSettlementCurrency(a, currency.EMPTYPAIR)}
+	}
+	return settlements
 }
 
-// swapOrderHistory returns a pair's filled and cancelled USDT-M orders, or every symbol's for an empty pair
+// swapOrderHistory returns a pair's filled and cancelled USDT-M or USDC-M orders, or for an empty pair every symbol's
+// settled in the currencies swapHistorySettlements gives
 func (e *Exchange) swapOrderHistory(ctx context.Context, req *order.MultiOrderRequest, pair currency.Pair, fromID uint64) ([]order.Detail, error) {
 	var history []SwapOrderResponse
-	for _, settlement := range swapSettlementCurrencies(pair) {
+	for _, settlement := range swapHistorySettlements(req.AssetType, pair, req.Pairs) {
 		var listed []SwapOrderResponse
 		var err error
 		switch {
@@ -2029,8 +2071,8 @@ func (e *Exchange) swapOrderHistory(ctx context.Context, req *order.MultiOrderRe
 	orders := make([]order.Detail, 0, len(history))
 	for i := range history {
 		o := &history[i]
-		orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, o.OrderID.String(), pair, o.Symbol, func(p currency.Pair) (order.Detail, error) {
-			return e.swapOrderDetail(o, p)
+		orders = e.appendListedOrder(orders, req.AssetType, o.OrderID.String(), pair, o.Symbol, func(p currency.Pair) (order.Detail, error) {
+			return e.swapOrderDetail(o, p, req.AssetType)
 		})
 	}
 	return orders, nil
