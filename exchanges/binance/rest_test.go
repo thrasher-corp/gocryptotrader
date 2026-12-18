@@ -1481,11 +1481,11 @@ func TestNewOrder(t *testing.T) {
 	_, err = e.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy})
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewOrder must reject an empty type")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
-		name string
-		req  *NewOrderRequest
-		exp  *NewOrderResponse
+		name  string
+		req   *NewOrderRequest
+		exp   *NewOrderResponse
+		reply string
 	}{
 		{
 			name: "market order by quote quantity",
@@ -1608,12 +1608,91 @@ func TestNewOrder(t *testing.T) {
 				PeggedPrice:                86168.13,
 			},
 		},
+		{
+			name: "order expired by self-trade prevention",
+			req: &NewOrderRequest{
+				Symbol:                  currency.NewBTCUSDT(),
+				Side:                    SideSell,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceGoodTillCancel,
+				Quantity:                3,
+				Price:                   1,
+				NewOrderResponseType:    "FULL",
+				SelfTradePreventionMode: "EXPIRE_BOTH",
+			},
+			exp: &NewOrderResponse{
+				Symbol:                  "BTCUSDT",
+				OrderID:                 5,
+				OrderListID:             -1,
+				ClientOrderID:           "qMaz8yrOXk2iUIz74cFkiZ",
+				TransactTime:            types.Time(time.UnixMilli(1673842413170)),
+				Price:                   1,
+				OriginalQuantity:        3,
+				Status:                  "EXPIRED_IN_MATCH",
+				TimeInForce:             "GTC",
+				Type:                    "LIMIT",
+				Side:                    "SELL",
+				WorkingTime:             1673842413170,
+				SelfTradePreventionMode: "EXPIRE_BOTH",
+				Fills:                   []OrderFill{},
+				TradeGroupID:            1,
+				PreventedMatches:        []OrderPreventedMatch{{MakerOrderID: 2, Price: 1, TakerPreventedQuantity: 3, MakerPreventedQuantity: 1}},
+				PreventedQuantity:       3,
+			},
+			reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1673842413170,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+		},
+		{
+			name: "transfer order expired by a decrement",
+			req: &NewOrderRequest{
+				Symbol:                  currency.NewBTCUSDT(),
+				Side:                    SideSell,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceGoodTillCancel,
+				Quantity:                2,
+				Price:                   2,
+				NewOrderResponseType:    "FULL",
+				SelfTradePreventionMode: SelfTradePreventionModeTransfer,
+			},
+			exp: &NewOrderResponse{
+				Symbol:                  "BTCUSDT",
+				OrderID:                 24,
+				OrderListID:             -1,
+				ClientOrderID:           "dwf3qOzD7GM9ysDn9XG9AS",
+				TransactTime:            types.Time(time.UnixMilli(1741682816376)),
+				Price:                   2,
+				OriginalQuantity:        2,
+				Status:                  "EXPIRED_IN_MATCH",
+				TimeInForce:             "GTC",
+				Type:                    "LIMIT",
+				Side:                    "SELL",
+				WorkingTime:             1741682816376,
+				SelfTradePreventionMode: SelfTradePreventionModeTransfer,
+				Fills:                   []OrderFill{},
+				PreventedMatches: []OrderPreventedMatch{{
+					PreventedMatchID: 4, MakerSymbol: "BTCUSDT", MakerOrderID: 23, Price: 2, TakerPreventedQuantity: 2, MakerPreventedQuantity: 2,
+					EffectiveSelfTradePreventionMode: SelfTradePreventionModeDecrement,
+				}},
+				PreventedQuantity: 2,
+			},
+			// A TRANSFER taker matching a maker that did not ask for TRANSFER is decremented, as the STP FAQ's mode table says
+			reply: `{"symbol":"BTCUSDT","orderId":24,"orderListId":-1,"clientOrderId":"dwf3qOzD7GM9ysDn9XG9AS","transactTime":1741682816376,"price":"2.00000000","origQty":"2.00000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1741682816376,"fills":[],"preventedMatches":[{"preventedMatchId":4,"makerSymbol":"BTCUSDT","makerOrderId":23,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000","effectiveSelfTradePreventionMode":"DECREMENT"}],"selfTradePreventionMode":"TRANSFER","preventedQuantity":"2.00000000"}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := e.NewOrder(t.Context(), tc.req)
+			ex := e
+			if tc.reply == "" {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			} else {
+				// A live STP expiry would require a matching resting order
+				ex = newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+			}
+			result, err := ex.NewOrder(t.Context(), tc.req)
 			require.NoError(t, err, "NewOrder must not error")
-			if mockTests && !e.HTTPRecording {
+			if tc.reply != "" || mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "NewOrder should decode every field")
 				return
 			}
@@ -2358,11 +2437,11 @@ func TestNewOrderUsingSOR(t *testing.T) {
 	_, err = e.NewOrderUsingSOR(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "NewOrderUsingSOR must reject a zero quantity")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
-		name string
-		req  *SOROrderRequest
-		exp  *SOROrderResponse
+		name  string
+		req   *SOROrderRequest
+		exp   *SOROrderResponse
+		reply string
 	}{
 		{
 			name: "limit order",
@@ -2448,12 +2527,58 @@ func TestNewOrderUsingSOR(t *testing.T) {
 				ExpiryReason:            "INSUFFICIENT_LIQUIDITY",
 			},
 		},
+		{
+			name: "order expired by self-trade prevention",
+			req: &SOROrderRequest{
+				Symbol:                  currency.NewBTCUSDT(),
+				Side:                    SideBuy,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceGoodTillCancel,
+				Quantity:                0.5,
+				Price:                   31000,
+				NewClientOrderID:        "gct-sor-stp",
+				NewOrderResponseType:    "FULL",
+				SelfTradePreventionMode: "EXPIRE_TAKER",
+			},
+			exp: &SOROrderResponse{
+				Symbol:                  "BTCUSDT",
+				OrderID:                 4,
+				OrderListID:             -1,
+				ClientOrderID:           "gct-sor-stp",
+				TransactTime:            types.Time(time.UnixMilli(1689149087774)),
+				Price:                   31000,
+				OriginalQuantity:        0.5,
+				Status:                  "EXPIRED_IN_MATCH",
+				TimeInForce:             "GTC",
+				Type:                    "LIMIT",
+				Side:                    "BUY",
+				WorkingTime:             1689149087774,
+				Fills:                   []SORFill{},
+				SelfTradePreventionMode: "EXPIRE_TAKER",
+				TradeGroupID:            1,
+				PreventedMatches:        []OrderPreventedMatch{{PreventedMatchID: 1, MakerSymbol: "BTCUSDC", MakerOrderID: 3, Price: 28000, TakerPreventedQuantity: 0.5}},
+				PreventedQuantity:       0.5,
+				UsedSOR:                 true,
+				WorkingFloor:            "SOR",
+			},
+			reply: `{"symbol":"BTCUSDT","orderId":4,"orderListId":-1,"clientOrderId":"gct-sor-stp","transactTime":1689149087774,"price":"31000.00000000","origQty":"0.50000000","executedQty":"0.00000000","origQuoteOrderQty":"0.000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"BUY","workingTime":1689149087774,"fills":[],"preventedMatches":[{"preventedMatchId":1,"makerSymbol":"BTCUSDC","makerOrderId":3,"price":"28000.00000000","takerPreventedQuantity":"0.50000000"}],"workingFloor":"SOR","selfTradePreventionMode":"EXPIRE_TAKER","tradeGroupId":1,"preventedQuantity":"0.50000000","usedSor":true}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := e.NewOrderUsingSOR(t.Context(), tc.req)
+			ex := e
+			if tc.reply == "" {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			} else {
+				// A live STP expiry would require a matching resting order
+				ex = newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+			}
+			result, err := ex.NewOrderUsingSOR(t.Context(), tc.req)
 			require.NoError(t, err, "NewOrderUsingSOR must not error")
-			if mockTests && !e.HTTPRecording {
+			if tc.reply != "" || mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "NewOrderUsingSOR should decode every field")
 				return
 			}
@@ -3204,6 +3329,32 @@ func TestGetPreventedMatches(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPreventedMatches must reject an empty pair")
 	_, err = e.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPreventedMatches must reject a request without a prevented match or order ID")
+
+	t.Run("match expiring both orders of an account in no trade group", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, err := w.Write([]byte(`[{"symbol":"BTCUSDT","preventedMatchId":2,"takerOrderId":12,"makerSymbol":"BTCUSDT","makerOrderId":3,"tradeGroupId":-1,"selfTradePreventionMode":"EXPIRE_BOTH","price":"86168.13","takerPreventedQuantity":"0.00042","makerPreventedQuantity":"0.00058","transactTime":1791284810512}]`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		result, err := ex.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: currency.NewBTCUSDT(), PreventedMatchID: 2})
+		require.NoError(t, err, "GetPreventedMatches must not error for an account in no trade group")
+		exp := []PreventedMatchResponse{
+			{
+				Symbol:                  "BTCUSDT",
+				PreventedMatchID:        2,
+				TakerOrderID:            12,
+				MakerSymbol:             "BTCUSDT",
+				MakerOrderID:            3,
+				TradeGroupID:            -1,
+				SelfTradePreventionMode: "EXPIRE_BOTH",
+				Price:                   86168.13,
+				TakerPreventedQuantity:  0.00042,
+				MakerPreventedQuantity:  0.00058,
+				TransactTime:            types.Time(time.UnixMilli(1791284810512)),
+			},
+		}
+		assert.Equal(t, exp, result, "GetPreventedMatches should decode every field")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)

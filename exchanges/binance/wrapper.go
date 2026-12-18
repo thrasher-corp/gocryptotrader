@@ -1289,6 +1289,16 @@ func remainingAmount(original, executed types.Number) float64 {
 	return original.Decimal().Sub(executed.Decimal()).InexactFloat64()
 }
 
+// spotRemainingAmount returns a spot or margin order's quantity that neither executed nor was taken off it by self-trade
+// prevention (STP), never less than zero; while the order is open, that is what can still execute
+func spotRemainingAmount(original, executed, prevented types.Number) float64 {
+	remaining := original.Decimal().Sub(executed.Decimal())
+	if prevented != 0 {
+		remaining = remaining.Sub(prevented.Decimal())
+	}
+	return max(remaining.InexactFloat64(), 0)
+}
+
 // averagePrice returns the average price of an order's fills from the quote amount and quantity they total, in decimal
 // arithmetic so it is as exact as Binance's amounts
 func averagePrice(cumulativeQuote, executed types.Number) float64 {
@@ -1793,6 +1803,7 @@ func (e *Exchange) submitSpotOrderWebsocket(ctx context.Context, s *order.Submit
 		CumulativeQuoteQuantity: placed.CumulativeQuoteQuantity,
 		Status:                  placed.Status,
 		Fills:                   fills,
+		PreventedQuantity:       placed.PreventedQuantity,
 	})
 }
 
@@ -1858,7 +1869,7 @@ func (e *Exchange) spotSubmitResponse(s *order.Submit, placed *NewOrderResponse)
 		// status, since the order manager cannot treat an order without an amount as active
 		resp.Status = order.New
 	}
-	resp.RemainingAmount = remainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity)
+	resp.RemainingAmount = spotRemainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity, placed.PreventedQuantity)
 	if placed.ExecutedQuantity > 0 {
 		resp.Cost = placed.CumulativeQuoteQuantity.Float64()
 		resp.AverageExecutedPrice = averagePrice(placed.CumulativeQuoteQuantity, placed.ExecutedQuantity)
@@ -3630,7 +3641,7 @@ func (e *Exchange) spotOrderDetail(o *TradeOrderResponse, pair currency.Pair) (o
 		CloseTime:      timeIfClosed(vars.Status, o.UpdateTime.Time()),
 		Pair:           pair,
 	}
-	d.RemainingAmount = remainingAmount(o.OriginalQuantity, o.ExecutedQuantity)
+	d.RemainingAmount = spotRemainingAmount(o.OriginalQuantity, o.ExecutedQuantity, o.PreventedQuantity)
 	setFilledCost(&d, o.CumulativeQuoteQuantity, o.ExecutedQuantity)
 	return d, err
 }

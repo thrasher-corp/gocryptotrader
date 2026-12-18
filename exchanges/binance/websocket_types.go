@@ -469,6 +469,18 @@ type WebsocketOrderFill struct {
 	TradeID         uint64        `json:"tradeId"`
 }
 
+// WebsocketOrderPreventedMatch holds a match that self-trade prevention (STP) prevented while placing an order
+type WebsocketOrderPreventedMatch struct {
+	PreventedMatchID       uint64       `json:"preventedMatchId"`
+	MakerSymbol            string       `json:"makerSymbol"`
+	MakerOrderID           uint64       `json:"makerOrderId"`
+	Price                  types.Number `json:"price"`
+	TakerPreventedQuantity types.Number `json:"takerPreventedQuantity"`
+	MakerPreventedQuantity types.Number `json:"makerPreventedQuantity"`
+	// EffectiveSelfTradePreventionMode is the mode STP applied, given only when it differs from the order's own
+	EffectiveSelfTradePreventionMode SelfTradePreventionMode `json:"effectiveSelfTradePreventionMode"`
+}
+
 // WebsocketOrderResponse is the Place new order (order.place) result. ACK responses carry the identifying fields only,
 // RESULT adds the order's state and FULL also the fills; the conditional fields appear only for orders they apply to
 type WebsocketOrderResponse struct {
@@ -487,16 +499,18 @@ type WebsocketOrderResponse struct {
 	Type                       OrderType    `json:"type"`
 	Side                       Side         `json:"side"`
 	// WorkingTime is when the order started working on the book, in milliseconds; -1 for a pending order list leg
-	WorkingTime                int64                   `json:"workingTime"`
-	SelfTradePreventionMode    SelfTradePreventionMode `json:"selfTradePreventionMode"`
-	Fills                      []WebsocketOrderFill    `json:"fills"`
-	IcebergQuantity            types.Number            `json:"icebergQty"`
-	PreventedMatchID           uint64                  `json:"preventedMatchId"`
-	PreventedQuantity          types.Number            `json:"preventedQuantity"`
-	StopPrice                  types.Number            `json:"stopPrice"`
-	StrategyID                 uint64                  `json:"strategyId"`
-	StrategyType               uint64                  `json:"strategyType"`
-	TrailingDeltaInBasisPoints uint64                  `json:"trailingDelta"`
+	WorkingTime                int64                          `json:"workingTime"`
+	SelfTradePreventionMode    SelfTradePreventionMode        `json:"selfTradePreventionMode"`
+	Fills                      []WebsocketOrderFill           `json:"fills"`
+	TradeGroupID               uint64                         `json:"tradeGroupId"`
+	PreventedMatches           []WebsocketOrderPreventedMatch `json:"preventedMatches"`
+	IcebergQuantity            types.Number                   `json:"icebergQty"`
+	PreventedMatchID           uint64                         `json:"preventedMatchId"`
+	PreventedQuantity          types.Number                   `json:"preventedQuantity"`
+	StopPrice                  types.Number                   `json:"stopPrice"`
+	StrategyID                 uint64                         `json:"strategyId"`
+	StrategyType               uint64                         `json:"strategyType"`
+	TrailingDeltaInBasisPoints uint64                         `json:"trailingDelta"`
 	// TrailingTime is when a trailing stop order started tracking the price, in milliseconds; -1 before it activates
 	TrailingTime   int64         `json:"trailingTime"`
 	UsedSOR        bool          `json:"usedSor"`
@@ -586,18 +600,20 @@ type WebsocketSOROrderResponse struct {
 	Type                       OrderType    `json:"type"`
 	Side                       Side         `json:"side"`
 	// WorkingTime is when the order started working, in milliseconds
-	WorkingTime                int64                   `json:"workingTime"`
-	Fills                      []WebsocketSOROrderFill `json:"fills"`
-	WorkingFloor               string                  `json:"workingFloor"`
-	SelfTradePreventionMode    SelfTradePreventionMode `json:"selfTradePreventionMode"`
-	UsedSOR                    bool                    `json:"usedSor"`
-	StopPrice                  types.Number            `json:"stopPrice"`
-	TrailingDeltaInBasisPoints uint64                  `json:"trailingDelta"`
-	IcebergQuantity            types.Number            `json:"icebergQty"`
-	StrategyID                 uint64                  `json:"strategyId"`
-	StrategyType               uint64                  `json:"strategyType"`
-	PreventedMatchID           uint64                  `json:"preventedMatchId"`
-	PreventedQuantity          types.Number            `json:"preventedQuantity"`
+	WorkingTime                int64                          `json:"workingTime"`
+	Fills                      []WebsocketSOROrderFill        `json:"fills"`
+	TradeGroupID               uint64                         `json:"tradeGroupId"`
+	PreventedMatches           []WebsocketOrderPreventedMatch `json:"preventedMatches"`
+	WorkingFloor               string                         `json:"workingFloor"`
+	SelfTradePreventionMode    SelfTradePreventionMode        `json:"selfTradePreventionMode"`
+	UsedSOR                    bool                           `json:"usedSor"`
+	StopPrice                  types.Number                   `json:"stopPrice"`
+	TrailingDeltaInBasisPoints uint64                         `json:"trailingDelta"`
+	IcebergQuantity            types.Number                   `json:"icebergQty"`
+	StrategyID                 uint64                         `json:"strategyId"`
+	StrategyType               uint64                         `json:"strategyType"`
+	PreventedMatchID           uint64                         `json:"preventedMatchId"`
+	PreventedQuantity          types.Number                   `json:"preventedQuantity"`
 	// TrailingTime is when a trailing stop order started tracking the price, in milliseconds; -1 before it activates
 	TrailingTime   int64         `json:"trailingTime"`
 	PegPriceType   PegPriceType  `json:"pegPriceType"`
@@ -692,9 +708,10 @@ type WebsocketPreventedMatchResponse struct {
 	TakerOrderID            uint64                  `json:"takerOrderId"`
 	MakerSymbol             string                  `json:"makerSymbol"`
 	MakerOrderID            uint64                  `json:"makerOrderId"`
-	TradeGroupID            uint64                  `json:"tradeGroupId"`
+	TradeGroupID            int64                   `json:"tradeGroupId"` // -1 when the account is in no trade group
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
 	Price                   types.Number            `json:"price"`
+	TakerPreventedQuantity  types.Number            `json:"takerPreventedQuantity"`
 	MakerPreventedQuantity  types.Number            `json:"makerPreventedQuantity"`
 	TransactTime            types.Time              `json:"transactTime"`
 }
@@ -802,26 +819,28 @@ type WebsocketExecutionReport struct {
 	SelfTradePreventionMode                SelfTradePreventionMode `json:"V"`
 	TrailingDeltaInBasisPoints             uint64                  `json:"d"`
 	// TrailingTime is when a trailing stop order started tracking the price, in milliseconds; -1 before it activates
-	TrailingTime                    int64         `json:"D"`
-	StrategyID                      uint64        `json:"j"`
-	StrategyType                    uint64        `json:"J"`
-	PreventedQuantity               types.Number  `json:"A"`
-	LastPreventedQuantity           types.Number  `json:"B"`
-	TradeGroupID                    uint64        `json:"u"`
-	CounterOrderID                  uint64        `json:"U"`
-	CounterSymbol                   string        `json:"Cs"`
-	PreventedExecutionQuantity      types.Number  `json:"pl"`
-	PreventedExecutionPrice         types.Number  `json:"pL"`
-	PreventedExecutionQuoteQuantity types.Number  `json:"pY"`
-	MatchType                       string        `json:"b"`
-	AllocationID                    uint64        `json:"a"`
-	WorkingFloor                    string        `json:"k"`
-	UsedSOR                         bool          `json:"uS"`
-	PeggedPriceType                 PegPriceType  `json:"gP"`
-	PeggedOffsetType                PegOffsetType `json:"gOT"`
-	PeggedOffsetValue               uint64        `json:"gOV"`
-	PeggedPrice                     types.Number  `json:"gp"`
-	ExpiryReason                    string        `json:"eR"`
+	TrailingTime                    int64        `json:"D"`
+	StrategyID                      uint64       `json:"j"`
+	StrategyType                    uint64       `json:"J"`
+	PreventedQuantity               types.Number `json:"A"`
+	LastPreventedQuantity           types.Number `json:"B"`
+	TradeGroupID                    int64        `json:"u"` // int64 for the -1 the prevented match queries give an account in no trade group
+	CounterOrderID                  uint64       `json:"U"`
+	CounterSymbol                   string       `json:"Cs"`
+	PreventedExecutionQuantity      types.Number `json:"pl"`
+	PreventedExecutionPrice         types.Number `json:"pL"`
+	PreventedExecutionQuoteQuantity types.Number `json:"pY"`
+	// EffectiveSelfTradePreventionMode is the mode STP applied, given only when it differs from the order's own
+	EffectiveSelfTradePreventionMode SelfTradePreventionMode `json:"eV"`
+	MatchType                        string                  `json:"b"`
+	AllocationID                     uint64                  `json:"a"`
+	WorkingFloor                     string                  `json:"k"`
+	UsedSOR                          bool                    `json:"uS"`
+	PeggedPriceType                  PegPriceType            `json:"gP"`
+	PeggedOffsetType                 PegOffsetType           `json:"gOT"`
+	PeggedOffsetValue                uint64                  `json:"gOV"`
+	PeggedPrice                      types.Number            `json:"gp"`
+	ExpiryReason                     string                  `json:"eR"`
 }
 
 // WebsocketListStatus is the listStatus event, sent with the executionReport events of an order list's legs

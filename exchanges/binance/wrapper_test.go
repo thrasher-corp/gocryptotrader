@@ -796,7 +796,7 @@ func TestGetActiveOrders(t *testing.T) {
 					Amount:               0.01,
 					AverageExecutedPrice: 86000,
 					ExecutedAmount:       0.001,
-					RemainingAmount:      0.009,
+					RemainingAmount:      0.00842,
 					Cost:                 86,
 					CostAsset:            currency.USDT,
 					Exchange:             "Binance",
@@ -11506,6 +11506,425 @@ func TestNewFoundOrderList(t *testing.T) {
 func TestRemainingAmount(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, 0.006, remainingAmount(0.01, 0.004), "remainingAmount should subtract exactly")
+}
+
+func TestSpotRemainingAmount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                          string
+		original, executed, prevented types.Number
+		exp                           float64
+	}{
+		{name: "nothing prevented", original: 0.01, executed: 0.004, exp: 0.006},
+		{name: "open after self-trade prevention took part of it", original: 0.6, prevented: 0.2, exp: 0.4},
+		{name: "open after a fill and a prevented match", original: 0.3, executed: 0.1, prevented: 0.1, exp: 0.1},
+		{name: "filled after self-trade prevention took part of it", original: 6, executed: 4, prevented: 2, exp: 0},
+		{name: "expired by self-trade prevention after a partial fill", original: 3, executed: 1, prevented: 2, exp: 0},
+		{name: "never below zero", original: 0.3, executed: 0.2, prevented: 0.2, exp: 0},
+		{name: "never below zero with nothing prevented", original: 2, executed: 3, exp: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, spotRemainingAmount(tc.original, tc.executed, tc.prevented), "spotRemainingAmount should subtract the executed and prevented quantities exactly")
+		})
+	}
+}
+
+func TestSpotSubmitResponse(t *testing.T) {
+	t.Parallel()
+	placed := time.UnixMilli(1741682816376)
+	submit := &order.Submit{Exchange: "Binance", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6}
+	for _, tc := range []struct {
+		name   string
+		placed *NewOrderResponse
+		exp    *order.SubmitResponse
+	}{
+		{
+			name: "working after self-trade prevention took part of it",
+			placed: &NewOrderResponse{
+				OrderID: 24, ClientOrderID: "decremented", TransactTime: types.Time(placed), OriginalQuantity: 6, Status: "NEW",
+				PreventedMatchID: 4, PreventedQuantity: 2,
+			},
+			exp: &order.SubmitResponse{
+				Exchange: "Binance", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6,
+				RemainingAmount: 4, ClientOrderID: "decremented", LastUpdated: placed, Date: placed, Status: order.New, OrderID: "24",
+			},
+		},
+		{
+			name: "filled after self-trade prevention took part of it",
+			placed: &NewOrderResponse{
+				OrderID: 25, ClientOrderID: "decremented-filled", TransactTime: types.Time(placed), OriginalQuantity: 6, ExecutedQuantity: 4,
+				CumulativeQuoteQuantity: 8, Status: "FILLED", Fills: []OrderFill{{Price: 2, Quantity: 4, Commission: 0.008, CommissionAsset: currency.USDT, TradeID: 11}},
+				PreventedMatchID: 5, PreventedQuantity: 2,
+			},
+			exp: &order.SubmitResponse{
+				Exchange: "Binance", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6,
+				ClientOrderID: "decremented-filled", AverageExecutedPrice: 2, LastUpdated: placed, Date: placed, Status: order.New, OrderID: "25", Cost: 8,
+				Trades: []order.TradeHistory{{Price: 2, Amount: 4, Fee: 0.008, Exchange: "Binance", TID: "11", Type: order.Limit, Side: order.Sell, Timestamp: placed, FeeAsset: "USDT"}},
+			},
+		},
+		{
+			name: "expired by self-trade prevention",
+			placed: &NewOrderResponse{
+				OrderID: 26, ClientOrderID: "expired-in-match", TransactTime: types.Time(placed), OriginalQuantity: 6, Status: "EXPIRED_IN_MATCH",
+				PreventedMatchID: 6, PreventedQuantity: 6,
+			},
+			exp: &order.SubmitResponse{
+				Exchange: "Binance", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6,
+				ClientOrderID: "expired-in-match", LastUpdated: placed, Date: placed, Status: order.Expired, OrderID: "26",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.Name = "Binance"
+			resp, err := ex.spotSubmitResponse(submit, tc.placed)
+			require.NoError(t, err, "spotSubmitResponse must not error")
+			assert.Equal(t, tc.exp, resp, "spotSubmitResponse should report the placed order with its remaining amount")
+		})
+	}
+	for _, tc := range spotPlacementReplies() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var o NewOrderResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.reply), &o), "Unmarshal must not error")
+			ex := new(Exchange)
+			ex.Name = "Binance"
+			tc.submit.Exchange, tc.exp.Exchange = ex.Name, ex.Name
+			for i := range tc.exp.Trades {
+				tc.exp.Trades[i].Exchange = ex.Name
+			}
+			resp, err := ex.spotSubmitResponse(&tc.submit, &o)
+			require.NoError(t, err, "spotSubmitResponse must not error")
+			assert.Equal(t, &tc.exp, resp, "spotSubmitResponse should report the placed order with its remaining amount")
+		})
+	}
+}
+
+func TestSubmitSpotOrderWebsocket(t *testing.T) {
+	t.Parallel()
+	for _, tc := range spotPlacementReplies() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			tc.submit.Exchange, tc.exp.Exchange = ex.Name, ex.Name
+			for i := range tc.exp.Trades {
+				tc.exp.Trades[i].Exchange = ex.Name
+			}
+			ex.SkipAuthCheck = true
+			ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+			useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+				tb.Helper()
+				var req WebsocketAPIRequest
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return err
+				}
+				assert.Equal(tb, "order.place", req.Method, "submitSpotOrderWebsocket should place the order")
+				return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":%s}`, req.ID, tc.reply))
+			})
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			v, err := newSpotOrderValues(&tc.submit)
+			require.NoError(t, err, "newSpotOrderValues must not error")
+			resp, err := ex.submitSpotOrderWebsocket(t.Context(), &tc.submit, v)
+			require.NoError(t, err, "submitSpotOrderWebsocket must not error")
+			assert.Equal(t, &tc.exp, resp, "submitSpotOrderWebsocket should report the placed order with its remaining amount")
+		})
+	}
+}
+
+// spotPlacementReply is a FULL reply to a spot order placement and the submit response it converts to
+type spotPlacementReply struct {
+	name   string
+	submit order.Submit
+	reply  string
+	exp    order.SubmitResponse
+}
+
+// spotPlacementReplies returns replies to placements from the STP FAQ's scenarios and variants of them, which the REST
+// and WebSocket API placements convert alike. Each call builds its rows afresh, so a test may change them
+func spotPlacementReplies() []spotPlacementReply {
+	return []spotPlacementReply{
+		{
+			name:   "working after self-trade prevention expired the makers it would match",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"WRzbhp257NhZsIJW4y2Nri","transactTime":1670217957498,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1670217957498,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.200000","makerPreventedQuantity":"1.200000"},{"preventedMatchId":1,"makerOrderId":3,"price":"1.100000","makerPreventedQuantity":"1.300000"},{"preventedMatchId":2,"makerOrderId":4,"price":"1.000000","makerPreventedQuantity":"8.100000"}],"selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel,
+				RemainingAmount: 3, ClientOrderID: "WRzbhp257NhZsIJW4y2Nri", LastUpdated: time.UnixMilli(1670217957498), Date: time.UnixMilli(1670217957498),
+				Status: order.New, OrderID: "5",
+			},
+		},
+		{
+			name:   "working after self-trade prevention expired the one maker it would match",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 1, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":3,"orderListId":-1,"clientOrderId":"zqhsgGDEcdhxy2oza2Ljxd","transactTime":1670222557478,"price":"1.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1670222557478,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 1, TimeInForce: order.GoodTillCancel,
+				RemainingAmount: 1, ClientOrderID: "zqhsgGDEcdhxy2oza2Ljxd", LastUpdated: time.UnixMilli(1670222557478), Date: time.UnixMilli(1670222557478),
+				Status: order.New, OrderID: "3",
+			},
+		},
+		{
+			name:   "expired by self-trade prevention against a smaller maker",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1673842413170,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "qMaz8yrOXk2iUIz74cFkiZ", LastUpdated: time.UnixMilli(1673842413170), Date: time.UnixMilli(1673842413170), Status: order.Expired,
+				OrderID: "5",
+			},
+		},
+		{
+			name:   "buy expired by self-trade prevention against a smaller maker",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"BUY","workingTime":1673842413170,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 1, Amount: 3, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "qMaz8yrOXk2iUIz74cFkiZ", LastUpdated: time.UnixMilli(1673842413170), Date: time.UnixMilli(1673842413170), Status: order.Expired,
+				OrderID: "5",
+			},
+		},
+		{
+			name:   "immediate-or-cancel order expired by self-trade prevention against a smaller maker",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.ImmediateOrCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"IOC","type":"LIMIT","side":"SELL","workingTime":1673842413170,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 3, TimeInForce: order.ImmediateOrCancel,
+				ClientOrderID: "qMaz8yrOXk2iUIz74cFkiZ", LastUpdated: time.UnixMilli(1673842413170), Date: time.UnixMilli(1673842413170), Status: order.Expired,
+				OrderID: "5",
+			},
+		},
+		{
+			name:   "expired by self-trade prevention after a fill",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 4, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"4.000000","executedQty":"1.000000","cummulativeQuoteQty":"1.100000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1673842413170,"fills":[{"price":"1.100000","qty":"1.000000","commission":"0.001100","commissionAsset":"USDT","tradeId":56}],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 4, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "qMaz8yrOXk2iUIz74cFkiZ", LastUpdated: time.UnixMilli(1673842413170), Date: time.UnixMilli(1673842413170), Status: order.New,
+				OrderID: "5", AverageExecutedPrice: 1.1, Cost: 1.1,
+				Trades: []order.TradeHistory{{Price: 1.1, Amount: 1, Fee: 0.0011, TID: "56", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1673842413170), FeeAsset: "USDT"}},
+			},
+		},
+		{
+			name:   "expired by its own self-trade prevention mode over the maker's",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 1, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"zxrvnNNm1RXC3rkPLUPrc1","transactTime":1670220800315,"price":"1.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1670220800315,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":0,"price":"1.000000","takerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_TAKER","preventedQuantity":"1.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 1, Amount: 1, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "zxrvnNNm1RXC3rkPLUPrc1", LastUpdated: time.UnixMilli(1670220800315), Date: time.UnixMilli(1670220800315), Status: order.Expired,
+				OrderID: "1",
+			},
+		},
+		{
+			name:   "market buy expired by self-trade prevention",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Buy, Amount: 1},
+			reply:  `{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"zxrvnNNm1RXC3rkPLUPrc1","transactTime":1670220800315,"price":"0.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"MARKET","side":"BUY","workingTime":1670220800315,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":0,"price":"1.000000","takerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_TAKER","preventedQuantity":"1.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Buy, Amount: 1,
+				ClientOrderID: "zxrvnNNm1RXC3rkPLUPrc1", LastUpdated: time.UnixMilli(1670220800315), Date: time.UnixMilli(1670220800315), Status: order.Expired,
+				OrderID: "1",
+			},
+		},
+		{
+			name:   "market sell expired by self-trade prevention",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Sell, Amount: 1},
+			reply:  `{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"zxrvnNNm1RXC3rkPLUPrc1","transactTime":1670220800315,"price":"0.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"MARKET","side":"SELL","workingTime":1670220800315,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":0,"price":"1.000000","takerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_TAKER","preventedQuantity":"1.000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Sell, Amount: 1,
+				ClientOrderID: "zxrvnNNm1RXC3rkPLUPrc1", LastUpdated: time.UnixMilli(1670220800315), Date: time.UnixMilli(1670220800315), Status: order.Expired,
+				OrderID: "1",
+			},
+		},
+		{
+			name:   "market order expired for want of liquidity after self-trade prevention expired the maker",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Sell, Amount: 1},
+			reply:  `{"symbol":"BTCUSDT","orderId":3,"orderListId":-1,"clientOrderId":"zqhsgGDEcdhxy2oza2Ljxd","transactTime":1670222557478,"price":"0.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED","timeInForce":"GTC","type":"MARKET","side":"SELL","workingTime":1670222557478,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Market, Side: order.Sell, Amount: 1, RemainingAmount: 1,
+				ClientOrderID: "zqhsgGDEcdhxy2oza2Ljxd", LastUpdated: time.UnixMilli(1670222557478), Date: time.UnixMilli(1670222557478), Status: order.Expired,
+				OrderID: "3",
+			},
+		},
+		{
+			name:   "expired by self-trade prevention transferring its quantity",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 0.2, Amount: 0.2, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":13,"orderListId":-1,"clientOrderId":"6T06cph3Et2yFNnGpHdejh","transactTime":1762852522145,"price":"0.20000000","origQty":"0.20000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1762852522145,"fills":[],"preventedMatches":[{"preventedMatchId":3,"makerSymbol":"BTCUSDT","makerOrderId":12,"price":"0.20000000","takerPreventedQuantity":"0.20000000","makerPreventedQuantity":"0.20000000"}],"selfTradePreventionMode":"TRANSFER","tradeGroupId":1,"preventedQuantity":"0.20000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 0.2, Amount: 0.2, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "6T06cph3Et2yFNnGpHdejh", LastUpdated: time.UnixMilli(1762852522145), Date: time.UnixMilli(1762852522145), Status: order.Expired,
+				OrderID: "13",
+			},
+		},
+		{
+			name:   "transfer order expired by a decrement",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 2, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":24,"orderListId":-1,"clientOrderId":"dwf3qOzD7GM9ysDn9XG9AS","transactTime":1741682816376,"price":"2.00000000","origQty":"2.00000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1741682816376,"fills":[],"preventedMatches":[{"preventedMatchId":4,"makerSymbol":"BTCUSDT","makerOrderId":23,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000","effectiveSelfTradePreventionMode":"DECREMENT"}],"selfTradePreventionMode":"TRANSFER","preventedQuantity":"2.00000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 2, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "dwf3qOzD7GM9ysDn9XG9AS", LastUpdated: time.UnixMilli(1741682816376), Date: time.UnixMilli(1741682816376), Status: order.Expired,
+				OrderID: "24",
+			},
+		},
+		{
+			name:   "working after a self-trade prevention decrement",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":24,"orderListId":-1,"clientOrderId":"decremented","transactTime":1741682816376,"price":"2.00000000","origQty":"6.00000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1741682816376,"fills":[],"preventedMatches":[{"preventedMatchId":4,"makerOrderId":23,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000"}],"selfTradePreventionMode":"DECREMENT","preventedQuantity":"2.00000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6, TimeInForce: order.GoodTillCancel,
+				RemainingAmount: 4, ClientOrderID: "decremented", LastUpdated: time.UnixMilli(1741682816376), Date: time.UnixMilli(1741682816376), Status: order.New,
+				OrderID: "24",
+			},
+		},
+		{
+			name:   "working after two self-trade prevention decrements",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":29,"orderListId":-1,"clientOrderId":"decremented-twice","transactTime":1741682816376,"price":"2.00000000","origQty":"6.00000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1741682816376,"fills":[],"preventedMatches":[{"preventedMatchId":3,"makerOrderId":22,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000"},{"preventedMatchId":4,"makerOrderId":23,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000"}],"selfTradePreventionMode":"DECREMENT","preventedQuantity":"4.00000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 6, TimeInForce: order.GoodTillCancel,
+				RemainingAmount: 2, ClientOrderID: "decremented-twice", LastUpdated: time.UnixMilli(1741682816376), Date: time.UnixMilli(1741682816376), Status: order.New,
+				OrderID: "29",
+			},
+		},
+		{
+			name:   "expired by a second self-trade prevention decrement",
+			submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 4, TimeInForce: order.GoodTillCancel},
+			reply:  `{"symbol":"BTCUSDT","orderId":30,"orderListId":-1,"clientOrderId":"expired-on-decrement","transactTime":1741682816376,"price":"2.00000000","origQty":"4.00000000","executedQty":"0.00000000","origQuoteOrderQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1741682816376,"fills":[],"preventedMatches":[{"preventedMatchId":3,"makerOrderId":22,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000"},{"preventedMatchId":4,"makerOrderId":23,"price":"2.00000000","takerPreventedQuantity":"2.00000000","makerPreventedQuantity":"2.00000000"}],"selfTradePreventionMode":"DECREMENT","preventedQuantity":"4.00000000"}`,
+			exp: order.SubmitResponse{
+				Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 2, Amount: 4, TimeInForce: order.GoodTillCancel,
+				ClientOrderID: "expired-on-decrement", LastUpdated: time.UnixMilli(1741682816376), Date: time.UnixMilli(1741682816376), Status: order.Expired,
+				OrderID: "30",
+			},
+		},
+	}
+}
+
+func TestSpotOrderDetail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reply string
+		exp         order.Detail
+	}{
+		{
+			name:  "working after self-trade prevention decremented it",
+			reply: `{"symbol":"BTCUSDT","orderId":23,"orderListId":-1,"clientOrderId":"Kxb4RpsBhfQrkK2r2YO2Z9","price":"2.00000000","origQty":"6.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682816376,"isWorking":true,"workingTime":1741682807892,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"DECREMENT","preventedMatchId":4,"preventedQuantity":"2.00000000"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 6, RemainingAmount: 4, OrderID: "23", ClientOrderID: "Kxb4RpsBhfQrkK2r2YO2Z9", Side: order.Buy, Status: order.New,
+				Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682816376),
+			},
+		},
+		{
+			name:  "working after self-trade prevention transferred part of it",
+			reply: `{"symbol":"BTCUSDT","orderId":12,"orderListId":-1,"clientOrderId":"zEyu9HGqiT5YUaXXhKr1MR","price":"0.20000000","origQty":"0.60000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1762852466582,"updateTime":1762852522145,"isWorking":true,"workingTime":1762852466582,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"TRANSFER","preventedMatchId":3,"preventedQuantity":"0.20000000"}`,
+			exp: order.Detail{
+				Price: 0.2, Amount: 0.6, RemainingAmount: 0.4, OrderID: "12", ClientOrderID: "zEyu9HGqiT5YUaXXhKr1MR", Side: order.Buy, Status: order.New,
+				Date: time.UnixMilli(1762852466582), LastUpdated: time.UnixMilli(1762852522145),
+			},
+		},
+		{
+			name:  "filled after self-trade prevention decremented it",
+			reply: `{"symbol":"BTCUSDT","orderId":27,"orderListId":-1,"clientOrderId":"decremented-filled","price":"2.00000000","origQty":"6.00000000","executedQty":"4.00000000","cummulativeQuoteQty":"8.00000000","status":"FILLED","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682820000,"isWorking":true,"workingTime":1741682807892,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"DECREMENT","preventedMatchId":4,"preventedQuantity":"2.00000000"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 6, ExecutedAmount: 4, AverageExecutedPrice: 2, Cost: 8, CostAsset: currency.USDT, OrderID: "27", ClientOrderID: "decremented-filled",
+				Side: order.Buy, Status: order.Filled, Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682820000),
+				CloseTime: time.UnixMilli(1741682820000),
+			},
+		},
+		{
+			name:  "expired by self-trade prevention",
+			reply: `{"symbol":"BTCUSDT","orderId":3,"orderListId":-1,"clientOrderId":"ZT9emqia99V7x8B6FW0pFF","price":"1.100000","origQty":"1.300000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.000000","icebergQty":"0.000000","time":1670217957458,"updateTime":1670217957498,"isWorking":true,"workingTime":1670217957458,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"NONE","preventedMatchId":1,"preventedQuantity":"1.300000"}`,
+			exp: order.Detail{
+				Price: 1.1, Amount: 1.3, OrderID: "3", ClientOrderID: "ZT9emqia99V7x8B6FW0pFF", Side: order.Buy, Status: order.Expired,
+				Date: time.UnixMilli(1670217957458), LastUpdated: time.UnixMilli(1670217957498), CloseTime: time.UnixMilli(1670217957498),
+			},
+		},
+		{
+			name:  "expired by self-trade prevention under prevented match ID 0",
+			reply: `{"symbol":"BTCUSDT","orderId":2,"orderListId":-1,"clientOrderId":"2JPC8xjpLq6Q0665uYWAcs","price":"1.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.000000","icebergQty":"0.000000","time":1673842412831,"updateTime":1673842413170,"isWorking":true,"workingTime":1673842412831,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"NONE","preventedMatchId":0,"preventedQuantity":"1.000000"}`,
+			exp: order.Detail{
+				Price: 1, Amount: 1, OrderID: "2", ClientOrderID: "2JPC8xjpLq6Q0665uYWAcs", Side: order.Buy, Status: order.Expired,
+				Date: time.UnixMilli(1673842412831), LastUpdated: time.UnixMilli(1673842413170), CloseTime: time.UnixMilli(1673842413170),
+			},
+		},
+		{
+			name:  "partly filled with nothing prevented",
+			reply: `{"symbol":"BTCUSDT","orderId":28,"orderListId":-1,"clientOrderId":"part-filled","price":"2.00000000","origQty":"6.00000000","executedQty":"1.00000000","cummulativeQuoteQty":"2.00000000","status":"PARTIALLY_FILLED","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682820000,"isWorking":true,"workingTime":1741682807892,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 6, ExecutedAmount: 1, RemainingAmount: 5, AverageExecutedPrice: 2, Cost: 2, CostAsset: currency.USDT, OrderID: "28",
+				ClientOrderID: "part-filled", Side: order.Buy, Status: order.PartiallyFilled, Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682820000),
+			},
+		},
+		{
+			name:  "taker expired by self-trade prevention",
+			reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"kocvDAi4GNN2y1l1Ojg1Ri","price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","stopPrice":"0.000000","icebergQty":"0.000000","time":1670219812046,"updateTime":1670219812046,"isWorking":true,"workingTime":1670219812046,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"EXPIRE_TAKER","preventedMatchId":0,"preventedQuantity":"3.000000"}`,
+			exp: order.Detail{
+				Price: 1, Amount: 3, OrderID: "5", ClientOrderID: "kocvDAi4GNN2y1l1Ojg1Ri", Side: order.Sell, Status: order.Expired,
+				Date: time.UnixMilli(1670219812046), LastUpdated: time.UnixMilli(1670219812046), CloseTime: time.UnixMilli(1670219812046),
+			},
+		},
+		{
+			name:  "market order expired for want of liquidity",
+			reply: `{"symbol":"BTCUSDT","orderId":3,"orderListId":-1,"clientOrderId":"zqhsgGDEcdhxy2oza2Ljxd","price":"0.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED","timeInForce":"GTC","type":"MARKET","side":"SELL","stopPrice":"0.000000","icebergQty":"0.000000","time":1670222557478,"updateTime":1670222557478,"isWorking":true,"workingTime":1670222557478,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			exp: order.Detail{
+				Amount: 1, RemainingAmount: 1, OrderID: "3", ClientOrderID: "zqhsgGDEcdhxy2oza2Ljxd", Type: order.Market, Side: order.Sell, Status: order.Expired,
+				Date: time.UnixMilli(1670222557478), LastUpdated: time.UnixMilli(1670222557478), CloseTime: time.UnixMilli(1670222557478),
+			},
+		},
+		{
+			name:  "immediate-or-cancel taker expired by self-trade prevention",
+			reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"kocvDAi4GNN2y1l1Ojg1Ri","price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"IOC","type":"LIMIT","side":"SELL","stopPrice":"0.000000","icebergQty":"0.000000","time":1670219812046,"updateTime":1670219812046,"isWorking":true,"workingTime":1670219812046,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"EXPIRE_TAKER","preventedMatchId":0,"preventedQuantity":"3.000000"}`,
+			exp: order.Detail{
+				Price: 1, Amount: 3, OrderID: "5", ClientOrderID: "kocvDAi4GNN2y1l1Ojg1Ri", Side: order.Sell, Status: order.Expired, TimeInForce: order.ImmediateOrCancel,
+				Date: time.UnixMilli(1670219812046), LastUpdated: time.UnixMilli(1670219812046), CloseTime: time.UnixMilli(1670219812046),
+			},
+		},
+		{
+			name:  "market taker expired by self-trade prevention",
+			reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"kocvDAi4GNN2y1l1Ojg1Ri","price":"0.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"MARKET","side":"SELL","stopPrice":"0.000000","icebergQty":"0.000000","time":1670219812046,"updateTime":1670219812046,"isWorking":true,"workingTime":1670219812046,"origQuoteOrderQty":"0.000000","selfTradePreventionMode":"EXPIRE_TAKER","preventedMatchId":0,"preventedQuantity":"3.000000"}`,
+			exp: order.Detail{
+				Amount: 3, OrderID: "5", ClientOrderID: "kocvDAi4GNN2y1l1Ojg1Ri", Type: order.Market, Side: order.Sell, Status: order.Expired,
+				Date: time.UnixMilli(1670219812046), LastUpdated: time.UnixMilli(1670219812046), CloseTime: time.UnixMilli(1670219812046),
+			},
+		},
+		{
+			name:  "taker expired by a self-trade prevention decrement",
+			reply: `{"symbol":"BTCUSDT","orderId":24,"orderListId":-1,"clientOrderId":"dwf3qOzD7GM9ysDn9XG9AS","price":"2.00000000","origQty":"2.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682816376,"updateTime":1741682816376,"isWorking":true,"workingTime":1741682816376,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"DECREMENT","preventedMatchId":4,"preventedQuantity":"2.00000000"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 2, OrderID: "24", ClientOrderID: "dwf3qOzD7GM9ysDn9XG9AS", Side: order.Sell, Status: order.Expired,
+				Date: time.UnixMilli(1741682816376), LastUpdated: time.UnixMilli(1741682816376), CloseTime: time.UnixMilli(1741682816376),
+			},
+		},
+		{
+			name:  "working sell after self-trade prevention decremented it",
+			reply: `{"symbol":"BTCUSDT","orderId":23,"orderListId":-1,"clientOrderId":"Kxb4RpsBhfQrkK2r2YO2Z9","price":"2.00000000","origQty":"6.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682816376,"isWorking":true,"workingTime":1741682807892,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"DECREMENT","preventedMatchId":4,"preventedQuantity":"2.00000000"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 6, RemainingAmount: 4, OrderID: "23", ClientOrderID: "Kxb4RpsBhfQrkK2r2YO2Z9", Side: order.Sell, Status: order.New,
+				Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682816376),
+			},
+		},
+		{
+			name:  "working after self-trade prevention decremented it under prevented match ID 0",
+			reply: `{"symbol":"BTCUSDT","orderId":23,"orderListId":-1,"clientOrderId":"Kxb4RpsBhfQrkK2r2YO2Z9","price":"2.00000000","origQty":"6.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682816376,"isWorking":true,"workingTime":1741682807892,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"DECREMENT","preventedMatchId":0,"preventedQuantity":"2.00000000"}`,
+			exp: order.Detail{
+				Price: 2, Amount: 6, RemainingAmount: 4, OrderID: "23", ClientOrderID: "Kxb4RpsBhfQrkK2r2YO2Z9", Side: order.Buy, Status: order.New,
+				Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682816376),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var o TradeOrderResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.reply), &o), "Unmarshal must not error")
+			ex := new(Exchange)
+			ex.Name = "Binance"
+			got, err := ex.spotOrderDetail(&o, currency.NewBTCUSDT())
+			require.NoError(t, err, "spotOrderDetail must not error")
+			exp := tc.exp
+			exp.TimeInForce, exp.Type, exp.Exchange, exp.AssetType, exp.Pair = cmp.Or(exp.TimeInForce, order.GoodTillCancel), cmp.Or(exp.Type, order.Limit), "Binance", asset.Spot, currency.NewBTCUSDT()
+			assert.Equal(t, exp, got, "spotOrderDetail should report the order with its remaining amount")
+		})
+	}
 }
 
 func TestAveragePrice(t *testing.T) {

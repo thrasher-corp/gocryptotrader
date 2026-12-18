@@ -1213,6 +1213,8 @@ type NewOrderResponse struct {
 	WorkingTime             int64                   `json:"workingTime"`
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
 	Fills                   []OrderFill             `json:"fills"`
+	TradeGroupID            uint64                  `json:"tradeGroupId"`
+	PreventedMatches        []OrderPreventedMatch   `json:"preventedMatches"`
 	OrderConditionalFields
 }
 
@@ -1223,6 +1225,18 @@ type OrderFill struct {
 	Commission      types.Number  `json:"commission"`
 	CommissionAsset currency.Code `json:"commissionAsset"`
 	TradeID         uint64        `json:"tradeId"`
+}
+
+// OrderPreventedMatch holds a match that self-trade prevention (STP) prevented while placing an order
+type OrderPreventedMatch struct {
+	PreventedMatchID       uint64       `json:"preventedMatchId"`
+	MakerSymbol            string       `json:"makerSymbol"`
+	MakerOrderID           uint64       `json:"makerOrderId"`
+	Price                  types.Number `json:"price"`
+	TakerPreventedQuantity types.Number `json:"takerPreventedQuantity"`
+	MakerPreventedQuantity types.Number `json:"makerPreventedQuantity"`
+	// EffectiveSelfTradePreventionMode is the mode STP applied, given only when it differs from the order's own
+	EffectiveSelfTradePreventionMode SelfTradePreventionMode `json:"effectiveSelfTradePreventionMode"`
 }
 
 // CancelOrderRequest holds the parameters of an order cancellation; OrderID or OriginalClientOrderID is required
@@ -1433,6 +1447,8 @@ type SOROrderResponse struct {
 	WorkingTime             int64                   `json:"workingTime"`
 	Fills                   []SORFill               `json:"fills"`
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
+	TradeGroupID            uint64                  `json:"tradeGroupId"`
+	PreventedMatches        []OrderPreventedMatch   `json:"preventedMatches"`
 	OrderConditionalFields
 }
 
@@ -1581,9 +1597,10 @@ type PreventedMatchResponse struct {
 	TakerOrderID            uint64                  `json:"takerOrderId"`
 	MakerSymbol             string                  `json:"makerSymbol"`
 	MakerOrderID            uint64                  `json:"makerOrderId"`
-	TradeGroupID            uint64                  `json:"tradeGroupId"`
+	TradeGroupID            int64                   `json:"tradeGroupId"` // -1 when the account is in no trade group
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
 	Price                   types.Number            `json:"price"`
+	TakerPreventedQuantity  types.Number            `json:"takerPreventedQuantity"`
 	MakerPreventedQuantity  types.Number            `json:"makerPreventedQuantity"`
 	TransactTime            types.Time              `json:"transactTime"`
 }

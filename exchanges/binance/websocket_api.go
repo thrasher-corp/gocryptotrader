@@ -592,6 +592,10 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 	return true
 }
 
+// allocationMatchType is the match type of a fill that smart order routing (SOR) makes by allocation rather than by a
+// trade
+const allocationMatchType = "ONE_PARTY_TRADE_REPORT"
+
 // processExecutionReport relays an executionReport event as an order update
 func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, event []byte) error {
 	var resp WebsocketExecutionReport
@@ -624,20 +628,14 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 		// A cancellation reports the cancel request's ID in c and the order's own ID in C
 		clientOrderID = resp.OriginalClientOrderID
 	}
-	executed := resp.CumulativeFilledQuantity.Float64()
-	quantity := resp.OrderQuantity.Float64()
-	var remaining float64
-	if quantity > executed {
-		remaining = remainingAmount(resp.OrderQuantity, resp.CumulativeFilledQuantity)
-	}
 	detail := &order.Detail{
 		Price:                resp.OrderPrice.Float64(),
-		Amount:               quantity,
+		Amount:               resp.OrderQuantity.Float64(),
 		TriggerPrice:         resp.StopPrice.Float64(),
 		AverageExecutedPrice: averagePrice(resp.CumulativeQuoteAssetTransactedQuantity, resp.CumulativeFilledQuantity),
 		QuoteAmount:          resp.QuoteOrderQuantity.Float64(),
-		ExecutedAmount:       executed,
-		RemainingAmount:      remaining,
+		ExecutedAmount:       resp.CumulativeFilledQuantity.Float64(),
+		RemainingAmount:      spotRemainingAmount(resp.OrderQuantity, resp.CumulativeFilledQuantity, resp.PreventedQuantity),
 		Cost:                 resp.CumulativeQuoteAssetTransactedQuantity.Float64(),
 		CostAsset:            pair.Quote,
 		FeeAsset:             resp.CommissionAsset,
@@ -655,6 +653,11 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 		TimeInForce:          spotTimeInForce(oType, tif),
 	}
 	if resp.CurrentExecutionType == "TRADE" {
+		tid := strconv.FormatInt(resp.TradeID, 10)
+		if resp.MatchType == allocationMatchType {
+			// Allocations are not trades: order replies give each one trade ID -1, so its allocation ID tells it apart
+			tid = "alloc-" + strconv.FormatUint(resp.AllocationID, 10)
+		}
 		// The commission is the trade's alone, so it is reported with the trade rather than as the order's fee
 		detail.Trades = []order.TradeHistory{{
 			Price:     resp.LastExecutedPrice.Float64(),
@@ -662,7 +665,7 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 			Fee:       resp.CommissionAmount.Float64(),
 			FeeAsset:  resp.CommissionAsset.String(),
 			Exchange:  e.Name,
-			TID:       strconv.FormatInt(resp.TradeID, 10),
+			TID:       tid,
 			Type:      oType,
 			Side:      side,
 			Timestamp: resp.TransactionTime.Time(),

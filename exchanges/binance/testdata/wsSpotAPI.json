@@ -1415,6 +1415,94 @@
     "selfTradePreventionMode": "NONE",
     "stopPrice": "23400.00000000"
    }
+  },
+  {
+   "signed": true,
+   "params": {
+    "symbol": "BTCUSDT",
+    "side": "SELL",
+    "type": "LIMIT",
+    "timeInForce": "GTC",
+    "price": "1",
+    "quantity": "3",
+    "newClientOrderId": "qMaz8yrOXk2iUIz74cFkiZ",
+    "newOrderRespType": "FULL",
+    "selfTradePreventionMode": "EXPIRE_BOTH"
+   },
+   "result": {
+    "symbol": "BTCUSDT",
+    "orderId": 5,
+    "orderListId": -1,
+    "clientOrderId": "qMaz8yrOXk2iUIz74cFkiZ",
+    "transactTime": 1673842413170,
+    "price": "1.000000",
+    "origQty": "3.000000",
+    "executedQty": "0.000000",
+    "cummulativeQuoteQty": "0.000000",
+    "status": "EXPIRED_IN_MATCH",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "SELL",
+    "workingTime": 1673842413170,
+    "fills": [],
+    "preventedMatches": [
+     {
+      "preventedMatchId": 0,
+      "makerOrderId": 2,
+      "price": "1.000000",
+      "takerPreventedQuantity": "3.000000",
+      "makerPreventedQuantity": "1.000000"
+     }
+    ],
+    "selfTradePreventionMode": "EXPIRE_BOTH",
+    "tradeGroupId": 1,
+    "preventedQuantity": "3.000000"
+   }
+  },
+  {
+   "signed": true,
+   "params": {
+    "symbol": "BTCUSDT",
+    "side": "SELL",
+    "type": "LIMIT",
+    "timeInForce": "GTC",
+    "price": "2",
+    "quantity": "2",
+    "newClientOrderId": "dwf3qOzD7GM9ysDn9XG9AS",
+    "newOrderRespType": "FULL",
+    "selfTradePreventionMode": "TRANSFER"
+   },
+   "result": {
+    "symbol": "BTCUSDT",
+    "orderId": 24,
+    "orderListId": -1,
+    "clientOrderId": "dwf3qOzD7GM9ysDn9XG9AS",
+    "transactTime": 1741682816376,
+    "price": "2.00000000",
+    "origQty": "2.00000000",
+    "executedQty": "0.00000000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "EXPIRED_IN_MATCH",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "SELL",
+    "workingTime": 1741682816376,
+    "fills": [],
+    "preventedMatches": [
+     {
+      "preventedMatchId": 4,
+      "makerSymbol": "BTCUSDT",
+      "makerOrderId": 23,
+      "price": "2.00000000",
+      "takerPreventedQuantity": "2.00000000",
+      "makerPreventedQuantity": "2.00000000",
+      "effectiveSelfTradePreventionMode": "DECREMENT"
+     }
+    ],
+    "selfTradePreventionMode": "TRANSFER",
+    "preventedQuantity": "2.00000000"
+   }
   }
  ],
  "order.test": [
@@ -1524,6 +1612,54 @@
      "pegOffsetValue": 5,
      "peggedPrice": "31000.00000000",
      "expiryReason": "INSUFFICIENT_LIQUIDITY"
+    }
+   ]
+  },
+  {
+   "signed": true,
+   "params": {
+    "symbol": "BTCUSDT",
+    "side": "BUY",
+    "type": "LIMIT",
+    "timeInForce": "GTC",
+    "price": "31000",
+    "quantity": "0.5",
+    "newClientOrderId": "gct-sor-stp",
+    "newOrderRespType": "FULL",
+    "selfTradePreventionMode": "EXPIRE_TAKER"
+   },
+   "result": [
+    {
+     "symbol": "BTCUSDT",
+     "orderId": 4,
+     "orderListId": -1,
+     "clientOrderId": "gct-sor-stp",
+     "transactTime": 1689149087774,
+     "price": "31000.00000000",
+     "origQty": "0.50000000",
+     "executedQty": "0.00000000",
+     "origQuoteOrderQty": "0.000000",
+     "cummulativeQuoteQty": "0.00000000",
+     "status": "EXPIRED_IN_MATCH",
+     "timeInForce": "GTC",
+     "type": "LIMIT",
+     "side": "BUY",
+     "workingTime": 1689149087774,
+     "fills": [],
+     "preventedMatches": [
+      {
+       "preventedMatchId": 1,
+       "makerSymbol": "BTCUSDC",
+       "makerOrderId": 3,
+       "price": "28000.00000000",
+       "takerPreventedQuantity": "0.50000000"
+      }
+     ],
+     "workingFloor": "SOR",
+     "selfTradePreventionMode": "EXPIRE_TAKER",
+     "tradeGroupId": 1,
+     "preventedQuantity": "0.50000000",
+     "usedSor": true
     }
    ]
   }
@@ -1877,6 +2013,28 @@
   }
  ],
  "myPreventedMatches": [
+  {
+   "signed": true,
+   "params": {
+    "symbol": "BTCUSDT",
+    "preventedMatchId": 2
+   },
+   "result": [
+    {
+     "symbol": "BTCUSDT",
+     "preventedMatchId": 2,
+     "takerOrderId": 5,
+     "makerSymbol": "BTCUSDT",
+     "makerOrderId": 3,
+     "tradeGroupId": -1,
+     "selfTradePreventionMode": "EXPIRE_BOTH",
+     "price": "1.100000",
+     "takerPreventedQuantity": "0.700000",
+     "makerPreventedQuantity": "1.300000",
+     "transactTime": 1669101687094
+    }
+   ]
+  },
   {
    "signed": true,
    "params": {

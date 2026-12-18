@@ -7844,6 +7844,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		}
 		timesInForce := map[string]order.TimeInForce{
 			"GTC": order.GoodTillCancel, "GTE_GTC": order.GoodTillCancel, "IOC": order.ImmediateOrCancel, "FOK": order.FillOrKill, "GTX": order.PostOnly,
+			"GTD": order.GoodTillDay,
 		}
 		for _, p := range []struct {
 			a        asset.Item
@@ -7867,6 +7868,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				quantity      string
 				price         string
 				stopPrice     string
+				triggerPrice  string
 				event         string
 				lastFilled    float64
 				lastPrice     float64
@@ -7877,50 +7879,51 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				cost          float64
 				exp           order.Type
 			}{
-				{name: "liquidation new", clientOrderID: "autoclose-1791300000000", event: newOrder, exp: order.Liquidation},
-				{name: "liquidation fill", clientOrderID: "autoclose-1791300000000", event: fill, lastFilled: 0.1, exp: order.Liquidation},
+				{name: "liquidation new", clientOrderID: "autoclose-1791300000000", status: order.New, remaining: 0.1, event: newOrder, exp: order.Liquidation},
+				{name: "liquidation fill", clientOrderID: "autoclose-1791300000000", status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410, event: fill, lastFilled: 0.1, exp: order.Liquidation},
 				{
 					name: "reduce-only liquidation fill", only: asset.USDTMarginedFutures, clientOrderID: "autoclose-1791300000000", reduceOnly: true, exp: order.Liquidation,
-					lastFilled: 0.1, event: fill,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410, lastFilled: 0.1, event: fill,
 				},
 				{
 					name: "reduce-only liquidation fill", only: asset.CoinMarginedFutures, clientOrderID: "autoclose-1791300000000", quantity: "1", reduceOnly: true, exp: order.Liquidation,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"1","z":"1","L":"84100","n":"0.00000595","t":10200,"rp":"-0.00002627"`,
 				},
-				{name: "liquidation expired unfilled", clientOrderID: "autoclose-1791300000000", quantity: "1", event: expiry("EXPIRED", "2"), exp: order.Liquidation},
-				{name: "auto-deleverage new", clientOrderID: "adl_autoclose", event: newOrder, exp: order.Liquidation},
-				{name: "auto-deleverage fill", clientOrderID: "adl_autoclose", event: fill, lastFilled: 0.1, exp: order.Liquidation},
-				{name: "auto-deleverage trade", clientOrderID: "adl_autoclose", event: tradeFill, lastFilled: 0.1, exp: order.Liquidation},
-				{name: "settlement new", clientOrderID: "settlement_autoclose-1791300000000", event: newOrder, exp: order.Limit},
-				{name: "longer auto-deleverage ID new", clientOrderID: "adl_autoclose-1", event: newOrder, exp: order.Limit},
+				{name: "liquidation expired unfilled", clientOrderID: "autoclose-1791300000000", quantity: "1", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "2"), exp: order.Liquidation},
+				{name: "auto-deleverage new", clientOrderID: "adl_autoclose", status: order.New, remaining: 0.1, event: newOrder, exp: order.Liquidation},
+				{name: "auto-deleverage fill", clientOrderID: "adl_autoclose", status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410, event: fill, lastFilled: 0.1, exp: order.Liquidation},
+				{name: "auto-deleverage trade", clientOrderID: "adl_autoclose", status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410, event: tradeFill, lastFilled: 0.1, exp: order.Liquidation},
+				{name: "settlement new", clientOrderID: "settlement_autoclose-1791300000000", status: order.New, remaining: 0.1, event: newOrder, exp: order.Limit},
+				{name: "longer auto-deleverage ID new", clientOrderID: "adl_autoclose-1", status: order.New, remaining: 0.1, event: newOrder, exp: order.Limit},
 				{
 					name: "ordinary order expired by self-trade prevention", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "1", price: "90000",
-					event: expiry("EXPIRED_IN_MATCH", "1"), exp: order.Limit,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED_IN_MATCH", "1"), exp: order.Limit,
 				},
-				{name: "ordinary IOC order expired unfilled", clientOrderID: "open-1791300000000", quantity: "1", price: "90000", event: expiry("EXPIRED", "2"), exp: order.Limit},
+				{name: "ordinary IOC order expired unfilled", clientOrderID: "open-1791300000000", quantity: "1", price: "90000", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "2"), exp: order.Limit},
 				{
 					name: "ordinary IOC order expired by self-trade prevention", clientOrderID: "open-1791300000000", quantity: "1", price: "90000",
-					event: expiry("EXPIRED_IN_MATCH", "3"), exp: order.Limit,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED_IN_MATCH", "3"), exp: order.Limit,
 				},
 				{
 					name: "ordinary reduce-only order knocked out by a higher priority one", clientOrderID: "open-1791300000000", side: "BUY", timeInForce: "GTC",
-					reduceOnly: true, quantity: "1", price: "80000", event: expiry("EXPIRED", "4"), exp: order.Limit,
+					reduceOnly: true, quantity: "1", price: "80000", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "4"), exp: order.Limit,
 				},
 				{
 					name: "ordinary order expired as its account was liquidated", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "1", price: "90000",
-					event: expiry("EXPIRED", "5"), exp: order.Limit,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED", "5"), exp: order.Limit,
 				},
 				{
 					name: "ordinary order expired as its GTE condition went unsatisfied", clientOrderID: "open-1791300000000", timeInForce: "GTE_GTC", reduceOnly: true,
-					quantity: "1", price: "90000", event: expiry("EXPIRED", "6"), exp: order.Limit,
+					quantity: "1", price: "90000", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "6"), exp: order.Limit,
 				},
 				{
 					name: "ordinary order expired as its symbol was delisted", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "1", price: "90000",
-					event: expiry("EXPIRED", "7"), exp: order.Limit,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED", "7"), exp: order.Limit,
 				},
 				{
 					name: "ordinary order expired as its stop order triggered", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "1", price: "90000",
-					event: expiry("EXPIRED", "8"), exp: order.Limit,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED", "8"), exp: order.Limit,
 				},
 				{
 					name: "ordinary stop order accepted", clientOrderID: "open-1791300000000", orderType: "STOP", timeInForce: "GTC", quantity: "1", stopPrice: "84050",
@@ -7931,41 +7934,70 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 					price: "84500", stopPrice: "84500", status: order.New, remaining: 1, event: newOrder, exp: order.TakeProfitLimit,
 				},
 				{
+					name: "ordinary stop-market order accepted", clientOrderID: "open-1791300000000", orderType: "STOP_MARKET", timeInForce: "GTC", quantity: "1",
+					price: "0", stopPrice: "84050", status: order.New, remaining: 1, event: newOrder, exp: order.StopMarket,
+				},
+				{
+					name: "ordinary take-profit-market order accepted", clientOrderID: "open-1791300000000", orderType: "TAKE_PROFIT_MARKET", timeInForce: "GTC",
+					quantity: "1", price: "0", stopPrice: "84500", status: order.New, remaining: 1, event: newOrder, exp: order.TakeProfitMarket,
+				},
+				{
+					name: "ordinary take-profit order accepted with a limit below its trigger", only: asset.USDTMarginedFutures, clientOrderID: "open-1791300000000",
+					orderType: "TAKE_PROFIT", timeInForce: "GTC", quantity: "1", price: "84480", stopPrice: "84500", status: order.New, remaining: 1, event: newOrder,
+					exp: order.TakeProfitLimit,
+				},
+				{
+					name: "ordinary trailing stop order accepted without reduce-only", only: asset.USDTMarginedFutures, clientOrderID: "TEST", positionSide: "LONG",
+					orderType: "TRAILING_STOP_MARKET", timeInForce: "GTC", quantity: "0.001", price: "0", stopPrice: "7103.04", triggerPrice: "7476.89",
+					status: order.New, remaining: 0.001, exp: order.TrailingStop,
+					event: newOrder + `,"AP":"7476.89","cr":"5.0","V":"EXPIRE_TAKER","pm":"OPPONENT","gtd":0,"er":"0"`,
+				},
+				{
+					name: "ordinary IOC order partially filled", only: asset.USDTMarginedFutures, clientOrderID: "open-1791300000000", timeInForce: "IOC", quantity: "0.3",
+					status: order.PartiallyFilled, executed: 0.1, remaining: 0.2, averagePrice: 84100, cost: 8410, lastFilled: 0.1, exp: order.Limit,
+					event: `"ap":"84100","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"84100","n":"4.205","t":10223,"rp":"0","er":"0"`,
+				},
+				{
 					name: "ordinary market order expired unfilled", clientOrderID: "open-1791300000000", orderType: "MARKET", timeInForce: "GTC", quantity: "1", price: "0",
-					event: expiry("EXPIRED", "9"), exp: order.Market,
+					status: order.Expired, remaining: 1, event: expiry("EXPIRED", "9"), exp: order.Market,
 				},
 				{
 					name: "ordinary FOK order expired unfilled", only: asset.CoinMarginedFutures, clientOrderID: "open-1791300000000", timeInForce: "FOK", quantity: "1",
-					price: "90000", event: expiry("EXPIRED", "10"), exp: order.Limit,
+					price: "90000", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "10"), exp: order.Limit,
 				},
 				{
 					name: "ordinary post-only order expired by its post-only check", only: asset.CoinMarginedFutures, clientOrderID: "open-1791300000000", side: "BUY",
-					timeInForce: "GTX", quantity: "1", price: "90000", event: expiry("EXPIRED", "11"), exp: order.Limit,
+					timeInForce: "GTX", quantity: "1", price: "90000", status: order.Expired, remaining: 1, event: expiry("EXPIRED", "11"), exp: order.Limit,
 				},
-				{name: "upper-case liquidation ID new", only: asset.USDTMarginedFutures, clientOrderID: "AUTOCLOSE-1596107620040000020", event: newOrder, exp: order.Limit},
-				{name: "upper-case liquidation ID new", only: asset.CoinMarginedFutures, clientOrderID: "AUTOCLOSE-1596542005017000006", quantity: "2", event: newOrder, exp: order.Limit},
+				{name: "upper-case liquidation ID new", only: asset.USDTMarginedFutures, clientOrderID: "AUTOCLOSE-1596107620040000020", status: order.New, remaining: 0.1, event: newOrder, exp: order.Limit},
+				{name: "upper-case liquidation ID new", only: asset.CoinMarginedFutures, clientOrderID: "AUTOCLOSE-1596542005017000006", quantity: "2", status: order.New, remaining: 2, event: newOrder, exp: order.Limit},
 				{
 					name: "liquidation partial fill of a short position in Hedge Mode", only: asset.USDTMarginedFutures, clientOrderID: "autoclose-1596107620040000020",
 					side: "BUY", positionSide: "SHORT", quantity: "0.1", price: "84200", exp: order.Liquidation,
+					status: order.PartiallyFilled, executed: 0.05, remaining: 0.05, averagePrice: 84100, cost: 4205,
 					lastFilled: 0.05, event: `"ap":"84100","x":"CALCULATED","X":"PARTIALLY_FILLED","l":"0.05","z":"0.05","L":"84100","n":"21.025","t":10202,"rp":"-190"`,
 				},
 				{
 					name: "liquidation partial fill of a short position in Hedge Mode", only: asset.CoinMarginedFutures, clientOrderID: "autoclose-1596542005017000006",
 					side: "BUY", positionSide: "SHORT", quantity: "2", price: "84200", exp: order.Liquidation,
+					status: order.PartiallyFilled, executed: 1, remaining: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"CALCULATED","X":"PARTIALLY_FILLED","l":"1","z":"1","L":"84100","n":"0.00000595","t":10202,"rp":"-0.00005627"`,
 				},
 				{
 					name: "liquidation final fill of a short position in Hedge Mode", only: asset.USDTMarginedFutures, clientOrderID: "autoclose-1596107620040000020",
 					side: "BUY", positionSide: "SHORT", quantity: "0.1", price: "84200", lastPrice: 84150, exp: order.Liquidation,
+					status: order.Filled, executed: 0.1, averagePrice: 84125, cost: 8412.5,
 					lastFilled: 0.05, event: `"ap":"84125","x":"CALCULATED","X":"FILLED","l":"0.05","z":"0.1","L":"84150","n":"21.0375","t":10212,"rp":"-192.5"`,
 				},
 				{
 					name: "liquidation final fill of a short position in Hedge Mode", only: asset.CoinMarginedFutures, clientOrderID: "autoclose-1596542005017000006",
 					side: "BUY", positionSide: "SHORT", quantity: "2", price: "84200", lastPrice: 84150, exp: order.Liquidation,
+					status: order.Filled, executed: 2, averagePrice: 84125,
 					lastFilled: 1, event: `"ap":"84125","x":"CALCULATED","X":"FILLED","l":"1","z":"2","L":"84150","n":"0.00000594","t":10212,"rp":"-0.00005698"`,
 				},
 				{
 					name: "liquidation expired after a partial fill", clientOrderID: "autoclose-1791300000000", quantity: "2", exp: order.Liquidation,
+					status: order.Expired, executed: 1, remaining: 1, averagePrice: 84100, cost: 84100,
 					event: `"ap":"84100","x":"EXPIRED","X":"EXPIRED","l":"0","z":"1","L":"0","n":"0","t":0,"rp":"0","er":"2"`,
 				},
 				{
@@ -7973,27 +8005,37 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 					exp: order.Limit, event: `"ap":"0","x":"AMENDMENT","X":"NEW","M":"44444","l":"0","z":"0","L":"0","n":"0","t":0,"rp":"0"`,
 				},
 				{
+					name: "ordinary reduce-only order amended before a fill", clientOrderID: "close-1791300000000", timeInForce: "GTC", reduceOnly: true, quantity: "2",
+					status: order.New, remaining: 2, exp: order.Limit,
+					event: `"ap":"0","x":"AMENDMENT","X":"NEW","M":"44444","l":"0","z":"0","L":"0","n":"0","t":0,"rp":"0"`,
+				},
+				{
+					name: "ordinary good-till-date order filled", only: asset.USDTMarginedFutures, clientOrderID: "open-1791300000000", timeInForce: "GTD",
+					quantity: "0.1", price: "84100", status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410, lastFilled: 0.1, exp: order.Limit,
+					event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"3.364","t":10222,"rp":"0","gtd":1791303600000`,
+				},
+				{
 					name: "ordinary order amended after a partial fill", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "2", status: order.PartiallyFilled,
 					executed: 1, remaining: 1, averagePrice: 84100, cost: 84100, exp: order.Limit,
 					event: `"ap":"84100","x":"AMENDMENT","X":"PARTIALLY_FILLED","l":"0","z":"1","L":"0","n":"0","t":0,"rp":"0"`,
 				},
 				{
-					name: "ordinary order cancelled before a fill", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "2", status: order.Cancelled, exp: order.Limit,
+					name: "ordinary order cancelled before a fill", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "2", status: order.Cancelled, remaining: 2, exp: order.Limit,
 					event: `"ap":"0","x":"CANCELED","X":"CANCELED","l":"0","z":"0","L":"0","n":"0","t":0,"rp":"0"`,
 				},
 				{
 					name: "ordinary order cancelled after a partial fill", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "2", status: order.Cancelled,
-					executed: 1, averagePrice: 84100, cost: 84100, exp: order.Limit,
+					executed: 1, remaining: 1, averagePrice: 84100, cost: 84100, exp: order.Limit,
 					event: `"ap":"84100","x":"CANCELED","X":"CANCELED","l":"0","z":"1","L":"0","n":"0","t":0,"rp":"0"`,
 				},
 				{
 					name: "ordinary market order expired after a partial fill", clientOrderID: "open-1791300000000", orderType: "MARKET", timeInForce: "GTC",
-					quantity: "2", price: "0", status: order.Expired, executed: 1, averagePrice: 84100, cost: 84100, exp: order.Market,
+					quantity: "2", price: "0", status: order.Expired, executed: 1, remaining: 1, averagePrice: 84100, cost: 84100, exp: order.Market,
 					event: `"ap":"84100","x":"EXPIRED","X":"EXPIRED","l":"0","z":"1","L":"0","n":"0","t":0,"rp":"0","er":"9"`,
 				},
 				{
 					name: "ordinary order expired by self-trade prevention after a partial fill", clientOrderID: "open-1791300000000", timeInForce: "GTC", quantity: "2",
-					status: order.Expired, executed: 1, averagePrice: 84100, cost: 84100, exp: order.Limit,
+					status: order.Expired, executed: 1, remaining: 1, averagePrice: 84100, cost: 84100, exp: order.Limit,
 					event: `"ap":"84100","x":"EXPIRED","X":"EXPIRED_IN_MATCH","l":"0","z":"1","L":"0","n":"0","t":0,"rp":"0","er":"1"`,
 				},
 				// Each order's first fill, 0.1 on USDⓈ-M and 1 on COIN-M, sold at 84250, so a later fill taken from the order's limit,
@@ -8035,46 +8077,56 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				},
 				{
 					name: "ordinary fill realising a loss", only: asset.USDTMarginedFutures, clientOrderID: "close-1791300000000", exp: order.Limit,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"4.205","t":10205,"rp":"-190","er":"0"`,
 				},
 				{
 					name: "ordinary fill realising a loss", only: asset.CoinMarginedFutures, clientOrderID: "close-1791300000000", quantity: "1", exp: order.Limit,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0.00000059","t":10205,"rp":"-0.00002627","er":"0"`,
 				},
 				{
 					name: "ordinary reduce-only fill realising a loss", only: asset.USDTMarginedFutures, clientOrderID: "close-1791300000000", reduceOnly: true, exp: order.Limit,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"4.205","t":10213,"rp":"-190","er":"0"`,
 				},
 				{
 					name: "ordinary reduce-only fill realising a loss", only: asset.CoinMarginedFutures, clientOrderID: "close-1791300000000", quantity: "1", reduceOnly: true, exp: order.Limit,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0.00000059","t":10213,"rp":"-0.00002627","er":"0"`,
 				},
 				{
 					name: "ordinary reduce-only fill realising a profit", only: asset.USDTMarginedFutures, clientOrderID: "close-1791300000000", reduceOnly: true, exp: order.Limit,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"4.205","t":10208,"rp":"190","er":"0"`,
 				},
 				{
 					name: "ordinary reduce-only fill realising a profit", only: asset.CoinMarginedFutures, clientOrderID: "close-1791300000000", quantity: "1", reduceOnly: true, exp: order.Limit,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0.00000059","t":10208,"rp":"0.00002748","er":"0"`,
 				},
 				{
 					name: "ordinary buy closing a short position in Hedge Mode", only: asset.USDTMarginedFutures, clientOrderID: "close-1791300000000",
 					side: "BUY", positionSide: "SHORT", price: "84200", exp: order.Limit,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"4.205","t":10209,"rp":"190","er":"0"`,
 				},
 				{
 					name: "ordinary buy closing a short position in Hedge Mode", only: asset.CoinMarginedFutures, clientOrderID: "close-1791300000000",
 					side: "BUY", positionSide: "SHORT", quantity: "1", price: "84200", exp: order.Limit,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0.00000059","t":10209,"rp":"0.00002748","er":"0"`,
 				},
 				{
 					name: "ordinary maker fill with no commission", only: asset.USDTMarginedFutures, clientOrderID: "open-1791300000000", timeInForce: "GTC", maker: true,
 					price: "84100", exp: order.Limit,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"0","t":10206,"rp":"0","er":"0"`,
 				},
 				{
 					name: "ordinary maker fill with no commission", only: asset.CoinMarginedFutures, clientOrderID: "open-1791300000000", timeInForce: "GTC", maker: true,
 					quantity: "1", price: "84100", exp: order.Limit,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0","t":10206,"rp":"0","er":"0"`,
 				},
 				{
@@ -8085,28 +8137,34 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				// Auto-deleveraging closes a profitable position at the liquidated order's bankruptcy price, charging no fee
 				{
 					name: "auto-deleverage fill realising a profit", only: asset.USDTMarginedFutures, clientOrderID: "adl_autoclose", price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"0","t":10203,"rp":"190","er":"0"`,
 				},
 				{
 					name: "auto-deleverage fill realising a profit", only: asset.CoinMarginedFutures, clientOrderID: "adl_autoclose", quantity: "1", price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"1","z":"1","L":"84100","n":"0","t":10203,"rp":"0.00002748","er":"0"`,
 				},
 				{
 					name: "auto-deleverage trade realising a profit", only: asset.USDTMarginedFutures, clientOrderID: "adl_autoclose", price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"0","t":10204,"rp":"190","er":"0"`,
 				},
 				{
 					name: "auto-deleverage trade realising a profit", only: asset.CoinMarginedFutures, clientOrderID: "adl_autoclose", quantity: "1", price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0","t":10204,"rp":"0.00002748","er":"0"`,
 				},
 				{
 					name: "reduce-only auto-deleverage trade realising a profit", only: asset.USDTMarginedFutures, clientOrderID: "adl_autoclose", reduceOnly: true,
 					price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 0.1, averagePrice: 84100, cost: 8410,
 					lastFilled: 0.1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"0","t":10207,"rp":"190","er":"0"`,
 				},
 				{
 					name: "reduce-only auto-deleverage trade realising a profit", only: asset.CoinMarginedFutures, clientOrderID: "adl_autoclose", reduceOnly: true,
 					quantity: "1", price: "84100", exp: order.Liquidation,
+					status: order.Filled, executed: 1, averagePrice: 84100,
 					lastFilled: 1, event: `"ap":"84100","x":"TRADE","X":"FILLED","l":"1","z":"1","L":"84100","n":"0","t":10207,"rp":"0.00002748","er":"0"`,
 				},
 			} {
@@ -8135,35 +8193,32 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 					}
 					assert.Equal(t, side, d.Side, "the order should carry the update's side")
 					assert.Equal(t, timesInForce[cmp.Or(tc.timeInForce, "IOC")], d.TimeInForce, "the order should carry the update's time in force")
+					assert.Equal(t, tc.reduceOnly, d.ReduceOnly, "the order should carry the update's reduce-only flag")
 					for _, f := range []struct {
 						name, sent string
 						relayed    float64
 					}{
 						{"price", cmp.Or(tc.price, "84000"), d.Price},
 						{"quantity", cmp.Or(tc.quantity, "0.1"), d.Amount},
-						{"stop price", cmp.Or(tc.stopPrice, "0"), d.TriggerPrice},
+						{"trigger price", cmp.Or(tc.triggerPrice, tc.stopPrice, "0"), d.TriggerPrice},
 					} {
 						sent, err := strconv.ParseFloat(f.sent, 64)
 						require.NoErrorf(t, err, "the frame's %s must parse", f.name)
 						assert.Equalf(t, sent, f.relayed, "the order should carry the update's %s", f.name)
 					}
 					assert.Equal(t, time.UnixMilli(1791300000000), d.LastUpdated, "the order should carry the update's transaction time")
-					if tc.status != order.UnknownStatus {
-						assert.Equal(t, tc.status, d.Status, "the order should carry the update's status")
-						assert.Equal(t, tc.executed, d.ExecutedAmount, "the order should carry the update's cumulative filled quantity")
-						if !tc.status.IsInactive() {
-							assert.Equal(t, tc.remaining, d.RemainingAmount, "an open order should carry its unfilled quantity")
-						}
-						assert.Equal(t, tc.averagePrice, d.AverageExecutedPrice, "the order should carry the update's average price")
-						if p.a == asset.USDTMarginedFutures {
-							assert.Equal(t, tc.cost, d.Cost, "a USDⓈ-M order should cost its average price times its filled quantity")
-						}
-						var closeTime time.Time
-						if tc.status.IsInactive() {
-							closeTime = time.UnixMilli(1791300000000)
-						}
-						assert.Equal(t, closeTime, d.CloseTime, "the order should close at the update's transaction time once it is closed")
+					assert.Equal(t, tc.status, d.Status, "the order should carry the update's status")
+					assert.Equal(t, tc.executed, d.ExecutedAmount, "the order should carry the update's cumulative filled quantity")
+					assert.Equal(t, tc.remaining, d.RemainingAmount, "the order should carry its unfilled quantity")
+					assert.Equal(t, tc.averagePrice, d.AverageExecutedPrice, "the order should carry the update's average price")
+					if p.a == asset.USDTMarginedFutures {
+						assert.Equal(t, tc.cost, d.Cost, "a USDⓈ-M order should cost its average price times its filled quantity")
 					}
+					var closeTime time.Time
+					if tc.status.IsInactive() {
+						closeTime = time.UnixMilli(1791300000000)
+					}
+					assert.Equal(t, closeTime, d.CloseTime, "the order should close at the update's transaction time once it is closed")
 					if tc.lastFilled == 0 {
 						assert.Empty(t, d.Trades, "an update without a fill should relay no fill")
 						return
