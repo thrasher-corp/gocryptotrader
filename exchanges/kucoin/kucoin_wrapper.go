@@ -168,13 +168,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
-		FetchDelay:         orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
-		FetchDeadline:      orderbookmanager.DefaultWSOrderbookUpdateDeadline,
-		FetchOrderbook:     e.fetchWSOrderbookSnapshot,
-		CheckPendingUpdate: checkPendingUpdate,
-		Orderbook:          &e.Websocket.Orderbook,
-	})
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -214,6 +207,16 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		return err
 	}
 
+	// The websocket can be replaced between SetDefaults and Setup. All feeds
+	// must publish to the order book owned by the configured manager.
+	e.spotDepth = make(map[spotDepthFeed]<-chan struct{})
+	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+		FetchDelay:         orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
+		FetchDeadline:      orderbookmanager.DefaultWSOrderbookUpdateDeadline,
+		FetchOrderbook:     e.fetchWSOrderbookSnapshot,
+		CheckPendingUpdate: checkPendingUpdate,
+		Orderbook:          &e.Websocket.Orderbook,
+	})
 	wsRunningEndpoint, err := e.API.Endpoints.GetURL(exchange.WebsocketSpot)
 	if err != nil {
 		return err

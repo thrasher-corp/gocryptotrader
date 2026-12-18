@@ -874,6 +874,12 @@ func (e *Exchange) processSpotOrderbookWithDepth(ctx context.Context, respData [
 		// A subscribed pair outside the enabled lists has always been booked as spot.
 		assets = []asset.Item{asset.Spot}
 	}
+	e.spotDepthMu.Lock()
+	defer e.spotDepthMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.spotDepth[spotDepthFeed{marketOrderbookChannel, instrument}] = ctx.Done()
 	// Each asset gets its own level slices to prevent sharing mutable state.
 	for _, a := range assets {
 		if err := e.wsOBUpdateMgr.ProcessOrderbookUpdate(ctx, resp.Result.SequenceStart, &orderbook.Update{
@@ -929,18 +935,52 @@ func (e *Exchange) processOrderbook(ctx context.Context, respData []byte, symbol
 	if lastUpdatedTime.IsZero() {
 		lastUpdatedTime = time.Now()
 	}
+	// A push can precede its subscription acknowledgement. Once a deeper feed
+	// starts, keep level 1 from replacing its snapshot or resetting its sequence
+	// until that feed unsubscribes or its socket retires. Hold the lock through
+	// each load so another socket cannot take over the book mid-write.
+	e.spotDepthMu.Lock()
+	defer e.spotDepthMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var incrementalActive bool
+	if topic == marketOrderbookDepth1Channel {
+		for _, channel := range []string{marketOrderbookChannel, marketOrderbookDepth5Channel, marketOrderbookDepth50Channel} {
+			feed := spotDepthFeed{channel, symbol}
+			if done, ok := e.spotDepth[feed]; ok {
+				select {
+				case <-done:
+					delete(e.spotDepth, feed)
+				default:
+					if channel != marketOrderbookChannel {
+						return nil
+					}
+					incrementalActive = true
+				}
+			}
+		}
+	}
 	for x := range assets {
-		err = e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
+		book := &orderbook.Book{
 			Exchange:    e.Name,
 			Asks:        asks,
 			Bids:        bids,
 			Pair:        pair,
 			Asset:       assets[x],
 			LastUpdated: lastUpdatedTime,
-		})
+		}
+		if topic == marketOrderbookDepth1Channel {
+			err = e.wsOBUpdateMgr.LoadFallbackSnapshot(ctx, book, incrementalActive)
+		} else {
+			err = e.Websocket.Orderbook.LoadSnapshot(ctx, book)
+		}
 		if err != nil {
 			return err
 		}
+	}
+	if topic != marketOrderbookDepth1Channel {
+		e.spotDepth[spotDepthFeed{topic, symbol}] = ctx.Done()
 	}
 	return nil
 }
@@ -1032,6 +1072,14 @@ func (e *Exchange) manageSubscriptions(ctx context.Context, conn websocket.Conne
 		case "ack":
 			if operation == "unsubscribe" {
 				err = e.Websocket.RemoveSubscriptions(conn, *assoc...)
+				if err == nil {
+					channel, symbols, _ := strings.Cut(req.Topic, ":")
+					e.spotDepthMu.Lock()
+					for symbol := range strings.SplitSeq(symbols, ",") {
+						delete(e.spotDepth, spotDepthFeed{channel, symbol})
+					}
+					e.spotDepthMu.Unlock()
+				}
 			} else {
 				err = e.Websocket.AddSuccessfulSubscriptions(conn, *assoc...)
 				if e.Verbose {

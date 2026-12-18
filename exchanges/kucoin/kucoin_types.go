@@ -1935,6 +1935,11 @@ type HFMarginOrderTransaction struct {
 	LastID int64                `json:"lastId"`
 }
 
+// Spot and margin share the same wire topic and book updates.
+type spotDepthFeed struct {
+	channel, symbol string
+}
+
 // Level 1 sends a single [price, size] pair per side, without a surrounding list.
 type wsLevel1 struct {
 	Asks      []types.Number `json:"asks"`
