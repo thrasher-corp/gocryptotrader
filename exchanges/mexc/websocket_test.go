@@ -48,21 +48,23 @@ func TestChannelName(t *testing.T) {
 		asset    asset.Item
 		channel  string
 		expected string
+		venue    string
 	}{
-		{asset.Spot, subscription.TickerChannel, channelBookTicker},
-		{asset.Spot, subscription.OrderbookChannel, channelLimitDepthV3},
-		{asset.Spot, subscription.AllTradesChannel, channelAggregatedDealsV3},
-		{asset.Spot, subscription.CandlesChannel, channelKlineV3},
-		{asset.Spot, subscription.MyTradesChannel, channelPrivateDealsV3},
-		{asset.Spot, subscription.MyOrdersChannel, channelPrivateOrdersAPI},
-		{asset.Spot, subscription.MyAccountChannel, channelAccountV3},
-		{asset.Spot, subscription.HeartbeatChannel, subscription.HeartbeatChannel},
-		{asset.Margin, subscription.TickerChannel, subscription.TickerChannel},
+		{asset.Spot, subscription.TickerChannel, channelBookTicker, "public.aggre.bookTicker.v3.api.pb"},
+		{asset.Spot, subscription.OrderbookChannel, channelLimitDepthV3, "public.limit.depth.v3.api.pb"},
+		{asset.Spot, subscription.AllTradesChannel, channelAggregatedDealsV3, "public.aggre.deals.v3.api.pb"},
+		{asset.Spot, subscription.CandlesChannel, channelKlineV3, "public.kline.v3.api.pb"},
+		{asset.Spot, subscription.MyTradesChannel, channelPrivateDealsV3, "private.deals.v3.api.pb"},
+		{asset.Spot, subscription.MyOrdersChannel, channelPrivateOrdersAPI, "private.orders.v3.api.pb"},
+		{asset.Spot, subscription.MyAccountChannel, channelAccountV3, "private.account.v3.api.pb"},
+		{asset.Spot, subscription.HeartbeatChannel, subscription.HeartbeatChannel, subscription.HeartbeatChannel},
+		{asset.Margin, subscription.TickerChannel, subscription.TickerChannel, subscription.TickerChannel},
 	} {
 		t.Run(tc.asset.String()+" "+tc.channel, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.expected, channelName(&subscription.Subscription{Asset: tc.asset, Channel: tc.channel}),
-				"channelName should name the venue's channel for a spot subscription and pass any other through")
+			name := channelName(&subscription.Subscription{Asset: tc.asset, Channel: tc.channel})
+			assert.Equal(t, tc.expected, name, "channelName should name a spot channel as the push handler routes it and pass any other through")
+			assert.Equal(t, tc.venue, name, "channelName should name a spot channel as MEXC does and pass any other through")
 		})
 	}
 }
@@ -1027,6 +1029,9 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		authenticated bool
+		// enabled holds the spot pairs enabled when the case names them, stored as available with availableNotEnabled
+		enabled             currency.Pairs
+		availableNotEnabled currency.Pairs
 		// subs is nil for the defaults
 		subs     subscription.List
 		channels []string
@@ -1106,12 +1111,51 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			channels: []string{channelAccountV3},
 			pairs:    map[string]currency.Pairs{channelAccountV3: {currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}},
 		},
+		{
+			name: "the defaults with fewer public subscriptions than one connection holds", authenticated: true, enabled: coinPairs(5),
+			channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
+		{
+			name: "the defaults with as many public subscriptions as one connection holds", authenticated: true, enabled: coinPairs(6),
+			channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
+		{
+			name: "the defaults with more public subscriptions than one connection holds", authenticated: true, enabled: coinPairs(7),
+			channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
+		{
+			name: "the defaults with no pair enabled", authenticated: true, enabled: currency.Pairs{},
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.XRP, currency.USDT)},
+		},
+		{
+			name: "the defaults for two enabled pairs with different quotes", authenticated: true,
+			enabled:             currency.Pairs{currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.XRP, currency.USDT)},
+			channels:            []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
+		{
+			name: "the defaults for one enabled pair quoted in BTC", authenticated: true,
+			enabled:             currency.Pairs{currency.NewPair(currency.ETH, currency.BTC)},
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.XRP, currency.USDT)},
+			channels:            []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
+		{
+			name: "the defaults for two enabled pairs sharing a base", authenticated: true,
+			enabled:             currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.BTC, currency.USDC)},
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.XRP, currency.USDT)},
+			channels:            []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Outside a connect nothing is dialled, so no listen key is asked for
 			ex := newUnsentTestExchange(t)
 			require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
+			if tc.enabled != nil {
+				available := append(slices.Clone(tc.enabled), tc.availableNotEnabled...)
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, available, false), "storing the available spot pairs must not error")
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, true), "storing the enabled spot pairs must not error")
+			}
 			configured := tc.subs
 			if configured == nil {
 				configured = defaultSubscriptions
@@ -1654,6 +1698,11 @@ func TestGenerateSubscriptions(t *testing.T) {
 		require.NotEmpty(t, private, "the private channels must be subscribed")
 		require.NotEmpty(t, futuresPublic, "the public futures channels must be subscribed")
 		require.NotEmpty(t, futuresPrivate, "the private futures channels must be subscribed")
+		assert.ElementsMatch(t, []string{
+			"spot@private.orders.v3.api.pb",
+			"spot@private.deals.v3.api.pb",
+			"spot@private.account.v3.api.pb",
+		}, private.QualifiedChannels(), "each private spot topic should be present once")
 		assert.Len(t, all, len(public)+len(private)+len(futuresPublic)+len(futuresPrivate), "every channel should be on one connection")
 		for _, s := range public {
 			assert.Falsef(t, isPrivateChannel(s), "%s should be public to go on a public connection", s.QualifiedChannel)

@@ -2792,6 +2792,7 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 	miniTicker := func(symbol string) string { return "spot@public.miniTicker.v3.api.pb@" + symbol + "@UTC+8" }
 	btcUSDT := currency.Pairs{currency.NewBTCUSDT()}
 	ethUSDT := currency.Pairs{currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter)}
+	xrpUSDT := currency.Pairs{currency.NewPair(currency.XRP, currency.USDT)}
 	coins := make([]string, 0, 31)
 	for i := range 31 {
 		coins = append(coins, miniTicker("COIN"+strconv.Itoa(i)+"USDT"))
@@ -2803,25 +2804,233 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 		miniTicker("BTCUSDT"), miniTicker("ETHUSDT"),
 		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.deals.v3.api.pb@100ms@ETHUSDT",
 	}
+	onePairTopics := []string{
+		"spot@public.limit.depth.v3.api.pb@BTCUSDT@20",
+		"spot@public.kline.v3.api.pb@BTCUSDT@Min15",
+		"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT",
+		miniTicker("BTCUSDT"),
+		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT",
+	}
+	sharedBaseTopics := []string{
+		"spot@public.limit.depth.v3.api.pb@BTCUSDT@20", "spot@public.limit.depth.v3.api.pb@BTCUSDC@20",
+		"spot@public.kline.v3.api.pb@BTCUSDT@Min15", "spot@public.kline.v3.api.pb@BTCUSDC@Min15",
+		"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDC",
+		miniTicker("BTCUSDT"), miniTicker("BTCUSDC"),
+		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDC",
+	}
+	currencyTopics := []string{
+		"spot@public.limit.depth.v3.api.pb@BTCUSDC@20", "spot@public.limit.depth.v3.api.pb@ETHUSDT@20",
+		"spot@public.kline.v3.api.pb@BTCUSDC@Min15", "spot@public.kline.v3.api.pb@ETHUSDT@Min15",
+		"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDC", "spot@public.aggre.bookTicker.v3.api.pb@100ms@ETHUSDT",
+		miniTicker("BTCUSDC"), miniTicker("ETHUSDT"),
+		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDC", "spot@public.aggre.deals.v3.api.pb@100ms@ETHUSDT",
+	}
+	coinQuoteTopics := []string{
+		"spot@public.limit.depth.v3.api.pb@BTCUSDT@20", "spot@public.limit.depth.v3.api.pb@ETHBTC@20",
+		"spot@public.kline.v3.api.pb@BTCUSDT@Min15", "spot@public.kline.v3.api.pb@ETHBTC@Min15",
+		"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.bookTicker.v3.api.pb@100ms@ETHBTC",
+		miniTicker("BTCUSDT"), miniTicker("ETHBTC"),
+		"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT", "spot@public.aggre.deals.v3.api.pb@100ms@ETHBTC",
+	}
+	coinDefaultTopics := func(n int) []string {
+		topics := make([]string, 0, 5*n)
+		for i := range n {
+			symbol := "COIN" + strconv.Itoa(i) + "USDT"
+			topics = append(topics,
+				"spot@public.limit.depth.v3.api.pb@"+symbol+"@20",
+				"spot@public.kline.v3.api.pb@"+symbol+"@Min15",
+				"spot@public.aggre.bookTicker.v3.api.pb@100ms@"+symbol,
+				miniTicker(symbol),
+				"spot@public.aggre.deals.v3.api.pb@100ms@"+symbol,
+			)
+		}
+		return topics
+	}
 	for _, tc := range []struct {
 		name                  string
 		enabled               currency.Pairs
+		availableNotEnabled   currency.Pairs
 		withoutAuthentication bool
 		subs                  subscription.List
 		want                  []string
 	}{
 		{
-			name:    "the default subscriptions for two enabled pairs",
+			name:                "the default subscriptions for two enabled pairs",
+			enabled:             currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                defaultTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs without authentication",
+			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  defaultTopics,
+		},
+		{
+			name:    "the default subscriptions with every available pair enabled",
 			enabled: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
 			subs:    defaultSubscriptions,
 			want:    defaultTopics,
 		},
 		{
-			name:                  "the default subscriptions for two enabled pairs without authentication",
+			name:                  "the default subscriptions with every available pair enabled without authentication",
 			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
 			withoutAuthentication: true,
 			subs:                  defaultSubscriptions,
 			want:                  defaultTopics,
+		},
+		{
+			name:                "the default subscriptions for one enabled pair",
+			enabled:             btcUSDT,
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                onePairTopics,
+		},
+		{
+			name:                  "the default subscriptions for one enabled pair without authentication",
+			enabled:               btcUSDT,
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  onePairTopics,
+		},
+		{
+			name:                "the default subscriptions with no pair enabled",
+			enabled:             currency.Pairs{},
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                []string{},
+		},
+		{
+			name:                  "the default subscriptions with no pair enabled without authentication",
+			enabled:               currency.Pairs{},
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  []string{},
+		},
+		{
+			name:                "the default subscriptions for two enabled pairs sharing a base",
+			enabled:             currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.BTC, currency.USDC)},
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                sharedBaseTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs sharing a base without authentication",
+			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.BTC, currency.USDC)},
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  sharedBaseTopics,
+		},
+		{
+			name:                "the default subscriptions for two enabled pairs beside an available pair made of their currencies",
+			enabled:             currency.Pairs{currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled: btcUSDT,
+			subs:                defaultSubscriptions,
+			want:                currencyTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs beside an available pair made of their currencies without authentication",
+			enabled:               currency.Pairs{currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled:   btcUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  currencyTopics,
+		},
+		{
+			name:                "the default subscriptions for two enabled pairs, one quoted in BTC",
+			enabled:             currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.BTC)},
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                coinQuoteTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs, one quoted in BTC, without authentication",
+			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.BTC)},
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  coinQuoteTopics,
+		},
+		{
+			name:                "the default subscriptions for two enabled pairs beside an available pair made of their bases",
+			enabled:             currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.ETH, currency.BTC)},
+			subs:                defaultSubscriptions,
+			want:                defaultTopics,
+		},
+		{
+			name:                  "the default subscriptions for two enabled pairs beside an available pair made of their bases without authentication",
+			enabled:               currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)},
+			availableNotEnabled:   currency.Pairs{currency.NewPair(currency.ETH, currency.BTC)},
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  defaultTopics,
+		},
+		{
+			name:                "the default subscriptions for six enabled pairs, as many topics as one connection holds",
+			enabled:             coinPairs(6),
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                coinDefaultTopics(6),
+		},
+		{
+			name:                  "the default subscriptions for six enabled pairs, as many topics as one connection holds, without authentication",
+			enabled:               coinPairs(6),
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  coinDefaultTopics(6),
+		},
+		{
+			name:                "the default subscriptions for seven enabled pairs, more topics than one connection holds",
+			enabled:             coinPairs(7),
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                coinDefaultTopics(7),
+		},
+		{
+			name:                  "the default subscriptions for seven enabled pairs, more topics than one connection holds, without authentication",
+			enabled:               coinPairs(7),
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  coinDefaultTopics(7),
+		},
+		{
+			name:                "the default subscriptions for 31 enabled pairs, more topics per channel than one connection holds",
+			enabled:             coinPairs(31),
+			availableNotEnabled: xrpUSDT,
+			subs:                defaultSubscriptions,
+			want:                coinDefaultTopics(31),
+		},
+		{
+			name:                  "the default subscriptions for 31 enabled pairs, more topics per channel than one connection holds, without authentication",
+			enabled:               coinPairs(31),
+			availableNotEnabled:   xrpUSDT,
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  coinDefaultTopics(31),
+		},
+		{
+			name:                "the default subscriptions for one enabled pair beside an available stablecoin pair sharing its quote",
+			enabled:             btcUSDT,
+			availableNotEnabled: currency.Pairs{currency.NewPair(currency.USDC, currency.USDT)},
+			subs:                defaultSubscriptions,
+			want:                onePairTopics,
+		},
+		{
+			name:                  "the default subscriptions for one enabled pair beside an available stablecoin pair sharing its quote without authentication",
+			enabled:               btcUSDT,
+			availableNotEnabled:   currency.Pairs{currency.NewPair(currency.USDC, currency.USDT)},
+			withoutAuthentication: true,
+			subs:                  defaultSubscriptions,
+			want:                  onePairTopics,
 		},
 		{
 			name: "a row's own pairs subscribed rather than the enabled pair, in the venue's symbol format",
@@ -2932,13 +3141,20 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 			subs:    subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3}},
 			want:    coins,
 		},
+		{
+			name:                "a row without pairs subscribed for each of more enabled pairs than one connection holds, beside an available pair not enabled",
+			enabled:             coinPairs(31),
+			availableNotEnabled: xrpUSDT,
+			subs:                subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3}},
+			want:                coins,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newFuturesWebsocketTestExchange(t)
 			if tc.enabled != nil {
-				// XRP-USDT is available but not enabled, so a row given the available pairs in place of the enabled ones fails
-				available := append(slices.Clone(tc.enabled), currency.NewPair(currency.XRP, currency.USDT))
+				// A row with a pair available but not enabled fails if the generator takes the available pairs in place of the enabled ones
+				available := append(slices.Clone(tc.enabled), tc.availableNotEnabled...)
 				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, available, false), "storing the available spot pairs must not error")
 				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, true), "storing the enabled spot pairs must not error")
 			}
