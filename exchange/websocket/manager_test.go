@@ -1212,8 +1212,14 @@ func TestWeighted(t *testing.T) {
 func TestNewConnectionLoad(t *testing.T) {
 	t.Parallel()
 	ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"a": 3, "a2": 3, "b": 5, "c": 2, "negative": -4, "huge": math.MaxInt})}}
+	emptyStore := &websocket{setup: ws.setup, subscriptions: subscription.NewStore()}
+	populatedStore := &websocket{setup: ws.setup, subscriptions: subscription.NewStore()}
+	for _, s := range []*subscription.Subscription{{Channel: "a"}, {Channel: "b", QualifiedChannel: "t"}} {
+		require.NoError(t, populatedStore.subscriptions.Add(s), "Add must not error")
+	}
 	for _, tc := range []struct {
 		name   string
+		ws     *websocket
 		subs   subscription.List
 		weight int
 		topics map[string]bool
@@ -1227,6 +1233,26 @@ func TestNewConnectionLoad(t *testing.T) {
 		},
 		{
 			name:   "subscriptions without a topic each weighed",
+			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic to one channel for different pairs each weighed",
+			subs:   subscription.List{{Channel: "a", Pairs: currency.Pairs{currency.NewBTCUSDT()}}, {Channel: "a", Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDT)}}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic each weighed beside an empty setup store",
+			ws:     emptyStore,
+			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic each weighed beside a setup store holding one of them and a topic",
+			ws:     populatedStore,
 			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
 			weight: 6,
 			topics: map[string]bool{},
@@ -1252,7 +1278,7 @@ func TestNewConnectionLoad(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			load := newConnectionLoad(ws, tc.subs)
+			load := newConnectionLoad(cmp.Or(tc.ws, ws), tc.subs)
 			assert.Equal(t, tc.weight, load.weight, "newConnectionLoad should weigh each topic once")
 			assert.Equal(t, tc.topics, load.topics, "newConnectionLoad should record each topic")
 		})

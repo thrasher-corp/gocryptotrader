@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -323,15 +325,20 @@ func TestCheckSubscriptions(t *testing.T) {
 		peer := &fakeConnection{subscriptions: subscription.NewStore()}
 		empty := &fakeConnection{subscriptions: subscription.NewStore()}
 		unconfirmed := &fakeConnection{subscriptions: subscription.NewStore()}
+		unrecorded := &fakeConnection{subscriptions: subscription.NewStore()}
+		unrecordedWide := &fakeConnection{subscriptions: subscription.NewStore()}
 		m.trackConnection(conn, byLength)
 		m.trackConnection(peer, byLength)
 		m.trackConnection(empty, byLength)
 		m.trackConnection(unconfirmed, byLength)
 		m.trackConnection(wide, unlimited)
-		for _, c := range []*fakeConnection{conn, wide} {
+		m.trackConnection(unrecorded, &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		m.trackConnection(unrecordedWide, &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		for _, c := range []*fakeConnection{conn, wide, unrecorded, unrecordedWide} {
 			require.NoError(t, c.subscriptions.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
 		}
-		for _, s := range []*subscription.Subscription{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}, {Channel: "spare", QualifiedChannel: "ee"}} {
+		spare := &subscription.Subscription{Channel: "spare", QualifiedChannel: "ee"}
+		for _, s := range []*subscription.Subscription{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}, spare} {
 			require.NoError(t, peer.subscriptions.Add(s), "Add must not error")
 		}
 		for state, s := range map[subscription.State]*subscription.Subscription{
@@ -346,6 +353,7 @@ func TestCheckSubscriptions(t *testing.T) {
 				require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
 			}
 		}
+		twice := &subscription.Subscription{Channel: "twice", QualifiedChannel: "bbbbbbb"}
 		for _, tc := range []struct {
 			name  string
 			conn  *fakeConnection
@@ -355,27 +363,165 @@ func TestCheckSubscriptions(t *testing.T) {
 		}{
 			{name: "a topic filling the connection to its limit", conn: conn, subs: topicSubscriptions("bbbbbb")},
 			{name: "a topic taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a subscription needing authentication taking the connection one over its limit", conn: conn, subs: subscription.List{{Channel: "private", Authenticated: true, QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic the connection holds beside one filling it", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
 			{name: "two subscriptions to a new topic either side of another filling the connection to its limit", conn: conn, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}, {Channel: "trade", QualifiedChannel: "cc"}, {Channel: "book", Levels: 50, QualifiedChannel: "bbbb"}}},
 			{name: "two subscriptions to a new topic before another taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbb", "bbbb", "ccc"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a subscription named twice taking the connection one over its limit", conn: conn, subs: subscription.List{twice, twice}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic filling the connection to its limit before another taking it one over", conn: conn, subs: topicSubscriptions("bbbbbb", "c"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic another of the setup's connections holds taking the connection one over its limit", conn: conn, subs: topicSubscriptions("ddddddd"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{{Channel: "alias", QualifiedChannel: "ddddddd"}}},
 			{name: "a repeat of a subscription the connection holds after an alias of its topic", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "held", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
 			{name: "a repeat of a subscription the connection holds before an alias of its topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
 			{name: "a repeat of a subscription another of the setup's connections holds", conn: conn, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}}, errIs: subscription.ErrDuplicate},
 			{name: "a repeat of a subscription the connection holds without its topic", conn: conn, subs: subscription.List{{Channel: "held"}}, errIs: subscription.ErrDuplicate},
 			{name: "a repeat of a subscription the connection holds with another topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "zzzz"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}}, errIs: subscription.ErrDuplicate},
+			{name: "the subscription another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{spare}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds taking the connection one over its limit", conn: conn, subs: subscription.List{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a repeat of a subscription another of the setup's connections holds beside a topic filling the connection to its limit", conn: conn, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}, {Channel: "other", QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds before a topic taking it one over its limit", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "two aliases of a topic the connection holds beside a topic taking it one over its limit", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "alias", Levels: 50, QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic filling an empty connection to its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbb")},
 			{name: "a topic taking an empty connection one over its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "topics differing only in case taking an empty connection one over its limit", conn: empty, subs: subscription.List{{Channel: "lower", QualifiedChannel: "book"}, {Channel: "upper", QualifiedChannel: "BOOK"}, {Channel: "other", QualifiedChannel: "abc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "more subscriptions than the limit to one topic on an empty connection whose setup holds other subscriptions", conn: empty, subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
+			{name: "a topic filling the connection to its limit on a setup that has not recorded the topic it holds", conn: unrecorded, subs: topicSubscriptions("bbbbbb")},
+			{name: "a topic taking the connection one over its limit on a setup that has not recorded the topic it holds", conn: unrecorded, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic the connection holds beside one filling it on a setup that has not recorded that topic", conn: unrecorded, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "a topic weighing the largest int on a setup that has not recorded the topic the connection holds", conn: unrecorded, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
+			{name: "more subscriptions than the limit to a topic fitting beside the held one on a setup that has not recorded it", conn: unrecorded, subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
 			{name: "a topic taking a connection one over its limit beside subscriptions still subscribing or resubscribing", conn: unconfirmed, subs: topicSubscriptions("hhhhh"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
 			{name: "a topic weighing the largest int", conn: conn, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
 			{name: "a topic filling a connection to a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
 			{name: "a topic taking a connection past a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
+			{name: "a topic filling a connection to a limit of the largest int on a setup that has not recorded the topic it holds", conn: unrecordedWide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
+			{name: "a topic taking a connection past a limit of the largest int on a setup that has not recorded the topic it holds", conn: unrecordedWide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				err := m.checkSubscriptions(tc.conn, tc.subs)
+				if tc.errIs != nil {
+					assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+					return
+				}
+				if tc.err == "" {
+					assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+					return
+				}
+				require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+				assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
+			})
+		}
+	})
+
+	t.Run("weighted connection subscription limit by what each store holds", func(t *testing.T) {
+		t.Parallel()
+		ethUSDT := currency.NewPair(currency.ETH, currency.USDT)
+		for _, tc := range []struct {
+			name         string
+			managerLimit int
+			weights      map[string]int
+			held         subscription.List
+			peers        []subscription.List
+			unrecorded   []string
+			recorded     subscription.List
+			otherSetup   subscription.List
+			states       map[string]subscription.State
+			subs         subscription.List
+			err          string
+			errIs        error
+		}{
+			{name: "a topic filling the connection on a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbb")},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a topic taking the only connection of a setup holding nothing one over its limit", subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking the only connection of a setup holding nothing one over its limit below the manager's", managerLimit: 15, subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "two topics, each fitting alone, taking an empty connection one over its limit on a setup holding nothing", peers: []subscription.List{{}}, subs: topicSubscriptions("bbbbbb", "ccccc"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "an alias of the only topic the setup holds on its only connection", held: topicSubscriptions("aaaaaa"), subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaaaa"}}},
+			{name: "a topic filling a connection holding three subscriptions to one topic", held: topicSubscriptions("a", "a", "a"), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic on an empty connection beside one holding as many subscriptions as the limit", peers: []subscription.List{topicSubscriptions(slices.Repeat([]string{"u"}, 10)...)}, subs: topicSubscriptions("bbb")},
+			{name: "a topic filling the only connection of a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbb")},
+			{name: "a topic taking the only connection of a setup that has recorded only some of its topics one over its limit", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only its peer's topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only its peer's two topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("dd", "eeeee")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit beside an empty peer on a setup that has recorded nothing", held: topicSubscriptions("aaaa"), peers: []subscription.List{{}}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "an alias of a topic the setup has not recorded beside a topic filling the connection", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbb"}}},
+			{name: "an alias of the topic the connection holds beside a topic filling it on a setup that has recorded only its peer's topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "a topic filling a connection holding as many subscriptions to one topic as the limit", held: topicSubscriptions(slices.Repeat([]string{"u"}, 10)...), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic filling a connection holding more subscriptions to one topic than the limit", held: topicSubscriptions(slices.Repeat([]string{"u"}, 11)...), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic filling an empty connection to its limit beside a peer holding a topic", peers: []subscription.List{topicSubscriptions("ddddddd")}, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic filling an empty connection to its limit beside a peer holding more subscriptions to one topic than the limit", peers: []subscription.List{topicSubscriptions(slices.Repeat([]string{"u"}, 11)...)}, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic a peer holds beside another taking an empty connection one over its limit", peers: []subscription.List{topicSubscriptions("ddddddd")}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "ddddddd"}, {Channel: "other", QualifiedChannel: "bbbb"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "more subscriptions than the limit to one topic on an empty connection", subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
+			{name: "a topic taking the only connection one over its limit on a setup that has recorded only a lighter subscription than it holds", held: topicSubscriptions("aaaaaa"), unrecorded: []string{"aaaaaa"}, recorded: topicSubscriptions("bb"), subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "an alias of a subscription the setup has recorded but no connection holds beside a topic taking the only connection one over its limit", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "bbbb"}, {Channel: "other", QualifiedChannel: "ccccccc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a repeat of a subscription the setup has recorded but no connection holds on its only connection", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded another subscription to the topic it holds but not its own", held: topicSubscriptions("aaaa"), unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling the connection on a setup that has recorded a peer's subscription to a heavier topic under the key of the one it holds", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}}, peers: []subscription.List{{{Channel: "held", QualifiedChannel: "bbbbbbbb"}}}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("cccccc")},
+			{name: "a topic filling a connection holding two subscriptions to one topic on a setup that has recorded only one", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbb")},
+			{name: "an alias of a topic the setup has recorded beside a topic filling a connection holding one it has not", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"bb"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbb"}}},
+			{name: "a repeat of a subscription a peer holds to the topic the connection holds beside a new topic", held: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, peers: []subscription.List{{{Channel: "book", QualifiedChannel: "aaaa"}}}, subs: subscription.List{{Channel: "book", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a topic taking the connection one over its limit beside an unsubscribed subscription the setup has not recorded", held: subscription.List{{Channel: "unsubscribed", QualifiedChannel: "aaaa"}}, unrecorded: []string{"aaaa"}, states: map[string]subscription.State{"unsubscribed": subscription.UnsubscribedState}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit beside a subscription still subscribing that the setup has not recorded", held: subscription.List{{Channel: "subscribing", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bb"}}, unrecorded: []string{"aaaa"}, states: map[string]subscription.State{"subscribing": subscription.SubscribingState}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "topics resubscribing, subscribed or subscribing taking the connection past its limit", held: topicSubscriptions("aaaa"), states: map[string]subscription.State{"resubscribing": subscription.ResubscribingState, "subscribed": subscription.SubscribedState, "subscribing": subscription.SubscribingState}, subs: subscription.List{{Channel: "resubscribing", QualifiedChannel: "bbb"}, {Channel: "subscribed", QualifiedChannel: "ccc"}, {Channel: "subscribing", QualifiedChannel: "ddd"}}, err: "current subscriptions: 4, incoming subscriptions: 9, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding a subscription needing authentication one over its limit", held: subscription.List{{Channel: "private", Authenticated: true, QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "subscriptions without a topic taking an empty connection one over its limit", subs: subscription.List{{Channel: "bundle"}, {Channel: "trade"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding a subscription without a topic one over its limit", held: subscription.List{{Channel: "bundle"}}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a subscription without a topic for two pairs filling the connection", held: topicSubscriptions("aaaa"), subs: subscription.List{{Channel: "bundle", Pairs: currency.Pairs{currency.NewBTCUSDT(), ethUSDT}}}},
+			{name: "subscriptions to one channel for two pairs, each with its own topic, taking an empty connection one over its limit", subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "bbbbbb"}, {Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "ccccc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding subscriptions to one channel for two pairs one over its limit", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}, {Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbb"}}, subs: topicSubscriptions("ccc"), err: "current subscriptions: 8, incoming subscriptions: 3, max subscriptions per connection: 10"},
+			{name: "a subscription to a channel the connection holds for another pair", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}}, subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbb"}}},
+			{name: "a subscription to a channel the connection holds for another pair taking it one over its limit", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}}, subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "two subscriptions to a topic at different intervals filling the connection", held: topicSubscriptions("aaaa"), subs: subscription.List{{Channel: "candles", Interval: kline.OneMin, QualifiedChannel: "bbbbbb"}, {Channel: "candles", Interval: kline.FiveMin, QualifiedChannel: "bbbbbb"}}},
+			{name: "a repeat of a subscription the setup has recorded under a key of its own on its only connection", recorded: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, subs: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, errIs: subscription.ErrDuplicate},
+			{name: "a subscription another setup holds on the only connection of a setup holding nothing", otherSetup: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}},
+			{name: "a topic taking the connection one over its limit beside a subscription weighing more than the length of its topic", weights: map[string]int{"depth": 7}, held: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: topicSubscriptions("rate"), err: "current subscriptions: 7, incoming subscriptions: 4, max subscriptions per connection: 10"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.useMultiConnectionManagement = true
+				m.MaxSubscriptionsPerConnection = cmp.Or(tc.managerLimit, 5) // The setup's limit applies above or below the manager's
+				// A subscription without a topic weighs what the topics it expands into would, here its channel's length
+				weight := func(s *subscription.Subscription) int {
+					if w, ok := tc.weights[s.Channel]; ok {
+						return w
+					}
+					return len(cmp.Or(s.QualifiedChannel, s.Channel))
+				}
+				ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+				other := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+				m.connectionManager = []*websocket{ws, other}
+				setStates := func(subs subscription.List) {
+					for _, s := range subs {
+						if state, ok := tc.states[s.Channel]; ok {
+							require.NoError(t, s.SetState(state), "SetState must not error")
+						}
+					}
+				}
+				track := func(setup *websocket, subs subscription.List) *fakeConnection {
+					c := &fakeConnection{subscriptions: subscription.NewStore()}
+					m.trackConnection(c, setup)
+					setStates(subs)
+					for _, s := range subs {
+						require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+						if !slices.Contains(tc.unrecorded, s.QualifiedChannel) {
+							require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+						}
+					}
+					return c
+				}
+				conn := track(ws, tc.held)
+				for _, held := range tc.peers {
+					track(ws, held)
+				}
+				track(other, tc.otherSetup)
+				for _, s := range tc.recorded {
+					require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+				}
+				setStates(tc.subs)
+				err := m.checkSubscriptions(conn, tc.subs)
 				if tc.errIs != nil {
 					assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
 					return
