@@ -177,6 +177,8 @@ type websocket struct {
 	lostSubscriptions *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
 	repackPending     bool                // A static refresh released a slot and is waiting for its replacement. Protected by Manager.m.
 	retry             bool                // A transport or setup failure left some connections to establish. Protected by Manager.m.
+	retryDelay        time.Duration       // Back off repeated subscription refusals for this setup only.
+	retryAt           time.Time
 }
 
 var globalReporter Reporter
@@ -675,7 +677,9 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 	for _, batch := range common.Batch(remaining, m.maxSubscriptions(ws)) {
 		pending, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 		if err == nil && len(pending) != 0 {
-			err = m.createConnectAndSubscribe(ctx, ws, pending, true)
+			// A surviving sibling already serves requests while we retry a lost feed.
+			keepEmpty := ws.lostSubscriptions.Len() == 0 || ws.subscriptions.Len() == 0
+			err = m.createConnectAndSubscribe(ctx, ws, pending, keepEmpty)
 		}
 		if err != nil {
 			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
@@ -737,7 +741,7 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 	pending := make(map[*websocket]bool)
 	scan := func() {
 		for _, ws := range setups {
-			repair := ws.retry && retryPending
+			repair := ws.retry && retryPending && !time.Now().Before(ws.retryAt)
 			var lost ConnectionLost
 			for _, conn := range m.snapshotManagedConnections(ws) {
 				c, ok := conn.(*connection)
@@ -755,6 +759,7 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 				repair = true
 			}
 			if lost.Err != nil {
+				ws.retryDelay, ws.retryAt = 0, time.Time{}
 				errs = common.AppendError(errs, m.reportManagedConnectionLost(ctx, ws, lost))
 			}
 			if repair {
@@ -782,6 +787,10 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 			continue
 		}
 		if err := m.connectSetup(ctx, ws); err != nil {
+			if ws.retry && ws.lostSubscriptions.Len() != 0 && errors.Is(err, ErrSubscriptionFailure) {
+				ws.retryDelay = min(time.Minute, max(m.connectionMonitorDelay, 2*ws.retryDelay))
+				ws.retryAt = time.Now().Add(ws.retryDelay)
+			}
 			errs = common.AppendError(errs, fmt.Errorf("%s websocket [%s, filter %v]: %w", m.exchangeName, ws.setup.URL, ws.setup.MessageFilter, err))
 		}
 	}
@@ -857,6 +866,7 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context, ws *websocket, 
 	// Retiring every lost feed ends the outage without a restoration, even if no socket remains.
 	if !partial && len(desired) == 0 && ws.lostSubscriptions.Len() != 0 {
 		ws.downSince, ws.lostSubscriptions = time.Time{}, nil
+		ws.retryDelay, ws.retryAt = 0, time.Time{}
 		return
 	}
 	conns := m.snapshotManagedConnections(ws)
@@ -894,6 +904,7 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context, ws *websocket, 
 	if len(missing) == 0 {
 		ws.downSince = time.Time{}
 		ws.lostSubscriptions = nil
+		ws.retryDelay, ws.retryAt = 0, time.Time{}
 	} else {
 		remaining, err := subscription.NewStoreFromList(missing)
 		if err != nil {

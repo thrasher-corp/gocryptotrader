@@ -1734,6 +1734,70 @@ func TestRetireConnection(t *testing.T) {
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
 
+	for _, dynamic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused depth backs off beside live ticker with subscribe support %t", dynamic), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, open := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.features.Subscribe, m.features.Unsubscribe = dynamic, dynamic
+				m.trafficTimeout = time.Hour
+				m.connectionMonitorDelay = 2 * time.Second
+				ws := m.connectionManager[0]
+				desired := subscription.List{{Channel: "ticker"}, {Channel: "depth"}}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+				var dials atomic.Int64
+				ws.setup.Connector = func(ctx context.Context, c Connection) error {
+					dials.Add(1)
+					return c.Dial(ctx, dialer, nil, nil)
+				}
+				require.NoError(t, m.Connect(t.Context()), "both feeds must initially connect")
+				subscribe := ws.setup.Subscriber
+				ws.setup.Subscriber = func(ctx context.Context, c Connection, batch subscription.List) error {
+					for _, sub := range batch {
+						if sub.Channel == "depth" {
+							return errSubscriptionRejected
+						}
+						if err := subscribe(ctx, c, subscription.List{sub}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+				fault := func() {
+					require.NoError(t, m.snapshotManagedConnections(ws)[0].Shutdown(), "the ticker socket must close")
+					m.ReadMessageErrors <- errConnectionFault
+					synctest.Wait()
+				}
+				fault()
+				require.Equal(t, int64(2), dials.Load(), "a new fault must trigger immediate repair")
+				ticker := ws.subscriptions.Get(desired[0])
+				require.NotNil(t, ticker, "the ticker must return on the first attempt")
+				for i, delay := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute} {
+					time.Sleep(delay - time.Millisecond)
+					synctest.Wait()
+					require.EqualValues(t, i+2, dials.Load(), "the monitor must wait for the next retry")
+					time.Sleep(time.Millisecond)
+					synctest.Wait()
+					require.EqualValues(t, i+3, dials.Load(), "the next retry must respect the capped delay")
+					assert.Same(t, ticker, ws.subscriptions.Get(desired[0]), "the live feed should keep its socket")
+					assert.Equal(t, int64(1), open.Load(), "a refused retry should leave no spare socket beside the ticker")
+				}
+				fault()
+				require.Equal(t, int64(10), dials.Load(), "another fault must bypass the delay")
+				m.m.Lock()
+				ws.setup.Subscriber = subscribe
+				m.m.Unlock()
+				time.Sleep(m.connectionMonitorDelay)
+				synctest.Wait()
+				require.Empty(t, ws.subscriptions.Missing(desired), "the fault must reset the retry delay")
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				assert.Equal(t, int64(11), dials.Load(), "restoration should stop the retries")
+			})
+		})
+	}
+
 	t.Run("static rescale during repair loses a different feed", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
