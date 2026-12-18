@@ -318,20 +318,57 @@ func TestCheckSubscriptions(t *testing.T) {
 			}
 			return topicLength(s)
 		}
-		m.trackConnection(conn, &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
-		m.trackConnection(wide, &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		byLength := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		unlimited := &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		peer := &fakeConnection{subscriptions: subscription.NewStore()}
+		empty := &fakeConnection{subscriptions: subscription.NewStore()}
+		unconfirmed := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, byLength)
+		m.trackConnection(peer, byLength)
+		m.trackConnection(empty, byLength)
+		m.trackConnection(unconfirmed, byLength)
+		m.trackConnection(wide, unlimited)
 		for _, c := range []*fakeConnection{conn, wide} {
 			require.NoError(t, c.subscriptions.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
 		}
+		for _, s := range []*subscription.Subscription{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}, {Channel: "spare", QualifiedChannel: "ee"}} {
+			require.NoError(t, peer.subscriptions.Add(s), "Add must not error")
+		}
+		for state, s := range map[subscription.State]*subscription.Subscription{
+			subscription.SubscribingState:   {Channel: "subscribing", QualifiedChannel: "ffff"},
+			subscription.ResubscribingState: {Channel: "resubscribing", QualifiedChannel: "gg"},
+		} {
+			require.NoError(t, s.SetState(state), "SetState must not error")
+			require.NoError(t, unconfirmed.subscriptions.Add(s), "Add must not error")
+		}
+		for c, ws := range map[*fakeConnection]*websocket{conn: byLength, peer: byLength, unconfirmed: byLength, wide: unlimited} {
+			for _, s := range c.subscriptions.List() {
+				require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+			}
+		}
 		for _, tc := range []struct {
-			name string
-			conn *fakeConnection
-			subs subscription.List
-			err  string
+			name  string
+			conn  *fakeConnection
+			subs  subscription.List
+			err   string
+			errIs error
 		}{
 			{name: "a topic filling the connection to its limit", conn: conn, subs: topicSubscriptions("bbbbbb")},
 			{name: "a topic taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic the connection holds beside one filling it", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "two subscriptions to a new topic either side of another filling the connection to its limit", conn: conn, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}, {Channel: "trade", QualifiedChannel: "cc"}, {Channel: "book", Levels: 50, QualifiedChannel: "bbbb"}}},
+			{name: "two subscriptions to a new topic before another taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbb", "bbbb", "ccc"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling the connection to its limit before another taking it one over", conn: conn, subs: topicSubscriptions("bbbbbb", "c"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic another of the setup's connections holds taking the connection one over its limit", conn: conn, subs: topicSubscriptions("ddddddd"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a repeat of a subscription the connection holds after an alias of its topic", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "held", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds before an alias of its topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds", conn: conn, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds without its topic", conn: conn, subs: subscription.List{{Channel: "held"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds with another topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "zzzz"}}, errIs: subscription.ErrDuplicate},
+			{name: "two aliases of a topic the connection holds beside a topic taking it one over its limit", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "alias", Levels: 50, QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling an empty connection to its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic taking an empty connection one over its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection one over its limit beside subscriptions still subscribing or resubscribing", conn: unconfirmed, subs: topicSubscriptions("hhhhh"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
 			{name: "a topic weighing the largest int", conn: conn, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
 			{name: "a topic filling a connection to a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
 			{name: "a topic taking a connection past a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
@@ -339,6 +376,10 @@ func TestCheckSubscriptions(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				err := m.checkSubscriptions(tc.conn, tc.subs)
+				if tc.errIs != nil {
+					assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+					return
+				}
 				if tc.err == "" {
 					assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
 					return
@@ -347,6 +388,24 @@ func TestCheckSubscriptions(t *testing.T) {
 				assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
 			})
 		}
+	})
+
+	t.Run("weighted connection subscription limit below the manager's limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.MaxSubscriptionsPerConnection = 15
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+		held := &subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}
+		require.NoError(t, conn.subscriptions.Add(held), "Add must not error")
+		require.NoError(t, ws.subscriptions.Add(held), "Add must not error")
+
+		assert.NoError(t, m.checkSubscriptions(conn, topicSubscriptions("bbbbbb")), "checkSubscriptions should allow topics filling the setup's limit")
+		err := m.checkSubscriptions(conn, topicSubscriptions("bbbbbbb"))
+		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the setup's limit")
+		assert.ErrorContains(t, err, "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10", "checkSubscriptions should report the setup's limit rather than the manager's")
 	})
 }
 
@@ -1527,6 +1586,21 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subs[1], subs[2], alias, heavy})
 		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "scaleConnectionsToSubscriptions must report a subscription too heavy for a connection")
 		assert.Equal(t, [][]string{{"bbbbb"}, {"ccc", "ccc"}}, heldTopics(m, ws), "a subscription too heavy for a connection should be left out")
+	})
+
+	t.Run("Scale Up keeps aliases with a full connection beyond an emptied one", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+
+		subs := topicSubscriptions("a", "bbbbbbbbb", "cccccccccc", "dddd", "eeeeee")
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subs), "scaleConnectionsToSubscriptions must not error")
+		require.Equal(t, [][]string{{"a", "bbbbbbbbb"}, {"cccccccccc"}, {"dddd", "eeeeee"}}, heldTopics(m, ws), "the last connection must start full")
+
+		next := slices.Concat(subscription.List{subs[0], subs[3], subs[4]}, topicSubscriptions("dddd", "dddd", "eeeeee"))
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, next), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"a"}, {"dddd", "dddd", "dddd", "eeeeee", "eeeeee"}}, heldTopics(m, ws), "subscriptions sharing a full connection's topics should join it")
 	})
 
 	t.Run("Scale Down (Remove Subs)", func(t *testing.T) {
@@ -2771,6 +2845,64 @@ func TestSubscribeToConnection(t *testing.T) {
 		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
 		assert.Equal(t, subs[3:4], remaining, "should return every subscription when nothing fits the weighted limit")
 		assert.Len(t, subscribed, 2, "should not call the subscriber when nothing fits the weighted limit")
+	})
+
+	t.Run("weighted connection subscription too heavy for any connection", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		subs := topicSubscriptions("ee", strings.Repeat("x", 11), "f")
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error on a subscription too heavy for any connection")
+		assert.Equal(t, subs[1:2], remaining, "should return a subscription too heavy for any connection")
+		assert.Equal(t, []subscription.List{{subs[0], subs[2]}}, subscribed, "should send the subscriptions either side of one too heavy for any connection")
+		assert.Equal(t, 2, conn.subscriptions.Len(), "store should record the subscriptions sent")
+	})
+
+	t.Run("weighted connection filled by a subscription still resubscribing", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		resubscribing := &subscription.Subscription{Channel: "resubscribing", QualifiedChannel: "aaaaaa"}
+		require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		for _, s := range []*subscription.Subscription{resubscribing, {Channel: "held", QualifiedChannel: "bbbb"}} {
+			require.NoError(t, conn.subscriptions.Add(s), "Add must not error")
+		}
+		m.trackConnection(conn, ws)
+
+		subs := topicSubscriptions("cc")
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs, remaining, "should return a topic past the weighted limit of a connection a resubscribing subscription helps fill")
+		assert.Empty(t, subscribed, "should not call the subscriber when nothing fits the weighted limit")
 	})
 }
 

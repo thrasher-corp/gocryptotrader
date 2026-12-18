@@ -1410,6 +1410,7 @@ func TestFitSubscriptions(t *testing.T) {
 	left := subscription.List{{Channel: "heavy", QualifiedChannel: "t"}, {Channel: "light", QualifiedChannel: "t"}, {Channel: "other", QualifiedChannel: "u"}}
 	untopical := subscription.List{{Channel: "a"}, {Channel: "b"}}
 	overflowing := subscription.List{{Channel: "huge", QualifiedChannel: "u"}, {Channel: "light", QualifiedChannel: "w"}}
+	levels := subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}, {Channel: "book", Levels: 50, QualifiedChannel: "bbbb"}}
 	for _, tc := range []struct {
 		name      string
 		ws        *websocket
@@ -1424,6 +1425,7 @@ func TestFitSubscriptions(t *testing.T) {
 		{name: "held subscriptions counting against the limit", ws: byLength, held: held, subs: beside, fit: beside[1:], rest: beside[:1]},
 		{name: "a subscription sharing a topic a full connection holds", ws: byLength, held: full, subs: sharingHeld, fit: sharingHeld[:1], rest: sharingHeld[1:]},
 		{name: "a subscription sharing a topic taken", ws: byLength, subs: sharingTaken, fit: sharingTaken},
+		{name: "subscriptions on one channel sharing a topic at different levels", ws: byLength, subs: levels, fit: levels},
 		{name: "a topic another connection holds", ws: byLength, elsewhere: map[string]bool{"bb": true}, subs: elsewhere, fit: elsewhere[:1], rest: elsewhere[1:]},
 		{name: "a topic left in the rest keeping a lighter subscription sharing it there", ws: byChannel, subs: left, fit: left[2:], rest: left[:2]},
 		{name: "subscriptions without a topic each weighed", ws: byChannel, subs: untopical, fit: untopical[:1], rest: untopical[1:]},
@@ -1434,6 +1436,7 @@ func TestFitSubscriptions(t *testing.T) {
 			fit, rest := fitSubscriptions(tc.ws, 10, tc.held, tc.elsewhere, tc.subs)
 			assert.Equal(t, tc.fit, fit, "fitSubscriptions should return the subscriptions the connection can take")
 			assert.Equal(t, tc.rest, rest, "fitSubscriptions should return the rest in order")
+			assert.True(t, slices.Equal(tc.fit, fit) && slices.Equal(tc.rest, rest), "fitSubscriptions should return the subscriptions it was given rather than copies")
 		})
 	}
 }
@@ -1447,6 +1450,7 @@ func TestSubscriptionBatches(t *testing.T) {
 	shared := append(topicSubscriptions("aaaaaa", "bbbbb"), &subscription.Subscription{Channel: "alias", QualifiedChannel: "aaaaaa"})
 	heavy := topicSubscriptions("aaaa", strings.Repeat("x", 11), "bb")
 	heavies := topicSubscriptions(strings.Repeat("x", 11), "aaaa", strings.Repeat("y", 12))
+	lone := topicSubscriptions(strings.Repeat("x", 11))
 	byChannel := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"light": 1, "huge": math.MaxInt})}}
 	overflowing := subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "huge", QualifiedChannel: "b"}}
 	for _, tc := range []struct {
@@ -1461,9 +1465,11 @@ func TestSubscriptionBatches(t *testing.T) {
 		{name: "a setup counting subscriptions", managerLimit: 2, ws: counted, subs: five, exp: []subscription.List{five[:2], five[2:4], five[4:]}},
 		{name: "a setup counting subscriptions without a limit", ws: counted, subs: five, exp: []subscription.List{five}},
 		{name: "a weighted setup batched by the weight of its topics", ws: weighed, subs: filling, exp: []subscription.List{{filling[0], filling[1], filling[3]}, filling[2:3]}},
+		{name: "a weighted setup batched by its own limit below the manager's", managerLimit: 15, ws: weighed, subs: filling, exp: []subscription.List{{filling[0], filling[1], filling[3]}, filling[2:3]}},
 		{name: "a weighted setup keeping a topic in one batch", ws: weighed, subs: shared, exp: []subscription.List{{shared[0], shared[2]}, shared[1:2]}},
 		{name: "a weighted setup leaving out a subscription too heavy for a connection", ws: weighed, subs: heavy, exp: []subscription.List{{heavy[0], heavy[2]}}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10"}},
 		{name: "a weighted setup leaving out every subscription too heavy for a connection", ws: weighed, subs: heavies, exp: []subscription.List{heavies[1:2]}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10", "takes 12 of a connection's 10"}},
+		{name: "a weighted setup leaving out its only subscription, too heavy for a connection", ws: weighed, subs: lone, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10"}},
 		{name: "a weighted setup leaving out a subscription weighing the largest int", ws: byChannel, subs: overflowing, exp: []subscription.List{overflowing[:1]}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes " + strconv.Itoa(math.MaxInt) + " of a connection's 10"}},
 		{name: "a weighted setup given a nil subscription", ws: weighed, subs: subscription.List{heavy[0], nil}, errIs: common.ErrNilPointer, errs: []string{"nil subscription"}},
 		{name: "a weighted setup with no subscriptions", ws: weighed},
@@ -1515,6 +1521,37 @@ func TestHeldElsewhere(t *testing.T) {
 	assert.Equal(t, map[string]bool{"t1": true, "t2": true, "t3": true}, m.heldElsewhere(ws, asked), "heldElsewhere should return the topics the setup's other connections hold")
 	assert.Equal(t, map[string]bool{"t1": true, "t2": true, "t3": true, "t4": true}, m.heldElsewhere(ws, empty), "heldElsewhere should return the topics the setup's other connections hold to a connection holding none")
 	assert.Empty(t, m.heldElsewhere(&websocket{}, asked), "heldElsewhere should return no topics for a setup without connections")
+
+	byLength := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 4, SubscriptionWeight: topicLength}}
+	withRoom := holding(&subscription.Subscription{Channel: "j", QualifiedChannel: "t8"})
+	idle := holding()
+	for _, conn := range []*fakeConnection{
+		holding(&subscription.Subscription{Channel: "g", QualifiedChannel: "t6"}, &subscription.Subscription{Channel: "h", QualifiedChannel: "t7"}, &subscription.Subscription{Channel: "i", QualifiedChannel: "t7"}),
+		withRoom,
+		holding(&subscription.Subscription{Channel: "k", QualifiedChannel: "t9t9"}),
+		idle,
+	} {
+		m.trackConnection(conn, byLength)
+	}
+	t.Run("a weighted setup with full connections", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]bool{"t6": true, "t7": true, "t9t9": true}, m.heldElsewhere(byLength, withRoom), "heldElsewhere should return the topics full connections hold")
+		assert.Equal(t, map[string]bool{"t6": true, "t7": true, "t8": true, "t9t9": true}, m.heldElsewhere(byLength, idle), "heldElsewhere should return the topics the setup's other connections hold, full or not, to a connection holding none")
+	})
+
+	subscribing := &subscription.Subscription{Channel: "l", QualifiedChannel: "u1"}
+	require.NoError(t, subscribing.SetState(subscription.SubscribingState), "SetState must not error")
+	resubscribing := &subscription.Subscription{Channel: "m", QualifiedChannel: "u2"}
+	require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
+	pending := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 4, SubscriptionWeight: topicLength}}
+	joining := holding()
+	for _, conn := range []*fakeConnection{holding(subscribing), holding(resubscribing), joining} {
+		m.trackConnection(conn, pending)
+	}
+	t.Run("a weighted setup with subscriptions still subscribing or resubscribing", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]bool{"u1": true, "u2": true}, m.heldElsewhere(pending, joining), "heldElsewhere should return the topics of subscriptions other connections are still subscribing or resubscribing to")
+	})
 }
 
 // newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
