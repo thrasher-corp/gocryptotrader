@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"reflect"
 	"slices"
@@ -51,6 +52,7 @@ var (
 	errWebsocketSubscriptionsGeneratorUnset = errors.New("websocket subscriptions generator function needs to be set")
 	errInvalidMaxSubscriptions              = errors.New("max subscriptions cannot be less than 0")
 	errMaxSubscriptionsNeedsMultiConnection = errors.New("connection max subscriptions requires multi-connection management")
+	errSubscriptionWeightNeedsMax           = errors.New("connection subscription weight requires max subscriptions")
 	errSameProxyAddress                     = errors.New("cannot set proxy address to the same address")
 	errNoConnectFunc                        = errors.New("websocket connect func not set")
 	errAlreadyConnected                     = errors.New("websocket already connected")
@@ -381,6 +383,9 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 		if c.MaxSubscriptions < 0 {
 			return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
 		}
+		if c.SubscriptionWeight != nil && c.MaxSubscriptions == 0 {
+			return fmt.Errorf("%w: %w", errConnSetup, errSubscriptionWeightNeedsMax)
+		}
 
 		m.connectionManagerMu.Lock()
 		defer m.connectionManagerMu.Unlock()
@@ -396,7 +401,7 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 		return nil
 	}
 
-	if c.MaxSubscriptions > 0 {
+	if c.MaxSubscriptions > 0 || c.SubscriptionWeight != nil {
 		return fmt.Errorf("%w: %w", errConnSetup, errMaxSubscriptionsNeedsMultiConnection)
 	}
 
@@ -649,7 +654,11 @@ func (m *Manager) connect(ctx context.Context) error {
 			continue
 		}
 
-		for _, batchCandidates := range common.Batch(remainingSubs, m.maxSubscriptions(ws)) {
+		batches, err := m.subscriptionBatches(ws, remainingSubs)
+		if err != nil {
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+		}
+		for _, batchCandidates := range batches {
 			batchRemainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batchCandidates)
 			if err != nil {
 				subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
@@ -804,8 +813,8 @@ func (m *Manager) reportConnectionRestored(ctx context.Context) {
 // createConnectAndSubscribe creates a new connection for the websocket and subscribes to subs on it
 // The connection's store also records subscriptions accepted before the subscriber fails, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List) error {
-	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && len(subs) > maxSubs {
-		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
+	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && subscriptionsExceed(ws, subs, maxSubs) {
+		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, subscriptionsWeight(ws, subs))
 	}
 
 	conn := m.createConnectionFromSetup(ws.setup)
@@ -867,6 +876,140 @@ func (m *Manager) maxSubscriptions(ws *websocket) int {
 		return ws.setup.MaxSubscriptions
 	}
 	return m.MaxSubscriptionsPerConnection
+}
+
+// weighted returns whether connections made from ws are limited by their subscriptions' weights
+func weighted(ws *websocket) bool {
+	return ws != nil && ws.setup != nil && ws.setup.SubscriptionWeight != nil
+}
+
+// connectionLoad is what the subscriptions on one connection made from a setup with a SubscriptionWeight take of its
+// limit. Subscriptions sharing a QualifiedChannel share one topic, so each topic is weighed once
+type connectionLoad struct {
+	weigh      func(*subscription.Subscription) int
+	topics     map[string]bool
+	weight     int
+	overflowed bool
+}
+
+// newConnectionLoad returns the load subs put on one connection made from ws, whose setup has a SubscriptionWeight
+func newConnectionLoad(ws *websocket, subs subscription.List) *connectionLoad {
+	l := &connectionLoad{weigh: ws.setup.SubscriptionWeight, topics: make(map[string]bool, len(subs))}
+	for _, s := range subs {
+		l.add(s)
+	}
+	return l
+}
+
+// holds returns whether the load counts s's topic already
+func (l *connectionLoad) holds(s *subscription.Subscription) bool {
+	return s.QualifiedChannel != "" && l.topics[s.QualifiedChannel]
+}
+
+// adds returns how much s would add to the load
+func (l *connectionLoad) adds(s *subscription.Subscription) int {
+	if l.holds(s) {
+		return 0
+	}
+	return max(l.weigh(s), 0)
+}
+
+// add adds s to the load, whose weight stops at the largest int rather than wrap around, leaving the load past any limit
+func (l *connectionLoad) add(s *subscription.Subscription) {
+	if adds := l.adds(s); adds > math.MaxInt-l.weight {
+		l.weight, l.overflowed = math.MaxInt, true
+	} else {
+		l.weight += adds
+	}
+	if s.QualifiedChannel != "" {
+		l.topics[s.QualifiedChannel] = true
+	}
+}
+
+// exceeds returns whether the load takes more than limit
+func (l *connectionLoad) exceeds(limit int) bool {
+	return l.overflowed || l.weight > limit
+}
+
+// subscriptionsWeight returns how much of the limit of a connection made from ws subs take together: their number, or
+// with a SubscriptionWeight the weight of their topics
+func subscriptionsWeight(ws *websocket, subs subscription.List) int {
+	if !weighted(ws) {
+		return len(subs)
+	}
+	return newConnectionLoad(ws, subs).weight
+}
+
+// subscriptionsExceed returns whether subs together take more than limit of a connection made from ws
+func subscriptionsExceed(ws *websocket, subs subscription.List, limit int) bool {
+	if !weighted(ws) {
+		return len(subs) > limit
+	}
+	return newConnectionLoad(ws, subs).exceeds(limit)
+}
+
+// fitSubscriptions returns, in order, those of subs that a connection made from ws, whose setup has a
+// SubscriptionWeight, can take beside held, and the rest: each sharing a topic it holds or takes, and of the others
+// each that fits in what is left of maxSubs, but none whose topic another connection holds, as listed in elsewhere, or
+// one left in the rest has, so that a topic stays on one connection
+func fitSubscriptions(ws *websocket, maxSubs int, held subscription.List, elsewhere map[string]bool, subs subscription.List) (fit, rest subscription.List) {
+	load := newConnectionLoad(ws, held)
+	left := make(map[string]bool)
+	for _, s := range subs {
+		switch {
+		case load.holds(s):
+		case s.QualifiedChannel != "" && (elsewhere[s.QualifiedChannel] || left[s.QualifiedChannel]), load.adds(s) > maxSubs-load.weight:
+			if s.QualifiedChannel != "" {
+				left[s.QualifiedChannel] = true
+			}
+			rest = append(rest, s)
+			continue
+		}
+		load.add(s)
+		fit = append(fit, s)
+	}
+	return fit, rest
+}
+
+// subscriptionBatches splits subs into batches that each fit on a new connection made from ws, leaving out and reporting
+// any subscription too heavy for a connection alone
+func (m *Manager) subscriptionBatches(ws *websocket, subs subscription.List) ([]subscription.List, error) {
+	maxSubs := m.maxSubscriptions(ws)
+	if !weighted(ws) || maxSubs <= 0 {
+		return common.Batch(subs, maxSubs), nil
+	}
+	if slices.Contains(subs, nil) {
+		return nil, fmt.Errorf("%w: subscription list holds a nil subscription", common.ErrNilPointer)
+	}
+	var batches []subscription.List
+	var errs error
+	for len(subs) != 0 {
+		fit, rest := fitSubscriptions(ws, maxSubs, nil, nil, subs)
+		if len(fit) == 0 {
+			errs = common.AppendError(errs, fmt.Errorf("%w: %s takes %d of a connection's %d", errSubscriptionsExceedsLimit, rest[0], subscriptionsWeight(ws, rest[:1]), maxSubs))
+			rest = rest[1:]
+		} else {
+			batches = append(batches, fit)
+		}
+		subs = rest
+	}
+	return batches, errs
+}
+
+// heldElsewhere returns the topics that the connections made from ws other than conn hold
+func (m *Manager) heldElsewhere(ws *websocket, conn Connection) map[string]bool {
+	topics := make(map[string]bool)
+	for _, c := range m.snapshotManagedConnections(ws) {
+		if c == conn {
+			continue
+		}
+		for _, s := range c.Subscriptions().List() {
+			if s.QualifiedChannel != "" {
+				topics[s.QualifiedChannel] = true
+			}
+		}
+	}
+	return topics
 }
 
 // Disable disables the exchange websocket protocol

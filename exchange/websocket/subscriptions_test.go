@@ -1,10 +1,14 @@
 package websocket
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -287,12 +293,450 @@ func TestCheckSubscriptions(t *testing.T) {
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}})
 				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should error past the connection subscription limit")
 
+				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one", QualifiedChannel: "t"}, {Channel: "two", QualifiedChannel: "t"}, {Channel: "three", QualifiedChannel: "t"}})
+				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should count each subscription sharing a topic against the connection subscription limit")
+
 				require.NoError(t, conn.subscriptions.Add(&subscription.Subscription{Channel: "existing"}), "Add must not error")
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}})
 				assert.NoError(t, err, "checkSubscriptions should allow subscriptions filling an occupied connection to its limit")
 
 				err = m.checkSubscriptions(conn, subscription.List{{Channel: "one"}, {Channel: "two"}})
 				assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions should count the connection's subscriptions against its limit")
+			})
+		}
+	})
+
+	t.Run("weighted connection subscription limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		wide := &fakeConnection{subscriptions: subscription.NewStore()}
+		weight := func(s *subscription.Subscription) int {
+			switch s.Channel {
+			case "huge":
+				return math.MaxInt
+			case "rest":
+				return math.MaxInt - 4
+			}
+			return topicLength(s)
+		}
+		byLength := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		unlimited := &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		peer := &fakeConnection{subscriptions: subscription.NewStore()}
+		empty := &fakeConnection{subscriptions: subscription.NewStore()}
+		unconfirmed := &fakeConnection{subscriptions: subscription.NewStore()}
+		unrecorded := &fakeConnection{subscriptions: subscription.NewStore()}
+		unrecordedWide := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, byLength)
+		m.trackConnection(peer, byLength)
+		m.trackConnection(empty, byLength)
+		m.trackConnection(unconfirmed, byLength)
+		m.trackConnection(wide, unlimited)
+		// Rows not on unrecorded or unrecordedWide also run on a manager without them, so those on byLength's connections keep wide as the only connection outside their setup
+		earlier := NewManager()
+		earlier.useMultiConnectionManagement = true
+		for c, ws := range map[*fakeConnection]*websocket{conn: byLength, peer: byLength, empty: byLength, unconfirmed: byLength, wide: unlimited} {
+			earlier.trackConnection(c, ws)
+		}
+		m.trackConnection(unrecorded, &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		m.trackConnection(unrecordedWide, &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
+		for _, c := range []*fakeConnection{conn, wide, unrecorded, unrecordedWide} {
+			require.NoError(t, c.subscriptions.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
+		}
+		spare := &subscription.Subscription{Channel: "spare", QualifiedChannel: "ee"}
+		for _, s := range []*subscription.Subscription{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}, spare} {
+			require.NoError(t, peer.subscriptions.Add(s), "Add must not error")
+		}
+		for state, s := range map[subscription.State]*subscription.Subscription{
+			subscription.SubscribingState:   {Channel: "subscribing", QualifiedChannel: "ffff"},
+			subscription.ResubscribingState: {Channel: "resubscribing", QualifiedChannel: "gg"},
+		} {
+			require.NoError(t, s.SetState(state), "SetState must not error")
+			require.NoError(t, unconfirmed.subscriptions.Add(s), "Add must not error")
+		}
+		for c, ws := range map[*fakeConnection]*websocket{conn: byLength, peer: byLength, unconfirmed: byLength, wide: unlimited} {
+			for _, s := range c.subscriptions.List() {
+				require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+			}
+		}
+		twice := &subscription.Subscription{Channel: "twice", QualifiedChannel: "bbbbbbb"}
+		for _, tc := range []struct {
+			name  string
+			conn  *fakeConnection
+			subs  subscription.List
+			err   string
+			errIs error
+		}{
+			{name: "a topic filling the connection to its limit", conn: conn, subs: topicSubscriptions("bbbbbb")},
+			{name: "a topic taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a subscription needing authentication taking the connection one over its limit", conn: conn, subs: subscription.List{{Channel: "private", Authenticated: true, QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic the connection holds beside one filling it", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "two subscriptions to a new topic either side of another filling the connection to its limit", conn: conn, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}, {Channel: "trade", QualifiedChannel: "cc"}, {Channel: "book", Levels: 50, QualifiedChannel: "bbbb"}}},
+			{name: "two subscriptions to a new topic before another taking the connection one over its limit", conn: conn, subs: topicSubscriptions("bbbb", "bbbb", "ccc"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a subscription named twice taking the connection one over its limit", conn: conn, subs: subscription.List{twice, twice}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling the connection to its limit before another taking it one over", conn: conn, subs: topicSubscriptions("bbbbbb", "c"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic another of the setup's connections holds taking the connection one over its limit", conn: conn, subs: topicSubscriptions("ddddddd"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{{Channel: "alias", QualifiedChannel: "ddddddd"}}},
+			{name: "a repeat of a subscription the connection holds after an alias of its topic", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "held", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds before an alias of its topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds", conn: conn, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds without its topic", conn: conn, subs: subscription.List{{Channel: "held"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds with another topic", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "zzzz"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}}, errIs: subscription.ErrDuplicate},
+			{name: "the subscription another of the setup's connections holds on an empty connection", conn: empty, subs: subscription.List{spare}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription another of the setup's connections holds taking the connection one over its limit", conn: conn, subs: subscription.List{{Channel: "elsewhere", QualifiedChannel: "ddddddd"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a repeat of a subscription another of the setup's connections holds beside a topic filling the connection to its limit", conn: conn, subs: subscription.List{{Channel: "spare", QualifiedChannel: "ee"}, {Channel: "other", QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the connection holds before a topic taking it one over its limit", conn: conn, subs: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "two aliases of a topic the connection holds beside a topic taking it one over its limit", conn: conn, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "alias", Levels: 50, QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling an empty connection to its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic taking an empty connection one over its limit", conn: empty, subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "topics differing only in case taking an empty connection one over its limit", conn: empty, subs: subscription.List{{Channel: "lower", QualifiedChannel: "book"}, {Channel: "upper", QualifiedChannel: "BOOK"}, {Channel: "other", QualifiedChannel: "abc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "more subscriptions than the limit to one topic on an empty connection whose setup holds other subscriptions", conn: empty, subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
+			{name: "a topic filling the connection to its limit on a setup that has not recorded the topic it holds", conn: unrecorded, subs: topicSubscriptions("bbbbbb")},
+			{name: "a topic taking the connection one over its limit on a setup that has not recorded the topic it holds", conn: unrecorded, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic the connection holds beside one filling it on a setup that has not recorded that topic", conn: unrecorded, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "a topic weighing the largest int on a setup that has not recorded the topic the connection holds", conn: unrecorded, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
+			{name: "more subscriptions than the limit to a topic fitting beside the held one on a setup that has not recorded it", conn: unrecorded, subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
+			{name: "a topic taking a connection one over its limit beside subscriptions still subscribing or resubscribing", conn: unconfirmed, subs: topicSubscriptions("hhhhh"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a topic weighing the largest int", conn: conn, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: 10", math.MaxInt)},
+			{name: "a topic filling a connection to a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
+			{name: "a topic taking a connection past a limit of the largest int", conn: wide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
+			{name: "a topic filling a connection to a limit of the largest int on a setup that has not recorded the topic it holds", conn: unrecordedWide, subs: subscription.List{{Channel: "rest", QualifiedChannel: "z"}}},
+			{name: "a topic taking a connection past a limit of the largest int on a setup that has not recorded the topic it holds", conn: unrecordedWide, subs: subscription.List{{Channel: "huge", QualifiedChannel: "z"}}, err: fmt.Sprintf("current subscriptions: 4, incoming subscriptions: %d, max subscriptions per connection: %d", math.MaxInt, math.MaxInt)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				managers := []*Manager{m}
+				if tc.conn != unrecorded && tc.conn != unrecordedWide {
+					managers = append(managers, earlier)
+				}
+				for _, manager := range managers {
+					err := manager.checkSubscriptions(tc.conn, tc.subs)
+					switch {
+					case tc.errIs != nil:
+						assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+					case tc.err == "":
+						assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+					default:
+						require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+						assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("weighted connection subscription limit by what each store holds", func(t *testing.T) {
+		t.Parallel()
+		ethUSDT := currency.NewPair(currency.ETH, currency.USDT)
+		for _, tc := range []struct {
+			name         string
+			managerLimit int
+			weights      map[string]int
+			held         subscription.List
+			peers        []subscription.List
+			unrecorded   []string
+			recorded     subscription.List
+			otherSetup   subscription.List
+			states       map[string]subscription.State
+			subs         subscription.List
+			err          string
+			errIs        error
+		}{
+			{name: "a topic filling the connection on a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbb")},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a topic taking the only connection of a setup holding nothing one over its limit", subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking the only connection of a setup holding nothing one over its limit below the manager's", managerLimit: 15, subs: topicSubscriptions("bbbbbbbbbbb"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "two topics, each fitting alone, taking an empty connection one over its limit on a setup holding nothing", peers: []subscription.List{{}}, subs: topicSubscriptions("bbbbbb", "ccccc"), err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "an alias of the only topic the setup holds on its only connection", held: topicSubscriptions("aaaaaa"), subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaaaa"}}},
+			{name: "a topic filling a connection holding three subscriptions to one topic", held: topicSubscriptions("a", "a", "a"), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic on an empty connection beside one holding as many subscriptions as the limit", peers: []subscription.List{topicSubscriptions(slices.Repeat([]string{"u"}, 10)...)}, subs: topicSubscriptions("bbb")},
+			{name: "a topic filling the only connection of a setup that has recorded only some of its topics", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbb")},
+			{name: "a topic taking the only connection of a setup that has recorded only some of its topics one over its limit", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only its peer's topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded only its peer's two topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("dd", "eeeee")}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit beside an empty peer on a setup that has recorded nothing", held: topicSubscriptions("aaaa"), peers: []subscription.List{{}}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "an alias of a topic the setup has not recorded beside a topic filling the connection", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"aaaa"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbb"}}},
+			{name: "an alias of the topic the connection holds beside a topic filling it on a setup that has recorded only its peer's topics", held: topicSubscriptions("aaaa"), peers: []subscription.List{topicSubscriptions("ddddddd")}, unrecorded: []string{"aaaa"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbbbb"}}},
+			{name: "a topic filling a connection holding as many subscriptions to one topic as the limit", held: topicSubscriptions(slices.Repeat([]string{"u"}, 10)...), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic filling a connection holding more subscriptions to one topic than the limit", held: topicSubscriptions(slices.Repeat([]string{"u"}, 11)...), subs: topicSubscriptions("bbbbbbbbb")},
+			{name: "a topic filling an empty connection to its limit beside a peer holding a topic", peers: []subscription.List{topicSubscriptions("ddddddd")}, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic filling an empty connection to its limit beside a peer holding more subscriptions to one topic than the limit", peers: []subscription.List{topicSubscriptions(slices.Repeat([]string{"u"}, 11)...)}, subs: topicSubscriptions("bbbbbbbbbb")},
+			{name: "a topic a peer holds beside another taking an empty connection one over its limit", peers: []subscription.List{topicSubscriptions("ddddddd")}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "ddddddd"}, {Channel: "other", QualifiedChannel: "bbbb"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "more subscriptions than the limit to one topic on an empty connection", subs: topicSubscriptions(slices.Repeat([]string{"z"}, 11)...)},
+			{name: "a topic taking the only connection one over its limit on a setup that has recorded only a lighter subscription than it holds", held: topicSubscriptions("aaaaaa"), unrecorded: []string{"aaaaaa"}, recorded: topicSubscriptions("bb"), subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "an alias of a subscription the setup has recorded but no connection holds beside a topic taking the only connection one over its limit", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "bbbb"}, {Channel: "other", QualifiedChannel: "ccccccc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a repeat of a subscription the setup has recorded but no connection holds on its only connection", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription for an asset the setup has recorded but no connection holds on its only connection", recorded: subscription.List{{Channel: "book", Asset: asset.Spot, QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "book", Asset: asset.Spot, QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a topic taking the connection one over its limit on a setup that has recorded another subscription to the topic it holds but not its own", held: topicSubscriptions("aaaa"), unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic filling the connection on a setup that has recorded a peer's subscription to a heavier topic under the key of the one it holds", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}}, peers: []subscription.List{{{Channel: "held", QualifiedChannel: "bbbbbbbb"}}}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("cccccc")},
+			{name: "a topic filling a connection holding two subscriptions to one topic on a setup that has recorded only one", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbb")},
+			{name: "an alias of a topic the setup has recorded beside a topic filling a connection holding one it has not", held: topicSubscriptions("aaaa", "bb"), unrecorded: []string{"bb"}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bbbb"}}},
+			{name: "a repeat of a subscription a peer holds to the topic the connection holds beside a new topic", held: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, peers: []subscription.List{{{Channel: "book", QualifiedChannel: "aaaa"}}}, subs: subscription.List{{Channel: "book", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a topic taking the connection one over its limit beside an unsubscribed subscription the setup has not recorded", held: subscription.List{{Channel: "unsubscribed", QualifiedChannel: "aaaa"}}, unrecorded: []string{"aaaa"}, states: map[string]subscription.State{"unsubscribed": subscription.UnsubscribedState}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit beside a subscription still subscribing that the setup has not recorded", held: subscription.List{{Channel: "subscribing", QualifiedChannel: "aaaa"}, {Channel: "other", QualifiedChannel: "bb"}}, unrecorded: []string{"aaaa"}, states: map[string]subscription.State{"subscribing": subscription.SubscribingState}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "topics resubscribing, subscribed or subscribing taking the connection past its limit", held: topicSubscriptions("aaaa"), states: map[string]subscription.State{"resubscribing": subscription.ResubscribingState, "subscribed": subscription.SubscribedState, "subscribing": subscription.SubscribingState}, subs: subscription.List{{Channel: "resubscribing", QualifiedChannel: "bbb"}, {Channel: "subscribed", QualifiedChannel: "ccc"}, {Channel: "subscribing", QualifiedChannel: "ddd"}}, err: "current subscriptions: 4, incoming subscriptions: 9, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding a subscription needing authentication one over its limit", held: subscription.List{{Channel: "private", Authenticated: true, QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "subscriptions without a topic taking an empty connection one over its limit", subs: subscription.List{{Channel: "bundle"}, {Channel: "trade"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding a subscription without a topic one over its limit", held: subscription.List{{Channel: "bundle"}}, subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+			{name: "a subscription without a topic for two pairs filling the connection", held: topicSubscriptions("aaaa"), subs: subscription.List{{Channel: "bundle", Pairs: currency.Pairs{currency.NewBTCUSDT(), ethUSDT}}}},
+			{name: "subscriptions to one channel for two pairs, each with its own topic, taking an empty connection one over its limit", subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "bbbbbb"}, {Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "ccccc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking a connection holding subscriptions to one channel for two pairs one over its limit", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}, {Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbb"}}, subs: topicSubscriptions("ccc"), err: "current subscriptions: 8, incoming subscriptions: 3, max subscriptions per connection: 10"},
+			{name: "a subscription to a channel the connection holds for another pair", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}}, subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbb"}}},
+			{name: "a subscription to a channel the connection holds for another pair taking it one over its limit", held: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "aaaa"}}, subs: subscription.List{{Channel: "ticker", Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: "bbbbbbb"}}, err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
+			{name: "two subscriptions to a topic at different intervals filling the connection", held: topicSubscriptions("aaaa"), subs: subscription.List{{Channel: "candles", Interval: kline.OneMin, QualifiedChannel: "bbbbbb"}, {Channel: "candles", Interval: kline.FiveMin, QualifiedChannel: "bbbbbb"}}},
+			{name: "a repeat of a subscription the setup has recorded under a key of its own on its only connection", recorded: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, subs: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, errIs: subscription.ErrDuplicate},
+			{name: "a subscription another setup holds on the only connection of a setup holding nothing", otherSetup: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}},
+			{name: "a subscription another setup holds taking the only connection of a setup holding nothing one over its limit", otherSetup: subscription.List{{Channel: "depth", QualifiedChannel: "bbbbbbbbbbb"}}, subs: subscription.List{{Channel: "depth", QualifiedChannel: "bbbbbbbbbbb"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
+			{name: "a topic taking the connection one over its limit beside a subscription weighing more than the length of its topic", weights: map[string]int{"depth": 7}, held: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: topicSubscriptions("rate"), err: "current subscriptions: 7, incoming subscriptions: 4, max subscriptions per connection: 10"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// A subscription without a topic weighs what the topics it expands into would, here its channel's length
+				weight := func(s *subscription.Subscription) int {
+					if w, ok := tc.weights[s.Channel]; ok {
+						return w
+					}
+					return len(cmp.Or(s.QualifiedChannel, s.Channel))
+				}
+				one := func(*subscription.Subscription) int { return 1 }
+				const sharedURL = "wss://shared.example/public"
+				// The ends of the surrounding layout neither weigh nor share the limit, hiding a check that takes another setup at an end of the URL's list only when it does, so each row also runs beside other alone
+				for _, layout := range []struct {
+					name       string
+					surrounded bool
+				}{
+					{name: "beside other alone"},
+					{name: "among setups unlike the one under test", surrounded: true},
+				} {
+					t.Run(layout.name, func(t *testing.T) {
+						// The layouts share the row's subscriptions, so they run in turn
+						setStates := func(subs subscription.List) {
+							for _, s := range subs {
+								if state, ok := tc.states[s.Channel]; ok && s.State() != state {
+									require.NoError(t, s.SetState(state), "SetState must not error")
+								}
+							}
+						}
+						m := NewManager()
+						m.useMultiConnectionManagement = true
+						m.MaxSubscriptionsPerConnection = cmp.Or(tc.managerLimit, 5) // The setup's limit applies above or below the manager's
+						ws := &websocket{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+						other := &websocket{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+						m.connectionManager = []*websocket{ws, other}
+						if layout.surrounded {
+							// Setups unlike the one under test surround it, so a lookup by URL, position, limit or weighting can take another setup for its own, and each holds a copy of other's subscriptions, so a store taken that way holds what other does
+							m.connectionManager = []*websocket{
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 20}, subscriptions: subscription.NewStore()},
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: one}, subscriptions: subscription.NewStore()},
+								ws, other,
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: one}, subscriptions: subscription.NewStore()},
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 20}, subscriptions: subscription.NewStore()},
+							}
+						}
+						track := func(setup *websocket, subs subscription.List) *fakeConnection {
+							c := &fakeConnection{subscriptions: subscription.NewStore()}
+							m.trackConnection(c, setup)
+							setStates(subs)
+							for _, s := range subs {
+								require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+								if !slices.Contains(tc.unrecorded, s.QualifiedChannel) {
+									require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+								}
+							}
+							return c
+						}
+						conn := track(ws, tc.held)
+						for _, held := range tc.peers {
+							track(ws, held)
+						}
+						for _, setup := range m.connectionManager {
+							if setup != ws && setup != other {
+								track(setup, tc.otherSetup.Clone())
+							}
+						}
+						track(other, tc.otherSetup)
+						for _, s := range tc.recorded {
+							require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+						}
+						setStates(tc.subs)
+						err := m.checkSubscriptions(conn, tc.subs)
+						switch {
+						case tc.errIs != nil:
+							assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+						case tc.err == "":
+							assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+						default:
+							require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+							assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
+						}
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("weighted connection subscription limit below the manager's limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.MaxSubscriptionsPerConnection = 15
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+		held := &subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}
+		require.NoError(t, conn.subscriptions.Add(held), "Add must not error")
+		require.NoError(t, ws.subscriptions.Add(held), "Add must not error")
+
+		assert.NoError(t, m.checkSubscriptions(conn, topicSubscriptions("bbbbbb")), "checkSubscriptions should allow topics filling the setup's limit")
+		err := m.checkSubscriptions(conn, topicSubscriptions("bbbbbbb"))
+		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the setup's limit")
+		assert.ErrorContains(t, err, "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10", "checkSubscriptions should report the setup's limit rather than the manager's")
+	})
+
+	t.Run("connection subscription limit beside another registered setup", func(t *testing.T) {
+		t.Parallel()
+		one := func(*subscription.Subscription) int { return 1 }
+		spotTicker := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "ticker", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "ticker.BTCUSDT"}
+		}
+		linearTicker := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "ticker", Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC)}, QualifiedChannel: "tickers.BTCUSDC"}
+		}
+		subscribedTicker := func(a asset.Item, pair currency.Pair) *subscription.Subscription {
+			s := &subscription.Subscription{Channel: "ticker", Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: "tickers." + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+			return s
+		}
+		linearBook := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "orderbook", Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC)}, Levels: 1, QualifiedChannel: "orderbook.1.BTCUSDC"}
+		}
+		type registration struct {
+			url           string
+			filter        any
+			limit         int
+			weight        func(*subscription.Subscription) int
+			authenticated bool
+			held, sibling subscription.List
+		}
+		for _, tc := range []struct {
+			name         string
+			other, owner registration
+			managerHeld  subscription.List
+			sub          *subscription.Subscription
+			err          string
+			errIs        error
+		}{
+			{name: "a repeat of a subscription the setup holds beside a setup with another message filter", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{linearTicker()}}, sub: linearTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a USDC-margined ticker the setup holds beside a USDT-margined setup holding a ticker of its own", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{{Channel: "ticker", Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "tickers.BTCUSDT"}}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{linearTicker()}}, sub: linearTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription for an asset the setup holds beside a setup filtered by that asset", other: registration{filter: asset.Spot, limit: 32, weight: topicLength}, owner: registration{limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds beside a setup holding another channel for its pair", other: registration{filter: "trades", limit: 32, weight: topicLength, held: subscription.List{{Channel: "trade", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "trade.BTCUSDT"}}}, owner: registration{filter: "tickers", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription needing authentication the setup holds beside an authenticated setup without a message filter", other: registration{limit: 32, weight: topicLength, authenticated: true}, owner: registration{filter: "private-b", limit: 32, weight: topicLength, authenticated: true, held: subscription.List{{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}}}, sub: &subscription.Subscription{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds on a setup that does not weigh beside one that does", other: registration{filter: "topic", limit: 32, weight: topicLength}, owner: registration{filter: "count", limit: 32, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds beside a setup whose message filter is the subscription's channel and the setup's own in lower case", other: registration{filter: "ticker", limit: 32, weight: topicLength}, owner: registration{filter: "TICKER", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a subscription a setup with another message filter holds", other: registration{filter: "other", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: "owner", limit: 32, weight: topicLength}, sub: spotTicker()},
+			{name: "a subscription a setup on another URL with the same message filter holds", other: registration{url: "wss://shared.example/private", filter: asset.Spot, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 32, weight: topicLength}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup filtered by its pair that holds it and weighs it past that limit", other: registration{filter: currency.NewBTCUSDT(), limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup with the same message filter on its URL without the query that holds it and weighs it past that limit", other: registration{filter: asset.Spot, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{url: "wss://shared.example/public?market=spot", filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup filtered by all assets that holds it and weighs it past that limit", other: registration{filter: asset.All, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup holding that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker on an empty connection within its setup's limit beside a USDT-margined setup holding that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength}, sub: linearTicker()},
+			{name: "a USDC-margined order book filling an empty connection to its setup's limit beside a USDT-margined setup with room left holding a ticker", other: registration{filter: asset.USDTMarginedFutures, limit: 19, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT())}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 19, weight: topicLength}, sub: linearBook()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup holding a ticker on each of two connections", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT())}, sibling: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup on another URL holding that limit's worth", other: registration{url: "wss://other.example/public", filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit while the manager's own store holds that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, managerHeld: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}, sub: linearTicker()},
+			{name: "a USDC-margined ticker on an empty connection within its setup's limit while the manager's own store holds that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength}, managerHeld: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDC-margined setup on another path of its URL's host holding that limit's worth", other: registration{url: "wss://shared.example/spot", filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.SOL, currency.USDC)), subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.XRP, currency.USDC))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a topic taking the connection past its setup's limit beside a setup with a higher limit", other: registration{filter: "broad", limit: 32, weight: topicLength}, owner: registration{filter: "narrow", limit: 12, weight: topicLength}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}, err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a USDC-margined ticker taking the connection past its setup's limit beside a USDT-margined setup with a higher limit weighing each subscription as one", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: one}, owner: registration{filter: asset.USDCMarginedFutures, limit: 12, weight: topicLength}, sub: linearTicker(), err: "current subscriptions: 0, incoming subscriptions: 15, max subscriptions per connection: 12"},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup filtered by that asset with a higher limit, weighing each subscription as one and holding another channel for its pair", other: registration{filter: asset.Spot, limit: 32, weight: one, held: subscription.List{{Channel: "trade", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "trade.BTCUSDT"}}}, owner: registration{limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup whose message filter is the subscription's channel and the setup's own in lower case, with a higher limit, weighing each subscription as one and holding another subscription to the topic", other: registration{filter: "ticker", limit: 32, weight: one, held: subscription.List{{Channel: "bestBid", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "ticker.BTCUSDT"}}}, owner: registration{filter: "TICKER", limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup on another path of its URL's host with a higher limit", other: registration{url: "wss://shared.example/other", limit: 32, weight: topicLength}, owner: registration{limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic within the setup's limit beside a setup without a message filter that has a lower limit", other: registration{limit: 12, weight: topicLength}, owner: registration{filter: "broad", limit: 32, weight: topicLength}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup without a message filter weighing each subscription as one", other: registration{limit: 12, weight: one}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup without a message filter that does not weigh", other: registration{limit: 12}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a USDC-margined ticker taking the connection past its setup's limit beside a USDT-margined setup that does not weigh", other: registration{filter: asset.USDTMarginedFutures, limit: 12}, owner: registration{filter: asset.USDCMarginedFutures, limit: 12, weight: topicLength}, sub: linearTicker(), err: "current subscriptions: 0, incoming subscriptions: 15, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup that does not weigh whose message filter is the subscription's channel and the setup's own in lower case", other: registration{filter: "ticker", limit: 12}, owner: registration{filter: "TICKER", limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup filtered by its pair with a higher limit that does not weigh", other: registration{filter: currency.NewBTCUSDT(), limit: 32}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup with the same message filter on its URL without the query with a higher limit that does not weigh", other: registration{filter: asset.Spot, limit: 32}, owner: registration{url: "wss://shared.example/public?market=spot", filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup filtered by all assets with a higher limit that does not weigh", other: registration{filter: asset.All, limit: 32}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup weighing each subscription as one that holds the topic the connection holds", other: registration{filter: "fast", limit: 12, weight: one, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, owner: registration{filter: "slow", limit: 12, weight: topicLength, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: &subscription.Subscription{Channel: "trade", QualifiedChannel: "trade"}, err: "current subscriptions: 9, incoming subscriptions: 5, max subscriptions per connection: 12"},
+			{name: "a subscription needing authentication taking the connection past its setup's limit beside an authenticated setup that does not weigh", other: registration{filter: "private-a", limit: 12, authenticated: true}, owner: registration{filter: "private-b", limit: 12, weight: topicLength, authenticated: true}, sub: &subscription.Subscription{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}, err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a subscription taking a full connection past the limit of a setup that does not weigh beside a setup that does", other: registration{filter: "topic", limit: 12, weight: topicLength}, owner: registration{filter: "count", limit: 1, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: spotTicker(), err: "current subscriptions: 1, incoming subscriptions: 1, max subscriptions per connection: 1"},
+			{name: "a second subscription on the connection of a setup without a limit beside a setup limited to one", other: registration{filter: "bounded", limit: 1}, owner: registration{filter: "unbounded", held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: spotTicker()},
+			{name: "a topic on a setup that does not weigh beside a setup that does", other: registration{filter: "topic", limit: 12, weight: topicLength}, owner: registration{filter: "count", limit: 12}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, order := range []struct {
+					name       string
+					otherFirst bool
+				}{
+					{name: "registered after the other setup", otherFirst: true},
+					{name: "registered before the other setup"},
+				} {
+					t.Run(order.name, func(t *testing.T) {
+						// The orders share the case's subscriptions, so they run in turn
+						m := NewManager()
+						set := newDefaultSetup()
+						set.UseMultiConnectionManagement = true
+						require.NoError(t, m.Setup(set), "Setup must not error")
+						register := func(r registration) *fakeConnection {
+							setup := &ConnectionSetup{
+								URL:                   cmp.Or(r.url, "wss://shared.example/public"),
+								MessageFilter:         r.filter,
+								MaxSubscriptions:      r.limit,
+								SubscriptionWeight:    r.weight,
+								Connector:             func(context.Context, Connection) error { return nil },
+								GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+								Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+								Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+								Handler:               func(context.Context, Connection, []byte) error { return nil },
+							}
+							if r.authenticated {
+								setup.Authenticate = func(context.Context, Connection) error { return nil }
+							}
+							require.NoError(t, m.SetupNewConnection(setup), "SetupNewConnection must not error")
+							ws := m.connectionManager[len(m.connectionManager)-1]
+							track := func(held subscription.List) *fakeConnection {
+								c := &fakeConnection{subscriptions: subscription.NewStore()}
+								m.trackConnection(c, ws)
+								for _, s := range held {
+									require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+									require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+								}
+								return c
+							}
+							c := track(r.held)
+							if r.sibling != nil {
+								track(r.sibling)
+							}
+							return c
+						}
+						if order.otherFirst {
+							register(tc.other)
+						}
+						conn := register(tc.owner)
+						if !order.otherFirst {
+							register(tc.other)
+						}
+						if tc.managerHeld != nil {
+							require.NoError(t, m.AddSubscriptions(nil, tc.managerHeld...), "AddSubscriptions must not error")
+						}
+						err := m.checkSubscriptions(conn, subscription.List{tc.sub})
+						switch {
+						case tc.errIs != nil:
+							assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the connection's setup holds")
+						case tc.err == "":
+							assert.NoError(t, err, "checkSubscriptions should allow a subscription within the connection's setup's limit")
+						default:
+							require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse a subscription past the connection's setup's limit")
+							assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the connection's weight and its setup's limit")
+						}
+					})
+				}
 			})
 		}
 	})
@@ -678,6 +1122,76 @@ func TestFlushChannelsConcurrentReaders(t *testing.T) {
 
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
+
+	t.Run("skips setups and stops on generation error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.features.Subscribe = true
+		m.features.Unsubscribe = true
+		m.setEnabled(true)
+		m.setState(connectedState)
+		var generated []string
+		generate := func(name string, err error) func(context.Context) (subscription.List, error) {
+			return func(context.Context) (subscription.List, error) {
+				generated = append(generated, name)
+				return nil, err
+			}
+		}
+		m.connectionManager = []*websocket{
+			{setup: &ConnectionSetup{SubscriptionsNotRequired: true, GenerateSubscriptions: generate("not required", nil)}, subscriptions: subscription.NewStore()},
+			{setup: &ConnectionSetup{GenerateSubscriptions: generate("nothing", nil)}, subscriptions: subscription.NewStore()},
+			{setup: &ConnectionSetup{GenerateSubscriptions: generate("failing", errDastardlyReason)}, subscriptions: subscription.NewStore()},
+			{setup: &ConnectionSetup{GenerateSubscriptions: generate("after", nil)}, subscriptions: subscription.NewStore()},
+		}
+		require.ErrorIs(t, m.flushChannels(t.Context()), errDastardlyReason, "flushChannels must stop on a generation error that is not partial")
+		assert.Equal(t, []string{"nothing", "failing"}, generated, "flushChannels should skip a setup that needs no subscriptions and stop at the generation error")
+	})
+
+	t.Run("keeps scaling errors on generation error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		s := newDefaultSetup()
+		s.UseMultiConnectionManagement = true
+		require.NoError(t, m.Setup(s), "Setup must not error")
+		m.setState(connectedState)
+		// The first setup's connection refuses its subscription and the second, flushed after it, fails to generate its
+		// subscriptions
+		for _, setup := range []struct {
+			name                      string
+			subscribeErr, generateErr error
+		}{
+			{name: "scaling", subscribeErr: errDastardlyReason},
+			{name: "generation", generateErr: errSubscriptionRejected},
+		} {
+			require.NoErrorf(t, m.SetupNewConnection(&ConnectionSetup{
+				URL:       "wss://" + setup.name + ".invalid",
+				Connector: func(context.Context, Connection) error { return nil },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: setup.name}}, setup.generateErr
+				},
+				Subscriber:   func(context.Context, Connection, subscription.List) error { return setup.subscribeErr },
+				Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
+				Handler:      func(context.Context, Connection, []byte) error { return nil },
+			}), "SetupNewConnection must not error for %s", setup.name)
+		}
+		m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, m.connectionManager[0])
+		err := m.flushChannels(t.Context())
+		require.ErrorIs(t, err, errSubscriptionRejected, "flushChannels must report the generation error")
+		assert.ErrorIs(t, err, errDastardlyReason, "flushChannels should keep the scaling error of a connection flushed before the generation error")
+	})
+
+	t.Run("returns shutdown error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.setEnabled(true)
+		m.setState(connectedState)
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.Conn = conn
+		require.ErrorIs(t, m.flushChannels(t.Context()), common.ErrTypeAssertFailure, "flushChannels must return the error shutting down to reconnect")
+		assert.True(t, conn.shutdownCalled, "flushChannels should shut the connection down when the exchange cannot subscribe and unsubscribe")
+	})
+
 	// Enabled pairs/setup system
 
 	dodgyWs := Manager{}
@@ -1064,11 +1578,12 @@ type fakeConnection struct {
 	subscriptions     *subscription.Store
 	subscriptionsHook func()
 	shutdownCalled    bool
+	shutdownErr       error
 }
 
 func (f *fakeConnection) Shutdown() error {
 	f.shutdownCalled = true
-	return nil
+	return f.shutdownErr
 }
 
 func (f *fakeConnection) Subscriptions() *subscription.Store {
@@ -1315,6 +1830,21 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
 		return m, ws
 	}
+	// heldTopics returns the sorted topics each of ws's connections holds
+	heldTopics := func(m *Manager, ws *websocket) [][]string {
+		conns := m.snapshotManagedConnections(ws)
+		held := make([][]string, 0, len(conns))
+		for _, conn := range conns {
+			subs := conn.Subscriptions().List()
+			topics := make([]string, 0, len(subs))
+			for _, s := range subs {
+				topics = append(topics, s.QualifiedChannel)
+			}
+			slices.Sort(topics)
+			held = append(held, topics)
+		}
+		return held
+	}
 
 	t.Run("Nil ws", func(t *testing.T) {
 		t.Parallel()
@@ -1368,6 +1898,42 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 				assert.Equal(t, 3, ws.connections[1].Subscriptions().Len(), "second connection should take the new subscription")
 			})
 		}
+	})
+
+	t.Run("Scale Up weighs the topics of a weighted setup", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+
+		subs := topicSubscriptions("aaaa", "bbbbb", "ccc")
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subs), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"aaaa", "bbbbb"}, {"ccc"}}, heldTopics(m, ws), "new connections should be batched by the weight of their topics")
+
+		// Dropping the first topic leaves room on the first connection for an alias of the topic the second holds
+		alias := &subscription.Subscription{Channel: "alias", QualifiedChannel: "ccc"}
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subs[1], subs[2], alias}), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"bbbbb"}, {"ccc", "ccc"}}, heldTopics(m, ws), "a subscription sharing a topic should join the connection holding it")
+
+		heavy := &subscription.Subscription{Channel: "heavy", QualifiedChannel: strings.Repeat("x", 11)}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subs[1], subs[2], alias, heavy})
+		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "scaleConnectionsToSubscriptions must report a subscription too heavy for a connection")
+		assert.Equal(t, [][]string{{"bbbbb"}, {"ccc", "ccc"}}, heldTopics(m, ws), "a subscription too heavy for a connection should be left out")
+	})
+
+	t.Run("Scale Up keeps aliases with a full connection beyond an emptied one", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+
+		subs := topicSubscriptions("a", "bbbbbbbbb", "cccccccccc", "dddd", "eeeeee")
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subs), "scaleConnectionsToSubscriptions must not error")
+		require.Equal(t, [][]string{{"a", "bbbbbbbbb"}, {"cccccccccc"}, {"dddd", "eeeeee"}}, heldTopics(m, ws), "the last connection must start full")
+
+		next := slices.Concat(subscription.List{subs[0], subs[3], subs[4]}, topicSubscriptions("dddd", "dddd", "eeeeee"))
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, next), "scaleConnectionsToSubscriptions must not error")
+		assert.Equal(t, [][]string{{"a"}, {"dddd", "dddd", "dddd", "eeeeee", "eeeeee"}}, heldTopics(m, ws), "subscriptions sharing a full connection's topics should join it")
 	})
 
 	t.Run("Scale Down (Remove Subs)", func(t *testing.T) {
@@ -1474,6 +2040,382 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 
 		// With max 2 subs per connection and 5 total, we expect 3 connections
 		assert.Len(t, ws.connections, 3)
+	})
+
+	t.Run("Global Unsubscribe Fallback Remove Error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.connections = make(map[Connection]*websocket)
+		held := &subscription.Subscription{Channel: "A"}
+		orphan := &subscription.Subscription{Channel: "B"} // Stored for the setup but on no connection
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, conn.subscriptions.Add(held))
+		ws := &websocket{subscriptions: subscription.NewStore(), connections: []Connection{conn}}
+		ws.setup = &ConnectionSetup{
+			// An unsubscriber that also drops a subscription it was not given leaves the fallback nothing to remove
+			Unsubscriber: func(_ context.Context, c Connection, subs subscription.List) error {
+				return common.AppendError(m.RemoveSubscriptions(c, subs...), ws.subscriptions.Remove(orphan))
+			},
+		}
+		require.NoError(t, ws.subscriptions.Add(held))
+		require.NoError(t, ws.subscriptions.Add(orphan))
+		m.connections[conn] = ws
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, nil)
+		require.ErrorIs(t, err, subscription.ErrNotFound, "scaleConnectionsToSubscriptions must return the fallback's failure to remove a subscription")
+	})
+
+	t.Run("Unsubscriber Leaving The Subscription Stored", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.connections = make(map[Connection]*websocket)
+		held := &subscription.Subscription{Channel: "A"}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, conn.subscriptions.Add(held))
+		ws := &websocket{
+			setup:         &ConnectionSetup{Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil }},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{conn},
+		}
+		require.NoError(t, ws.subscriptions.Add(held))
+		m.connections[conn] = ws
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, nil)
+		require.ErrorIs(t, err, ErrSubscriptionsNotRemoved, "scaleConnectionsToSubscriptions must report a subscription its unsubscriber left stored")
+	})
+
+	// trackingSetup returns a websocket with one full connection, whose TrackOnExistingConnection answers its second
+	// call with second, and whose Connector refuses to dial
+	trackingSetup := func(t *testing.T, second func(Connection, subscription.List) (subscription.List, subscription.List, error)) (*Manager, *websocket, *subscription.Subscription) {
+		t.Helper()
+		m := NewManager()
+		m.MaxSubscriptionsPerConnection = 1
+		m.connections = make(map[Connection]*websocket)
+		existing := &subscription.Subscription{Channel: "A"}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, conn.subscriptions.Add(existing))
+		var calls int
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				Connector: func(context.Context, Connection) error { return errDastardlyReason },
+				TrackOnExistingConnection: func(_ context.Context, c Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+					calls++
+					if calls == 1 {
+						return subs, nil, nil
+					}
+					return second(c, subs)
+				},
+			},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{conn},
+		}
+		require.NoError(t, ws.subscriptions.Add(existing))
+		m.connections[conn] = ws
+		return m, ws, existing
+	}
+
+	t.Run("Track On Existing Connection Error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.connections = make(map[Connection]*websocket)
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				TrackOnExistingConnection: func(context.Context, Connection, subscription.List) (subscription.List, subscription.List, error) {
+					return nil, nil, errDastardlyReason
+				},
+			},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{conn},
+		}
+		m.connections[conn] = ws
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{{Channel: "A"}})
+		require.ErrorIs(t, err, errDastardlyReason, "scaleConnectionsToSubscriptions must return the tracking error")
+	})
+
+	t.Run("Track On Existing Connection Error For A New Batch", func(t *testing.T) {
+		t.Parallel()
+		m, ws, existing := trackingSetup(t, func(Connection, subscription.List) (subscription.List, subscription.List, error) {
+			return nil, nil, errSubscriptionRejected
+		})
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{existing, {Channel: "B"}})
+		require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must return the tracking error for a batch needing a new connection")
+		assert.Len(t, ws.connections, 1, "scaleConnectionsToSubscriptions should not connect after the tracking error")
+	})
+
+	t.Run("New Batch Tracked On Existing Connection", func(t *testing.T) {
+		t.Parallel()
+		m, ws, existing := trackingSetup(t, func(_ Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+			return nil, subs, nil
+		})
+		logical := &subscription.Subscription{Channel: "B"}
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{existing, logical}), "scaleConnectionsToSubscriptions must not connect for a batch tracked on an existing connection")
+		assert.Len(t, ws.connections, 1, "scaleConnectionsToSubscriptions should not add a connection for a tracked batch")
+		assert.Same(t, logical, ws.subscriptions.Get(logical), "scaleConnectionsToSubscriptions should store the tracked subscription")
+	})
+
+	t.Run("Subscriber Storing Nothing On An Existing Connection", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.connections = make(map[Connection]*websocket)
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				Subscriber: func(context.Context, Connection, subscription.List) error { return nil },
+			},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{conn},
+		}
+		m.connections[conn] = ws
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{{Channel: "A"}})
+		require.ErrorIs(t, err, ErrSubscriptionsNotAdded, "scaleConnectionsToSubscriptions must report a subscription its subscriber did not store")
+	})
+
+	// A connection refusing a subscription, wherever it falls, does not stop those after it, which other connections take.
+	// A connection left with nothing takes the next batch, so that refusals leave at most one connection empty
+	for _, tc := range []struct {
+		name    string
+		refused []int
+		loads   []int
+	}{
+		{name: "On An Existing Connection", refused: []int{0}, loads: []int{1, 2, 2, 2}},
+		{name: "On A New Connection", refused: []int{1}, loads: []int{2, 1, 2, 2}},
+		{name: "On Every Connection", refused: []int{0, 1, 2, 3, 4, 5, 6}, loads: []int{1, 0}},
+	} {
+		t.Run("Refused Subscription "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, ws := setup(t, true)
+			held := &subscription.Subscription{Channel: "held"}
+			require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{held}), "scaleConnectionsToSubscriptions must not error")
+			incoming := make(subscription.List, 7)
+			refused := make(subscription.List, 0, len(tc.refused))
+			for i := range incoming {
+				incoming[i] = &subscription.Subscription{Channel: fmt.Sprint("incoming-", i)}
+				if slices.Contains(tc.refused, i) {
+					refused = append(refused, incoming[i])
+				}
+			}
+			ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+				var errs error
+				for _, s := range subs {
+					if slices.Contains(refused, s) {
+						errs = common.AppendError(errs, fmt.Errorf("%w: %s", errSubscriptionRejected, s.Channel))
+						continue
+					}
+					errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, s))
+				}
+				return errs
+			}
+			for range 2 { // A flush while the subscription is still refused changes nothing
+				err := m.scaleConnectionsToSubscriptions(t.Context(), ws, append(subscription.List{held}, incoming...))
+				require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must report the refused subscription")
+				for _, s := range incoming {
+					if slices.Contains(refused, s) {
+						assert.Nilf(t, ws.subscriptions.Get(s), "refused %s should not be stored", s.Channel)
+						assert.ErrorContainsf(t, err, s.Channel, "scaleConnectionsToSubscriptions should report refused %s", s.Channel)
+					} else {
+						assert.Samef(t, s, ws.subscriptions.Get(s), "%s should be subscribed despite the refused subscription", s.Channel)
+					}
+				}
+				conns := m.snapshotManagedConnections(ws)
+				loads := make([]int, 0, len(conns))
+				for _, conn := range conns {
+					loads = append(loads, conn.Subscriptions().Len())
+				}
+				assert.Equal(t, tc.loads, loads, "each connection should hold the subscriptions it took")
+			}
+		})
+	}
+
+	t.Run("Refused Subscription On A Weighted Setup", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		ws.setup.MaxSubscriptions = 10
+		ws.setup.SubscriptionWeight = topicLength
+		subs := topicSubscriptions(strings.Repeat("r", 10), strings.Repeat("a", 10), strings.Repeat("b", 10))
+		ws.setup.Subscriber = func(_ context.Context, c Connection, l subscription.List) error {
+			var errs error
+			for _, s := range l {
+				if s == subs[0] {
+					errs = common.AppendError(errs, fmt.Errorf("%w: %s", errSubscriptionRejected, s.Channel))
+					continue
+				}
+				errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, s))
+			}
+			return errs
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subs)
+		require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must report the refused subscription")
+		assert.Nil(t, ws.subscriptions.Get(subs[0]), "the refused subscription should not be stored")
+		assert.Equal(t, [][]string{{strings.Repeat("a", 10)}, {strings.Repeat("b", 10)}}, heldTopics(m, ws), "the connection a refused batch left empty should take the next batch")
+	})
+
+	// A flush whose context ends sends nothing more, to an existing connection or a new one
+	for _, tc := range []struct {
+		name string
+		held int
+		kept []int
+	}{
+		{name: "With Room On Two Existing Connections", held: 4, kept: []int{0, 2}},
+		{name: "With Only New Connections", held: 2, kept: []int{0, 1}},
+	} {
+		t.Run("Context Ending During A Subscribe "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, ws := setup(t, true)
+			held := make(subscription.List, tc.held)
+			for i := range held {
+				held[i] = &subscription.Subscription{Channel: fmt.Sprint("held-", i)}
+			}
+			require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, held), "scaleConnectionsToSubscriptions must not error")
+			kept := make(subscription.List, 0, len(tc.kept))
+			for _, i := range tc.kept {
+				kept = append(kept, held[i])
+			}
+			require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, kept), "scaleConnectionsToSubscriptions must not error")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var subscribes, tracks int
+			ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
+				subscribes++
+				cancel()
+				return errSubscriptionRejected
+			}
+			// Tracking can send requests of its own, so it stops with the context too
+			ws.setup.TrackOnExistingConnection = func(_ context.Context, _ Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+				tracks++
+				return subs, nil, nil
+			}
+			incoming := append(slices.Clone(kept), &subscription.Subscription{Channel: "A"}, &subscription.Subscription{Channel: "B"}, &subscription.Subscription{Channel: "C"}, &subscription.Subscription{Channel: "D"})
+			err := m.scaleConnectionsToSubscriptions(ctx, ws, incoming)
+			require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must report the subscribe that failed")
+			require.ErrorIs(t, err, context.Canceled, "scaleConnectionsToSubscriptions must report the context ending")
+			assert.Equal(t, 1, subscribes, "scaleConnectionsToSubscriptions should send nothing after the context ends")
+			assert.Equal(t, 2, tracks, "scaleConnectionsToSubscriptions should track nothing after the context ends")
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		tracked bool
+	}{
+		{name: "With A Batch Left To Send"},
+		{name: "Which Took The Last Batch", tracked: true},
+	} {
+		t.Run("Context Ending During Tracking "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, ws := setup(t, true)
+			var subscribes int
+			ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
+				subscribes++
+				return errSubscriptionRejected
+			}
+			a := &subscription.Subscription{Channel: "A"}
+			require.ErrorIs(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{a}), errSubscriptionRejected, "scaleConnectionsToSubscriptions must leave a connection empty")
+			require.Len(t, m.snapshotManagedConnections(ws), 1, "scaleConnectionsToSubscriptions must leave one connection")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var tracks int
+			ws.setup.TrackOnExistingConnection = func(_ context.Context, _ Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+				tracks++
+				if tracks != 2 {
+					return subs, nil, nil
+				}
+				cancel()
+				if tc.tracked {
+					return nil, subs, nil
+				}
+				return subs, nil, nil
+			}
+			subscribes = 0
+			err := m.scaleConnectionsToSubscriptions(ctx, ws, subscription.List{a, {Channel: "B"}, {Channel: "C"}, {Channel: "D"}})
+			require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must report the subscribe that failed")
+			require.ErrorIs(t, err, context.Canceled, "scaleConnectionsToSubscriptions must report the context ending")
+			assert.Equal(t, 1, subscribes, "scaleConnectionsToSubscriptions should send nothing after the context ends")
+		})
+	}
+
+	t.Run("Connection Failure After A Refused Subscription", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		connect := ws.setup.Connector
+		var dials int
+		ws.setup.Connector = func(ctx context.Context, c Connection) error {
+			dials++
+			if dials > 1 {
+				return errDastardlyReason
+			}
+			return connect(ctx, c)
+		}
+		refused := &subscription.Subscription{Channel: "refused"}
+		ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+			var errs error
+			for _, s := range subs {
+				if s == refused {
+					errs = common.AppendError(errs, errSubscriptionRejected)
+					continue
+				}
+				errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, s))
+			}
+			return errs
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{refused, {Channel: "A"}, {Channel: "B"}, {Channel: "C"}})
+		require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must keep the earlier refusal")
+		require.ErrorIs(t, err, errDastardlyReason, "scaleConnectionsToSubscriptions must report the connection failure")
+		assert.Equal(t, 2, dials, "scaleConnectionsToSubscriptions should not dial again after a connection failure")
+	})
+
+	t.Run("Tracking Failure After A Refused Subscription", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		held := &subscription.Subscription{Channel: "held"}
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{held}), "scaleConnectionsToSubscriptions must not error")
+		var tracks int
+		ws.setup.TrackOnExistingConnection = func(_ context.Context, _ Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+			tracks++
+			if tracks > 1 {
+				return nil, nil, errDastardlyReason
+			}
+			return subs, nil, nil
+		}
+		ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
+			return errSubscriptionRejected
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{held, {Channel: "A"}, {Channel: "B"}, {Channel: "C"}})
+		require.ErrorIs(t, err, errSubscriptionRejected, "scaleConnectionsToSubscriptions must keep the earlier refusal")
+		require.ErrorIs(t, err, errDastardlyReason, "scaleConnectionsToSubscriptions must report the tracking failure")
+		assert.Len(t, m.snapshotManagedConnections(ws), 1, "scaleConnectionsToSubscriptions should open no connection after a tracking failure")
+	})
+
+	t.Run("Connection Failure Stops Later Connections", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.MaxSubscriptionsPerConnection = 1
+		var dials int
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				Connector: func(context.Context, Connection) error {
+					dials++
+					return errDastardlyReason
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{{Channel: "A"}, {Channel: "B"}, {Channel: "C"}})
+		require.ErrorIs(t, err, common.ErrFatal, "scaleConnectionsToSubscriptions must return a connection failure as fatal")
+		require.ErrorIs(t, err, errDastardlyReason, "scaleConnectionsToSubscriptions must keep the connection failure's cause")
+		assert.Equal(t, 1, dials, "scaleConnectionsToSubscriptions should not dial again after a connection failure")
+	})
+
+	t.Run("Stale Connection Shutdown Error", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.connections = make(map[Connection]*websocket)
+		conn := &fakeConnection{subscriptions: subscription.NewStore(), shutdownErr: errDastardlyReason}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore(), connections: []Connection{conn}}
+		m.connections[conn] = ws
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, nil), "scaleConnectionsToSubscriptions must not fail because a stale connection fails to shut down")
+		assert.True(t, conn.shutdownCalled, "scaleConnectionsToSubscriptions should shut the stale connection down")
+		assert.Empty(t, ws.connections, "scaleConnectionsToSubscriptions should drop the stale connection")
 	})
 
 	t.Run("Track On Existing Connection Prevents New Connection", func(t *testing.T) {
@@ -2042,6 +2984,15 @@ func TestUnsubscribeFromConnection(t *testing.T) {
 
 	assert.Len(t, remaining, 1)
 	assert.Equal(t, "sub2", remaining[0].Channel)
+
+	managed, conn := newManagedSubscriptionTestManager(t)
+	dropped := &subscription.Subscription{Channel: "dropped"}
+	require.NoError(t, managed.SubscribeToChannels(t.Context(), conn, subscription.List{dropped}), "SubscribeToChannels must not error")
+	managed.connections[conn].setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+		return common.AppendError(managed.RemoveSubscriptions(c, subs...), c.Subscriptions().Remove(subs[0]))
+	}
+	_, err = managed.unsubscribeFromConnection(t.Context(), conn, subscription.List{dropped})
+	require.ErrorIs(t, err, subscription.ErrNotFound, "unsubscribeFromConnection must report a connection record the unsubscriber already dropped")
 }
 
 func TestSubscribeToConnection(t *testing.T) {
@@ -2182,6 +3133,226 @@ func TestSubscribeToConnection(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("weighted connection subscription limit", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		store := subscription.NewStore()
+		require.NoError(t, store.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
+		conn := &fakeConnection{subscriptions: store}
+		m.trackConnection(conn, ws)
+		other := &fakeConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, other.subscriptions.Add(&subscription.Subscription{Channel: "held elsewhere", QualifiedChannel: "zz"}), "Add must not error")
+		m.trackConnection(other, ws)
+
+		// The connection holds 4 of its 10: the alias shares that topic, the third topic is another connection's and the
+		// fourth would take it past its limit, which the fifth fills
+		subs := append(subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, topicSubscriptions("bbbb", "zz", "ccc", "dd")...)
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error within the weighted limit")
+		assert.Equal(t, subs[2:4], remaining, "should return a topic another connection holds and one past the weighted limit")
+		assert.Equal(t, []subscription.List{{subs[0], subs[1], subs[4]}}, subscribed, "should send the subscriptions sharing a held topic or fitting the weighted limit")
+		assert.Equal(t, 4, store.Len(), "store should record the subscriptions sent")
+
+		sharing := &subscription.Subscription{Channel: "alias too", QualifiedChannel: "aaaa"}
+		remaining, err = m.subscribeToConnection(t.Context(), conn, subscription.List{subs[3], sharing})
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs[3:4], remaining, "should return a topic past the weighted limit of a full connection")
+		require.Len(t, subscribed, 2, "must call the subscriber for a topic a full connection holds")
+		assert.Equal(t, subscription.List{sharing}, subscribed[1], "should send a subscription sharing a topic a full connection holds")
+
+		remaining, err = m.subscribeToConnection(t.Context(), conn, subs[3:4])
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs[3:4], remaining, "should return every subscription when nothing fits the weighted limit")
+		assert.Len(t, subscribed, 2, "should not call the subscriber when nothing fits the weighted limit")
+	})
+
+	t.Run("weighted connection subscription too heavy for any connection", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		subs := topicSubscriptions("ee", strings.Repeat("x", 11), "f")
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error on a subscription too heavy for any connection")
+		assert.Equal(t, subs[1:2], remaining, "should return a subscription too heavy for any connection")
+		assert.Equal(t, []subscription.List{{subs[0], subs[2]}}, subscribed, "should send the subscriptions either side of one too heavy for any connection")
+		assert.Equal(t, 2, conn.subscriptions.Len(), "store should record the subscriptions sent")
+	})
+
+	t.Run("weighted connection filled by a subscription still resubscribing", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		var subscribed []subscription.List
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				MaxSubscriptions:   10,
+				SubscriptionWeight: topicLength,
+				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+					subscribed = append(subscribed, s)
+					return nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+		}
+		resubscribing := &subscription.Subscription{Channel: "resubscribing", QualifiedChannel: "aaaaaa"}
+		require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		for _, s := range []*subscription.Subscription{resubscribing, {Channel: "held", QualifiedChannel: "bbbb"}} {
+			require.NoError(t, conn.subscriptions.Add(s), "Add must not error")
+		}
+		m.trackConnection(conn, ws)
+
+		subs := topicSubscriptions("cc")
+		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
+		assert.Equal(t, subs, remaining, "should return a topic past the weighted limit of a connection a resubscribing subscription helps fill")
+		assert.Empty(t, subscribed, "should not call the subscriber when nothing fits the weighted limit")
+	})
+
+	t.Run("weighted connection beside another weighted setup", func(t *testing.T) {
+		t.Parallel()
+		subscribed := func(subs ...*subscription.Subscription) subscription.List {
+			for _, s := range subs {
+				require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+			}
+			return subs
+		}
+		linear := func(channel string, a asset.Item, pair currency.Pair) *subscription.Subscription {
+			topic := "tickers."
+			if channel == "orderbook" {
+				topic = "orderbook.1."
+			}
+			return &subscription.Subscription{Channel: channel, Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: topic + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+		}
+		usdt, usdc := asset.USDTMarginedFutures, asset.USDCMarginedFutures
+		ethUSDT, btcUSDC, ethUSDC, solUSDC := currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDC), currency.NewPair(currency.SOL, currency.USDC)
+		byTicker := weightsByChannel(map[string]int{"ticker": 1})
+		for _, tc := range []struct {
+			name                                     string
+			limit, otherLimit                        int
+			weight                                   func(*subscription.Subscription) int
+			otherURL                                 string
+			otherFilter                              asset.Item
+			otherFirst, full                         bool
+			other, otherSibling, held, sibling, subs subscription.List
+			managerHeld                              subscription.List
+		}{
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding its limit's worth, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding its limit's worth, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker on an empty connection of a setup holding nothing else beside a setup on its URL holding its limit's worth, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker on an empty connection of a setup holding nothing else beside a setup on its URL holding its limit's worth, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "an order book filling an empty connection beside a setup on its URL with room left holding a ticker, registered after it", limit: 19, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("orderbook", usdc, btcUSDC)}},
+			{name: "an order book filling an empty connection beside a setup on its URL with room left holding a ticker, registered before it", limit: 19, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("orderbook", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding a ticker on each of two connections, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding a ticker on each of two connections, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another URL holding its limit's worth, registered after it", limit: 30, otherURL: "wss://other.example/public", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another URL holding its limit's worth, registered before it", limit: 30, otherURL: "wss://other.example/public", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL with a lower limit holding a ticker, registered after it", limit: 30, otherLimit: 29, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL with a lower limit holding a ticker, registered before it", limit: 30, otherLimit: 29, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection of a setup weighing each ticker as one beside a setup on its URL weighing topics by length, registered after it", limit: 2, otherLimit: 30, weight: byTicker, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection of a setup weighing each ticker as one beside a setup on its URL weighing topics by length, registered before it", limit: 2, otherLimit: 30, weight: byTicker, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection while the manager's own store holds its limit's worth", limit: 30, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))},
+			{name: "a ticker on an empty connection of a setup holding nothing else while the manager's own store holds its limit's worth", limit: 30, subs: subscription.List{linear("ticker", usdc, btcUSDC)}, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))},
+			{name: "a ticker filling an occupied connection beside a setup on another path of its URL's host holding its limit's worth, registered after it", limit: 30, otherURL: "wss://shared.example/spot", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another path of its URL's host holding its limit's worth, registered before it", limit: 30, otherURL: "wss://shared.example/spot", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection whose topic a spot setup on another path of its URL's host holds, registered after it", limit: 30, otherURL: "wss://shared.example/spot", otherFilter: asset.Spot, otherFirst: true, other: subscribed(linear("ticker", asset.Spot, btcUSDC)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection whose topic a spot setup on another path of its URL's host holds, registered before it", limit: 30, otherURL: "wss://shared.example/spot", otherFilter: asset.Spot, other: subscribed(linear("ticker", asset.Spot, btcUSDC)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker past the limit of a connection its setup fills beside a setup on its URL with a higher limit, registered after it", limit: 15, otherLimit: 30, otherFirst: true, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, full: true},
+			{name: "a ticker past the limit of a connection its setup fills beside a setup on its URL with a higher limit, registered before it", limit: 15, otherLimit: 30, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, full: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.useMultiConnectionManagement = true
+				var sent []subscription.List
+				newSetup := func(url string, filter asset.Item, limit int, weight func(*subscription.Subscription) int) *websocket {
+					return &websocket{
+						setup: &ConnectionSetup{
+							URL:                url,
+							MessageFilter:      filter,
+							MaxSubscriptions:   limit,
+							SubscriptionWeight: weight,
+							Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+								sent = append(sent, s)
+								return nil
+							},
+						},
+						subscriptions: subscription.NewStore(),
+					}
+				}
+				weight := tc.weight
+				if weight == nil {
+					weight = topicLength
+				}
+				ws, other := newSetup("wss://shared.example/public", usdc, tc.limit, weight), newSetup(cmp.Or(tc.otherURL, "wss://shared.example/public"), cmp.Or(tc.otherFilter, usdt), cmp.Or(tc.otherLimit, tc.limit), topicLength)
+				m.connectionManager = []*websocket{ws, other}
+				if tc.otherFirst {
+					m.connectionManager = []*websocket{other, ws}
+				}
+				track := func(setup *websocket, subs subscription.List) *fakeConnection {
+					c := &fakeConnection{subscriptions: subscription.NewStore()}
+					m.trackConnection(c, setup)
+					for _, s := range subs {
+						require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+						require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+					}
+					return c
+				}
+				track(other, tc.other)
+				if tc.otherSibling != nil {
+					track(other, tc.otherSibling)
+				}
+				conn := track(ws, tc.held)
+				if tc.sibling != nil {
+					track(ws, tc.sibling)
+				}
+				if tc.managerHeld != nil {
+					require.NoError(t, m.AddSubscriptions(nil, tc.managerHeld...), "AddSubscriptions must not error")
+				}
+
+				remaining, err := m.subscribeToConnection(t.Context(), conn, tc.subs)
+				require.NoError(t, err, "subscribeToConnection must not error within the connection's weighted limit")
+				if tc.full {
+					assert.Equal(t, tc.subs, remaining, "should return subscriptions past the limit of the connection's own setup")
+					assert.Empty(t, sent, "should not send subscriptions past the limit of the connection's own setup")
+					assert.Equal(t, len(tc.held), conn.subscriptions.Len(), "store should record nothing past the limit of the connection's own setup")
+					return
+				}
+				assert.Empty(t, remaining, "should return nothing when the subscriptions fit the connection's weighted limit")
+				assert.Equal(t, []subscription.List{tc.subs}, sent, "should send subscriptions within the limit and by the weight of the connection's own setup, whatever its other connection and another setup hold")
+				assert.Equal(t, len(tc.held)+len(tc.subs), conn.subscriptions.Len(), "store should record the subscriptions sent")
+			})
+		}
+	})
 }
 
 var errSubscriptionRejected = errors.New("subscription rejected")
@@ -2219,6 +3390,20 @@ func partialUnsubscriber(m *Manager) func(context.Context, Connection, subscript
 	}
 }
 
+func TestEmptyConnection(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	ws := &websocket{}
+	assert.Nil(t, m.emptyConnection(ws), "emptyConnection should return nothing when there are no connections")
+	holding := &fakeConnection{subscriptions: subscription.NewStore()}
+	require.NoError(t, holding.subscriptions.Add(&subscription.Subscription{Channel: "held"}), "Add must not error")
+	m.trackConnection(holding, ws)
+	assert.Nil(t, m.emptyConnection(ws), "emptyConnection should return nothing when each connection holds subscriptions")
+	empty := &fakeConnection{subscriptions: subscription.NewStore()}
+	m.trackConnection(empty, ws)
+	assert.Same(t, empty, m.emptyConnection(ws), "emptyConnection should return the connection holding no subscriptions")
+}
+
 func TestSubscribeToConnectionRecordsPartialSubscriptions(t *testing.T) {
 	t.Parallel()
 
@@ -2234,7 +3419,7 @@ func TestSubscribeToConnectionRecordsPartialSubscriptions(t *testing.T) {
 		rejected := &subscription.Subscription{Channel: "rejected"}
 		remaining, err := m.subscribeToConnection(t.Context(), conn, subscription.List{accepted, rejected})
 		require.ErrorIs(t, err, errSubscriptionRejected, "subscribeToConnection must return the subscriber error")
-		assert.Nil(t, remaining, "remaining should be nil on error")
+		assert.Empty(t, remaining, "remaining should hold only what was not attempted")
 		require.NotNil(t, ws.subscriptions.Get(accepted), "accepted subscription must be in the websocket store")
 		assert.NotNil(t, conn.subscriptions.Get(accepted), "accepted subscription should be recorded against the connection")
 		assert.Nil(t, conn.subscriptions.Get(rejected), "rejected subscription should not be recorded against the connection")
@@ -2520,4 +3705,447 @@ func TestCreateConnectAndSubscribeRecordsEquivalentSubscriptions(t *testing.T) {
 	require.NoError(t, mgr.createConnectAndSubscribe(t.Context(), ws, subs), "createConnectAndSubscribe must succeed when the subscriber registers copies")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
 	assert.Equal(t, len(subs), ws.connections[0].Subscriptions().Len(), "connection store should record the copies the subscriber registered")
+}
+
+// topicTestKey matches a subscription with the same channel and wire topic, as an exchange keying its subscriptions by
+// topic does, so a store can hold subscriptions alike in every field the default key compares
+type topicTestKey struct {
+	*subscription.Subscription
+}
+
+// Match returns whether eachKey has k's channel and wire topic
+func (k topicTestKey) Match(eachKey subscription.MatchableKey) bool {
+	s := eachKey.GetSubscription()
+	return s != nil && s.Channel == k.Channel && s.QualifiedChannel == k.QualifiedChannel
+}
+
+// GetSubscription returns the subscription k keys
+func (k topicTestKey) GetSubscription() *subscription.Subscription {
+	return k.Subscription
+}
+
+// String returns k's channel and wire topic
+func (k topicTestKey) String() string {
+	return k.Channel + " " + k.QualifiedChannel
+}
+
+// repeatTestSubscriptions returns subscriptions by letter for naming one twice among others: b differs from a only in
+// depth and c shares a's wire topic, so taking each once by a key ignoring depth drops one of them, and d and e, keyed
+// by topic as two contracts' orderbooks can be, differ only in their topics, so taking each once by the default key
+// drops one of them
+func repeatTestSubscriptions() map[rune]*subscription.Subscription {
+	subs := map[rune]*subscription.Subscription{
+		'a': {Channel: "a", QualifiedChannel: "t", Levels: 25},
+		'b': {Channel: "a", QualifiedChannel: "t", Levels: 50},
+		'c': {Channel: "c", QualifiedChannel: "t"},
+		'd': {Channel: "d", QualifiedChannel: "t1"},
+		'e': {Channel: "d", QualifiedChannel: "t2"},
+		'z': {Channel: "z"},
+	}
+	for _, l := range "de" {
+		subs[l].SetKey(topicTestKey{subs[l]})
+	}
+	return subs
+}
+
+// repeatTestCauses returns which of ErrDuplicate, ErrInStateAlready, ErrNotFound, ErrSubscriptionFailure and
+// errSubscriptionRejected err wraps, in that order
+func repeatTestCauses(err error) []error {
+	var causes []error
+	for _, cause := range []error{subscription.ErrDuplicate, subscription.ErrInStateAlready, subscription.ErrNotFound, ErrSubscriptionFailure, errSubscriptionRejected} {
+		if errors.Is(err, cause) {
+			causes = append(causes, cause)
+		}
+	}
+	return causes
+}
+
+// repeatTestErrorCount returns how many errors err joins, counting an error wrapping one other as that one, so an error
+// wrapped for context counts as itself
+func repeatTestErrorCount(err error) int {
+	switch e := err.(type) {
+	case nil:
+		return 0
+	case interface{ Unwrap() []error }:
+		var count int
+		for _, joined := range e.Unwrap() {
+			count += repeatTestErrorCount(joined)
+		}
+		return count
+	case interface{ Unwrap() error }:
+		if wrapped := e.Unwrap(); wrapped != nil {
+			return repeatTestErrorCount(wrapped)
+		}
+	}
+	return 1
+}
+
+func TestSubscribeToChannels(t *testing.T) {
+	t.Parallel()
+
+	t.Run("UnmanagedConnection", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+		m.Subscriber = currySimpleSub(m)
+		sub := &subscription.Subscription{Channel: "unmanaged"}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), nil, subscription.List{sub}), "SubscribeToChannels must not error")
+		assert.Same(t, sub, m.GetSubscription(sub), "SubscribeToChannels should subscribe through the global subscriber")
+	})
+
+	t.Run("ManagedConnectionRecordsSubscriptions", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		subs := subscription.List{{Channel: "a"}, {Channel: "b"}}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subs), "SubscribeToChannels must not error")
+		assert.ElementsMatch(t, subs, conn.Subscriptions().List(), "SubscribeToChannels should record the subscriptions against the connection")
+		missing, err := m.unsubscribeFromConnection(t.Context(), conn, subs)
+		require.NoError(t, err, "unsubscribeFromConnection must not error")
+		assert.Empty(t, missing, "a flush should find every subscription made with SubscribeToChannels on the connection")
+		assert.Empty(t, m.GetSubscriptions(), "a flush should unsubscribe every subscription made with SubscribeToChannels")
+	})
+
+	t.Run("ManagedConnectionRecordsWhatTheSubscriberAdded", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		m.connections[conn].setup.Subscriber = partialSubscriber(m)
+		subs := subscription.List{{Channel: "accepted"}, {Channel: "rejected"}}
+		err := m.SubscribeToChannels(t.Context(), conn, subs)
+		require.ErrorIs(t, err, errSubscriptionRejected, "SubscribeToChannels must return the subscriber's error")
+		assert.Equal(t, subs[:1], conn.Subscriptions().List(), "SubscribeToChannels should record the subscription the subscriber added before failing")
+	})
+
+	t.Run("ManagedConnectionWithoutStore", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManagerWithStore(t, nil)
+		err := m.SubscribeToChannels(t.Context(), conn, subscription.List{{Channel: "a"}})
+		require.ErrorIs(t, err, common.ErrNilPointer, "SubscribeToChannels must error without the manager's store")
+		assert.Zero(t, conn.Subscriptions().Len(), "SubscribeToChannels should record nothing when it cannot subscribe")
+	})
+
+	t.Run("ManagedConnectionAlreadyRecorded", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		sub := &subscription.Subscription{Channel: "a"}
+		require.NoError(t, conn.Subscriptions().Add(sub), "Add must not error")
+		err := m.SubscribeToChannels(t.Context(), conn, subscription.List{sub})
+		require.ErrorIs(t, err, subscription.ErrDuplicate, "SubscribeToChannels must report a subscription the connection already records")
+		assert.Same(t, sub, m.GetSubscription(sub), "SubscribeToChannels should still subscribe")
+	})
+
+	t.Run("ManagedConnectionRecordsASubscriptionNamedTwiceOnce", func(t *testing.T) {
+		t.Parallel()
+		for _, names := range []struct {
+			name    string
+			letters string
+		}{
+			{name: "itself next to it", letters: "aabcde"},
+			{name: "itself after the others", letters: "abcdea"},
+			{name: "a copy next to it", letters: "aAbcde"},
+			{name: "a copy after the others", letters: "abcdeA"},
+		} {
+			for _, tc := range []struct {
+				name      string
+				subscribe func(m *Manager, c Connection, subs subscription.List) error
+				err       error
+				adds      []error
+				keepsCopy bool
+			}{
+				{
+					name: "a subscriber adding each as named",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(c, subs...)
+					},
+					err: subscription.ErrDuplicate,
+				},
+				{
+					// A copy added in place of the subscription it copies is the one the manager holds, and so the one to record
+					name: "a subscriber rejecting the first and adding the rest",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(m.AddSuccessfulSubscriptions(c, subs[1:]...), fmt.Errorf("%w: %s", errSubscriptionRejected, subs[0]))
+					},
+					err:       errSubscriptionRejected,
+					keepsCopy: true,
+				},
+				{
+					// Recording each subscription as named then fails for the repeat, which the call reports
+					name: "a subscriber adding each once and accepting the call",
+					subscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						for _, s := range subs {
+							if m.subscriptionStore(c).Get(s) != nil {
+								continue
+							}
+							if err := m.AddSuccessfulSubscriptions(c, s); err != nil {
+								return err
+							}
+						}
+						return nil
+					},
+					err:  subscription.ErrDuplicate,
+					adds: []error{subscription.ErrDuplicate},
+				},
+			} {
+				t.Run(names.name+" with "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					m, conn := newManagedSubscriptionTestManager(t)
+					subs := repeatTestSubscriptions()
+					require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{subs['z']}), "SubscribeToChannels must not error")
+					subs['A'] = subs['a'].Clone()
+					named := make(subscription.List, 0, len(names.letters))
+					for _, l := range names.letters {
+						named = append(named, subs[l])
+					}
+					want := slices.Clone(named)
+					var received subscription.List
+					var count int
+					var causes []error
+					m.connections[conn].setup.Subscriber = func(_ context.Context, c Connection, l subscription.List) error {
+						received = slices.Clone(l)
+						err := tc.subscribe(m, c, l)
+						count, causes = repeatTestErrorCount(err), repeatTestCauses(err)
+						return err
+					}
+					err := m.SubscribeToChannels(t.Context(), conn, named)
+					assert.True(t, slices.Equal(want, received), "SubscribeToChannels should give the subscriber the subscriptions as named")
+					assert.ErrorIs(t, err, tc.err, "SubscribeToChannels should return the expected error")
+					assert.Equal(t, append(causes, tc.adds...), repeatTestCauses(err), "SubscribeToChannels should keep the subscriber's causes and add only the expected ones")
+					assert.Equal(t, count+len(tc.adds), repeatTestErrorCount(err), "SubscribeToChannels should add only the expected errors to the subscriber's")
+					held := "abcdez"
+					if tc.keepsCopy && slices.Contains([]rune(names.letters), 'A') {
+						held = "Abcdez"
+					}
+					for _, l := range held {
+						assert.Samef(t, subs[l], m.GetSubscription(subs[l]), "the subscriber should add %c to the manager's store", l)
+						assert.Samef(t, subs[l], conn.Subscriptions().Get(subs[l]), "SubscribeToChannels should record %c in the connection's store", l)
+					}
+					assert.Len(t, m.GetSubscriptions(), len(held), "the subscriber should add nothing else to the manager's store")
+					assert.Equal(t, len(held), conn.Subscriptions().Len(), "SubscribeToChannels should record nothing else in the connection's store")
+				})
+			}
+		}
+	})
+}
+
+func TestSubscribeChannels(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+	sub := &subscription.Subscription{Channel: "a"}
+	require.ErrorIs(t, m.subscribeChannels(t.Context(), nil, subscription.List{nil}), common.ErrNilPointer, "subscribeChannels must reject a nil subscription")
+	m.Subscriber = nil
+	require.ErrorIs(t, m.subscribeChannels(t.Context(), nil, subscription.List{sub}), common.ErrNilPointer, "subscribeChannels must error without a subscriber")
+	m.Subscriber = func(subscription.List) error { return errDastardlyReason }
+	err := m.subscribeChannels(t.Context(), nil, subscription.List{sub})
+	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscribeChannels must report a subscription failure")
+	require.ErrorIs(t, err, errDastardlyReason, "subscribeChannels must wrap the subscriber's error")
+	m.Subscriber = currySimpleSub(m)
+	require.NoError(t, m.subscribeChannels(t.Context(), nil, subscription.List{sub}), "subscribeChannels must not error")
+	require.ErrorIs(t, m.subscribeChannels(t.Context(), nil, subscription.List{sub}), subscription.ErrDuplicate, "subscribeChannels must refuse a subscription the manager already stores")
+
+	managed, conn := newManagedSubscriptionTestManager(t)
+	managedSub := &subscription.Subscription{Channel: "managed"}
+	require.NoError(t, managed.subscribeChannels(t.Context(), conn, subscription.List{managedSub}), "subscribeChannels must not error on a managed connection")
+	assert.Same(t, managedSub, managed.GetSubscription(managedSub), "subscribeChannels should subscribe through the connection's subscriber")
+	assert.Zero(t, conn.Subscriptions().Len(), "subscribeChannels should leave the connection's store to its caller")
+}
+
+func TestUnsubscribeChannels(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ManagedConnectionDropsSubscriptions", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		subs := subscription.List{{Channel: "a"}, {Channel: "b"}}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subs), "SubscribeToChannels must not error")
+		require.NoError(t, m.UnsubscribeChannels(t.Context(), conn, subs[:1]), "UnsubscribeChannels must not error")
+		assert.Equal(t, subs[1:], conn.Subscriptions().List(), "UnsubscribeChannels should drop the subscription from the connection's store")
+		assert.Equal(t, subs[1:], m.GetSubscriptions(), "UnsubscribeChannels should unsubscribe the subscription")
+	})
+
+	t.Run("ManagedConnectionReleasesWhatTheUnsubscriberRemoved", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		subs := subscription.List{{Channel: "removed"}, {Channel: "kept"}}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subs), "SubscribeToChannels must not error")
+		m.connections[conn].setup.Unsubscriber = partialUnsubscriber(m)
+		err := m.UnsubscribeChannels(t.Context(), conn, subs)
+		require.ErrorIs(t, err, errSubscriptionRejected, "UnsubscribeChannels must return the unsubscriber's error")
+		assert.Equal(t, subs[1:], conn.Subscriptions().List(), "UnsubscribeChannels should drop only what the unsubscriber removed from the connection's store")
+	})
+
+	t.Run("ManagedConnectionDropsASubscriptionNamedTwiceOnce", func(t *testing.T) {
+		t.Parallel()
+		removeEachOnce := func(m *Manager, c Connection, subs subscription.List) error {
+			return m.RemoveSubscriptions(c, slices.DeleteFunc(m.subscriptionStore(c).Contained(subs), make(common.Seen[*subscription.Subscription]).CheckAndRecord)...)
+		}
+		for _, names := range []struct {
+			name    string
+			letters string
+		}{
+			{name: "a copy next to it", letters: "aAbcde"},
+			{name: "a copy between the others", letters: "abAcde"},
+			{name: "a copy after the others", letters: "abcdeA"},
+			{name: "itself next to it", letters: "aabcde"},
+			{name: "itself after the others", letters: "abcdea"},
+		} {
+			for _, tc := range []struct {
+				name        string
+				unsubscribe func(m *Manager, c Connection, subs subscription.List) error
+				err         error
+				kept        string
+			}{
+				{
+					name: "an unsubscriber removing each as named",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return m.RemoveSubscriptions(c, subs...)
+					},
+					err:  subscription.ErrNotFound,
+					kept: "z",
+				},
+				{name: "an unsubscriber removing each once", unsubscribe: removeEachOnce, kept: "z"},
+				{
+					name: "an unsubscriber removing each once and rejecting the call",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(removeEachOnce(m, c, subs), errSubscriptionRejected)
+					},
+					err:  errSubscriptionRejected,
+					kept: "z",
+				},
+				{
+					name: "an unsubscriber removing the first twice and rejecting the rest",
+					unsubscribe: func(m *Manager, c Connection, subs subscription.List) error {
+						return common.AppendError(m.RemoveSubscriptions(c, subs[0], subs[0]), fmt.Errorf("%w: %s", errSubscriptionRejected, subs[1:]))
+					},
+					err:  errSubscriptionRejected,
+					kept: "bcdez",
+				},
+			} {
+				t.Run(names.name+" with "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					m, conn := newManagedSubscriptionTestManager(t)
+					held := repeatTestSubscriptions()
+					require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{held['a'], held['b'], held['c'], held['d'], held['e'], held['z']}), "SubscribeToChannels must not error")
+					held['A'] = held['a'].Clone()
+					channels := make(subscription.List, 0, len(names.letters))
+					for _, l := range names.letters {
+						channels = append(channels, held[l])
+					}
+					want := slices.Clone(channels)
+					var received subscription.List
+					var count int
+					var causes []error
+					m.connections[conn].setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+						received = slices.Clone(subs)
+						err := tc.unsubscribe(m, c, subs)
+						count, causes = repeatTestErrorCount(err), repeatTestCauses(err)
+						return err
+					}
+					err := m.UnsubscribeChannels(t.Context(), conn, channels)
+					assert.True(t, slices.Equal(want, received), "UnsubscribeChannels should give the unsubscriber the channels as named")
+					if tc.err == nil {
+						assert.NoError(t, err, "UnsubscribeChannels should not error when the unsubscriber does not")
+					} else {
+						assert.ErrorIs(t, err, tc.err, "UnsubscribeChannels should return the unsubscriber's error")
+					}
+					assert.Equal(t, causes, repeatTestCauses(err), "UnsubscribeChannels should keep the unsubscriber's causes and add none")
+					assert.Equal(t, count, repeatTestErrorCount(err), "UnsubscribeChannels should add no error to the unsubscriber's")
+					for _, l := range tc.kept {
+						assert.Samef(t, held[l], m.GetSubscription(held[l]), "the unsubscriber should leave %c in the manager's store", l)
+						assert.Samef(t, held[l], conn.Subscriptions().Get(held[l]), "UnsubscribeChannels should leave %c in the connection's store", l)
+					}
+					assert.Len(t, m.GetSubscriptions(), len(tc.kept), "the unsubscriber should remove the rest from the manager's store")
+					assert.Equal(t, len(tc.kept), conn.Subscriptions().Len(), "UnsubscribeChannels should drop the rest from the connection's store")
+				})
+			}
+		}
+	})
+
+	t.Run("unsubscribeChannelsNeedsAManagedConnection", func(t *testing.T) {
+		t.Parallel()
+		m, _ := newManagedSubscriptionTestManager(t)
+		subs := subscription.List{{Channel: "a"}}
+		require.ErrorIs(t, m.unsubscribeChannels(t.Context(), nil, subs), common.ErrNilPointer, "unsubscribeChannels must refuse a nil connection")
+		require.ErrorIs(t, m.unsubscribeChannels(t.Context(), &connection{URL: "wss://unknown.test/ws"}, subs), errConnectionNotFound, "unsubscribeChannels must refuse a connection the manager does not manage")
+	})
+
+	t.Run("unsubscribeChannelsLeavesConnectionStore", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		sub := &subscription.Subscription{Channel: "a"}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{sub}), "SubscribeToChannels must not error")
+		require.NoError(t, m.unsubscribeChannels(t.Context(), conn, subscription.List{sub}), "unsubscribeChannels must not error")
+		assert.Empty(t, m.GetSubscriptions(), "unsubscribeChannels should unsubscribe through the connection's unsubscriber")
+		assert.Equal(t, subscription.List{sub}, conn.Subscriptions().List(), "unsubscribeChannels should leave the connection's store to its caller")
+	})
+}
+
+func TestFlushChannelsFlushesEveryConnection(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	m.exchangeName = "test"
+	m.useMultiConnectionManagement = true
+	m.features.Subscribe = true
+	m.features.Unsubscribe = true
+	m.trafficTimeout = time.Minute
+	m.setEnabled(true)
+
+	srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+	}))
+	t.Cleanup(func() { cleanupManagerMonitors(t, m) })
+
+	var mu sync.Mutex
+	generated := map[string]subscription.List{
+		"failing":   {{Channel: "failing-1"}},
+		"working":   {{Channel: "working-1"}},
+		"rejecting": {{Channel: "rejecting-1"}},
+	}
+	refusals := map[string]error{"failing": errDastardlyReason, "rejecting": errSubscriptionRejected}
+	refuse := false
+	for _, name := range []string{"failing", "working", "rejecting"} {
+		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+			URL: "ws" + srv.URL[len("http"):] + "/" + name,
+			Connector: func(ctx context.Context, conn Connection) error {
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return generated[name], nil
+			},
+			Subscriber: func(ctx context.Context, conn Connection, subs subscription.List) error {
+				mu.Lock()
+				refused := refuse
+				mu.Unlock()
+				if err := refusals[name]; refused && err != nil {
+					return err
+				}
+				return currySimpleSubConn(m)(ctx, conn, subs)
+			},
+			Unsubscriber: currySimpleUnsubConn(m),
+			Handler:      func(context.Context, Connection, []byte) error { return nil },
+		}), "SetupNewConnection must not error for %s", name)
+	}
+	require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+
+	mu.Lock()
+	refuse = true
+	generated["failing"] = subscription.List{{Channel: "failing-2"}}
+	generated["working"] = subscription.List{{Channel: "working-2"}}
+	generated["rejecting"] = subscription.List{{Channel: "rejecting-2"}}
+	mu.Unlock()
+	err := m.flushChannels(t.Context())
+	require.ErrorIs(t, err, errDastardlyReason, "flushChannels must report the first connection that failed")
+	require.ErrorIs(t, err, errSubscriptionRejected, "flushChannels must report every connection that failed")
+
+	require.Len(t, m.connectionManager, 3, "must have every connection setup")
+	working := m.connectionManager[1]
+	require.Equal(t, "working", working.setup.URL[len(working.setup.URL)-len("working"):], "the second setup must be the working one")
+	channels := make([]string, 0, working.subscriptions.Len())
+	for _, s := range working.subscriptions.List() {
+		channels = append(channels, s.Channel)
+	}
+	assert.Equal(t, []string{"working-2"}, channels, "flushChannels should flush the connections after one that fails")
 }

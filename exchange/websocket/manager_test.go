@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -9,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -1045,6 +1049,29 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.connections = nil
 	mgr.Wg.Wait()
 
+	// A subscriber that has already recorded the subscriptions on the connection's own store makes recording them there
+	// again fail
+	ws.subscriptions = subscription.NewStore()
+	ws.setup.Subscriber = func(_ context.Context, conn Connection, _ subscription.List) error {
+		for _, sub := range subs {
+			if err := ws.subscriptions.Add(sub); err != nil {
+				return err
+			}
+			if err := conn.Subscriptions().Add(sub); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	require.ErrorIs(t, err, ErrSubscriptionFailure, "a failure recording on the connection's store must return a subscription failure")
+	assert.ErrorIs(t, err, subscription.ErrDuplicate, "should wrap the connection store's error")
+	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+	require.NoError(t, ws.connections[0].Shutdown())
+	delete(mgr.connections, ws.connections[0])
+	ws.connections = nil
+	mgr.Wg.Wait()
+
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -1076,10 +1103,743 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
+
+	t.Run("weighted connection subscription limit", func(t *testing.T) {
+		t.Parallel()
+		weight := func(s *subscription.Subscription) int {
+			switch s.Channel {
+			case "huge":
+				return math.MaxInt
+			case "nearly huge":
+				return math.MaxInt - 1
+			}
+			return topicLength(s)
+		}
+		for _, tc := range []struct {
+			name   string
+			topics []string
+			subs   subscription.List
+			limit  int
+			err    error
+		}{
+			{name: "topics coming to the limit", topics: []string{"aaaa", "bbbbbb"}, err: errConnectionFault},
+			{name: "topics coming to one above the limit", topics: []string{"aaaa", "bbbbbbb"}, err: errSubscriptionsExceedsLimit},
+			{name: "a topic shared within the limit", topics: []string{"aaaaaa", "aaaaaa", "bbbb"}, err: errConnectionFault},
+			{name: "topics coming to a limit of the largest int", subs: subscription.List{{Channel: "nearly huge", QualifiedChannel: "u"}, {Channel: "light", QualifiedChannel: "w"}}, limit: math.MaxInt, err: errConnectionFault},
+			{name: "topics going past a limit of the largest int", subs: subscription.List{{Channel: "huge", QualifiedChannel: "u"}, {Channel: "light", QualifiedChannel: "w"}}, limit: math.MaxInt, err: errSubscriptionsExceedsLimit},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.useMultiConnectionManagement = true
+				ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+					MaxSubscriptions:   cmp.Or(tc.limit, 10),
+					SubscriptionWeight: weight,
+					Connector:          func(context.Context, Connection) error { return errConnectionFault },
+				}}
+				err := m.createConnectAndSubscribe(t.Context(), ws, append(topicSubscriptions(tc.topics...), tc.subs...))
+				require.ErrorIs(t, err, common.ErrFatal, "must return a fatal error from the limit or the connector")
+				assert.ErrorIs(t, err, tc.err, "should weigh each topic once against the connection limit before connecting")
+			})
+		}
+	})
 }
 
+func TestMaxSubscriptions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		managerLimit int
+		ws           *websocket
+		exp          int
+	}{
+		{name: "an unmanaged connection", managerLimit: 3, exp: 3},
+		{name: "a websocket without a setup", managerLimit: 3, ws: &websocket{}, exp: 3},
+		{name: "a setup without a limit", managerLimit: 3, ws: &websocket{setup: &ConnectionSetup{}}, exp: 3},
+		{name: "a negative setup limit", managerLimit: 3, ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: -1}}, exp: 3},
+		{name: "a setup limit below the manager's", managerLimit: 3, ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 2}}, exp: 2},
+		{name: "a setup limit above the manager's", managerLimit: 3, ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 5}}, exp: 5},
+		{name: "a setup limit without a manager limit", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 5}}, exp: 5},
+		{name: "no limit", ws: &websocket{setup: &ConnectionSetup{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &Manager{MaxSubscriptionsPerConnection: tc.managerLimit}
+			assert.Equalf(t, tc.exp, m.maxSubscriptions(tc.ws), "maxSubscriptions should return the limit applying to %s", tc.name)
+		})
+	}
+}
+
+// topicLength weighs a subscription by the length of its topic, as a venue limiting the length of a connection's topics
+// does
+func topicLength(s *subscription.Subscription) int {
+	return len(s.QualifiedChannel)
+}
+
+// weightsByChannel weighs each subscription by its channel's entry in weights
+func weightsByChannel(weights map[string]int) func(*subscription.Subscription) int {
+	return func(s *subscription.Subscription) int { return weights[s.Channel] }
+}
+
+// topicSubscriptions returns a subscription to each of topics, each on a channel naming its place so that those
+// sharing a topic differ
+func topicSubscriptions(topics ...string) subscription.List {
+	subs := make(subscription.List, len(topics))
+	for i, topic := range topics {
+		subs[i] = &subscription.Subscription{Channel: strconv.Itoa(i) + ":" + topic, QualifiedChannel: topic}
+	}
+	return subs
+}
+
+func TestWeighted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ws   *websocket
+		exp  bool
+	}{
+		{name: "an unmanaged connection"},
+		{name: "a websocket without a setup", ws: &websocket{}},
+		{name: "a setup without a subscription weight", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10}}},
+		{name: "a setup with a subscription weight", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}, exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, weighted(tc.ws), "weighted should say whether %s weighs its subscriptions", tc.name)
+		})
+	}
+}
+
+func TestNewConnectionLoad(t *testing.T) {
+	t.Parallel()
+	ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"a": 3, "a2": 3, "b": 5, "c": 2, "negative": -4, "huge": math.MaxInt})}}
+	emptyStore := &websocket{setup: ws.setup, subscriptions: subscription.NewStore()}
+	populatedStore := &websocket{setup: ws.setup, subscriptions: subscription.NewStore()}
+	for _, s := range []*subscription.Subscription{{Channel: "a"}, {Channel: "b", QualifiedChannel: "t"}} {
+		require.NoError(t, populatedStore.subscriptions.Add(s), "Add must not error")
+	}
+	for _, tc := range []struct {
+		name   string
+		ws     *websocket
+		subs   subscription.List
+		weight int
+		topics map[string]bool
+	}{
+		{name: "no subscriptions", topics: map[string]bool{}},
+		{
+			name:   "subscriptions sharing a topic weighed once by the first",
+			subs:   subscription.List{{Channel: "a", QualifiedChannel: "t"}, {Channel: "b", QualifiedChannel: "t"}, {Channel: "c", QualifiedChannel: "u"}},
+			weight: 5,
+			topics: map[string]bool{"t": true, "u": true},
+		},
+		{
+			name:   "subscriptions without a topic each weighed",
+			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic to one channel for different pairs each weighed",
+			subs:   subscription.List{{Channel: "a", Pairs: currency.Pairs{currency.NewBTCUSDT()}}, {Channel: "a", Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDT)}}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic each weighed beside an empty setup store",
+			ws:     emptyStore,
+			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "subscriptions without a topic each weighed beside a setup store holding one of them and a topic",
+			ws:     populatedStore,
+			subs:   subscription.List{{Channel: "a"}, {Channel: "a2"}},
+			weight: 6,
+			topics: map[string]bool{},
+		},
+		{
+			name:   "a weight below zero taking none",
+			subs:   subscription.List{{Channel: "negative", QualifiedChannel: "t"}, {Channel: "c", QualifiedChannel: "u"}},
+			weight: 2,
+			topics: map[string]bool{"t": true, "u": true},
+		},
+		{
+			name:   "topics differing only in case each weighed",
+			subs:   subscription.List{{Channel: "a", QualifiedChannel: "T"}, {Channel: "a2", QualifiedChannel: "t"}},
+			weight: 6,
+			topics: map[string]bool{"T": true, "t": true},
+		},
+		{
+			name:   "weights adding up past the largest int stopping there",
+			subs:   subscription.List{{Channel: "c", QualifiedChannel: "t"}, {Channel: "huge", QualifiedChannel: "u"}, {Channel: "a", QualifiedChannel: "v"}},
+			weight: math.MaxInt,
+			topics: map[string]bool{"t": true, "u": true, "v": true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			load := newConnectionLoad(cmp.Or(tc.ws, ws), tc.subs)
+			assert.Equal(t, tc.weight, load.weight, "newConnectionLoad should weigh each topic once")
+			assert.Equal(t, tc.topics, load.topics, "newConnectionLoad should record each topic")
+		})
+	}
+}
+
+func TestConnectionLoadHolds(t *testing.T) {
+	t.Parallel()
+	load := newConnectionLoad(&websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}, subscription.List{{Channel: "a", QualifiedChannel: "t"}, {Channel: "b"}})
+	for _, tc := range []struct {
+		name string
+		s    *subscription.Subscription
+		exp  bool
+	}{
+		{name: "a subscription sharing a held topic", s: &subscription.Subscription{Channel: "c", QualifiedChannel: "t"}, exp: true},
+		{name: "a subscription to another topic", s: &subscription.Subscription{Channel: "a", QualifiedChannel: "u"}},
+		{name: "a subscription without a topic beside another without one", s: &subscription.Subscription{Channel: "c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, load.holds(tc.s), "holds should say whether the load holds the topic of %s", tc.name)
+		})
+	}
+}
+
+func TestConnectionLoadAdds(t *testing.T) {
+	t.Parallel()
+	ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"a": 3, "b": 4, "negative": -2})}}
+	load := newConnectionLoad(ws, subscription.List{{Channel: "a", QualifiedChannel: "t"}})
+	for _, tc := range []struct {
+		name string
+		s    *subscription.Subscription
+		exp  int
+	}{
+		{name: "a subscription sharing a held topic", s: &subscription.Subscription{Channel: "b", QualifiedChannel: "t"}},
+		{name: "a subscription to another topic", s: &subscription.Subscription{Channel: "b", QualifiedChannel: "u"}, exp: 4},
+		{name: "a subscription without a topic", s: &subscription.Subscription{Channel: "b"}, exp: 4},
+		{name: "a weight below zero", s: &subscription.Subscription{Channel: "negative", QualifiedChannel: "u"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, load.adds(tc.s), "adds should return what %s adds to the load", tc.name)
+		})
+	}
+}
+
+func TestConnectionLoadAdd(t *testing.T) {
+	t.Parallel()
+	ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"a": 3, "b": 5, "c": 2, "c2": 2, "negative": -1, "huge": math.MaxInt})}}
+	load := newConnectionLoad(ws, nil)
+	for _, step := range []struct {
+		s          *subscription.Subscription
+		weight     int
+		topics     map[string]bool
+		overflowed bool
+	}{
+		{s: &subscription.Subscription{Channel: "a", QualifiedChannel: "t"}, weight: 3, topics: map[string]bool{"t": true}},
+		{s: &subscription.Subscription{Channel: "b", QualifiedChannel: "t"}, weight: 3, topics: map[string]bool{"t": true}},
+		{s: &subscription.Subscription{Channel: "c"}, weight: 5, topics: map[string]bool{"t": true}},
+		{s: &subscription.Subscription{Channel: "c2"}, weight: 7, topics: map[string]bool{"t": true}},
+		{s: &subscription.Subscription{Channel: "negative", QualifiedChannel: "u"}, weight: 7, topics: map[string]bool{"t": true, "u": true}},
+		{s: &subscription.Subscription{Channel: "huge", QualifiedChannel: "v"}, weight: math.MaxInt, topics: map[string]bool{"t": true, "u": true, "v": true}, overflowed: true},
+		{s: &subscription.Subscription{Channel: "a", QualifiedChannel: "w"}, weight: math.MaxInt, topics: map[string]bool{"t": true, "u": true, "v": true, "w": true}, overflowed: true},
+	} {
+		load.add(step.s)
+		assert.Equalf(t, step.weight, load.weight, "add should add the weight of %s once for its topic", step.s)
+		assert.Equalf(t, step.topics, load.topics, "add should record the topic of %s", step.s)
+		assert.Equalf(t, step.overflowed, load.overflowed, "add should record whether the weight of %s took the load past the largest int", step.s)
+	}
+}
+
+func TestConnectionLoadExceeds(t *testing.T) {
+	t.Parallel()
+	ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weightsByChannel(map[string]int{"light": 1, "nearly huge": math.MaxInt - 1, "huge": math.MaxInt})}}
+	for _, tc := range []struct {
+		name  string
+		subs  subscription.List
+		limit int
+		exp   bool
+	}{
+		{name: "a load below its limit", subs: subscription.List{{Channel: "light", QualifiedChannel: "a"}}, limit: 2},
+		{name: "a load at its limit", subs: subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}, limit: 2},
+		{name: "a load above its limit", subs: subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}, {Channel: "light", QualifiedChannel: "c"}}, limit: 2, exp: true},
+		{name: "a load coming to a limit of the largest int", subs: subscription.List{{Channel: "nearly huge", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}, limit: math.MaxInt},
+		{name: "a load going past a limit of the largest int", subs: subscription.List{{Channel: "huge", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}, limit: math.MaxInt, exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, newConnectionLoad(ws, tc.subs).exceeds(tc.limit), "exceeds should report whether the load takes more than its limit")
+		})
+	}
+}
+
+func TestSubscriptionsWeight(t *testing.T) {
+	t.Parallel()
+	shared := topicSubscriptions("aaaa", "aaaa", "bb")
+	for _, tc := range []struct {
+		name string
+		ws   *websocket
+		subs subscription.List
+		exp  int
+	}{
+		{name: "an unmanaged connection counting subscriptions", subs: shared, exp: 3},
+		{name: "a setup without a subscription weight counting subscriptions", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10}}, subs: shared, exp: 3},
+		{name: "a weighted setup weighing each topic once", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}, subs: shared, exp: 6},
+		{name: "a weighted setup with no subscriptions", ws: &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, subscriptionsWeight(tc.ws, tc.subs), "subscriptionsWeight should return what the subscriptions take of %s", tc.name)
+		})
+	}
+}
+
+func TestSubscriptionsExceed(t *testing.T) {
+	t.Parallel()
+	counted := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 2}}
+	byChannel := &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weightsByChannel(map[string]int{"light": 1, "nearly huge": math.MaxInt - 1, "huge": math.MaxInt})}}
+	shared := subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}
+	for _, tc := range []struct {
+		name  string
+		ws    *websocket
+		subs  subscription.List
+		limit int
+		exp   bool
+	}{
+		{name: "an unmanaged connection counting subscriptions sharing a topic", subs: shared, limit: 2, exp: true},
+		{name: "a setup without a subscription weight counting subscriptions at its limit", ws: counted, subs: shared[:2], limit: 2},
+		{name: "a setup without a subscription weight counting subscriptions sharing a topic", ws: counted, subs: shared, limit: 2, exp: true},
+		{name: "a weighted setup weighing a shared topic once", ws: byChannel, subs: shared, limit: 2},
+		{name: "a weighted setup above its limit", ws: byChannel, subs: append(slices.Clone(shared), &subscription.Subscription{Channel: "light", QualifiedChannel: "c"}), limit: 2, exp: true},
+		{name: "a weighted setup coming to a limit of the largest int", ws: byChannel, subs: subscription.List{{Channel: "nearly huge", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}, limit: math.MaxInt},
+		{name: "a weighted setup going past a limit of the largest int", ws: byChannel, subs: subscription.List{{Channel: "huge", QualifiedChannel: "a"}, {Channel: "light", QualifiedChannel: "b"}}, limit: math.MaxInt, exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, subscriptionsExceed(tc.ws, tc.subs, tc.limit), "subscriptionsExceed should report whether the subscriptions take more than the limit")
+		})
+	}
+}
+
+func TestFitSubscriptions(t *testing.T) {
+	t.Parallel()
+	byLength := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}
+	byChannel := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"heavy": 11, "light": 1, "other": 5, "a": 6, "b": 6, "huge": math.MaxInt})}}
+	full := topicSubscriptions("aaaaaaaaaa")
+	held := topicSubscriptions("aaaaaaaa")
+	toLimit := topicSubscriptions("aaaa", "bbbbbb")
+	aboveLimit := topicSubscriptions("aaaa", "bbbbbbb")
+	filling := topicSubscriptions("aaaa", "bbbb", "ccc", "dd")
+	sharingHeld := subscription.List{{Channel: "alias", QualifiedChannel: "aaaaaaaaaa"}, {Channel: "b", QualifiedChannel: "b"}}
+	beside := topicSubscriptions("bbb", "cc")
+	sharingTaken := append(topicSubscriptions("aaaaaa", "bbbb"), &subscription.Subscription{Channel: "alias", QualifiedChannel: "aaaaaa"})
+	elsewhere := topicSubscriptions("aaaa", "bb")
+	left := subscription.List{{Channel: "heavy", QualifiedChannel: "t"}, {Channel: "light", QualifiedChannel: "t"}, {Channel: "other", QualifiedChannel: "u"}}
+	untopical := subscription.List{{Channel: "a"}, {Channel: "b"}}
+	overflowing := subscription.List{{Channel: "huge", QualifiedChannel: "u"}, {Channel: "light", QualifiedChannel: "w"}}
+	levels := subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}, {Channel: "book", Levels: 50, QualifiedChannel: "bbbb"}}
+	for _, tc := range []struct {
+		name      string
+		ws        *websocket
+		held      subscription.List
+		elsewhere map[string]bool
+		subs      subscription.List
+		fit, rest subscription.List
+	}{
+		{name: "subscriptions coming to the limit", ws: byLength, subs: toLimit, fit: toLimit},
+		{name: "subscriptions coming to one above the limit", ws: byLength, subs: aboveLimit, fit: aboveLimit[:1], rest: aboveLimit[1:]},
+		{name: "a later subscription filling what is left", ws: byLength, subs: filling, fit: subscription.List{filling[0], filling[1], filling[3]}, rest: filling[2:3]},
+		{name: "held subscriptions counting against the limit", ws: byLength, held: held, subs: beside, fit: beside[1:], rest: beside[:1]},
+		{name: "a subscription sharing a topic a full connection holds", ws: byLength, held: full, subs: sharingHeld, fit: sharingHeld[:1], rest: sharingHeld[1:]},
+		{name: "a subscription sharing a topic taken", ws: byLength, subs: sharingTaken, fit: sharingTaken},
+		{name: "subscriptions on one channel sharing a topic at different levels", ws: byLength, subs: levels, fit: levels},
+		{name: "a topic another connection holds", ws: byLength, elsewhere: map[string]bool{"bb": true}, subs: elsewhere, fit: elsewhere[:1], rest: elsewhere[1:]},
+		{name: "a topic left in the rest keeping a lighter subscription sharing it there", ws: byChannel, subs: left, fit: left[2:], rest: left[:2]},
+		{name: "subscriptions without a topic each weighed", ws: byChannel, subs: untopical, fit: untopical[:1], rest: untopical[1:]},
+		{name: "a weight that would take the load past the largest int", ws: byChannel, held: subscription.List{{Channel: "light", QualifiedChannel: "h"}}, subs: overflowing, fit: overflowing[1:], rest: overflowing[:1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fit, rest := fitSubscriptions(tc.ws, 10, tc.held, tc.elsewhere, tc.subs)
+			assert.Equal(t, tc.fit, fit, "fitSubscriptions should return the subscriptions the connection can take")
+			assert.Equal(t, tc.rest, rest, "fitSubscriptions should return the rest in order")
+			assert.True(t, slices.Equal(tc.fit, fit) && slices.Equal(tc.rest, rest), "fitSubscriptions should return the subscriptions it was given rather than copies")
+		})
+	}
+}
+
+func TestSubscriptionBatches(t *testing.T) {
+	t.Parallel()
+	counted := &websocket{setup: &ConnectionSetup{}}
+	weighed := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: topicLength}}
+	five := topicSubscriptions("a", "b", "c", "d", "e")
+	filling := topicSubscriptions("aaaa", "bbbb", "ccc", "dd")
+	shared := append(topicSubscriptions("aaaaaa", "bbbbb"), &subscription.Subscription{Channel: "alias", QualifiedChannel: "aaaaaa"})
+	heavy := topicSubscriptions("aaaa", strings.Repeat("x", 11), "bb")
+	heavies := topicSubscriptions(strings.Repeat("x", 11), "aaaa", strings.Repeat("y", 12))
+	lone := topicSubscriptions(strings.Repeat("x", 11))
+	byChannel := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"light": 1, "huge": math.MaxInt})}}
+	overflowing := subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "huge", QualifiedChannel: "b"}}
+	linear := func(channel string, a asset.Item, pair currency.Pair) *subscription.Subscription {
+		topic := "tickers."
+		if channel == "orderbook" {
+			topic = "orderbook.1."
+		}
+		return &subscription.Subscription{Channel: channel, Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: topic + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+	}
+	subscribed := func(subs ...*subscription.Subscription) subscription.List {
+		for _, s := range subs {
+			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+		}
+		return subs
+	}
+	type layout struct {
+		limit, otherLimit                           int
+		weight                                      func(*subscription.Subscription) int
+		otherURL                                    string
+		otherFilter                                 asset.Item
+		otherFirst                                  bool
+		other, otherSibling, sibling, secondSibling subscription.List
+		managerHeld                                 subscription.List
+	}
+	beside := func(l layout) (*websocket, func(*testing.T, *Manager)) {
+		newSetup := func(url string, filter asset.Item, limit int, weight func(*subscription.Subscription) int) *websocket {
+			return &websocket{setup: &ConnectionSetup{URL: url, MessageFilter: filter, MaxSubscriptions: limit, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		}
+		weight := l.weight
+		if weight == nil {
+			weight = topicLength
+		}
+		ws := newSetup("wss://shared.example/public", asset.USDCMarginedFutures, l.limit, weight)
+		return ws, func(t *testing.T, m *Manager) {
+			t.Helper()
+			o := newSetup(cmp.Or(l.otherURL, "wss://shared.example/public"), cmp.Or(l.otherFilter, asset.USDTMarginedFutures), cmp.Or(l.otherLimit, l.limit), topicLength)
+			m.connectionManager = []*websocket{ws, o}
+			if l.otherFirst {
+				m.connectionManager = []*websocket{o, ws}
+			}
+			for _, held := range []struct {
+				setup *websocket
+				subs  subscription.List
+			}{{o, l.other}, {o, l.otherSibling}, {ws, l.sibling}, {ws, l.secondSibling}} {
+				if len(held.subs) == 0 {
+					continue
+				}
+				c := &fakeConnection{subscriptions: subscription.NewStore()}
+				m.trackConnection(c, held.setup)
+				for _, s := range held.subs {
+					require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+					require.NoError(t, held.setup.subscriptions.Add(s), "Add must not error")
+				}
+			}
+			if l.managerHeld != nil {
+				require.NoError(t, m.AddSubscriptions(nil, l.managerHeld...), "AddSubscriptions must not error")
+			}
+		}
+	}
+	usdt, usdc := asset.USDTMarginedFutures, asset.USDCMarginedFutures
+	ethUSDT, btcUSDC, ethUSDC, solUSDC, xrpUSDC := currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDC), currency.NewPair(currency.SOL, currency.USDC), currency.NewPair(currency.XRP, currency.USDC)
+	fullAfter, registerFullAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	fullBefore, registerFullBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	roomAfter, registerRoomAfter := beside(layout{limit: 19, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	roomBefore, registerRoomBefore := beside(layout{limit: 19, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	idleAfter, registerIdleAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	idleBefore, registerIdleBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	splitAfter, registerSplitAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT))})
+	splitBefore, registerSplitBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT))})
+	apartAfter, registerApartAfter := beside(layout{limit: 30, otherURL: "wss://other.example/public", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	apartBefore, registerApartBefore := beside(layout{limit: 30, otherURL: "wss://other.example/public", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	lowerAfter, registerLowerAfter := beside(layout{limit: 30, otherLimit: 29, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	lowerBefore, registerLowerBefore := beside(layout{limit: 30, otherLimit: 29, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	byTicker := weightsByChannel(map[string]int{"ticker": 1})
+	byTickerAfter, registerByTickerAfter := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	byTickerBefore, registerByTickerBefore := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	managed, registerManaged := beside(layout{limit: 30, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	pathAfter, registerPathAfter := beside(layout{limit: 30, otherURL: "wss://shared.example/spot", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	pathBefore, registerPathBefore := beside(layout{limit: 30, otherURL: "wss://shared.example/spot", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	filteredAfter, registerFilteredAfter := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherURL: "wss://shared.example/spot", otherFilter: asset.USDCMarginedFutures, otherFirst: true, other: subscribed(linear("ticker", usdc, solUSDC))})
+	filteredBefore, registerFilteredBefore := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherURL: "wss://shared.example/spot", otherFilter: asset.USDCMarginedFutures, other: subscribed(linear("ticker", usdc, solUSDC))})
+	twice, registerTwice := beside(layout{limit: 30, sibling: subscribed(linear("ticker", usdc, solUSDC)), secondSibling: subscribed(linear("ticker", usdc, currency.NewPair(currency.LTC, currency.USDC)))})
+	tickers := subscription.List{linear("ticker", usdc, btcUSDC), linear("ticker", usdc, ethUSDC), linear("ticker", usdc, xrpUSDC)}
+	books := subscription.List{linear("orderbook", usdc, btcUSDC), linear("orderbook", usdc, ethUSDC)}
+	for _, tc := range []struct {
+		name         string
+		managerLimit int
+		ws           *websocket
+		subs         subscription.List
+		exp          []subscription.List
+		errIs        error
+		errs         []string
+		register     func(*testing.T, *Manager)
+	}{
+		{name: "a setup counting subscriptions", managerLimit: 2, ws: counted, subs: five, exp: []subscription.List{five[:2], five[2:4], five[4:]}},
+		{name: "a setup counting subscriptions without a limit", ws: counted, subs: five, exp: []subscription.List{five}},
+		{name: "a weighted setup batched by the weight of its topics", ws: weighed, subs: filling, exp: []subscription.List{{filling[0], filling[1], filling[3]}, filling[2:3]}},
+		{name: "a weighted setup batched by its own limit below the manager's", managerLimit: 15, ws: weighed, subs: filling, exp: []subscription.List{{filling[0], filling[1], filling[3]}, filling[2:3]}},
+		{name: "a weighted setup keeping a topic in one batch", ws: weighed, subs: shared, exp: []subscription.List{{shared[0], shared[2]}, shared[1:2]}},
+		{name: "a weighted setup leaving out a subscription too heavy for a connection", ws: weighed, subs: heavy, exp: []subscription.List{{heavy[0], heavy[2]}}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10"}},
+		{name: "a weighted setup leaving out every subscription too heavy for a connection", ws: weighed, subs: heavies, exp: []subscription.List{heavies[1:2]}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10", "takes 12 of a connection's 10"}},
+		{name: "a weighted setup leaving out its only subscription, too heavy for a connection", ws: weighed, subs: lone, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes 11 of a connection's 10"}},
+		{name: "a weighted setup leaving out a subscription weighing the largest int", ws: byChannel, subs: overflowing, exp: []subscription.List{overflowing[:1]}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes " + strconv.Itoa(math.MaxInt) + " of a connection's 10"}},
+		{name: "a weighted setup given a nil subscription", ws: weighed, subs: subscription.List{heavy[0], nil}, errIs: common.ErrNilPointer, errs: []string{"nil subscription"}},
+		{name: "a weighted setup with no subscriptions", ws: weighed},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL holding its limit's worth, registered after it", ws: fullAfter, register: registerFullAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL holding its limit's worth, registered before it", ws: fullBefore, register: registerFullBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding its limit's worth, registered after it", ws: idleAfter, register: registerIdleAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding its limit's worth, registered before it", ws: idleBefore, register: registerIdleBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL with room left holding a ticker, registered after it", ws: roomAfter, register: registerRoomAfter, subs: books, exp: []subscription.List{books[:1], books[1:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL with room left holding a ticker, registered before it", ws: roomBefore, register: registerRoomBefore, subs: books, exp: []subscription.List{books[:1], books[1:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding a ticker on each of two connections, registered after it", ws: splitAfter, register: registerSplitAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding a ticker on each of two connections, registered before it", ws: splitBefore, register: registerSplitBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another URL holding its limit's worth, registered after it", ws: apartAfter, register: registerApartAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another URL holding its limit's worth, registered before it", ws: apartBefore, register: registerApartBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL with a lower limit holding a ticker, registered after it", ws: lowerAfter, register: registerLowerAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL with a lower limit holding a ticker, registered before it", ws: lowerBefore, register: registerLowerBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup on its URL weighing topics by length, registered after it", ws: byTickerAfter, register: registerByTickerAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup on its URL weighing topics by length, registered before it", ws: byTickerBefore, register: registerByTickerBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing while the manager's own store holds its limit's worth", ws: managed, register: registerManaged, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another path of its URL's host holding its limit's worth, registered after it", ws: pathAfter, register: registerPathAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another path of its URL's host holding its limit's worth, registered before it", ws: pathBefore, register: registerPathBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup with its message filter on another path of its URL's host weighing topics by length, registered after it", ws: filteredAfter, register: registerFilteredAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup with its message filter on another path of its URL's host weighing topics by length, registered before it", ws: filteredBefore, register: registerFilteredBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a ticker on each of two connections", ws: twice, register: registerTwice, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &Manager{MaxSubscriptionsPerConnection: tc.managerLimit}
+			if tc.register != nil {
+				tc.register(t, m)
+			}
+			batches, err := m.subscriptionBatches(tc.ws, tc.subs)
+			if tc.errIs != nil {
+				require.ErrorIs(t, err, tc.errIs, "subscriptionBatches must report what it leaves out")
+				for _, e := range tc.errs {
+					assert.ErrorContains(t, err, e, "subscriptionBatches should say why it leaves each subscription out")
+				}
+			} else {
+				require.NoError(t, err, "subscriptionBatches must not error")
+			}
+			if len(tc.exp) == 0 {
+				assert.Empty(t, batches, "subscriptionBatches should return no batches")
+				return
+			}
+			assert.Equal(t, tc.exp, batches, "subscriptionBatches should return the batches each fitting a new connection")
+		})
+	}
+}
+
+func TestHeldElsewhere(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	ws := &websocket{}
+	holding := func(subs ...*subscription.Subscription) *fakeConnection {
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		for _, s := range subs {
+			require.NoError(t, conn.subscriptions.Add(s), "Add must not error")
+		}
+		return conn
+	}
+	asked := holding(&subscription.Subscription{Channel: "e", QualifiedChannel: "t4"})
+	empty := holding()
+	for _, conn := range []*fakeConnection{
+		holding(&subscription.Subscription{Channel: "a", QualifiedChannel: "t1"}, &subscription.Subscription{Channel: "b", QualifiedChannel: "t2"}),
+		asked,
+		holding(&subscription.Subscription{Channel: "c", QualifiedChannel: "t3"}, &subscription.Subscription{Channel: "d"}),
+		{},
+		empty,
+	} {
+		m.trackConnection(conn, ws)
+	}
+	m.trackConnection(holding(&subscription.Subscription{Channel: "f", QualifiedChannel: "t5"}), &websocket{})
+	assert.Equal(t, map[string]bool{"t1": true, "t2": true, "t3": true}, m.heldElsewhere(ws, asked), "heldElsewhere should return the topics the setup's other connections hold")
+	assert.Equal(t, map[string]bool{"t1": true, "t2": true, "t3": true, "t4": true}, m.heldElsewhere(ws, empty), "heldElsewhere should return the topics the setup's other connections hold to a connection holding none")
+	assert.Empty(t, m.heldElsewhere(&websocket{}, asked), "heldElsewhere should return no topics for a setup without connections")
+
+	byLength := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 4, SubscriptionWeight: topicLength}}
+	withRoom := holding(&subscription.Subscription{Channel: "j", QualifiedChannel: "t8"})
+	idle := holding()
+	for _, conn := range []*fakeConnection{
+		holding(&subscription.Subscription{Channel: "g", QualifiedChannel: "t6"}, &subscription.Subscription{Channel: "h", QualifiedChannel: "t7"}, &subscription.Subscription{Channel: "i", QualifiedChannel: "t7"}),
+		withRoom,
+		holding(&subscription.Subscription{Channel: "k", QualifiedChannel: "t9t9"}),
+		idle,
+	} {
+		m.trackConnection(conn, byLength)
+	}
+	t.Run("a weighted setup with full connections", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]bool{"t6": true, "t7": true, "t9t9": true}, m.heldElsewhere(byLength, withRoom), "heldElsewhere should return the topics full connections hold")
+		assert.Equal(t, map[string]bool{"t6": true, "t7": true, "t8": true, "t9t9": true}, m.heldElsewhere(byLength, idle), "heldElsewhere should return the topics the setup's other connections hold, full or not, to a connection holding none")
+	})
+
+	subscribing := &subscription.Subscription{Channel: "l", QualifiedChannel: "u1"}
+	require.NoError(t, subscribing.SetState(subscription.SubscribingState), "SetState must not error")
+	resubscribing := &subscription.Subscription{Channel: "m", QualifiedChannel: "u2"}
+	require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
+	pending := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 4, SubscriptionWeight: topicLength}}
+	joining := holding()
+	for _, conn := range []*fakeConnection{holding(subscribing), holding(resubscribing), joining} {
+		m.trackConnection(conn, pending)
+	}
+	t.Run("a weighted setup with subscriptions still subscribing or resubscribing", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]bool{"u1": true, "u2": true}, m.heldElsewhere(pending, joining), "heldElsewhere should return the topics of subscriptions other connections are still subscribing or resubscribing to")
+	})
+}
+
+// newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
+// server currently holds open, so that tests can tell whether a client socket was released
+func newConnectionCountingServer(t *testing.T) (string, *gws.Dialer, *atomic.Int64) {
+	t.Helper()
+	var open atomic.Int64
+	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open.Add(1)
+		defer open.Add(-1)
+		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+	}))
+	return "ws" + server.URL[len("http"):] + "/ws", dialer, &open
+}
+
+// TestConnect drives connect, which Connect calls holding the manager's lock, through the paths the other connect tests
+// leave: a single connection without a connector or whose subscriptions fail, setups that generate nothing, need no
+// subscriptions or have their subscriptions tracked on a connection, with verbose logging, a tracking error before and
+// after batching, a rollback in which a connection fails to shut down, and setups batched by their own subscription
+// limits
 func TestConnect(t *testing.T) {
 	t.Parallel()
+
+	t.Run("single connection without a connector", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.setEnabled(true)
+		require.ErrorIs(t, m.connect(t.Context()), errNoConnectFunc, "connect must refuse a single connection without a connector")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		generate   func(context.Context) (subscription.List, error)
+		subscriber func(subscription.List) error
+	}{
+		{name: "single connection subscription generation error", generate: func(context.Context) (subscription.List, error) { return nil, errDastardlyReason }},
+		{
+			name:       "single connection subscriber error",
+			generate:   func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "A"}}, nil },
+			subscriber: func(subscription.List) error { return errDastardlyReason },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.exchangeName = "test"
+			m.trafficTimeout = time.Minute
+			m.setEnabled(true)
+			m.connector = func() error { return nil }
+			m.GenerateSubs = tc.generate
+			m.Subscriber = tc.subscriber
+			t.Cleanup(func() { cleanupManagerMonitors(t, m) })
+			err := m.connect(t.Context())
+			require.ErrorIs(t, err, ErrSubscriptionFailure, "connect must report the subscription failure")
+			assert.ErrorIs(t, err, errDastardlyReason, "connect should keep the cause of the subscription failure")
+		})
+	}
+
+	t.Run("multiple connections with verbose logging", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.exchangeName = "test"
+		m.verbose = true
+		m.useMultiConnectionManagement = true
+		m.MaxSubscriptionsPerConnection = 1
+		m.trafficTimeout = time.Minute
+		m.setEnabled(true)
+		srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		t.Cleanup(func() { cleanupManagerMonitors(t, m) })
+		url := "ws" + srv.URL[len("http"):] + "/ws"
+		connector := func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
+		subscriber := func(_ context.Context, c Connection, subs subscription.List) error {
+			return m.AddSuccessfulSubscriptions(c, subs...)
+		}
+		handler := func(context.Context, Connection, []byte) error { return nil }
+		generate := func(channels ...string) func(context.Context) (subscription.List, error) {
+			return func(context.Context) (subscription.List, error) {
+				subs := make(subscription.List, len(channels))
+				for i, c := range channels {
+					subs[i] = &subscription.Subscription{Channel: c}
+				}
+				return subs, nil
+			}
+		}
+		track := func(err error) func(context.Context, Connection, subscription.List) (subscription.List, subscription.List, error) {
+			return func(_ context.Context, _ Connection, subs subscription.List) (subscription.List, subscription.List, error) {
+				if err != nil {
+					return nil, nil, err
+				}
+				return nil, subs, nil
+			}
+		}
+		// The setups in turn: one generating nothing, one needing no subscriptions, two whose subscriptions meet a
+		// connection already open, tracked or failing to track, and two whose second batch meets the connection the
+		// first opened, tracked or failing to track
+		for _, setup := range []*ConnectionSetup{
+			{URL: url, Connector: connector, GenerateSubscriptions: generate(), Subscriber: subscriber, Handler: handler},
+			{URL: url, Connector: connector, SubscriptionsNotRequired: true, Handler: handler},
+			{URL: url, Connector: connector, GenerateSubscriptions: generate("tracked first"), Subscriber: subscriber, TrackOnExistingConnection: track(nil), Handler: handler},
+			{URL: url, Connector: connector, GenerateSubscriptions: generate("refused first"), Subscriber: subscriber, TrackOnExistingConnection: track(errDastardlyReason), Handler: handler},
+			{URL: url, Connector: connector, GenerateSubscriptions: generate("connected", "tracked second"), Subscriber: subscriber, TrackOnExistingConnection: track(nil), Handler: handler},
+			{URL: url, Connector: connector, GenerateSubscriptions: generate("connected too", "refused second"), Subscriber: subscriber, TrackOnExistingConnection: track(errSubscriptionRejected), Handler: handler},
+		} {
+			setup.MessageFilter = len(m.connectionManager) // Setups sharing a URL differ only by their filter
+			require.NoError(t, m.SetupNewConnection(setup), "SetupNewConnection must not error")
+		}
+		// The two setups meeting an open connection are given one before connect
+		for _, i := range []int{2, 3} {
+			open := &fakeConnection{subscriptions: subscription.NewStore()}
+			m.connectionManager[i].connections = []Connection{open}
+			m.connections[open] = m.connectionManager[i]
+		}
+
+		err := m.connect(t.Context())
+		require.ErrorIs(t, err, errDastardlyReason, "connect must report the tracking error before batching")
+		require.ErrorIs(t, err, errSubscriptionRejected, "connect must report the tracking error for a later batch")
+		assert.True(t, m.IsConnected(), "connect should stay connected after tracking errors, which are not fatal")
+		for i, exp := range []int{0, 1, 1, 1, 1, 1} {
+			assert.Lenf(t, m.connectionManager[i].connections, exp, "setup %d should hold the expected connections", i)
+		}
+		assert.NotNil(t, m.connectionManager[2].subscriptions.Get(&subscription.Subscription{Channel: "tracked first"}), "connect should store a subscription tracked before batching")
+		assert.NotNil(t, m.connectionManager[4].subscriptions.Get(&subscription.Subscription{Channel: "tracked second"}), "connect should store a subscription tracked for a later batch")
+	})
+
+	t.Run("rollback with a connection failing to shut down", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.exchangeName = "test"
+		m.useMultiConnectionManagement = true
+		m.setEnabled(true)
+		// A failed connect starts the connection monitor, which retries at once as no Setup sets its delay and races the
+		// reads below, so it is kept from starting
+		m.connectionMonitorRunning.Store(true)
+		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+			URL:                   "wss://rollback.invalid",
+			Connector:             func(context.Context, Connection) error { return errDastardlyReason },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "A"}}, nil },
+			Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+			Handler:               func(context.Context, Connection, []byte) error { return nil },
+		}), "SetupNewConnection must not error")
+		stale := &fakeConnection{subscriptions: subscription.NewStore(), shutdownErr: errSubscriptionRejected}
+		require.NoError(t, stale.subscriptions.Add(&subscription.Subscription{Channel: "held"}), "Add must not error")
+		m.connectionManager[0].connections = []Connection{stale}
+		m.connections[stale] = m.connectionManager[0]
+
+		err := m.connect(t.Context())
+		require.ErrorIs(t, err, errDastardlyReason, "connect must return the fatal connection error")
+		assert.True(t, stale.shutdownCalled, "connect should shut down every connection when rolling back")
+		assert.Empty(t, m.connectionManager[0].connections, "connect should drop every connection when rolling back")
+		assert.Zero(t, stale.subscriptions.Len(), "connect should clear a rolled back connection's subscriptions")
+		assert.Empty(t, m.connections, "connect should forget every connection when rolling back")
+		assert.Equal(t, disconnectedState, m.state.Load(), "connect should leave the websocket disconnected after rolling back")
+	})
 
 	t.Run("batches each connection setup by its own subscription limit", func(t *testing.T) {
 		t.Parallel()
@@ -1152,19 +1912,50 @@ func TestConnect(t *testing.T) {
 			})
 		}
 	})
-}
 
-// newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
-// server currently holds open, so that tests can tell whether a client socket was released
-func newConnectionCountingServer(t *testing.T) (string, *gws.Dialer, *atomic.Int64) {
-	t.Helper()
-	var open atomic.Int64
-	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		open.Add(1)
-		defer open.Add(-1)
-		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-	}))
-	return "ws" + server.URL[len("http"):] + "/ws", dialer, &open
+	t.Run("batches a weighted setup by the weight of its topics", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.exchangeName = "test"
+		m.useMultiConnectionManagement = true
+		m.trafficTimeout = time.Minute
+		m.setEnabled(true)
+		srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		t.Cleanup(func() { cleanupManagerMonitors(t, m) })
+		subs := append(topicSubscriptions("aaaa", "bbbb", "ccc", strings.Repeat("x", 11), "dd"), &subscription.Subscription{Channel: "alias:aaaa", QualifiedChannel: "aaaa"})
+		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+			URL:                "ws" + srv.URL[len("http"):] + "/ws",
+			MaxSubscriptions:   10,
+			SubscriptionWeight: topicLength,
+			Connector: func(ctx context.Context, conn Connection) error {
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subs, nil },
+			Subscriber: func(_ context.Context, c Connection, s subscription.List) error {
+				return m.AddSuccessfulSubscriptions(c, s...)
+			},
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+		}), "SetupNewConnection must not error")
+
+		err := m.Connect(t.Context())
+		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "Connect must report the subscription too heavy for a connection")
+		assert.ErrorContains(t, err, "takes 11 of a connection's 10", "Connect should say what the subscription takes of a connection")
+		assert.True(t, m.IsConnected(), "Connect should stay connected when a subscription is too heavy for a connection")
+		conns := m.snapshotManagedConnections(m.connectionManager[0])
+		got := make([][]string, 0, len(conns))
+		for _, conn := range conns {
+			subs := conn.Subscriptions().List()
+			channels := make([]string, 0, len(subs))
+			for _, s := range subs {
+				channels = append(channels, s.Channel)
+			}
+			slices.Sort(channels)
+			got = append(got, channels)
+		}
+		assert.Equal(t, [][]string{{"0:aaaa", "1:bbbb", "4:dd", "alias:aaaa"}, {"2:ccc"}}, got, "connections should take topics up to the limit, each topic once and on one connection")
+	})
 }
 
 func TestConnectReleasesConnectionWhenConnectorFails(t *testing.T) {
@@ -1760,6 +2551,125 @@ func TestSetAllConnectionURLsErrorsAfterConnect(t *testing.T) {
 	err = ws.SetAllConnectionURLs("ws://mock.example.com/ws")
 	require.ErrorIs(t, err, errAlreadyConnected, "SetAllConnectionURLs must error after connect")
 	require.ErrorContains(t, err, "SetAllConnectionURLs must be called before Connect")
+}
+
+func TestConnectionSubscriptionCaps(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil manager", func(t *testing.T) {
+		t.Parallel()
+		_, err := (*Manager)(nil).ConnectionSubscriptionCaps("wss://one.example/ws")
+		require.ErrorIs(t, err, common.ErrNilPointer, "ConnectionSubscriptionCaps must error on a nil manager")
+	})
+
+	withoutSetup := NewManager()
+	withoutSetup.connectionManager = []*websocket{
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
+		{setup: nil},
+		{setup: &ConnectionSetup{URL: "wss://two.example/ws"}},
+	}
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{name: "websocket without a setup after the setup asked for", url: "wss://one.example/ws"},
+		{name: "websocket without a setup before the setup asked for", url: "wss://two.example/ws"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			caps, err := withoutSetup.ConnectionSubscriptionCaps(tc.url)
+			require.ErrorIsf(t, err, common.ErrNilPointer, "ConnectionSubscriptionCaps must error on a websocket without a setup for %s", tc.url)
+			assert.EqualErrorf(t, err, common.ErrNilPointer.Error()+": ConnectionSetup", "ConnectionSubscriptionCaps should name the missing setup and nothing else for %s", tc.url)
+			assert.Nilf(t, caps, "ConnectionSubscriptionCaps should return no caps on error for %s", tc.url)
+		})
+	}
+
+	m := NewManager()
+	m.MaxSubscriptionsPerConnection = 3
+	m.connectionManager = []*websocket{
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws", MessageFilter: "capped", MaxSubscriptions: 5}},
+		{setup: &ConnectionSetup{URL: "wss://two.example/ws", MaxSubscriptions: 2}},
+	}
+	for _, tc := range []struct {
+		name string
+		url  string
+		exp  map[any]int
+	}{
+		{name: "setups with and without a cap of their own", url: "wss://one.example/ws", exp: map[any]int{nil: 3, "capped": 5}},
+		{name: "a setup cap below the manager's", url: "wss://two.example/ws", exp: map[any]int{nil: 2}},
+		{name: "a URL with no setup", url: "wss://unregistered.example/ws", exp: map[any]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			caps, err := m.ConnectionSubscriptionCaps(tc.url)
+			require.NoErrorf(t, err, "ConnectionSubscriptionCaps must not error for %s", tc.url)
+			assert.Equalf(t, tc.exp, caps, "ConnectionSubscriptionCaps should return the cap applying to each setup registered for %s", tc.url)
+		})
+	}
+}
+
+func TestConnectionSubscriptionWeights(t *testing.T) {
+	t.Parallel()
+	sub := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "tickers.BTCUSDT"}
+
+	t.Run("nil manager", func(t *testing.T) {
+		t.Parallel()
+		_, err := (*Manager)(nil).ConnectionSubscriptionWeights("wss://one.example/ws", sub)
+		require.ErrorIs(t, err, common.ErrNilPointer, "ConnectionSubscriptionWeights must error on a nil manager")
+	})
+
+	t.Run("nil subscription", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewManager().ConnectionSubscriptionWeights("wss://one.example/ws", nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "ConnectionSubscriptionWeights must error on a nil subscription")
+	})
+
+	withoutSetup := NewManager()
+	withoutSetup.connectionManager = []*websocket{
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
+		{setup: nil},
+		{setup: &ConnectionSetup{URL: "wss://two.example/ws"}},
+	}
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{name: "websocket without a setup after the setup asked for", url: "wss://one.example/ws"},
+		{name: "websocket without a setup before the setup asked for", url: "wss://two.example/ws"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			weights, err := withoutSetup.ConnectionSubscriptionWeights(tc.url, sub)
+			require.ErrorIsf(t, err, common.ErrNilPointer, "ConnectionSubscriptionWeights must error on a websocket without a setup for %s", tc.url)
+			assert.EqualErrorf(t, err, common.ErrNilPointer.Error()+": ConnectionSetup", "ConnectionSubscriptionWeights should name the missing setup and nothing else for %s", tc.url)
+			assert.Nilf(t, weights, "ConnectionSubscriptionWeights should return no weights on error for %s", tc.url)
+		})
+	}
+
+	m := NewManager()
+	m.MaxSubscriptionsPerConnection = 3
+	m.connectionManager = []*websocket{
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws", MessageFilter: "weighted", MaxSubscriptions: 21000, SubscriptionWeight: topicLength}},
+		{setup: &ConnectionSetup{URL: "wss://two.example/ws", MaxSubscriptions: 2}},
+	}
+	for _, tc := range []struct {
+		name string
+		url  string
+		exp  map[any]int
+	}{
+		{name: "setups with and without a subscription weight", url: "wss://one.example/ws", exp: map[any]int{nil: 1, "weighted": 15}},
+		{name: "a setup with a cap of its own counting subscriptions", url: "wss://two.example/ws", exp: map[any]int{nil: 1}},
+		{name: "a URL with no setup", url: "wss://unregistered.example/ws", exp: map[any]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			weights, err := m.ConnectionSubscriptionWeights(tc.url, sub)
+			require.NoErrorf(t, err, "ConnectionSubscriptionWeights must not error for %s", tc.url)
+			assert.Equalf(t, tc.exp, weights, "ConnectionSubscriptionWeights should return what the subscription takes on each setup registered for %s", tc.url)
+		})
+	}
 }
 
 func TestManager(t *testing.T) {
@@ -2477,18 +3387,46 @@ func TestSetupNewConnection(t *testing.T) {
 		assert.Empty(t, m.connectionManager, "rejected setup should not be added to the connection manager")
 	})
 
+	t.Run("subscription weight without a connection limit is rejected", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		set := newDefaultSetup()
+		set.UseMultiConnectionManagement = true
+		require.NoError(t, m.Setup(set), "Setup must not error")
+		err := m.SetupNewConnection(&ConnectionSetup{
+			URL:                   "urlstring",
+			SubscriptionWeight:    topicLength,
+			Connector:             func(context.Context, Connection) error { return nil },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+			Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+			Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+			Handler:               func(context.Context, Connection, []byte) error { return nil },
+		})
+		require.ErrorIs(t, err, errSubscriptionWeightNeedsMax, "SetupNewConnection must reject a subscription weight without a connection limit")
+		assert.Empty(t, m.connectionManager, "rejected setup should not be added to the connection manager")
+	})
+
 	t.Run("connection limit without multi-connection management is rejected", func(t *testing.T) {
 		t.Parallel()
-		for _, authenticated := range []bool{false, true} {
-			t.Run("authenticated "+strconv.FormatBool(authenticated), func(t *testing.T) {
-				t.Parallel()
-				m := NewManager()
-				require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
-				err := m.SetupNewConnection(&ConnectionSetup{URL: "urlstring", MaxSubscriptions: 1, Authenticated: authenticated})
-				require.ErrorIs(t, err, errMaxSubscriptionsNeedsMultiConnection, "SetupNewConnection must reject a connection limit without multi-connection management")
-				assert.Nil(t, m.Conn, "rejected setup should not set the connection")
-				assert.Nil(t, m.AuthConn, "rejected setup should not set the authenticated connection")
-			})
+		for _, limit := range []struct {
+			name             string
+			maxSubscriptions int
+			weight           func(*subscription.Subscription) int
+		}{
+			{name: "a connection limit", maxSubscriptions: 1},
+			{name: "a subscription weight", weight: topicLength},
+		} {
+			for _, authenticated := range []bool{false, true} {
+				t.Run(limit.name+" authenticated "+strconv.FormatBool(authenticated), func(t *testing.T) {
+					t.Parallel()
+					m := NewManager()
+					require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+					err := m.SetupNewConnection(&ConnectionSetup{URL: "urlstring", MaxSubscriptions: limit.maxSubscriptions, SubscriptionWeight: limit.weight, Authenticated: authenticated})
+					require.ErrorIsf(t, err, errMaxSubscriptionsNeedsMultiConnection, "SetupNewConnection must reject %s without multi-connection management", limit.name)
+					assert.Nil(t, m.Conn, "rejected setup should not set the connection")
+					assert.Nil(t, m.AuthConn, "rejected setup should not set the authenticated connection")
+				})
+			}
 		}
 	})
 }
