@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -1479,6 +1480,88 @@ func TestSubscriptionBatches(t *testing.T) {
 	lone := topicSubscriptions(strings.Repeat("x", 11))
 	byChannel := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weightsByChannel(map[string]int{"light": 1, "huge": math.MaxInt})}}
 	overflowing := subscription.List{{Channel: "light", QualifiedChannel: "a"}, {Channel: "huge", QualifiedChannel: "b"}}
+	linear := func(channel string, a asset.Item, pair currency.Pair) *subscription.Subscription {
+		topic := "tickers."
+		if channel == "orderbook" {
+			topic = "orderbook.1."
+		}
+		return &subscription.Subscription{Channel: channel, Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: topic + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+	}
+	subscribed := func(subs ...*subscription.Subscription) subscription.List {
+		for _, s := range subs {
+			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+		}
+		return subs
+	}
+	type layout struct {
+		limit, otherLimit                           int
+		weight                                      func(*subscription.Subscription) int
+		otherURL                                    string
+		otherFilter                                 asset.Item
+		otherFirst                                  bool
+		other, otherSibling, sibling, secondSibling subscription.List
+		managerHeld                                 subscription.List
+	}
+	beside := func(l layout) (*websocket, func(*testing.T, *Manager)) {
+		newSetup := func(url string, filter asset.Item, limit int, weight func(*subscription.Subscription) int) *websocket {
+			return &websocket{setup: &ConnectionSetup{URL: url, MessageFilter: filter, MaxSubscriptions: limit, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+		}
+		weight := l.weight
+		if weight == nil {
+			weight = topicLength
+		}
+		ws := newSetup("wss://shared.example/public", asset.USDCMarginedFutures, l.limit, weight)
+		return ws, func(t *testing.T, m *Manager) {
+			t.Helper()
+			o := newSetup(cmp.Or(l.otherURL, "wss://shared.example/public"), cmp.Or(l.otherFilter, asset.USDTMarginedFutures), cmp.Or(l.otherLimit, l.limit), topicLength)
+			m.connectionManager = []*websocket{ws, o}
+			if l.otherFirst {
+				m.connectionManager = []*websocket{o, ws}
+			}
+			for _, held := range []struct {
+				setup *websocket
+				subs  subscription.List
+			}{{o, l.other}, {o, l.otherSibling}, {ws, l.sibling}, {ws, l.secondSibling}} {
+				if len(held.subs) == 0 {
+					continue
+				}
+				c := &fakeConnection{subscriptions: subscription.NewStore()}
+				m.trackConnection(c, held.setup)
+				for _, s := range held.subs {
+					require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+					require.NoError(t, held.setup.subscriptions.Add(s), "Add must not error")
+				}
+			}
+			if l.managerHeld != nil {
+				require.NoError(t, m.AddSubscriptions(nil, l.managerHeld...), "AddSubscriptions must not error")
+			}
+		}
+	}
+	usdt, usdc := asset.USDTMarginedFutures, asset.USDCMarginedFutures
+	ethUSDT, btcUSDC, ethUSDC, solUSDC, xrpUSDC := currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDC), currency.NewPair(currency.SOL, currency.USDC), currency.NewPair(currency.XRP, currency.USDC)
+	fullAfter, registerFullAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	fullBefore, registerFullBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	roomAfter, registerRoomAfter := beside(layout{limit: 19, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	roomBefore, registerRoomBefore := beside(layout{limit: 19, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC))})
+	idleAfter, registerIdleAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	idleBefore, registerIdleBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	splitAfter, registerSplitAfter := beside(layout{limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT))})
+	splitBefore, registerSplitBefore := beside(layout{limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT))})
+	apartAfter, registerApartAfter := beside(layout{limit: 30, otherURL: "wss://other.example/public", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	apartBefore, registerApartBefore := beside(layout{limit: 30, otherURL: "wss://other.example/public", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	lowerAfter, registerLowerAfter := beside(layout{limit: 30, otherLimit: 29, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	lowerBefore, registerLowerBefore := beside(layout{limit: 30, otherLimit: 29, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	byTicker := weightsByChannel(map[string]int{"ticker": 1})
+	byTickerAfter, registerByTickerAfter := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	byTickerBefore, registerByTickerBefore := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()))})
+	managed, registerManaged := beside(layout{limit: 30, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	pathAfter, registerPathAfter := beside(layout{limit: 30, otherURL: "wss://shared.example/spot", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	pathBefore, registerPathBefore := beside(layout{limit: 30, otherURL: "wss://shared.example/spot", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))})
+	filteredAfter, registerFilteredAfter := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherURL: "wss://shared.example/spot", otherFilter: asset.USDCMarginedFutures, otherFirst: true, other: subscribed(linear("ticker", usdc, solUSDC))})
+	filteredBefore, registerFilteredBefore := beside(layout{limit: 2, otherLimit: 30, weight: byTicker, otherURL: "wss://shared.example/spot", otherFilter: asset.USDCMarginedFutures, other: subscribed(linear("ticker", usdc, solUSDC))})
+	twice, registerTwice := beside(layout{limit: 30, sibling: subscribed(linear("ticker", usdc, solUSDC)), secondSibling: subscribed(linear("ticker", usdc, currency.NewPair(currency.LTC, currency.USDC)))})
+	tickers := subscription.List{linear("ticker", usdc, btcUSDC), linear("ticker", usdc, ethUSDC), linear("ticker", usdc, xrpUSDC)}
+	books := subscription.List{linear("orderbook", usdc, btcUSDC), linear("orderbook", usdc, ethUSDC)}
 	for _, tc := range []struct {
 		name         string
 		managerLimit int
@@ -1487,6 +1570,7 @@ func TestSubscriptionBatches(t *testing.T) {
 		exp          []subscription.List
 		errIs        error
 		errs         []string
+		register     func(*testing.T, *Manager)
 	}{
 		{name: "a setup counting subscriptions", managerLimit: 2, ws: counted, subs: five, exp: []subscription.List{five[:2], five[2:4], five[4:]}},
 		{name: "a setup counting subscriptions without a limit", ws: counted, subs: five, exp: []subscription.List{five}},
@@ -1499,10 +1583,33 @@ func TestSubscriptionBatches(t *testing.T) {
 		{name: "a weighted setup leaving out a subscription weighing the largest int", ws: byChannel, subs: overflowing, exp: []subscription.List{overflowing[:1]}, errIs: errSubscriptionsExceedsLimit, errs: []string{"takes " + strconv.Itoa(math.MaxInt) + " of a connection's 10"}},
 		{name: "a weighted setup given a nil subscription", ws: weighed, subs: subscription.List{heavy[0], nil}, errIs: common.ErrNilPointer, errs: []string{"nil subscription"}},
 		{name: "a weighted setup with no subscriptions", ws: weighed},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL holding its limit's worth, registered after it", ws: fullAfter, register: registerFullAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL holding its limit's worth, registered before it", ws: fullBefore, register: registerFullBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding its limit's worth, registered after it", ws: idleAfter, register: registerIdleAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding its limit's worth, registered before it", ws: idleBefore, register: registerIdleBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL with room left holding a ticker, registered after it", ws: roomAfter, register: registerRoomAfter, subs: books, exp: []subscription.List{books[:1], books[1:]}},
+		{name: "a weighted setup with a connection holding a ticker beside a setup on its URL with room left holding a ticker, registered before it", ws: roomBefore, register: registerRoomBefore, subs: books, exp: []subscription.List{books[:1], books[1:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding a ticker on each of two connections, registered after it", ws: splitAfter, register: registerSplitAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL holding a ticker on each of two connections, registered before it", ws: splitBefore, register: registerSplitBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another URL holding its limit's worth, registered after it", ws: apartAfter, register: registerApartAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another URL holding its limit's worth, registered before it", ws: apartBefore, register: registerApartBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL with a lower limit holding a ticker, registered after it", ws: lowerAfter, register: registerLowerAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on its URL with a lower limit holding a ticker, registered before it", ws: lowerBefore, register: registerLowerBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup on its URL weighing topics by length, registered after it", ws: byTickerAfter, register: registerByTickerAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup on its URL weighing topics by length, registered before it", ws: byTickerBefore, register: registerByTickerBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing while the manager's own store holds its limit's worth", ws: managed, register: registerManaged, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another path of its URL's host holding its limit's worth, registered after it", ws: pathAfter, register: registerPathAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup holding nothing beside a setup on another path of its URL's host holding its limit's worth, registered before it", ws: pathBefore, register: registerPathBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup with its message filter on another path of its URL's host weighing topics by length, registered after it", ws: filteredAfter, register: registerFilteredAfter, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a setup weighing each ticker as one and holding nothing beside a setup with its message filter on another path of its URL's host weighing topics by length, registered before it", ws: filteredBefore, register: registerFilteredBefore, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
+		{name: "a weighted setup with a ticker on each of two connections", ws: twice, register: registerTwice, subs: tickers, exp: []subscription.List{tickers[:2], tickers[2:]}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := &Manager{MaxSubscriptionsPerConnection: tc.managerLimit}
+			if tc.register != nil {
+				tc.register(t, m)
+			}
 			batches, err := m.subscriptionBatches(tc.ws, tc.subs)
 			if tc.errIs != nil {
 				require.ErrorIs(t, err, tc.errIs, "subscriptionBatches must report what it leaves out")

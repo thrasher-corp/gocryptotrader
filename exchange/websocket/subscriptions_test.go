@@ -605,17 +605,26 @@ func TestCheckSubscriptions(t *testing.T) {
 		linearTicker := func() *subscription.Subscription {
 			return &subscription.Subscription{Channel: "ticker", Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC)}, QualifiedChannel: "tickers.BTCUSDC"}
 		}
+		subscribedTicker := func(a asset.Item, pair currency.Pair) *subscription.Subscription {
+			s := &subscription.Subscription{Channel: "ticker", Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: "tickers." + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+			return s
+		}
+		linearBook := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "orderbook", Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC)}, Levels: 1, QualifiedChannel: "orderbook.1.BTCUSDC"}
+		}
 		type registration struct {
 			url           string
 			filter        any
 			limit         int
 			weight        func(*subscription.Subscription) int
 			authenticated bool
-			held          subscription.List
+			held, sibling subscription.List
 		}
 		for _, tc := range []struct {
 			name         string
 			other, owner registration
+			managerHeld  subscription.List
 			sub          *subscription.Subscription
 			err          string
 			errIs        error
@@ -632,6 +641,14 @@ func TestCheckSubscriptions(t *testing.T) {
 			{name: "a subscription within the setup's limit beside a setup filtered by its pair that holds it and weighs it past that limit", other: registration{filter: currency.NewBTCUSDT(), limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
 			{name: "a subscription within the setup's limit beside a setup with the same message filter on its URL without the query that holds it and weighs it past that limit", other: registration{filter: asset.Spot, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{url: "wss://shared.example/public?market=spot", filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
 			{name: "a subscription within the setup's limit beside a setup filtered by all assets that holds it and weighs it past that limit", other: registration{filter: asset.All, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup holding that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker on an empty connection within its setup's limit beside a USDT-margined setup holding that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength}, sub: linearTicker()},
+			{name: "a USDC-margined order book filling an empty connection to its setup's limit beside a USDT-margined setup with room left holding a ticker", other: registration{filter: asset.USDTMarginedFutures, limit: 19, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT())}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 19, weight: topicLength}, sub: linearBook()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup holding a ticker on each of two connections", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT())}, sibling: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDT-margined setup on another URL holding that limit's worth", other: registration{url: "wss://other.example/public", filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit while the manager's own store holds that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, managerHeld: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}, sub: linearTicker()},
+			{name: "a USDC-margined ticker on an empty connection within its setup's limit while the manager's own store holds that limit's worth", other: registration{filter: asset.USDTMarginedFutures, limit: 30, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength}, managerHeld: subscription.List{subscribedTicker(asset.USDTMarginedFutures, currency.NewBTCUSDT()), subscribedTicker(asset.USDTMarginedFutures, currency.NewPair(currency.ETH, currency.USDT))}, sub: linearTicker()},
+			{name: "a USDC-margined ticker filling an occupied connection to its setup's limit beside a USDC-margined setup on another path of its URL's host holding that limit's worth", other: registration{url: "wss://shared.example/spot", filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.SOL, currency.USDC)), subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.XRP, currency.USDC))}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 30, weight: topicLength, held: subscription.List{subscribedTicker(asset.USDCMarginedFutures, currency.NewPair(currency.ETH, currency.USDC))}}, sub: linearTicker()},
 			{name: "a topic taking the connection past its setup's limit beside a setup with a higher limit", other: registration{filter: "broad", limit: 32, weight: topicLength}, owner: registration{filter: "narrow", limit: 12, weight: topicLength}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}, err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
 			{name: "a USDC-margined ticker taking the connection past its setup's limit beside a USDT-margined setup with a higher limit weighing each subscription as one", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: one}, owner: registration{filter: asset.USDCMarginedFutures, limit: 12, weight: topicLength}, sub: linearTicker(), err: "current subscriptions: 0, incoming subscriptions: 15, max subscriptions per connection: 12"},
 			{name: "a topic for an asset taking the connection past its setup's limit beside a setup filtered by that asset with a higher limit, weighing each subscription as one and holding another channel for its pair", other: registration{filter: asset.Spot, limit: 32, weight: one, held: subscription.List{{Channel: "trade", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "trade.BTCUSDT"}}}, owner: registration{limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
@@ -683,11 +700,18 @@ func TestCheckSubscriptions(t *testing.T) {
 							}
 							require.NoError(t, m.SetupNewConnection(setup), "SetupNewConnection must not error")
 							ws := m.connectionManager[len(m.connectionManager)-1]
-							c := &fakeConnection{subscriptions: subscription.NewStore()}
-							m.trackConnection(c, ws)
-							for _, s := range r.held {
-								require.NoError(t, c.subscriptions.Add(s), "Add must not error")
-								require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+							track := func(held subscription.List) *fakeConnection {
+								c := &fakeConnection{subscriptions: subscription.NewStore()}
+								m.trackConnection(c, ws)
+								for _, s := range held {
+									require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+									require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+								}
+								return c
+							}
+							c := track(r.held)
+							if r.sibling != nil {
+								track(r.sibling)
 							}
 							return c
 						}
@@ -697,6 +721,9 @@ func TestCheckSubscriptions(t *testing.T) {
 						conn := register(tc.owner)
 						if !order.otherFirst {
 							register(tc.other)
+						}
+						if tc.managerHeld != nil {
+							require.NoError(t, m.AddSubscriptions(nil, tc.managerHeld...), "AddSubscriptions must not error")
 						}
 						err := m.checkSubscriptions(conn, subscription.List{tc.sub})
 						switch {
@@ -3209,6 +3236,122 @@ func TestSubscribeToConnection(t *testing.T) {
 		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
 		assert.Equal(t, subs, remaining, "should return a topic past the weighted limit of a connection a resubscribing subscription helps fill")
 		assert.Empty(t, subscribed, "should not call the subscriber when nothing fits the weighted limit")
+	})
+
+	t.Run("weighted connection beside another weighted setup", func(t *testing.T) {
+		t.Parallel()
+		subscribed := func(subs ...*subscription.Subscription) subscription.List {
+			for _, s := range subs {
+				require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+			}
+			return subs
+		}
+		linear := func(channel string, a asset.Item, pair currency.Pair) *subscription.Subscription {
+			topic := "tickers."
+			if channel == "orderbook" {
+				topic = "orderbook.1."
+			}
+			return &subscription.Subscription{Channel: channel, Enabled: true, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: topic + pair.Base.Upper().String() + pair.Quote.Upper().String()}
+		}
+		usdt, usdc := asset.USDTMarginedFutures, asset.USDCMarginedFutures
+		ethUSDT, btcUSDC, ethUSDC, solUSDC := currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDC), currency.NewPair(currency.SOL, currency.USDC)
+		byTicker := weightsByChannel(map[string]int{"ticker": 1})
+		for _, tc := range []struct {
+			name                                     string
+			limit, otherLimit                        int
+			weight                                   func(*subscription.Subscription) int
+			otherURL                                 string
+			otherFilter                              asset.Item
+			otherFirst, full                         bool
+			other, otherSibling, held, sibling, subs subscription.List
+			managerHeld                              subscription.List
+		}{
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding its limit's worth, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding its limit's worth, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker on an empty connection of a setup holding nothing else beside a setup on its URL holding its limit's worth, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker on an empty connection of a setup holding nothing else beside a setup on its URL holding its limit's worth, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "an order book filling an empty connection beside a setup on its URL with room left holding a ticker, registered after it", limit: 19, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("orderbook", usdc, btcUSDC)}},
+			{name: "an order book filling an empty connection beside a setup on its URL with room left holding a ticker, registered before it", limit: 19, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("orderbook", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding a ticker on each of two connections, registered after it", limit: 30, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL holding a ticker on each of two connections, registered before it", limit: 30, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), otherSibling: subscribed(linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another URL holding its limit's worth, registered after it", limit: 30, otherURL: "wss://other.example/public", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another URL holding its limit's worth, registered before it", limit: 30, otherURL: "wss://other.example/public", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL with a lower limit holding a ticker, registered after it", limit: 30, otherLimit: 29, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on its URL with a lower limit holding a ticker, registered before it", limit: 30, otherLimit: 29, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection of a setup weighing each ticker as one beside a setup on its URL weighing topics by length, registered after it", limit: 2, otherLimit: 30, weight: byTicker, otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection of a setup weighing each ticker as one beside a setup on its URL weighing topics by length, registered before it", limit: 2, otherLimit: 30, weight: byTicker, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT())), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection while the manager's own store holds its limit's worth", limit: 30, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))},
+			{name: "a ticker on an empty connection of a setup holding nothing else while the manager's own store holds its limit's worth", limit: 30, subs: subscription.List{linear("ticker", usdc, btcUSDC)}, managerHeld: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT))},
+			{name: "a ticker filling an occupied connection beside a setup on another path of its URL's host holding its limit's worth, registered after it", limit: 30, otherURL: "wss://shared.example/spot", otherFirst: true, other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection beside a setup on another path of its URL's host holding its limit's worth, registered before it", limit: 30, otherURL: "wss://shared.example/spot", other: subscribed(linear("ticker", usdt, currency.NewBTCUSDT()), linear("ticker", usdt, ethUSDT)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection whose topic a spot setup on another path of its URL's host holds, registered after it", limit: 30, otherURL: "wss://shared.example/spot", otherFilter: asset.Spot, otherFirst: true, other: subscribed(linear("ticker", asset.Spot, btcUSDC)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker filling an occupied connection whose topic a spot setup on another path of its URL's host holds, registered before it", limit: 30, otherURL: "wss://shared.example/spot", otherFilter: asset.Spot, other: subscribed(linear("ticker", asset.Spot, btcUSDC)), held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}},
+			{name: "a ticker past the limit of a connection its setup fills beside a setup on its URL with a higher limit, registered after it", limit: 15, otherLimit: 30, otherFirst: true, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, full: true},
+			{name: "a ticker past the limit of a connection its setup fills beside a setup on its URL with a higher limit, registered before it", limit: 15, otherLimit: 30, held: subscribed(linear("ticker", usdc, ethUSDC)), sibling: subscribed(linear("ticker", usdc, solUSDC)), subs: subscription.List{linear("ticker", usdc, btcUSDC)}, full: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.useMultiConnectionManagement = true
+				var sent []subscription.List
+				newSetup := func(url string, filter asset.Item, limit int, weight func(*subscription.Subscription) int) *websocket {
+					return &websocket{
+						setup: &ConnectionSetup{
+							URL:                url,
+							MessageFilter:      filter,
+							MaxSubscriptions:   limit,
+							SubscriptionWeight: weight,
+							Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+								sent = append(sent, s)
+								return nil
+							},
+						},
+						subscriptions: subscription.NewStore(),
+					}
+				}
+				weight := tc.weight
+				if weight == nil {
+					weight = topicLength
+				}
+				ws, other := newSetup("wss://shared.example/public", usdc, tc.limit, weight), newSetup(cmp.Or(tc.otherURL, "wss://shared.example/public"), cmp.Or(tc.otherFilter, usdt), cmp.Or(tc.otherLimit, tc.limit), topicLength)
+				m.connectionManager = []*websocket{ws, other}
+				if tc.otherFirst {
+					m.connectionManager = []*websocket{other, ws}
+				}
+				track := func(setup *websocket, subs subscription.List) *fakeConnection {
+					c := &fakeConnection{subscriptions: subscription.NewStore()}
+					m.trackConnection(c, setup)
+					for _, s := range subs {
+						require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+						require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+					}
+					return c
+				}
+				track(other, tc.other)
+				if tc.otherSibling != nil {
+					track(other, tc.otherSibling)
+				}
+				conn := track(ws, tc.held)
+				if tc.sibling != nil {
+					track(ws, tc.sibling)
+				}
+				if tc.managerHeld != nil {
+					require.NoError(t, m.AddSubscriptions(nil, tc.managerHeld...), "AddSubscriptions must not error")
+				}
+
+				remaining, err := m.subscribeToConnection(t.Context(), conn, tc.subs)
+				require.NoError(t, err, "subscribeToConnection must not error within the connection's weighted limit")
+				if tc.full {
+					assert.Equal(t, tc.subs, remaining, "should return subscriptions past the limit of the connection's own setup")
+					assert.Empty(t, sent, "should not send subscriptions past the limit of the connection's own setup")
+					assert.Equal(t, len(tc.held), conn.subscriptions.Len(), "store should record nothing past the limit of the connection's own setup")
+					return
+				}
+				assert.Empty(t, remaining, "should return nothing when the subscriptions fit the connection's weighted limit")
+				assert.Equal(t, []subscription.List{tc.subs}, sent, "should send subscriptions within the limit and by the weight of the connection's own setup, whatever its other connection and another setup hold")
+				assert.Equal(t, len(tc.held)+len(tc.subs), conn.subscriptions.Len(), "store should record the subscriptions sent")
+			})
+		}
 	})
 }
 
