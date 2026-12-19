@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -332,6 +333,12 @@ func TestCheckSubscriptions(t *testing.T) {
 		m.trackConnection(empty, byLength)
 		m.trackConnection(unconfirmed, byLength)
 		m.trackConnection(wide, unlimited)
+		// Rows not on unrecorded or unrecordedWide also run on a manager without them, so those on byLength's connections keep wide as the only connection outside their setup
+		earlier := NewManager()
+		earlier.useMultiConnectionManagement = true
+		for c, ws := range map[*fakeConnection]*websocket{conn: byLength, peer: byLength, empty: byLength, unconfirmed: byLength, wide: unlimited} {
+			earlier.trackConnection(c, ws)
+		}
 		m.trackConnection(unrecorded, &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
 		m.trackConnection(unrecordedWide, &websocket{setup: &ConnectionSetup{MaxSubscriptions: math.MaxInt, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()})
 		for _, c := range []*fakeConnection{conn, wide, unrecorded, unrecordedWide} {
@@ -401,17 +408,22 @@ func TestCheckSubscriptions(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				err := m.checkSubscriptions(tc.conn, tc.subs)
-				if tc.errIs != nil {
-					assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
-					return
+				managers := []*Manager{m}
+				if tc.conn != unrecorded && tc.conn != unrecordedWide {
+					managers = append(managers, earlier)
 				}
-				if tc.err == "" {
-					assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
-					return
+				for _, manager := range managers {
+					err := manager.checkSubscriptions(tc.conn, tc.subs)
+					switch {
+					case tc.errIs != nil:
+						assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+					case tc.err == "":
+						assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+					default:
+						require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+						assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
+					}
 				}
-				require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
-				assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
 			})
 		}
 	})
@@ -457,6 +469,7 @@ func TestCheckSubscriptions(t *testing.T) {
 			{name: "a topic taking the only connection one over its limit on a setup that has recorded only a lighter subscription than it holds", held: topicSubscriptions("aaaaaa"), unrecorded: []string{"aaaaaa"}, recorded: topicSubscriptions("bb"), subs: topicSubscriptions("ccccc"), err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
 			{name: "an alias of a subscription the setup has recorded but no connection holds beside a topic taking the only connection one over its limit", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "alias", QualifiedChannel: "bbbb"}, {Channel: "other", QualifiedChannel: "ccccccc"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
 			{name: "a repeat of a subscription the setup has recorded but no connection holds on its only connection", recorded: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "book", QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription for an asset the setup has recorded but no connection holds on its only connection", recorded: subscription.List{{Channel: "book", Asset: asset.Spot, QualifiedChannel: "bbbb"}}, subs: subscription.List{{Channel: "book", Asset: asset.Spot, QualifiedChannel: "bbbb"}}, errIs: subscription.ErrDuplicate},
 			{name: "a topic taking the connection one over its limit on a setup that has recorded another subscription to the topic it holds but not its own", held: topicSubscriptions("aaaa"), unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbbb"), err: "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10"},
 			{name: "a topic filling the connection on a setup that has recorded a peer's subscription to a heavier topic under the key of the one it holds", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}}, peers: []subscription.List{{{Channel: "held", QualifiedChannel: "bbbbbbbb"}}}, unrecorded: []string{"aaaa"}, subs: topicSubscriptions("cccccc")},
 			{name: "a topic filling a connection holding two subscriptions to one topic on a setup that has recorded only one", held: subscription.List{{Channel: "held", QualifiedChannel: "aaaa"}, {Channel: "alias", QualifiedChannel: "aaaa"}}, unrecorded: []string{"aaaa"}, recorded: subscription.List{{Channel: "alias", QualifiedChannel: "aaaa"}}, subs: topicSubscriptions("bbbbbb")},
@@ -476,13 +489,11 @@ func TestCheckSubscriptions(t *testing.T) {
 			{name: "two subscriptions to a topic at different intervals filling the connection", held: topicSubscriptions("aaaa"), subs: subscription.List{{Channel: "candles", Interval: kline.OneMin, QualifiedChannel: "bbbbbb"}, {Channel: "candles", Interval: kline.FiveMin, QualifiedChannel: "bbbbbb"}}},
 			{name: "a repeat of a subscription the setup has recorded under a key of its own on its only connection", recorded: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, subs: subscription.List{{Key: 42, Channel: "keyed", QualifiedChannel: "kk"}}, errIs: subscription.ErrDuplicate},
 			{name: "a subscription another setup holds on the only connection of a setup holding nothing", otherSetup: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}},
+			{name: "a subscription another setup holds taking the only connection of a setup holding nothing one over its limit", otherSetup: subscription.List{{Channel: "depth", QualifiedChannel: "bbbbbbbbbbb"}}, subs: subscription.List{{Channel: "depth", QualifiedChannel: "bbbbbbbbbbb"}}, err: "current subscriptions: 0, incoming subscriptions: 11, max subscriptions per connection: 10"},
 			{name: "a topic taking the connection one over its limit beside a subscription weighing more than the length of its topic", weights: map[string]int{"depth": 7}, held: subscription.List{{Channel: "depth", QualifiedChannel: "book"}}, subs: topicSubscriptions("rate"), err: "current subscriptions: 7, incoming subscriptions: 4, max subscriptions per connection: 10"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				m := NewManager()
-				m.useMultiConnectionManagement = true
-				m.MaxSubscriptionsPerConnection = cmp.Or(tc.managerLimit, 5) // The setup's limit applies above or below the manager's
 				// A subscription without a topic weighs what the topics it expands into would, here its channel's length
 				weight := func(s *subscription.Subscription) int {
 					if w, ok := tc.weights[s.Channel]; ok {
@@ -490,48 +501,79 @@ func TestCheckSubscriptions(t *testing.T) {
 					}
 					return len(cmp.Or(s.QualifiedChannel, s.Channel))
 				}
-				ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
-				other := &websocket{setup: &ConnectionSetup{MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
-				m.connectionManager = []*websocket{ws, other}
-				setStates := func(subs subscription.List) {
-					for _, s := range subs {
-						if state, ok := tc.states[s.Channel]; ok {
-							require.NoError(t, s.SetState(state), "SetState must not error")
+				one := func(*subscription.Subscription) int { return 1 }
+				const sharedURL = "wss://shared.example/public"
+				// The ends of the surrounding layout neither weigh nor share the limit, hiding a check that takes another setup at an end of the URL's list only when it does, so each row also runs beside other alone
+				for _, layout := range []struct {
+					name       string
+					surrounded bool
+				}{
+					{name: "beside other alone"},
+					{name: "among setups unlike the one under test", surrounded: true},
+				} {
+					t.Run(layout.name, func(t *testing.T) {
+						// The layouts share the row's subscriptions, so they run in turn
+						setStates := func(subs subscription.List) {
+							for _, s := range subs {
+								if state, ok := tc.states[s.Channel]; ok && s.State() != state {
+									require.NoError(t, s.SetState(state), "SetState must not error")
+								}
+							}
 						}
-					}
-				}
-				track := func(setup *websocket, subs subscription.List) *fakeConnection {
-					c := &fakeConnection{subscriptions: subscription.NewStore()}
-					m.trackConnection(c, setup)
-					setStates(subs)
-					for _, s := range subs {
-						require.NoError(t, c.subscriptions.Add(s), "Add must not error")
-						if !slices.Contains(tc.unrecorded, s.QualifiedChannel) {
-							require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+						m := NewManager()
+						m.useMultiConnectionManagement = true
+						m.MaxSubscriptionsPerConnection = cmp.Or(tc.managerLimit, 5) // The setup's limit applies above or below the manager's
+						ws := &websocket{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+						other := &websocket{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: weight}, subscriptions: subscription.NewStore()}
+						m.connectionManager = []*websocket{ws, other}
+						if layout.surrounded {
+							// Setups unlike the one under test surround it, so a lookup by URL, position, limit or weighting can take another setup for its own, and each holds a copy of other's subscriptions, so a store taken that way holds what other does
+							m.connectionManager = []*websocket{
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 20}, subscriptions: subscription.NewStore()},
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: one}, subscriptions: subscription.NewStore()},
+								ws, other,
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 10, SubscriptionWeight: one}, subscriptions: subscription.NewStore()},
+								{setup: &ConnectionSetup{URL: sharedURL, MaxSubscriptions: 20}, subscriptions: subscription.NewStore()},
+							}
 						}
-					}
-					return c
+						track := func(setup *websocket, subs subscription.List) *fakeConnection {
+							c := &fakeConnection{subscriptions: subscription.NewStore()}
+							m.trackConnection(c, setup)
+							setStates(subs)
+							for _, s := range subs {
+								require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+								if !slices.Contains(tc.unrecorded, s.QualifiedChannel) {
+									require.NoError(t, setup.subscriptions.Add(s), "Add must not error")
+								}
+							}
+							return c
+						}
+						conn := track(ws, tc.held)
+						for _, held := range tc.peers {
+							track(ws, held)
+						}
+						for _, setup := range m.connectionManager {
+							if setup != ws && setup != other {
+								track(setup, tc.otherSetup.Clone())
+							}
+						}
+						track(other, tc.otherSetup)
+						for _, s := range tc.recorded {
+							require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+						}
+						setStates(tc.subs)
+						err := m.checkSubscriptions(conn, tc.subs)
+						switch {
+						case tc.errIs != nil:
+							assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
+						case tc.err == "":
+							assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
+						default:
+							require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
+							assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
+						}
+					})
 				}
-				conn := track(ws, tc.held)
-				for _, held := range tc.peers {
-					track(ws, held)
-				}
-				track(other, tc.otherSetup)
-				for _, s := range tc.recorded {
-					require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
-				}
-				setStates(tc.subs)
-				err := m.checkSubscriptions(conn, tc.subs)
-				if tc.errIs != nil {
-					assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the setup holds")
-					return
-				}
-				if tc.err == "" {
-					assert.NoError(t, err, "checkSubscriptions should allow topics within the weighted limit")
-					return
-				}
-				require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the weighted limit")
-				assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights of the held and incoming topics")
 			})
 		}
 	})
@@ -552,6 +594,124 @@ func TestCheckSubscriptions(t *testing.T) {
 		err := m.checkSubscriptions(conn, topicSubscriptions("bbbbbbb"))
 		require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse topics past the setup's limit")
 		assert.ErrorContains(t, err, "current subscriptions: 4, incoming subscriptions: 7, max subscriptions per connection: 10", "checkSubscriptions should report the setup's limit rather than the manager's")
+	})
+
+	t.Run("connection subscription limit beside another registered setup", func(t *testing.T) {
+		t.Parallel()
+		one := func(*subscription.Subscription) int { return 1 }
+		spotTicker := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "ticker", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "ticker.BTCUSDT"}
+		}
+		linearTicker := func() *subscription.Subscription {
+			return &subscription.Subscription{Channel: "ticker", Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC)}, QualifiedChannel: "tickers.BTCUSDC"}
+		}
+		type registration struct {
+			url           string
+			filter        any
+			limit         int
+			weight        func(*subscription.Subscription) int
+			authenticated bool
+			held          subscription.List
+		}
+		for _, tc := range []struct {
+			name         string
+			other, owner registration
+			sub          *subscription.Subscription
+			err          string
+			errIs        error
+		}{
+			{name: "a repeat of a subscription the setup holds beside a setup with another message filter", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: topicLength}, owner: registration{filter: asset.USDCMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{linearTicker()}}, sub: linearTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a USDC-margined ticker the setup holds beside a USDT-margined setup holding a ticker of its own", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{{Channel: "ticker", Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "tickers.BTCUSDT"}}}, owner: registration{filter: asset.USDCMarginedFutures, limit: 32, weight: topicLength, held: subscription.List{linearTicker()}}, sub: linearTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription for an asset the setup holds beside a setup filtered by that asset", other: registration{filter: asset.Spot, limit: 32, weight: topicLength}, owner: registration{limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds beside a setup holding another channel for its pair", other: registration{filter: "trades", limit: 32, weight: topicLength, held: subscription.List{{Channel: "trade", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "trade.BTCUSDT"}}}, owner: registration{filter: "tickers", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription needing authentication the setup holds beside an authenticated setup without a message filter", other: registration{limit: 32, weight: topicLength, authenticated: true}, owner: registration{filter: "private-b", limit: 32, weight: topicLength, authenticated: true, held: subscription.List{{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}}}, sub: &subscription.Subscription{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}, errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds on a setup that does not weigh beside one that does", other: registration{filter: "topic", limit: 32, weight: topicLength}, owner: registration{filter: "count", limit: 32, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a repeat of a subscription the setup holds beside a setup whose message filter is the subscription's channel and the setup's own in lower case", other: registration{filter: "ticker", limit: 32, weight: topicLength}, owner: registration{filter: "TICKER", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, sub: spotTicker(), errIs: subscription.ErrDuplicate},
+			{name: "a subscription a setup with another message filter holds", other: registration{filter: "other", limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: "owner", limit: 32, weight: topicLength}, sub: spotTicker()},
+			{name: "a subscription a setup on another URL with the same message filter holds", other: registration{url: "wss://shared.example/private", filter: asset.Spot, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 32, weight: topicLength}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup filtered by its pair that holds it and weighs it past that limit", other: registration{filter: currency.NewBTCUSDT(), limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup with the same message filter on its URL without the query that holds it and weighs it past that limit", other: registration{filter: asset.Spot, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{url: "wss://shared.example/public?market=spot", filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a subscription within the setup's limit beside a setup filtered by all assets that holds it and weighs it past that limit", other: registration{filter: asset.All, limit: 32, weight: topicLength, held: subscription.List{spotTicker()}}, owner: registration{filter: asset.Spot, limit: 12, weight: one}, sub: spotTicker()},
+			{name: "a topic taking the connection past its setup's limit beside a setup with a higher limit", other: registration{filter: "broad", limit: 32, weight: topicLength}, owner: registration{filter: "narrow", limit: 12, weight: topicLength}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}, err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a USDC-margined ticker taking the connection past its setup's limit beside a USDT-margined setup with a higher limit weighing each subscription as one", other: registration{filter: asset.USDTMarginedFutures, limit: 32, weight: one}, owner: registration{filter: asset.USDCMarginedFutures, limit: 12, weight: topicLength}, sub: linearTicker(), err: "current subscriptions: 0, incoming subscriptions: 15, max subscriptions per connection: 12"},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup filtered by that asset with a higher limit, weighing each subscription as one and holding another channel for its pair", other: registration{filter: asset.Spot, limit: 32, weight: one, held: subscription.List{{Channel: "trade", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "trade.BTCUSDT"}}}, owner: registration{limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup whose message filter is the subscription's channel and the setup's own in lower case, with a higher limit, weighing each subscription as one and holding another subscription to the topic", other: registration{filter: "ticker", limit: 32, weight: one, held: subscription.List{{Channel: "bestBid", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "ticker.BTCUSDT"}}}, owner: registration{filter: "TICKER", limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup on another path of its URL's host with a higher limit", other: registration{url: "wss://shared.example/other", limit: 32, weight: topicLength}, owner: registration{limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic within the setup's limit beside a setup without a message filter that has a lower limit", other: registration{limit: 12, weight: topicLength}, owner: registration{filter: "broad", limit: 32, weight: topicLength}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup without a message filter weighing each subscription as one", other: registration{limit: 12, weight: one}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic for an asset taking the connection past its setup's limit beside a setup without a message filter that does not weigh", other: registration{limit: 12}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a USDC-margined ticker taking the connection past its setup's limit beside a USDT-margined setup that does not weigh", other: registration{filter: asset.USDTMarginedFutures, limit: 12}, owner: registration{filter: asset.USDCMarginedFutures, limit: 12, weight: topicLength}, sub: linearTicker(), err: "current subscriptions: 0, incoming subscriptions: 15, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup that does not weigh whose message filter is the subscription's channel and the setup's own in lower case", other: registration{filter: "ticker", limit: 12}, owner: registration{filter: "TICKER", limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup filtered by its pair with a higher limit that does not weigh", other: registration{filter: currency.NewBTCUSDT(), limit: 32}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup with the same message filter on its URL without the query with a higher limit that does not weigh", other: registration{filter: asset.Spot, limit: 32}, owner: registration{url: "wss://shared.example/public?market=spot", filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup filtered by all assets with a higher limit that does not weigh", other: registration{filter: asset.All, limit: 32}, owner: registration{filter: asset.Spot, limit: 12, weight: topicLength}, sub: spotTicker(), err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a topic taking the connection past its setup's limit beside a setup weighing each subscription as one that holds the topic the connection holds", other: registration{filter: "fast", limit: 12, weight: one, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, owner: registration{filter: "slow", limit: 12, weight: topicLength, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: &subscription.Subscription{Channel: "trade", QualifiedChannel: "trade"}, err: "current subscriptions: 9, incoming subscriptions: 5, max subscriptions per connection: 12"},
+			{name: "a subscription needing authentication taking the connection past its setup's limit beside an authenticated setup that does not weigh", other: registration{filter: "private-a", limit: 12, authenticated: true}, owner: registration{filter: "private-b", limit: 12, weight: topicLength, authenticated: true}, sub: &subscription.Subscription{Channel: "orders", Authenticated: true, QualifiedChannel: "orders.BTCUSDT"}, err: "current subscriptions: 0, incoming subscriptions: 14, max subscriptions per connection: 12"},
+			{name: "a subscription taking a full connection past the limit of a setup that does not weigh beside a setup that does", other: registration{filter: "topic", limit: 12, weight: topicLength}, owner: registration{filter: "count", limit: 1, held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: spotTicker(), err: "current subscriptions: 1, incoming subscriptions: 1, max subscriptions per connection: 1"},
+			{name: "a second subscription on the connection of a setup without a limit beside a setup limited to one", other: registration{filter: "bounded", limit: 1}, owner: registration{filter: "unbounded", held: subscription.List{{Channel: "book", QualifiedChannel: "orderbook"}}}, sub: spotTicker()},
+			{name: "a topic on a setup that does not weigh beside a setup that does", other: registration{filter: "topic", limit: 12, weight: topicLength}, owner: registration{filter: "count", limit: 12}, sub: &subscription.Subscription{Channel: "ticker", QualifiedChannel: "ticker.BTCUSDT"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, order := range []struct {
+					name       string
+					otherFirst bool
+				}{
+					{name: "registered after the other setup", otherFirst: true},
+					{name: "registered before the other setup"},
+				} {
+					t.Run(order.name, func(t *testing.T) {
+						// The orders share the case's subscriptions, so they run in turn
+						m := NewManager()
+						set := newDefaultSetup()
+						set.UseMultiConnectionManagement = true
+						require.NoError(t, m.Setup(set), "Setup must not error")
+						register := func(r registration) *fakeConnection {
+							setup := &ConnectionSetup{
+								URL:                   cmp.Or(r.url, "wss://shared.example/public"),
+								MessageFilter:         r.filter,
+								MaxSubscriptions:      r.limit,
+								SubscriptionWeight:    r.weight,
+								Connector:             func(context.Context, Connection) error { return nil },
+								GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+								Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+								Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+								Handler:               func(context.Context, Connection, []byte) error { return nil },
+							}
+							if r.authenticated {
+								setup.Authenticate = func(context.Context, Connection) error { return nil }
+							}
+							require.NoError(t, m.SetupNewConnection(setup), "SetupNewConnection must not error")
+							ws := m.connectionManager[len(m.connectionManager)-1]
+							c := &fakeConnection{subscriptions: subscription.NewStore()}
+							m.trackConnection(c, ws)
+							for _, s := range r.held {
+								require.NoError(t, c.subscriptions.Add(s), "Add must not error")
+								require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+							}
+							return c
+						}
+						if order.otherFirst {
+							register(tc.other)
+						}
+						conn := register(tc.owner)
+						if !order.otherFirst {
+							register(tc.other)
+						}
+						err := m.checkSubscriptions(conn, subscription.List{tc.sub})
+						switch {
+						case tc.errIs != nil:
+							assert.ErrorIs(t, err, tc.errIs, "checkSubscriptions should refuse a repeat of a subscription the connection's setup holds")
+						case tc.err == "":
+							assert.NoError(t, err, "checkSubscriptions should allow a subscription within the connection's setup's limit")
+						default:
+							require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse a subscription past the connection's setup's limit")
+							assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the connection's weight and its setup's limit")
+						}
+					})
+				}
+			})
+		}
 	})
 }
 
