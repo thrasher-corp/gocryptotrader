@@ -3,8 +3,9 @@ package kline
 import (
 	"errors"
 	"fmt"
+	"math"
 
-	"github.com/thrasher-corp/gct-ta/indicators"
+	talib "ta-lib.github.io/go"
 )
 
 var (
@@ -20,6 +21,10 @@ var (
 	errNilOHLC                    = errors.New("nil OHLC data")
 	errInvalidDataSetLengths      = errors.New("invalid data set lengths")
 )
+
+// ta keeps TA-Lib's default settings and is never reconfigured, which is what
+// makes it safe to share between goroutines.
+var ta = talib.NewCore()
 
 // OHLC is a connector for technical analysis usage
 type OHLC struct {
@@ -50,6 +55,26 @@ func (k *Item) GetOHLC() *OHLC {
 	return ohlc
 }
 
+// alignToCandles moves the values TA-Lib wrote at the start of each output
+// onto the candles they belong to, so every output holds one value per candle
+// and zero on the candles before the first value.
+func alignToCandles(r talib.OutRange, outs ...[]float64) {
+	if r.NBElement == 0 {
+		return
+	}
+	for _, out := range outs {
+		copy(out[r.BegIdx:], out[:r.NBElement])
+		clear(out[:r.BegIdx])
+	}
+}
+
+// errTALibPeriod wraps an error from TA-Lib as an invalid period: after the
+// checks each method makes first, a period above TA-Lib's largest is what it
+// still refuses.
+func errTALibPeriod(indicator string, err error) error {
+	return fmt.Errorf("get %s %w: %w", indicator, ErrInvalidPeriod, err)
+}
+
 // GetAverageTrueRange returns the Average True Range for the given period.
 func (k *Item) GetAverageTrueRange(period int64) ([]float64, error) {
 	return k.GetOHLC().GetAverageTrueRange(period)
@@ -72,16 +97,25 @@ func (o *OHLC) GetAverageTrueRange(period int64) ([]float64, error) {
 	if len(o.Close) == 0 {
 		return nil, fmt.Errorf("get average true range close %w", errNoData)
 	}
+	if len(o.High) != len(o.Close) || len(o.Low) != len(o.Close) {
+		return nil, fmt.Errorf("get average true range %w", errInvalidDataSetLengths)
+	}
 	// Periods above one read the candle after the first full period
 	if period > int64(len(o.Close)) || (period > 1 && period == int64(len(o.Close))) {
 		return nil, fmt.Errorf("get average true range close %w exceeds data length, please reduce",
 			ErrInvalidPeriod)
 	}
-	return indicators.ATR(o.High, o.Low, o.Close, int(period)), nil
+	out := make([]float64, len(o.Close))
+	r, err := ta.ATR(0, len(o.Close)-1, o.High, o.Low, o.Close, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("average true range", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // GetBollingerBands returns Bollinger Bands for the given period.
-func (k *Item) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m indicators.MaType) (*Bollinger, error) {
+func (k *Item) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m talib.MAType) (*Bollinger, error) {
 	return k.GetOHLC().GetBollingerBands(period, nbDevUp, nbDevDown, m)
 }
 
@@ -93,17 +127,17 @@ type Bollinger struct {
 }
 
 // GetBollingerBands returns Bollinger Bands for the given period.
-func (o *OHLC) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m indicators.MaType) (*Bollinger, error) {
+func (o *OHLC) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m talib.MAType) (*Bollinger, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get bollinger bands %w", errNilOHLC)
 	}
-	if period <= 0 {
-		return nil, fmt.Errorf("get bollinger bands %w", ErrInvalidPeriod)
+	if period <= 1 {
+		return nil, fmt.Errorf("get bollinger bands %w cannot be equal or below 1", ErrInvalidPeriod)
 	}
-	if nbDevUp <= 0 {
+	if math.IsNaN(nbDevUp) || nbDevUp <= 0 || nbDevUp > talib.RealMax {
 		return nil, fmt.Errorf("get bollinger bands %w upper limit", errInvalidDeviationMultiplier)
 	}
-	if nbDevDown <= 0 {
+	if math.IsNaN(nbDevDown) || nbDevDown <= 0 || nbDevDown > talib.RealMax {
 		return nil, fmt.Errorf("get bollinger bands %w lower limit", errInvalidDeviationMultiplier)
 	}
 	if len(o.Close) == 0 {
@@ -114,15 +148,19 @@ func (o *OHLC) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m ind
 		return nil, fmt.Errorf("get bollinger bands %w '%v' should not exceed close data length '%v'",
 			ErrInvalidPeriod, period, len(o.Close))
 	}
-	if m != indicators.Sma && m != indicators.Ema {
+	if m != talib.MATypeSMA && m != talib.MATypeEMA {
 		return nil, fmt.Errorf("get bollinger bands %w %d", ErrInvalidMovingAverageType, m)
 	}
-	var bands Bollinger
-	bands.Upper, bands.Middle, bands.Lower = indicators.BBANDS(o.Close,
-		int(period),
-		nbDevUp,
-		nbDevDown,
-		m)
+	bands := Bollinger{
+		Upper:  make([]float64, len(o.Close)),
+		Middle: make([]float64, len(o.Close)),
+		Lower:  make([]float64, len(o.Close)),
+	}
+	r, err := ta.BBANDS(0, len(o.Close)-1, o.Close, int(period), nbDevUp, nbDevDown, m, bands.Upper, bands.Middle, bands.Lower)
+	if err != nil {
+		return nil, errTALibPeriod("bollinger bands", err)
+	}
+	alignToCandles(r, bands.Upper, bands.Middle, bands.Lower)
 	return &bands, nil
 }
 
@@ -133,7 +171,8 @@ func (k *Item) GetCorrelationCoefficient(other *Item, period int64) ([]float64, 
 }
 
 // GetCorrelationCoefficient returns GetCorrelation Coefficient against another
-// candle data set for the given period.
+// candle data set for the given period. A window in which either set's closes
+// do not move has no defined correlation and gives 0.
 func (o *OHLC) GetCorrelationCoefficient(other *OHLC, period int64) ([]float64, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get correlation coefficient %w", errNilOHLC)
@@ -142,7 +181,7 @@ func (o *OHLC) GetCorrelationCoefficient(other *OHLC, period int64) ([]float64, 
 		return nil, fmt.Errorf("get correlation coefficient %w", ErrInvalidPeriod)
 	}
 	if period == 1 {
-		return nil, fmt.Errorf("get correlation coefficient %w using period 1 results in NaN return",
+		return nil, fmt.Errorf("get correlation coefficient %w a window of one close has no correlation",
 			ErrInvalidPeriod)
 	}
 	if other == nil {
@@ -164,7 +203,13 @@ func (o *OHLC) GetCorrelationCoefficient(other *OHLC, period int64) ([]float64, 
 			fmt.Errorf("get correlation coefficient comparison close %w between data sets",
 				errInvalidDataSetLengths)
 	}
-	return indicators.CorrelationCoefficient(o.Close, other.Close, int(period)), nil
+	out := make([]float64, len(o.Close))
+	r, err := ta.CORREL(0, len(o.Close)-1, o.Close, other.Close, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("correlation coefficient", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // GetSimpleMovingAverageOnClose returns MA the close prices set for the given
@@ -190,7 +235,13 @@ func (o *OHLC) GetSimpleMovingAverage(option []float64, period int64) ([]float64
 		return nil, fmt.Errorf("get simple moving average %w exceeds data length, please reduce",
 			ErrInvalidPeriod)
 	}
-	return indicators.SMA(option, int(period)), nil
+	out := make([]float64, len(option))
+	r, err := ta.SMA(0, len(option)-1, option, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("simple moving average", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // GetExponentialMovingAverageOnClose returns the EMA on the close price set for
@@ -216,7 +267,13 @@ func (o *OHLC) GetExponentialMovingAverage(option []float64, period int64) ([]fl
 		return nil, fmt.Errorf("get exponential moving average %w exceeds data length, please reduce",
 			ErrInvalidPeriod)
 	}
-	return indicators.EMA(option, int(period)), nil
+	out := make([]float64, len(option))
+	r, err := ta.EMA(0, len(option)-1, option, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("exponential moving average", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // MACD defines MACD values
@@ -241,8 +298,8 @@ func (o *OHLC) GetMovingAverageConvergenceDivergence(option []float64, fast, slo
 	if o == nil {
 		return nil, fmt.Errorf("get macd %w", errNilOHLC)
 	}
-	if fast <= 0 {
-		return nil, fmt.Errorf("get macd %w fast", ErrInvalidPeriod)
+	if fast <= 1 {
+		return nil, fmt.Errorf("get macd %w fast cannot be equal or below 1", ErrInvalidPeriod)
 	}
 	if slow <= 0 {
 		return nil, fmt.Errorf("get macd %w slow", ErrInvalidPeriod)
@@ -264,11 +321,16 @@ func (o *OHLC) GetMovingAverageConvergenceDivergence(option []float64, fast, slo
 			slow,
 			signal)
 	}
-	var macd MACD
-	macd.Results, macd.SignalVals, macd.Histogram = indicators.MACD(option,
-		int(fast),
-		int(slow),
-		int(signal))
+	macd := MACD{
+		Results:    make([]float64, len(option)),
+		SignalVals: make([]float64, len(option)),
+		Histogram:  make([]float64, len(option)),
+	}
+	r, err := ta.MACD(0, len(option)-1, option, int(fast), int(slow), int(signal), macd.Results, macd.SignalVals, macd.Histogram)
+	if err != nil {
+		return nil, errTALibPeriod("macd", err)
+	}
+	alignToCandles(r, macd.Results, macd.SignalVals, macd.Histogram)
 	return &macd, nil
 }
 
@@ -282,8 +344,8 @@ func (o *OHLC) GetMoneyFlowIndex(period int64) ([]float64, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get money flow index %w", errNilOHLC)
 	}
-	if period <= 0 {
-		return nil, fmt.Errorf("get money flow index %w", ErrInvalidPeriod)
+	if period <= 1 {
+		return nil, fmt.Errorf("get money flow index %w cannot be equal or below 1", ErrInvalidPeriod)
 	}
 	highLen := len(o.High)
 	if highLen == 0 {
@@ -302,17 +364,20 @@ func (o *OHLC) GetMoneyFlowIndex(period int64) ([]float64, error) {
 		return nil, fmt.Errorf("get money flow index %w for volume", errNoData)
 	}
 	if highLen != closeLen || lowLen != closeLen || volLen != closeLen {
-		// TODO: Investigate the panic when this protection is removed.
-		// This is very unstable with incorrect lengths.
 		return nil, fmt.Errorf("get money flow index %w", errInvalidDataSetLengths)
 	}
 
 	if period >= int64(len(o.Close)) {
-		// TODO: Investigate the panic when this protection is removed.
 		return nil, fmt.Errorf("get money flow index %w '%v' should not exceed or equal close data length '%v'",
 			ErrInvalidPeriod, period, len(o.Close))
 	}
-	return indicators.MFI(o.High, o.Low, o.Close, o.Volume, int(period)), nil
+	out := make([]float64, len(o.Close))
+	r, err := ta.MFI(0, len(o.Close)-1, o.High, o.Low, o.Close, o.Volume, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("money flow index", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // GetOnBalanceVolume returns On Balance Volume.
@@ -320,7 +385,8 @@ func (k *Item) GetOnBalanceVolume() ([]float64, error) {
 	return k.GetOHLC().GetOnBalanceVolume()
 }
 
-// GetOnBalanceVolume returns On Balance Volume.
+// GetOnBalanceVolume returns On Balance Volume, which starts at the first
+// candle's volume.
 func (o *OHLC) GetOnBalanceVolume() ([]float64, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get on balance volume %w", errNilOHLC)
@@ -331,7 +397,16 @@ func (o *OHLC) GetOnBalanceVolume() ([]float64, error) {
 	if len(o.Volume) == 0 {
 		return nil, fmt.Errorf("get on balance volume %w for volume", errNoData)
 	}
-	return indicators.OBV(o.Close, o.Volume), nil
+	if len(o.Volume) != len(o.Close) {
+		return nil, fmt.Errorf("get on balance volume %w", errInvalidDataSetLengths)
+	}
+	out := make([]float64, len(o.Close))
+	r, err := ta.OBV(0, len(o.Close)-1, o.Close, o.Volume, out)
+	if err != nil {
+		return nil, fmt.Errorf("get on balance volume: %w", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }
 
 // GetRelativeStrengthIndexOnClose returns the relative strength index from the
@@ -342,7 +417,8 @@ func (k *Item) GetRelativeStrengthIndexOnClose(period int64) ([]float64, error) 
 }
 
 // GetRelativeStrengthIndex returns the relative strength index from the
-// given price set and period.
+// given price set and period. Prices that have not moved since the first one
+// give the neutral 50.
 func (o *OHLC) GetRelativeStrengthIndex(option []float64, period int64) ([]float64, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get relative strength index %w", errNilOHLC)
@@ -351,12 +427,17 @@ func (o *OHLC) GetRelativeStrengthIndex(option []float64, period int64) ([]float
 		return nil, fmt.Errorf("get relative strength index %w cannot be equal or below 1", ErrInvalidPeriod)
 	}
 	if len(option) <= 2 {
-		// TODO: Check why 2 data points causes panic.
 		return nil, fmt.Errorf("get relative strength index %w, requires at least 3 data points", ErrNotEnoughData)
 	}
 	if period >= int64(len(option)) {
 		return nil, fmt.Errorf("get relative strength index %w must be less than data length, please reduce",
 			ErrInvalidPeriod)
 	}
-	return indicators.RSI(option, int(period)), nil
+	out := make([]float64, len(option))
+	r, err := ta.RSI(0, len(option)-1, option, int(period), out)
+	if err != nil {
+		return nil, errTALibPeriod("relative strength index", err)
+	}
+	alignToCandles(r, out)
+	return out, nil
 }

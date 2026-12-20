@@ -13,7 +13,6 @@ import (
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/pquerna/otp/totp"
-	"github.com/thrasher-corp/gct-ta/indicators"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/common/timeperiods"
@@ -50,6 +49,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	talib "ta-lib.github.io/go"
 )
 
 var (
@@ -4567,11 +4567,14 @@ func (s *RPCServer) GetTechnicalAnalysis(ctx context.Context, r *gctrpc.GetTechn
 		}
 		signals["ATR"] = &gctrpc.ListOfSignals{Signals: prices}
 	case "BBANDS":
+		if r.MovingAverageType != int64(talib.MATypeSMA) && r.MovingAverageType != int64(talib.MATypeEMA) {
+			return nil, fmt.Errorf("%w %d", kline.ErrInvalidMovingAverageType, r.MovingAverageType)
+		}
 		var bollinger *kline.Bollinger
 		bollinger, err = klines.GetBollingerBands(r.Period,
 			r.StandardDeviationUp,
 			r.StandardDeviationDown,
-			indicators.MaType(r.MovingAverageType)) //nolint:gosec,nolintlint // TODO: Make var types consistent, however this doesn't get flagged on Windows
+			talib.MAType(r.MovingAverageType)) //nolint:gosec,nolintlint // TODO: Make var types consistent, however this doesn't get flagged on Windows
 		if err != nil {
 			return nil, err
 		}
