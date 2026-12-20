@@ -1862,11 +1862,17 @@ func TestIntervalJSON(t *testing.T) {
 
 func TestSupportedIntervals(t *testing.T) {
 	t.Parallel()
-	seen := make(map[Interval]struct{}, len(SupportedIntervals))
+	seen := make(map[Interval]int, len(SupportedIntervals))
 	for _, interval := range SupportedIntervals {
-		_, dupe := seen[interval]
-		assert.Falsef(t, dupe, "interval %s should only be listed once", interval.Word())
-		seen[interval] = struct{}{}
+		seen[interval]++
+	}
+	for interval, count := range seen {
+		// SevenDay and OneWeek are the same duration and are both listed
+		want := 1
+		if interval == OneWeek {
+			want = 2
+		}
+		assert.Equalf(t, want, count, "interval %s should be listed %d time(s)", interval.Word(), want)
 	}
 	for _, interval := range []Interval{ThirtySecond, TwoDay, ThreeWeek, NineMonth} {
 		assert.Containsf(t, SupportedIntervals, interval, "interval %s should be supported", interval.Word())

@@ -119,6 +119,7 @@ var (
 		TwoDay,
 		ThreeDay,
 		FiveDay,
+		SevenDay,
 		FifteenDay,
 		OneWeek,
 		TwoWeek,
