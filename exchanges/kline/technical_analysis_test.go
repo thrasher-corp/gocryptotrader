@@ -570,4 +570,22 @@ func TestGetRelativeStrengthIndex(t *testing.T) {
 		require.NoError(t, err, "GetRelativeStrengthIndex must not error")
 		assert.InDelta(t, 50.0, got[len(got)-1], 1e-12, "GetRelativeStrengthIndex should be neutral where prices have neither risen nor fallen")
 	})
+
+	t.Run("long flat stretch", func(t *testing.T) {
+		t.Parallel()
+		// RSI is 75 on the fifth close, which the 100 candles after it repeat
+		const flatFrom = 4
+		prices := make([]float64, flatFrom+101)
+		copy(prices, []float64{0.000001, 0.000002, 0.000003, 0.000002})
+		for i := flatFrom; i < len(prices); i++ {
+			prices[i] = 0.000003
+		}
+		got, err := (&OHLC{}).GetRelativeStrengthIndex(prices, 2)
+		require.NoError(t, err, "GetRelativeStrengthIndex must not error")
+		want := make([]float64, len(got)-flatFrom)
+		for i := range want {
+			want[i] = 75
+		}
+		assert.InDeltaSlice(t, want, got[flatFrom:], 1e-12, "GetRelativeStrengthIndex should hold its value through 100 candles of unmoved prices")
+	})
 }
