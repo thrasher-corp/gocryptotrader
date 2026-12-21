@@ -116,10 +116,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 1902,
-    "bytes": 4368980,
-    "allocs_tolerance": 0.015,
-    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs on 1 December 2026, with LBank's contracts and Bitstamp's perpetual contracts in testdata/configtest.json, gave medians of 1902 and 1911 and single samples from 1885 to 1930. 1.5% is about 28 allocations above the budget, which covers the highest sample"
+    "allocs": 1986,
+    "bytes": 4476863,
+    "allocs_tolerance": 0.02,
+    "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 21 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1981 to 2014 and single samples from 1950 to 2045. 2% is about 40 allocations above the budget, which covers the highest median"
   },
   "currency.BenchmarkContainsAll/linear_search/exact=false": {
     "allocs": 0,

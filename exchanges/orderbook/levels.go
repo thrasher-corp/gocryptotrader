@@ -132,6 +132,7 @@ func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending
 			} else {
 				levels[i].Amount = updts[x].Amount
 				levels[i].StrAmount = updts[x].StrAmount
+				levels[i].OrderCount = updts[x].OrderCount
 			}
 		case updts[x].Amount > 0:
 			levels = append(levels, Level{})
@@ -202,9 +203,10 @@ updates:
 					popped = true
 					continue // continue through node depth
 				}
-				// no price change, amend amount and continue update
+				// no price change, amend amount & order count and continue update
 				(*l)[y].Amount = updts[x].Amount
 				(*l)[y].StrAmount = updts[x].StrAmount
+				(*l)[y].OrderCount = updts[x].OrderCount
 				continue updates // continue to next update
 			}
 
