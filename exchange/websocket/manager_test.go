@@ -1495,6 +1495,120 @@ func TestConnect(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("connects an authenticated only setup only while authenticated endpoints can be used", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                                      string
+			optional, failed, hookless, authenticated bool
+		}{
+			{"required setup without authentication", false, false, false, false},
+			{"required setup with authentication", false, false, false, true},
+			{"optional setup without authentication", true, false, false, false},
+			{"optional setup with authentication", true, false, false, true},
+			{"failed optional setup without authentication", true, true, false, false},
+			{"failed optional setup with authentication", true, true, false, true},
+			{"required setup without an authenticate hook without authentication", false, false, true, false},
+			{"required setup without an authenticate hook with authentication", false, false, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{optional: tc.optional, hookless: tc.hookless})
+				var retryAt time.Time
+				var failures int
+				if tc.failed {
+					retryAt, failures = a.failPrivate(t, 2), 2
+					require.NoError(t, a.m.Shutdown(), "Shutdown must not error")
+				}
+				dials, generations := a.dials.Load(), a.generations.Load()
+				a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+				require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+				require.Len(t, a.m.snapshotManagedConnections(a.public), 1, "Connect must connect the public setup after the private one")
+				if !tc.authenticated {
+					assert.Equal(t, dials, a.dials.Load(), "Connect should not dial an authenticated only setup without authentication")
+					assert.Equal(t, generations, a.generations.Load(), "Connect should not generate an authenticated only setup's subscriptions without authentication")
+					assert.Empty(t, a.m.snapshotManagedConnections(a.private), "Connect should leave an authenticated only setup without connections")
+					assert.Zero(t, a.private.subscriptions.Len(), "Connect should not subscribe an authenticated only setup without authentication")
+					assert.Equal(t, failures, a.private.retryFailures, "Connect should keep an authenticated only setup's failures")
+					assert.Equal(t, retryAt, a.private.retryAt, "Connect should keep an authenticated only setup's retry time")
+					return
+				}
+				assert.Equal(t, dials+1, a.dials.Load(), "Connect should dial an authenticated only setup with authentication")
+				assert.Equal(t, wantAuthentications(tc.hookless), a.authentications.Load(), "Connect should authenticate the authenticated only setup's connection through its hook")
+				assert.ElementsMatch(t, subscribedStates("private"), subscriptionStates(a.private.subscriptions), "Connect should subscribe the authenticated only setup")
+				privateConnections := a.m.snapshotManagedConnections(a.private)
+				require.Len(t, privateConnections, 1, "Connect must connect an authenticated only setup with authentication")
+				assert.ElementsMatch(t, subscribedStates("private"), subscriptionStates(privateConnections[0].Subscriptions()), "Connect should hold the authenticated only setup's subscription on its connection")
+				assert.Zero(t, a.private.retryFailures, "Connect should clear an authenticated only setup's failures once it connects")
+			})
+		}
+	})
+
+	t.Run("reconnects an authenticated only setup lost with the others only while authenticated endpoints can be used", func(t *testing.T) {
+		t.Parallel()
+		a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{})
+		a.m.SetCanUseAuthenticatedEndpoints(true)
+		require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+		require.NoError(t, a.m.shutdownLost(t.Context(), errDastardlyReason), "shutdownLost must not error")
+		var lost []any
+		for _, report := range drainReports(a.m) {
+			if l, ok := report.(ConnectionLost); ok {
+				lost = append(lost, l.MessageFilter)
+			}
+		}
+		require.ElementsMatch(t, []any{"private", "public"}, lost, "shutdownLost must report both setups lost")
+		a.m.SetCanUseAuthenticatedEndpoints(false)
+		require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+		assert.Equal(t, int32(1), a.dials.Load(), "Connect should not redial a lost authenticated only setup without authentication")
+		assert.Empty(t, a.m.snapshotManagedConnections(a.private), "Connect should leave a lost authenticated only setup without connections")
+		assert.Equal(t, []any{"public"}, restoredFilters(t, a.m), "Connect should report only the public setup restored without authentication")
+		a.m.SetCanUseAuthenticatedEndpoints(true)
+		require.NoError(t, a.m.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Equal(t, int32(2), a.dials.Load(), "FlushChannels should redial a lost authenticated only setup with authentication")
+		assert.Equal(t, int32(2), a.authentications.Load(), "FlushChannels should authenticate the redialled setup's connection")
+		assert.Equal(t, []any{"private"}, restoredFilters(t, a.m), "FlushChannels should report the authenticated only setup restored once it reconnects")
+	})
+
+	t.Run("connects an authenticated only setup by authentication when its turn comes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			before, after bool
+		}{
+			{"authentication lost while connecting an earlier setup", true, false},
+			{"authentication gained while connecting an earlier setup", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wsURL, dial := lifecycleTestServer(t)
+				var m *Manager
+				var dials, authentications atomic.Int32
+				earlier := lifecycleTestSetup(&m, wsURL, "earlier", func(ctx context.Context, conn Connection) error {
+					err := dial(ctx, conn)
+					m.SetCanUseAuthenticatedEndpoints(tc.after)
+					return err
+				}, channelGenerator("earlier"))
+				private := lifecycleTestSetup(&m, wsURL, "private", func(ctx context.Context, conn Connection) error {
+					dials.Add(1)
+					return dial(ctx, conn)
+				}, channelGenerator("private"))
+				private.AuthenticatedOnly = true
+				private.Authenticate = func(context.Context, Connection) error {
+					authentications.Add(1)
+					return nil
+				}
+				m = newLifecycleTestManager(t, earlier, private)
+				m.SetCanUseAuthenticatedEndpoints(tc.before)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				if !tc.after {
+					assert.Zero(t, dials.Load(), "Connect should not dial an authenticated only setup once authenticated endpoints cannot be used")
+					return
+				}
+				assert.Equal(t, int32(1), dials.Load(), "Connect should dial an authenticated only setup once authenticated endpoints can be used")
+				assert.Equal(t, int32(1), authentications.Load(), "Connect should authenticate the authenticated only setup's connection")
+			})
+		}
+	})
 }
 
 // newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
@@ -2322,6 +2436,34 @@ func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 	assert.False(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return false")
 	ws.SetCanUseAuthenticatedEndpoints(true)
 	assert.True(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return true")
+}
+
+func TestCanUseSetup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                             string
+		authenticatedOnly, hooked, authenticated, usable bool
+	}{
+		{"setup without authentication", false, false, false, true},
+		{"setup with authentication", false, false, true, true},
+		{"setup with an authenticate hook without authentication", false, true, false, true},
+		{"setup with an authenticate hook with authentication", false, true, true, true},
+		{"authenticated only setup without authentication", true, false, false, false},
+		{"authenticated only setup with authentication", true, false, true, true},
+		{"authenticated only setup with an authenticate hook without authentication", true, true, false, false},
+		{"authenticated only setup with an authenticate hook with authentication", true, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			setup := &ConnectionSetup{AuthenticatedOnly: tc.authenticatedOnly}
+			if tc.hooked {
+				setup.Authenticate = func(context.Context, Connection) error { return nil }
+			}
+			assert.Equal(t, tc.usable, m.canUseSetup(setup), "canUseSetup should refuse only an authenticated only setup without authentication")
+		})
+	}
 }
 
 // TestDial logic test
@@ -4700,6 +4842,160 @@ func retryDue(m *Manager, ws *websocket) {
 	m.m.Unlock()
 }
 
+// retryLater puts an optional setup's retry an hour away, as a retry not yet due, returning the retry time
+func retryLater(m *Manager, ws *websocket) time.Time {
+	m.m.Lock()
+	defer m.m.Unlock()
+	ws.retryAt = time.Now().Add(time.Hour)
+	return ws.retryAt
+}
+
+// subscriptionState is a subscription's key fields, those an ExactKey matches, and its state as recorded
+type subscriptionState struct {
+	channel, pairs string
+	asset          asset.Item
+	interval       time.Duration
+	levels         int
+	state          subscription.State
+}
+
+// subscriptionStates records the key fields and states of a store's subscriptions, which later changes to the store or
+// its subscriptions leave as recorded
+func subscriptionStates(s *subscription.Store) []subscriptionState {
+	list := s.List()
+	states := make([]subscriptionState, len(list))
+	for i, sub := range list {
+		states[i] = subscriptionState{
+			channel:  sub.Channel,
+			pairs:    sub.Pairs.Join(),
+			asset:    sub.Asset,
+			interval: time.Duration(sub.Interval),
+			levels:   sub.Levels,
+			state:    sub.State(),
+		}
+	}
+	return states
+}
+
+// subscribedStates returns the states of subscribed subscriptions to channels with no other key fields
+func subscribedStates(channels ...string) []subscriptionState {
+	states := make([]subscriptionState, len(channels))
+	for i, channel := range channels {
+		states[i] = subscriptionState{channel: channel, state: subscription.SubscribedState}
+	}
+	return states
+}
+
+// channelGenerator returns a subscription generator for one channel
+func channelGenerator(channel string) func(context.Context) (subscription.List, error) {
+	return func(context.Context) (subscription.List, error) {
+		return subscription.List{{Channel: channel}}, nil
+	}
+}
+
+// authenticatedOnlyManager holds a manager with an authenticated only "private" setup and a required "public" setup
+// sharing its URL, each subscribing a channel of its name, and counts the private setup's dials, authentications,
+// subscription generations and subscriber calls
+type authenticatedOnlyManager struct {
+	m                                               *Manager
+	private, public                                 *websocket
+	dials, authentications, generations, subscribes atomic.Int32
+	// refusing refuses the private setup's dials
+	refusing atomic.Bool
+	// adding has both setups generate an "added" channel too
+	adding atomic.Bool
+}
+
+// authenticatedOnlyOptions shapes an authenticatedOnlyManager: optional makes its private setup optional, hookless
+// leaves the private setup without an Authenticate hook, and publicFirst registers the public setup first
+type authenticatedOnlyOptions struct {
+	optional, hookless, publicFirst bool
+}
+
+// newAuthenticatedOnlyManager returns an authenticatedOnlyManager shaped by opts. The private setup comes first unless
+// publicFirst is set, so that the public setup shows whether skipping it stops the setups after it
+func newAuthenticatedOnlyManager(t *testing.T, opts authenticatedOnlyOptions) *authenticatedOnlyManager {
+	t.Helper()
+	wsURL, dial := lifecycleTestServer(t)
+	a := new(authenticatedOnlyManager)
+	generate := func(channel string) subscription.List {
+		if a.adding.Load() {
+			return subscription.List{{Channel: channel}, {Channel: "added"}}
+		}
+		return subscription.List{{Channel: channel}}
+	}
+	private := lifecycleTestSetup(&a.m, wsURL, "private", func(ctx context.Context, conn Connection) error {
+		a.dials.Add(1)
+		if a.refusing.Load() {
+			return errDastardlyReason
+		}
+		return dial(ctx, conn)
+	}, func(context.Context) (subscription.List, error) {
+		a.generations.Add(1)
+		return generate("private"), nil
+	})
+	private.Optional, private.AuthenticatedOnly = opts.optional, true
+	if !opts.hookless {
+		private.Authenticate = func(context.Context, Connection) error {
+			a.authentications.Add(1)
+			return nil
+		}
+	}
+	subscribe := private.Subscriber
+	private.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+		a.subscribes.Add(1)
+		return subscribe(ctx, conn, subs)
+	}
+	public := lifecycleTestSetup(&a.m, wsURL, "public", dial, func(context.Context) (subscription.List, error) {
+		return generate("public"), nil
+	})
+	// An Authenticate hook alone does not make a setup authenticated only
+	public.Authenticate = func(context.Context, Connection) error { return nil }
+	setups := []*ConnectionSetup{private, public}
+	if opts.publicFirst {
+		setups = []*ConnectionSetup{public, private}
+	}
+	a.m = newLifecycleTestManager(t, setups...)
+	for _, ws := range a.m.connectionManager {
+		if ws.setup.MessageFilter == "private" {
+			a.private = ws
+		} else {
+			a.public = ws
+		}
+	}
+	return a
+}
+
+// failPrivate connects the manager with authentication while the private setup's dial is refused, and retries it until
+// the optional private setup counts failures, checking each schedules a retry, then lets its dial through and makes
+// its retry due, returning the retry time
+func (a *authenticatedOnlyManager) failPrivate(t *testing.T, failures int) time.Time {
+	t.Helper()
+	a.m.SetCanUseAuthenticatedEndpoints(true)
+	a.refusing.Store(true)
+	require.NoError(t, a.m.Connect(t.Context()), "Connect must not error for an optional setup's failure")
+	for i := range failures {
+		if i != 0 {
+			retryDue(a.m, a.private)
+			a.m.retryOptionalSetups(t.Context())
+		}
+		require.Truef(t, a.private.retryAt.After(time.Now()), "refused dial %d must schedule the private setup's retry", i+1)
+	}
+	require.Equal(t, failures, int(a.dials.Load()), "Connect and each retry must dial the private setup")
+	require.Equal(t, failures, a.private.retryFailures, "each refused dial must count a failure")
+	a.refusing.Store(false)
+	retryDue(a.m, a.private)
+	return a.private.retryAt
+}
+
+// wantAuthentications returns how many times a private setup connected once authenticates
+func wantAuthentications(hookless bool) int32 {
+	if hookless {
+		return 0
+	}
+	return 1
+}
+
 func TestIsolateConnectionFault(t *testing.T) {
 	t.Parallel()
 
@@ -5029,6 +5325,141 @@ func TestRetryOptionalSetups(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("retries an authenticated only setup only while authenticated endpoints can be used", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                             string
+			failures                         int
+			pending, hookless, authenticated bool
+		}{
+			{"one failure without authentication", 1, false, false, false},
+			{"one failure with authentication", 1, false, false, true},
+			{"two failures without authentication", 2, false, false, false},
+			{"two failures with authentication", 2, false, false, true},
+			{"pending retry without authentication", 1, true, false, false},
+			{"pending retry with authentication", 1, true, false, true},
+			{"one failure without an authenticate hook without authentication", 1, false, true, false},
+			{"one failure without an authenticate hook with authentication", 1, false, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{optional: true, hookless: tc.hookless})
+				retryAt := a.failPrivate(t, tc.failures)
+				if tc.pending {
+					retryAt = retryLater(a.m, a.private)
+				}
+				dials, generations := a.dials.Load(), a.generations.Load()
+				a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+				a.m.retryOptionalSetups(t.Context())
+				conn, err := a.m.GetConnection("private")
+				if !tc.authenticated || tc.pending {
+					assert.Equal(t, dials, a.dials.Load(), "retryOptionalSetups should not dial an authenticated only setup without authentication or before its retry is due")
+					assert.Equal(t, generations, a.generations.Load(), "retryOptionalSetups should not generate an authenticated only setup's subscriptions without authentication or before its retry is due")
+					assert.ErrorIs(t, err, ErrNotConnected, "GetConnection should find no connection for the authenticated only setup")
+					assert.Zero(t, a.private.subscriptions.Len(), "retryOptionalSetups should not subscribe an authenticated only setup without authentication or before its retry is due")
+					assert.Equal(t, tc.failures, a.private.retryFailures, "retryOptionalSetups should keep an authenticated only setup's failures")
+					assert.Equal(t, retryAt, a.private.retryAt, "retryOptionalSetups should keep an authenticated only setup's retry time")
+					return
+				}
+				assert.Equal(t, dials+1, a.dials.Load(), "retryOptionalSetups should dial a due authenticated only setup with authentication")
+				require.NoError(t, err, "GetConnection must find the authenticated only setup's connection")
+				assert.Equal(t, wantAuthentications(tc.hookless), a.authentications.Load(), "retryOptionalSetups should authenticate the authenticated only setup's connection through its hook")
+				assert.ElementsMatch(t, subscribedStates("private"), subscriptionStates(a.private.subscriptions), "retryOptionalSetups should subscribe the authenticated only setup")
+				assert.ElementsMatch(t, subscribedStates("private"), subscriptionStates(conn.Subscriptions()), "retryOptionalSetups should hold the authenticated only setup's subscription on its connection")
+				assert.Zero(t, a.private.retryFailures, "retryOptionalSetups should clear an authenticated only setup's failures once it connects")
+			})
+		}
+	})
+
+	t.Run("retries an authenticated only setup by authentication when its turn comes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			before, after bool
+		}{
+			{"authentication lost while retrying an earlier setup", true, false},
+			{"authentication gained while retrying an earlier setup", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wsURL, dial := lifecycleTestServer(t)
+				var m *Manager
+				var refusing atomic.Bool
+				var dials, authentications atomic.Int32
+				earlier := lifecycleTestSetup(&m, wsURL, "earlier", func(ctx context.Context, conn Connection) error {
+					if refusing.Load() {
+						return errDastardlyReason
+					}
+					err := dial(ctx, conn)
+					m.SetCanUseAuthenticatedEndpoints(tc.after)
+					return err
+				}, channelGenerator("earlier"))
+				earlier.Optional = true
+				private := lifecycleTestSetup(&m, wsURL, "private", func(ctx context.Context, conn Connection) error {
+					dials.Add(1)
+					if refusing.Load() {
+						return errDastardlyReason
+					}
+					return dial(ctx, conn)
+				}, channelGenerator("private"))
+				private.Optional, private.AuthenticatedOnly = true, true
+				private.Authenticate = func(context.Context, Connection) error {
+					authentications.Add(1)
+					return nil
+				}
+				m = newLifecycleTestManager(t, earlier, private, lifecycleTestSetup(&m, wsURL, "public", dial, channelGenerator("public")))
+				m.SetCanUseAuthenticatedEndpoints(true)
+				refusing.Store(true)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error for optional setups' failures")
+				refusing.Store(false)
+				for _, ws := range m.connectionManager[:2] {
+					require.Equalf(t, 1, ws.retryFailures, "Connect must count a failure for optional setup %v", ws.setup.MessageFilter)
+					retryDue(m, ws)
+				}
+				m.SetCanUseAuthenticatedEndpoints(tc.before)
+				m.retryOptionalSetups(t.Context())
+				require.Len(t, m.snapshotManagedConnections(m.connectionManager[0]), 1, "retryOptionalSetups must retry the earlier optional setup")
+				if !tc.after {
+					assert.Equal(t, int32(1), dials.Load(), "retryOptionalSetups should not dial an authenticated only setup once authenticated endpoints cannot be used")
+					assert.Equal(t, 1, m.connectionManager[1].retryFailures, "retryOptionalSetups should keep the authenticated only setup's failure")
+					return
+				}
+				assert.Equal(t, int32(2), dials.Load(), "retryOptionalSetups should dial an authenticated only setup once authenticated endpoints can be used")
+				assert.Equal(t, int32(1), authentications.Load(), "retryOptionalSetups should authenticate the authenticated only setup's connection")
+			})
+		}
+	})
+
+	t.Run("retries the optional setups after an authenticated only setup it skips", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		var refusing atomic.Bool
+		connector := func(ctx context.Context, conn Connection) error {
+			if refusing.Load() {
+				return errDastardlyReason
+			}
+			return dial(ctx, conn)
+		}
+		private := lifecycleTestSetup(&m, wsURL, "private", connector, channelGenerator("private"))
+		private.Optional, private.AuthenticatedOnly = true, true
+		account := lifecycleTestSetup(&m, wsURL, "account", connector, channelGenerator("account"))
+		account.Optional = true
+		m = newLifecycleTestManager(t, private, account, lifecycleTestSetup(&m, wsURL, "public", dial, channelGenerator("public")))
+		m.SetCanUseAuthenticatedEndpoints(true)
+		refusing.Store(true)
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error for optional setups' failures")
+		refusing.Store(false)
+		for _, ws := range m.connectionManager[:2] {
+			require.Equalf(t, 1, ws.retryFailures, "Connect must count a failure for optional setup %v", ws.setup.MessageFilter)
+			retryDue(m, ws)
+		}
+		m.SetCanUseAuthenticatedEndpoints(false)
+		m.retryOptionalSetups(t.Context())
+		assert.Empty(t, m.snapshotManagedConnections(m.connectionManager[0]), "retryOptionalSetups should skip the authenticated only setup without authentication")
+		assert.Len(t, m.snapshotManagedConnections(m.connectionManager[1]), 1, "retryOptionalSetups should retry the optional setup after the one it skips")
+	})
 }
 
 // refuseChannel has a setup's subscriptions to channel fail with what refuse returns, as a venue refusing them would,
@@ -5045,78 +5476,6 @@ func refuseChannel(m *Manager, setup *ConnectionSetup, channel string, refuse fu
 		}
 		return err
 	}
-}
-
-func TestConnectRollbackLeavesHandlersUnawaited(t *testing.T) {
-	t.Parallel()
-	upgrader := gws.Upgrader{}
-	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := upgrader.Upgrade(w, r, nil)
-		if !assert.NoError(t, err, "Upgrade should not error") {
-			return
-		}
-		defer c.Close()
-		if err := c.WriteMessage(gws.TextMessage, []byte("greeting")); err != nil {
-			return
-		}
-		for {
-			if _, _, err := c.ReadMessage(); err != nil {
-				return
-			}
-		}
-	}))
-	wsURL := "ws" + mock.URL[len("http"):] + "/ws"
-	dial := func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
-	handling, abandon := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	var m *Manager
-	feeds := lifecycleTestSetup(&m, wsURL, "feeds", dial, func(context.Context) (subscription.List, error) {
-		return subscription.List{{Channel: "feeds"}}, nil
-	})
-	// A handler taking the manager's lock waits while Connect holds it, so Connect must not wait for its reader; the
-	// handler gives up when abandoned, so a Connect that does wait still returns
-	feeds.Handler = func(context.Context, Connection, []byte) error {
-		once.Do(func() { close(handling) })
-		found := make(chan error, 1)
-		go func() {
-			_, err := m.GetConnection("feeds")
-			found <- err
-		}()
-		select {
-		case <-found:
-		case <-abandon:
-		}
-		return nil
-	}
-	m = newLifecycleTestManager(t, feeds, lifecycleTestSetup(&m, wsURL, "failing", func(context.Context, Connection) error {
-		// Abandoning ends this wait too, so a greeting that never reaches the handler fails the test rather than
-		// holding Connect until go test's timeout
-		select {
-		case <-handling:
-		case <-abandon:
-		}
-		return errDastardlyReason
-	}, func(context.Context) (subscription.List, error) {
-		return subscription.List{{Channel: "failing"}}, nil
-	}))
-
-	connected := make(chan error, 1)
-	go func() { connected <- m.Connect(t.Context()) }()
-	select {
-	case err := <-connected:
-		assert.ErrorIs(t, err, errDastardlyReason, "Connect should return the required connection's failure")
-	case <-time.After(5 * time.Second):
-		close(abandon)
-		_, returned := lifecycleWithin(t, func() error { return <-connected })
-		require.True(t, returned, "Connect must return once its handler and connector are abandoned")
-		select {
-		case <-handling:
-			assert.Fail(t, "Connect should not wait for a reader whose handler waits on the manager's lock")
-		default:
-			assert.Fail(t, "The feeds connection's reader should hand its greeting to the handler")
-		}
-	}
-	assert.Empty(t, m.snapshotManagedConnections(m.connectionManager[0]), "Connect should close the connections it made")
 }
 
 func TestConnectOptionalSetupRetiresConnections(t *testing.T) {

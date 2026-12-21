@@ -602,7 +602,7 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
-		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+		if !m.canUseSetup(ws.setup) {
 			continue
 		}
 		if ws.setup.Optional && time.Now().Before(ws.retryAt) {
@@ -829,7 +829,8 @@ func (m *Manager) reportSetupLost(ctx context.Context, ws *websocket, reason err
 }
 
 // retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due, and reports it
-// restored when it was reported lost
+// restored when it was reported lost. An AuthenticatedOnly setup keeps its failures and retry time until authenticated
+// endpoints can be used
 func (m *Manager) retryOptionalSetups(ctx context.Context) {
 	m.m.Lock()
 	defer m.m.Unlock()
@@ -837,7 +838,7 @@ func (m *Manager) retryOptionalSetups(ctx context.Context) {
 		return
 	}
 	for i, ws := range m.snapshotConnectionManager() {
-		if !ws.setup.Optional || ws.retryFailures == 0 || time.Now().Before(ws.retryAt) || len(m.snapshotManagedConnections(ws)) != 0 {
+		if !ws.setup.Optional || !m.canUseSetup(ws.setup) || ws.retryFailures == 0 || time.Now().Before(ws.retryAt) || len(m.snapshotManagedConnections(ws)) != 0 {
 			continue
 		}
 		subscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
@@ -1351,6 +1352,12 @@ func (m *Manager) SetCanUseAuthenticatedEndpoints(b bool) {
 // CanUseAuthenticatedEndpoints gets canUseAuthenticatedEndpoints val in a thread safe manner
 func (m *Manager) CanUseAuthenticatedEndpoints() bool {
 	return m.canUseAuthenticatedEndpoints.Load()
+}
+
+// canUseSetup reports whether a setup may be connected and subscribed: an AuthenticatedOnly setup only while
+// authenticated endpoints can be used
+func (m *Manager) canUseSetup(setup *ConnectionSetup) bool {
+	return !setup.AuthenticatedOnly || m.CanUseAuthenticatedEndpoints()
 }
 
 // checkWebsocketURL checks for a valid websocket url

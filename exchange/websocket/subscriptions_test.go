@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1233,6 +1234,129 @@ func TestFlushChannels(t *testing.T) {
 					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, lost, "every setup should be reported lost again")
 					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, restored, "every setup should be reported restored again")
 				})
+			})
+		}
+	})
+
+	t.Run("flushes an authenticated only setup only while authenticated endpoints can be used", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                                                 string
+			optional, failed, connected, hookless, authenticated bool
+		}{
+			{"unconnected setup without authentication", false, false, false, false, false},
+			{"unconnected setup with authentication", false, false, false, false, true},
+			{"connected setup without authentication", false, false, true, false, false},
+			{"connected setup with authentication", false, false, true, false, true},
+			{"unconnected optional setup without authentication", true, false, false, false, false},
+			{"unconnected optional setup with authentication", true, false, false, false, true},
+			{"failed optional setup without authentication", true, true, false, false, false},
+			{"failed optional setup with authentication", true, true, false, false, true},
+			{"connected optional setup without authentication", true, false, true, false, false},
+			{"connected optional setup with authentication", true, false, true, false, true},
+			{"unconnected setup without an authenticate hook without authentication", false, false, false, true, false},
+			{"unconnected setup without an authenticate hook with authentication", false, false, false, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{optional: tc.optional, hookless: tc.hookless})
+				var retryAt time.Time
+				if tc.failed {
+					retryAt = a.failPrivate(t, 2)
+				} else {
+					a.m.SetCanUseAuthenticatedEndpoints(tc.connected)
+					require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+				}
+				connections := a.m.snapshotManagedConnections(a.private)
+				var connectionStates []subscriptionState
+				if tc.connected {
+					require.Len(t, connections, 1, "Connect must connect the private setup with authentication")
+					connectionStates = subscriptionStates(connections[0].Subscriptions())
+				} else {
+					require.Empty(t, connections, "the private setup must start without connections")
+				}
+				dials, generations, subscribes := a.dials.Load(), a.generations.Load(), a.subscribes.Load()
+				failures, states := a.private.retryFailures, subscriptionStates(a.private.subscriptions)
+				a.adding.Store(true)
+				a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+				require.NoError(t, a.m.FlushChannels(t.Context()), "FlushChannels must not error")
+				assert.ElementsMatch(t, subscribedStates("public", "added"), subscriptionStates(a.public.subscriptions), "FlushChannels should flush the public setup after the private one")
+				publicConnections := a.m.snapshotManagedConnections(a.public)
+				require.Len(t, publicConnections, 1, "the public setup must keep its connection")
+				assert.ElementsMatch(t, subscribedStates("public", "added"), subscriptionStates(publicConnections[0].Subscriptions()), "FlushChannels should hold the public setup's subscriptions on its connection")
+				if !tc.authenticated {
+					assert.Equal(t, dials, a.dials.Load(), "FlushChannels should not dial an authenticated only setup without authentication")
+					assert.Equal(t, generations, a.generations.Load(), "FlushChannels should not generate an authenticated only setup's subscriptions without authentication")
+					assert.Equal(t, subscribes, a.subscribes.Load(), "FlushChannels should not call an authenticated only setup's subscriber without authentication")
+					assert.True(t, slices.Equal(connections, a.m.snapshotManagedConnections(a.private)), "FlushChannels should leave an authenticated only setup's connections as they are")
+					assert.ElementsMatch(t, states, subscriptionStates(a.private.subscriptions), "FlushChannels should not change an authenticated only setup's subscriptions without authentication")
+					if tc.connected {
+						held, ok := connections[0].(*connection)
+						require.True(t, ok, "the private setup's connection must be a *connection")
+						assert.True(t, held.IsConnected(), "FlushChannels should leave an authenticated only setup's connection open without authentication")
+						assert.ElementsMatch(t, connectionStates, subscriptionStates(connections[0].Subscriptions()), "FlushChannels should not change the subscriptions on an authenticated only setup's connection without authentication")
+					}
+					assert.Equal(t, failures, a.private.retryFailures, "FlushChannels should keep an authenticated only setup's failures")
+					assert.Equal(t, retryAt, a.private.retryAt, "FlushChannels should keep an authenticated only setup's retry time")
+					return
+				}
+				wantDials := dials
+				if !tc.connected {
+					wantDials++
+				}
+				assert.Equal(t, wantDials, a.dials.Load(), "FlushChannels should dial an authenticated only setup with authentication only while it has no connection")
+				assert.ElementsMatch(t, subscribedStates("private", "added"), subscriptionStates(a.private.subscriptions), "FlushChannels should subscribe both of the authenticated only setup's channels")
+				privateConnections := a.m.snapshotManagedConnections(a.private)
+				require.Len(t, privateConnections, 1, "FlushChannels must leave the authenticated only setup one connection")
+				assert.ElementsMatch(t, subscribedStates("private", "added"), subscriptionStates(privateConnections[0].Subscriptions()), "FlushChannels should subscribe both of the authenticated only setup's channels on its connection")
+				assert.Equal(t, wantAuthentications(tc.hookless), a.authentications.Load(), "the authenticated only setup's connection should be authenticated through its hook")
+				assert.Zero(t, a.private.retryFailures, "FlushChannels should clear an authenticated only setup's failures once it connects")
+			})
+		}
+	})
+
+	t.Run("flushes an authenticated only setup by authentication when its turn comes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			before, after bool
+		}{
+			{"authentication lost while flushing an earlier setup", true, false},
+			{"authentication gained while flushing an earlier setup", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wsURL, dial := lifecycleTestServer(t)
+				var m *Manager
+				var flushing atomic.Bool
+				var dials, authentications atomic.Int32
+				earlier := lifecycleTestSetup(&m, wsURL, "earlier", dial, func(context.Context) (subscription.List, error) {
+					if flushing.Load() {
+						m.SetCanUseAuthenticatedEndpoints(tc.after)
+					}
+					return subscription.List{{Channel: "earlier"}}, nil
+				})
+				private := lifecycleTestSetup(&m, wsURL, "private", func(ctx context.Context, conn Connection) error {
+					dials.Add(1)
+					return dial(ctx, conn)
+				}, channelGenerator("private"))
+				private.AuthenticatedOnly = true
+				private.Authenticate = func(context.Context, Connection) error {
+					authentications.Add(1)
+					return nil
+				}
+				m = newLifecycleTestManager(t, earlier, private)
+				m.SetCanUseAuthenticatedEndpoints(false)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				m.SetCanUseAuthenticatedEndpoints(tc.before)
+				flushing.Store(true)
+				require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+				if !tc.after {
+					assert.Zero(t, dials.Load(), "FlushChannels should not dial an authenticated only setup once authenticated endpoints cannot be used")
+					return
+				}
+				assert.Equal(t, int32(1), dials.Load(), "FlushChannels should dial an authenticated only setup once authenticated endpoints can be used")
+				assert.Equal(t, int32(1), authentications.Load(), "FlushChannels should authenticate the authenticated only setup's connection")
 			})
 		}
 	})
@@ -3118,5 +3242,141 @@ func TestSubscribeToSetup(t *testing.T) {
 		retryDue(m, account)
 		m.retryOptionalSetups(t.Context())
 		assert.Equal(t, []any{"account"}, restoredFilters(t, m), "retryOptionalSetups should report the optional setup restored once its retry connects it")
+	})
+
+	t.Run("subscribes an authenticated only setup only while authenticated endpoints can be used", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                                                          string
+			optional, failed, pending, connected, hookless, authenticated bool
+		}{
+			{"unconnected setup without authentication", false, false, false, false, false, false},
+			{"unconnected setup with authentication", false, false, false, false, false, true},
+			{"connected setup without authentication", false, false, false, true, false, false},
+			{"connected setup with authentication", false, false, false, true, false, true},
+			{"unconnected optional setup without authentication", true, false, false, false, false, false},
+			{"unconnected optional setup with authentication", true, false, false, false, false, true},
+			{"failed optional setup without authentication", true, true, false, false, false, false},
+			{"failed optional setup with authentication", true, true, false, false, false, true},
+			{"failed optional setup with a pending retry without authentication", true, true, true, false, false, false},
+			{"failed optional setup with a pending retry with authentication", true, true, true, false, false, true},
+			{"connected optional setup without authentication", true, false, false, true, false, false},
+			{"connected optional setup with authentication", true, false, false, true, false, true},
+			{"unconnected setup without an authenticate hook without authentication", false, false, false, false, true, false},
+			{"unconnected setup without an authenticate hook with authentication", false, false, false, false, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{optional: tc.optional, hookless: tc.hookless})
+				var retryAt time.Time
+				if tc.failed {
+					retryAt = a.failPrivate(t, 2)
+					if tc.pending {
+						retryAt = retryLater(a.m, a.private)
+					}
+				} else {
+					a.m.SetCanUseAuthenticatedEndpoints(tc.connected)
+					require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+				}
+				connections := a.m.snapshotManagedConnections(a.private)
+				var connectionStates []subscriptionState
+				if tc.connected {
+					require.Len(t, connections, 1, "Connect must connect the private setup with authentication")
+					connectionStates = subscriptionStates(connections[0].Subscriptions())
+				} else {
+					require.Empty(t, connections, "the private setup must start without connections")
+				}
+				dials, generations, subscribes := a.dials.Load(), a.generations.Load(), a.subscribes.Load()
+				failures, states := a.private.retryFailures, subscriptionStates(a.private.subscriptions)
+				unchanged := func(t *testing.T, call string) {
+					t.Helper()
+					assert.Equalf(t, dials, a.dials.Load(), "%s should not dial the authenticated only setup", call)
+					assert.Equalf(t, generations, a.generations.Load(), "%s should not generate the authenticated only setup's subscriptions", call)
+					assert.Equalf(t, subscribes, a.subscribes.Load(), "%s should not call the authenticated only setup's subscriber", call)
+					assert.Truef(t, slices.Equal(connections, a.m.snapshotManagedConnections(a.private)), "%s should leave the authenticated only setup's connections as they are", call)
+					assert.ElementsMatchf(t, states, subscriptionStates(a.private.subscriptions), "%s should not change the authenticated only setup's subscriptions", call)
+					if tc.connected {
+						held, ok := connections[0].(*connection)
+						require.True(t, ok, "the private setup's connection must be a *connection")
+						assert.Truef(t, held.IsConnected(), "%s should leave the authenticated only setup's connection open", call)
+						assert.ElementsMatchf(t, connectionStates, subscriptionStates(connections[0].Subscriptions()), "%s should not change the subscriptions on the authenticated only setup's connection", call)
+					}
+					assert.Equalf(t, failures, a.private.retryFailures, "%s should keep the authenticated only setup's failures", call)
+					assert.Equalf(t, retryAt, a.private.retryAt, "%s should keep the authenticated only setup's retry time", call)
+				}
+				a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+				// Serial, as both lists go to the row's manager before its runtime subscription
+				for _, empty := range []struct {
+					name string
+					subs subscription.List
+				}{
+					{"nil list", nil},
+					{"empty list", subscription.List{}},
+				} {
+					t.Run(empty.name, func(t *testing.T) {
+						err := a.m.SubscribeToSetup(t.Context(), "private", empty.subs)
+						if tc.authenticated {
+							assert.NoError(t, err, "SubscribeToSetup should accept no subscriptions for an authenticated only setup with authentication")
+						} else {
+							assert.ErrorIs(t, err, errSetupNeedsAuthentication, "SubscribeToSetup should refuse no subscriptions for an authenticated only setup without authentication")
+						}
+						unchanged(t, "SubscribeToSetup with no subscriptions")
+					})
+				}
+				runtime := &subscription.Subscription{Channel: "runtime"}
+				err := a.m.SubscribeToSetup(t.Context(), "private", subscription.List{runtime})
+				if !tc.authenticated {
+					assert.ErrorIs(t, err, errSetupNeedsAuthentication, "SubscribeToSetup should refuse an authenticated only setup without authentication")
+					err = a.m.SubscribeToSetup(t.Context(), "private", subscription.List{runtime, runtime})
+					assert.ErrorIs(t, err, errSetupNeedsAuthentication, "SubscribeToSetup should refuse an authenticated only setup without authentication before checking its list")
+					unchanged(t, "SubscribeToSetup without authentication")
+					return
+				}
+				if tc.pending {
+					assert.ErrorIs(t, err, ErrNotConnected, "SubscribeToSetup should refuse an authenticated only setup with authentication before its retry is due")
+					unchanged(t, "SubscribeToSetup before the retry is due")
+					return
+				}
+				require.NoError(t, err, "SubscribeToSetup must subscribe an authenticated only setup with authentication")
+				// A failed setup is reconnected with its generated subscriptions before the runtime one
+				want := slices.Concat(states, subscribedStates("runtime"))
+				if tc.failed {
+					want = append(want, subscribedStates("private")...)
+				}
+				assert.ElementsMatch(t, want, subscriptionStates(a.private.subscriptions), "SubscribeToSetup should add the runtime subscription to the authenticated only setup's")
+				assert.Same(t, runtime, a.private.subscriptions.Get(runtime), "SubscribeToSetup should store the runtime subscription it was given")
+				assert.Equal(t, subscription.SubscribedState, runtime.State(), "SubscribeToSetup should mark the runtime subscription it was given subscribed")
+				privateConnections := a.m.snapshotManagedConnections(a.private)
+				require.Len(t, privateConnections, 1, "SubscribeToSetup must leave the authenticated only setup one connection")
+				assert.ElementsMatch(t, want, subscriptionStates(privateConnections[0].Subscriptions()), "SubscribeToSetup should hold the authenticated only setup's subscriptions on its connection")
+				assert.Same(t, runtime, privateConnections[0].Subscriptions().Get(runtime), "SubscribeToSetup should hold the runtime subscription it was given on the connection")
+				assert.Equal(t, wantAuthentications(tc.hookless), a.authentications.Load(), "the authenticated only setup's connection should be authenticated through its hook")
+				assert.Zero(t, a.private.retryFailures, "SubscribeToSetup should clear an authenticated only setup's failures once it connects")
+			})
+		}
+	})
+
+	t.Run("subscribes the requested setup whichever setup sharing its URL comes first", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			publicFirst bool
+		}{
+			{"private setup registered first", false},
+			{"public setup registered first", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{publicFirst: tc.publicFirst})
+				a.m.SetCanUseAuthenticatedEndpoints(false)
+				require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+				err := a.m.SubscribeToSetup(t.Context(), "private", subscription.List{{Channel: "runtime"}})
+				assert.ErrorIs(t, err, errSetupNeedsAuthentication, "SubscribeToSetup should refuse the authenticated only setup without authentication")
+				assert.Zero(t, a.dials.Load(), "SubscribeToSetup should not dial the authenticated only setup without authentication")
+				runtime := &subscription.Subscription{Channel: "runtime"}
+				require.NoError(t, a.m.SubscribeToSetup(t.Context(), "public", subscription.List{runtime}), "SubscribeToSetup must subscribe the public setup without authentication")
+				assert.Same(t, runtime, a.public.subscriptions.Get(runtime), "SubscribeToSetup should subscribe the public setup without authentication")
+			})
+		}
 	})
 }

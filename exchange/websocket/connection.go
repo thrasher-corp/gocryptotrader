@@ -89,8 +89,9 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
-	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
-	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
+	// AuthenticatedOnly skips connecting, retrying and flushing subscriptions while authenticated endpoints cannot be
+	// used, and SubscribeToSetup refuses the setup then, for a connection that only carries authenticated requests and
+	// whose failure would otherwise stop the public connections
 	AuthenticatedOnly bool
 
 	// URL defines the websocket server URL to connect to

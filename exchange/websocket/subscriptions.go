@@ -28,6 +28,7 @@ var (
 	errConnectionNotFound        = errors.New("connection not found")
 	errSetupSubscribesNothing    = errors.New("connection setup does not subscribe")
 	errSetupUnsubscribesNothing  = errors.New("connection setup does not unsubscribe")
+	errSetupNeedsAuthentication  = errors.New("connection setup needs authenticated endpoints")
 )
 
 // UnsubscribeChannels unsubscribes from a list of websocket channel
@@ -343,7 +344,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.GenerateSubscriptions == nil || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
+		if ws.setup.GenerateSubscriptions == nil || !m.canUseSetup(ws.setup) {
 			continue
 		}
 		unconnected := len(m.snapshotManagedConnections(ws)) == 0
@@ -405,7 +406,8 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 // SubscribeToSetup subscribes to subscriptions on the connections of the setup with the given message filter, using
 // their spare capacity before dialling new connections, for subscriptions made at runtime under multi-connection
 // management. Expand subscription templates before calling it: when a subscriber returns an error for a connection,
-// copies the subscriber registered in place of the subscriptions passed in can be left off that connection
+// copies the subscriber registered in place of the subscriptions passed in can be left off that connection. An
+// AuthenticatedOnly setup is refused while authenticated endpoints cannot be used
 func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs subscription.List) error {
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains an nil element", common.ErrNilPointer)
@@ -420,6 +422,9 @@ func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs 
 	defer m.reportConnectionsRestored(ctx)
 	if ws.setup.Subscriber == nil {
 		return fmt.Errorf("%s: %w: message filter '%v'", m.exchangeName, errSetupSubscribesNothing, messageFilter)
+	}
+	if !m.canUseSetup(ws.setup) {
+		return fmt.Errorf("%s: %w: message filter '%v'", m.exchangeName, errSetupNeedsAuthentication, messageFilter)
 	}
 	if len(subs) == 0 {
 		return nil
