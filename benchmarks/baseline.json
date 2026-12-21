@@ -100,10 +100,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 42651,
-    "bytes": 10787800,
+    "allocs": 43936,
+    "bytes": 11131134,
     "allocs_tolerance": 0.004,
-    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in November 2026, with LBank's contracts, Bitstamp's perpetual contracts and Binance's options pairs in testdata/configtest.json, gave medians from 42651 to 42665. 0.4% is about 171 allocations either side of the budget, which covers that range with headroom"
+    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Binance's options pairs and Crypto.com in testdata/configtest.json, gave medians from 43936 to 43960. 0.4% is about 176 allocations either side of the budget, which covers that range with headroom"
   },
   "currency.BenchmarkFindDifferences": {
     "allocs": 2,
@@ -227,7 +227,7 @@
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/PartialDepth": {
     "allocs": 12,
-    "bytes": 816
+    "bytes": 832
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/Ticker": {
     "allocs": 6,
@@ -582,10 +582,10 @@
     "bytes": 13552
   },
   "internal/testing/exchange.BenchmarkSetup": {
-    "allocs": 10159,
+    "allocs": 10153,
     "bytes": 1595694,
     "allocs_tolerance": 0.0005,
-    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation or two between runs: BENCH_FLAGS runs in November 2026 gave medians from 10159 to 10160 allocs/op, with single samples from 10157 to 10162. 0.05% is five allocations above the budget, which covers that range"
+    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation or two between runs: BENCH_FLAGS runs in December 2026 gave medians of 10153 allocs/op, with single samples from 10151 to 10154. 0.05% is five allocations above the budget, which covers that range"
   },
   "log.BenchmarkCustomLogHookBypass/Infof": {
     "allocs": 4,
