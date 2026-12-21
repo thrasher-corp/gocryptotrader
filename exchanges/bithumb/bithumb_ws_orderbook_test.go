@@ -1,10 +1,12 @@
 package bithumb
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -23,6 +25,33 @@ import (
 
 const testDepthSeed = `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"398","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`
 
+func waitForWorkers(wg *sync.WaitGroup) bool {
+	stopped := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+func TestWaitForWorkers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		start := time.Now()
+		assert.False(t, waitForWorkers(&wg), "a stuck worker should fail the shutdown check")
+		assert.Equal(t, 5*time.Second, time.Since(start), "the wait should be bounded even if a worker never stops")
+		wg.Done()
+		assert.True(t, waitForWorkers(&wg), "completed workers should pass the shutdown check")
+	})
+}
+
 func TestSynchroniseWebsocketOrderbook(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
@@ -30,20 +59,6 @@ func TestSynchroniseWebsocketOrderbook(t *testing.T) {
 	e.API.Endpoints = e.NewEndpoints()
 	feed := &depthFeed{jobs: make(chan job, maxWSOrderbookJobs)}
 	e.Websocket = sharedtestvalues.NewTestWebsocket()
-	requireStopped := func(msg string) {
-		t.Helper()
-		stopped := make(chan struct{})
-		go func() {
-			e.Websocket.Wg.Wait()
-			close(stopped)
-		}()
-		select {
-		case <-stopped:
-		case <-time.After(time.Second * 5):
-			require.FailNow(t, msg)
-		}
-	}
-
 	ctx, cancel := context.WithCancel(t.Context())
 	e.obm.feeds = map[<-chan struct{}]*depthFeed{ctx.Done(): feed}
 	e.SynchroniseWebsocketOrderbook(ctx)
@@ -52,7 +67,7 @@ func TestSynchroniseWebsocketOrderbook(t *testing.T) {
 		require.Eventually(t, func() bool { return len(feed.jobs) == 0 }, time.Second*5, time.Millisecond, "SynchroniseWebsocketOrderbook must keep taking jobs")
 	}
 	cancel()
-	requireStopped("SynchroniseWebsocketOrderbook must stop when its context ends")
+	require.True(t, waitForWorkers(&e.Websocket.Wg), "SynchroniseWebsocketOrderbook must stop when its context ends")
 
 	feed = &depthFeed{jobs: make(chan job, maxWSOrderbookJobs)}
 	for range cap(feed.jobs) {
@@ -60,7 +75,7 @@ func TestSynchroniseWebsocketOrderbook(t *testing.T) {
 	}
 	e.obm.feeds = map[<-chan struct{}]*depthFeed{ctx.Done(): feed}
 	e.SynchroniseWebsocketOrderbook(ctx)
-	requireStopped("SynchroniseWebsocketOrderbook must stop when its context has ended")
+	require.True(t, waitForWorkers(&e.Websocket.Wg), "SynchroniseWebsocketOrderbook must stop when its context has ended")
 	require.Empty(t, feed.jobs, "SynchroniseWebsocketOrderbook must drain pending jobs when its context has ended")
 
 	feed = &depthFeed{jobs: make(chan job, maxWSOrderbookJobs)}
@@ -70,7 +85,7 @@ func TestSynchroniseWebsocketOrderbook(t *testing.T) {
 	close(e.Websocket.ShutdownC)
 	e.obm.feeds = map[<-chan struct{}]*depthFeed{t.Context().Done(): feed}
 	e.SynchroniseWebsocketOrderbook(t.Context())
-	requireStopped("SynchroniseWebsocketOrderbook must stop when the websocket shuts down")
+	require.True(t, waitForWorkers(&e.Websocket.Wg), "SynchroniseWebsocketOrderbook must stop when the websocket shuts down")
 	assert.Empty(t, feed.jobs, "SynchroniseWebsocketOrderbook should drain pending jobs when the websocket shuts down")
 }
 
@@ -87,7 +102,7 @@ func TestStartOrderbookWorker(t *testing.T) {
 			next := &depthFeed{jobs: make(chan job, 1)}
 			ex.obm.feeds[ctx.Done()] = next
 			retire()
-			ex.Websocket.Wg.Wait()
+			require.True(t, waitForWorkers(&ex.Websocket.Wg), "the retired workers must stop before checking the registration")
 			assert.Same(t, next, ex.obm.feeds[ctx.Done()], "old workers should only remove their own registration")
 			assert.Empty(t, first.jobs, "the retired feed should have no pending seeds")
 		})
@@ -152,7 +167,9 @@ func TestUpdateLocalBuffer(t *testing.T) {
 			cfg.API.Endpoints = map[string]string{exchange.RestSpot.String(): server.URL}
 		}), "exchange must use the test REST endpoint")
 		ex.Name = t.Name()
-		t.Cleanup(ex.Websocket.Wg.Wait)
+		t.Cleanup(func() {
+			assert.True(t, waitForWorkers(&ex.Websocket.Wg), "orderbook workers should stop once their socket retires")
+		})
 		require.NoError(t, ex.wsHandleData(t.Context(), nil, wsOrderbookResp), "first update must start a seed")
 		select {
 		case <-started:
@@ -187,10 +204,19 @@ func TestSetupOrderbookManager(t *testing.T) {
 	t.Parallel()
 	t.Run("interleaved depth sockets retain their own pairs", func(t *testing.T) {
 		t.Parallel()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, err := w.Write([]byte(testDepthSeed))
+			assert.NoError(t, err, "server should send the second pair's seed")
+		}))
+		server.Start()
 		ex := new(Exchange)
-		ex.API.Endpoints = ex.NewEndpoints()
-		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		t.Cleanup(ex.Websocket.Wg.Wait)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{exchange.RestSpot.String(): server.URL}
+		}), "exchange must use the test REST endpoint")
+		ex.Name = t.Name()
+		t.Cleanup(func() {
+			assert.True(t, waitForWorkers(&ex.Websocket.Wg), "orderbook workers should stop once their socket retires")
+		})
 		first, retire := context.WithCancel(t.Context())
 		defer retire()
 		// Queue the first pair without a worker so a second reader can run before its seed completes.
@@ -199,10 +225,22 @@ func TestSetupOrderbookManager(t *testing.T) {
 		ex.obm.feeds = map[<-chan struct{}]*depthFeed{first.Done(): feed}
 		require.NoError(t, ex.wsHandleData(first, nil, wsOrderbookResp), "first pair must start a seed")
 		require.Len(t, queue, 1, "the first socket must have a pending seed")
+
+		second, stop := context.WithCancel(t.Context())
+		defer stop()
+		pair := currency.NewPairWithDelimiter("XRP", "KRW", "_")
+		frame := bytes.ReplaceAll(wsOrderbookResp, []byte("XLM_KRW"), []byte(pair.String()))
+		require.NoError(t, ex.wsHandleData(second, nil, frame), "the second socket must start its own seed")
 		ex.obm.Lock()
-		second := ex.setupOrderbookManager(t.Context())
+		secondFeed := ex.obm.feeds[second.Done()]
 		ex.obm.Unlock()
-		require.NotEqual(t, queue, second.jobs, "live depth sockets must not share seed queues")
+		require.NotNil(t, secondFeed, "the second depth socket must register its own feed")
+		require.NotEqual(t, queue, secondFeed.jobs, "live depth sockets must not share seed queues")
+		require.Eventually(t, func() bool {
+			book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+			return err == nil && len(book.Bids) > 0 && book.Bids[0].Price == 398
+		}, 5*time.Second, 10*time.Millisecond, "the second socket must seed its book while the first seed is pending")
+
 		require.NoError(t, ex.wsHandleData(first, nil, wsOrderbookResp), "the first socket must keep buffering")
 		ex.obm.Lock()
 		defer ex.obm.Unlock()
@@ -232,7 +270,9 @@ func TestSetupOrderbookManager(t *testing.T) {
 		cfg.API.Endpoints = map[string]string{exchange.RestSpot.String(): server.URL}
 	}), "exchange must use the test REST endpoint")
 	ex.Name = t.Name()
-	t.Cleanup(ex.Websocket.Wg.Wait)
+	t.Cleanup(func() {
+		assert.True(t, waitForWorkers(&ex.Websocket.Wg), "orderbook workers should stop once their socket retires")
+	})
 	ctx, retire := context.WithCancel(t.Context())
 	defer retire()
 	ex.obm.Lock()
@@ -247,9 +287,10 @@ func TestSetupOrderbookManager(t *testing.T) {
 	retire()
 	require.NoError(t, ex.wsHandleData(t.Context(), nil, wsOrderbookResp), "replacement update must start another seed")
 	ex.obm.Lock()
-	current := ex.obm.feeds[t.Context().Done()].jobs
+	replacement := ex.obm.feeds[t.Context().Done()]
 	ex.obm.Unlock()
-	assert.NotEqual(t, first.jobs, current, "the replacement depth socket should have its own queue")
+	require.NotNil(t, replacement, "the replacement socket must register its own feed")
+	assert.NotEqual(t, first.jobs, replacement.jobs, "the replacement depth socket should have its own queue")
 	pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
 	require.Eventually(t, func() bool {
 		book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)

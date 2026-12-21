@@ -60,7 +60,9 @@ func TestWsHandleData(t *testing.T) {
 		Websocket: websocket.NewManager(),
 	}
 
-	t.Cleanup(dummy.Websocket.Wg.Wait)
+	t.Cleanup(func() {
+		assert.True(t, waitForWorkers(&dummy.Websocket.Wg), "orderbook workers should stop once their socket retires")
+	})
 	dummy.API.Endpoints = e.NewEndpoints()
 
 	welcomeMsg := []byte(`{"status":"0000","resmsg":"Connected Successfully"}`)
