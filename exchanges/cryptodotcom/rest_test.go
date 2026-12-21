@@ -44,10 +44,6 @@ const (
 	// order IDs 1 and 2 and list ID 1, assumed unused, expecting Crypto.com to refuse them, and could amend or cancel an
 	// active order or list of the account's with one of those IDs
 	canManipulateRealOrders = false
-	// liveTestOrderID is the order ID of a BTCUSD-PERP limit order of the account's, other than a leg of an OCO, OTO or
-	// OTOCO, which TestGetOrderInfo and TestOrderByID look up live, skipping the cases needing one without it; please
-	// supply your own for live testing
-	liveTestOrderID = ""
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"
 	testAPISecret = "mock-api-secret"

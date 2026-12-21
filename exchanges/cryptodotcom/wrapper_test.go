@@ -6371,6 +6371,9 @@ func TestGetOrderInfo(t *testing.T) {
 		}
 		orderID := "6530219466236720403"
 		if !mockTests {
+			// liveTestOrderID is the order ID of a BTCUSD-PERP limit order of the account's, other than a leg of an OCO,
+			// OTO or OTOCO; please supply your own for live testing
+			liveTestOrderID := ""
 			if liveTestOrderID == "" {
 				t.Skip("liveTestOrderID names no order of the account's to look up")
 			}
@@ -10016,6 +10019,9 @@ func TestOrderByID(t *testing.T) {
 		}
 		orderID := "6530219466236720403"
 		if !mockTests {
+			// liveTestOrderID is the order ID of a BTCUSD-PERP limit order of the account's, other than a leg of an OCO,
+			// OTO or OTOCO; please supply your own for live testing
+			liveTestOrderID := ""
 			if liveTestOrderID == "" {
 				t.Skip("liveTestOrderID names no order of the account's to look up")
 			}
