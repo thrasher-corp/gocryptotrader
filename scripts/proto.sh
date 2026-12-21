@@ -36,7 +36,14 @@ done
 if [ "$check" = true ]; then
   status=0
   for dir in "${dirs[@]}"; do
-    diff -ru "$dir" "$work/tree/$dir" || status=1
+    diff -ru "$dir" "$work/tree/$dir" || {
+      result=$?
+      if [ "$result" -ne 1 ]; then
+        echo "Could not compare generated code for $dir" >&2
+        exit "$result"
+      fi
+      status=1
+    }
   done
   if [ "$status" -ne 0 ]; then
     echo "Generated code is out of date: run make proto and commit the result" >&2

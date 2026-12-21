@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +93,9 @@ func TestIsSensitiveLogKey(t *testing.T) {
 		{name: "pass-word"},
 		{name: "prefix_KEY", sensitive: true},
 		{name: "prefix_ſign"},
+		{name: "sig", sensitive: true},
+		{name: "Request-Sig", sensitive: true},
+		{name: "signal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -248,6 +252,8 @@ func TestBodyForLogContentTypeAndUnchangedJSON(t *testing.T) {
 		{name: "declared form whose form pass breaks its JSON", contentType: "application/x-www-form-urlencoded", body: `{"passphrase":"secret","redirect":"https://example.com/?api_key=1"}`, expected: "[REDACTED INVALID JSON BODY]"},
 		{name: "declared form carrying a number outside float64's range", contentType: "application/x-www-form-urlencoded", body: `{"password":"secret","n":1e9999}`, expected: "[REDACTED INVALID JSON BODY]"},
 		{name: "declared form carrying an indented JSON array", contentType: "application/x-www-form-urlencoded", body: ` [{"apiKey":"secret"}]`, expected: ` [{"apiKey":"[REDACTED]"}]`},
+		{name: "signed JSON request", contentType: "application/json", body: `{"id":1,"method":"private/user-balance","api_key":"placeholder-key","sig":"placeholder-signature","params":{},"nonce":1}`, expected: `{"id":1,"method":"private/user-balance","api_key":"[REDACTED]","sig":"[REDACTED]","params":{},"nonce":1}`},
+		{name: "request echoed in a string value", contentType: "application/json", body: `{"code":40101,"message":"UNAUTHORIZED","original":"{\"id\":1,\"method\":\"private/user-balance\",\"api_key\":\"placeholder-key\",\"sig\":\"placeholder-signature\",\"params\":{},\"nonce\":1}"}`, expected: `{"code":40101,"message":"UNAUTHORIZED","original":"{\"id\":1,\"method\":\"private/user-balance\",\"api_key\":\"[REDACTED]\",\"sig\":\"[REDACTED]\",\"params\":{},\"nonce\":1}"}`},
 		{name: "non-form body", contentType: "text/plain", body: "upstream unavailable", expected: "[REDACTED NON-FORM BODY]"},
 		{name: "undeclared invalid JSON", body: `{"password":"secret"`, expected: "[REDACTED INVALID JSON BODY]"},
 	}
@@ -514,6 +520,31 @@ func TestExecuteRequestBadStatusRedactsCredentials(t *testing.T) {
 	require.ErrorIs(t, err, ErrBadStatus, "form-labelled JSON error must return ErrBadStatus")
 	assert.Contains(t, err.Error(), `"password":"[REDACTED]"`, "form-labelled JSON error should retain redacted response structure")
 	assert.NotContains(t, err.Error(), "response-secret", "form-labelled JSON error should not expose response credentials")
+}
+
+func TestExecuteRequestBadStatusRedactsEchoedRequest(t *testing.T) {
+	t.Parallel()
+	const echo = `{"code":40101,"message":"UNAUTHORIZED","original":"{\"id\":1,\"method\":\"private/get-order-detail\",\"api_key\":\"placeholder-key\",\"sig\":\"placeholder-signature\",\"params\":{\"order_id\":\"1\"},\"nonce\":1}"}`
+	httpClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			Status:     "401 Unauthorized",
+			StatusCode: http.StatusUnauthorized,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(echo)),
+			Request:    req,
+		}, nil
+	})}
+	r, err := New("test", httpClient)
+	require.NoError(t, err, "New must not error")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com", http.NoBody)
+	require.NoError(t, err, "NewRequestWithContext must not error")
+
+	_, err = r.executeRequest(t.Context(), &Item{Method: http.MethodPost, Path: "https://example.com"}, req, 1, false)
+	require.ErrorIs(t, err, ErrBadStatus, "executeRequest must return ErrBadStatus")
+	assert.Contains(t, err.Error(), `\"api_key\":\"[REDACTED]\",\"sig\":\"[REDACTED]\",\"params\":{\"order_id\":\"1\"}`, "bad status error should keep the echoed request with its credentials redacted")
+	for _, secret := range []string{"placeholder-key", "placeholder-signature"} {
+		assert.NotContainsf(t, err.Error(), secret, "bad status error should not contain %s", secret)
+	}
 }
 
 func TestExecuteRequestRecordingFailureRedactsCredentials(t *testing.T) {
@@ -871,6 +902,69 @@ func TestEvaluateRetryRedactsURLOnAllReturns(t *testing.T) {
 			assert.False(t, retry, "evaluateRetry should not retry on this return path")
 			assert.NotContains(t, err.Error(), "returned-secret", "evaluateRetry should not return URL credentials")
 			assert.Contains(t, err.Error(), "signature=[REDACTED]", "evaluateRetry should retain redacted URL structure")
+		})
+	}
+}
+
+func TestWithVerbose(t *testing.T) {
+	// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults.
+	t.Run("keeps the context it wraps", func(t *testing.T) {
+		type valueKey struct{}
+		parent, cancel := context.WithCancel(context.WithValue(t.Context(), valueKey{}, "kept"))
+		ctx := WithVerbose(parent)
+		assert.Equal(t, "kept", ctx.Value(valueKey{}), "WithVerbose should keep the values of the context it wraps")
+		cancel()
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "WithVerbose should keep the cancellation of the context it wraps")
+	})
+
+	var mu sync.Mutex
+	var logged []string
+	require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	gctlog.SetCustomLogHook(func(_, _ string, a ...any) bool {
+		mu.Lock()
+		logged = append(logged, fmt.Sprint(a...))
+		mu.Unlock()
+		return true
+	})
+	t.Cleanup(func() {
+		gctlog.SetCustomLogHook(nil)
+		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{}), "SetGlobalLogConfig should not error")
+	})
+	r, err := New("test", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+	})})
+	require.NoError(t, err, "New must not error")
+	t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+
+	marked := WithVerbose(t.Context())
+	derived, cancel := context.WithCancel(marked)
+	t.Cleanup(cancel)
+	for _, tc := range []struct {
+		name        string
+		ctx         func() context.Context
+		itemVerbose bool
+		logged      bool
+	}{
+		{name: "request sent with its context", ctx: func() context.Context { return marked }, logged: true},
+		{name: "request sent with a context derived from it", ctx: func() context.Context { return derived }, logged: true},
+		{name: "request sent with the context it wraps", ctx: t.Context},
+		{name: "request whose item sets Verbose", ctx: t.Context, itemVerbose: true, logged: true},
+	} {
+		// Not parallel, as each case reads the log lines its own request adds
+		t.Run(tc.name, func(t *testing.T) {
+			item := &Item{Method: http.MethodGet, Path: "https://example.com/" + strings.ReplaceAll(tc.name, " ", "-"), Verbose: tc.itemVerbose}
+			mu.Lock()
+			logged = nil
+			mu.Unlock()
+			require.NoError(t, r.SendPayload(tc.ctx(), Unset, func() (*Item, error) { return item, nil }, UnauthenticatedRequest), "SendPayload must not error")
+			assert.Equal(t, tc.itemVerbose, item.Verbose, "SendPayload should leave the item's Verbose flag as it was")
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.logged {
+				assert.True(t, slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, item.Path) }), "the request should be logged")
+			} else {
+				assert.Empty(t, logged, "the request should log nothing")
+			}
 		})
 	}
 }
