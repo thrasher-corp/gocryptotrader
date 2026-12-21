@@ -100,27 +100,30 @@ func TestGetOpenOrders(t *testing.T) {
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "GetOpenOrders should refuse a client order ID without its date")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &OpenOrdersRequest{}
-	if mockTests {
-		req = &OpenOrdersRequest{IDs: []uint64{33950998275}, ClientOrderID: 1573476747887, ClientOrderIDDate: time.Date(2019, time.November, 11, 0, 0, 0, 0, time.UTC)}
-	}
-	result, err := e.GetOpenOrders(t.Context(), req)
-	require.NoError(t, err, "GetOpenOrders must not error")
-	if mockTests {
-		exp := []OrderResponse{testActiveOrder}
-		assert.Equal(t, exp, result, "GetOpenOrders should decode every field")
-	} else {
-		for i := range result {
-			assert.NotZero(t, result[i].ID, "GetOpenOrders should return each order's ID")
+	t.Run("the account's open orders", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &OpenOrdersRequest{}
+		if mockTests {
+			req = &OpenOrdersRequest{IDs: []uint64{33950998275}, ClientOrderID: 1573476747887, ClientOrderIDDate: time.Date(2019, time.November, 11, 0, 0, 0, 0, time.UTC)}
 		}
-	}
+		result, err := e.GetOpenOrders(t.Context(), req)
+		require.NoError(t, err, "GetOpenOrders must not error")
+		if mockTests {
+			exp := []OrderResponse{testActiveOrder}
+			assert.Equal(t, exp, result, "GetOpenOrders should decode every field")
+		} else {
+			for i := range result {
+				assert.NotZero(t, result[i].ID, "GetOpenOrders should return each order's ID")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrders should return the request failure")
 }
 
-func TestGetOpenOrdersBySymbol(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetOpenOrdersBySymbol(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOpenOrdersBySymbol(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOpenOrdersBySymbol must reject a nil request")
@@ -134,27 +137,30 @@ func TestGetOpenOrdersBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 	_, err = e.GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD", ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "GetOpenOrdersBySymbol should refuse a client order ID without its date")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	symbol := "tBTCUSD"
-	if mockTests {
-		symbol = "tETHUSD"
-	}
-	result, err := e.GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: symbol})
-	require.NoError(t, err, "GetOpenOrdersBySymbol must not error")
-	if mockTests {
-		exp := []OrderResponse{testActiveOrder}
-		assert.Equal(t, exp, result, "GetOpenOrdersBySymbol should decode every field")
-	} else {
-		for i := range result {
-			assert.Equal(t, symbol, result[i].Symbol, "GetOpenOrdersBySymbol should return only the pair's orders")
+	t.Run("the account's open orders on a pair", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		symbol := "tBTCUSD"
+		if mockTests {
+			symbol = "tETHUSD"
 		}
-	}
+		result, err := e.GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: symbol})
+		require.NoError(t, err, "GetOpenOrdersBySymbol must not error")
+		if mockTests {
+			exp := []OrderResponse{testActiveOrder}
+			assert.Equal(t, exp, result, "GetOpenOrdersBySymbol should decode every field")
+		} else {
+			for i := range result {
+				assert.Equal(t, symbol, result[i].Symbol, "GetOpenOrdersBySymbol should return only the pair's orders")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrdersBySymbol should return the request failure")
 }
 
-func TestPlaceOrder(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestPlaceOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.PlaceOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceOrder must reject a nil request")
@@ -172,25 +178,28 @@ func TestPlaceOrder(t *testing.T) { //nolint:tparallel // The subtests share e i
 	_, err = e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: -1})
 	assert.ErrorIs(t, err, errInvalidPrice, "PlaceOrder should refuse a negative price")
 
-	if mockTests && !e.HTTPRecording {
-		result, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.1, Price: 10000, ClientOrderID: testClientOrderID})
-		require.NoError(t, err, "PlaceOrder must not error")
-		exp := &Notification[[]OrderResponse]{
-			Time:   types.Time(time.Unix(1678987199, 0)),
-			Type:   "on-req",
-			Data:   []OrderResponse{testSubmittedOrder},
-			Status: NotificationStatusSuccess,
-			Text:   "Submitting exchange limit buy order for 0.1 BTC.",
+	t.Run("an order for the account", func(t *testing.T) {
+		t.Parallel()
+		if mockTests && !e.HTTPRecording {
+			result, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.1, Price: 10000, ClientOrderID: testClientOrderID})
+			require.NoError(t, err, "PlaceOrder must not error")
+			exp := &Notification[[]OrderResponse]{
+				Time:   types.Time(time.Unix(1678987199, 0)),
+				Type:   "on-req",
+				Data:   []OrderResponse{testSubmittedOrder},
+				Status: NotificationStatusSuccess,
+				Text:   "Submitting exchange limit buy order for 0.1 BTC.",
+			}
+			assert.Equal(t, exp, result, "PlaceOrder should decode every field")
+		} else {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			result, err := e.PlaceOrder(t.Context(), liveTestOrderRequest(t))
+			require.NoError(t, err, "PlaceOrder must not error")
+			require.Len(t, result.Data, 1, "PlaceOrder must return the order placed")
+			cancelLiveTestOrderOnCleanup(t, result.Data[0].ID)
+			assert.Equal(t, "ACTIVE", result.Data[0].Status, "PlaceOrder should place an active order")
 		}
-		assert.Equal(t, exp, result, "PlaceOrder should decode every field")
-	} else {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.PlaceOrder(t.Context(), liveTestOrderRequest(t))
-		require.NoError(t, err, "PlaceOrder must not error")
-		require.Len(t, result.Data, 1, "PlaceOrder must return the order placed")
-		cancelLiveTestOrderOnCleanup(t, result.Data[0].ID)
-		assert.Equal(t, "ACTIVE", result.Data[0].Status, "PlaceOrder should place an active order")
-	}
+	})
 
 	req := &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: 1}
 	_, err = newResponseServerExchange(t, `null`).PlaceOrder(t.Context(), req)
@@ -557,27 +566,30 @@ func TestGetOrdersHistory(t *testing.T) {
 	_, err = e.GetOrdersHistory(t.Context(), &OrdersHistoryRequest{Start: time.UnixMilli(1573486000000), End: time.UnixMilli(1573482000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOrdersHistory should refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &OrdersHistoryRequest{Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
-	if mockTests {
-		req = &OrdersHistoryRequest{Start: time.UnixMilli(1573482000000), End: time.UnixMilli(1573486000000), Limit: 25, IDs: []uint64{33961681942}}
-	}
-	result, err := e.GetOrdersHistory(t.Context(), req)
-	require.NoError(t, err, "GetOrdersHistory must not error")
-	if mockTests {
-		exp := []OrderResponse{testHistoricOrder}
-		assert.Equal(t, exp, result, "GetOrdersHistory should decode every field")
-	} else {
-		for i := range result {
-			assert.NotZero(t, result[i].ID, "GetOrdersHistory should return each order's ID")
+	t.Run("the account's order history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &OrdersHistoryRequest{Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
+		if mockTests {
+			req = &OrdersHistoryRequest{Start: time.UnixMilli(1573482000000), End: time.UnixMilli(1573486000000), Limit: 25, IDs: []uint64{33961681942}}
 		}
-	}
+		result, err := e.GetOrdersHistory(t.Context(), req)
+		require.NoError(t, err, "GetOrdersHistory must not error")
+		if mockTests {
+			exp := []OrderResponse{testHistoricOrder}
+			assert.Equal(t, exp, result, "GetOrdersHistory should decode every field")
+		} else {
+			for i := range result {
+				assert.NotZero(t, result[i].ID, "GetOrdersHistory should return each order's ID")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOrdersHistory(t.Context(), &OrdersHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrdersHistory should return the request failure")
 }
 
-func TestGetOrdersHistoryBySymbol(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetOrdersHistoryBySymbol(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrdersHistoryBySymbol(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrdersHistoryBySymbol must reject a nil request")
@@ -591,27 +603,30 @@ func TestGetOrdersHistoryBySymbol(t *testing.T) { //nolint:tparallel // The subt
 	_, err = e.GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Start: time.UnixMilli(1573486000000), End: time.UnixMilli(1573482000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOrdersHistoryBySymbol should refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
-	if mockTests {
-		req = &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Limit: 25}
-	}
-	result, err := e.GetOrdersHistoryBySymbol(t.Context(), req)
-	require.NoError(t, err, "GetOrdersHistoryBySymbol must not error")
-	if mockTests {
-		exp := []OrderResponse{testHistoricOrder}
-		assert.Equal(t, exp, result, "GetOrdersHistoryBySymbol should decode every field")
-	} else {
-		for i := range result {
-			assert.Equal(t, req.Symbol, result[i].Symbol, "GetOrdersHistoryBySymbol should return only the pair's orders")
+	t.Run("the account's order history on a pair", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
+		if mockTests {
+			req = &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Limit: 25}
 		}
-	}
+		result, err := e.GetOrdersHistoryBySymbol(t.Context(), req)
+		require.NoError(t, err, "GetOrdersHistoryBySymbol must not error")
+		if mockTests {
+			exp := []OrderResponse{testHistoricOrder}
+			assert.Equal(t, exp, result, "GetOrdersHistoryBySymbol should decode every field")
+		} else {
+			for i := range result {
+				assert.Equal(t, req.Symbol, result[i].Symbol, "GetOrdersHistoryBySymbol should return only the pair's orders")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrdersHistoryBySymbol should return the request failure")
 }
 
-func TestGetOrderTrades(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetOrderTrades(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderTrades(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrderTrades must reject a nil request")
@@ -625,29 +640,32 @@ func TestGetOrderTrades(t *testing.T) { //nolint:tparallel // The subtests share
 	_, err = e.GetOrderTrades(t.Context(), &OrderTradesRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, errOrderIDRequired, "GetOrderTrades should refuse a request without an order ID")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &OrderTradesRequest{Symbol: "tETHUSD", OrderID: 33963608932}
-	if !mockTests {
-		trades, err := e.GetAccountTrades(t.Context(), &AccountTradesRequest{Limit: 1})
-		require.NoError(t, err, "GetAccountTrades must not error")
-		if len(trades) == 0 {
-			t.Skip("The account has no trades whose order's trades could be returned")
+	t.Run("the trades of an order of the account's", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &OrderTradesRequest{Symbol: "tETHUSD", OrderID: 33963608932}
+		if !mockTests {
+			trades, err := e.GetAccountTrades(t.Context(), &AccountTradesRequest{Limit: 1})
+			require.NoError(t, err, "GetAccountTrades must not error")
+			if len(trades) == 0 {
+				t.Skip("The account has no trades whose order's trades could be returned")
+			}
+			req = &OrderTradesRequest{Symbol: trades[0].Symbol, OrderID: trades[0].OrderID}
 		}
-		req = &OrderTradesRequest{Symbol: trades[0].Symbol, OrderID: trades[0].OrderID}
-	}
-	result, err := e.GetOrderTrades(t.Context(), req)
-	require.NoError(t, err, "GetOrderTrades must not error")
-	if mockTests {
-		exp := []AccountTradeResponse{{
-			ID: 399251013, Symbol: "tETHUSD", ExecutedAt: types.Time(time.UnixMilli(1573485493000)), OrderID: 33963608932, ExecutedAmount: 0.26334268, ExecutedPrice: 187.37,
-			OrderType: ExchangeOrderTypePrefix + OrderTypeMarket, Maker: -1, Fee: -0.09868591, FeeCurrency: currency.USD, ClientOrderID: 1234,
-		}}
-		assert.Equal(t, exp, result, "GetOrderTrades should decode every field")
-	} else {
-		for i := range result {
-			assert.Equal(t, req.OrderID, result[i].OrderID, "GetOrderTrades should return only the order's trades")
+		result, err := e.GetOrderTrades(t.Context(), req)
+		require.NoError(t, err, "GetOrderTrades must not error")
+		if mockTests {
+			exp := []AccountTradeResponse{{
+				ID: 399251013, Symbol: "tETHUSD", ExecutedAt: types.Time(time.UnixMilli(1573485493000)), OrderID: 33963608932, ExecutedAmount: 0.26334268, ExecutedPrice: 187.37,
+				OrderType: ExchangeOrderTypePrefix + OrderTypeMarket, Maker: -1, Fee: -0.09868591, FeeCurrency: currency.USD, ClientOrderID: 1234,
+			}}
+			assert.Equal(t, exp, result, "GetOrderTrades should decode every field")
+		} else {
+			for i := range result {
+				assert.Equal(t, req.OrderID, result[i].OrderID, "GetOrderTrades should return only the order's trades")
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOrderTrades(t.Context(), &OrderTradesRequest{Symbol: "tBTCUSD", OrderID: 1})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderTrades should return the request failure")
@@ -662,30 +680,33 @@ func TestGetAccountTrades(t *testing.T) {
 	_, err = e.GetAccountTrades(t.Context(), &AccountTradesRequest{Sort: 2})
 	assert.ErrorIs(t, err, errInvalidSort, "GetAccountTrades should refuse an invalid sort")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &AccountTradesRequest{End: time.Now(), Limit: 25}
-	if mockTests {
-		req = &AccountTradesRequest{Start: time.UnixMilli(1574960000000), End: time.UnixMilli(1574970000000), Limit: 25, Sort: -1}
-	}
-	result, err := e.GetAccountTrades(t.Context(), req)
-	require.NoError(t, err, "GetAccountTrades must not error")
-	if mockTests {
-		exp := []AccountTradeResponse{{
-			ID: 402088407, Symbol: "tETHUST", ExecutedAt: types.Time(time.UnixMilli(1574963975602)), OrderID: 34938060782, ExecutedAmount: -0.2, ExecutedPrice: 153.57,
-			OrderType: OrderTypeMarket, Maker: -1, Fee: -0.061668, FeeCurrency: currency.USD, ClientOrderID: 1234,
-		}}
-		assert.Equal(t, exp, result, "GetAccountTrades should decode every field")
-	} else {
-		for i := range result {
-			assert.NotZero(t, result[i].OrderID, "GetAccountTrades should return each trade's order")
+	t.Run("the account's trades", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &AccountTradesRequest{End: time.Now(), Limit: 25}
+		if mockTests {
+			req = &AccountTradesRequest{Start: time.UnixMilli(1574960000000), End: time.UnixMilli(1574970000000), Limit: 25, Sort: -1}
 		}
-	}
+		result, err := e.GetAccountTrades(t.Context(), req)
+		require.NoError(t, err, "GetAccountTrades must not error")
+		if mockTests {
+			exp := []AccountTradeResponse{{
+				ID: 402088407, Symbol: "tETHUST", ExecutedAt: types.Time(time.UnixMilli(1574963975602)), OrderID: 34938060782, ExecutedAmount: -0.2, ExecutedPrice: 153.57,
+				OrderType: OrderTypeMarket, Maker: -1, Fee: -0.061668, FeeCurrency: currency.USD, ClientOrderID: 1234,
+			}}
+			assert.Equal(t, exp, result, "GetAccountTrades should decode every field")
+		} else {
+			for i := range result {
+				assert.NotZero(t, result[i].OrderID, "GetAccountTrades should return each trade's order")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetAccountTrades(t.Context(), &AccountTradesRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountTrades should return the request failure")
 }
 
-func TestGetAccountTradesBySymbol(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetAccountTradesBySymbol(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAccountTradesBySymbol(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAccountTradesBySymbol must reject a nil request")
@@ -701,30 +722,33 @@ func TestGetAccountTradesBySymbol(t *testing.T) { //nolint:tparallel // The subt
 	_, err = e.GetAccountTradesBySymbol(t.Context(), &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", Sort: -2})
 	assert.ErrorIs(t, err, errInvalidSort, "GetAccountTradesBySymbol should refuse an invalid sort")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	req := &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", End: time.Now(), Limit: 25}
-	if mockTests {
-		req = &AccountTradesBySymbolRequest{Symbol: "tETHUST", Sort: 1}
-	}
-	result, err := e.GetAccountTradesBySymbol(t.Context(), req)
-	require.NoError(t, err, "GetAccountTradesBySymbol must not error")
-	if mockTests {
-		exp := []AccountTradeResponse{{
-			ID: 402088407, Symbol: "tETHUST", ExecutedAt: types.Time(time.UnixMilli(1574963975602)), OrderID: 34938060782, ExecutedAmount: -0.2, ExecutedPrice: 153.57,
-			OrderType: OrderTypeMarket, Maker: -1, Fee: -0.061668, FeeCurrency: currency.USD, ClientOrderID: 1234,
-		}}
-		assert.Equal(t, exp, result, "GetAccountTradesBySymbol should decode every field")
-	} else {
-		for i := range result {
-			assert.Equal(t, req.Symbol, result[i].Symbol, "GetAccountTradesBySymbol should return only the pair's trades")
+	t.Run("the account's trades on a pair", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", End: time.Now(), Limit: 25}
+		if mockTests {
+			req = &AccountTradesBySymbolRequest{Symbol: "tETHUST", Sort: 1}
 		}
-	}
+		result, err := e.GetAccountTradesBySymbol(t.Context(), req)
+		require.NoError(t, err, "GetAccountTradesBySymbol must not error")
+		if mockTests {
+			exp := []AccountTradeResponse{{
+				ID: 402088407, Symbol: "tETHUST", ExecutedAt: types.Time(time.UnixMilli(1574963975602)), OrderID: 34938060782, ExecutedAmount: -0.2, ExecutedPrice: 153.57,
+				OrderType: OrderTypeMarket, Maker: -1, Fee: -0.061668, FeeCurrency: currency.USD, ClientOrderID: 1234,
+			}}
+			assert.Equal(t, exp, result, "GetAccountTradesBySymbol should decode every field")
+		} else {
+			for i := range result {
+				assert.Equal(t, req.Symbol, result[i].Symbol, "GetAccountTradesBySymbol should return only the pair's trades")
+			}
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetAccountTradesBySymbol(t.Context(), &AccountTradesBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountTradesBySymbol should return the request failure")
 }
 
-func TestGetOverTheCounterOrdersHistory(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetOverTheCounterOrdersHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOverTheCounterOrdersHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOverTheCounterOrdersHistory must reject a nil request")
@@ -738,32 +762,35 @@ func TestGetOverTheCounterOrdersHistory(t *testing.T) { //nolint:tparallel // Th
 	_, err = e.GetOverTheCounterOrdersHistory(t.Context(), &OverTheCounterOrdersHistoryRequest{Start: time.UnixMilli(1670600000000), End: time.UnixMilli(1669000000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOverTheCounterOrdersHistory should refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	reqs := []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD"}}
-	if mockTests {
-		reqs = []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD", Start: time.UnixMilli(1669000000000), End: time.UnixMilli(1670600000000), Limit: 25, IDs: []uint64{123}}}
-	}
-	// The cases share e in order, so each also checks that a call keeps nothing from the last
-	for _, req := range reqs {
-		t.Run(subtestName(req.Symbol), func(t *testing.T) {
-			result, err := e.GetOverTheCounterOrdersHistory(t.Context(), req)
-			require.NoErrorf(t, err, "GetOverTheCounterOrdersHistory must not error for symbol %q", req.Symbol)
-			if mockTests {
-				exp := []OverTheCounterOrderResponse{testOverTheCounterOrder}
-				assert.Equalf(t, exp, result, "GetOverTheCounterOrdersHistory should decode every field for symbol %q", req.Symbol)
-			} else {
-				for i := range result {
-					assert.NotZerof(t, result[i].ID, "GetOverTheCounterOrdersHistory should return each order's ID for symbol %q", req.Symbol)
+	t.Run("the account's over the counter order history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		reqs := []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD"}}
+		if mockTests {
+			reqs = []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD", Start: time.UnixMilli(1669000000000), End: time.UnixMilli(1670600000000), Limit: 25, IDs: []uint64{123}}}
+		}
+		// The cases share e in order, so each also checks that a call keeps nothing from the last
+		for _, req := range reqs {
+			t.Run(subtestName(req.Symbol), func(t *testing.T) {
+				result, err := e.GetOverTheCounterOrdersHistory(t.Context(), req)
+				require.NoErrorf(t, err, "GetOverTheCounterOrdersHistory must not error for symbol %q", req.Symbol)
+				if mockTests {
+					exp := []OverTheCounterOrderResponse{testOverTheCounterOrder}
+					assert.Equalf(t, exp, result, "GetOverTheCounterOrdersHistory should decode every field for symbol %q", req.Symbol)
+				} else {
+					for i := range result {
+						assert.NotZerof(t, result[i].ID, "GetOverTheCounterOrdersHistory should return each order's ID for symbol %q", req.Symbol)
+					}
 				}
-			}
-		})
-	}
+			})
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetOverTheCounterOrdersHistory(t.Context(), &OverTheCounterOrdersHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOverTheCounterOrdersHistory should return the request failure")
 }
 
-func TestGetLedgers(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetLedgers(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLedgers(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLedgers must reject a nil request")
@@ -772,27 +799,30 @@ func TestGetLedgers(t *testing.T) { //nolint:tparallel // The subtests share e i
 	_, err = e.GetLedgers(t.Context(), &LedgersRequest{Start: time.UnixMilli(1573530000000), End: time.UnixMilli(1573500000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLedgers should refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	reqs := []*LedgersRequest{{}, {Currency: currency.USD, End: time.Now(), Limit: 25}}
-	if mockTests {
-		// The lower case currency is sent upper case
-		reqs = []*LedgersRequest{{}, {Currency: currency.NewCode("usd"), Category: LedgerCategorySettlement, Start: time.UnixMilli(1573500000000), End: time.UnixMilli(1573530000000), Limit: 25, Wallet: "margin"}}
-	}
-	// The cases share e in order, so each also checks that a call keeps nothing from the last
-	for _, req := range reqs {
-		t.Run(subtestName(req.Currency.String()), func(t *testing.T) {
-			result, err := e.GetLedgers(t.Context(), req)
-			require.NoErrorf(t, err, "GetLedgers must not error for currency %q", req.Currency)
-			if mockTests {
-				exp := []LedgerEntryResponse{testLedgerEntry}
-				assert.Equalf(t, exp, result, "GetLedgers should decode every field for currency %q", req.Currency)
-			} else {
-				for i := range result {
-					assert.NotZerof(t, result[i].ID, "GetLedgers should return each entry's ID for currency %q", req.Currency)
+	t.Run("the account's ledgers", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		reqs := []*LedgersRequest{{}, {Currency: currency.USD, End: time.Now(), Limit: 25}}
+		if mockTests {
+			// The lower case currency is sent upper case
+			reqs = []*LedgersRequest{{}, {Currency: currency.NewCode("usd"), Category: LedgerCategorySettlement, Start: time.UnixMilli(1573500000000), End: time.UnixMilli(1573530000000), Limit: 25, Wallet: "margin"}}
+		}
+		// The cases share e in order, so each also checks that a call keeps nothing from the last
+		for _, req := range reqs {
+			t.Run(subtestName(req.Currency.String()), func(t *testing.T) {
+				result, err := e.GetLedgers(t.Context(), req)
+				require.NoErrorf(t, err, "GetLedgers must not error for currency %q", req.Currency)
+				if mockTests {
+					exp := []LedgerEntryResponse{testLedgerEntry}
+					assert.Equalf(t, exp, result, "GetLedgers should decode every field for currency %q", req.Currency)
+				} else {
+					for i := range result {
+						assert.NotZerof(t, result[i].ID, "GetLedgers should return each entry's ID for currency %q", req.Currency)
+					}
 				}
-			}
-		})
-	}
+			})
+		}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetLedgers(t.Context(), &LedgersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLedgers should return the request failure")
@@ -949,40 +979,98 @@ func TestCancelOrdersRequestBody(t *testing.T) {
 	assertBodyJSON(t, `{"all":1}`, body)
 }
 
-func TestOrderOperation(t *testing.T) {
+func TestPlaceOrderRequestOperation(t *testing.T) {
 	t.Parallel()
-	// Serial, as operation is called again after these cases
-	for _, tc := range []struct {
-		name         string
-		op           OrderOperation
-		abbreviation string
-		body         string
+	t.Run("an order", func(t *testing.T) {
+		t.Parallel()
+		abbreviation, body, err := (&PlaceOrderRequest{Type: OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}).operation()
+		require.NoError(t, err, "operation must not error")
+		assert.Equal(t, "on", abbreviation, "operation should give a new order's abbreviation")
+		assertBodyJSON(t, `{"type":"MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`, body)
+	})
+	for name, tc := range map[string]struct {
+		req *PlaceOrderRequest
+		err error
 	}{
-		{"PlaceOrderRequest", &PlaceOrderRequest{Type: OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}, "on", `{"type":"MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`},
-		{"UpdateOrderRequest", &UpdateOrderRequest{ID: 1, Price: 2}, "ou", `{"id":1,"price":"2"}`},
-		{"CancelExistingOrderRequest", &CancelExistingOrderRequest{ID: 1}, "oc", `{"id":1}`},
-		{"CancelOrdersRequest", &CancelOrdersRequest{All: true}, "oc_multi", `{"all":1}`},
+		"an empty request":           {req: &PlaceOrderRequest{}, err: errInvalidOrderType},
+		"an order without an amount": {req: &PlaceOrderRequest{Type: OrderTypeMarket, Symbol: "tBTCUSD"}, err: errInvalidAmount},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			abbreviation, body, err := tc.op.operation()
-			require.NoErrorf(t, err, "operation must not error for %T", tc.op)
-			assert.Equalf(t, tc.abbreviation, abbreviation, "operation should give the abbreviation of a %T", tc.op)
-			assertBodyJSON(t, tc.body, body)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := tc.req.operation()
+			assert.ErrorIsf(t, err, tc.err, "operation should return the validation error of %s", name)
 		})
 	}
-	for _, tc := range []struct {
-		name string
-		op   OrderOperation
+}
+
+func TestUpdateOrderRequestOperation(t *testing.T) {
+	t.Parallel()
+	t.Run("an update", func(t *testing.T) {
+		t.Parallel()
+		abbreviation, body, err := (&UpdateOrderRequest{ID: 1, Price: 2}).operation()
+		require.NoError(t, err, "operation must not error")
+		assert.Equal(t, "ou", abbreviation, "operation should give an order update's abbreviation")
+		assertBodyJSON(t, `{"id":1,"price":"2"}`, body)
+	})
+	for name, tc := range map[string]struct {
+		req *UpdateOrderRequest
+		err error
 	}{
-		{"empty PlaceOrderRequest", &PlaceOrderRequest{}},
-		{"empty UpdateOrderRequest", &UpdateOrderRequest{}},
-		{"empty CancelExistingOrderRequest", &CancelExistingOrderRequest{}},
-		{"empty CancelOrdersRequest", &CancelOrdersRequest{}},
+		"an empty request":              {req: &UpdateOrderRequest{}, err: errOrderIDRequired},
+		"an update to a negative price": {req: &UpdateOrderRequest{ID: 1, Price: -1}, err: errInvalidPrice},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := tc.op.operation()
-			assert.Errorf(t, err, "operation should return the validation error of a %T", tc.op)
+			_, _, err := tc.req.operation()
+			assert.ErrorIsf(t, err, tc.err, "operation should return the validation error of %s", name)
+		})
+	}
+}
+
+func TestCancelExistingOrderRequestOperation(t *testing.T) {
+	t.Parallel()
+	t.Run("a cancellation", func(t *testing.T) {
+		t.Parallel()
+		abbreviation, body, err := (&CancelExistingOrderRequest{ID: 1}).operation()
+		require.NoError(t, err, "operation must not error")
+		assert.Equal(t, "oc", abbreviation, "operation should give an order cancellation's abbreviation")
+		assertBodyJSON(t, `{"id":1}`, body)
+	})
+	for name, tc := range map[string]struct {
+		req *CancelExistingOrderRequest
+		err error
+	}{
+		"an empty request":                   {req: &CancelExistingOrderRequest{}, err: errOrderIDRequired},
+		"a client order ID without its date": {req: &CancelExistingOrderRequest{ClientOrderID: 1}, err: errClientOrderIDDateUnset},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := tc.req.operation()
+			assert.ErrorIsf(t, err, tc.err, "operation should return the validation error of %s", name)
+		})
+	}
+}
+
+func TestCancelOrdersRequestOperation(t *testing.T) {
+	t.Parallel()
+	t.Run("a cancellation of every order", func(t *testing.T) {
+		t.Parallel()
+		abbreviation, body, err := (&CancelOrdersRequest{All: true}).operation()
+		require.NoError(t, err, "operation must not error")
+		assert.Equal(t, "oc_multi", abbreviation, "operation should give a multiple order cancellation's abbreviation")
+		assertBodyJSON(t, `{"all":1}`, body)
+	})
+	for name, tc := range map[string]struct {
+		req *CancelOrdersRequest
+		err error
+	}{
+		"an empty request":                   {req: &CancelOrdersRequest{}, err: errOrdersToCancelRequired},
+		"a client order ID without its date": {req: &CancelOrdersRequest{ClientOrderIDs: []DatedClientOrderID{{ID: 1}}}, err: errClientOrderIDDateUnset},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := tc.req.operation()
+			assert.ErrorIsf(t, err, tc.err, "operation should return the validation error of %s", name)
 		})
 	}
 }
@@ -994,13 +1082,13 @@ func TestOrderMetaBody(t *testing.T) {
 	assertBodyJSON(t, `{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}`, (&OrderMeta{AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true}).body())
 }
 
-func TestOrderOperationOrdersUnmarshalJSON(t *testing.T) {
+func TestOrderOperationOrdersResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `[1,null,2,"tBTCUSD"]`, OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD"}}})
-	testTupleDecode(t, ` [ [1,null,2,"tBTCUSD"], [3] ] `, OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD"}, {ID: 3}}})
-	testTupleDecode(t, `[]`, OrderOperationOrdersResponse{Orders: []OrderResponse{}})
+	testTupleDecode(t, "an order", `[1,null,2,"tBTCUSD"]`, OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD"}}})
+	testTupleDecode(t, "a list of orders", ` [ [1,null,2,"tBTCUSD"], [3] ] `, OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD"}, {ID: 3}}})
+	testTupleDecode(t, "an empty list", `[]`, OrderOperationOrdersResponse{Orders: []OrderResponse{}})
 	// An operation's notification, whose data the tuple decoder hands to OrderOperationOrdersResponse
-	testTupleDecode(t, `[1678989283488,"oc-req",null,null,[1,null,2,"tBTCUSD"],null,"SUCCESS","Submitted"]`,
+	testTupleDecode(t, "an operation's notification", `[1678989283488,"oc-req",null,null,[1,null,2,"tBTCUSD"],null,"SUCCESS","Submitted"]`,
 		Notification[OrderOperationOrdersResponse]{Time: types.Time(time.UnixMilli(1678989283488)), Type: "oc-req", Data: OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD"}}}, Status: NotificationStatusSuccess, Text: "Submitted"})
 
 	reused := OrderOperationOrdersResponse{Orders: []OrderResponse{{ID: 9, Symbol: "tETHUSD", Price: 9}}}
@@ -1013,14 +1101,18 @@ func TestOrderOperationOrdersUnmarshalJSON(t *testing.T) {
 	assert.Error(t, orders.UnmarshalJSON([]byte(`{}`)), "UnmarshalJSON should refuse an object")
 }
 
-// TestOrdersRecordsEveryPosition decodes each orders record from an array with a distinct value at every tagged
-// position, so a field tagged with the wrong position or type cannot pass on a null or zero element
-func TestOrdersRecordsEveryPosition(t *testing.T) {
+func TestOverTheCounterOrderResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `[1000,"s1",1700000000002,1700000000003,null,1,"s6","s7",null,9.5,10.5,null,"s12",1700000000013]`,
+	testTupleDecode(t, "every position", `[1000,"s1",1700000000002,1700000000003,null,1,"s6","s7",null,9.5,10.5,null,"s12",1700000000013]`,
 		OverTheCounterOrderResponse{ID: 1000, Symbol: "s1", CreatedAt: types.Time(time.UnixMilli(1700000000002)), UpdatedAt: types.Time(time.UnixMilli(1700000000003)), IsInitiator: true, InitiatorNickname: "s6", CounterpartyNickname: "s7", Amount: 9.5, Price: 10.5, Status: "s12", TimeInForce: types.Time(time.UnixMilli(1700000000013))})
-	testTupleDecode(t, `[1000,"UST","s2",1700000000003,null,5.5,6.5,null,"s8"]`,
+	testTupleRefusesObject[OverTheCounterOrderResponse](t)
+}
+
+func TestLedgerEntryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1000,"UST","s2",1700000000003,null,5.5,6.5,null,"s8"]`,
 		LedgerEntryResponse{ID: 1000, Currency: currency.UST, Wallet: "s2", Time: types.Time(time.UnixMilli(1700000000003)), Amount: 5.5, Balance: 6.5, Description: "s8"})
+	testTupleRefusesObject[LedgerEntryResponse](t)
 }
 
 func TestIsOrderType(t *testing.T) {

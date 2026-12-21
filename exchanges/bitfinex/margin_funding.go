@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -11,13 +12,17 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
 
-// minimumFundingOfferPeriod is the shortest funding offer Bitfinex takes, in days
-const minimumFundingOfferPeriod = 2
+// minimumFundingOfferPeriod and maximumFundingOfferPeriod are the shortest and longest funding offers Bitfinex takes,
+// in days
+const (
+	minimumFundingOfferPeriod = 2
+	maximumFundingOfferPeriod = 120
+)
 
 var (
 	errInvalidFundingOfferType       = errors.New("invalid funding offer type, want LIMIT, FRRDELTAVAR or FRRDELTAFIX")
 	errInvalidFundingOfferRate       = errors.New("invalid funding offer rate")
-	errInvalidFundingOfferPeriod     = errors.New("invalid funding offer period, want at least 2 days")
+	errInvalidFundingOfferPeriod     = errors.New("invalid funding offer period, want 2 to 120 days")
 	errFundingOfferIDRequired        = errors.New("funding offer ID required")
 	errFundingLoanOrCreditIDRequired = errors.New("funding loan or credit ID required")
 	errInvalidKeepFundingType        = errors.New("invalid keep funding type, want credit or loan")
@@ -71,13 +76,16 @@ func (r *SubmitFundingOfferRequest) body() (*submitFundingOfferBody, error) {
 	default:
 		return nil, fmt.Errorf("%w: %q", errInvalidFundingOfferType, r.Type)
 	}
+	if math.IsNaN(r.Rate) || math.IsInf(r.Rate, 0) {
+		return nil, fmt.Errorf("%w: %v", errInvalidFundingOfferRate, r.Rate)
+	}
 	if !isFundingSymbol(r.Symbol) {
 		return nil, errFundingSymbolRequired
 	}
-	if r.Amount == 0 {
-		return nil, errInvalidAmount
+	if r.Amount == 0 || math.IsNaN(r.Amount) || math.IsInf(r.Amount, 0) {
+		return nil, fmt.Errorf("%w: %v", errInvalidAmount, r.Amount)
 	}
-	if r.Period < minimumFundingOfferPeriod {
+	if r.Period < minimumFundingOfferPeriod || r.Period > maximumFundingOfferPeriod {
 		return nil, fmt.Errorf("%w: %d", errInvalidFundingOfferPeriod, r.Period)
 	}
 	return &submitFundingOfferBody{

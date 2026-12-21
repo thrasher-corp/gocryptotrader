@@ -173,19 +173,22 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 
 func TestGetThalexFreeTransferCount(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetThalexFreeTransferCount(t.Context())
-	skipWithoutThalexOnboarding(t, err)
-	require.NoError(t, err, "GetThalexFreeTransferCount must not error")
-	if mockTests {
-		exp := &ThalexFreeTransferCountResponse{
-			Deposits:    ThalexFreeTransfers{Available: 1, ResetsAt: types.Time(time.UnixMilli(1732147200000))},
-			Withdrawals: ThalexFreeTransfers{},
+	t.Run("the account's free transfer count", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetThalexFreeTransferCount(t.Context())
+		skipWithoutThalexOnboarding(t, err)
+		require.NoError(t, err, "GetThalexFreeTransferCount must not error")
+		if mockTests {
+			exp := &ThalexFreeTransferCountResponse{
+				Deposits:    ThalexFreeTransfers{Available: 1, ResetsAt: types.Time(time.UnixMilli(1732147200000))},
+				Withdrawals: ThalexFreeTransfers{},
+			}
+			assert.Equal(t, exp, result, "GetThalexFreeTransferCount should decode every field")
 		}
-		assert.Equal(t, exp, result, "GetThalexFreeTransferCount should decode every field")
-	}
+	})
 
-	_, err = newResponseServerExchange(t, `null`).GetThalexFreeTransferCount(t.Context())
+	_, err := newResponseServerExchange(t, `null`).GetThalexFreeTransferCount(t.Context())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetThalexFreeTransferCount should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetThalexFreeTransferCount(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetThalexFreeTransferCount should return the request failure")

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -83,8 +84,59 @@ func accountFixtureFrames(t *testing.T) [][]byte {
 	return frames
 }
 
-func TestWebsocketHandleAccountEvents(t *testing.T) { //nolint:tparallel // the folded scenario runs serially before the test's own calls
+func TestWebsocketHandleAccountEvent(t *testing.T) {
 	t.Parallel()
+
+	t.Run("each update event type", func(t *testing.T) {
+		t.Parallel()
+		frames := accountFixtureFrames(t)
+		// The records of the fixture's update events, which the event types it leaves out share, and the loan its loan
+		// snapshot holds, as it holds no loan update
+		records := map[string]any{
+			"pu": &PositionResponse{
+				Symbol: "tETHUST", Status: "ACTIVE", Amount: 0.2, BasePrice: 153.71, ProfitLoss: -0.07944800000000068, ProfitLossPercentage: -0.05855181835925015,
+				LiquidationPrice: 67.52755254906451, Leverage: 1.409288545397275, ID: 142420429,
+				Meta: json.RawMessage(`{"reason":"TRADE","order_id":34934099168,"order_id_oppo":34934090814,"liq_stage":null,"trade_price":"153.71","trade_amount":"0.2"}`),
+			},
+			"fon": &FundingOfferResponse{
+				ID: 41238747, Symbol: "fUST", CreatedAt: types.Time(time.UnixMilli(1575026670000)), UpdatedAt: types.Time(time.UnixMilli(1575026670000)), Amount: 5000,
+				OriginalAmount: 5000, Type: FundingOfferTypeLimit, Status: "ACTIVE", Rate: 0.006000000000000001, Period: 30,
+			},
+			"fcu": &FundingCreditResponse{
+				ID: 26223578, Symbol: "fUST", Side: 1, CreatedAt: types.Time(time.UnixMilli(1575052261000)), UpdatedAt: types.Time(time.UnixMilli(1575296787000)), Amount: 350,
+				Status: "ACTIVE", Period: 30, OpenedAt: types.Time(time.UnixMilli(1575052261000)), LastPayoutAt: types.Time(time.UnixMilli(1575293487000)), PositionPair: "tBTCUST",
+			},
+			"fls": &FundingCreditResponse{
+				ID: 2995442, Symbol: "fUSD", Side: -1, CreatedAt: types.Time(time.UnixMilli(1575291961000)), UpdatedAt: types.Time(time.UnixMilli(1575295850000)), Amount: 820,
+				Status: "ACTIVE", Rate: 0.002, Period: 7, OpenedAt: types.Time(time.UnixMilli(1575282446000)), LastPayoutAt: types.Time(time.UnixMilli(1575295850000)),
+			},
+			"fte": &AccountFundingTradeResponse{ID: 636854, Symbol: "fUSD", CreatedAt: types.Time(time.UnixMilli(1575282446000)), OfferID: 41238905, Amount: -1000, Rate: 0.002, Period: 7},
+		}
+		for event, fixtureEvent := range map[string]string{
+			"pu": "pu", "pn": "pu", "pc": "pu", "fon": "fon", "fou": "fon", "foc": "fon",
+			"fcu": "fcu", "fcn": "fcu", "fcc": "fcu", "fln": "fls", "flu": "fls", "flc": "fls", "fte": "fte", "ftu": "fte",
+		} {
+			t.Run(event, func(t *testing.T) {
+				t.Parallel()
+				i := slices.IndexFunc(frames, func(f []byte) bool { return bytes.HasPrefix(f, []byte(`[0,"`+fixtureEvent+`",`)) })
+				require.NotEqualf(t, -1, i, "the account fixture must hold a %s event", fixtureEvent)
+				path := []string{"[2]"}
+				if fixtureEvent == "fls" {
+					path = append(path, "[0]")
+				}
+				record, _, _, err := jsonparser.Get(frames[i], path...)
+				require.NoErrorf(t, err, "the account fixture's %s event must hold a record", fixtureEvent)
+				frame := []byte(`[0,"` + event + `",` + string(record) + `]`)
+				ex, conn := newAccountTestExchange(t)
+				assert.ErrorIsf(t, ex.wsHandleData(t.Context(), conn, []byte(`[0,"`+event+`",{}]`)), json.ErrTupleNotArray, "wsHandleData should refuse a %s event whose record is not an array", event)
+				assert.Emptyf(t, relayedPayloads(ex), "wsHandleData should relay nothing for a %s event it refuses", event)
+				require.NoErrorf(t, ex.wsHandleData(t.Context(), conn, frame), "wsHandleData must not error for a %s event", event)
+				assert.Equalf(t, []any{records[fixtureEvent]}, relayedPayloads(ex), "wsHandleData should relay a %s event's record as the fixture's %s event holds it", event, fixtureEvent)
+				fillRelay(t, ex)
+				assert.ErrorContainsf(t, ex.wsHandleData(t.Context(), conn, frame), "channel buffer is full", "wsHandleData should report a %s event's record it cannot relay", event)
+			})
+		}
+	})
 
 	// Serial, so the scenario runs before this test's own calls, as it could when it was a test of its own
 	t.Run("errors, an unknown event and the fills feed off", func(t *testing.T) {
@@ -347,10 +399,14 @@ func TestWebsocketDerivativesWallet(t *testing.T) { //nolint:tparallel // the te
 
 func TestBalanceInfoUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var got BalanceInfo
-	require.NoError(t, got.UnmarshalJSON([]byte(`[4131.85,4130.5]`)), "UnmarshalJSON must not error")
-	assert.Equal(t, BalanceInfo{AssetsUnderManagement: 4131.85, NetAssetsUnderManagement: 4130.5}, got, "UnmarshalJSON should decode the assets under management, then their net")
-	assert.ErrorIs(t, got.UnmarshalJSON([]byte(`{}`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse balance info that is not an array")
+	testTupleDecode(t, "every position", `[4131.85,4130.5]`, BalanceInfo{AssetsUnderManagement: 4131.85, NetAssetsUnderManagement: 4130.5})
+	testTupleRefusesObject[BalanceInfo](t)
+	t.Run("an object over balance info", func(t *testing.T) {
+		t.Parallel()
+		var got BalanceInfo
+		require.NoError(t, got.UnmarshalJSON([]byte(`[4131.85,4130.5]`)), "UnmarshalJSON must not error")
+		assert.ErrorIs(t, got.UnmarshalJSON([]byte(`{}`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse an object over balance info it decoded")
+	})
 }
 
 func TestWebsocketHandleOrder(t *testing.T) { //nolint:tparallel // the test has its own exchange, which its cases share in order

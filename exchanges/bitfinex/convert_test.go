@@ -101,6 +101,94 @@ func TestSymbolFor(t *testing.T) {
 	}
 }
 
+func TestOrderSymbol(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		a   asset.Item
+		p   currency.Pair
+		exp string
+		err error
+	}{
+		"spot":                        {a: asset.Spot, p: currency.NewBTCUSD(), exp: "tBTCUSD"},
+		"margin":                      {a: asset.Margin, p: currency.NewPair(currency.NewCode("AVAX"), currency.USD), exp: "tAVAX:USD"},
+		"usdtmarginedfutures":         {a: asset.USDTMarginedFutures, p: testDerivativePair, exp: "tBTCF0:USTF0"},
+		"coinmarginedfutures":         {a: asset.CoinMarginedFutures, p: testCoinMarginedPair, exp: "tETHF0:BTCF0"},
+		"funding":                     {a: asset.MarginFunding, p: testFundingUSD, err: asset.ErrNotSupported},
+		"a pair another asset trades": {a: asset.Spot, p: testDerivativePair, err: errPairNotOfAsset},
+		"no pair":                     {a: asset.Spot, err: currency.ErrCurrencyPairEmpty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := orderSymbol(tc.a, tc.p)
+			require.ErrorIsf(t, err, tc.err, "orderSymbol must return the expected error for %s %s", tc.a, tc.p)
+			assert.Equalf(t, tc.exp, got, "orderSymbol should give %s %s's symbol", tc.a, tc.p)
+		})
+	}
+}
+
+func TestPairSymbol(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		p   currency.Pair
+		exp string
+	}{
+		{p: currency.NewBTCUSD(), exp: "BTCUSD"},
+		{p: currency.NewPairWithDelimiter("ada", "btc", "-"), exp: "ADABTC"},
+		{p: currency.NewPair(currency.NewCode("AVAX"), currency.USD), exp: "AVAX:USD"},
+		{p: currency.NewPair(currency.NewCode("TESTBTC"), currency.USD), exp: "TESTBTC:USD"},
+		{p: currency.NewPairWithDelimiter("doge", "usd", "-"), exp: "DOGE:USD"},
+		{p: currency.NewPair(currency.USD, currency.NewCode("TESTUSDT")), exp: "USD:TESTUSDT"},
+		{p: currency.NewBTCUSDT(), exp: "BTC:USDT"},
+		{p: testDerivativePair, exp: "BTCF0:USTF0"},
+	} {
+		t.Run(tc.exp, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, pairSymbol(tc.p), "pairSymbol should write %s as Bitfinex does", tc.p)
+		})
+	}
+}
+
+func TestIsDerivativePair(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		p   currency.Pair
+		exp bool
+	}{
+		{p: testDerivativePair, exp: true},
+		{p: testCoinMarginedPair, exp: true},
+		{p: currency.NewPairWithDelimiter("btcf0", "ustf0", ":"), exp: true},
+		{p: currency.NewBTCUSD()},
+		{p: currency.NewPair(currency.NewCode("BTCF0"), currency.USD)},
+		{p: currency.NewPair(currency.BTC, currency.NewCode("USTF0"))},
+	} {
+		t.Run(tc.p.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, isDerivativePair(tc.p), "isDerivativePair should report whether %s is a derivative's pair", tc.p)
+		})
+	}
+}
+
+func TestIsDerivativeCurrency(t *testing.T) {
+	t.Parallel()
+	for code, exp := range map[string]bool{"BTCF0": true, "ustf0": true, "TESTUSDTF0": true, "BTC": false, "UST": false, "F0BTC": false, "BTC0": false, "WIF": false, "BTCF": false, "BTCF1": false, "USTF2": false, "": false} {
+		t.Run(subtestName(code), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, isDerivativeCurrency(currency.NewCode(code)), "isDerivativeCurrency should report whether %q is a derivative's currency", code)
+		})
+	}
+}
+
+func TestIsDerivativeAsset(t *testing.T) {
+	t.Parallel()
+	derivativeAssets := []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures}
+	for _, a := range append(asset.Supported(), asset.Empty, asset.All) {
+		t.Run(cmp.Or(a.String(), "empty"), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, slices.Contains(derivativeAssets, a), isDerivativeAsset(a), "isDerivativeAsset should report whether Bitfinex's derivatives trade as %s", a)
+		})
+	}
+}
+
 func TestDerivativeAsset(t *testing.T) {
 	t.Parallel()
 	for collateral, exp := range map[string]asset.Item{
@@ -115,10 +203,16 @@ func TestDerivativeAsset(t *testing.T) {
 			assert.Equalf(t, exp, derivativeAsset(currency.NewCode(collateral)), "derivativeAsset should give the asset %s margins", collateral)
 		})
 	}
-	assert.True(t, isDerivativeAsset(asset.USDTMarginedFutures), "USDT margined futures should be a derivative asset")
-	assert.True(t, isDerivativeAsset(asset.CoinMarginedFutures), "coin margined futures should be a derivative asset")
-	assert.False(t, isDerivativeAsset(asset.Futures), "futures should not be a derivative asset, as Bitfinex's derivatives trade by their collateral")
-	assert.Equal(t, currency.BTC, underlyingCurrency(currency.NewCode("btcf0")), "a derivative currency should follow the currency without its suffix")
+}
+
+func TestUnderlyingCurrency(t *testing.T) {
+	t.Parallel()
+	for code, exp := range map[string]currency.Code{"btcf0": currency.BTC, "USTF0": currency.UST, "TESTBTCF0": currency.NewCode("TESTBTC"), "WIFF0": currency.NewCode("WIF"), "BTC": currency.BTC, "F0BTC": currency.NewCode("F0BTC"), "WIF": currency.NewCode("WIF"), "BTCF": currency.NewCode("BTCF"), "BTC0": currency.NewCode("BTC0")} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, underlyingCurrency(currency.NewCode(code)), "underlyingCurrency should give the currency %s follows", code)
+		})
+	}
 }
 
 func TestIsOrderAsset(t *testing.T) {
@@ -172,7 +266,6 @@ func TestOrderAsset(t *testing.T) {
 	assert.Equal(t, asset.CoinMarginedFutures, orderAsset(OrderTypeLimit, testCoinMarginedPair), "a coin margined derivative pair's order should trade coin margined futures")
 	assert.Equal(t, asset.Spot, orderAsset(ExchangeOrderTypePrefix+OrderTypeLimit, currency.NewBTCUSD()), "an EXCHANGE order should trade spot")
 	assert.Equal(t, asset.Margin, orderAsset(OrderTypeLimit, currency.NewBTCUSD()), "any other order should trade margin")
-	assert.False(t, isDerivativePair(currency.NewPair(currency.NewCode("BTCF0"), currency.USD)), "a pair with one F0 currency should not be a derivative")
 }
 
 func TestOrderTypeFromExchange(t *testing.T) {

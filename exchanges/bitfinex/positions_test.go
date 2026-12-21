@@ -85,32 +85,35 @@ func activePositionOfType(t *testing.T, positionType uint64) *PositionResponse {
 
 func TestGetMarginInfoBase(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetMarginInfoBase(t.Context())
-	require.NoError(t, err, "GetMarginInfoBase must not error")
-	if mockTests {
-		exp := &MarginInfoBaseResponse{
-			Key: "base",
-			Info: MarginInfoBase{
-				UserProfitLoss: -3631.798995959999,
-				UserSwaps:      5.6376,
-				MarginBalance:  299933.09380832,
-				MarginNet:      296301.29481236,
-				MarginMinimum:  4975.291049394,
-			},
+	t.Run("the account's base margin info", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetMarginInfoBase(t.Context())
+		require.NoError(t, err, "GetMarginInfoBase must not error")
+		if mockTests {
+			exp := &MarginInfoBaseResponse{
+				Key: "base",
+				Info: MarginInfoBase{
+					UserProfitLoss: -3631.798995959999,
+					UserSwaps:      5.6376,
+					MarginBalance:  299933.09380832,
+					MarginNet:      296301.29481236,
+					MarginMinimum:  4975.291049394,
+				},
+			}
+			assert.Equal(t, exp, result, "GetMarginInfoBase should decode every field")
+		} else {
+			assert.Equal(t, "base", result.Key, "GetMarginInfoBase should return the base margin info")
 		}
-		assert.Equal(t, exp, result, "GetMarginInfoBase should decode every field")
-	} else {
-		assert.Equal(t, "base", result.Key, "GetMarginInfoBase should return the base margin info")
-	}
+	})
 
-	_, err = newResponseServerExchange(t, `null`).GetMarginInfoBase(t.Context())
+	_, err := newResponseServerExchange(t, `null`).GetMarginInfoBase(t.Context())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetMarginInfoBase should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetMarginInfoBase(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetMarginInfoBase should return the request failure")
 }
 
-func TestGetMarginInfoBySymbol(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetMarginInfoBySymbol(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"", "t", "fUSD", "base", "sym_all"} {
@@ -120,26 +123,29 @@ func TestGetMarginInfoBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
-	require.NoError(t, err, "GetMarginInfoBySymbol must not error")
-	if mockTests {
-		exp := &MarginInfoSymbolResponse{
-			Key:    "sym",
-			Symbol: "tBTCUSD",
-			Info: MarginInfoSymbol{
-				TradableBalance: 854774.7939165855,
-				GrossBalance:    909999.9796645334,
-				BuyAmount:       52.08334097688924,
-				SellAmount:      62.676711921295684,
-			},
+	t.Run("the account's margin info on a pair", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
+		require.NoError(t, err, "GetMarginInfoBySymbol must not error")
+		if mockTests {
+			exp := &MarginInfoSymbolResponse{
+				Key:    "sym",
+				Symbol: "tBTCUSD",
+				Info: MarginInfoSymbol{
+					TradableBalance: 854774.7939165855,
+					GrossBalance:    909999.9796645334,
+					BuyAmount:       52.08334097688924,
+					SellAmount:      62.676711921295684,
+				},
+			}
+			assert.Equal(t, exp, result, "GetMarginInfoBySymbol should decode every field")
+		} else {
+			assert.Equal(t, "tBTCUSD", result.Symbol, "GetMarginInfoBySymbol should return the pair's margin info")
 		}
-		assert.Equal(t, exp, result, "GetMarginInfoBySymbol should decode every field")
-	} else {
-		assert.Equal(t, "tBTCUSD", result.Symbol, "GetMarginInfoBySymbol should return the pair's margin info")
-	}
+	})
 
-	_, err = newResponseServerExchange(t, `null`).GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
+	_, err := newResponseServerExchange(t, `null`).GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetMarginInfoBySymbol should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetMarginInfoBySymbol should return the request failure")
@@ -147,73 +153,79 @@ func TestGetMarginInfoBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 
 func TestGetMarginInfoAllSymbols(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetMarginInfoAllSymbols(t.Context())
-	require.NoError(t, err, "GetMarginInfoAllSymbols must not error")
-	if mockTests {
-		exp := []MarginInfoSymbolResponse{{
-			Key:    "sym",
-			Symbol: "tBTCUSD",
-			Info: MarginInfoSymbol{
-				TradableBalance: 909998.8707081091,
-				GrossBalance:    909998.8707081091,
-				BuyAmount:       54.66115273354812,
-				SellAmount:      61.63633640667225,
-			},
-		}}
-		assert.Equal(t, exp, result, "GetMarginInfoAllSymbols should decode every field")
-	} else {
-		assert.NotEmpty(t, result, "GetMarginInfoAllSymbols should return every margin pair's info")
-	}
+	t.Run("the account's margin info on every pair", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetMarginInfoAllSymbols(t.Context())
+		require.NoError(t, err, "GetMarginInfoAllSymbols must not error")
+		if mockTests {
+			exp := []MarginInfoSymbolResponse{{
+				Key:    "sym",
+				Symbol: "tBTCUSD",
+				Info: MarginInfoSymbol{
+					TradableBalance: 909998.8707081091,
+					GrossBalance:    909998.8707081091,
+					BuyAmount:       54.66115273354812,
+					SellAmount:      61.63633640667225,
+				},
+			}}
+			assert.Equal(t, exp, result, "GetMarginInfoAllSymbols should decode every field")
+		} else {
+			assert.NotEmpty(t, result, "GetMarginInfoAllSymbols should return every margin pair's info")
+		}
+	})
 
-	_, err = newUnavailableServerExchange(t).GetMarginInfoAllSymbols(t.Context())
+	_, err := newUnavailableServerExchange(t).GetMarginInfoAllSymbols(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetMarginInfoAllSymbols should return the request failure")
 }
 
 func TestGetActivePositions(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetActivePositions(t.Context())
-	require.NoError(t, err, "GetActivePositions must not error")
-	if mockTests {
-		exp := []PositionResponse{{
-			Symbol:               "tBTCUSD",
-			Status:               "ACTIVE",
-			Amount:               0.0195,
-			BasePrice:            8565.0267019,
-			ProfitLoss:           -0.33455568705000516,
-			ProfitLossPercentage: -0.0003117550117425625,
-			LiquidationPrice:     7045.876419249083,
-			Leverage:             3.0673001895895604,
-			ID:                   142355652,
-			CreatedAt:            types.Time(time.UnixMilli(1574002216000)),
-			UpdatedAt:            types.Time(time.UnixMilli(1574002216000)),
-			Meta:                 json.RawMessage(`{"reason":"TRADE","order_id":34271018124,"liq_stage":null,"trade_price":"8565.0267019","trade_amount":"0.0195","order_id_oppo":34277498022}`),
-		}, {
-			Symbol:               "tBTCF0:USTF0",
-			Status:               "ACTIVE",
-			Amount:               0.2,
-			BasePrice:            80000,
-			ProfitLoss:           -12.5,
-			ProfitLossPercentage: -0.0625,
-			LiquidationPrice:     79400,
-			Leverage:             80,
-			ID:                   142355653,
-			CreatedAt:            types.Time(time.UnixMilli(1792022400000)),
-			UpdatedAt:            types.Time(time.UnixMilli(1792026000000)),
-			Type:                 PositionTypeDerivative,
-			Collateral:           200,
-			MinimumCollateral:    160,
-			Meta:                 json.RawMessage(`{"reason":"TRADE","order_id":1747566430,"liq_stage":null,"trade_price":"80000","trade_amount":"0.2","order_id_oppo":1747566431}`),
-		}}
-		assert.Equal(t, exp, result, "GetActivePositions should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetActivePositions should return position %d's trading pair", i)
+	t.Run("the account's active positions", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetActivePositions(t.Context())
+		require.NoError(t, err, "GetActivePositions must not error")
+		if mockTests {
+			exp := []PositionResponse{{
+				Symbol:               "tBTCUSD",
+				Status:               "ACTIVE",
+				Amount:               0.0195,
+				BasePrice:            8565.0267019,
+				ProfitLoss:           -0.33455568705000516,
+				ProfitLossPercentage: -0.0003117550117425625,
+				LiquidationPrice:     7045.876419249083,
+				Leverage:             3.0673001895895604,
+				ID:                   142355652,
+				CreatedAt:            types.Time(time.UnixMilli(1574002216000)),
+				UpdatedAt:            types.Time(time.UnixMilli(1574002216000)),
+				Meta:                 json.RawMessage(`{"reason":"TRADE","order_id":34271018124,"liq_stage":null,"trade_price":"8565.0267019","trade_amount":"0.0195","order_id_oppo":34277498022}`),
+			}, {
+				Symbol:               "tBTCF0:USTF0",
+				Status:               "ACTIVE",
+				Amount:               0.2,
+				BasePrice:            80000,
+				ProfitLoss:           -12.5,
+				ProfitLossPercentage: -0.0625,
+				LiquidationPrice:     79400,
+				Leverage:             80,
+				ID:                   142355653,
+				CreatedAt:            types.Time(time.UnixMilli(1792022400000)),
+				UpdatedAt:            types.Time(time.UnixMilli(1792026000000)),
+				Type:                 PositionTypeDerivative,
+				Collateral:           200,
+				MinimumCollateral:    160,
+				Meta:                 json.RawMessage(`{"reason":"TRADE","order_id":1747566430,"liq_stage":null,"trade_price":"80000","trade_amount":"0.2","order_id_oppo":1747566431}`),
+			}}
+			assert.Equal(t, exp, result, "GetActivePositions should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetActivePositions should return position %d's trading pair", i)
+			}
 		}
-	}
+	})
 
-	_, err = newUnavailableServerExchange(t).GetActivePositions(t.Context())
+	_, err := newUnavailableServerExchange(t).GetActivePositions(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetActivePositions should return the request failure")
 }
 
@@ -319,47 +331,36 @@ func TestGetIncreasePositionInfo(t *testing.T) {
 		})
 	}
 
-	// The response decodes these through their tuple tags, never calling their own UnmarshalJSON methods
-	t.Run("nested arrays decode alone", func(t *testing.T) {
-		t.Parallel()
-		testTupleDecode(t, `[0.5,1.5]`, IncreasePositionInfoPosition{MaximumPosition: 0.5, CurrentPosition: 1.5})
-		testTupleDecode(t, `[0.5,[1.5,2.5,3.5,4.5],5.5]`, IncreasePositionInfoBalance{
-			BaseCurrencyBalance: 0.5,
-			TradableBalance:     IncreasePositionInfoTradableBalance{QuoteCurrency: 1.5, QuoteCurrencyTotal: 2.5, BaseCurrency: 3.5, BaseCurrencyTotal: 4.5},
-			FundingAvailable:    5.5,
-		})
-		testTupleDecode(t, `[0.5,1.5,2.5,3.5]`, IncreasePositionInfoTradableBalance{QuoteCurrency: 0.5, QuoteCurrencyTotal: 1.5, BaseCurrency: 2.5, BaseCurrencyTotal: 3.5})
-		testTupleDecode(t, `[0.5,1.5]`, IncreasePositionInfoFunding{Value: 0.5, Required: 1.5})
-		testTupleDecode(t, `["BTC","USD"]`, IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD})
-	})
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &IncreasePositionInfoRequest{Symbol: "tBTCUSD", Amount: 1.5}
 	if !mockTests {
 		req.Amount = 0.001
 	}
-	result, err := e.GetIncreasePositionInfo(t.Context(), req)
-	require.NoError(t, err, "GetIncreasePositionInfo must not error")
-	if mockTests {
-		exp := &IncreasePositionInfoResponse{
-			Position: IncreasePositionInfoPosition{MaximumPosition: 10, CurrentPosition: 0.1},
-			Balance: IncreasePositionInfoBalance{
-				BaseCurrencyBalance: 1.09965743,
-				TradableBalance: IncreasePositionInfoTradableBalance{
-					QuoteCurrency:      516734.60048924293,
-					QuoteCurrencyTotal: 518415.66409424297,
-					BaseCurrency:       11.5085657124553,
-					BaseCurrencyTotal:  11.702877580552862,
+	t.Run("the account's position increase info", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetIncreasePositionInfo(t.Context(), req)
+		require.NoError(t, err, "GetIncreasePositionInfo must not error")
+		if mockTests {
+			exp := &IncreasePositionInfoResponse{
+				Position: IncreasePositionInfoPosition{MaximumPosition: 10, CurrentPosition: 0.1},
+				Balance: IncreasePositionInfoBalance{
+					BaseCurrencyBalance: 1.09965743,
+					TradableBalance: IncreasePositionInfoTradableBalance{
+						QuoteCurrency:      516734.60048924293,
+						QuoteCurrencyTotal: 518415.66409424297,
+						BaseCurrency:       11.5085657124553,
+						BaseCurrencyTotal:  11.702877580552862,
+					},
+					FundingAvailable: 6843080.04050819,
 				},
-				FundingAvailable: 6843080.04050819,
-			},
-			Funding:         IncreasePositionInfoFunding{Value: 1.5, Required: 63345},
-			FundingCurrency: IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD},
+				Funding:         IncreasePositionInfoFunding{Value: 1.5, Required: 63345},
+				FundingCurrency: IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD},
+			}
+			assert.Equal(t, exp, result, "GetIncreasePositionInfo should decode every field")
+		} else {
+			assert.False(t, result.FundingCurrency.RequiredCurrency.IsEmpty(), "GetIncreasePositionInfo should return the funding's currency")
 		}
-		assert.Equal(t, exp, result, "GetIncreasePositionInfo should decode every field")
-	} else {
-		assert.False(t, result.FundingCurrency.RequiredCurrency.IsEmpty(), "GetIncreasePositionInfo should return the funding's currency")
-	}
+	})
 
 	_, err = newResponseServerExchange(t, `null`).GetIncreasePositionInfo(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetIncreasePositionInfo should error for a null response")
@@ -374,28 +375,31 @@ func TestGetPositionsHistory(t *testing.T) {
 	_, err = e.GetPositionsHistory(t.Context(), &PositionsHistoryRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsHistory must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsHistoryRequest{Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 50, PositionID: 142355652}
 	if !mockTests {
 		req = &PositionsHistoryRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 50}
 	}
-	result, err := e.GetPositionsHistory(t.Context(), req)
-	require.NoError(t, err, "GetPositionsHistory must not error")
-	if mockTests {
-		exp := []PositionResponse{{
-			Symbol:    "tBTCUSD",
-			Status:    "CLOSED",
-			BasePrice: 8639.50216298,
-			ID:        142355652,
-			CreatedAt: types.Time(time.UnixMilli(1574002216000)),
-			UpdatedAt: types.Time(time.UnixMilli(1574003099000)),
-		}}
-		assert.Equal(t, exp, result, "GetPositionsHistory should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsHistory should return position %d's trading pair", i)
+	t.Run("the account's position history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetPositionsHistory(t.Context(), req)
+		require.NoError(t, err, "GetPositionsHistory must not error")
+		if mockTests {
+			exp := []PositionResponse{{
+				Symbol:    "tBTCUSD",
+				Status:    "CLOSED",
+				BasePrice: 8639.50216298,
+				ID:        142355652,
+				CreatedAt: types.Time(time.UnixMilli(1574002216000)),
+				UpdatedAt: types.Time(time.UnixMilli(1574003099000)),
+			}}
+			assert.Equal(t, exp, result, "GetPositionsHistory should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsHistory should return position %d's trading pair", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetPositionsHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositionsHistory should return the request failure")
@@ -408,29 +412,32 @@ func TestGetPositionsSnapshot(t *testing.T) {
 	_, err = e.GetPositionsSnapshot(t.Context(), &PositionsSnapshotRequest{Start: time.UnixMilli(1579600000000), End: time.UnixMilli(1579500000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsSnapshot must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsSnapshotRequest{Start: time.UnixMilli(1579500000000), End: time.UnixMilli(1579600000000), Limit: 500, PositionID: 142661142}
 	if !mockTests {
 		req = &PositionsSnapshotRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 50}
 	}
-	result, err := e.GetPositionsSnapshot(t.Context(), req)
-	require.NoError(t, err, "GetPositionsSnapshot must not error")
-	if mockTests {
-		exp := []PositionResponse{{
-			Symbol:    "tETHUSD",
-			Status:    "ACTIVE",
-			Amount:    -0.2,
-			BasePrice: 167.01,
-			ID:        142661142,
-			CreatedAt: types.Time(time.UnixMilli(1579552390000)),
-			UpdatedAt: types.Time(time.UnixMilli(1579552390000)),
-		}}
-		assert.Equal(t, exp, result, "GetPositionsSnapshot should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsSnapshot should return snapshot %d's trading pair", i)
+	t.Run("the account's position snapshot", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetPositionsSnapshot(t.Context(), req)
+		require.NoError(t, err, "GetPositionsSnapshot must not error")
+		if mockTests {
+			exp := []PositionResponse{{
+				Symbol:    "tETHUSD",
+				Status:    "ACTIVE",
+				Amount:    -0.2,
+				BasePrice: 167.01,
+				ID:        142661142,
+				CreatedAt: types.Time(time.UnixMilli(1579552390000)),
+				UpdatedAt: types.Time(time.UnixMilli(1579552390000)),
+			}}
+			assert.Equal(t, exp, result, "GetPositionsSnapshot should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsSnapshot should return snapshot %d's trading pair", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetPositionsSnapshot(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositionsSnapshot should return the request failure")
@@ -443,36 +450,39 @@ func TestGetPositionsAudit(t *testing.T) {
 	_, err = e.GetPositionsAudit(t.Context(), &PositionsAuditRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsAudit must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsAuditRequest{PositionIDs: []uint64{142358085}, Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 250}
 	if !mockTests {
 		req = &PositionsAuditRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
 	}
-	result, err := e.GetPositionsAudit(t.Context(), req)
-	require.NoError(t, err, "GetPositionsAudit must not error")
-	if mockTests {
-		exp := []PositionResponse{{
-			Symbol:    "tETHUSD",
-			Status:    "ACTIVE",
-			Amount:    0.9682,
-			BasePrice: 182.76,
-			ID:        142358085,
-			CreatedAt: types.Time(time.UnixMilli(1574088504000)),
-			UpdatedAt: types.Time(time.UnixMilli(1574088504000)),
-			Meta:      json.RawMessage(`{"reason":"TRADE","order_id":34319724780,"liq_stage":null,"trade_price":"182.76","trade_amount":"0.9682","user_id_oppo":411107,"order_id_oppo":34326729830}`),
-		}}
-		assert.Equal(t, exp, result, "GetPositionsAudit should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsAudit should return entry %d's trading pair", i)
+	t.Run("the account's position audit", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetPositionsAudit(t.Context(), req)
+		require.NoError(t, err, "GetPositionsAudit must not error")
+		if mockTests {
+			exp := []PositionResponse{{
+				Symbol:    "tETHUSD",
+				Status:    "ACTIVE",
+				Amount:    0.9682,
+				BasePrice: 182.76,
+				ID:        142358085,
+				CreatedAt: types.Time(time.UnixMilli(1574088504000)),
+				UpdatedAt: types.Time(time.UnixMilli(1574088504000)),
+				Meta:      json.RawMessage(`{"reason":"TRADE","order_id":34319724780,"liq_stage":null,"trade_price":"182.76","trade_amount":"0.9682","user_id_oppo":411107,"order_id_oppo":34326729830}`),
+			}}
+			assert.Equal(t, exp, result, "GetPositionsAudit should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsAudit should return entry %d's trading pair", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetPositionsAudit(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositionsAudit should return the request failure")
 }
 
-func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
 	t.Parallel()
 	_, err := e.UpdatePositionFundingType(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "UpdatePositionFundingType must reject a nil request")
@@ -493,25 +503,28 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	require.NoError(t, err, "UpdatePositionFundingType must not error for daily funding")
 
 	req := &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeTerm}
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		// Setting a position's own funding type leaves the account unchanged
-		position := activePositionOfType(t, PositionTypeMargin)
-		req = &UpdatePositionFundingTypeRequest{Symbol: position.Symbol, FundingType: position.MarginFundingType}
-	}
-	result, err := e.UpdatePositionFundingType(t.Context(), req)
-	require.NoError(t, err, "UpdatePositionFundingType must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &Notification[json.RawMessage]{
-			Time:   types.Time(time.UnixMilli(1753796568064)),
-			Type:   "puft-req",
-			Status: NotificationStatusSuccess,
-			Text:   "Submitting position funding type update.",
+	// Serial, as the local cases after it reuse the request it selects
+	t.Run("the funding type of a position of the account's", func(t *testing.T) {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			// Setting a position's own funding type leaves the account unchanged
+			position := activePositionOfType(t, PositionTypeMargin)
+			req = &UpdatePositionFundingTypeRequest{Symbol: position.Symbol, FundingType: position.MarginFundingType}
 		}
-		assert.Equal(t, exp, result, "UpdatePositionFundingType should decode every field")
-	} else {
-		assert.Equal(t, NotificationStatusSuccess, result.Status, "UpdatePositionFundingType should succeed")
-	}
+		result, err := e.UpdatePositionFundingType(t.Context(), req)
+		require.NoError(t, err, "UpdatePositionFundingType must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &Notification[json.RawMessage]{
+				Time:   types.Time(time.UnixMilli(1753796568064)),
+				Type:   "puft-req",
+				Status: NotificationStatusSuccess,
+				Text:   "Submitting position funding type update.",
+			}
+			assert.Equal(t, exp, result, "UpdatePositionFundingType should decode every field")
+		} else {
+			assert.Equal(t, NotificationStatusSuccess, result.Status, "UpdatePositionFundingType should succeed")
+		}
+	})
 
 	_, err = newResponseServerExchange(t, `null`).UpdatePositionFundingType(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "UpdatePositionFundingType should error for a null response")
@@ -519,7 +532,7 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	assert.ErrorIs(t, err, request.ErrBadStatus, "UpdatePositionFundingType should return the request failure")
 }
 
-func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // The subtests share e and req in order
+func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // The subtests share e and req in order, and the local cases reuse the input the account case selects
 	t.Parallel()
 	_, err := e.SetDerivativePositionCollateral(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDerivativePositionCollateral must reject a nil request")
@@ -545,24 +558,27 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	require.NoError(t, err, "SetDerivativePositionCollateral must not error for a small collateral")
 
 	req := &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1150.61}
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		// Setting a position's own collateral leaves the account unchanged
-		position := activePositionOfType(t, PositionTypeDerivative)
-		if position.Collateral == 0 {
-			t.Skip("The derivative position reports no collateral to set")
+	// Serial, as the local cases after it reuse the request it selects
+	t.Run("the collateral of a derivative position of the account's", func(t *testing.T) {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			// Setting a position's own collateral leaves the account unchanged
+			position := activePositionOfType(t, PositionTypeDerivative)
+			if position.Collateral == 0 {
+				t.Skip("The derivative position reports no collateral to set")
+			}
+			req = &DerivativePositionCollateralRequest{Symbol: position.Symbol, Collateral: position.Collateral}
 		}
-		req = &DerivativePositionCollateralRequest{Symbol: position.Symbol, Collateral: position.Collateral}
-	}
-	result, err := e.SetDerivativePositionCollateral(t.Context(), req)
-	require.NoError(t, err, "SetDerivativePositionCollateral must not error")
-	assert.Equal(t, &DerivativePositionCollateralResponse{Success: true}, result, "SetDerivativePositionCollateral should report the collateral set")
-	if mockTests && !e.HTTPRecording {
-		_, err = e.SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e9})
-		var apiErr *APIError
-		require.ErrorAs(t, err, &apiErr, "SetDerivativePositionCollateral must return the error Bitfinex reports")
-		assert.Equal(t, &APIError{Code: 10020, Message: "collateral: insufficient"}, apiErr, "SetDerivativePositionCollateral should decode the reported error")
-	}
+		result, err := e.SetDerivativePositionCollateral(t.Context(), req)
+		require.NoError(t, err, "SetDerivativePositionCollateral must not error")
+		assert.Equal(t, &DerivativePositionCollateralResponse{Success: true}, result, "SetDerivativePositionCollateral should report the collateral set")
+		if mockTests && !e.HTTPRecording {
+			_, err = e.SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e9})
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "SetDerivativePositionCollateral must return the error Bitfinex reports")
+			assert.Equal(t, &APIError{Code: 10020, Message: "collateral: insufficient"}, apiErr, "SetDerivativePositionCollateral should decode the reported error")
+		}
+	})
 
 	// Serial, as the cases share req and SetDerivativePositionCollateral is called again after them
 	for _, response := range []string{`null`, `[]`} {
@@ -575,7 +591,7 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SetDerivativePositionCollateral should return the request failure")
 }
 
-func TestGetDerivativePositionCollateralLimits(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetDerivativePositionCollateralLimits(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"", "t", "fUSD"} {
@@ -585,32 +601,33 @@ func TestGetDerivativePositionCollateralLimits(t *testing.T) { //nolint:tparalle
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "tBTCF0:USTF0"
-	if !mockTests {
-		// Bitfinex calculates the limits only for a pair with an active position
-		symbol = activePositionOfType(t, PositionTypeDerivative).Symbol
-	}
-	result, err := e.GetDerivativePositionCollateralLimits(t.Context(), symbol)
-	require.NoError(t, err, "GetDerivativePositionCollateralLimits must not error")
-	if mockTests {
-		exp := &DerivativePositionCollateralLimitsResponse{MinimumCollateral: 18.289, MaximumCollateral: 896.67400419}
-		assert.Equal(t, exp, result, "GetDerivativePositionCollateralLimits should decode every field")
-	} else {
-		assert.LessOrEqual(t, result.MinimumCollateral, result.MaximumCollateral, "GetDerivativePositionCollateralLimits should return a minimum within the maximum")
-	}
+	// Serial, as the local cases after it reuse the symbol it selects
+	t.Run("the account's derivative position collateral limits", func(t *testing.T) {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if !mockTests {
+			// Bitfinex calculates the limits only for a pair with an active position
+			symbol = activePositionOfType(t, PositionTypeDerivative).Symbol
+		}
+		result, err := e.GetDerivativePositionCollateralLimits(t.Context(), symbol)
+		require.NoError(t, err, "GetDerivativePositionCollateralLimits must not error")
+		if mockTests {
+			exp := &DerivativePositionCollateralLimitsResponse{MinimumCollateral: 18.289, MaximumCollateral: 896.67400419}
+			assert.Equal(t, exp, result, "GetDerivativePositionCollateralLimits should decode every field")
+		} else {
+			assert.LessOrEqual(t, result.MinimumCollateral, result.MaximumCollateral, "GetDerivativePositionCollateralLimits should return a minimum within the maximum")
+		}
+	})
 
-	_, err = newResponseServerExchange(t, `null`).GetDerivativePositionCollateralLimits(t.Context(), symbol)
+	_, err := newResponseServerExchange(t, `null`).GetDerivativePositionCollateralLimits(t.Context(), symbol)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetDerivativePositionCollateralLimits should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetDerivativePositionCollateralLimits(t.Context(), symbol)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDerivativePositionCollateralLimits should return the request failure")
 }
 
-// TestPositionsRecordsEveryPosition decodes each Positions record from an array with a distinct value at every tagged
-// position, so a field tagged with the wrong position or type cannot pass on a null or zero element
-func TestPositionsRecordsEveryPosition(t *testing.T) {
+func TestIncreasePositionInfoResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `[[0.5,1.5],[10.5,[110.5,111.5,112.5,113.5],12.5],null,null,[40.5,41.5],["BTC","USD"]]`,
+	testTupleDecode(t, "every position", `[[0.5,1.5],[10.5,[110.5,111.5,112.5,113.5],12.5],null,null,[40.5,41.5],["BTC","USD"]]`,
 		IncreasePositionInfoResponse{
 			Position: IncreasePositionInfoPosition{MaximumPosition: 0.5, CurrentPosition: 1.5},
 			Balance: IncreasePositionInfoBalance{
@@ -621,6 +638,52 @@ func TestPositionsRecordsEveryPosition(t *testing.T) {
 			Funding:         IncreasePositionInfoFunding{Value: 40.5, Required: 41.5},
 			FundingCurrency: IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD},
 		})
-	testTupleDecode(t, `[1]`, DerivativePositionCollateralResponse{Success: true})
-	testTupleDecode(t, `[0.5,1.5]`, DerivativePositionCollateralLimitsResponse{MinimumCollateral: 0.5, MaximumCollateral: 1.5})
+	testTupleRefusesObject[IncreasePositionInfoResponse](t)
+}
+
+func TestIncreasePositionInfoPositionUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5]`, IncreasePositionInfoPosition{MaximumPosition: 0.5, CurrentPosition: 1.5})
+	testTupleRefusesObject[IncreasePositionInfoPosition](t)
+}
+
+func TestIncreasePositionInfoBalanceUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,[1.5,2.5,3.5,4.5],5.5]`, IncreasePositionInfoBalance{
+		BaseCurrencyBalance: 0.5,
+		TradableBalance:     IncreasePositionInfoTradableBalance{QuoteCurrency: 1.5, QuoteCurrencyTotal: 2.5, BaseCurrency: 3.5, BaseCurrencyTotal: 4.5},
+		FundingAvailable:    5.5,
+	})
+	testTupleRefusesObject[IncreasePositionInfoBalance](t)
+}
+
+func TestIncreasePositionInfoTradableBalanceUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5,2.5,3.5]`,
+		IncreasePositionInfoTradableBalance{QuoteCurrency: 0.5, QuoteCurrencyTotal: 1.5, BaseCurrency: 2.5, BaseCurrencyTotal: 3.5})
+	testTupleRefusesObject[IncreasePositionInfoTradableBalance](t)
+}
+
+func TestIncreasePositionInfoFundingUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5]`, IncreasePositionInfoFunding{Value: 0.5, Required: 1.5})
+	testTupleRefusesObject[IncreasePositionInfoFunding](t)
+}
+
+func TestIncreasePositionInfoFundingCurrencyUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["BTC","USD"]`, IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD})
+	testTupleRefusesObject[IncreasePositionInfoFundingCurrency](t)
+}
+
+func TestDerivativePositionCollateralResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1]`, DerivativePositionCollateralResponse{Success: true})
+	testTupleRefusesObject[DerivativePositionCollateralResponse](t)
+}
+
+func TestDerivativePositionCollateralLimitsResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5]`, DerivativePositionCollateralLimitsResponse{MinimumCollateral: 0.5, MaximumCollateral: 1.5})
+	testTupleRefusesObject[DerivativePositionCollateralLimitsResponse](t)
 }

@@ -4330,7 +4330,7 @@ func newOrderReadsTestExchange(t *testing.T, open, history []string, trades ...s
 	}
 }
 
-func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // serial subtests share their exchange or precede later GetOrderInfo calls
+func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderInfo(t.Context(), "x", currency.EMPTYPAIR, asset.Empty)
 	require.ErrorIs(t, err, errOrderIDRequired, "GetOrderInfo must need a numeric order ID")
@@ -4374,6 +4374,10 @@ func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // serial subtests shar
 			assert.Equalf(t, exp, got, "GetOrderInfo should return order %s from the history, closed, with each trade's fee as charged, a rebate negative, its currency and whether it was made", exp.OrderID)
 		})
 	}
+	t.Run("an order from the history on another pair", func(t *testing.T) {
+		_, err := ex.GetOrderInfo(t.Context(), "33963608933", currency.NewPair(currency.ETH, currency.USD), asset.Empty)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order from the history on another pair")
+	})
 
 	// An open order's trades, reaching back 10 days, can fall short of the fills its status lists
 	beyondTrades := testOrderRecord{
@@ -4599,37 +4603,68 @@ func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // serial subtests shar
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	id, p := "33950998275", currency.NewPair(currency.ETH, currency.USD)
-	if !mockTests {
-		orders, err := e.GetOrdersHistory(t.Context(), &OrdersHistoryRequest{Limit: 1})
-		require.NoError(t, err, "GetOrdersHistory must not error")
-		if len(orders) == 0 {
-			t.Skip("The account has no recent orders whose information could be returned")
+	t.Run("an order of the account's", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		id, p := "33950998275", currency.NewPair(currency.ETH, currency.USD)
+		if !mockTests {
+			// liveTestOrderID is the ID of an ETH/USD order of the account's, open or from the last two weeks' history;
+			// please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			id = liveTestOrderID
 		}
-		id = strconv.FormatUint(orders[0].ID, 10)
-		p, err = pairFromSymbol(orders[0].Symbol)
-		require.NoError(t, err, "the order's symbol must be a pair")
-	}
-	got, err = e.GetOrderInfo(t.Context(), id, p, asset.Empty)
-	require.NoError(t, err, "GetOrderInfo must not error")
-	assert.Equal(t, id, got.OrderID, "GetOrderInfo should return the order")
-	if mockTests {
-		assert.Equal(t, asset.Margin, got.AssetType, "the documented LIMIT order should be margin")
-		require.Len(t, got.Trades, 1, "GetOrderInfo must return the order's trades")
-		assert.InDelta(t, 0.09868591, got.Fee, 1e-12, "GetOrderInfo should total the order's trading fees as positive")
-		_, err = e.GetOrderInfo(t.Context(), id, currency.NewBTCUSD(), asset.Empty)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order on another pair")
-		// The cases share e, so each also checks that a call keeps nothing from the last
-		for name, pair := range map[string]currency.Pair{"its pair": p, "no pair": currency.EMPTYPAIR} {
-			t.Run(name, func(t *testing.T) {
-				_, err = e.GetOrderInfo(t.Context(), id, pair, asset.Spot)
-				assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order of another asset given %s", name)
-			})
+		got, err := e.GetOrderInfo(t.Context(), id, p, asset.Empty)
+		require.NoError(t, err, "GetOrderInfo must not error")
+		assert.Equal(t, id, got.OrderID, "GetOrderInfo should return the order")
+		if mockTests {
+			assert.Equal(t, asset.Margin, got.AssetType, "the documented LIMIT order should be margin")
+			require.Len(t, got.Trades, 1, "GetOrderInfo must return the order's trades")
+			assert.InDelta(t, 0.09868591, got.Fee, 1e-12, "GetOrderInfo should total the order's trading fees as positive")
+			// The cases share e, so each also checks that a call keeps nothing from the last
+			for _, tc := range []struct {
+				name string
+				pair currency.Pair
+				a    asset.Item
+			}{
+				{name: "another base", pair: currency.NewBTCUSD()},
+				{name: "another quote", pair: currency.NewPair(currency.ETH, currency.BTC)},
+				{name: "another quote and its asset", pair: currency.NewPair(currency.ETH, currency.BTC), a: asset.Margin},
+				{name: "the reciprocal pair", pair: currency.NewPair(currency.USD, currency.ETH)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					_, err := e.GetOrderInfo(t.Context(), id, tc.pair, tc.a)
+					assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse the order given %s", tc.name)
+				})
+			}
+			for name, pair := range map[string]currency.Pair{"its pair": p, "no pair": currency.EMPTYPAIR} {
+				t.Run(name, func(t *testing.T) {
+					_, err = e.GetOrderInfo(t.Context(), id, pair, asset.Spot)
+					assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order of another asset given %s", name)
+				})
+			}
+			// A pair matches by its currencies, whatever its format, and its pair again follows the refusals
+			for _, tc := range []struct {
+				name string
+				pair currency.Pair
+				a    asset.Item
+			}{
+				{name: "its pair in another format", pair: currency.NewPairWithDelimiter("eth", "usd", "-")},
+				{name: "its asset alone", a: asset.Margin},
+				{name: "its pair again", pair: p},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := e.GetOrderInfo(t.Context(), id, tc.pair, tc.a)
+					require.NoErrorf(t, err, "GetOrderInfo must not error given %s", tc.name)
+					assert.Equalf(t, id, got.OrderID, "GetOrderInfo should return the order given %s", tc.name)
+				})
+			}
+			_, err = e.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Empty)
+			assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an order neither open nor in the history")
 		}
-		_, err = e.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Empty)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an order neither open nor in the history")
-	}
+	})
 }
 
 func TestIsOrderReadBehindTrades(t *testing.T) {

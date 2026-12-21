@@ -119,7 +119,7 @@ func TestMigrationFindsBitfinexAsTheLoaderDoes(t *testing.T) {
 	}
 }
 
-func TestUpgradeExchangeSubscriptions(t *testing.T) {
+func TestUpgradeExchange(t *testing.T) {
 	t.Parallel()
 	for name, entries := range map[string][]string{
 		"previous defaults":         previousDefaults,
@@ -152,7 +152,7 @@ func TestUpgradeExchangeSubscriptions(t *testing.T) {
 	}
 }
 
-func TestDowngradeExchangeSubscriptions(t *testing.T) {
+func TestDowngradeExchange(t *testing.T) {
 	t.Parallel()
 	t.Run("status subscriptions", func(t *testing.T) {
 		t.Parallel()

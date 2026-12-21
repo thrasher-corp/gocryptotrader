@@ -801,6 +801,10 @@ func TestLiquidationsResponseUnmarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(` null `), &resp), "Unmarshal must not error for null")
 	assert.Empty(t, resp, "Unmarshal should decode no liquidations from null, dropping earlier ones")
 
+	// GET liquidations/hist, which sends each liquidation in an array of its own
+	testTupleDecode(t, "the docs' example", `[[["pos",158793100,1678465351520,null,"tAMPF0:USTF0",1e-8,1.0093,null,0,1,null,1.0098]]]`,
+		liquidationsResponse{{Type: "pos", PositionID: 158793100, Time: types.Time(time.UnixMilli(1678465351520)), Symbol: "tAMPF0:USTF0", Amount: 1e-08, BasePrice: 1.0093, IsMarketSold: true, PriceAcquired: 1.0098}})
+
 	assert.ErrorIs(t, resp.UnmarshalJSON([]byte(`[["pos",1]]`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse a liquidation sent unwrapped")
 	assert.ErrorIs(t, resp.UnmarshalJSON([]byte(`[1]`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse an element that is not an array")
 	assert.ErrorIs(t, resp.UnmarshalJSON([]byte(`[[["pos","x"]]]`)), json.ErrTupleElementType, "UnmarshalJSON should refuse a malformed liquidation")
@@ -1260,142 +1264,321 @@ func TestGetForeignExchangeRate(t *testing.T) {
 	})
 }
 
-// TestPublicRecordsEveryPosition decodes each public record from an array with a distinct value at every tagged
-// position, so a field tagged with the wrong position or type cannot pass on a null or zero element
-func TestPublicRecordsEveryPosition(t *testing.T) {
+func TestPlatformStatusResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `[0.5,1.5,2.5,3.5,4.5,5.5,6.5,7.5,8.5,9.5,1700000000010]`,
-		TickerResponse{Bid: 0.5, BidSize: 1.5, Ask: 2.5, AskSize: 3.5, DailyChange: 4.5, DailyChangeRelative: 5.5, LastPrice: 6.5, Volume: 7.5, High: 8.5, Low: 9.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000010))})
-	testTupleDecode(t, `[0.5,1.5,1002,3.5,4.5,1005,6.5,7.5,8.5,9.5,10.5,11.5,12.5,null,null,15.5,1700000000016]`,
-		FundingTickerResponse{FlashReturnRate: 0.5, Bid: 1.5, BidPeriod: 1002, BidSize: 3.5, Ask: 4.5, AskPeriod: 1005, AskSize: 6.5, DailyChange: 7.5, DailyChangeRelative: 8.5, LastRate: 9.5, Volume: 10.5, High: 11.5, Low: 12.5, FlashReturnRateAmountAvailable: 15.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000016))})
-	testTupleDecode(t, `["s0",1.5,2.5,3.5,4.5,5.5,6.5,7.5,8.5,9.5,10.5,1700000000011]`,
-		TickerEntry{Symbol: "s0", Ticker: TickerResponse{Bid: 1.5, BidSize: 2.5, Ask: 3.5, AskSize: 4.5, DailyChange: 5.5, DailyChangeRelative: 6.5, LastPrice: 7.5, Volume: 8.5, High: 9.5, Low: 10.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000011))}})
-	testTupleDecode(t, `["s0",1.5,2.5,1003,4.5,5.5,1006,7.5,8.5,9.5,10.5,11.5,12.5,13.5,null,null,16.5,1700000000017]`,
-		FundingTickerEntry{Symbol: "s0", Ticker: FundingTickerResponse{FlashReturnRate: 1.5, Bid: 2.5, BidPeriod: 1003, BidSize: 4.5, Ask: 5.5, AskPeriod: 1006, AskSize: 7.5, DailyChange: 8.5, DailyChangeRelative: 9.5, LastRate: 10.5, Volume: 11.5, High: 12.5, Low: 13.5, FlashReturnRateAmountAvailable: 16.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000017))}})
-	testTupleDecode(t, `[1000,1700000000001,2.5,3.5]`,
-		PublicTradeResponse{ID: 1000, Time: types.Time(time.UnixMilli(1700000000001)), Amount: 2.5, Price: 3.5})
-	testTupleDecode(t, `[1000,1700000000001,2.5,3.5,1004]`,
-		PublicFundingTradeResponse{ID: 1000, Time: types.Time(time.UnixMilli(1700000000001)), Amount: 2.5, Rate: 3.5, Period: 1004})
-	testTupleDecode(t, `[0.5,1001,2.5]`,
-		BookLevelResponse{Price: 0.5, Count: 1001, Amount: 2.5})
-	testTupleDecode(t, `[0.5,1001,1002,3.5]`,
-		FundingBookLevelResponse{Rate: 0.5, Period: 1001, Count: 1002, Amount: 3.5})
-	testTupleDecode(t, `[1000,1.5,2.5]`,
-		RawBookLevelResponse{OrderID: 1000, Price: 1.5, Amount: 2.5})
-	testTupleDecode(t, `[1000,1001,2.5,3.5]`,
-		RawFundingBookLevelResponse{OfferID: 1000, Period: 1001, Rate: 2.5, Amount: 3.5})
-	testTupleDecode(t, `[1700000000000,1.5,2.5,3.5,4.5,5.5]`,
-		CandleResponse{Time: types.Time(time.UnixMilli(1700000000000)), Open: 1.5, Close: 2.5, High: 3.5, Low: 4.5, Volume: 5.5})
-	testTupleDecode(t, `[1700000000000,null,2.5,3.5,null,5.5,null,1700000000007,8.5,1009,null,11.5,null,null,14.5,null,null,17.5,null,null,null,21.5,22.5]`,
-		DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1700000000000)), DerivativePrice: 2.5, SpotPrice: 3.5, InsuranceFundBalance: 5.5, NextFundingTime: types.Time(time.UnixMilli(1700000000007)), NextFundingAccrued: 8.5, NextFundingStep: 1009, CurrentFunding: 11.5, MarkPrice: 14.5, OpenInterest: 17.5, ClampMinimum: 21.5, ClampMaximum: 22.5})
-	testTupleDecode(t, `["s0",1700000000001,null,3.5,4.5,null,6.5,null,1700000000008,9.5,1010,null,12.5,null,null,15.5,null,null,18.5,null,null,null,22.5,23.5]`,
-		DerivativeStatusEntryResponse{Key: "s0", Status: DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1700000000001)), DerivativePrice: 3.5, SpotPrice: 4.5, InsuranceFundBalance: 6.5, NextFundingTime: types.Time(time.UnixMilli(1700000000008)), NextFundingAccrued: 9.5, NextFundingStep: 1010, CurrentFunding: 12.5, MarkPrice: 15.5, OpenInterest: 18.5, ClampMinimum: 22.5, ClampMaximum: 23.5}})
-	testTupleDecode(t, `["s0",1001,1700000000002,null,"s4",5.5,6.5,null,1,1,null,11.5]`,
-		LiquidationResponse{Type: "s0", PositionID: 1001, Time: types.Time(time.UnixMilli(1700000000002)), Symbol: "s4", Amount: 5.5, BasePrice: 6.5, IsMatch: true, IsMarketSold: true, PriceAcquired: 11.5})
-	testTupleDecode(t, `[1]`,
+	testTupleDecode(t, "every position", `[1]`,
 		PlatformStatusResponse{Operative: true})
-	testTupleDecode(t, `["s0",1.5,null,3.5,null,null,null,null,null,null,null,null,1700000000012]`,
-		HistoricTickerResponse{Symbol: "s0", Bid: 1.5, Ask: 3.5, Time: types.Time(time.UnixMilli(1700000000012))})
-	testTupleDecode(t, `[1700000000000,1.5]`,
-		StatResponse{Time: types.Time(time.UnixMilli(1700000000000)), Value: 1.5})
-	testTupleDecode(t, `[1700000000000,null,"s2",1003,null,null,6.5,null,null,"s9"]`,
-		LeaderboardStandingResponse{Time: types.Time(time.UnixMilli(1700000000000)), Username: "s2", Ranking: 1003, Value: 6.5, TwitterHandle: "s9"})
-	testTupleDecode(t, `[1700000000000,null,null,3.5,4.5,null,null,7.5,8.5,null,null,11.5]`,
-		FundingStatisticResponse{Time: types.Time(time.UnixMilli(1700000000000)), FlashReturnRate: 3.5, AveragePeriod: 4.5, FundingAmount: 7.5, FundingAmountUsed: 8.5, FundingBelowThreshold: 11.5})
-	testTupleDecode(t, `["UST","s1"]`,
-		CurrencySymbolResponse{Currency: currency.UST, Symbol: "s1"})
-	testTupleDecode(t, `["UST","s1"]`,
-		CurrencyLabelResponse{Currency: currency.UST, Label: "s1"})
-	testTupleDecode(t, `["UST","s1"]`,
-		CurrencyUnitResponse{Currency: currency.UST, Unit: "s1"})
-	testTupleDecode(t, `["UST","BTC"]`,
-		CurrencyUnderlyingResponse{Currency: currency.UST, Underlying: currency.BTC})
-	testTupleDecode(t, `["UST","BTC"]`,
-		CurrencyPoolResponse{Currency: currency.UST, Pool: currency.BTC})
-	testTupleDecode(t, `["UST",["s0","s1","s2"]]`,
-		CurrencyExplorerResponse{Currency: currency.UST, Explorer: BlockExplorer{URL: "s0", AddressURL: "s1", TransactionURL: "s2"}})
-	testTupleDecode(t, `["s0","s1","s2"]`,
-		BlockExplorer{URL: "s0", AddressURL: "s1", TransactionURL: "s2"})
-	testTupleDecode(t, `["UST",[null,1.5]]`,
-		CurrencyWithdrawalFeeResponse{Currency: currency.UST, Fee: WithdrawalFee{Amount: 1.5}})
-	testTupleDecode(t, `[null,1.5]`,
-		WithdrawalFee{Amount: 1.5})
-	testTupleDecode(t, `["s0",["UST","BTC"]]`,
-		TransferMethodResponse{Method: "s0", Currencies: []currency.Code{currency.UST, currency.BTC}})
-	testTupleDecode(t, `["s0",[1700000000000,null,null,"3.5","4.5",null,null,null,8.5,9.5]]`,
-		PairInfoEntryResponse{Pair: "s0", Info: PairInfo{FirstTradeTime: types.Time(time.UnixMilli(1700000000000)), MinimumOrderSize: 3.5, MaximumOrderSize: 4.5, InitialMargin: 8.5, MinimumMargin: 9.5}})
-	testTupleDecode(t, `[1700000000000,null,null,"3.5","4.5",null,null,null,8.5,9.5]`,
-		PairInfo{FirstTradeTime: types.Time(time.UnixMilli(1700000000000)), MinimumOrderSize: 3.5, MaximumOrderSize: 4.5, InitialMargin: 8.5, MinimumMargin: 9.5})
-	testTupleDecode(t, `["s0",1,1,null,null,null,null,1,1,null,null,1011]`,
-		TransferMethodStatusResponse{Method: "s0", DepositActive: true, WithdrawalActive: true, DepositPaymentIDAllowed: true, WithdrawalPaymentIDAllowed: true, DepositConfirmationsRequired: 1011})
-	// Mixed flags, so a flag tagged with another's position cannot pass on both decodes
-	testTupleDecode(t, `["s0",1,0,null,null,null,null,0,1]`,
-		TransferMethodStatusResponse{Method: "s0", DepositActive: true, WithdrawalPaymentIDAllowed: true})
-	testTupleDecode(t, `[0.5,1.5]`,
-		MarketAveragePriceResponse{AveragePrice: 0.5, Amount: 1.5})
-	testTupleDecode(t, `[0.5,1.5]`,
-		FundingMarketAveragePriceResponse{AverageRate: 0.5, Amount: 1.5})
-	testTupleDecode(t, `[0.5]`,
-		ForeignExchangeRateResponse{CurrentRate: 0.5})
+	testTupleRefusesObject[PlatformStatusResponse](t)
 }
 
-// TestPublicRecordsDocumentedExamples decodes the docs' examples of each public record, the websocket's being the same
-func TestPublicRecordsDocumentedExamples(t *testing.T) {
+func TestTickerResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `[388063448,1567526214876,1.918524,10682]`,
-		PublicTradeResponse{ID: 388063448, Time: types.Time(time.UnixMilli(1567526214876)), Amount: 1.918524, Price: 10682})
-	testTupleDecode(t, `[124486873,1567526287066,-210.69675707,0.00034369,2]`,
-		PublicFundingTradeResponse{ID: 124486873, Time: types.Time(time.UnixMilli(1567526287066)), Amount: -210.69675707, Rate: 0.00034369, Period: 2})
-	testTupleDecode(t, `[8744.9,2,0.45603413]`, BookLevelResponse{Price: 8744.9, Count: 2, Amount: 0.45603413})
-	testTupleDecode(t, `[0.0003301,30,1,-3862.874]`, FundingBookLevelResponse{Rate: 0.0003301, Period: 30, Count: 1, Amount: -3862.874})
-	testTupleDecode(t, `[34006738527,8744.9,0.25603413]`, RawBookLevelResponse{OrderID: 34006738527, Price: 8744.9, Amount: 0.25603413})
-	testTupleDecode(t, `[645902785,30,0.0003301,-3862.874]`, RawFundingBookLevelResponse{OfferID: 645902785, Period: 30, Rate: 0.0003301, Amount: -3862.874})
-	testTupleDecode(t, `[1678465320000,20097,20094,20097,20094,0.07870586]`,
-		CandleResponse{Time: types.Time(time.UnixMilli(1678465320000)), Open: 20097, Close: 20094, High: 20097, Low: 20094, Volume: 0.07870586})
-	testTupleDecode(t, `[1570578776000,null,8194.95,8196.95,null,101120.80328179,null,1570579200000,0.00021817,9379,null,0,null,null,8192.823333333334,null,null,5174.01444474,null,null,null,0.0005,0.0025]`,
-		DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1570578776000)), DerivativePrice: 8194.95, SpotPrice: 8196.95, InsuranceFundBalance: 101120.80328179, NextFundingTime: types.Time(time.UnixMilli(1570579200000)), NextFundingAccrued: 0.00021817, NextFundingStep: 9379, MarkPrice: 8192.823333333334, OpenInterest: 5174.01444474, ClampMinimum: 0.0005, ClampMaximum: 0.0025})
-	testTupleDecode(t, `["tAMPF0:USTF0",1596124822000,null,0.896,0.771995,null,1396531.67460709,null,1596153600000,0.0001056,6,null,-0.01381344,null,null,0.7664,null,null,246502.09001551,null,null,null,0.0005,0.0025]`,
-		DerivativeStatusEntryResponse{Key: "tAMPF0:USTF0", Status: DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1596124822000)), DerivativePrice: 0.896, SpotPrice: 0.771995, InsuranceFundBalance: 1396531.67460709, NextFundingTime: types.Time(time.UnixMilli(1596153600000)), NextFundingAccrued: 0.0001056, NextFundingStep: 6, CurrentFunding: -0.01381344, MarkPrice: 0.7664, OpenInterest: 246502.09001551, ClampMinimum: 0.0005, ClampMaximum: 0.0025}})
-	testTupleDecode(t, `["pos",158793100,1678465351520,null,"tAMPF0:USTF0",1e-08,1.0093,null,0,1,null,1.0098]`,
-		LiquidationResponse{Type: "pos", PositionID: 158793100, Time: types.Time(time.UnixMilli(1678465351520)), Symbol: "tAMPF0:USTF0", Amount: 1e-08, BasePrice: 1.0093, IsMarketSold: true, PriceAcquired: 1.0098})
-	// GET liquidations/hist, which sends each liquidation in an array of its own
-	testTupleDecode(t, `[[["pos",158793100,1678465351520,null,"tAMPF0:USTF0",1e-8,1.0093,null,0,1,null,1.0098]]]`,
-		liquidationsResponse{{Type: "pos", PositionID: 158793100, Time: types.Time(time.UnixMilli(1678465351520)), Symbol: "tAMPF0:USTF0", Amount: 1e-08, BasePrice: 1.0093, IsMarketSold: true, PriceAcquired: 1.0098}})
-	testTupleDecode(t, `["tMKRF0:USTF0",643.57,null,648.82,null,null,null,null,null,null,null,null,1674061204000]`,
+	testTupleDecode(t, "every position", `[0.5,1.5,2.5,3.5,4.5,5.5,6.5,7.5,8.5,9.5,1700000000010]`,
+		TickerResponse{Bid: 0.5, BidSize: 1.5, Ask: 2.5, AskSize: 3.5, DailyChange: 4.5, DailyChangeRelative: 5.5, LastPrice: 6.5, Volume: 7.5, High: 8.5, Low: 9.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000010))})
+	testTupleRefusesObject[TickerResponse](t)
+}
+
+func TestFundingTickerResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5,1002,3.5,4.5,1005,6.5,7.5,8.5,9.5,10.5,11.5,12.5,null,null,15.5,1700000000016]`,
+		FundingTickerResponse{FlashReturnRate: 0.5, Bid: 1.5, BidPeriod: 1002, BidSize: 3.5, Ask: 4.5, AskPeriod: 1005, AskSize: 6.5, DailyChange: 7.5, DailyChangeRelative: 8.5, LastRate: 9.5, Volume: 10.5, High: 11.5, Low: 12.5, FlashReturnRateAmountAvailable: 15.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000016))})
+	testTupleRefusesObject[FundingTickerResponse](t)
+}
+
+func TestTickerEntryUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1.5,2.5,3.5,4.5,5.5,6.5,7.5,8.5,9.5,10.5,1700000000011]`,
+		TickerEntry{Symbol: "s0", Ticker: TickerResponse{Bid: 1.5, BidSize: 2.5, Ask: 3.5, AskSize: 4.5, DailyChange: 5.5, DailyChangeRelative: 6.5, LastPrice: 7.5, Volume: 8.5, High: 9.5, Low: 10.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000011))}})
+	testTupleRefusesObject[TickerEntry](t)
+}
+
+func TestFundingTickerEntryUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1.5,2.5,1003,4.5,5.5,1006,7.5,8.5,9.5,10.5,11.5,12.5,13.5,null,null,16.5,1700000000017]`,
+		FundingTickerEntry{Symbol: "s0", Ticker: FundingTickerResponse{FlashReturnRate: 1.5, Bid: 2.5, BidPeriod: 1003, BidSize: 4.5, Ask: 5.5, AskPeriod: 1006, AskSize: 7.5, DailyChange: 8.5, DailyChangeRelative: 9.5, LastRate: 10.5, Volume: 11.5, High: 12.5, Low: 13.5, FlashReturnRateAmountAvailable: 16.5, FirstTradeTime: types.Time(time.UnixMilli(1700000000017))}})
+	testTupleRefusesObject[FundingTickerEntry](t)
+}
+
+func TestHistoricTickerResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1.5,null,3.5,null,null,null,null,null,null,null,null,1700000000012]`,
+		HistoricTickerResponse{Symbol: "s0", Bid: 1.5, Ask: 3.5, Time: types.Time(time.UnixMilli(1700000000012))})
+	testTupleDecode(t, "the docs' example", `["tMKRF0:USTF0",643.57,null,648.82,null,null,null,null,null,null,null,null,1674061204000]`,
 		HistoricTickerResponse{Symbol: "tMKRF0:USTF0", Bid: 643.57, Ask: 648.82, Time: types.Time(time.UnixMilli(1674061204000))})
-	testTupleDecode(t, `[1573554000000,25957.94278561]`,
+	testTupleRefusesObject[HistoricTickerResponse](t)
+}
+
+func TestPublicTradeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1000,1700000000001,2.5,3.5]`,
+		PublicTradeResponse{ID: 1000, Time: types.Time(time.UnixMilli(1700000000001)), Amount: 2.5, Price: 3.5})
+	testTupleDecode(t, "the docs' example", `[388063448,1567526214876,1.918524,10682]`,
+		PublicTradeResponse{ID: 388063448, Time: types.Time(time.UnixMilli(1567526214876)), Amount: 1.918524, Price: 10682})
+	testTupleRefusesObject[PublicTradeResponse](t)
+}
+
+func TestPublicFundingTradeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1000,1700000000001,2.5,3.5,1004]`,
+		PublicFundingTradeResponse{ID: 1000, Time: types.Time(time.UnixMilli(1700000000001)), Amount: 2.5, Rate: 3.5, Period: 1004})
+	testTupleDecode(t, "the docs' example", `[124486873,1567526287066,-210.69675707,0.00034369,2]`,
+		PublicFundingTradeResponse{ID: 124486873, Time: types.Time(time.UnixMilli(1567526287066)), Amount: -210.69675707, Rate: 0.00034369, Period: 2})
+	testTupleRefusesObject[PublicFundingTradeResponse](t)
+}
+
+func TestBookLevelResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1001,2.5]`,
+		BookLevelResponse{Price: 0.5, Count: 1001, Amount: 2.5})
+	testTupleDecode(t, "the docs' example", `[8744.9,2,0.45603413]`, BookLevelResponse{Price: 8744.9, Count: 2, Amount: 0.45603413})
+	testTupleRefusesObject[BookLevelResponse](t)
+}
+
+func TestFundingBookLevelResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1001,1002,3.5]`,
+		FundingBookLevelResponse{Rate: 0.5, Period: 1001, Count: 1002, Amount: 3.5})
+	testTupleDecode(t, "the docs' example", `[0.0003301,30,1,-3862.874]`, FundingBookLevelResponse{Rate: 0.0003301, Period: 30, Count: 1, Amount: -3862.874})
+	testTupleRefusesObject[FundingBookLevelResponse](t)
+}
+
+func TestRawBookLevelResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1000,1.5,2.5]`,
+		RawBookLevelResponse{OrderID: 1000, Price: 1.5, Amount: 2.5})
+	testTupleDecode(t, "the docs' example", `[34006738527,8744.9,0.25603413]`, RawBookLevelResponse{OrderID: 34006738527, Price: 8744.9, Amount: 0.25603413})
+	testTupleRefusesObject[RawBookLevelResponse](t)
+}
+
+func TestRawFundingBookLevelResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1000,1001,2.5,3.5]`,
+		RawFundingBookLevelResponse{OfferID: 1000, Period: 1001, Rate: 2.5, Amount: 3.5})
+	testTupleDecode(t, "the docs' example", `[645902785,30,0.0003301,-3862.874]`, RawFundingBookLevelResponse{OfferID: 645902785, Period: 30, Rate: 0.0003301, Amount: -3862.874})
+	testTupleRefusesObject[RawFundingBookLevelResponse](t)
+}
+
+func TestStatResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,1.5]`,
+		StatResponse{Time: types.Time(time.UnixMilli(1700000000000)), Value: 1.5})
+	testTupleDecode(t, "the docs' example", `[1573554000000,25957.94278561]`,
 		StatResponse{Time: types.Time(time.UnixMilli(1573554000000)), Value: 25957.94278561})
-	testTupleDecode(t, `[1575201600000,null,"USERNAME",1,null,null,15504971.51,null,0,"TWITTER_HANDLE"]`,
+	testTupleRefusesObject[StatResponse](t)
+}
+
+func TestCandleResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,1.5,2.5,3.5,4.5,5.5]`,
+		CandleResponse{Time: types.Time(time.UnixMilli(1700000000000)), Open: 1.5, Close: 2.5, High: 3.5, Low: 4.5, Volume: 5.5})
+	testTupleDecode(t, "the docs' example", `[1678465320000,20097,20094,20097,20094,0.07870586]`,
+		CandleResponse{Time: types.Time(time.UnixMilli(1678465320000)), Open: 20097, Close: 20094, High: 20097, Low: 20094, Volume: 0.07870586})
+	testTupleRefusesObject[CandleResponse](t)
+}
+
+func TestDerivativeStatusResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,null,2.5,3.5,null,5.5,null,1700000000007,8.5,1009,null,11.5,null,null,14.5,null,null,17.5,null,null,null,21.5,22.5]`,
+		DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1700000000000)), DerivativePrice: 2.5, SpotPrice: 3.5, InsuranceFundBalance: 5.5, NextFundingTime: types.Time(time.UnixMilli(1700000000007)), NextFundingAccrued: 8.5, NextFundingStep: 1009, CurrentFunding: 11.5, MarkPrice: 14.5, OpenInterest: 17.5, ClampMinimum: 21.5, ClampMaximum: 22.5})
+	testTupleDecode(t, "the docs' example", `[1570578776000,null,8194.95,8196.95,null,101120.80328179,null,1570579200000,0.00021817,9379,null,0,null,null,8192.823333333334,null,null,5174.01444474,null,null,null,0.0005,0.0025]`,
+		DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1570578776000)), DerivativePrice: 8194.95, SpotPrice: 8196.95, InsuranceFundBalance: 101120.80328179, NextFundingTime: types.Time(time.UnixMilli(1570579200000)), NextFundingAccrued: 0.00021817, NextFundingStep: 9379, MarkPrice: 8192.823333333334, OpenInterest: 5174.01444474, ClampMinimum: 0.0005, ClampMaximum: 0.0025})
+	testTupleRefusesObject[DerivativeStatusResponse](t)
+}
+
+func TestDerivativeStatusEntryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1700000000001,null,3.5,4.5,null,6.5,null,1700000000008,9.5,1010,null,12.5,null,null,15.5,null,null,18.5,null,null,null,22.5,23.5]`,
+		DerivativeStatusEntryResponse{Key: "s0", Status: DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1700000000001)), DerivativePrice: 3.5, SpotPrice: 4.5, InsuranceFundBalance: 6.5, NextFundingTime: types.Time(time.UnixMilli(1700000000008)), NextFundingAccrued: 9.5, NextFundingStep: 1010, CurrentFunding: 12.5, MarkPrice: 15.5, OpenInterest: 18.5, ClampMinimum: 22.5, ClampMaximum: 23.5}})
+	testTupleDecode(t, "the docs' example", `["tAMPF0:USTF0",1596124822000,null,0.896,0.771995,null,1396531.67460709,null,1596153600000,0.0001056,6,null,-0.01381344,null,null,0.7664,null,null,246502.09001551,null,null,null,0.0005,0.0025]`,
+		DerivativeStatusEntryResponse{Key: "tAMPF0:USTF0", Status: DerivativeStatusResponse{Time: types.Time(time.UnixMilli(1596124822000)), DerivativePrice: 0.896, SpotPrice: 0.771995, InsuranceFundBalance: 1396531.67460709, NextFundingTime: types.Time(time.UnixMilli(1596153600000)), NextFundingAccrued: 0.0001056, NextFundingStep: 6, CurrentFunding: -0.01381344, MarkPrice: 0.7664, OpenInterest: 246502.09001551, ClampMinimum: 0.0005, ClampMaximum: 0.0025}})
+	testTupleRefusesObject[DerivativeStatusEntryResponse](t)
+}
+
+func TestLiquidationResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1001,1700000000002,null,"s4",5.5,6.5,null,1,1,null,11.5]`,
+		LiquidationResponse{Type: "s0", PositionID: 1001, Time: types.Time(time.UnixMilli(1700000000002)), Symbol: "s4", Amount: 5.5, BasePrice: 6.5, IsMatch: true, IsMarketSold: true, PriceAcquired: 11.5})
+	testTupleDecode(t, "the docs' example", `["pos",158793100,1678465351520,null,"tAMPF0:USTF0",1e-08,1.0093,null,0,1,null,1.0098]`,
+		LiquidationResponse{Type: "pos", PositionID: 158793100, Time: types.Time(time.UnixMilli(1678465351520)), Symbol: "tAMPF0:USTF0", Amount: 1e-08, BasePrice: 1.0093, IsMarketSold: true, PriceAcquired: 1.0098})
+	testTupleBooleans[LiquidationResponse](t, map[string]int{"IsMatch": 8, "IsMarketSold": 9})
+	testTupleRefusesObject[LiquidationResponse](t)
+}
+
+func TestLeaderboardStandingResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,null,"s2",1003,null,null,6.5,null,null,"s9"]`,
+		LeaderboardStandingResponse{Time: types.Time(time.UnixMilli(1700000000000)), Username: "s2", Ranking: 1003, Value: 6.5, TwitterHandle: "s9"})
+	testTupleDecode(t, "the docs' example", `[1575201600000,null,"USERNAME",1,null,null,15504971.51,null,0,"TWITTER_HANDLE"]`,
 		LeaderboardStandingResponse{Time: types.Time(time.UnixMilli(1575201600000)), Username: "USERNAME", Ranking: 1, Value: 15504971.51, TwitterHandle: "TWITTER_HANDLE"})
-	testTupleDecode(t, `[1678467900000,null,null,0.00000187,68.88,null,null,3230660371.4429536,2988430006.4623938,null,null,1447938775.5708046]`,
+	testTupleRefusesObject[LeaderboardStandingResponse](t)
+}
+
+func TestFundingStatisticResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,null,null,3.5,4.5,null,null,7.5,8.5,null,null,11.5]`,
+		FundingStatisticResponse{Time: types.Time(time.UnixMilli(1700000000000)), FlashReturnRate: 3.5, AveragePeriod: 4.5, FundingAmount: 7.5, FundingAmountUsed: 8.5, FundingBelowThreshold: 11.5})
+	testTupleDecode(t, "the docs' example", `[1678467900000,null,null,0.00000187,68.88,null,null,3230660371.4429536,2988430006.4623938,null,null,1447938775.5708046]`,
 		FundingStatisticResponse{Time: types.Time(time.UnixMilli(1678467900000)), FlashReturnRate: 0.00000187, AveragePeriod: 68.88, FundingAmount: 3230660371.4429536, FundingAmountUsed: 2988430006.4623938, FundingBelowThreshold: 1447938775.5708046})
+	testTupleRefusesObject[FundingStatisticResponse](t)
+}
 
-	// GET conf/pub:{action}:{object}:{detail}, whose entries the configs send in a list alone in an array
-	testTupleDecode(t, `["DSH","DASH"]`,
+func TestCurrencySymbolResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST","s1"]`,
+		CurrencySymbolResponse{Currency: currency.UST, Symbol: "s1"})
+
+	// An entry of GET conf/pub:map:currency:sym
+	testTupleDecode(t, "the docs' example", `["DSH","DASH"]`,
 		CurrencySymbolResponse{Currency: currency.NewCode("DSH"), Symbol: "DASH"})
-	testTupleDecode(t, `["IOT","Mi|MegaIOTA"]`,
-		CurrencyUnitResponse{Currency: currency.IOT, Unit: "Mi|MegaIOTA"})
-	testTupleDecode(t, `["BTCF0","BTC"]`,
-		CurrencyUnderlyingResponse{Currency: currency.NewCode("BTCF0"), Underlying: currency.BTC})
-	testTupleDecode(t, `["AIO",["https://mainnet.aion.network","https://mainnet.aion.network/#/account/VAL","https://mainnet.aion.network/#/transaction/VAL"]]`,
-		CurrencyExplorerResponse{Currency: currency.NewCode("AIO"), Explorer: BlockExplorer{URL: "https://mainnet.aion.network", AddressURL: "https://mainnet.aion.network/#/account/VAL", TransactionURL: "https://mainnet.aion.network/#/transaction/VAL"}})
-	testTupleDecode(t, `["BTC",[0,0.0004]]`,
-		CurrencyWithdrawalFeeResponse{Currency: currency.BTC, Fee: WithdrawalFee{Amount: 0.0004}})
-	testTupleDecode(t, `["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF","JPY","CNH"]]`,
-		TransferMethodResponse{Method: "WIRE", Currencies: []currency.Code{currency.USD, currency.GBP, currency.HKD, currency.EUR, currency.SGD, currency.TWD, currency.CHF, currency.JPY, currency.NewCode("CNH")}})
-	testTupleDecode(t, `["1INCH:USD",[null,null,null,"4.0","100000.0",null,null,null,null,null,null,null]]`,
-		PairInfoEntryResponse{Pair: "1INCH:USD", Info: PairInfo{MinimumOrderSize: 4, MaximumOrderSize: 100000}})
-	testTupleDecode(t, `["AAVEF0:USTF0",[null,null,null,"0.02","5000.0",null,null,null,0.01,0.005]]`,
-		PairInfoEntryResponse{Pair: "AAVEF0:USTF0", Info: PairInfo{MinimumOrderSize: 0.02, MaximumOrderSize: 5000, InitialMargin: 0.01, MinimumMargin: 0.005}})
-	// The docs' example ends before the deposit confirmations
-	testTupleDecode(t, `["RIPPLE",1,1,null,null,null,null,1,1]`,
-		TransferMethodStatusResponse{Method: "RIPPLE", DepositActive: true, WithdrawalActive: true, DepositPaymentIDAllowed: true, WithdrawalPaymentIDAllowed: true})
+	testTupleRefusesObject[CurrencySymbolResponse](t)
+}
 
-	// POST calc/trade/avg, for a trading pair and for a funding currency, and POST calc/fx
-	testTupleDecode(t, `[24187.614862350845,1.123]`,
+func TestCurrencyLabelResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST","s1"]`,
+		CurrencyLabelResponse{Currency: currency.UST, Label: "s1"})
+	testTupleRefusesObject[CurrencyLabelResponse](t)
+}
+
+func TestCurrencyUnitResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST","s1"]`,
+		CurrencyUnitResponse{Currency: currency.UST, Unit: "s1"})
+
+	// An entry of GET conf/pub:map:currency:unit
+	testTupleDecode(t, "the docs' example", `["IOT","Mi|MegaIOTA"]`,
+		CurrencyUnitResponse{Currency: currency.IOT, Unit: "Mi|MegaIOTA"})
+	testTupleRefusesObject[CurrencyUnitResponse](t)
+}
+
+func TestCurrencyUnderlyingResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST","BTC"]`,
+		CurrencyUnderlyingResponse{Currency: currency.UST, Underlying: currency.BTC})
+
+	// An entry of GET conf/pub:map:currency:undl
+	testTupleDecode(t, "the docs' example", `["BTCF0","BTC"]`,
+		CurrencyUnderlyingResponse{Currency: currency.NewCode("BTCF0"), Underlying: currency.BTC})
+	testTupleRefusesObject[CurrencyUnderlyingResponse](t)
+}
+
+func TestCurrencyPoolResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST","BTC"]`,
+		CurrencyPoolResponse{Currency: currency.UST, Pool: currency.BTC})
+	testTupleRefusesObject[CurrencyPoolResponse](t)
+}
+
+func TestCurrencyExplorerResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST",["s0","s1","s2"]]`,
+		CurrencyExplorerResponse{Currency: currency.UST, Explorer: BlockExplorer{URL: "s0", AddressURL: "s1", TransactionURL: "s2"}})
+
+	// An entry of GET conf/pub:map:currency:explorer
+	testTupleDecode(t, "the docs' example", `["AIO",["https://mainnet.aion.network","https://mainnet.aion.network/#/account/VAL","https://mainnet.aion.network/#/transaction/VAL"]]`,
+		CurrencyExplorerResponse{Currency: currency.NewCode("AIO"), Explorer: BlockExplorer{URL: "https://mainnet.aion.network", AddressURL: "https://mainnet.aion.network/#/account/VAL", TransactionURL: "https://mainnet.aion.network/#/transaction/VAL"}})
+	testTupleRefusesObject[CurrencyExplorerResponse](t)
+}
+
+func TestBlockExplorerUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0","s1","s2"]`,
+		BlockExplorer{URL: "s0", AddressURL: "s1", TransactionURL: "s2"})
+	testTupleRefusesObject[BlockExplorer](t)
+}
+
+func TestCurrencyWithdrawalFeeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["UST",[null,1.5]]`,
+		CurrencyWithdrawalFeeResponse{Currency: currency.UST, Fee: WithdrawalFee{Amount: 1.5}})
+
+	// An entry of GET conf/pub:map:currency:tx:fee
+	testTupleDecode(t, "the docs' example", `["BTC",[0,0.0004]]`,
+		CurrencyWithdrawalFeeResponse{Currency: currency.BTC, Fee: WithdrawalFee{Amount: 0.0004}})
+	testTupleRefusesObject[CurrencyWithdrawalFeeResponse](t)
+}
+
+func TestWithdrawalFeeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[null,1.5]`,
+		WithdrawalFee{Amount: 1.5})
+	testTupleRefusesObject[WithdrawalFee](t)
+}
+
+func TestTransferMethodResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",["UST","BTC"]]`,
+		TransferMethodResponse{Method: "s0", Currencies: []currency.Code{currency.UST, currency.BTC}})
+
+	// An entry of GET conf/pub:map:tx:method
+	testTupleDecode(t, "the docs' example", `["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF","JPY","CNH"]]`,
+		TransferMethodResponse{Method: "WIRE", Currencies: []currency.Code{currency.USD, currency.GBP, currency.HKD, currency.EUR, currency.SGD, currency.TWD, currency.CHF, currency.JPY, currency.NewCode("CNH")}})
+	testTupleRefusesObject[TransferMethodResponse](t)
+}
+
+func TestPairInfoEntryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",[1700000000000,null,null,"3.5","4.5",null,null,null,8.5,9.5]]`,
+		PairInfoEntryResponse{Pair: "s0", Info: PairInfo{FirstTradeTime: types.Time(time.UnixMilli(1700000000000)), MinimumOrderSize: 3.5, MaximumOrderSize: 4.5, InitialMargin: 8.5, MinimumMargin: 9.5}})
+
+	// Entries of GET conf/pub:info:pair and conf/pub:info:pair:futures
+	testTupleDecode(t, "the docs' pair example", `["1INCH:USD",[null,null,null,"4.0","100000.0",null,null,null,null,null,null,null]]`,
+		PairInfoEntryResponse{Pair: "1INCH:USD", Info: PairInfo{MinimumOrderSize: 4, MaximumOrderSize: 100000}})
+	testTupleDecode(t, "the docs' futures pair example", `["AAVEF0:USTF0",[null,null,null,"0.02","5000.0",null,null,null,0.01,0.005]]`,
+		PairInfoEntryResponse{Pair: "AAVEF0:USTF0", Info: PairInfo{MinimumOrderSize: 0.02, MaximumOrderSize: 5000, InitialMargin: 0.01, MinimumMargin: 0.005}})
+	testTupleRefusesObject[PairInfoEntryResponse](t)
+}
+
+func TestPairInfoUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[1700000000000,null,null,"3.5","4.5",null,null,null,8.5,9.5]`,
+		PairInfo{FirstTradeTime: types.Time(time.UnixMilli(1700000000000)), MinimumOrderSize: 3.5, MaximumOrderSize: 4.5, InitialMargin: 8.5, MinimumMargin: 9.5})
+	testTupleRefusesObject[PairInfo](t)
+}
+
+func TestTransferMethodStatusResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1,1,null,null,null,null,1,1,null,null,1011]`,
+		TransferMethodStatusResponse{Method: "s0", DepositActive: true, WithdrawalActive: true, DepositPaymentIDAllowed: true, WithdrawalPaymentIDAllowed: true, DepositConfirmationsRequired: 1011})
+	testTupleDecode(t, "mixed flags", `["s0",1,0,null,null,null,null,0,1]`,
+		TransferMethodStatusResponse{Method: "s0", DepositActive: true, WithdrawalPaymentIDAllowed: true})
+
+	// An entry of GET conf/pub:info:tx:status, whose example in the docs ends before the deposit confirmations
+	testTupleDecode(t, "the docs' example", `["RIPPLE",1,1,null,null,null,null,1,1]`,
+		TransferMethodStatusResponse{Method: "RIPPLE", DepositActive: true, WithdrawalActive: true, DepositPaymentIDAllowed: true, WithdrawalPaymentIDAllowed: true})
+	testTupleBooleans[TransferMethodStatusResponse](t, map[string]int{"DepositActive": 1, "WithdrawalActive": 2, "DepositPaymentIDAllowed": 7, "WithdrawalPaymentIDAllowed": 8})
+	testTupleRefusesObject[TransferMethodStatusResponse](t)
+}
+
+func TestMarketAveragePriceResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5]`,
+		MarketAveragePriceResponse{AveragePrice: 0.5, Amount: 1.5})
+
+	// POST calc/trade/avg for a trading pair
+	testTupleDecode(t, "the docs' example", `[24187.614862350845,1.123]`,
 		MarketAveragePriceResponse{AveragePrice: 24187.614862350845, Amount: 1.123})
-	testTupleDecode(t, `[0.00033317434,1.123]`,
+	testTupleRefusesObject[MarketAveragePriceResponse](t)
+}
+
+func TestFundingMarketAveragePriceResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5,1.5]`,
+		FundingMarketAveragePriceResponse{AverageRate: 0.5, Amount: 1.5})
+
+	// POST calc/trade/avg for a funding currency
+	testTupleDecode(t, "the docs' example", `[0.00033317434,1.123]`,
 		FundingMarketAveragePriceResponse{AverageRate: 0.00033317434, Amount: 1.123})
-	testTupleDecode(t, `[8668.65]`,
+	testTupleRefusesObject[FundingMarketAveragePriceResponse](t)
+}
+
+func TestForeignExchangeRateResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `[0.5]`,
+		ForeignExchangeRateResponse{CurrentRate: 0.5})
+
+	// POST calc/fx
+	testTupleDecode(t, "the docs' example", `[8668.65]`,
 		ForeignExchangeRateResponse{CurrentRate: 8668.65})
+	testTupleRefusesObject[ForeignExchangeRateResponse](t)
 }

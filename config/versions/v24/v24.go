@@ -27,7 +27,8 @@ const (
 // subscriptionKeys are the saved subscription fields the defaults use; an entry with any other field is customised
 var subscriptionKeys = []string{"enabled", "channel", "asset", "params", "interval", "levels", "authenticated"}
 
-// defaultSubscription is an enabled, unauthenticated default subscription
+// defaultSubscription is an enabled, unauthenticated default subscription. Its asset is in lower case: the config
+// loader lower-cases a saved asset to read it, which differs from folding case for a few letters
 type defaultSubscription struct {
 	channel  string
 	asset    string
@@ -60,7 +61,7 @@ var currentDefaults = []defaultSubscription{
 	{channel: "status", asset: "coinmarginedfutures"},
 }
 
-// perpetualAssets are the assets of the perpetual contracts, which the previous version does not trade
+// perpetualAssets are the assets of the perpetual contracts, in lower case, which the previous version does not trade
 var perpetualAssets = []string{"usdtmarginedfutures", "coinmarginedfutures"}
 
 // savedSubscription holds the saved subscription fields the config loader decodes
@@ -148,7 +149,7 @@ func disableStatusSubscriptions(exchange []byte) ([]byte, error) {
 		defer func() { i++ }()
 		channel, _ := jsonparser.GetString(entry, "channel")
 		a, _ := jsonparser.GetString(entry, "asset")
-		if enabled, err := jsonparser.GetBoolean(entry, "enabled"); err != nil || !enabled || channel != "status" || slices.ContainsFunc(perpetualAssets, func(p string) bool { return strings.EqualFold(p, a) }) {
+		if enabled, err := jsonparser.GetBoolean(entry, "enabled"); err != nil || !enabled || channel != "status" || slices.Contains(perpetualAssets, strings.ToLower(a)) {
 			return
 		}
 		var setErr error
@@ -198,11 +199,16 @@ func replaceSubscriptions(exchange []byte, from, to []defaultSubscription) ([]by
 	return exchange, nil
 }
 
-// shortInterval returns an interval as the config saves it, such as 1m
+// shortInterval returns an interval as the config saves it, such as 1m or 1h30m
 func shortInterval(d time.Duration) string {
 	s := d.String()
-	s = strings.TrimSuffix(s, "0s")
-	return strings.TrimSuffix(s, "0m")
+	if strings.HasSuffix(s, "m0s") {
+		s = s[:len(s)-2]
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = s[:len(s)-2]
+	}
+	return s
 }
 
 // matchDefaults reports whether each saved subscription resolves to a different one of the defaults. Every entry is
@@ -229,8 +235,9 @@ func matchDefaults(entries []json.RawMessage, defaults []defaultSubscription) (b
 	}
 	matched := make([]bool, len(defaults))
 	for i := range saved {
+		a := strings.ToLower(saved[i].Asset)
 		j := slices.IndexFunc(defaults, func(d defaultSubscription) bool {
-			return d.channel == saved[i].Channel && strings.EqualFold(d.asset, saved[i].Asset)
+			return d.channel == saved[i].Channel && d.asset == a
 		})
 		if j == -1 || matched[j] || !defaults[j].matches(&saved[i]) {
 			return false, nil

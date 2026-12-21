@@ -2,6 +2,7 @@ package bitfinex
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -125,7 +126,7 @@ func TestOptionalFundingSymbolEndpoints(t *testing.T) {
 	assert.Equal(t, exp, paths, "An empty symbol should request every currency's path")
 }
 
-func TestGetActiveFundingOffers(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetActiveFundingOffers(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"f", "tBTCUSD", "USD"} {
@@ -135,38 +136,41 @@ func TestGetActiveFundingOffers(t *testing.T) { //nolint:tparallel // The subtes
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fETH"
 	if !mockTests {
 		symbol = ""
 	}
-	result, err := e.GetActiveFundingOffers(t.Context(), symbol)
-	require.NoError(t, err, "GetActiveFundingOffers must not error")
-	if mockTests {
-		exp := []FundingOfferResponse{{
-			ID:             652606505,
-			Symbol:         "fETH",
-			CreatedAt:      types.Time(time.UnixMilli(1574000611000)),
-			UpdatedAt:      types.Time(time.UnixMilli(1574000611000)),
-			Amount:         0.29797676,
-			OriginalAmount: 0.29797676,
-			Type:           FundingOfferTypeLimit,
-			Status:         "ACTIVE",
-			Rate:           0.0002,
-			Period:         2,
-		}}
-		assert.Equal(t, exp, result, "GetActiveFundingOffers should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetActiveFundingOffers should return offer %d's funding currency", i)
+	t.Run("the account's active funding offers", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetActiveFundingOffers(t.Context(), symbol)
+		require.NoError(t, err, "GetActiveFundingOffers must not error")
+		if mockTests {
+			exp := []FundingOfferResponse{{
+				ID:             652606505,
+				Symbol:         "fETH",
+				CreatedAt:      types.Time(time.UnixMilli(1574000611000)),
+				UpdatedAt:      types.Time(time.UnixMilli(1574000611000)),
+				Amount:         0.29797676,
+				OriginalAmount: 0.29797676,
+				Type:           FundingOfferTypeLimit,
+				Status:         "ACTIVE",
+				Rate:           0.0002,
+				Period:         2,
+			}}
+			assert.Equal(t, exp, result, "GetActiveFundingOffers should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetActiveFundingOffers should return offer %d's funding currency", i)
+			}
 		}
-	}
+	})
 
-	_, err = newUnavailableServerExchange(t).GetActiveFundingOffers(t.Context(), symbol)
+	_, err := newUnavailableServerExchange(t).GetActiveFundingOffers(t.Context(), symbol)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetActiveFundingOffers should return the request failure")
 }
 
-func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
 	t.Parallel()
 	_, err := e.SubmitFundingOffer(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SubmitFundingOffer must reject a nil request")
@@ -208,43 +212,144 @@ func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests s
 	require.NoError(t, err, "SubmitFundingOffer must not error for a negative FRRDELTAFIX offset")
 
 	req := &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 50, Rate: 0.00002, Period: 2}
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		lockLiveFundingOffers(t)
-		req = liveFundingOffer()
-	}
-	result, err := e.SubmitFundingOffer(t.Context(), req)
-	require.NoError(t, err, "SubmitFundingOffer must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &Notification[FundingOfferResponse]{
-			Time: types.Time(time.UnixMilli(1568713496510)),
-			Type: "fon-req",
-			Data: FundingOfferResponse{
-				ID:             604366339,
-				Symbol:         "fUSD",
-				CreatedAt:      types.Time(time.UnixMilli(1568713496502)),
-				UpdatedAt:      types.Time(time.UnixMilli(1568713496502)),
-				Amount:         50,
-				OriginalAmount: 50,
-				Type:           FundingOfferTypeLimit,
-				Status:         "ACTIVE",
-				Rate:           0.00002,
-				Period:         2,
-			},
-			Status: NotificationStatusSuccess,
-			Text:   "Submitting funding offer of 50.0 USD at 0.002000 for 2 days.",
+	// Serial, as the local cases after it reuse the request it selects
+	t.Run("a funding offer for the account", func(t *testing.T) {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			lockLiveFundingOffers(t)
+			req = liveFundingOffer()
 		}
-		assert.Equal(t, exp, result, "SubmitFundingOffer should decode every field")
-	} else {
-		assert.NotZero(t, result.Data.ID, "SubmitFundingOffer should return the offer's ID")
-		_, err = e.CancelFundingOffer(t.Context(), result.Data.ID)
-		assert.NoError(t, err, "CancelFundingOffer should cancel the offer submitted")
-	}
+		result, err := e.SubmitFundingOffer(t.Context(), req)
+		require.NoError(t, err, "SubmitFundingOffer must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &Notification[FundingOfferResponse]{
+				Time: types.Time(time.UnixMilli(1568713496510)),
+				Type: "fon-req",
+				Data: FundingOfferResponse{
+					ID:             604366339,
+					Symbol:         "fUSD",
+					CreatedAt:      types.Time(time.UnixMilli(1568713496502)),
+					UpdatedAt:      types.Time(time.UnixMilli(1568713496502)),
+					Amount:         50,
+					OriginalAmount: 50,
+					Type:           FundingOfferTypeLimit,
+					Status:         "ACTIVE",
+					Rate:           0.00002,
+					Period:         2,
+				},
+				Status: NotificationStatusSuccess,
+				Text:   "Submitting funding offer of 50.0 USD at 0.002000 for 2 days.",
+			}
+			assert.Equal(t, exp, result, "SubmitFundingOffer should decode every field")
+		} else {
+			assert.NotZero(t, result.Data.ID, "SubmitFundingOffer should return the offer's ID")
+			_, err = e.CancelFundingOffer(t.Context(), result.Data.ID)
+			assert.NoError(t, err, "CancelFundingOffer should cancel the offer submitted")
+		}
+	})
 
 	_, err = newResponseServerExchange(t, `null`).SubmitFundingOffer(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "SubmitFundingOffer should error for a null response")
 	_, err = newUnavailableServerExchange(t).SubmitFundingOffer(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SubmitFundingOffer should return the request failure")
+}
+
+func TestSubmitFundingOfferRequestBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  SubmitFundingOfferRequest
+		exp  submitFundingOfferBody
+	}{
+		{
+			name: "limit",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 2},
+			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "150", Rate: "0.0002", Period: 2},
+		},
+		{
+			name: "flash return rate",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150, Period: 30, Flags: FundingOfferFlagHidden},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAVAR", Symbol: "fUSD", Amount: "150", Rate: "0", Period: 30, Flags: FundingOfferFlagHidden},
+		},
+		{
+			name: "negative fixed offset",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: -150, Rate: -0.0001, Period: 2},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAFIX", Symbol: "fUSD", Amount: "-150", Rate: "-0.0001", Period: 2},
+		},
+		{
+			name: "variable offset for the longest period",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150.75, Rate: 0.0002, Period: 120},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAVAR", Symbol: "fUSD", Amount: "150.75", Rate: "0.0002", Period: 120},
+		},
+		{
+			name: "positive fixed offset",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: 150, Rate: 0.0001, Period: 2},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAFIX", Symbol: "fUSD", Amount: "150", Rate: "0.0001", Period: 2},
+		},
+		{
+			name: "a fraction of a coin",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fBTC", Amount: 0.00125, Rate: 0.0002, Period: 2},
+			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fBTC", Amount: "0.00125", Rate: "0.0002", Period: 2},
+		},
+		{
+			name: "a negative fixed offset on an offer",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: 150, Rate: -0.0001, Period: 2},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAFIX", Symbol: "fUSD", Amount: "150", Rate: "-0.0001", Period: 2},
+		},
+		{
+			name: "a positive fixed offset on a bid",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: -150, Rate: 0.0001, Period: 2},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAFIX", Symbol: "fUSD", Amount: "-150", Rate: "0.0001", Period: 2},
+		},
+		{
+			name: "a limit bid",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: -57.9, Rate: 0.0002, Period: 2},
+			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "-57.9", Rate: "0.0002", Period: 2},
+		},
+		{
+			name: "eight decimal places",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 50.70511182, Rate: 0.00024799, Period: 2},
+			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "50.70511182", Rate: "0.00024799", Period: 2},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := tc.req.body()
+			require.NoError(t, err, "body must not error")
+			assert.Equal(t, &tc.exp, got, "body should send the offer's fields")
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		req  SubmitFundingOfferRequest
+		err  error
+	}{
+		{name: "no type", req: SubmitFundingOfferRequest{Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 2}, err: errInvalidFundingOfferType},
+		{name: "an order type", req: SubmitFundingOfferRequest{Type: OrderTypeMarket, Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 2}, err: errInvalidFundingOfferType},
+		{name: "an exchange order type", req: SubmitFundingOfferRequest{Type: ExchangeOrderTypePrefix + OrderTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 2}, err: errInvalidFundingOfferType},
+		{name: "a negative variable offset", req: SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150, Rate: -0.0001, Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a rate that is not a number", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: math.NaN(), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a variable offset that is not a number", req: SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150, Rate: math.NaN(), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a fixed offset that is not a number", req: SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: 150, Rate: math.NaN(), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a positive infinite variable offset", req: SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150, Rate: math.Inf(1), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a negative infinite rate", req: SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: 150, Rate: math.Inf(-1), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a positive infinite rate", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: math.Inf(1), Period: 2}, err: errInvalidFundingOfferRate},
+		{name: "a trading pair", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "tBTCUSD", Amount: 150, Rate: 0.0002, Period: 2}, err: errFundingSymbolRequired},
+		{name: "a funding prefix alone", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "f", Amount: 150, Rate: 0.0002, Period: 2}, err: errFundingSymbolRequired},
+		{name: "a zero amount", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Rate: 0.0002, Period: 2}, err: errInvalidAmount},
+		{name: "an amount that is not a number", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: math.NaN(), Rate: 0.0002, Period: 2}, err: errInvalidAmount},
+		{name: "a positive infinite amount", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: math.Inf(1), Rate: 0.0002, Period: 2}, err: errInvalidAmount},
+		{name: "a negative infinite amount", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: math.Inf(-1), Rate: 0.0002, Period: 2}, err: errInvalidAmount},
+		{name: "a zero day period", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.0002}, err: errInvalidFundingOfferPeriod},
+		{name: "a one day period", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 1}, err: errInvalidFundingOfferPeriod},
+		{name: "a 121 day period", req: SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.0002, Period: 121}, err: errInvalidFundingOfferPeriod},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := tc.req.body()
+			assert.ErrorIsf(t, err, tc.err, "body should refuse %s", tc.name)
+		})
+	}
 }
 
 func TestCancelFundingOffer(t *testing.T) {
@@ -431,7 +536,7 @@ func TestFundingAutoRenew(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "FundingAutoRenew should return the request failure")
 }
 
-func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
 	t.Parallel()
 	_, err := e.KeepFunding(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "KeepFunding must reject a nil request")
@@ -450,25 +555,28 @@ func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e 
 	require.NoError(t, err, "KeepFunding must not error for loans")
 
 	req := &KeepFundingRequest{Type: KeepFundingTypeCredit, IDs: []uint64{26222883}, Changes: map[uint64]bool{26222883: true}}
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req = liveKeepFundingRequest(t)
-	}
-	result, err := e.KeepFunding(t.Context(), req)
-	require.NoError(t, err, "KeepFunding must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &Notification[json.RawMessage]{
-			Time:   types.Time(time.UnixMilli(1573914639029)),
-			Type:   "fk-req",
-			Status: NotificationStatusSuccess,
-			Text:   "Credit updated",
+	// Serial, as the local cases after it reuse the request it selects
+	t.Run("funding of the account's", func(t *testing.T) {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			req = liveKeepFundingRequest(t)
 		}
-		assert.Equal(t, exp, result, "KeepFunding should decode every field")
-	} else {
-		// Toggling the funding again restores it
-		_, err = e.KeepFunding(t.Context(), req)
-		assert.NoError(t, err, "KeepFunding should toggle the funding back")
-	}
+		result, err := e.KeepFunding(t.Context(), req)
+		require.NoError(t, err, "KeepFunding must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &Notification[json.RawMessage]{
+				Time:   types.Time(time.UnixMilli(1573914639029)),
+				Type:   "fk-req",
+				Status: NotificationStatusSuccess,
+				Text:   "Credit updated",
+			}
+			assert.Equal(t, exp, result, "KeepFunding should decode every field")
+		} else {
+			// Toggling the funding again restores it
+			_, err = e.KeepFunding(t.Context(), req)
+			assert.NoError(t, err, "KeepFunding should toggle the funding back")
+		}
+	})
 
 	_, err = newResponseServerExchange(t, `null`).KeepFunding(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "KeepFunding should error for a null response")
@@ -485,36 +593,39 @@ func TestGetFundingOffersHistory(t *testing.T) {
 	_, err = e.GetFundingOffersHistory(t.Context(), &FundingOffersHistoryRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingOffersHistory must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingOffersHistoryRequest{Symbol: "fUSD", Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 25}
 	if !mockTests {
 		req = &FundingOffersHistoryRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
 	}
-	result, err := e.GetFundingOffersHistory(t.Context(), req)
-	require.NoError(t, err, "GetFundingOffersHistory must not error")
-	if mockTests {
-		exp := []FundingOfferResponse{{
-			ID:             653170899,
-			Symbol:         "fUSD",
-			CreatedAt:      types.Time(time.UnixMilli(1574072620000)),
-			UpdatedAt:      types.Time(time.UnixMilli(1574072620000)),
-			OriginalAmount: -57.9,
-			Status:         "EXECUTED at 0.0368% (57.9)",
-			Rate:           0.000369,
-			Period:         2,
-		}}
-		assert.Equal(t, exp, result, "GetFundingOffersHistory should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingOffersHistory should return offer %d's funding currency", i)
+	t.Run("the account's funding offer history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingOffersHistory(t.Context(), req)
+		require.NoError(t, err, "GetFundingOffersHistory must not error")
+		if mockTests {
+			exp := []FundingOfferResponse{{
+				ID:             653170899,
+				Symbol:         "fUSD",
+				CreatedAt:      types.Time(time.UnixMilli(1574072620000)),
+				UpdatedAt:      types.Time(time.UnixMilli(1574072620000)),
+				OriginalAmount: -57.9,
+				Status:         "EXECUTED at 0.0368% (57.9)",
+				Rate:           0.000369,
+				Period:         2,
+			}}
+			assert.Equal(t, exp, result, "GetFundingOffersHistory should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingOffersHistory should return offer %d's funding currency", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetFundingOffersHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingOffersHistory should return the request failure")
 }
 
-func TestGetFundingLoans(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetFundingLoans(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"f", "tBTCUSD", "USD"} {
@@ -524,35 +635,38 @@ func TestGetFundingLoans(t *testing.T) { //nolint:tparallel // The subtests shar
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = ""
 	}
-	result, err := e.GetFundingLoans(t.Context(), symbol)
-	require.NoError(t, err, "GetFundingLoans must not error")
-	if mockTests {
-		exp := []FundingCreditResponse{{
-			ID:           2995368,
-			Symbol:       "fUST",
-			CreatedAt:    types.Time(time.UnixMilli(1574077517000)),
-			UpdatedAt:    types.Time(time.UnixMilli(1574077517000)),
-			Amount:       100,
-			Status:       "ACTIVE",
-			RateType:     "FIXED",
-			Rate:         0.0024,
-			Period:       2,
-			OpenedAt:     types.Time(time.UnixMilli(1574077517000)),
-			LastPayoutAt: types.Time(time.UnixMilli(1574077517000)),
-		}}
-		assert.Equal(t, exp, result, "GetFundingLoans should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingLoans should return loan %d's funding currency", i)
+	t.Run("the account's funding loans", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingLoans(t.Context(), symbol)
+		require.NoError(t, err, "GetFundingLoans must not error")
+		if mockTests {
+			exp := []FundingCreditResponse{{
+				ID:           2995368,
+				Symbol:       "fUST",
+				CreatedAt:    types.Time(time.UnixMilli(1574077517000)),
+				UpdatedAt:    types.Time(time.UnixMilli(1574077517000)),
+				Amount:       100,
+				Status:       "ACTIVE",
+				RateType:     "FIXED",
+				Rate:         0.0024,
+				Period:       2,
+				OpenedAt:     types.Time(time.UnixMilli(1574077517000)),
+				LastPayoutAt: types.Time(time.UnixMilli(1574077517000)),
+			}}
+			assert.Equal(t, exp, result, "GetFundingLoans should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingLoans should return loan %d's funding currency", i)
+			}
 		}
-	}
+	})
 
-	_, err = newUnavailableServerExchange(t).GetFundingLoans(t.Context(), symbol)
+	_, err := newUnavailableServerExchange(t).GetFundingLoans(t.Context(), symbol)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingLoans should return the request failure")
 }
 
@@ -565,39 +679,42 @@ func TestGetFundingLoansHistory(t *testing.T) {
 	_, err = e.GetFundingLoansHistory(t.Context(), &FundingLoansHistoryRequest{Start: time.UnixMilli(1702700000000), End: time.UnixMilli(1702600000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingLoansHistory must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingLoansHistoryRequest{Symbol: "fUST", Start: time.UnixMilli(1702600000000), End: time.UnixMilli(1702700000000), Limit: 25}
 	if !mockTests {
 		// The history covers the last 3 days only
 		req = &FundingLoansHistoryRequest{Start: time.Now().Add(-48 * time.Hour), End: time.Now(), Limit: 25}
 	}
-	result, err := e.GetFundingLoansHistory(t.Context(), req)
-	require.NoError(t, err, "GetFundingLoansHistory must not error")
-	if mockTests {
-		exp := []FundingCreditResponse{{
-			ID:           3027653,
-			Symbol:       "fUST",
-			Side:         -1,
-			CreatedAt:    types.Time(time.UnixMilli(1702649922000)),
-			UpdatedAt:    types.Time(time.UnixMilli(1702649922000)),
-			Amount:       402.10731456,
-			Status:       "CLOSED",
-			Period:       2,
-			OpenedAt:     types.Time(time.UnixMilli(1702649922000)),
-			LastPayoutAt: types.Time(time.UnixMilli(1702649958000)),
-		}}
-		assert.Equal(t, exp, result, "GetFundingLoansHistory should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingLoansHistory should return loan %d's funding currency", i)
+	t.Run("the account's funding loan history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingLoansHistory(t.Context(), req)
+		require.NoError(t, err, "GetFundingLoansHistory must not error")
+		if mockTests {
+			exp := []FundingCreditResponse{{
+				ID:           3027653,
+				Symbol:       "fUST",
+				Side:         -1,
+				CreatedAt:    types.Time(time.UnixMilli(1702649922000)),
+				UpdatedAt:    types.Time(time.UnixMilli(1702649922000)),
+				Amount:       402.10731456,
+				Status:       "CLOSED",
+				Period:       2,
+				OpenedAt:     types.Time(time.UnixMilli(1702649922000)),
+				LastPayoutAt: types.Time(time.UnixMilli(1702649958000)),
+			}}
+			assert.Equal(t, exp, result, "GetFundingLoansHistory should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingLoansHistory should return loan %d's funding currency", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetFundingLoansHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingLoansHistory should return the request failure")
 }
 
-func TestGetFundingCredits(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetFundingCredits(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"f", "tBTCUSD", "USD"} {
@@ -607,37 +724,40 @@ func TestGetFundingCredits(t *testing.T) { //nolint:tparallel // The subtests sh
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = ""
 	}
-	result, err := e.GetFundingCredits(t.Context(), symbol)
-	require.NoError(t, err, "GetFundingCredits must not error")
-	if mockTests {
-		exp := []FundingCreditResponse{{
-			ID:           26222883,
-			Symbol:       "fUST",
-			Side:         1,
-			CreatedAt:    types.Time(time.UnixMilli(1574013661000)),
-			UpdatedAt:    types.Time(time.UnixMilli(1574079687000)),
-			Amount:       350,
-			Status:       "ACTIVE",
-			RateType:     "FIXED",
-			Rate:         0.0024,
-			Period:       2,
-			OpenedAt:     types.Time(time.UnixMilli(1574013661000)),
-			LastPayoutAt: types.Time(time.UnixMilli(1574078487000)),
-			PositionPair: "tBTCUST",
-		}}
-		assert.Equal(t, exp, result, "GetFundingCredits should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingCredits should return credit %d's funding currency", i)
+	t.Run("the account's funding credits", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingCredits(t.Context(), symbol)
+		require.NoError(t, err, "GetFundingCredits must not error")
+		if mockTests {
+			exp := []FundingCreditResponse{{
+				ID:           26222883,
+				Symbol:       "fUST",
+				Side:         1,
+				CreatedAt:    types.Time(time.UnixMilli(1574013661000)),
+				UpdatedAt:    types.Time(time.UnixMilli(1574079687000)),
+				Amount:       350,
+				Status:       "ACTIVE",
+				RateType:     "FIXED",
+				Rate:         0.0024,
+				Period:       2,
+				OpenedAt:     types.Time(time.UnixMilli(1574013661000)),
+				LastPayoutAt: types.Time(time.UnixMilli(1574078487000)),
+				PositionPair: "tBTCUST",
+			}}
+			assert.Equal(t, exp, result, "GetFundingCredits should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingCredits should return credit %d's funding currency", i)
+			}
 		}
-	}
+	})
 
-	_, err = newUnavailableServerExchange(t).GetFundingCredits(t.Context(), symbol)
+	_, err := newUnavailableServerExchange(t).GetFundingCredits(t.Context(), symbol)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingCredits should return the request failure")
 }
 
@@ -650,36 +770,39 @@ func TestGetFundingCreditsHistory(t *testing.T) {
 	_, err = e.GetFundingCreditsHistory(t.Context(), &FundingCreditsHistoryRequest{Start: time.UnixMilli(1574500000000), End: time.UnixMilli(1574200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingCreditsHistory must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingCreditsHistoryRequest{Symbol: "fUSD", Start: time.UnixMilli(1574200000000), End: time.UnixMilli(1574500000000), Limit: 25}
 	if !mockTests {
 		// The history covers the last 3 days only
 		req = &FundingCreditsHistoryRequest{Start: time.Now().Add(-48 * time.Hour), End: time.Now(), Limit: 25}
 	}
-	result, err := e.GetFundingCreditsHistory(t.Context(), req)
-	require.NoError(t, err, "GetFundingCreditsHistory must not error")
-	if mockTests {
-		exp := []FundingCreditResponse{{
-			ID:           171988300,
-			Symbol:       "fUSD",
-			Side:         1,
-			CreatedAt:    types.Time(time.UnixMilli(1574230085000)),
-			UpdatedAt:    types.Time(time.UnixMilli(1574402835000)),
-			Amount:       50.70511182,
-			Status:       "CLOSED (expired)",
-			RateType:     "FIXED",
-			Rate:         0.00024799,
-			Period:       2,
-			OpenedAt:     types.Time(time.UnixMilli(1574230085000)),
-			LastPayoutAt: types.Time(time.UnixMilli(1574403364000)),
-			PositionPair: "tEOSUSD",
-		}}
-		assert.Equal(t, exp, result, "GetFundingCreditsHistory should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingCreditsHistory should return credit %d's funding currency", i)
+	t.Run("the account's funding credit history", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingCreditsHistory(t.Context(), req)
+		require.NoError(t, err, "GetFundingCreditsHistory must not error")
+		if mockTests {
+			exp := []FundingCreditResponse{{
+				ID:           171988300,
+				Symbol:       "fUSD",
+				Side:         1,
+				CreatedAt:    types.Time(time.UnixMilli(1574230085000)),
+				UpdatedAt:    types.Time(time.UnixMilli(1574402835000)),
+				Amount:       50.70511182,
+				Status:       "CLOSED (expired)",
+				RateType:     "FIXED",
+				Rate:         0.00024799,
+				Period:       2,
+				OpenedAt:     types.Time(time.UnixMilli(1574230085000)),
+				LastPayoutAt: types.Time(time.UnixMilli(1574403364000)),
+				PositionPair: "tEOSUSD",
+			}}
+			assert.Equal(t, exp, result, "GetFundingCreditsHistory should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetFundingCreditsHistory should return credit %d's funding currency", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetFundingCreditsHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingCreditsHistory should return the request failure")
@@ -694,35 +817,38 @@ func TestGetAccountFundingTrades(t *testing.T) {
 	_, err = e.GetAccountFundingTrades(t.Context(), &AccountFundingTradesRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountFundingTrades must refuse a reversed window")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &AccountFundingTradesRequest{Symbol: "fUST", Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 25}
 	if !mockTests {
 		req = &AccountFundingTradesRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
 	}
-	result, err := e.GetAccountFundingTrades(t.Context(), req)
-	require.NoError(t, err, "GetAccountFundingTrades must not error")
-	if mockTests {
-		exp := []AccountFundingTradeResponse{{
-			ID:        636040,
-			Symbol:    "fUST",
-			CreatedAt: types.Time(time.UnixMilli(1574077528000)),
-			OfferID:   41237922,
-			Amount:    -100,
-			Rate:      0.0024,
-			Period:    2,
-		}}
-		assert.Equal(t, exp, result, "GetAccountFundingTrades should decode every field")
-	} else {
-		for i := range result {
-			assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetAccountFundingTrades should return trade %d's funding currency", i)
+	t.Run("the account's funding trades", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetAccountFundingTrades(t.Context(), req)
+		require.NoError(t, err, "GetAccountFundingTrades must not error")
+		if mockTests {
+			exp := []AccountFundingTradeResponse{{
+				ID:        636040,
+				Symbol:    "fUST",
+				CreatedAt: types.Time(time.UnixMilli(1574077528000)),
+				OfferID:   41237922,
+				Amount:    -100,
+				Rate:      0.0024,
+				Period:    2,
+			}}
+			assert.Equal(t, exp, result, "GetAccountFundingTrades should decode every field")
+		} else {
+			for i := range result {
+				assert.Truef(t, isFundingSymbol(result[i].Symbol), "GetAccountFundingTrades should return trade %d's funding currency", i)
+			}
 		}
-	}
+	})
 
 	_, err = newUnavailableServerExchange(t).GetAccountFundingTrades(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountFundingTrades should return the request failure")
 }
 
-func TestGetFundingInfo(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestGetFundingInfo(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, symbol := range []string{"", "f", "tBTCUSD", "USD"} {
@@ -732,30 +858,33 @@ func TestGetFundingInfo(t *testing.T) { //nolint:tparallel // The subtests share
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = "fUSD"
 	}
-	result, err := e.GetFundingInfo(t.Context(), symbol)
-	require.NoError(t, err, "GetFundingInfo must not error")
-	if mockTests {
-		exp := &FundingInfoResponse{
-			Key:    "sym",
-			Symbol: "fUST",
-			Info: FundingInfo{
-				YieldLoan:    0.0024,
-				YieldLend:    0.0024,
-				DurationLoan: 1.9522164351851852,
-				DurationLend: 1.4818560606060607,
-			},
+	t.Run("the account's funding info", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetFundingInfo(t.Context(), symbol)
+		require.NoError(t, err, "GetFundingInfo must not error")
+		if mockTests {
+			exp := &FundingInfoResponse{
+				Key:    "sym",
+				Symbol: "fUST",
+				Info: FundingInfo{
+					YieldLoan:    0.0024,
+					YieldLend:    0.0024,
+					DurationLoan: 1.9522164351851852,
+					DurationLend: 1.4818560606060607,
+				},
+			}
+			assert.Equal(t, exp, result, "GetFundingInfo should decode every field")
+		} else {
+			assert.Equal(t, symbol, result.Symbol, "GetFundingInfo should return the currency's funding info")
 		}
-		assert.Equal(t, exp, result, "GetFundingInfo should decode every field")
-	} else {
-		assert.Equal(t, symbol, result.Symbol, "GetFundingInfo should return the currency's funding info")
-	}
+	})
 
-	_, err = newResponseServerExchange(t, `null`).GetFundingInfo(t.Context(), symbol)
+	_, err := newResponseServerExchange(t, `null`).GetFundingInfo(t.Context(), symbol)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetFundingInfo should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetFundingInfo(t.Context(), symbol)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFundingInfo should return the request failure")
@@ -765,6 +894,7 @@ func TestGetFundingInfo(t *testing.T) { //nolint:tparallel // The subtests share
 // so a field tagged with the wrong position or type cannot pass on a null or zero element
 func TestFundingAutoRenewSettingsResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, `["UST",1001,2.5,3.5]`,
+	testTupleDecode(t, "every position", `["UST",1001,2.5,3.5]`,
 		FundingAutoRenewSettingsResponse{Currency: currency.UST, Period: 1001, Rate: 2.5, Threshold: 3.5})
+	testTupleRefusesObject[FundingAutoRenewSettingsResponse](t)
 }

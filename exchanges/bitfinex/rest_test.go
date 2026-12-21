@@ -357,6 +357,41 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	})
 }
 
+func TestAPIErrorError(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err *APIError
+		exp string
+	}{
+		"a code and message":       {err: &APIError{Code: 10020, Message: "symbol: invalid"}, exp: "10020 symbol: invalid"},
+		"a message without a code": {err: &APIError{Message: "ERR_RATE_LIMIT"}, exp: "ERR_RATE_LIMIT"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, tc.err.Error(), "Error should give the code, if any, and the message of %+v", *tc.err)
+		})
+	}
+}
+
+func TestErrorTupleUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	testTupleDecode(t, "every position", `["s0",1001,"s2"]`, errorTuple{Event: "s0", Code: 1001, Message: "s2"})
+	testTupleDecode(t, "the docs' example", `["error",10020,"symbol: invalid"]`, errorTuple{Event: "error", Code: 10020, Message: "symbol: invalid"})
+	for name, tc := range map[string]struct {
+		data string
+		err  error
+	}{
+		"a code that is not a number": {data: `["error","code","message"]`, err: json.ErrTupleElementType},
+		"an object":                   {data: `{"error":"ERR"}`, err: json.ErrTupleNotArray},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var e errorTuple
+			assert.ErrorIsf(t, e.UnmarshalJSON([]byte(tc.data)), tc.err, "UnmarshalJSON should refuse %s", tc.data)
+		})
+	}
+}
+
 func TestResponseError(t *testing.T) { //nolint:tparallel // responseError is called again after the cases
 	t.Parallel()
 
@@ -382,8 +417,6 @@ func TestResponseError(t *testing.T) { //nolint:tparallel // responseError is ca
 	}
 	assert.Error(t, responseError([]byte(`["error","code","message"]`)), "responseError should report an error array it cannot decode")
 	assert.Error(t, responseError([]byte(`["error",-1,"message"]`)), "responseError should report an error array whose code is not a Bitfinex code")
-	assert.Equal(t, "10020 symbol: invalid", (&APIError{Code: 10020, Message: "symbol: invalid"}).Error(), "APIError should give its code and message")
-	assert.Equal(t, "ERR_RATE_LIMIT", (&APIError{Message: "ERR_RATE_LIMIT"}).Error(), "APIError should give only its message without a code")
 }
 
 func TestDecodeResponse(t *testing.T) {
@@ -464,6 +497,26 @@ func TestSortParam(t *testing.T) {
 			t.Parallel()
 			_, err := sortParam(sort)
 			assert.ErrorIsf(t, err, errInvalidSort, "sortParam should refuse %d", sort)
+		})
+	}
+}
+
+func TestIsTradingSymbol(t *testing.T) {
+	t.Parallel()
+	for symbol, exp := range map[string]bool{"tBTCUSD": true, "tAVAX:USD": true, "tBTCF0:USTF0": true, "fUSD": false, "BTCUSD": false, "TBTCUSD": false, "t": false, "": false} {
+		t.Run(subtestName(symbol), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, isTradingSymbol(symbol), "isTradingSymbol should report whether %q names a trading pair", symbol)
+		})
+	}
+}
+
+func TestIsFundingSymbol(t *testing.T) {
+	t.Parallel()
+	for symbol, exp := range map[string]bool{"fUSD": true, "fUST": true, "tBTCUSD": false, "USD": false, "FUSD": false, "f": false, "": false} {
+		t.Run(subtestName(symbol), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, isFundingSymbol(symbol), "isFundingSymbol should report whether %q names a funding currency", symbol)
 		})
 	}
 }
