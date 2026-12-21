@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
@@ -29,9 +30,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("Okx Setup error: %s", err)
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" && apiCredentials.ClientID != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(e, apiCredentials)
 		e.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	}
 	os.Exit(m.Run())

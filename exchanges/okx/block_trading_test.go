@@ -115,7 +115,8 @@ func TestCreateRequestForQuote(t *testing.T) {
 
 	t.Run("is paced by its own limit alone", func(t *testing.T) {
 		t.Parallel()
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		// Its 81 requests take real time, which grows with the tests sharing the CPU
+		boundedSynctestWithin(t, time.Minute, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 			var sent atomic.Int32
 			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				sent.Add(1)

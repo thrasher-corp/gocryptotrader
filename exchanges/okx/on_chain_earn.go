@@ -34,10 +34,7 @@ func (e *Exchange) GetOnChainEarnOffers(ctx context.Context, arg *OnChainEarnOff
 		params.Set("ccy", arg.Currency.String())
 	}
 	var resp []OnChainEarnOfferResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOfferEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/offers", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOfferEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/offers", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // PurchaseOnChainEarn invests funding account assets in an on-chain earn product
@@ -60,10 +57,7 @@ func (e *Exchange) PurchaseOnChainEarn(ctx context.Context, arg *OnChainEarnPurc
 		}
 	}
 	var resp *OnChainEarnOrderIDResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseEPL, http.MethodPost, "finance/staking-defi/purchase", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseEPL, http.MethodPost, "finance/staking-defi/purchase", arg, &resp, request.AuthenticatedRequest)
 }
 
 // RedeemOnChainEarn redeems an on-chain earn investment
@@ -78,10 +72,7 @@ func (e *Exchange) RedeemOnChainEarn(ctx context.Context, arg *OnChainEarnRedeem
 		return nil, fmt.Errorf("%w: protocolType", errMissingRequiredParameter)
 	}
 	var resp *OnChainEarnOrderIDResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, redeemEPL, http.MethodPost, "finance/staking-defi/redeem", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, redeemEPL, http.MethodPost, "finance/staking-defi/redeem", arg, &resp, request.AuthenticatedRequest)
 }
 
 // CancelOnChainEarnPurchaseOrRedemption cancels a pending on-chain earn purchase or redemption; the returned funds go to
@@ -97,10 +88,7 @@ func (e *Exchange) CancelOnChainEarnPurchaseOrRedemption(ctx context.Context, ar
 		return nil, fmt.Errorf("%w: protocolType", errMissingRequiredParameter)
 	}
 	var resp *OnChainEarnOrderIDResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, cancelPurchaseOrRedemptionEPL, http.MethodPost, "finance/staking-defi/cancel", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelPurchaseOrRedemptionEPL, http.MethodPost, "finance/staking-defi/cancel", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetOnChainEarnActiveOrders returns the account's active on-chain earn orders
@@ -122,10 +110,7 @@ func (e *Exchange) GetOnChainEarnActiveOrders(ctx context.Context, arg *OnChainE
 		params.Set("state", arg.State)
 	}
 	var resp []OnChainEarnActiveOrderResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getEarnActiveOrdersEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/orders-active", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getEarnActiveOrdersEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/orders-active", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetOnChainEarnOrderHistory returns the account's completed on-chain earn orders
@@ -153,8 +138,5 @@ func (e *Exchange) GetOnChainEarnOrderHistory(ctx context.Context, arg *OnChainE
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
 	var resp []OnChainEarnOrderHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFundingOrderHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/orders-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFundingOrderHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/orders-history", params), nil, &resp, request.AuthenticatedRequest)
 }

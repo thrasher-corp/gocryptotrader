@@ -140,16 +140,26 @@ func orderBookSubscription(argument string) string {
 // being subscribed, or reached no enabled asset. It counts the pushes applied
 // to the books, so those
 // applied to an ID's books are ordered as they were applied. An ID's lock is
-// kept while a push holds or awaits it or its book is loaded.
+// kept while a push holds or awaits it or its book is loaded. It also holds
+// the arguments whose subscriptions on a connection a recovery is
+// resubscribing.
 type orderBookStates struct {
 	mu      sync.Mutex
 	locks   map[string]*orderBookLock
 	sources map[string]string
 	// deferred maps each argument whose recovery is deferred to its ID
-	deferred map[string]string
-	records  map[string]map[asset.Item]orderBookRecord
-	chains   map[string]orderBookChain
-	pushes   uint64
+	deferred   map[string]string
+	records    map[string]map[asset.Item]orderBookRecord
+	chains     map[string]orderBookChain
+	pushes     uint64
+	recovering map[recoveryKey]bool
+}
+
+// recoveryKey identifies the subscriptions to an order book argument which a
+// connection holds
+type recoveryKey struct {
+	conn     websocket.Connection
+	argument string
 }
 
 // orderBookRecord records the channel whose snapshot an asset's book was
@@ -657,6 +667,28 @@ func (s *orderBookStates) takeDeferredRecovery(argument string) bool {
 	return deferred
 }
 
+// beginRecovery records a recovery of the subscriptions to an argument which a
+// connection holds and returns the function recording its end, or false while
+// another is under way, as the two could each set some of the subscriptions
+// resubscribing and fail on the rest before either sent anything
+func (s *orderBookStates) beginRecovery(conn websocket.Connection, argument string) (end func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := recoveryKey{conn: conn, argument: argument}
+	if s.recovering[k] {
+		return nil, false
+	}
+	if s.recovering == nil {
+		s.recovering = make(map[recoveryKey]bool)
+	}
+	s.recovering[k] = true
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.recovering, k)
+	}, true
+}
+
 // retireOrderBooks forgets the order book state of the instruments and spreads
 // whose books no subscription keeps, tracked or being subscribed, once their
 // subscriptions end or a shutdown clears them, and hands each deferred recovery
@@ -953,12 +985,10 @@ func (p *orderBookPush) keepAlive() bool {
 	return p.previousSequenceID == p.sequenceID && len(p.asks) == 0 && len(p.bids) == 0
 }
 
-// newOrderBookPush converts an instrument's order book push, whose levels keep
-// their order counts on a channel which pushes snapshots alone
-func newOrderBookPush(data *WebsocketOrderBook, snapshotOnly bool) *orderBookPush {
+func newOrderBookPush(data *WebsocketOrderBook) *orderBookPush {
 	return &orderBookPush{
-		asks:               orderBookLevels(data.Asks, snapshotOnly),
-		bids:               orderBookLevels(data.Bids, snapshotOnly),
+		asks:               orderBookLevels(data.Asks),
+		bids:               orderBookLevels(data.Bids),
 		updated:            data.Timestamp.Time(),
 		previousSequenceID: data.PreviousSequenceID,
 		sequenceID:         data.SequenceID,
@@ -987,34 +1017,27 @@ func orderBookChecksum(b *orderbook.Book) uint32 {
 }
 
 // orderBookLevels converts order book levels of price, size, a deprecated or
-// RPI size, and order count. Only a snapshot keeps the count: an update to a
-// level's size keeps the level's count in the stored book, so it would go
-// stale.
-func orderBookLevels(levels [][4]types.Number, withCount bool) orderbook.Levels {
+// RPI size, and order count
+func orderBookLevels(levels [][4]types.Number) orderbook.Levels {
 	l := make(orderbook.Levels, len(levels))
 	for i := range levels {
-		l[i] = orderbook.Level{Price: levels[i][0].Float64(), Amount: levels[i][1].Float64()}
-		if withCount {
-			l[i].OrderCount = levels[i][3].Int64()
-		}
+		l[i] = orderbook.Level{Price: levels[i][0].Float64(), Amount: levels[i][1].Float64(), OrderCount: levels[i][3].Int64()}
 	}
 	return l
 }
 
 // spreadOrderBookLevels converts spread order book levels of price, size and
-// order count, keeping the count as orderBookLevels does, and the price and
-// size as sent, which the checksum is calculated from
-func spreadOrderBookLevels(levels [][3]types.PreciseNumber, withCount bool) orderbook.Levels {
+// order count, keeping the price and size as sent, which the checksum is
+// calculated from
+func spreadOrderBookLevels(levels [][3]types.PreciseNumber) orderbook.Levels {
 	l := make(orderbook.Levels, len(levels))
 	for i := range levels {
 		l[i] = orderbook.Level{
-			Price:     levels[i][0].Float64(),
-			StrPrice:  levels[i][0].String(),
-			Amount:    levels[i][1].Float64(),
-			StrAmount: levels[i][1].String(),
-		}
-		if withCount {
-			l[i].OrderCount = levels[i][2].Int64()
+			Price:      levels[i][0].Float64(),
+			StrPrice:   levels[i][0].String(),
+			Amount:     levels[i][1].Float64(),
+			StrAmount:  levels[i][1].String(),
+			OrderCount: levels[i][2].Int64(),
 		}
 	}
 	return l
@@ -1051,7 +1074,7 @@ func (e *Exchange) wsProcessOrderBooks(ctx context.Context, conn websocket.Conne
 	snapshot := snapshotOnly || resp.Action == wsOrderbookSnapshot
 	if err != nil {
 		for i := range resp.Data {
-			e.missOrderBooks(pair, resp.Argument.Channel, nil, newOrderBookPush(&resp.Data[i], snapshotOnly), snapshot)
+			e.missOrderBooks(pair, resp.Argument.Channel, nil, newOrderBookPush(&resp.Data[i]), snapshot)
 		}
 		if !snapshotOnly && resp.Action == wsOrderbookSnapshot {
 			e.orderBookStates.deferRecovery(id, orderBookArgument(resp.Argument.Channel, pair))
@@ -1065,7 +1088,7 @@ func (e *Exchange) wsProcessOrderBooks(ctx context.Context, conn websocket.Conne
 		return e.Websocket.DataHandler.Send(ctx, &resp)
 	}
 	for i := range resp.Data {
-		if err := e.applyOrderBookPush(ctx, conn, resp.Argument.Channel, pair, assets, newOrderBookPush(&resp.Data[i], snapshotOnly), snapshot); err != nil {
+		if err := e.applyOrderBookPush(ctx, conn, resp.Argument.Channel, pair, assets, newOrderBookPush(&resp.Data[i]), snapshot); err != nil {
 			return err
 		}
 	}
@@ -1096,8 +1119,8 @@ func (e *Exchange) wsProcessSpreadOrderBooks(ctx context.Context, conn websocket
 	}
 	for i := range resp.Data {
 		push := &orderBookPush{
-			asks:               spreadOrderBookLevels(resp.Data[i].Asks, snapshotOnly),
-			bids:               spreadOrderBookLevels(resp.Data[i].Bids, snapshotOnly),
+			asks:               spreadOrderBookLevels(resp.Data[i].Asks),
+			bids:               spreadOrderBookLevels(resp.Data[i].Bids),
 			updated:            resp.Data[i].Timestamp.Time(),
 			previousSequenceID: resp.Data[i].PreviousSequenceID,
 			sequenceID:         resp.Data[i].SequenceID,
@@ -1208,12 +1231,18 @@ func (e *Exchange) unloadedEquivalentOrderbook(conn websocket.Connection, channe
 // book, which any recovery deferred for the channel's argument awaits too, as
 // do the books of the assets the push recovering it reached. A
 // recovery whose subscription is being subscribed on conn is deferred to the
-// channel's next push. One whose subscription is tracked but not for conn is
-// deferred too, as the connection may not hold it yet or holds one no longer
-// tracked, and is reported as not found. A resubscription whose unsubscribe
-// OKX leaves unacknowledged subscribes again, as subscribeAgain does, those
-// still resubscribing which both stores hold once conn's turn is taken, as
-// OKX may have ended the feed or kept it without a snapshot.
+// channel's next push, as is one whose subscription is still resubscribing,
+// which the manager refuses to resubscribe until that ends, and one while
+// another recovery of the argument on conn is under way. One whose
+// subscription is tracked but not for conn is deferred too, as the connection
+// may not hold it yet or holds one no longer tracked, and is reported as not
+// found. A resubscription whose unsubscribe OKX leaves unacknowledged
+// subscribes again, as subscribeAgain does, those still resubscribing which
+// both stores hold once conn's turn is taken, as OKX may have ended the feed
+// or kept it without a snapshot. If the repeat fails or carries no
+// subscriptions, those it leaves resubscribing which both stores still hold
+// are marked subscribed again, so a gap after a later snapshot can recover
+// the book.
 func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connection, channel string, pair currency.Pair, assets []asset.Item, cause error) error {
 	argument := orderBookArgument(channel, pair)
 	matches := func(sub *subscription.Subscription) bool {
@@ -1233,6 +1262,10 @@ func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connecti
 			}
 		}
 	}
+	if slices.ContainsFunc(resubscribe, func(s *subscription.Subscription) bool { return s.State() == subscription.ResubscribingState }) {
+		e.orderBookStates.deferRecovery(pair.String(), argument)
+		return nil
+	}
 	if len(resubscribe) == 0 {
 		subscribing := len(e.subscriptionRequests.subscribing(conn, matches)) != 0
 		if subscribing || e.trackedOrderBooks()[argument] {
@@ -1243,12 +1276,18 @@ func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connecti
 		}
 		return nil
 	}
+	endRecovery, ok := e.orderBookStates.beginRecovery(conn, argument)
+	if !ok {
+		e.orderBookStates.deferRecovery(pair.String(), argument)
+		return nil
+	}
 	e.orderBookStates.takeDeferredRecovery(argument)
 	e.orderBookStates.awaitRecovery(pair.String(), channel, assets)
 	if e.Verbose {
 		log.Debugf(log.ExchangeSys, "Resubscribing to %v due to orderbook error: %v", resubscribe.Strings(), cause)
 	}
 	go func() {
+		defer endRecovery()
 		err := e.Websocket.ResubscribeFromConnection(ctx, conn, resubscribe)
 		if errors.Is(err, errSubscriptionNotAcknowledged) {
 			again, againErr := e.subscribeAgain(ctx, conn, func() subscription.List {
@@ -1262,6 +1301,12 @@ func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connecti
 				return
 			}
 			err = common.AppendError(err, againErr)
+			tracked, held := e.trackedSubscriptions(), conn.Subscriptions().List()
+			for _, s := range resubscribe {
+				if s.State() == subscription.ResubscribingState && tracked[s] && slices.Contains(held, s) {
+					err = common.AppendError(err, s.SetState(subscription.SubscribedState))
+				}
+			}
 		}
 		if err != nil {
 			log.Errorf(log.ExchangeSys, "Failed to resubscribe %v: %v", resubscribe.Strings(), err)

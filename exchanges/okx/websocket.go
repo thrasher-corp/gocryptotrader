@@ -989,14 +989,16 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 // subscribeAgain sends subscribe requests on conn, in its turn, for the
 // subscriptions both stores hold which choose returns once the turn is taken,
 // as OKX may have ended their feed on conn while they stay tracked, and marks
-// those OKX acknowledges subscribed which both stores still hold. Each request
-// sends every argument its subscriptions have, even one conn keeps subscribed
-// for another subscription, so OKX pushes their channel afresh. Each is built
-// when chosen, from the subscriptions choose then returns which no earlier
-// request carried, and carries every one of them having an argument it sends,
-// so a refused or unanswered argument is not sent again for another of them
-// and a subscription whose channel OKX ends meanwhile is left untracked, as
-// endChannelSubscriptions leaves it. A spot or margin subscription OKX
+// subscribed those OKX acknowledges which both stores still hold and which were
+// resubscribing when first chosen, as one chosen subscribed keeps the state a
+// recovery begun meanwhile gives it, though a later request carries it. Each
+// request sends every argument its subscriptions have, even one conn keeps
+// subscribed for another subscription, so OKX pushes their channel afresh. Each
+// is built when chosen, from the subscriptions choose then returns which no
+// earlier request carried, and carries every one of them having an argument it
+// sends, so a refused or unanswered argument is not sent again for another of
+// them and a subscription whose channel OKX ends meanwhile is left untracked,
+// as endChannelSubscriptions leaves it. A spot or margin subscription OKX
 // acknowledges to an order book channel whose pushes are relayed alone takes
 // its equivalent asset's book, as handleSubscription gives it. It returns the
 // subscriptions its requests carried.
@@ -1008,6 +1010,7 @@ func (e *Exchange) subscribeAgain(ctx context.Context, conn websocket.Connection
 	defer endTurn()
 	var carried subscription.List
 	outcomes := make(map[SubscriptionArgument]bool)
+	resubscribing := make(map[*subscription.Subscription]bool)
 	var errs error
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1018,6 +1021,11 @@ func (e *Exchange) subscribeAgain(ctx context.Context, conn websocket.Connection
 		})
 		if len(subs) == 0 {
 			return carried, errs
+		}
+		for _, s := range subs {
+			if _, ok := resubscribing[s]; !ok {
+				resubscribing[s] = s.State() == subscription.ResubscribingState
+			}
 		}
 		// A nil connection keeps no argument subscribed, so each is sent
 		requests, err := e.chunkRequests(nil, subs, operationSubscribe)
@@ -1049,6 +1057,9 @@ func (e *Exchange) subscribeAgain(ctx context.Context, conn websocket.Connection
 			return slices.Contains(ended, s) || !slices.Contains(held, s) || !tracked[s]
 		})
 		for _, s := range kept {
+			if !resubscribing[s] {
+				continue
+			}
 			if err := s.SetState(subscription.SubscribedState); !errors.Is(err, subscription.ErrInStateAlready) {
 				errs = common.AppendError(errs, err)
 			}

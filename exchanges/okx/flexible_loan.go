@@ -25,10 +25,7 @@ var errFlexibleLoanCollateralEntriesExceedMaximum = errors.New("flexible loan co
 // GetFlexibleLoanBorrowableCurrencies returns the currencies a flexible loan can borrow
 func (e *Exchange) GetFlexibleLoanBorrowableCurrencies(ctx context.Context) ([]FlexibleLoanBorrowableCurrencyResponse, error) {
 	var resp []FlexibleLoanBorrowableCurrencyResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanBorrowableCurrenciesEPL, http.MethodGet, "finance/flexible-loan/borrow-currencies", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanBorrowableCurrenciesEPL, http.MethodGet, "finance/flexible-loan/borrow-currencies", nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanCollateralAssets returns the funding account collateral a flexible loan holds; OKX picks the earliest
@@ -45,10 +42,7 @@ func (e *Exchange) GetFlexibleLoanCollateralAssets(ctx context.Context, arg *Fle
 		params.Set("ordId", arg.OrderID)
 	}
 	var resp []FlexibleLoanCollateralAssetsResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanCollateralAssetsEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/collateral-assets", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanCollateralAssetsEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/collateral-assets", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanMaximumLoanAmount returns the most a flexible loan can borrow of a currency, optionally with
@@ -64,10 +58,7 @@ func (e *Exchange) GetFlexibleLoanMaximumLoanAmount(ctx context.Context, arg *Fl
 		return nil, err
 	}
 	var resp []FlexibleLoanMaximumLoanResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanMaximumLoanAmountEPL, http.MethodPost, "finance/flexible-loan/max-loan", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanMaximumLoanAmountEPL, http.MethodPost, "finance/flexible-loan/max-loan", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanMaximumCollateralRedeemAmount returns the most collateral of a currency a flexible loan can release;
@@ -85,10 +76,7 @@ func (e *Exchange) GetFlexibleLoanMaximumCollateralRedeemAmount(ctx context.Cont
 		params.Set("ordId", arg.OrderID)
 	}
 	var resp []FlexibleLoanMaximumCollateralRedeemResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanMaximumCollateralRedeemAmountEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/max-collateral-redeem-amount", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanMaximumCollateralRedeemAmountEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/max-collateral-redeem-amount", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // AdjustFlexibleLoanCollateral adds or reduces a flexible loan's collateral; OKX picks the earliest order when no order
@@ -134,10 +122,7 @@ func (e *Exchange) BorrowFlexibleLoan(ctx context.Context, arg *FlexibleLoanBorr
 		return nil, order.ErrClientOrderIDMustBeSet
 	}
 	var resp *FlexibleLoanBorrowResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, borrowFlexibleLoanEPL, http.MethodPost, "finance/flexible-loan/borrow", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, borrowFlexibleLoanEPL, http.MethodPost, "finance/flexible-loan/borrow", arg, &resp, request.AuthenticatedRequest)
 }
 
 // RepayFlexibleLoan repays a flexible loan in its borrowed currency; repaying the whole balance closes the loan
@@ -158,19 +143,13 @@ func (e *Exchange) RepayFlexibleLoan(ctx context.Context, arg *FlexibleLoanRepay
 		return nil, order.ErrClientOrderIDMustBeSet
 	}
 	var resp *FlexibleLoanRepayResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, repayFlexibleLoanEPL, http.MethodPost, "finance/flexible-loan/repay", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, repayFlexibleLoanEPL, http.MethodPost, "finance/flexible-loan/repay", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanEModeInfo returns the collateral and borrow currency pairs eligible for flexible loan E-Mode
 func (e *Exchange) GetFlexibleLoanEModeInfo(ctx context.Context) ([]FlexibleLoanEModeInfoResponse, error) {
 	var resp []FlexibleLoanEModeInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanEModeInfoEPL, http.MethodGet, "finance/flexible-loan/emode-info", nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanEModeInfoEPL, http.MethodGet, "finance/flexible-loan/emode-info", nil, &resp, request.UnauthenticatedRequest)
 }
 
 // GetFlexibleLoanInfo returns a flexible loan's borrowing, collateral and risk, every loan when orderID is empty
@@ -180,10 +159,7 @@ func (e *Exchange) GetFlexibleLoanInfo(ctx context.Context, orderID string) ([]F
 		params.Set("ordId", orderID)
 	}
 	var resp []FlexibleLoanInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanInfoEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/loan-info", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanInfoEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/loan-info", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanHistory returns the account's flexible loan actions, every loan's when no order ID is set
@@ -208,10 +184,7 @@ func (e *Exchange) GetFlexibleLoanHistory(ctx context.Context, arg *FlexibleLoan
 		params.Set("ordId", arg.OrderID)
 	}
 	var resp []FlexibleLoanHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/loan-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/loan-history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetFlexibleLoanAccruedInterest returns the flexible loan interest accrued over the past 30 days, every loan's when no
@@ -237,10 +210,7 @@ func (e *Exchange) GetFlexibleLoanAccruedInterest(ctx context.Context, arg *Flex
 		params.Set("ordId", arg.OrderID)
 	}
 	var resp []FlexibleLoanAccruedInterestResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanAccruedInterestEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/interest-accrued", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getFlexibleLoanAccruedInterestEPL, http.MethodGet, common.EncodeURLValues("finance/flexible-loan/interest-accrued", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // validateFlexibleLoanCurrencyAmounts checks every entry of a flexible loan currency and amount list names a currency

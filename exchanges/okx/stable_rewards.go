@@ -25,10 +25,7 @@ func (e *Exchange) GetStableRewardsProductInfo(ctx context.Context, ccy currency
 	params := url.Values{}
 	params.Set("ccy", ccy.String())
 	var resp *StableRewardsProductInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsProductInfoEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/product-info", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsProductInfoEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/product-info", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetStableRewardsBalance returns the account's Stable Rewards balances, every supported stablecoin when ccy is empty
@@ -38,10 +35,7 @@ func (e *Exchange) GetStableRewardsBalance(ctx context.Context, ccy currency.Cod
 		params.Set("ccy", ccy.String())
 	}
 	var resp *StableRewardsBalanceResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsBalanceEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/balance", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsBalanceEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/balance", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetStableRewardsAPYHistory returns a stablecoin's daily APY at the account's VIP level
@@ -61,8 +55,5 @@ func (e *Exchange) GetStableRewardsAPYHistory(ctx context.Context, arg *StableRe
 		params.Set("days", strconv.FormatUint(arg.Days, 10))
 	}
 	var resp []APYHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/apy-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getStableRewardsAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/stable-rewards/apy-history", params), nil, &resp, request.AuthenticatedRequest)
 }

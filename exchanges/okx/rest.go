@@ -260,7 +260,7 @@ func unmarshalResponseData(data json.RawMessage, result any) error {
 	if firstErr := json.Unmarshal(items[0], result); firstErr != nil {
 		return fmt.Errorf("cannot unmarshal response data directly (error: %w) or as the first array item (error: %w)", directErr, firstErr)
 	}
-	if string(bytes.TrimSpace(items[0])) == "null" {
+	if string(bytes.TrimSpace(items[0])) == json.Null {
 		return common.ErrNoResponse
 	}
 	return nil
@@ -270,7 +270,7 @@ func unmarshalResponseData(data json.RawMessage, result any) error {
 // one unless nil: data is missing, or null where result is not a list
 func noResponse(data json.RawMessage, result any) bool {
 	data = bytes.TrimSpace(data)
-	return result != nil && (len(data) == 0 || (string(data) == "null" && !isList(result)))
+	return result != nil && (len(data) == 0 || (string(data) == json.Null && !isList(result)))
 }
 
 // isList reports whether result is a non-nil *[]T for a T of any kind but

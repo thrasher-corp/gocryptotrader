@@ -20345,17 +20345,19 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 			name        string
 			instruments []map[string]string
 			pairs       currency.Pairs
+			err         error
 		}{
-			{name: "contract missing from the instrument list", instruments: []map[string]string{listedContract}, pairs: currency.Pairs{expired}},
+			{name: "contract missing from the instrument list", instruments: []map[string]string{listedContract}, pairs: currency.Pairs{expired}, err: futures.ErrContractNotSupported},
 			{
 				name:        "contract without a contract value",
 				instruments: []map[string]string{{"instType": instTypeFutures, "instId": expired.String(), "uly": "BTC-USD", "ctType": "inverse", "settleCcy": "BTC", "ctVal": "", "state": "live"}},
 				pairs:       currency.Pairs{expired},
+				err:         futures.ErrContractNotSupported,
 			},
-			{name: "unvalued contract after a valued one", instruments: []map[string]string{listedContract}, pairs: currency.Pairs{listed, expired}},
-			{name: "contract valued at not a number", instruments: []map[string]string{malformedContract("NaN")}, pairs: currency.Pairs{expired}},
-			{name: "contract valued at infinity", instruments: []map[string]string{malformedContract("Inf")}, pairs: currency.Pairs{expired}},
-			{name: "contract valued below zero", instruments: []map[string]string{malformedContract("-100")}, pairs: currency.Pairs{expired}},
+			{name: "unvalued contract after a valued one", instruments: []map[string]string{listedContract}, pairs: currency.Pairs{listed, expired}, err: futures.ErrContractNotSupported},
+			{name: "contract valued at not a number", instruments: []map[string]string{malformedContract("NaN")}, pairs: currency.Pairs{expired}, err: types.ErrNonFiniteNumber},
+			{name: "contract valued at infinity", instruments: []map[string]string{malformedContract("Inf")}, pairs: currency.Pairs{expired}, err: types.ErrNonFiniteNumber},
+			{name: "contract valued below zero", instruments: []map[string]string{malformedContract("-100")}, pairs: currency.Pairs{expired}, err: futures.ErrContractNotSupported},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -20380,7 +20382,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 				positions, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{
 					Asset: asset.Futures, Pairs: tc.pairs, StartDate: timeNow().Add(-6 * 24 * time.Hour), EndDate: timeNow().Add(-4 * 24 * time.Hour),
 				})
-				require.ErrorIs(t, err, futures.ErrContractNotSupported, "GetFuturesPositionOrders must refuse a contract its instrument list does not value")
+				require.ErrorIs(t, err, tc.err, "GetFuturesPositionOrders must refuse a contract its instrument list does not value")
 				assert.Nil(t, positions, "GetFuturesPositionOrders should report no position orders beside the refusal")
 			})
 		}
@@ -20649,18 +20651,19 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			instruments []map[string]string
+			err         error
 		}{
-			{"contract missing from the instrument list", []map[string]string{{"instType": instTypeSwap, "instId": "ETH-USDT-SWAP", "uly": "ETH-USDT", "ctType": "linear", "settleCcy": "USDT", "ctVal": "0.1", "state": "live"}}},
-			{"contract without a contract value", valued("")},
-			{"contract valued at not a number", valued("NaN")},
-			{"contract valued at infinity", valued("Inf")},
-			{"contract valued below zero", valued("-0.01")},
+			{"contract missing from the instrument list", []map[string]string{{"instType": instTypeSwap, "instId": "ETH-USDT-SWAP", "uly": "ETH-USDT", "ctType": "linear", "settleCcy": "USDT", "ctVal": "0.1", "state": "live"}}, futures.ErrContractNotSupported},
+			{"contract without a contract value", valued(""), futures.ErrContractNotSupported},
+			{"contract valued at not a number", valued("NaN"), types.ErrNonFiniteNumber},
+			{"contract valued at infinity", valued("Inf"), types.ErrNonFiniteNumber},
+			{"contract valued below zero", valued("-0.01"), futures.ErrContractNotSupported},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newPositionSummaryExchange(t, tc.instruments, []map[string]string{{"instType": instTypeSwap, "instId": "BTC-USDT-SWAP", "pos": "2", "posSide": positionSideNet, "mgnMode": TradeModeIsolated, "ccy": "USDT"}})
 				_, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair})
-				assert.ErrorIs(t, err, futures.ErrContractNotSupported, "GetFuturesPositionSummary should refuse to size a position without its contract's value")
+				assert.ErrorIs(t, err, tc.err, "GetFuturesPositionSummary should refuse to size a position without its contract's value")
 			})
 		}
 	})

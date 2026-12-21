@@ -32,10 +32,7 @@ func (e *Exchange) GetSavingBalance(ctx context.Context, ccy currency.Code) ([]S
 		params.Set("ccy", ccy.String())
 	}
 	var resp []SavingBalanceResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSavingBalanceEPL, http.MethodGet, common.EncodeURLValues("finance/savings/balance", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getSavingBalanceEPL, http.MethodGet, common.EncodeURLValues("finance/savings/balance", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // SavingsPurchaseOrRedemption purchases savings shares with funding account assets or redeems them
@@ -56,10 +53,7 @@ func (e *Exchange) SavingsPurchaseOrRedemption(ctx context.Context, arg *Savings
 		return nil, fmt.Errorf("%w: %v must be between %v and %v", errSavingsRateOutOfRange, arg.Rate, minSavingsPurchaseRate, maxSavingsPurchaseRate)
 	}
 	var resp *SavingsPurchaseRedemptionResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, savingsPurchaseRedemptionEPL, http.MethodPost, "finance/savings/purchase-redempt", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, savingsPurchaseRedemptionEPL, http.MethodPost, "finance/savings/purchase-redempt", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetLendingHistory returns the account's savings lending over the past month
@@ -72,10 +66,7 @@ func (e *Exchange) GetLendingHistory(ctx context.Context, arg *LendingHistoryReq
 		return nil, err
 	}
 	var resp []LendingHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getLendingHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getLendingHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetPublicBorrowInfo returns the market's borrowing rates, every currency when ccy is empty
@@ -85,10 +76,7 @@ func (e *Exchange) GetPublicBorrowInfo(ctx context.Context, ccy currency.Code) (
 		params.Set("ccy", ccy.String())
 	}
 	var resp []PublicBorrowInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getPublicBorrowInfoEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-rate-summary", params), nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getPublicBorrowInfoEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-rate-summary", params), nil, &resp, request.UnauthenticatedRequest)
 }
 
 // GetPublicBorrowHistory returns the market's borrowing and lending rate history
@@ -101,10 +89,7 @@ func (e *Exchange) GetPublicBorrowHistory(ctx context.Context, arg *PublicBorrow
 		return nil, err
 	}
 	var resp []PublicBorrowHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getPublicBorrowHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-rate-history", params), nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getPublicBorrowHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/savings/lending-rate-history", params), nil, &resp, request.UnauthenticatedRequest)
 }
 
 // savingsHistoryValues validates a savings history time window and encodes it with the currency and page size as query

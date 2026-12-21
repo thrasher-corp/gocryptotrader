@@ -25,10 +25,7 @@ var errAPYHistoryDaysOutOfRange = errors.New("APY history days out of range")
 // GetETHStakingProductInfo returns the ETH staking product's limits and yield
 func (e *Exchange) GetETHStakingProductInfo(ctx context.Context) (*ETHStakingProductInfoResponse, error) {
 	var resp *ETHStakingProductInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getProductInfoEPL, http.MethodGet, "finance/staking-defi/eth/product-info", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getProductInfoEPL, http.MethodGet, "finance/staking-defi/eth/product-info", nil, &resp, request.AuthenticatedRequest)
 }
 
 // PurchaseETHStaking stakes ETH from the funding account for BETH
@@ -55,20 +52,14 @@ func (e *Exchange) CancelETHStakingRedemption(ctx context.Context, orderID strin
 		return nil, order.ErrOrderIDNotSet
 	}
 	var resp *ETHStakingOrderIDResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, cancelETHStakingRedemptionEPL, http.MethodPost, "finance/staking-defi/eth/cancel-redeem", &ETHStakingCancelRedemptionRequest{OrderID: orderID}, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelETHStakingRedemptionEPL, http.MethodPost, "finance/staking-defi/eth/cancel-redeem", &ETHStakingCancelRedemptionRequest{OrderID: orderID}, &resp, request.AuthenticatedRequest)
 }
 
 // GetETHStakingBalance returns the account's BETH holdings across the trading and funding accounts, redemptions in
 // progress included
 func (e *Exchange) GetETHStakingBalance(ctx context.Context) (*ETHStakingBalanceResponse, error) {
 	var resp *ETHStakingBalanceResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getBETHBalanceEPL, http.MethodGet, "finance/staking-defi/eth/balance", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getBETHBalanceEPL, http.MethodGet, "finance/staking-defi/eth/balance", nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetETHStakingPurchaseRedeemHistory returns the account's ETH staking purchases and redemptions
@@ -78,10 +69,7 @@ func (e *Exchange) GetETHStakingPurchaseRedeemHistory(ctx context.Context, arg *
 		return nil, err
 	}
 	var resp []ETHStakingPurchaseRedeemHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getPurchaseRedeemHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/eth/purchase-redeem-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getPurchaseRedeemHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/eth/purchase-redeem-history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetETHStakingAPYHistory returns the daily BETH APY over the past days, at most 365
@@ -92,10 +80,7 @@ func (e *Exchange) GetETHStakingAPYHistory(ctx context.Context, days uint64) ([]
 	params := url.Values{}
 	params.Set("days", strconv.FormatUint(days, 10))
 	var resp []APYHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/eth/apy-history", params), nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/eth/apy-history", params), nil, &resp, request.UnauthenticatedRequest)
 }
 
 // values validates the purchase and redemption history filters and encodes them as query parameters

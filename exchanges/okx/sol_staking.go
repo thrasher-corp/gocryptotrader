@@ -18,10 +18,7 @@ import (
 // GetSOLStakingProductInfo returns the SOL staking product's limits and yield
 func (e *Exchange) GetSOLStakingProductInfo(ctx context.Context) (*SOLStakingProductInfoResponse, error) {
 	var resp *SOLStakingProductInfoResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingProductInfoEPL, http.MethodGet, "finance/staking-defi/sol/product-info", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingProductInfoEPL, http.MethodGet, "finance/staking-defi/sol/product-info", nil, &resp, request.AuthenticatedRequest)
 }
 
 // PurchaseSOLStaking stakes SOL from the funding account for OKSOL
@@ -46,10 +43,7 @@ func (e *Exchange) RedeemSOLStaking(ctx context.Context, amount float64) error {
 // progress included
 func (e *Exchange) GetSOLStakingBalance(ctx context.Context) (*SOLStakingBalanceResponse, error) {
 	var resp *SOLStakingBalanceResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingBalanceEPL, http.MethodGet, "finance/staking-defi/sol/balance", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingBalanceEPL, http.MethodGet, "finance/staking-defi/sol/balance", nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetSOLStakingPurchaseRedeemHistory returns the account's SOL staking purchases and redemptions
@@ -59,10 +53,7 @@ func (e *Exchange) GetSOLStakingPurchaseRedeemHistory(ctx context.Context, arg *
 		return nil, err
 	}
 	var resp []SOLStakingPurchaseRedeemHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingPurchaseRedeemHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/sol/purchase-redeem-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingPurchaseRedeemHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/sol/purchase-redeem-history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetSOLStakingAPYHistory returns the daily OKSOL APY over the past days, at most 365
@@ -73,8 +64,5 @@ func (e *Exchange) GetSOLStakingAPYHistory(ctx context.Context, days uint64) ([]
 	params := url.Values{}
 	params.Set("days", strconv.FormatUint(days, 10))
 	var resp []APYHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/sol/apy-history", params), nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getSOLStakingAPYHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/staking-defi/sol/apy-history", params), nil, &resp, request.UnauthenticatedRequest)
 }

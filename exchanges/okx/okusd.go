@@ -28,10 +28,7 @@ var okusdClientOrderIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 // GetOKUSDLimits returns the master account's remaining daily OKUSD subscription and redemption quotas
 func (e *Exchange) GetOKUSDLimits(ctx context.Context) (*OKUSDLimitsResponse, error) {
 	var resp *OKUSDLimitsResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDLimitsEPL, http.MethodGet, "finance/okusd/limits", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDLimitsEPL, http.MethodGet, "finance/okusd/limits", nil, &resp, request.AuthenticatedRequest)
 }
 
 // SubscribeOKUSD subscribes USDT from the funding account for OKUSD at 1:1; resubmitting a client order ID returns the
@@ -44,10 +41,7 @@ func (e *Exchange) SubscribeOKUSD(ctx context.Context, arg *OKUSDSubscribeReques
 		return nil, err
 	}
 	var resp *OKUSDSubscribeResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, subscribeOKUSDEPL, http.MethodPost, "finance/okusd/subscribe", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, subscribeOKUSDEPL, http.MethodPost, "finance/okusd/subscribe", arg, &resp, request.AuthenticatedRequest)
 }
 
 // RedeemOKUSD redeems OKUSD from the funding account for USDT by fast or standard redemption; resubmitting a client
@@ -67,19 +61,13 @@ func (e *Exchange) RedeemOKUSD(ctx context.Context, arg *OKUSDRedeemRequest) (*O
 		return nil, fmt.Errorf("%w %q: OKX takes %q for fast or %q for standard redemption", errInvalidOKUSDRedeemType, arg.RedeemType, OKUSDRedeemTypeFast, OKUSDRedeemTypeStandard)
 	}
 	var resp *OKUSDRedeemResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, redeemOKUSDEPL, http.MethodPost, "finance/okusd/redeem", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, redeemOKUSDEPL, http.MethodPost, "finance/okusd/redeem", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetOKUSDAccount returns the master account's OKUSD balance and accrued yield
 func (e *Exchange) GetOKUSDAccount(ctx context.Context) (*OKUSDAccountResponse, error) {
 	var resp *OKUSDAccountResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDAccountEPL, http.MethodGet, "finance/okusd/account", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDAccountEPL, http.MethodGet, "finance/okusd/account", nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetOKUSDSubscriptionHistory returns the account's OKUSD subscriptions, newest first
@@ -92,10 +80,7 @@ func (e *Exchange) GetOKUSDSubscriptionHistory(ctx context.Context, arg *OKUSDHi
 		return nil, err
 	}
 	var resp []OKUSDSubscriptionHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDSubscriptionHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/subscribe/history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDSubscriptionHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/subscribe/history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetOKUSDRedemptionHistory returns the account's OKUSD redemptions, newest first; OKX returns standard redemptions
@@ -112,10 +97,7 @@ func (e *Exchange) GetOKUSDRedemptionHistory(ctx context.Context, arg *OKUSDRede
 		params.Set("type", arg.Type)
 	}
 	var resp []OKUSDRedemptionHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDRedemptionHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/redeem/history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDRedemptionHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/redeem/history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetOKUSDRewardsHistory returns the account's daily OKUSD yield distributions, newest first
@@ -128,10 +110,7 @@ func (e *Exchange) GetOKUSDRewardsHistory(ctx context.Context, arg *OKUSDHistory
 		return nil, err
 	}
 	var resp []OKUSDRewardsHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDRewardsHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/rewards/history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDRewardsHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/rewards/history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetOKUSDAPRHistory returns OKUSD's APR snapshots, newest first
@@ -144,10 +123,7 @@ func (e *Exchange) GetOKUSDAPRHistory(ctx context.Context, arg *OKUSDHistoryRequ
 		return nil, err
 	}
 	var resp []OKUSDAPRHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDAPRHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/rate/history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getOKUSDAPRHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/okusd/rate/history", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // validateOKUSDTransaction checks a subscription's or redemption's amount and client order ID against the formats OKX

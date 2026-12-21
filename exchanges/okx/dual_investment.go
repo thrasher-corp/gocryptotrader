@@ -18,10 +18,7 @@ import (
 // GetDualInvestmentCurrencyPairs returns the currency pairs dual investment products are offered on
 func (e *Exchange) GetDualInvestmentCurrencyPairs(ctx context.Context) ([]DualInvestmentCurrencyPairResponse, error) {
 	var resp []DualInvestmentCurrencyPairResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentCurrencyPairsEPL, http.MethodGet, "finance/sfp/dcd/currency-pair", nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentCurrencyPairsEPL, http.MethodGet, "finance/sfp/dcd/currency-pair", nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetDualInvestmentProducts returns the dual investment products of a currency pair and option type
@@ -43,10 +40,7 @@ func (e *Exchange) GetDualInvestmentProducts(ctx context.Context, arg *DualInves
 	params.Set("quoteCcy", arg.QuoteCurrency.String())
 	params.Set("optType", arg.OptionType)
 	var resp []DualInvestmentProductResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentProductsEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/products", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentProductsEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/products", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // RequestDualInvestmentQuote requests a quote for investing in a dual investment product, which expires at its
@@ -65,10 +59,7 @@ func (e *Exchange) RequestDualInvestmentQuote(ctx context.Context, arg *DualInve
 		return nil, fmt.Errorf("%w: notionalCcy", currency.ErrCurrencyCodeEmpty)
 	}
 	var resp *DualInvestmentQuoteResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, requestDualInvestmentQuoteEPL, http.MethodPost, "finance/sfp/dcd/quote", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, requestDualInvestmentQuoteEPL, http.MethodPost, "finance/sfp/dcd/quote", arg, &resp, request.AuthenticatedRequest)
 }
 
 // TradeDualInvestment places a dual investment order with an unexpired quote
@@ -77,10 +68,7 @@ func (e *Exchange) TradeDualInvestment(ctx context.Context, quoteID string) (*Du
 		return nil, fmt.Errorf("%w: quoteId", errMissingRequiredParameter)
 	}
 	var resp *DualInvestmentTradeResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, tradeDualInvestmentEPL, http.MethodPost, "finance/sfp/dcd/trade", &DualInvestmentTradeRequest{QuoteID: quoteID}, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, tradeDualInvestmentEPL, http.MethodPost, "finance/sfp/dcd/trade", &DualInvestmentTradeRequest{QuoteID: quoteID}, &resp, request.AuthenticatedRequest)
 }
 
 // RequestDualInvestmentRedeemQuote requests an early redemption quote for a live dual investment order, the first step
@@ -90,10 +78,7 @@ func (e *Exchange) RequestDualInvestmentRedeemQuote(ctx context.Context, orderID
 		return nil, order.ErrOrderIDNotSet
 	}
 	var resp *DualInvestmentRedeemQuoteResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, requestDualInvestmentRedeemQuoteEPL, http.MethodPost, "finance/sfp/dcd/redeem-quote", &DualInvestmentRedeemQuoteRequest{OrderID: orderID}, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, requestDualInvestmentRedeemQuoteEPL, http.MethodPost, "finance/sfp/dcd/redeem-quote", &DualInvestmentRedeemQuoteRequest{OrderID: orderID}, &resp, request.AuthenticatedRequest)
 }
 
 // RedeemDualInvestment redeems a dual investment order early with an unexpired redeem quote, the second step of an early
@@ -109,10 +94,7 @@ func (e *Exchange) RedeemDualInvestment(ctx context.Context, arg *DualInvestment
 		return nil, fmt.Errorf("%w: quoteId", errMissingRequiredParameter)
 	}
 	var resp *DualInvestmentRedeemResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, redeemDualInvestmentEPL, http.MethodPost, "finance/sfp/dcd/redeem", arg, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, redeemDualInvestmentEPL, http.MethodPost, "finance/sfp/dcd/redeem", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetDualInvestmentOrderState returns a dual investment order's state
@@ -123,10 +105,7 @@ func (e *Exchange) GetDualInvestmentOrderState(ctx context.Context, orderID stri
 	params := url.Values{}
 	params.Set("ordId", orderID)
 	var resp *DualInvestmentOrderStateResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentOrderStateEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/order-status", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentOrderStateEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/order-status", params), nil, &resp, request.AuthenticatedRequest)
 }
 
 // GetDualInvestmentOrderHistory returns the account's dual investment orders; OKX ignores the other filters when an
@@ -167,8 +146,5 @@ func (e *Exchange) GetDualInvestmentOrderHistory(ctx context.Context, arg *DualI
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
 	var resp []DualInvestmentOrderHistoryResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentOrderHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/order-history", params), nil, &resp, request.AuthenticatedRequest); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getDualInvestmentOrderHistoryEPL, http.MethodGet, common.EncodeURLValues("finance/sfp/dcd/order-history", params), nil, &resp, request.AuthenticatedRequest)
 }
