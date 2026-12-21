@@ -244,10 +244,7 @@ func (e *Exchange) getAddressBook(ctx context.Context, arg *GetAddressBookReques
 		return nil, err
 	}
 	var resp []AddressBookEntryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_address_book", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_address_book", arg, &resp)
 }
 
 // GetCoinbaseTransferNetworkID returns the account's Coinbase Transfer Network ID, which a sending party adds as a

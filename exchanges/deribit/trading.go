@@ -338,10 +338,7 @@ func (e *Exchange) getMarketMakerProtectionConfig(ctx context.Context, arg *Mark
 		return nil, err
 	}
 	var resp []MarketMakerProtectionConfigResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_mmp_config", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_mmp_config", arg, &resp)
 }
 
 // GetMarketMakerProtectionStatus returns the status of an index's triggered MMP group, or of every triggered group
@@ -355,10 +352,7 @@ func (e *Exchange) getMarketMakerProtectionStatus(ctx context.Context, arg *Mark
 		return nil, err
 	}
 	var resp []MarketMakerProtectionStatusResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_mmp_status", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_mmp_status", arg, &resp)
 }
 
 // GetOpenOrders returns the account's open orders in every currency, by instrument kind and order type
@@ -377,10 +371,7 @@ func (e *Exchange) getOpenOrders(ctx context.Context, arg *OpenOrdersRequest, ov
 		return nil, err
 	}
 	var resp []OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders", arg, &resp)
 }
 
 // GetOpenOrdersByCurrency returns the open orders of a currency's instruments, by instrument kind and order type
@@ -402,10 +393,7 @@ func (e *Exchange) getOpenOrdersByCurrency(ctx context.Context, arg *OpenOrdersB
 		return nil, err
 	}
 	var resp []OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders_by_currency", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders_by_currency", arg, &resp)
 }
 
 // GetOpenOrdersByInstrument returns the open orders of an instrument, by order type
@@ -424,10 +412,7 @@ func (e *Exchange) getOpenOrdersByInstrument(ctx context.Context, arg *OpenOrder
 		return nil, err
 	}
 	var resp []OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders_by_instrument", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_open_orders_by_instrument", arg, &resp)
 }
 
 // GetOpenOrdersByLabel returns the open orders with a label in a currency's instruments
@@ -447,10 +432,7 @@ func (e *Exchange) getOrdersByLabel(ctx context.Context, method string, arg *Ord
 		return nil, errLabelRequired
 	}
 	var resp []OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, method, arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, method, arg, &resp)
 }
 
 // GetOrderHistoryByCurrency returns a page of the order history of a currency's instruments; recent orders are kept for
@@ -511,10 +493,7 @@ func (e *Exchange) getOrderMarginByIDs(ctx context.Context, orderIDs []string, o
 		}
 	}
 	var resp []OrderMarginResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_margin_by_ids", &OrderMarginByIDsRequest{IDs: orderIDs}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_margin_by_ids", &OrderMarginByIDsRequest{IDs: orderIDs}, &resp)
 }
 
 // GetOrderState returns an order that is open or closed within the last 30 minutes; for a quote's order, Amount is
@@ -746,10 +725,7 @@ func (e *Exchange) getUserTradesByOrder(ctx context.Context, arg *UserTradesByOr
 		return nil, err
 	}
 	var resp []UserTradeResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_order", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_order", arg, &resp)
 }
 
 // MovePositions moves positions between subaccounts with trades at the given prices or the positions' average prices,
@@ -764,10 +740,7 @@ func (e *Exchange) movePositions(ctx context.Context, arg *MovePositionsRequest,
 		return nil, err
 	}
 	var resp positionMoveTrades
-	if err := e.sendRequest(ctx, overWebsocket, movePositionsEPL, "private/move_positions", arg, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, movePositionsEPL, "private/move_positions", arg, &resp)
 }
 
 // ResetMarketMakerProtection resets an index's triggered MMP group, so quoting resumes before its frozen time ends, or
@@ -824,10 +797,7 @@ func (e *Exchange) setMarketMakerProtectionConfig(ctx context.Context, arg *SetM
 		FrozenTime:                            uint64(arg.FrozenTime.Seconds()),
 	}
 	var resp marketMakerProtectionConfigs
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_mmp_config", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_mmp_config", params, &resp)
 }
 
 // validate checks an order request carries an instrument, a size and documented enum values, and that a trigger order

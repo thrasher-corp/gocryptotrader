@@ -41,7 +41,9 @@ const (
 	// canManipulateRealOrders lets live tests with credentials change the account they act for, such as placing and
 	// cancelling orders priced away from the market, cancelling every open order or quote in a cancel-all's scope,
 	// creating a deposit address, resetting market maker protection and returning a setting nothing reads back to
-	// Deribit's default
+	// Deribit's default. The tests cancelling and editing an order name order ID 1, or the label liveForeignName, assumed
+	// unused, expecting Deribit to find no order, and could cancel or edit an open order of the account's with that ID or
+	// label
 	canManipulateRealOrders = false
 	// liveForeignID is 2^62, millions of times the largest ID in Deribit's API reference, chosen so that a live case
 	// naming it names no user, member, transfer, withdrawal, Block RFQ, quote or announcement that exists
@@ -59,7 +61,8 @@ const (
 var e *Exchange
 
 // liveForeignName is a name of the test run's own, from its start time, for a live case to name a block trade nonce,
-// counterparty signature, quote set or MMP group that no account should hold, so that Deribit refuses it
+// counterparty signature, quote set, MMP group or order label that no account should hold, so that Deribit refuses it or
+// finds nothing by it
 var liveForeignName = "gct-live-test-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // testExchangeConfig is Deribit's configuration from testdata/configtest.json, loaded once; testexch.Setup loads every
@@ -384,6 +387,52 @@ func requireRefusedOnMerits(t *testing.T, err error, method string, foreignParam
 		}
 	}
 	requireAnsweredOnMerits(t, err, method)
+}
+
+// orderNotFoundReply is Deribit's refusal of a request naming an order that no ID or label finds, as the complete error
+// code table in its documentation gives it, with which the mock build's stand-ins answer the cases naming order ID 1 or
+// the label liveForeignName
+const orderNotFoundReply = `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
+
+// newRequestListingExchange returns ex, a stand-in answering each REST request with answer's reply for its method and
+// params, and sent, which lists the method and params of each request ex received, in order
+func newRequestListingExchange(t *testing.T, answer func(method string, params json.RawMessage) string) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []string
+	ex = newWrapperServerExchange(t, func(method string, params json.RawMessage) string {
+		mu.Lock()
+		requests = append(requests, method+" "+string(params))
+		mu.Unlock()
+		return answer(method, params)
+	})
+	return ex, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
+}
+
+// newUnknownOrderExchange returns ex, through which a case naming an order Deribit does not know sends its requests: e,
+// which reaches Deribit in the live build, or in the mock build a stand-in answering each REST request with answer's
+// reply for its method. sent lists the method and params of each request the stand-in received, in order, and nothing
+// in the live build
+func newUnknownOrderExchange(t *testing.T, answer func(method string) string) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	if !mockTests {
+		return e, func() []string { return nil }
+	}
+	return newRequestListingExchange(t, func(method string, _ json.RawMessage) string { return answer(method) })
+}
+
+// requireOrderNotFound fails a case naming an order no order of the account's has, by ID or label, unless Deribit
+// refused it with order_not_found, the code the complete error code table in its documentation gives for such an order;
+// the code has not been checked against Deribit itself
+func requireOrderNotFound(t *testing.T, err error, method string) {
+	t.Helper()
+	var apiErr *APIError
+	require.ErrorAsf(t, err, &apiErr, "%s must return Deribit's refusal", method)
+	require.Equalf(t, int64(errorCodeOrderNotFound), apiErr.Code, "%s must refuse the order it names as not found: %s", method, apiErr)
 }
 
 // invalidParamsData is the data of Deribit's invalid params error, which names the parameter at fault

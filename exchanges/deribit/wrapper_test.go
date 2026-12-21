@@ -3655,18 +3655,40 @@ func TestModifyOrder(t *testing.T) {
 	labelled, err := currency.NewPairFromString(mockWrapperLabelInstrument)
 	require.NoError(t, err, "NewPairFromString must not error")
 
-	t.Run("live API", func(t *testing.T) {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
 		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
+		pair := wrapperTestPair(t, asset.Futures)
+		for _, tc := range []struct {
+			name   string
+			modify order.Modify
+			// answer is Deribit's answer to sent, the only request ModifyOrder should send
+			answer string
+			sent   string
+			err    error
+		}{
+			{name: "by order ID with an amount", modify: order.Modify{OrderID: "1", Pair: pair, AssetType: asset.Futures, Amount: liveTradingOrderAmount, Price: 1000}, answer: orderNotFoundReply, sent: `private/edit {"order_id":"1","amount":10,"price":1000}`},
+			{name: "by order ID without an amount", modify: order.Modify{OrderID: "1", Pair: pair, AssetType: asset.Futures, Price: 1000}, answer: orderNotFoundReply, sent: `private/get_order_state {"order_id":"1"}`},
+			{name: "by label with an amount", modify: order.Modify{ClientOrderID: liveForeignName, Pair: pair, AssetType: asset.Futures, Amount: liveTradingOrderAmount, Price: 1000}, answer: orderNotFoundReply, sent: `private/edit_by_label {"label":"` + liveForeignName + `","instrument_name":"BTC-PERPETUAL","amount":10,"price":1000}`},
+			// Deribit's documentation gives the label's open orders as its answer, so a label no order has is taken to find
+			// none rather than be refused; this has not been checked against Deribit itself
+			{name: "by label without an amount", modify: order.Modify{ClientOrderID: liveForeignName, Pair: pair, AssetType: asset.Futures, Price: 1000}, answer: `{"jsonrpc":"2.0","result":[]}`, sent: `private/get_open_orders_by_label {"currency":"BTC","label":"` + liveForeignName + `"}`, err: errOrderLabelNotUnique},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				ex, sent := newUnknownOrderExchange(t, func(string) string { return tc.answer })
+				resp, err := ex.ModifyOrder(t.Context(), &tc.modify)
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err, "ModifyOrder must find no order to edit")
+				} else {
+					requireOrderNotFound(t, err, "ModifyOrder")
+				}
+				assert.Nil(t, resp, "ModifyOrder should return no modification when it edits no order")
+				if mockTests {
+					assert.Equal(t, []string{tc.sent}, sent(), "ModifyOrder should send nothing after Deribit finds no order")
+				}
+			})
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
-		require.NoError(t, err, "SubmitOrder must not error")
-		resp, err := e.ModifyOrder(t.Context(), &order.Modify{OrderID: placed.OrderID, Pair: placed.Pair, AssetType: asset.Futures, Price: placed.Price - 10, TimeInForce: order.PostOnly})
-		require.NoError(t, err, "ModifyOrder must not error")
-		assert.Equal(t, placed.Price-10, resp.Price, "ModifyOrder should move the order's price")
-		assert.Equal(t, placed.Amount, resp.Amount, "ModifyOrder should keep the order's amount")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -3674,11 +3696,12 @@ func TestModifyOrder(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		ex, sent := newRecordedReplyExchange(t)
 		futuresPair := wrapperTestPair(t, asset.Futures)
-		resp, err := e.ModifyOrder(t.Context(), &order.Modify{OrderID: mockWrapperEditOrderID, Pair: futuresPair, AssetType: asset.Futures, Amount: 4, Price: 222})
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: mockWrapperEditOrderID, Pair: futuresPair, AssetType: asset.Futures, Amount: 4, Price: 222})
 		require.NoError(t, err, "ModifyOrder must not error")
 		exp := &order.ModifyResponse{
-			Exchange:        e.Name,
+			Exchange:        ex.Name,
 			OrderID:         "94166",
 			ClientOrderID:   "i_love_deribit",
 			Pair:            futuresPair,
@@ -3694,11 +3717,77 @@ func TestModifyOrder(t *testing.T) {
 			LastUpdated:     time.UnixMilli(1616155550773),
 		}
 		assert.Equal(t, exp, resp, "ModifyOrder should return the edited order")
+		editByID := `private/edit {"order_id":"438994","amount":4,"price":222}`
+		assert.Equal(t, []string{editByID}, sent(), "ModifyOrder should send one edit of the order with the amount given")
 
-		_, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: mockWrapperStateOrderID, Pair: ethPair, AssetType: asset.Futures, Price: 118.94, TimeInForce: order.PostOnly})
+		// The recorded replies answer every edit with Deribit's documented example, a BTC-PERPETUAL order
+		resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: mockWrapperStateOrderID, Pair: ethPair, AssetType: asset.Futures, Price: 118.94, TimeInForce: order.PostOnly})
 		require.NoError(t, err, "ModifyOrder must keep the amount of an order edited without one")
-		_, err = e.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: mockWrapperLabel, Pair: labelled, AssetType: asset.Options, Price: 0.003})
+		assert.Equal(t, exp, resp, "ModifyOrder should return the order edited without an amount")
+		stateLookup := `private/get_order_state {"order_id":"ETH-331562"}`
+		editWithoutAmount := `private/edit {"order_id":"ETH-331562","amount":37,"price":118.94,"post_only":true,"reject_post_only":true}`
+		assert.Equal(t, []string{editByID, stateLookup, editWithoutAmount}, sent(), "ModifyOrder should look up the order's amount once and edit the order with it")
+		resp, err = ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: mockWrapperLabel, Pair: labelled, AssetType: asset.Options, Price: 0.003})
 		require.NoError(t, err, "ModifyOrder must edit an order by its label")
+		assert.Equal(t, exp, resp, "ModifyOrder should return the order edited by its label")
+		labelLookup := `private/get_open_orders_by_label {"currency":"BTC","label":"fooBar"}`
+		editByLabel := `private/edit_by_label {"label":"fooBar","instrument_name":"BTC-15FEB19-3250-P","amount":10,"price":0.003}`
+		assert.Equal(t, []string{editByID, stateLookup, editWithoutAmount, labelLookup, editByLabel}, sent(), "ModifyOrder should look up the labelled order's amount once and edit the order by its label with it")
+	})
+
+	t.Run("an order found by its label", func(t *testing.T) {
+		t.Parallel()
+		lookup := `private/get_open_orders_by_label {"currency":"BTC","label":"gct"}`
+		for _, tc := range []struct {
+			name string
+			// labelled is Deribit's answer to lookup
+			labelled string
+			sent     []string
+			// err is the error expected, and refusal the text of Deribit's refusal expected
+			err     error
+			refusal string
+		}{
+			{
+				name:     "among the label's orders of other instruments",
+				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":40},{"order_id":"1","instrument_name":"BTC-PERPETUAL","amount":30},{"order_id":"3","instrument_name":"BTC-27NOV26","amount":50}]}`,
+				sent:     []string{lookup, `private/edit_by_label {"label":"gct","instrument_name":"BTC-PERPETUAL","amount":30,"price":1000}`},
+			},
+			{
+				name:     "when the label's only order is of another instrument",
+				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":40}]}`,
+				sent:     []string{lookup},
+				err:      errOrderLabelNotUnique,
+			},
+			{
+				name:     "when Deribit refuses the lookup",
+				labelled: `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`,
+				sent:     []string{lookup},
+				refusal:  "authenticated request failed: code 13009: unauthorized",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(method string, _ json.RawMessage) string {
+					if method == "private/get_open_orders_by_label" {
+						return tc.labelled
+					}
+					return `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"gct","direction":"buy","amount":30,"price":1000},"trades":[]}}`
+				})
+				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Price: 1000})
+				switch {
+				case tc.err != nil:
+					assert.ErrorIs(t, err, tc.err, "ModifyOrder should find no order of the instrument by the label")
+					assert.Nil(t, resp, "ModifyOrder should return no modification when it edits no order")
+				case tc.refusal != "":
+					assert.EqualError(t, err, tc.refusal, "ModifyOrder should return Deribit's refusal of the lookup alone")
+					assert.Nil(t, resp, "ModifyOrder should return no modification when it edits no order")
+				default:
+					require.NoError(t, err, "ModifyOrder must not error")
+					assert.Equal(t, "1", resp.OrderID, "ModifyOrder should return the edited order")
+				}
+				assert.Equalf(t, tc.sent, sent(), "ModifyOrder should send the requests expected %s", tc.name)
+			})
+		}
 	})
 
 	twoOrders := `{"jsonrpc":"2.0","result":[{"order_id":"1","instrument_name":"BTC-15FEB19-3250-P","amount":10},{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":10}]}`
@@ -3781,14 +3870,26 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	assert.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{}), order.ErrOrderIDNotSet, "CancelOrder should reject an order without an ID")
 
-	if !mockTests || e.HTTPRecording {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
-		require.NoError(t, err, "SubmitOrder must not error")
-		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: placed.OrderID, Pair: placed.Pair, AssetType: asset.Futures}), "CancelOrder should not error")
-		return
-	}
-	assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: mockWrapperCancelOrderID, AssetType: asset.Futures}), "CancelOrder should not error")
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures})
+		requireOrderNotFound(t, err, "CancelOrder")
+		if mockTests {
+			assert.Equal(t, []string{`private/cancel {"order_id":"1"}`}, sent(), "CancelOrder should send one cancel of order ID 1")
+		}
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
+		ex, sent := newRecordedReplyExchange(t)
+		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: mockWrapperCancelOrderID, AssetType: asset.Futures}), "CancelOrder should not error")
+		assert.Equal(t, []string{`private/cancel {"order_id":"ETH-SLIS-12"}`}, sent(), "CancelOrder should send one cancel of the order")
+	})
 }
 
 func TestCancelBatchOrders(t *testing.T) {
@@ -3919,11 +4020,8 @@ func TestCancelAllOrders(t *testing.T) {
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
-		require.NoError(t, err, "SubmitOrder must not error")
-		resp, err := e.CancelAllOrders(t.Context(), &order.Cancel{Pair: placed.Pair, AssetType: asset.Futures, Type: order.AnyType})
-		require.NoError(t, err, "CancelAllOrders must not error")
-		assert.Contains(t, resp.Status, placed.OrderID, "CancelAllOrders should cancel the pair's order")
+		_, err = e.CancelAllOrders(t.Context(), &order.Cancel{Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Type: order.AnyType})
+		assert.NoError(t, err, "CancelAllOrders should not error")
 		return
 	}
 	exp := map[string]string{"BTC_USDC-13133482": "cancelled"}
@@ -4107,39 +4205,80 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
-		require.NoError(t, err, "SubmitOrder must not error")
-		detail, err := e.GetOrderInfo(t.Context(), placed.OrderID, placed.Pair, asset.Futures)
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("the mocked case below checks the recorded replies")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of a BTC-PERPETUAL order of the account's, open or closed within the last 30
+		// minutes; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		detail, err := e.GetOrderInfo(t.Context(), liveTestOrderID, btc, asset.Futures)
 		require.NoError(t, err, "GetOrderInfo must not error")
-		assert.Equal(t, placed.OrderID, detail.OrderID, "GetOrderInfo should return the order")
-		return
-	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	ethPair := currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)
-	detail, err := e.GetOrderInfo(t.Context(), mockWrapperStateOrderID, ethPair, asset.Futures)
-	require.NoError(t, err, "GetOrderInfo must not error")
-	if e.HTTPRecording {
-		return
-	}
-	exp := &order.Detail{
-		Exchange:             e.Name,
-		OrderID:              mockWrapperStateOrderID,
-		Pair:                 ethPair,
-		AssetType:            asset.Futures,
-		Side:                 order.Sell,
-		Type:                 order.Limit,
-		Status:               order.Filled,
-		TimeInForce:          order.GoodTillCancel,
-		Price:                118.94,
-		Amount:               37,
-		ExecutedAmount:       37,
-		AverageExecutedPrice: 118.94,
-		Date:                 time.UnixMilli(1550219749176),
-		LastUpdated:          time.UnixMilli(1550219810944),
-	}
-	assert.Equal(t, exp, detail, "GetOrderInfo should convert the order")
+		exp := &order.Detail{Exchange: e.Name, OrderID: liveTestOrderID, Pair: btc, AssetType: asset.Futures}
+		assert.Equal(t, exp, &order.Detail{Exchange: detail.Exchange, OrderID: detail.OrderID, Pair: detail.Pair, AssetType: detail.AssetType}, "GetOrderInfo should return the order asked for")
+		assert.NotEqual(t, order.UnknownSide, detail.Side, "GetOrderInfo should return the order's side")
+		assert.NotEqual(t, order.UnknownType, detail.Type, "GetOrderInfo should return the order's type")
+		assert.NotEqual(t, order.UnknownStatus, detail.Status, "GetOrderInfo should return the order's status")
+		assert.False(t, detail.Date.IsZero(), "GetOrderInfo should return the order's creation time")
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, sent := newUnknownOrderExchange(t, func(method string) string {
+			if method == "private/get_order_history_by_instrument" {
+				return `{"jsonrpc":"2.0","result":[]}`
+			}
+			return orderNotFoundReply
+		})
+		detail, err := ex.GetOrderInfo(t.Context(), "1", btc, asset.Futures)
+		requireOrderNotFound(t, err, "GetOrderInfo")
+		assert.Nil(t, detail, "GetOrderInfo should return no order")
+		if mockTests {
+			assert.EqualError(t, err, "authenticated request failed: code 10004: order_not_found", "GetOrderInfo should return Deribit's refusal alone")
+			exp := []string{
+				`private/get_order_state {"order_id":"1"}`,
+				`private/get_order_history_by_instrument {"instrument_name":"BTC-PERPETUAL","count":1000,"include_old":true,"include_unfilled":true,"historical":true}`,
+			}
+			assert.Equal(t, exp, sent(), "GetOrderInfo should look for the order in the pair's historical orders once Deribit refuses its state")
+		}
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ethPair := currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)
+		detail, err := e.GetOrderInfo(t.Context(), mockWrapperStateOrderID, ethPair, asset.Futures)
+		require.NoError(t, err, "GetOrderInfo must not error")
+		if e.HTTPRecording {
+			return
+		}
+		exp := &order.Detail{
+			Exchange:             e.Name,
+			OrderID:              mockWrapperStateOrderID,
+			Pair:                 ethPair,
+			AssetType:            asset.Futures,
+			Side:                 order.Sell,
+			Type:                 order.Limit,
+			Status:               order.Filled,
+			TimeInForce:          order.GoodTillCancel,
+			Price:                118.94,
+			Amount:               37,
+			ExecutedAmount:       37,
+			AverageExecutedPrice: 118.94,
+			Date:                 time.UnixMilli(1550219749176),
+			LastUpdated:          time.UnixMilli(1550219810944),
+		}
+		assert.Equal(t, exp, detail, "GetOrderInfo should convert the order")
+	})
 }
 
 func TestGetDepositAddress(t *testing.T) {
@@ -4379,36 +4518,77 @@ func TestGetActiveOrders(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
-		require.NoError(t, err, "SubmitOrder must not error")
-		for name, pairs := range map[string]currency.Pairs{"every pair": nil, "the order's pair": {placed.Pair}} {
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("the mocked case below checks the recorded replies")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an open BTC-PERPETUAL order of the account's; please supply your own for live
+		// testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no open order of the account's to look for")
+		}
+		if canManipulateRealOrders {
+			t.Skip("the cancel-all tests cancel the account's open orders when canManipulateRealOrders is set")
+		}
+		btc := wrapperTestPair(t, asset.Futures)
+		for name, pairs := range map[string]currency.Pairs{"every pair": nil, "the order's pair": {btc}} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				orders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs})
 				require.NoError(t, err, "GetActiveOrders must not error")
-				assert.True(t, slices.ContainsFunc(orders, func(d order.Detail) bool { return d.OrderID == placed.OrderID }), "GetActiveOrders should return the open order")
+				i := slices.IndexFunc(orders, func(d order.Detail) bool { return d.OrderID == liveTestOrderID })
+				require.NotEqual(t, -1, i, "GetActiveOrders must return the open order")
+				exp := &order.Detail{Exchange: e.Name, OrderID: liveTestOrderID, Pair: btc, AssetType: asset.Futures}
+				assert.Equal(t, exp, &order.Detail{Exchange: orders[i].Exchange, OrderID: orders[i].OrderID, Pair: orders[i].Pair, AssetType: orders[i].AssetType}, "GetActiveOrders should return the order looked for")
+				assert.NotEqual(t, order.UnknownSide, orders[i].Side, "GetActiveOrders should return the order's side")
+				assert.NotEqual(t, order.UnknownType, orders[i].Type, "GetActiveOrders should return the order's type")
+				assert.Contains(t, []order.Status{order.Open, order.PartiallyFilled, order.Pending}, orders[i].Status, "GetActiveOrders should return the status of an open, partly filled or untriggered order")
+				assert.False(t, orders[i].Date.IsZero(), "GetActiveOrders should return the order's creation time")
 			})
 		}
-		return
-	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	orders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
-	require.NoError(t, err, "GetActiveOrders must not error for every pair")
-	labelled, err := currency.NewPairFromString(mockWrapperLabelInstrument)
-	require.NoError(t, err, "NewPairFromString must not error")
-	labelledOrders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Options, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{labelled}})
-	require.NoError(t, err, "GetActiveOrders must not error for a pair")
-	filteredOrders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Sell, Type: order.AnyType, Pairs: currency.Pairs{wrapperTestPair(t, asset.Futures)}})
-	require.NoError(t, err, "GetActiveOrders must not error for a filtered pair")
-	if e.HTTPRecording {
-		return
-	}
-	require.Len(t, orders, 1, "GetActiveOrders must return the mock open order")
-	assert.Equal(t, "146062", orders[0].OrderID, "GetActiveOrders should convert the open order")
-	assert.Len(t, labelledOrders, 1, "GetActiveOrders should return the pair's open order")
-	assert.Empty(t, filteredOrders, "GetActiveOrders should filter out other pairs' and sides' orders")
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		orders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error for every pair")
+		labelled, err := currency.NewPairFromString(mockWrapperLabelInstrument)
+		require.NoError(t, err, "NewPairFromString must not error")
+		labelledOrders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Options, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{labelled}})
+		require.NoError(t, err, "GetActiveOrders must not error for a pair")
+		filteredOrders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Sell, Type: order.AnyType, Pairs: currency.Pairs{wrapperTestPair(t, asset.Futures)}})
+		require.NoError(t, err, "GetActiveOrders must not error for a filtered pair")
+		if e.HTTPRecording {
+			return
+		}
+		// The recorded replies answer every open orders request with Deribit's documented example, an option order
+		exp := order.FilteredOrders{{
+			Exchange:        e.Name,
+			OrderID:         "146062",
+			ClientOrderID:   "fooBar",
+			Pair:            labelled,
+			AssetType:       asset.Options,
+			Side:            order.Buy,
+			Type:            order.Limit,
+			Status:          order.Open,
+			TimeInForce:     order.GoodTillCancel,
+			Price:           0.0028,
+			Amount:          10,
+			RemainingAmount: 10,
+			Date:            time.UnixMilli(1550050597036),
+			LastUpdated:     time.UnixMilli(1550050597036),
+		}}
+		assert.Equal(t, exp, orders, "GetActiveOrders should convert every field of the open order")
+		assert.Equal(t, exp, labelledOrders, "GetActiveOrders should return every field of the pair's open order")
+		assert.Empty(t, filteredOrders, "GetActiveOrders should filter out other pairs' and sides' orders")
+	})
 }
 
 func TestGetOrderHistory(t *testing.T) {

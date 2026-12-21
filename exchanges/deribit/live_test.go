@@ -154,6 +154,13 @@ func (*websocketVenue) connectionCount() int { return 0 }
 
 func (*websocketVenue) requestCount() int { return 0 }
 
+// newRecordedReplyExchange skips the test, as the recorded replies are checked in mock mode
+func newRecordedReplyExchange(t *testing.T) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	t.Skip("the recorded replies are checked in mock mode")
+	return nil, nil
+}
+
 // startWebsocketVenue skips the test, as the live tests share Deribit's websocket rather than a mock of it
 func startWebsocketVenue(t *testing.T) (string, *websocketVenue) {
 	t.Helper()

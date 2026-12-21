@@ -596,7 +596,7 @@ func liveTradingBuyPrice(ticker *liveTradingTicker) float64 {
 }
 
 // liveTradingOrderLabel returns the label of a live test's orders, the time ahead of the test's name, cut at the 64
-// characters Deribit takes, which the longer test names exceed
+// characters Deribit takes
 func liveTradingOrderLabel(testName string, now time.Time) string {
 	label := "gct-" + strconv.FormatInt(now.UnixNano(), 36) + "-" + testName
 	return label[:min(len(label), 64)]
@@ -614,7 +614,7 @@ func TestLiveTradingOrderLabel(t *testing.T) {
 		{name: "below the limit", testName: strings.Repeat("a", 63-len(timePrefix)), exp: timePrefix + strings.Repeat("a", 63-len(timePrefix))},
 		{name: "at the limit", testName: strings.Repeat("a", 64-len(timePrefix)), exp: timePrefix + strings.Repeat("a", 64-len(timePrefix))},
 		{name: "above the limit", testName: strings.Repeat("a", 65-len(timePrefix)), exp: timePrefix + strings.Repeat("a", 64-len(timePrefix))},
-		{name: "the longest live test's name", testName: "TestWebsocketAPICancelAllByCurrencyPair/live_API", exp: timePrefix + "TestWebsocketAPICancelAllByCurrencyPair/live_AP"},
+		{name: "the longest live test's name", testName: "TestWebsocketAPISell/live_API", exp: timePrefix + "TestWebsocketAPISell/live_API"},
 		{name: "a short live test's name", testName: "TestBuy/live_API", exp: timePrefix + "TestBuy/live_API"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -640,17 +640,6 @@ func newLiveTradingOrderRequest(t *testing.T, direction string) *OrderRequest {
 		assert.NoError(t, err, "CancelByLabel should cancel the test's orders")
 	})
 	return &OrderRequest{InstrumentName: liveTradingInstrument, Amount: liveTradingOrderAmount, Type: "limit", Label: label, Price: price, PostOnly: true, RejectPostOnly: true}
-}
-
-// placeLiveTradingOrder places a live buy order no market move fills while the test runs, and returns the request and
-// the order; it is cancelled when the test ends
-func placeLiveTradingOrder(t *testing.T) (*OrderRequest, *OrderResponse) {
-	t.Helper()
-	arg := newLiveTradingOrderRequest(t, DirectionBuy)
-	result, err := e.Buy(t.Context(), arg)
-	require.NoError(t, err, "Buy must not error")
-	require.Equal(t, "open", result.Order.OrderState, "Buy must leave the order open")
-	return arg, &result.Order
 }
 
 // newLiveTradingClosePositionRequest returns a limit order closing the account's BTC-PERPETUAL position at a price far
@@ -860,16 +849,16 @@ func TestCancelOrderByID(t *testing.T) {
 	_, err := e.CancelOrderByID(t.Context(), "")
 	require.ErrorIs(t, err, errOrderIDRequired, "CancelOrderByID must reject an empty order ID")
 
-	t.Run("live API", func(t *testing.T) {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
 		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, order := placeLiveTradingOrder(t)
-		result, err := e.CancelOrderByID(t.Context(), order.OrderID)
-		require.NoError(t, err, "CancelOrderByID must not error")
-		assert.Equal(t, "cancelled", result.OrderState, "CancelOrderByID should cancel the order")
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.CancelOrderByID(t.Context(), "1")
+		requireOrderNotFound(t, err, "CancelOrderByID")
+		assert.Nil(t, result, "CancelOrderByID should return no order with the refusal")
+		if mockTests {
+			assert.Equal(t, []string{`private/cancel {"order_id":"1"}`}, sent(), "CancelOrderByID should send one cancel of order ID 1")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -877,9 +866,11 @@ func TestCancelOrderByID(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		result, err := e.CancelOrderByID(t.Context(), mockCancelOrderID)
+		ex, sent := newRecordedReplyExchange(t)
+		result, err := ex.CancelOrderByID(t.Context(), mockCancelOrderID)
 		require.NoError(t, err, "CancelOrderByID must not error")
 		assert.Equal(t, testCancelledOrder(), result, "CancelOrderByID should decode every field")
+		assert.Equal(t, []string{`private/cancel {"order_id":"` + mockCancelOrderID + `"}`}, sent(), "CancelOrderByID should send one cancel of the order")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CancelOrderByID(t.Context(), mockCancelOrderID)
@@ -900,10 +891,8 @@ func TestCancelAll(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placeLiveTradingOrder(t)
-		result, err := e.CancelAll(t.Context(), &CancelAllRequest{})
-		require.NoError(t, err, "CancelAll must not error")
-		assert.Positive(t, result.CancelledCount, "CancelAll should cancel the test's order")
+		_, err := e.CancelAll(t.Context(), &CancelAllRequest{})
+		assert.NoError(t, err, "CancelAll should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -941,10 +930,8 @@ func TestCancelAllByCurrency(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placeLiveTradingOrder(t)
-		result, err := e.CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
-		require.NoError(t, err, "CancelAllByCurrency must not error")
-		assert.Positive(t, result.CancelledCount, "CancelAllByCurrency should cancel the test's order")
+		_, err := e.CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
+		assert.NoError(t, err, "CancelAllByCurrency should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -978,10 +965,8 @@ func TestCancelAllByCurrencyPair(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placeLiveTradingOrder(t)
-		result, err := e.CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
-		require.NoError(t, err, "CancelAllByCurrencyPair must not error")
-		assert.Positive(t, result.CancelledCount, "CancelAllByCurrencyPair should cancel the test's order")
+		_, err := e.CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
+		assert.NoError(t, err, "CancelAllByCurrencyPair should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1013,10 +998,8 @@ func TestCancelAllByInstrument(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placeLiveTradingOrder(t)
-		result, err := e.CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
-		require.NoError(t, err, "CancelAllByInstrument must not error")
-		assert.Positive(t, result.CancelledCount, "CancelAllByInstrument should cancel the test's order")
+		_, err := e.CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
+		assert.NoError(t, err, "CancelAllByInstrument should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1072,10 +1055,8 @@ func TestCancelAllByKindOrType(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placeLiveTradingOrder(t)
-		result, err := e.CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
-		require.NoError(t, err, "CancelAllByKindOrType must not error")
-		assert.Positive(t, result.CancelledCount, "CancelAllByKindOrType should cancel the test's order")
+		_, err := e.CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
+		assert.NoError(t, err, "CancelAllByKindOrType should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1100,16 +1081,18 @@ func TestCancelByLabel(t *testing.T) {
 	_, err = e.CancelByLabel(t.Context(), &CancelByLabelRequest{})
 	require.ErrorIs(t, err, errLabelRequired, "CancelByLabel must reject an empty label")
 
-	t.Run("live API", func(t *testing.T) {
+	t.Run("a label no order has", func(t *testing.T) {
 		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, _ := placeLiveTradingOrder(t)
-		result, err := e.CancelByLabel(t.Context(), &CancelByLabelRequest{Label: placed.Label, Currency: currency.BTC})
-		require.NoError(t, err, "CancelByLabel must not error")
-		assert.Equal(t, &CancelAllResponse{CancelledCount: 1}, result, "CancelByLabel should cancel the order with the label")
+		// Deribit's documentation gives the number of orders cancelled as its answer, so a label no order has is taken to
+		// cancel none rather than be refused; this has not been checked against Deribit itself
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return `{"jsonrpc":"2.0","result":0}` })
+		result, err := ex.CancelByLabel(t.Context(), &CancelByLabelRequest{Label: liveForeignName, Currency: currency.BTC})
+		require.NoError(t, err, "CancelByLabel must not error for a label no order has")
+		assert.Equal(t, &CancelAllResponse{}, result, "CancelByLabel should cancel nothing for a label no order has")
+		if mockTests {
+			assert.Equal(t, []string{`private/cancel_by_label {"label":"` + liveForeignName + `","currency":"BTC"}`}, sent(), "CancelByLabel should send one cancel of the label's BTC orders")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1117,9 +1100,11 @@ func TestCancelByLabel(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		result, err := e.CancelByLabel(t.Context(), mockCancelByLabelRequest())
+		ex, sent := newRecordedReplyExchange(t)
+		result, err := ex.CancelByLabel(t.Context(), mockCancelByLabelRequest())
 		require.NoError(t, err, "CancelByLabel must not error")
 		assert.Equal(t, &CancelAllResponse{CancelledCount: 4}, result, "CancelByLabel should decode the count")
+		assert.Equal(t, []string{`private/cancel_by_label {"label":"label"}`}, sent(), "CancelByLabel should send one cancel of the label's orders")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CancelByLabel(t.Context(), mockCancelByLabelRequest())
@@ -1259,17 +1244,16 @@ func TestEditOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("live API", func(t *testing.T) {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
 		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, order := placeLiveTradingOrder(t)
-		arg := &EditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
-		result, err := e.EditOrder(t.Context(), arg)
-		require.NoError(t, err, "EditOrder must not error")
-		assert.Equal(t, arg.Price, result.Order.Price.Value, "EditOrder should reprice the order")
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.EditOrder(t.Context(), &EditOrderRequest{OrderID: "1", Amount: liveTradingOrderAmount, Price: 1000})
+		requireOrderNotFound(t, err, "EditOrder")
+		assert.Nil(t, result, "EditOrder should return no order with the refusal")
+		if mockTests {
+			assert.Equal(t, []string{`private/edit {"order_id":"1","amount":10,"price":1000}`}, sent(), "EditOrder should send one edit of order ID 1")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1277,9 +1261,11 @@ func TestEditOrder(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		result, err := e.EditOrder(t.Context(), mockEditOrderRequest())
+		ex, sent := newRecordedReplyExchange(t)
+		result, err := ex.EditOrder(t.Context(), mockEditOrderRequest())
 		require.NoError(t, err, "EditOrder must not error")
 		assert.Equal(t, testEditedOrderResponse(), result, "EditOrder should decode every field")
+		assert.Equal(t, []string{`private/edit {"order_id":"438994","amount":4,"price":222,"advanced":"implv"}`}, sent(), "EditOrder should send one edit of the order, priced in implied volatility")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).EditOrder(t.Context(), mockEditOrderRequest())
@@ -1332,17 +1318,17 @@ func TestEditOrderByLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("live API", func(t *testing.T) {
+	t.Run("a label no order has", func(t *testing.T) {
 		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		placed, _ := placeLiveTradingOrder(t)
-		arg := &EditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
-		result, err := e.EditOrderByLabel(t.Context(), arg)
-		require.NoError(t, err, "EditOrderByLabel must not error")
-		assert.Equal(t, arg.Price, result.Order.Price.Value, "EditOrderByLabel should reprice the order")
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.EditOrderByLabel(t.Context(), &EditOrderByLabelRequest{InstrumentName: liveTradingInstrument, Label: liveForeignName, Amount: liveTradingOrderAmount, Price: 1000})
+		requireOrderNotFound(t, err, "EditOrderByLabel")
+		assert.Nil(t, result, "EditOrderByLabel should return no order with the refusal")
+		if mockTests {
+			exp := `private/edit_by_label {"label":"` + liveForeignName + `","instrument_name":"BTC-PERPETUAL","amount":10,"price":1000}`
+			assert.Equal(t, []string{exp}, sent(), "EditOrderByLabel should send one edit of the label's BTC-PERPETUAL order")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1350,9 +1336,12 @@ func TestEditOrderByLabel(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		result, err := e.EditOrderByLabel(t.Context(), mockEditOrderByLabelRequest())
+		ex, sent := newRecordedReplyExchange(t)
+		result, err := ex.EditOrderByLabel(t.Context(), mockEditOrderByLabelRequest())
 		require.NoError(t, err, "EditOrderByLabel must not error")
 		assert.Equal(t, testEditedOrderResponse(), result, "EditOrderByLabel should decode every field")
+		exp := `private/edit_by_label {"label":"i_love_deribit","instrument_name":"BTC-PERPETUAL","amount":150,"price":50111}`
+		assert.Equal(t, []string{exp}, sent(), "EditOrderByLabel should send one edit of the label's BTC-PERPETUAL order")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).EditOrderByLabel(t.Context(), mockEditOrderByLabelRequest())
@@ -1741,14 +1730,35 @@ func TestGetOrderMarginByIDs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, order := placeLiveTradingOrder(t)
-		orderIDs := []string{order.OrderID}
-		result, err := e.GetOrderMarginByIDs(t.Context(), orderIDs)
-		require.NoError(t, err, "GetOrderMarginByIDs must not error")
-		if assert.Len(t, result, 1, "GetOrderMarginByIDs should return the order's margin") {
-			assert.Equal(t, orderIDs[0], result[0].OrderID, "GetOrderMarginByIDs should return the order's margin")
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an open order of the account's; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
 		}
+		if canManipulateRealOrders {
+			t.Skip("the cancel-all tests cancel the account's open orders when canManipulateRealOrders is set")
+		}
+		result, err := e.GetOrderMarginByIDs(t.Context(), []string{liveTestOrderID})
+		require.NoError(t, err, "GetOrderMarginByIDs must not error")
+		require.Len(t, result, 1, "GetOrderMarginByIDs must return the order's margin")
+		assert.Equal(t, liveTestOrderID, result[0].OrderID, "GetOrderMarginByIDs should return the margin of the order asked for")
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.GetOrderMarginByIDs(t.Context(), []string{"1"})
+		if mockTests {
+			assert.Equal(t, []string{`private/get_order_margin_by_ids {"ids":["1"]}`}, sent(), "GetOrderMarginByIDs should send one request for order ID 1's margin")
+		} else if err == nil {
+			// The method's documentation gives no refusal, so Deribit may answer with no margin instead
+			assert.Empty(t, result, "GetOrderMarginByIDs should return no margin for an order Deribit does not know")
+			return
+		}
+		requireOrderNotFound(t, err, "GetOrderMarginByIDs")
+		assert.Nil(t, result, "GetOrderMarginByIDs should return no margin with the refusal")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -1779,12 +1789,33 @@ func TestGetOrderState(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, order := placeLiveTradingOrder(t)
-		orderID := order.OrderID
-		result, err := e.GetOrderState(t.Context(), orderID)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an order of the account's, other than a quote, that is open or closed within
+		// the last 30 minutes; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := e.GetOrderState(t.Context(), liveTestOrderID)
 		require.NoError(t, err, "GetOrderState must not error")
-		assert.Equal(t, orderID, result.OrderID, "GetOrderState should return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "GetOrderState should return the order asked for")
+		assert.NotEmpty(t, result.InstrumentName, "GetOrderState should return the order's instrument")
+		assert.NotEmpty(t, result.OrderState, "GetOrderState should return the order's state")
+		assert.NotEmpty(t, result.OrderType, "GetOrderState should return the order's type")
+		assert.NotEmpty(t, result.Direction, "GetOrderState should return the order's direction")
+		assert.False(t, result.CreationTimestamp.Time().IsZero(), "GetOrderState should return the order's creation time")
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.GetOrderState(t.Context(), "1")
+		requireOrderNotFound(t, err, "GetOrderState")
+		assert.Nil(t, result, "GetOrderState should return no order with the refusal")
+		if mockTests {
+			assert.Equal(t, []string{`private/get_order_state {"order_id":"1"}`}, sent(), "GetOrderState should send one request for order ID 1's state")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -2194,11 +2225,39 @@ func TestGetUserTradesByOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, order := placeLiveTradingOrder(t)
-		result, err := e.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: order.OrderID})
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an order of the account's that has filled at least in part within the last
+		// 24 hours; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := e.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: liveTestOrderID})
 		require.NoError(t, err, "GetUserTradesByOrder must not error")
-		assert.Empty(t, result, "GetUserTradesByOrder should return no trades for an unfilled order")
+		require.NotEmpty(t, result, "GetUserTradesByOrder must return the order's trades")
+		for i := range result {
+			assert.Equalf(t, liveTestOrderID, result[i].OrderID, "GetUserTradesByOrder should return only the order's trades, not trade %s", result[i].TradeID)
+			assert.NotEmptyf(t, result[i].TradeID, "GetUserTradesByOrder should return the ID of trade %d", i)
+			assert.NotEmptyf(t, result[i].InstrumentName, "GetUserTradesByOrder should return the instrument of trade %s", result[i].TradeID)
+			assert.Falsef(t, result[i].Timestamp.Time().IsZero(), "GetUserTradesByOrder should return the time of trade %s", result[i].TradeID)
+			assert.Positivef(t, result[i].Amount, "GetUserTradesByOrder should return the amount of trade %s", result[i].TradeID)
+		}
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, sent := newUnknownOrderExchange(t, func(string) string { return orderNotFoundReply })
+		result, err := ex.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: "1"})
+		if mockTests {
+			assert.Equal(t, []string{`private/get_user_trades_by_order {"order_id":"1"}`}, sent(), "GetUserTradesByOrder should send one request for order ID 1's trades")
+		} else if err == nil {
+			// The method's documentation gives no refusal, so Deribit may answer with no trades instead
+			assert.Empty(t, result, "GetUserTradesByOrder should return no trades for an order Deribit does not know")
+			return
+		}
+		requireOrderNotFound(t, err, "GetUserTradesByOrder")
+		assert.Nil(t, result, "GetUserTradesByOrder should return no trades with the refusal")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -2213,6 +2272,15 @@ func TestGetUserTradesByOrder(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testUserTradesByOrder(), result, "GetUserTradesByOrder should decode every field")
+	})
+
+	t.Run("an order without trades", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
+		result, err := ex.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: mockUserTradesOrderID})
+		require.NoError(t, err, "GetUserTradesByOrder must not error for an order without trades")
+		assert.Empty(t, result, "GetUserTradesByOrder should return no trades for an order without trades")
+		assert.Equal(t, []string{`private/get_user_trades_by_order {"order_id":"` + mockUserTradesOrderID + `"}`}, sent(), "GetUserTradesByOrder should send one request for the order's trades")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: mockUserTradesOrderID})

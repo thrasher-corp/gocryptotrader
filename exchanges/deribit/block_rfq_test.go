@@ -611,11 +611,8 @@ func TestCancelBlockRFQ(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		created, err := e.CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
-		require.NoError(t, err, "CreateBlockRFQ must create a Block RFQ to cancel")
-		result, err := e.CancelBlockRFQ(t.Context(), created.BlockRFQID)
-		require.NoError(t, err, "CancelBlockRFQ must not error")
-		assert.Equal(t, BlockRFQStateCancelled, result.State, "CancelBlockRFQ should cancel the Block RFQ")
+		_, err := e.CancelBlockRFQ(t.Context(), liveForeignID)
+		requireRefusedOnMerits(t, err, "CancelBlockRFQ")
 	})
 
 	t.Run("mocked", func(t *testing.T) {

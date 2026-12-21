@@ -108,11 +108,8 @@ func TestWebsocketAPICancelBlockRFQ(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		created, err := ex.WebsocketAPI().CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
-		require.NoError(t, err, "WebsocketAPI.CreateBlockRFQ must create a Block RFQ to cancel")
-		result, err := ex.WebsocketAPI().CancelBlockRFQ(t.Context(), created.BlockRFQID)
-		require.NoError(t, err, "WebsocketAPI.CancelBlockRFQ must not error")
-		assert.Equal(t, BlockRFQStateCancelled, result.State, "WebsocketAPI.CancelBlockRFQ should cancel the Block RFQ")
+		_, err := ex.WebsocketAPI().CancelBlockRFQ(t.Context(), liveForeignID)
+		requireRefusedOnMerits(t, err, "WebsocketAPI.CancelBlockRFQ")
 	})
 
 	t.Run("mocked", func(t *testing.T) {

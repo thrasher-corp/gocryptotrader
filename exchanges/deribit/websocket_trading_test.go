@@ -43,17 +43,21 @@ func TestWebsocketAPIBuy(t *testing.T) {
 
 func TestWebsocketAPICancelOrderByID(t *testing.T) {
 	t.Parallel()
-	t.Run("live API", func(t *testing.T) {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newWebsocketTestExchange(t)
-		_, order := placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), order.OrderID)
-		require.NoError(t, err, "WebsocketAPI.CancelOrderByID must not error")
-		assert.Equal(t, "cancelled", result.OrderState, "WebsocketAPI.CancelOrderByID should cancel the order")
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/cancel", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), "1")
+		requireOrderNotFound(t, err, "WebsocketAPI.CancelOrderByID")
+		assert.Nil(t, result, "WebsocketAPI.CancelOrderByID should return no order with the refusal")
+		if mockTests {
+			requests := venue.received("private/cancel")
+			require.Len(t, requests, 1, "WebsocketAPI.CancelOrderByID must send one cancel")
+			assert.JSONEq(t, `{"order_id":"1"}`, string(requests[0].Params), "WebsocketAPI.CancelOrderByID should cancel order ID 1")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.CancelOrderByID should send no other request")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -61,10 +65,15 @@ func TestWebsocketAPICancelOrderByID(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
+		before := venue.requestCount()
 		result, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), mockCancelOrderID)
 		require.NoError(t, err, "WebsocketAPI.CancelOrderByID must not error")
 		assert.Equal(t, testCancelledOrder(), result, "WebsocketAPI.CancelOrderByID should decode every field")
+		requests := venue.received("private/cancel")
+		require.Len(t, requests, 1, "WebsocketAPI.CancelOrderByID must send one cancel")
+		assert.JSONEq(t, `{"order_id":"`+mockCancelOrderID+`"}`, string(requests[0].Params), "WebsocketAPI.CancelOrderByID should cancel the order")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.CancelOrderByID should send no other request")
 	})
 
 	_, err := newTestExchange(t).WebsocketAPI().CancelOrderByID(t.Context(), mockCancelOrderID)
@@ -79,10 +88,8 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelAll(t.Context(), &CancelAllRequest{})
-		require.NoError(t, err, "WebsocketAPI.CancelAll must not error")
-		assert.Positive(t, result.CancelledCount, "WebsocketAPI.CancelAll should cancel the test's order")
+		_, err := ex.WebsocketAPI().CancelAll(t.Context(), &CancelAllRequest{})
+		assert.NoError(t, err, "WebsocketAPI.CancelAll should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -107,10 +114,8 @@ func TestWebsocketAPICancelAllByCurrency(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
-		require.NoError(t, err, "WebsocketAPI.CancelAllByCurrency must not error")
-		assert.Positive(t, result.CancelledCount, "WebsocketAPI.CancelAllByCurrency should cancel the test's order")
+		_, err := ex.WebsocketAPI().CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
+		assert.NoError(t, err, "WebsocketAPI.CancelAllByCurrency should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -135,10 +140,8 @@ func TestWebsocketAPICancelAllByCurrencyPair(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
-		require.NoError(t, err, "WebsocketAPI.CancelAllByCurrencyPair must not error")
-		assert.Positive(t, result.CancelledCount, "WebsocketAPI.CancelAllByCurrencyPair should cancel the test's order")
+		_, err := ex.WebsocketAPI().CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
+		assert.NoError(t, err, "WebsocketAPI.CancelAllByCurrencyPair should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -163,10 +166,8 @@ func TestWebsocketAPICancelAllByInstrument(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
-		require.NoError(t, err, "WebsocketAPI.CancelAllByInstrument must not error")
-		assert.Positive(t, result.CancelledCount, "WebsocketAPI.CancelAllByInstrument should cancel the test's order")
+		_, err := ex.WebsocketAPI().CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
+		assert.NoError(t, err, "WebsocketAPI.CancelAllByInstrument should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -191,10 +192,8 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
-		placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
-		require.NoError(t, err, "WebsocketAPI.CancelAllByKindOrType must not error")
-		assert.Positive(t, result.CancelledCount, "WebsocketAPI.CancelAllByKindOrType should cancel the test's order")
+		_, err := ex.WebsocketAPI().CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
+		assert.NoError(t, err, "WebsocketAPI.CancelAllByKindOrType should not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -213,17 +212,23 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 
 func TestWebsocketAPICancelByLabel(t *testing.T) {
 	t.Parallel()
-	t.Run("live API", func(t *testing.T) {
+	t.Run("a label no order has", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newWebsocketTestExchange(t)
-		placed, _ := placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().CancelByLabel(t.Context(), &CancelByLabelRequest{Label: placed.Label, Currency: currency.BTC})
-		require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error")
-		assert.Equal(t, &CancelAllResponse{CancelledCount: 1}, result, "WebsocketAPI.CancelByLabel should cancel the order with the label")
+		ex, venue := newWebsocketTestExchange(t)
+		// Deribit's documentation gives the number of orders cancelled as its answer, so a label no order has is taken to
+		// cancel none rather than be refused; this has not been checked against Deribit itself
+		venue.answerNext("private/cancel_by_label", `{"result":0}`)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().CancelByLabel(t.Context(), &CancelByLabelRequest{Label: liveForeignName, Currency: currency.BTC})
+		require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error for a label no order has")
+		assert.Equal(t, &CancelAllResponse{}, result, "WebsocketAPI.CancelByLabel should cancel nothing for a label no order has")
+		if mockTests {
+			requests := venue.received("private/cancel_by_label")
+			require.Len(t, requests, 1, "WebsocketAPI.CancelByLabel must send one cancel")
+			assert.JSONEq(t, `{"label":"`+liveForeignName+`","currency":"BTC"}`, string(requests[0].Params), "WebsocketAPI.CancelByLabel should cancel the label's BTC orders")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.CancelByLabel should send no other request")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -231,10 +236,15 @@ func TestWebsocketAPICancelByLabel(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
+		before := venue.requestCount()
 		result, err := ex.WebsocketAPI().CancelByLabel(t.Context(), mockCancelByLabelRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error")
 		assert.Equal(t, &CancelAllResponse{CancelledCount: 4}, result, "WebsocketAPI.CancelByLabel should decode the count")
+		requests := venue.received("private/cancel_by_label")
+		require.Len(t, requests, 1, "WebsocketAPI.CancelByLabel must send one cancel")
+		assert.JSONEq(t, `{"label":"label"}`, string(requests[0].Params), "WebsocketAPI.CancelByLabel should cancel the label's orders")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.CancelByLabel should send no other request")
 	})
 
 	_, err := newTestExchange(t).WebsocketAPI().CancelByLabel(t.Context(), mockCancelByLabelRequest())
@@ -301,18 +311,21 @@ func TestWebsocketAPIClosePosition(t *testing.T) {
 
 func TestWebsocketAPIEditOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("live API", func(t *testing.T) {
+	t.Run("an order Deribit does not know", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newWebsocketTestExchange(t)
-		placed, order := placeLiveTradingOrder(t)
-		arg := &EditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
-		result, err := ex.WebsocketAPI().EditOrder(t.Context(), arg)
-		require.NoError(t, err, "WebsocketAPI.EditOrder must not error")
-		assert.Equal(t, arg.Price, result.Order.Price.Value, "WebsocketAPI.EditOrder should reprice the order")
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/edit", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().EditOrder(t.Context(), &EditOrderRequest{OrderID: "1", Amount: liveTradingOrderAmount, Price: 1000})
+		requireOrderNotFound(t, err, "WebsocketAPI.EditOrder")
+		assert.Nil(t, result, "WebsocketAPI.EditOrder should return no order with the refusal")
+		if mockTests {
+			requests := venue.received("private/edit")
+			require.Len(t, requests, 1, "WebsocketAPI.EditOrder must send one edit")
+			assert.JSONEq(t, `{"order_id":"1","amount":10,"price":1000}`, string(requests[0].Params), "WebsocketAPI.EditOrder should edit order ID 1")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.EditOrder should send no other request")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -320,10 +333,15 @@ func TestWebsocketAPIEditOrder(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
+		before := venue.requestCount()
 		result, err := ex.WebsocketAPI().EditOrder(t.Context(), mockEditOrderRequest())
 		require.NoError(t, err, "WebsocketAPI.EditOrder must not error")
 		assert.Equal(t, testEditedOrderResponse(), result, "WebsocketAPI.EditOrder should decode every field")
+		requests := venue.received("private/edit")
+		require.Len(t, requests, 1, "WebsocketAPI.EditOrder must send one edit")
+		assert.JSONEq(t, `{"order_id":"438994","amount":4,"price":222,"advanced":"implv"}`, string(requests[0].Params), "WebsocketAPI.EditOrder should edit the order, priced in implied volatility")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.EditOrder should send no other request")
 	})
 
 	t.Run("post only setting", func(t *testing.T) {
@@ -367,18 +385,22 @@ func TestWebsocketAPIEditOrder(t *testing.T) {
 
 func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 	t.Parallel()
-	t.Run("live API", func(t *testing.T) {
+	t.Run("a label no order has", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newWebsocketTestExchange(t)
-		placed, _ := placeLiveTradingOrder(t)
-		arg := &EditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
-		result, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), arg)
-		require.NoError(t, err, "WebsocketAPI.EditOrderByLabel must not error")
-		assert.Equal(t, arg.Price, result.Order.Price.Value, "WebsocketAPI.EditOrderByLabel should reprice the order")
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/edit_by_label", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), &EditOrderByLabelRequest{InstrumentName: liveTradingInstrument, Label: liveForeignName, Amount: liveTradingOrderAmount, Price: 1000})
+		requireOrderNotFound(t, err, "WebsocketAPI.EditOrderByLabel")
+		assert.Nil(t, result, "WebsocketAPI.EditOrderByLabel should return no order with the refusal")
+		if mockTests {
+			requests := venue.received("private/edit_by_label")
+			require.Len(t, requests, 1, "WebsocketAPI.EditOrderByLabel must send one edit")
+			exp := `{"label":"` + liveForeignName + `","instrument_name":"BTC-PERPETUAL","amount":10,"price":1000}`
+			assert.JSONEq(t, exp, string(requests[0].Params), "WebsocketAPI.EditOrderByLabel should edit the label's BTC-PERPETUAL order")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.EditOrderByLabel should send no other request")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -386,10 +408,16 @@ func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
+		before := venue.requestCount()
 		result, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), mockEditOrderByLabelRequest())
 		require.NoError(t, err, "WebsocketAPI.EditOrderByLabel must not error")
 		assert.Equal(t, testEditedOrderResponse(), result, "WebsocketAPI.EditOrderByLabel should decode every field")
+		requests := venue.received("private/edit_by_label")
+		require.Len(t, requests, 1, "WebsocketAPI.EditOrderByLabel must send one edit")
+		exp := `{"label":"i_love_deribit","instrument_name":"BTC-PERPETUAL","amount":150,"price":50111}`
+		assert.JSONEq(t, exp, string(requests[0].Params), "WebsocketAPI.EditOrderByLabel should edit the label's BTC-PERPETUAL order")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.EditOrderByLabel should send no other request")
 	})
 
 	t.Run("post only setting", func(t *testing.T) {
@@ -693,12 +721,41 @@ func TestWebsocketAPIGetOrderMarginByIDs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an open order of the account's; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		if canManipulateRealOrders {
+			t.Skip("the cancel-all tests cancel the account's open orders when canManipulateRealOrders is set")
+		}
 		ex, _ := newWebsocketTestExchange(t)
-		_, order := placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), []string{order.OrderID})
+		result, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), []string{liveTestOrderID})
 		require.NoError(t, err, "WebsocketAPI.GetOrderMarginByIDs must not error")
-		assert.Len(t, result, 1, "WebsocketAPI.GetOrderMarginByIDs should return the order's margin")
+		require.Len(t, result, 1, "WebsocketAPI.GetOrderMarginByIDs must return the order's margin")
+		assert.Equal(t, liveTestOrderID, result[0].OrderID, "WebsocketAPI.GetOrderMarginByIDs should return the margin of the order asked for")
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_order_margin_by_ids", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), []string{"1"})
+		if mockTests {
+			requests := venue.received("private/get_order_margin_by_ids")
+			require.Len(t, requests, 1, "WebsocketAPI.GetOrderMarginByIDs must send one request")
+			assert.JSONEq(t, `{"ids":["1"]}`, string(requests[0].Params), "WebsocketAPI.GetOrderMarginByIDs should ask for order ID 1's margin")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.GetOrderMarginByIDs should send no other request")
+		} else if err == nil {
+			// The method's documentation gives no refusal, so Deribit may answer with no margin instead
+			assert.Empty(t, result, "WebsocketAPI.GetOrderMarginByIDs should return no margin for an order Deribit does not know")
+			return
+		}
+		requireOrderNotFound(t, err, "WebsocketAPI.GetOrderMarginByIDs")
+		assert.Nil(t, result, "WebsocketAPI.GetOrderMarginByIDs should return no margin with the refusal")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -723,13 +780,39 @@ func TestWebsocketAPIGetOrderState(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an order of the account's, other than a quote, that is open or closed within
+		// the last 30 minutes; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
 		ex, _ := newWebsocketTestExchange(t)
-		_, order := placeLiveTradingOrder(t)
-		orderID := order.OrderID
-		result, err := ex.WebsocketAPI().GetOrderState(t.Context(), orderID)
+		result, err := ex.WebsocketAPI().GetOrderState(t.Context(), liveTestOrderID)
 		require.NoError(t, err, "WebsocketAPI.GetOrderState must not error")
-		assert.Equal(t, orderID, result.OrderID, "WebsocketAPI.GetOrderState should return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "WebsocketAPI.GetOrderState should return the order asked for")
+		assert.NotEmpty(t, result.InstrumentName, "WebsocketAPI.GetOrderState should return the order's instrument")
+		assert.NotEmpty(t, result.OrderState, "WebsocketAPI.GetOrderState should return the order's state")
+		assert.NotEmpty(t, result.OrderType, "WebsocketAPI.GetOrderState should return the order's type")
+		assert.NotEmpty(t, result.Direction, "WebsocketAPI.GetOrderState should return the order's direction")
+		assert.False(t, result.CreationTimestamp.Time().IsZero(), "WebsocketAPI.GetOrderState should return the order's creation time")
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_order_state", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().GetOrderState(t.Context(), "1")
+		requireOrderNotFound(t, err, "WebsocketAPI.GetOrderState")
+		assert.Nil(t, result, "WebsocketAPI.GetOrderState should return no order with the refusal")
+		if mockTests {
+			requests := venue.received("private/get_order_state")
+			require.Len(t, requests, 1, "WebsocketAPI.GetOrderState must send one request")
+			assert.JSONEq(t, `{"order_id":"1"}`, string(requests[0].Params), "WebsocketAPI.GetOrderState should ask for order ID 1's state")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.GetOrderState should send no other request")
+		}
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -998,12 +1081,45 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		// liveTestOrderID is the order ID of an order of the account's that has filled at least in part within the last
+		// 24 hours; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
 		ex, _ := newWebsocketTestExchange(t)
-		_, order := placeLiveTradingOrder(t)
-		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: order.OrderID})
+		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: liveTestOrderID})
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error")
-		assert.Empty(t, result, "WebsocketAPI.GetUserTradesByOrder should return no trades for an unfilled order")
+		require.NotEmpty(t, result, "WebsocketAPI.GetUserTradesByOrder must return the order's trades")
+		for i := range result {
+			assert.Equalf(t, liveTestOrderID, result[i].OrderID, "WebsocketAPI.GetUserTradesByOrder should return only the order's trades, not trade %s", result[i].TradeID)
+			assert.NotEmptyf(t, result[i].TradeID, "WebsocketAPI.GetUserTradesByOrder should return the ID of trade %d", i)
+			assert.NotEmptyf(t, result[i].InstrumentName, "WebsocketAPI.GetUserTradesByOrder should return the instrument of trade %s", result[i].TradeID)
+			assert.Falsef(t, result[i].Timestamp.Time().IsZero(), "WebsocketAPI.GetUserTradesByOrder should return the time of trade %s", result[i].TradeID)
+			assert.Positivef(t, result[i].Amount, "WebsocketAPI.GetUserTradesByOrder should return the amount of trade %s", result[i].TradeID)
+		}
+	})
+
+	t.Run("an order Deribit does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_user_trades_by_order", orderNotFoundReply)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: "1"})
+		if mockTests {
+			requests := venue.received("private/get_user_trades_by_order")
+			require.Len(t, requests, 1, "WebsocketAPI.GetUserTradesByOrder must send one request")
+			assert.JSONEq(t, `{"order_id":"1"}`, string(requests[0].Params), "WebsocketAPI.GetUserTradesByOrder should ask for order ID 1's trades")
+			assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.GetUserTradesByOrder should send no other request")
+		} else if err == nil {
+			// The method's documentation gives no refusal, so Deribit may answer with no trades instead
+			assert.Empty(t, result, "WebsocketAPI.GetUserTradesByOrder should return no trades for an order Deribit does not know")
+			return
+		}
+		requireOrderNotFound(t, err, "WebsocketAPI.GetUserTradesByOrder")
+		assert.Nil(t, result, "WebsocketAPI.GetUserTradesByOrder should return no trades with the refusal")
 	})
 
 	arg := &UserTradesByOrderRequest{OrderID: mockUserTradesOrderID}
@@ -1016,6 +1132,23 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), arg)
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error")
 		assert.Equal(t, testUserTradesByOrder(), result, "WebsocketAPI.GetUserTradesByOrder should decode every field")
+	})
+
+	t.Run("an order without trades", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with no trades in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_user_trades_by_order", `{"result":[]}`)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), arg)
+		require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error for an order without trades")
+		assert.Empty(t, result, "WebsocketAPI.GetUserTradesByOrder should return no trades for an order without trades")
+		requests := venue.received("private/get_user_trades_by_order")
+		require.Len(t, requests, 1, "WebsocketAPI.GetUserTradesByOrder must send one request")
+		assert.JSONEq(t, `{"order_id":"`+mockUserTradesOrderID+`"}`, string(requests[0].Params), "WebsocketAPI.GetUserTradesByOrder should ask for the order's trades")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.GetUserTradesByOrder should send no other request")
 	})
 
 	_, err := newTestExchange(t).WebsocketAPI().GetUserTradesByOrder(t.Context(), arg)

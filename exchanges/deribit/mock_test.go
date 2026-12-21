@@ -81,6 +81,9 @@ func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 	notRecorded := map[string]func(*testing.T){
 		"TestAuthenticate":                  TestAuthenticate,
+		"TestCancelByLabel":                 TestCancelByLabel,
+		"TestCancelOrder":                   TestCancelOrder,
+		"TestCancelOrderByID":               TestCancelOrderByID,
 		"TestChangeAPIKeyName":              TestChangeAPIKeyName,
 		"TestChangeScopeInAPIKey":           TestChangeScopeInAPIKey,
 		"TestChangeSubaccountName":          TestChangeSubaccountName,
@@ -88,6 +91,8 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestCreateSubaccount":              TestCreateSubaccount,
 		"TestDisableAPIKey":                 TestDisableAPIKey,
 		"TestEditAPIKey":                    TestEditAPIKey,
+		"TestEditOrder":                     TestEditOrder,
+		"TestEditOrderByLabel":              TestEditOrderByLabel,
 		"TestEnableAPIKey":                  TestEnableAPIKey,
 		"TestExchangeToken":                 TestExchangeToken,
 		"TestForkToken":                     TestForkToken,
@@ -96,6 +101,7 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestInvalidateBlockTradeSignature": TestInvalidateBlockTradeSignature,
 		"TestListAPIKeys":                   TestListAPIKeys,
 		"TestListCustodyAccounts":           TestListCustodyAccounts,
+		"TestModifyOrder":                   TestModifyOrder,
 		"TestRemoveAPIKey":                  TestRemoveAPIKey,
 		"TestResetAPIKey":                   TestResetAPIKey,
 		"TestToggleSubaccountLogin":         TestToggleSubaccountLogin,
@@ -117,9 +123,6 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestCancelBlockRFQ":                          TestCancelBlockRFQ,
 		"TestCancelBlockRFQQuote":                     TestCancelBlockRFQQuote,
 		"TestCancelBlockRFQTrigger":                   TestCancelBlockRFQTrigger,
-		"TestCancelByLabel":                           TestCancelByLabel,
-		"TestCancelOrder":                             TestCancelOrder,
-		"TestCancelOrderByID":                         TestCancelOrderByID,
 		"TestCancelQuotes":                            TestCancelQuotes,
 		"TestCancelTransferByID":                      TestCancelTransferByID,
 		"TestCancelWithdrawal":                        TestCancelWithdrawal,
@@ -131,12 +134,9 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestDeleteMember":                            TestDeleteMember,
 		"TestDisableCancelOnDisconnect":               TestDisableCancelOnDisconnect,
 		"TestEditBlockRFQQuote":                       TestEditBlockRFQQuote,
-		"TestEditOrder":                               TestEditOrder,
-		"TestEditOrderByLabel":                        TestEditOrderByLabel,
 		"TestEnableAffiliateProgram":                  TestEnableAffiliateProgram,
 		"TestEnableCancelOnDisconnect":                TestEnableCancelOnDisconnect,
 		"TestExecuteBlockTrade":                       TestExecuteBlockTrade,
-		"TestModifyOrder":                             TestModifyOrder,
 		"TestMovePositions":                           TestMovePositions,
 		"TestRejectBlockTrade":                        TestRejectBlockTrade,
 		"TestRemoveFromAddressBook":                   TestRemoveFromAddressBook,
@@ -750,4 +750,19 @@ func decodeParams(params json.RawMessage) (map[string]any, error) {
 		return decoded, nil
 	}
 	return decoded, json.Unmarshal(params, &decoded)
+}
+
+// newRecordedReplyExchange returns ex, a stand-in answering each REST request with the response testdata/http.json
+// records for its method and params, as e's requests are answered, and sent, which lists the method and params of each
+// request ex received, in order, so a mocked case can check what a method sends as well as what it returns. A request
+// without a recorded response fails the test and is answered with an error
+func newRecordedReplyExchange(t *testing.T) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	return newRequestListingExchange(t, func(method string, params json.RawMessage) string {
+		reply, err := recordedResponse(method, params)
+		if !assert.NoErrorf(t, err, "%s should be sent with params a response is recorded for", method) {
+			return `{"jsonrpc":"2.0","error":{"code":-32601,"message":"no mock response"}}`
+		}
+		return string(reply)
+	})
 }
