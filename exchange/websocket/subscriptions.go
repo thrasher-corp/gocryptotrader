@@ -396,7 +396,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.SubscriptionsNotRequired {
+		if ws.setup.SubscriptionsNotRequired || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
 			continue
 		}
 
