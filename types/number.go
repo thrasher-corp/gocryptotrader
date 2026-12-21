@@ -3,6 +3,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -10,10 +11,13 @@ import (
 
 var errInvalidNumberValue = errors.New("invalid value for Number type")
 
+// ErrNonFiniteNumber is returned when a Number would decode as NaN or an infinity, which no decimal holds
+var ErrNonFiniteNumber = errors.New("non-finite value for Number type")
+
 // Number represents a floating point number, and implements json.Unmarshaller and json.Marshaller
 type Number float64
 
-// UnmarshalJSON implements json.Unmarshaler
+// UnmarshalJSON implements json.Unmarshaler, refusing a value that parses as NaN or an infinity
 func (f *Number) UnmarshalJSON(data []byte) error {
 	switch c := data[0]; c { // From json.decode literalInterface
 	case 'n': // null
@@ -40,6 +44,9 @@ func (f *Number) UnmarshalJSON(data []byte) error {
 	val, err := strconv.ParseFloat(string(data), 64)
 	if err != nil {
 		return fmt.Errorf("%w: %s", errInvalidNumberValue, data) // We don't use err; We know it's not valid and errInvalidNumberValue is clearer
+	}
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return fmt.Errorf("%w: %s", ErrNonFiniteNumber, data)
 	}
 
 	*f = Number(val)
