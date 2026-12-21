@@ -1867,12 +1867,7 @@ func TestSupportedIntervals(t *testing.T) {
 		seen[interval]++
 	}
 	for interval, count := range seen {
-		// SevenDay and OneWeek are the same duration and are both listed
-		want := 1
-		if interval == OneWeek {
-			want = 2
-		}
-		assert.Equalf(t, want, count, "interval %s should be listed %d time(s)", interval.Word(), want)
+		assert.Equalf(t, 1, count, "interval %s should be listed once", interval.Word())
 	}
 	for _, interval := range []Interval{ThirtySecond, TwoDay, ThreeWeek, NineMonth} {
 		assert.Containsf(t, SupportedIntervals, interval, "interval %s should be supported", interval.Word())
