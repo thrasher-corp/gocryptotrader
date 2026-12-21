@@ -36,6 +36,9 @@ import (
 
 // Please supply your own keys here for due diligence testing
 const (
+	// canManipulateRealOrders lets the live tests change the account. The live case cancelling a COIN-M algo order
+	// Binance does not know names algo ID 1, assumed unused, expecting Binance to refuse it, and could cancel an active
+	// COIN-M algo order of the account's with that ID
 	canManipulateRealOrders     = false
 	canManipulateAPICredentials = false
 	useTestNet                  = false

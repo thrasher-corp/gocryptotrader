@@ -142,6 +142,7 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestCoinMarginedFuturesAutoCancelAllOpenOrders":                 TestCoinMarginedFuturesAutoCancelAllOpenOrders,
 			"TestCoinMarginedFuturesBatchCancelOrders":                       TestCoinMarginedFuturesBatchCancelOrders,
 			"TestCoinMarginedFuturesBatchOrder":                              TestCoinMarginedFuturesBatchOrder,
+			"TestCoinMarginedFuturesCancelAlgoOrder":                         TestCoinMarginedFuturesCancelAlgoOrder,
 			"TestCoinMarginedFuturesCancelAllOpenOrders":                     TestCoinMarginedFuturesCancelAllOpenOrders,
 			"TestCoinMarginedFuturesCancelOrder":                             TestCoinMarginedFuturesCancelOrder,
 			"TestCoinMarginedFuturesChangeInitialLeverage":                   TestCoinMarginedFuturesChangeInitialLeverage,

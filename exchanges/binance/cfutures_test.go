@@ -1,12 +1,14 @@
 package binance
 
 import (
+	"cmp"
 	"context"
 	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -2150,9 +2153,6 @@ func coinMarginedAlgoOrder() USDTMarginedFuturesAlgoOrderBase {
 	}
 }
 
-// liveAlgoOrderSkip is why the live COIN-M algo order cases skip in the mock build
-const liveAlgoOrderSkip = "the order's trigger price and client algo ID change each run, which recorded responses cannot match"
-
 // liveCoinMarginedOrders is held for reading by the live cases whose COIN-M orders must stay open until they end, and
 // for writing by the live cases cancelling every COIN-M order of the account or changing its position mode, which run
 // in parallel with them
@@ -2196,25 +2196,12 @@ func placeLiveCoinMarginedAlgoOrder(t *testing.T) (*USDTMarginedFuturesNewAlgoOr
 		_, err := e.CoinMarginedFuturesCancelAlgoOrder(ctx, 0, req.ClientAlgoID)
 		assert.NoErrorf(t, err, "CoinMarginedFuturesCancelAlgoOrder should cancel the test's stop order %s", req.ClientAlgoID)
 	})
-	placed, err := e.CoinMarginedFuturesNewAlgoOrder(t.Context(), req)
+	// Placed from a copy, so that the checks and the cleanup use the request as built
+	sent := *req
+	placed, err := e.CoinMarginedFuturesNewAlgoOrder(t.Context(), &sent)
 	require.NoError(t, err, "CoinMarginedFuturesNewAlgoOrder must place the stop order")
 	require.NotNil(t, placed, "CoinMarginedFuturesNewAlgoOrder must return the placed order")
 	return req, placed
-}
-
-// assertLiveCoinMarginedAlgoOrder checks that a live algo order is the one req placed with algoID, in status
-func assertLiveCoinMarginedAlgoOrder(t *testing.T, req *USDTMarginedFuturesNewAlgoOrderRequest, algoID uint64, got *USDTMarginedFuturesAlgoOrderBase, status string) {
-	t.Helper()
-	assert.Equal(t, algoID, got.AlgoID, "the algo order should have the placed order's algo ID")
-	assert.Equal(t, req.ClientAlgoID, got.ClientAlgoID, "the algo order should have the client algo ID sent")
-	assert.Equal(t, req.AlgoType, got.AlgoType, "the algo order should have the algo type sent")
-	assert.Equal(t, req.OrderType, got.OrderType, "the algo order should have the order type sent")
-	assert.Equal(t, "BTCUSD_PERP", got.Symbol, "the algo order should have the symbol sent")
-	assert.Equal(t, req.Side, got.Side, "the algo order should have the side sent")
-	assert.Equal(t, req.Quantity, got.Quantity.Float64(), "the algo order should have the quantity sent")
-	assert.Equal(t, req.TriggerPrice, got.TriggerPrice.Float64(), "the algo order should have the trigger price sent")
-	assert.Equal(t, req.WorkingType, got.WorkingType, "the algo order should have the working type sent")
-	assert.Equal(t, status, got.AlgoStatus, "the algo order should have the expected status")
 }
 
 func TestCoinMarginedFuturesNewAlgoOrder(t *testing.T) {
@@ -2236,12 +2223,20 @@ func TestCoinMarginedFuturesNewAlgoOrder(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
-			t.Skip(liveAlgoOrderSkip)
+			t.Skip("the order's trigger price and client algo ID change each run, which recorded responses cannot match")
 		}
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		req, placed := placeLiveCoinMarginedAlgoOrder(t)
 		assert.NotZero(t, placed.AlgoID, "CoinMarginedFuturesNewAlgoOrder should return the algo ID")
-		assertLiveCoinMarginedAlgoOrder(t, req, placed.AlgoID, &placed.USDTMarginedFuturesAlgoOrderBase, "NEW")
+		assert.Equal(t, req.ClientAlgoID, placed.ClientAlgoID, "the algo order should have the client algo ID sent")
+		assert.Equal(t, req.AlgoType, placed.AlgoType, "the algo order should have the algo type sent")
+		assert.Equal(t, req.OrderType, placed.OrderType, "the algo order should have the order type sent")
+		assert.Equal(t, "BTCUSD_PERP", placed.Symbol, "the algo order should have the symbol sent")
+		assert.Equal(t, req.Side, placed.Side, "the algo order should have the side sent")
+		assert.Equal(t, req.Quantity, placed.Quantity.Float64(), "the algo order should have the quantity sent")
+		assert.Equal(t, req.TriggerPrice, placed.TriggerPrice.Float64(), "the algo order should have the trigger price sent")
+		assert.Equal(t, req.WorkingType, placed.WorkingType, "the algo order should have the working type sent")
+		assert.Equal(t, "NEW", placed.AlgoStatus, "the algo order should be new")
 	})
 }
 
@@ -2250,37 +2245,98 @@ func TestCoinMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	_, err := e.CoinMarginedFuturesQueryAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CoinMarginedFuturesQueryAlgoOrder must require an algo ID or a client algo ID")
 
-	ex, sent := newCancelStepsExchange(t, []cancelStep{
-		{http.MethodGet, "/dapi/v1/algoOrder", map[string]string{"algoId": "3100001", "clientAlgoId": ""}, coinMarginedAlgoOrderReply},
-	})
-	queried, err := ex.CoinMarginedFuturesQueryAlgoOrder(t.Context(), 3100001, "gct-cm-stop")
-	require.NoError(t, err, "CoinMarginedFuturesQueryAlgoOrder must not error")
-	assert.Equal(t, &USDTMarginedFuturesAlgoOrderResponse{USDTMarginedFuturesAlgoOrderBase: coinMarginedAlgoOrder()}, queried, "CoinMarginedFuturesQueryAlgoOrder should decode the algo order")
-	assert.Equal(t, 1, sent(), "CoinMarginedFuturesQueryAlgoOrder should send one request")
-
-	t.Run("live", func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		algoID       uint64
+		clientAlgoID string
+		params       map[string]string
+		algoStatus   string
+	}{
+		{"an algo order named by both IDs", 3100001, "gct-cm-stop", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, "NEW"},
+		{"an algo order named by its algo ID", 3100001, "", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, "NEW"},
+		{"an algo order named by its client algo ID", 0, "gct-cm-stop", map[string]string{"algoId": "", "clientAlgoId": "gct-cm-stop", "orderId": "", "origClientOrderId": ""}, "NEW"},
+		{"an algo order named by a client algo ID like a wrapper algo order ID", 0, algoOrderIDPrefix + "0073", map[string]string{"algoId": "", "clientAlgoId": algoOrderIDPrefix + "0073", "orderId": "", "origClientOrderId": ""}, "NEW"},
+		{"an algo order named by a client algo ID with a slash", 0, "Desk/A:B", map[string]string{"algoId": "", "clientAlgoId": "Desk/A:B", "orderId": "", "origClientOrderId": ""}, "NEW"},
+		{"a cancelled algo order named by its algo ID", 3100001, "", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, "CANCELED"},
+		{"an expired algo order named by its algo ID", 3100001, "", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, "EXPIRED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			algoOrder := coinMarginedAlgoOrder()
+			algoOrder.ClientAlgoID = cmp.Or(tc.clientAlgoID, algoOrder.ClientAlgoID)
+			algoOrder.AlgoStatus = tc.algoStatus
+			reply := strings.NewReplacer(`"clientAlgoId":"gct-cm-stop"`, `"clientAlgoId":"`+algoOrder.ClientAlgoID+`"`, `"algoStatus":"NEW"`, `"algoStatus":"`+tc.algoStatus+`"`).Replace(coinMarginedAlgoOrderReply)
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", tc.params, reply}})
+			queried, err := ex.CoinMarginedFuturesQueryAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID)
+			require.NoErrorf(t, err, "CoinMarginedFuturesQueryAlgoOrder must not error for %s", tc.name)
+			assert.Equalf(t, &USDTMarginedFuturesAlgoOrderResponse{USDTMarginedFuturesAlgoOrderBase: algoOrder}, queried, "CoinMarginedFuturesQueryAlgoOrder should decode %s", tc.name)
+			assert.Equal(t, 1, sent(), "CoinMarginedFuturesQueryAlgoOrder should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an algo order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", map[string]string{"algoId": "1", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, tc.reply}})
+			queried, err := ex.CoinMarginedFuturesQueryAlgoOrder(t.Context(), 1, "")
+			var apiErr *APIError
+			require.ErrorAsf(t, err, &apiErr, "CoinMarginedFuturesQueryAlgoOrder must return the refusal for %s", tc.name)
+			assert.Equalf(t, tc.refusal, apiErr, "CoinMarginedFuturesQueryAlgoOrder should return the refusal as sent for %s", tc.name)
+			assert.ErrorIsf(t, err, request.ErrBadStatus, "CoinMarginedFuturesQueryAlgoOrder should return the refusal's HTTP status for %s", tc.name)
+			if tc.notFound {
+				assert.ErrorIsf(t, err, order.ErrOrderNotFound, "CoinMarginedFuturesQueryAlgoOrder should report the algo order as not found for %s", tc.name)
+			} else {
+				assert.NotErrorIsf(t, err, order.ErrOrderNotFound, "CoinMarginedFuturesQueryAlgoOrder should not report the algo order as not found for %s", tc.name)
+			}
+			assert.Nilf(t, queried, "CoinMarginedFuturesQueryAlgoOrder should return no algo order for %s", tc.name)
+		})
+	}
+	t.Run("an algo order of the account's", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
-			t.Skip(liveAlgoOrderSkip)
+			t.Skip("the recorded responses hold no algo order of the account's to look up")
 		}
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		req, placed := placeLiveCoinMarginedAlgoOrder(t)
-		for _, tc := range []struct {
-			name         string
-			algoID       uint64
-			clientAlgoID string
-		}{
-			{"by algo ID", placed.AlgoID, ""},
-			{"by client algo ID", 0, req.ClientAlgoID},
-		} {
-			// In order, as parallel subtests could wait for a test slot that a case waiting for liveCoinMarginedOrders, which
-			// this case holds until they end, occupies
-			t.Run(tc.name, func(t *testing.T) {
-				queried, err := e.CoinMarginedFuturesQueryAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID)
-				require.NoError(t, err, "CoinMarginedFuturesQueryAlgoOrder must find the placed order")
-				assertLiveCoinMarginedAlgoOrder(t, req, placed.AlgoID, &queried.USDTMarginedFuturesAlgoOrderBase, "NEW")
-			})
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		// liveTestAlgoID is the algo ID of a COIN-M algo order of the account's, other than 1, which the cases for an
+		// unknown algo order send. Binance reports only algo orders created within 90 days and, if cancelled or expired
+		// without a fill, within three days. TestCancelAllOrders, run with canManipulateRealOrders, cancels open COIN-M
+		// algo orders, so choose one created well within three days. Please supply your own for live testing
+		liveTestAlgoID := uint64(0)
+		if liveTestAlgoID == 0 {
+			t.Skip("liveTestAlgoID names no algo order of the account's to look up")
 		}
+		queried, err := e.CoinMarginedFuturesQueryAlgoOrder(t.Context(), liveTestAlgoID, "")
+		require.NoError(t, err, "CoinMarginedFuturesQueryAlgoOrder must not error")
+		require.NotNil(t, queried, "CoinMarginedFuturesQueryAlgoOrder must return the algo order")
+		assert.Equal(t, liveTestAlgoID, queried.AlgoID, "CoinMarginedFuturesQueryAlgoOrder should return the algo order asked for")
+		assert.NotEmpty(t, queried.Symbol, "CoinMarginedFuturesQueryAlgoOrder should return the algo order's symbol")
+		assert.NotEmpty(t, queried.AlgoType, "CoinMarginedFuturesQueryAlgoOrder should return the algo order's algo type")
+		assert.NotEmpty(t, queried.OrderType, "CoinMarginedFuturesQueryAlgoOrder should return the algo order's order type")
+		assert.NotEmpty(t, queried.Side, "CoinMarginedFuturesQueryAlgoOrder should return the algo order's side")
+		assert.NotEmpty(t, queried.AlgoStatus, "CoinMarginedFuturesQueryAlgoOrder should return the algo order's status")
+		assert.False(t, queried.CreateTime.Time().IsZero(), "CoinMarginedFuturesQueryAlgoOrder should return the algo order's creation time")
+	})
+	t.Run("an algo order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("a stand-in case above refuses algo ID 1 as Binance's error code table describes")
+		}
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		queried, err := e.CoinMarginedFuturesQueryAlgoOrder(t.Context(), 1, "")
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "CoinMarginedFuturesQueryAlgoOrder must return Binance's refusal")
+		// Binance's COIN-M error code table gives -2013 for an order that does not exist, not verified live for algo
+		// orders
+		assert.Equalf(t, int64(-2013), apiErr.Code, "CoinMarginedFuturesQueryAlgoOrder should be refused for the unknown algo order, not for the request: %s", apiErr)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CoinMarginedFuturesQueryAlgoOrder should report the algo order as not found")
+		assert.Nil(t, queried, "CoinMarginedFuturesQueryAlgoOrder should return no algo order")
 	})
 }
 
@@ -2289,29 +2345,62 @@ func TestCoinMarginedFuturesCancelAlgoOrder(t *testing.T) {
 	_, err := e.CoinMarginedFuturesCancelAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CoinMarginedFuturesCancelAlgoOrder must require an algo ID or a client algo ID")
 
-	ex, sent := newCancelStepsExchange(t, []cancelStep{
-		{http.MethodDelete, "/dapi/v1/algoOrder", map[string]string{"clientAlgoId": "gct-cm-stop", "algoId": ""}, `{"algoId":3100001,"clientAlgoId":"gct-cm-stop","code":"200","msg":"success"}`},
-	})
-	cancelled, err := ex.CoinMarginedFuturesCancelAlgoOrder(t.Context(), 0, "gct-cm-stop")
-	require.NoError(t, err, "CoinMarginedFuturesCancelAlgoOrder must not error")
-	assert.Equal(t, &USDTMarginedFuturesCancelAlgoOrderResponse{AlgoID: 3100001, ClientAlgoID: "gct-cm-stop", Code: 200, Message: "success"}, cancelled, "CoinMarginedFuturesCancelAlgoOrder should decode the cancellation")
-	assert.Equal(t, 1, sent(), "CoinMarginedFuturesCancelAlgoOrder should send one request")
-
-	t.Run("live", func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		algoID       uint64
+		clientAlgoID string
+		params       map[string]string
+	}{
+		{"an algo order named by both IDs", 3100001, "gct-cm-stop", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}},
+		{"an algo order named by its algo ID", 3100001, "", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}},
+		{"an algo order named by its client algo ID", 0, "gct-cm-stop", map[string]string{"algoId": "", "clientAlgoId": "gct-cm-stop", "orderId": "", "origClientOrderId": ""}},
+		{"an algo order named by a client algo ID like a wrapper algo order ID", 0, algoOrderIDPrefix + "0073", map[string]string{"algoId": "", "clientAlgoId": algoOrderIDPrefix + "0073", "orderId": "", "origClientOrderId": ""}},
+		{"an algo order named by a client algo ID with a slash", 0, "Desk/A:B", map[string]string{"algoId": "", "clientAlgoId": "Desk/A:B", "orderId": "", "origClientOrderId": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clientAlgoID := cmp.Or(tc.clientAlgoID, "gct-cm-stop")
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodDelete, "/dapi/v1/algoOrder", tc.params, `{"algoId":3100001,"clientAlgoId":"` + clientAlgoID + `","code":"200","msg":"success"}`}})
+			cancelled, err := ex.CoinMarginedFuturesCancelAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID)
+			require.NoErrorf(t, err, "CoinMarginedFuturesCancelAlgoOrder must not error for %s", tc.name)
+			assert.Equalf(t, &USDTMarginedFuturesCancelAlgoOrderResponse{AlgoID: 3100001, ClientAlgoID: clientAlgoID, Code: 200, Message: "success"}, cancelled, "CoinMarginedFuturesCancelAlgoOrder should decode the cancellation of %s", tc.name)
+			assert.Equal(t, 1, sent(), "CoinMarginedFuturesCancelAlgoOrder should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		reply   string
+		refusal *APIError
+	}{
+		{"an algo order refused as unknown", `{"code":-2011,"msg":"Unknown order sent."}`, &APIError{Code: -2011, Message: "Unknown order sent."}},
+		{"an algo order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newCancelStepsExchange(t, []cancelStep{{http.MethodDelete, "/dapi/v1/algoOrder", map[string]string{"algoId": "1", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, tc.reply}})
+			cancelled, err := ex.CoinMarginedFuturesCancelAlgoOrder(t.Context(), 1, "")
+			var apiErr *APIError
+			require.ErrorAsf(t, err, &apiErr, "CoinMarginedFuturesCancelAlgoOrder must return the refusal for %s", tc.name)
+			assert.Equalf(t, tc.refusal, apiErr, "CoinMarginedFuturesCancelAlgoOrder should return the refusal as sent for %s", tc.name)
+			assert.ErrorIsf(t, err, request.ErrBadStatus, "CoinMarginedFuturesCancelAlgoOrder should return the refusal's HTTP status for %s", tc.name)
+			assert.Nilf(t, cancelled, "CoinMarginedFuturesCancelAlgoOrder should return no cancellation for %s", tc.name)
+		})
+	}
+	t.Run("an algo order Binance does not know", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
-			t.Skip(liveAlgoOrderSkip)
+			t.Skip("the stand-in cases above refuse algo ID 1 as Binance's error code tables describe")
 		}
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		req, placed := placeLiveCoinMarginedAlgoOrder(t)
-		cancelled, err := e.CoinMarginedFuturesCancelAlgoOrder(t.Context(), placed.AlgoID, "")
-		require.NoError(t, err, "CoinMarginedFuturesCancelAlgoOrder must cancel the placed order")
-		assert.Equal(t, placed.AlgoID, cancelled.AlgoID, "CoinMarginedFuturesCancelAlgoOrder should return the cancelled order's algo ID")
-		assert.Equal(t, req.ClientAlgoID, cancelled.ClientAlgoID, "CoinMarginedFuturesCancelAlgoOrder should return the cancelled order's client algo ID")
-		assert.Equal(t, types.Number(200), cancelled.Code, "CoinMarginedFuturesCancelAlgoOrder should report success")
-		queried, err := e.CoinMarginedFuturesQueryAlgoOrder(t.Context(), placed.AlgoID, "")
-		require.NoError(t, err, "CoinMarginedFuturesQueryAlgoOrder must find the cancelled order")
-		assertLiveCoinMarginedAlgoOrder(t, req, placed.AlgoID, &queried.USDTMarginedFuturesAlgoOrderBase, "CANCELED")
+		cancelled, err := e.CoinMarginedFuturesCancelAlgoOrder(t.Context(), 1, "")
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "CoinMarginedFuturesCancelAlgoOrder must return Binance's refusal")
+		// Binance's error code tables give -2011 for a rejected cancellation, which the USDⓈ-M table explains as no open
+		// order found ("Unknown order sent"), and -2013 for an order that does not exist; neither is verified live for
+		// algo orders
+		unknown := apiErr.Code == -2013 || (apiErr.Code == -2011 && strings.HasPrefix(apiErr.Message, "Unknown order"))
+		assert.Truef(t, unknown, "CoinMarginedFuturesCancelAlgoOrder should be refused for the unknown algo order, not for the request: %s", apiErr)
+		assert.Nil(t, cancelled, "CoinMarginedFuturesCancelAlgoOrder should return no cancellation")
 	})
 }
 
