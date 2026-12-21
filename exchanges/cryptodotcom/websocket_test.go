@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -1720,6 +1721,20 @@ func TestWebsocketResponseErr(t *testing.T) {
 			var apiErr *APIError
 			require.ErrorAsf(t, err, &apiErr, "err must report the error %s reports", tc.msg)
 			assert.Equalf(t, tc.exp, apiErr, "err should report the code and message of %s", tc.msg)
+		})
+	}
+}
+
+func TestWebsocketConnectionSetups(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	setups, err := ex.websocketConnectionSetups(ex.Config)
+	require.NoError(t, err, "websocketConnectionSetups must resolve the endpoints")
+	require.Len(t, setups, 3, "every route must have a setup")
+	for _, setup := range setups {
+		t.Run(fmt.Sprint(setup.MessageFilter), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, 30*time.Second, setup.PeerHeartbeatInterval, "the manager should detect a silent socket from missed server heartbeats")
 		})
 	}
 }
