@@ -100,10 +100,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 41154,
-    "bytes": 10311771,
+    "allocs": 42443,
+    "bytes": 10646165,
     "allocs_tolerance": 0.004,
-    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in November 2026, with LBank's contracts, Bitstamp's perpetual contracts and Bitfinex's perpetuals in testdata/configtest.json, gave medians from 41154 to 41178. 0.4% is about 165 allocations either side of the budget, which covers that range with headroom"
+    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Bitfinex's perpetuals and Crypto.com in testdata/configtest.json, gave medians from 42440 to 42460. 0.4% is about 170 allocations either side of the budget, which covers that range with headroom"
   },
   "currency.BenchmarkFindDifferences": {
     "allocs": 2,

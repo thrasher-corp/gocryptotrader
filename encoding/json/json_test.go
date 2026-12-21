@@ -19,7 +19,8 @@ import (
 // sonic differs from v1 in the few places tested below; for the unpinned options see the package comment
 const sonicImpl = "bytedance/sonic"
 
-// number mirrors types.Number, which cannot be imported here without a cycle
+// number stands in for types.Number, which cannot be imported here without a cycle; unlike types.Number, it keeps the
+// non-finite values it parses
 type number float64
 
 func (n *number) UnmarshalJSON(data []byte) error {
@@ -282,6 +283,32 @@ func TestNilSliceAndMapAsNull(t *testing.T) {
 	}{})
 	require.NoError(t, err, "Marshal must not error")
 	assert.JSONEq(t, `{"slice":null,"map":null,"bytes":null}`, string(out), "nil slice, map and byte slice should marshal as null")
+}
+
+func TestNull(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		v    any
+	}{
+		{name: "nil"},
+		{name: "nil pointer", v: (*int)(nil)},
+		{name: "nil slice", v: []string(nil)},
+		{name: "nil map", v: map[string]string(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := Marshal(tc.v)
+			require.NoErrorf(t, err, "Marshal must not error for %s", tc.name)
+			assert.Equalf(t, Null, string(out), "Null should be what Marshal writes for %s", tc.name)
+		})
+	}
+	t.Run("decoding Null sets a pointer to nil", func(t *testing.T) {
+		t.Parallel()
+		p := new(int)
+		require.NoError(t, Unmarshal([]byte(Null), &p), "Unmarshal must accept Null")
+		assert.Nil(t, p, "Unmarshal of Null should set a pointer to nil")
+	})
 }
 
 // v1 escaped HTML characters and the JS line separators by default.
