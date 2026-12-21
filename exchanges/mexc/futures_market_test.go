@@ -1,10 +1,12 @@
 package mexc
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -139,6 +143,21 @@ func TestGetFuturesContracts(t *testing.T) {
 			reply: `{"symbol":"BTC_USDT","riskLongShortSwitch":0,"appraisal":0,"showAppraisalCountdown":0,"automaticDelivery":1}`,
 			exp:   &FuturesContractResponse{Symbol: "BTC_USDT", AutomaticDelivery: true},
 		},
+		{name: "isNew sent true", reply: `{"symbol":"BTC_USDT","isNew":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsNew: true}},
+		{name: "isHot sent true", reply: `{"symbol":"BTC_USDT","isHot":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsHot: true}},
+		{name: "isHidden sent true", reply: `{"symbol":"BTC_USDT","isHidden":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsHidden: true}},
+		{name: "apiAllowed sent true", reply: `{"symbol":"BTC_USDT","apiAllowed":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", APIAllowed: true}},
+		{name: "showBeforeOpen sent true", reply: `{"symbol":"BTC_USDT","showBeforeOpen":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", ShowBeforeOpen: true}},
+		{name: "isMaxLeverage sent true", reply: `{"symbol":"BTC_USDT","isMaxLeverage":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsMaxLeverage: true}},
+		{name: "isZeroFeeRate sent true", reply: `{"symbol":"BTC_USDT","isZeroFeeRate":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsZeroFeeRate: true}},
+		{name: "isZeroFeeSymbol sent true", reply: `{"symbol":"BTC_USDT","isZeroFeeSymbol":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", IsZeroFeeSymbol: true}},
+		{name: "stopOnlyFair sent true", reply: `{"symbol":"BTC_USDT","stopOnlyFair":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", StopOnlyFair: true}},
+		{name: "preMarket sent true", reply: `{"symbol":"BTC_USDT","preMarket":true}`, exp: &FuturesContractResponse{Symbol: "BTC_USDT", PreMarket: true}},
+		{
+			name:  "tempMaxLeverageLimited sent true",
+			reply: `{"symbol":"BTC_USDT","tempMaxLeverageLimited":true}`,
+			exp:   &FuturesContractResponse{Symbol: "BTC_USDT", TemporaryMaxLeverageLimited: true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,9 +169,102 @@ func TestGetFuturesContracts(t *testing.T) {
 			}), liveUnavailable)
 			result, err := ex.GetFuturesContracts(t.Context(), futuresTradablePair)
 			require.NoError(t, err, "GetFuturesContracts must not error")
-			assert.Equal(t, []*FuturesContractResponse{tc.exp}, result, "GetFuturesContracts should decode only the flag sent as 1 as true")
+			assert.Equal(t, []*FuturesContractResponse{tc.exp}, result, "GetFuturesContracts should set only the flag the reply sets")
 		})
 	}
+
+	// Contracts' fields as the venue listed them, in part
+	for _, tc := range []struct {
+		name  string
+		pair  currency.Pair
+		reply string
+		exp   *FuturesContractResponse
+	}{
+		{
+			name:  "a hot contract which is not new",
+			pair:  currency.NewPairWithDelimiter("NVIDIA", "USDT", currency.UnderscoreDelimiter),
+			reply: `{"symbol":"NVIDIA_USDT","isNew":false,"isHot":true,"isHidden":false}`,
+			exp:   &FuturesContractResponse{Symbol: "NVIDIA_USDT", IsHot: true},
+		},
+		{
+			name:  "a contract whose margin rates rise by different steps",
+			pair:  currency.NewPairWithDelimiter("ONDO", "USDT", currency.UnderscoreDelimiter),
+			reply: `{"symbol":"ONDO_USDT","maintenanceMarginRate":0.004,"initialMarginRate":0.005,"riskIncrMmr":0.056,"riskIncrImr":0.095}`,
+			exp:   &FuturesContractResponse{Symbol: "ONDO_USDT", MaintenanceMarginRate: 0.004, InitialMarginRate: 0.005, RiskIncrementMaintenanceMarginRate: 0.056, RiskIncrementInitialMarginRate: 0.095},
+		},
+		{
+			name:  "a stock contract trading under pair type 2",
+			pair:  currency.NewPairWithDelimiter("GOOGLSTOCK", "USDT", currency.UnderscoreDelimiter),
+			reply: `{"symbol":"GOOGLSTOCK_USDT","state":0,"apiAllowed":true,"type":2,"typeLabel":2}`,
+			exp:   &FuturesContractResponse{Symbol: "GOOGLSTOCK_USDT", APIAllowed: true, PairType: 2, TypeLabel: 2},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+				method: http.MethodGet,
+				path:   "contract/detail/country",
+				query:  "symbol=" + tc.pair.String(),
+				data:   tc.reply,
+			}), liveUnavailable)
+			result, err := ex.GetFuturesContracts(t.Context(), tc.pair)
+			require.NoError(t, err, "GetFuturesContracts must not error")
+			assert.Equal(t, []*FuturesContractResponse{tc.exp}, result, "GetFuturesContracts should return the contract with each field read into its own")
+		})
+	}
+
+	t.Run("each field sent with a value of its own", func(t *testing.T) {
+		t.Parallel()
+		// Each field given a value no other field of its kind holds; the flags are sent alone above
+		const reply = `{
+			"symbol": "BTC_USDT", "displayName": "display name", "displayNameEn": "English display name", "positionOpenType": 1,
+			"baseCoin": "BTC", "quoteCoin": "USDT", "baseCoinName": "base coin name", "quoteCoinName": "quote coin name",
+			"futureType": 2, "settleCoin": "USDC", "contractSize": 0.0001, "minLeverage": 7, "maxLeverage": 200,
+			"countryConfigContractMaxLeverage": 150, "priceScale": 8, "volScale": 9, "amountScale": 11, "priceUnit": 0.1,
+			"volUnit": 13, "minVol": 14, "maxVol": 1000000, "bidLimitPriceRate": 0.11, "askLimitPriceRate": 0.12,
+			"takerFeeRate": 0.0004, "makerFeeRate": 0.0002, "maintenanceMarginRate": 0.004, "initialMarginRate": 0.005,
+			"riskBaseVol": 32000000, "riskIncrVol": 16000000, "riskIncrMmr": 0.056, "riskIncrImr": 0.095, "riskLevelLimit": 12,
+			"priceCoefficientVariation": 0.02, "indexOrigin": ["BINANCE", "OKX"], "state": 3,
+			"conceptPlate": ["mc-trade-zone-pow"], "conceptPlateId": [12, -1], "riskLimitType": "risk limit type",
+			"maxNumOrders": [200, 50], "marketOrderMaxLevel": 20, "marketOrderPriceLimitRate1": 0.2,
+			"marketOrderPriceLimitRate2": 0.006, "triggerProtect": 0.15, "depthStepList": ["0.5", "5"], "limitMaxVol": 500000,
+			"threshold": 30, "baseCoinIconUrl": "base coin icon URL", "id": 10, "vid": "settlement coin ID",
+			"baseCoinId": "base coin ID", "createTime": 1609459200000, "openingTime": 1609462800000, "openingCountdownOption": 4,
+			"riskLimitMode": "risk limit mode", "liquidationFeeRate": 0.0007, "feeRateMode": "fee rate mode", "type": 5,
+			"typeLabel": 6, "fn": "full name", "feeRateType": "fee rate type", "tagIdList": [21, 22, 23],
+			"deliveryTime": 1640995200000, "regularMaxLeverage": 100, "tempMaxLeverage": 50,
+			"tempMaxLeverageReason": "temporary maximum leverage reason"
+		}`
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/detail/country",
+			query:  "symbol=BTC_USDT",
+			data:   reply,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesContracts(t.Context(), futuresTradablePair)
+		require.NoError(t, err, "GetFuturesContracts must not error")
+		exp := []*FuturesContractResponse{{
+			Symbol: "BTC_USDT", DisplayName: "display name", DisplayNameEnglish: "English display name", PositionOpenType: 1,
+			BaseCoin: currency.BTC, QuoteCoin: currency.USDT, BaseCoinName: "base coin name", QuoteCoinName: "quote coin name",
+			FutureType: 2, SettleCoin: currency.USDC, ContractSize: 0.0001, MinLeverage: 7, MaxLeverage: 200,
+			CountryConfigContractMaxLeverage: 150, PriceScale: 8, VolumeScale: 9, AmountScale: 11, PriceUnit: 0.1,
+			VolumeUnit: 13, MinVolume: 14, MaxVolume: 1000000, BidLimitPriceRate: 0.11, AskLimitPriceRate: 0.12,
+			TakerFeeRate: 0.0004, MakerFeeRate: 0.0002, MaintenanceMarginRate: 0.004, InitialMarginRate: 0.005,
+			RiskBaseVolume: 32000000, RiskIncrementVolume: 16000000, RiskIncrementMaintenanceMarginRate: 0.056,
+			RiskIncrementInitialMarginRate: 0.095, RiskLevelLimit: 12, PriceCoefficientVariation: 0.02,
+			IndexOrigin: []string{"BINANCE", "OKX"}, State: 3, ConceptPlate: []string{"mc-trade-zone-pow"},
+			ConceptPlateID: []int64{12, -1}, RiskLimitType: "risk limit type", MaxNumberOfOrders: []uint64{200, 50},
+			MarketOrderMaxLevel: 20, MarketOrderPriceLimitRate1: 0.2, MarketOrderPriceLimitRate2: 0.006, TriggerProtect: 0.15,
+			DepthStepList: []types.Number{0.5, 5}, LimitMaxVolume: 500000, Threshold: 30, BaseCoinIconURL: "base coin icon URL",
+			ID: 10, SettleCoinID: "settlement coin ID", BaseCoinID: "base coin ID",
+			CreateTime: types.Time(time.UnixMilli(1609459200000)), OpeningTime: types.Time(time.UnixMilli(1609462800000)),
+			OpeningCountdownOption: 4, RiskLimitMode: "risk limit mode", LiquidationFeeRate: 0.0007, FeeRateMode: "fee rate mode",
+			PairType: 5, TypeLabel: 6, FullName: "full name", FeeRateType: "fee rate type", TagIDList: []uint64{21, 22, 23},
+			DeliveryTime: types.Time(time.UnixMilli(1640995200000)), RegularMaxLeverage: 100, TemporaryMaxLeverage: 50,
+			TemporaryMaxLeverageReason: "temporary maximum leverage reason",
+		}}
+		assert.Equal(t, exp, result, "GetFuturesContracts should decode each field into its own")
+	})
 
 	t.Run("a leverage fee schedule", func(t *testing.T) {
 		t.Parallel()
@@ -483,6 +595,189 @@ var futuresLeverageFeeBands = []FuturesLeverageFeeRate{
 	{MinLeverage: 21, MaxLeverage: 500, TakerFeeRate: 0.0006, MakerFeeRate: 0.0002},
 }
 
+func TestStoreFuturesContracts(t *testing.T) {
+	t.Parallel()
+	linear, inverse := wrapperLinearContract(), wrapperInverseContract()
+	resized := &FuturesContractResponse{Symbol: "BTC_USDT", DisplayNameEnglish: "BTC_USDT PERPETUAL", ContractSize: 0.001}
+	paused := &FuturesContractResponse{Symbol: "ETH_USDT", DisplayNameEnglish: "ETH_USDT PERPETUAL", ContractSize: 0.01, State: FuturesContractStatePaused}
+	offline := &FuturesContractResponse{Symbol: "LUNA_USDT", DisplayNameEnglish: "LUNA_USDT PERPETUAL", ContractSize: 1, State: FuturesContractStateOffline}
+	pausedLinear := wrapperLinearContract()
+	pausedLinear.State = FuturesContractStatePaused
+	// As many contracts as the venue listed on 21 December 2026
+	whole := make([]*FuturesContractResponse, 1155)
+	wholeExp := make(map[string]*FuturesContractResponse, len(whole))
+	for i := range whole {
+		whole[i] = &FuturesContractResponse{Symbol: "C" + strconv.Itoa(i) + "_USDT", ContractSize: 1}
+		wholeExp[whole[i].Symbol] = whole[i]
+	}
+	for _, tc := range []struct {
+		name  string
+		reads [][]*FuturesContractResponse
+		exp   map[string]*FuturesContractResponse
+	}{
+		{name: "a read as long as the venue's whole list", reads: [][]*FuturesContractResponse{whole}, exp: wholeExp},
+		{name: "a first read", reads: [][]*FuturesContractResponse{{linear, inverse}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": linear, "BTC_USD": inverse}},
+		{name: "a null entry and one without a symbol", reads: [][]*FuturesContractResponse{{nil, {ContractSize: 1}, linear}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": linear}},
+		{name: "a contract taken offline", reads: [][]*FuturesContractResponse{{linear, offline}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": linear, "LUNA_USDT": offline}},
+		{name: "reads of one contract each", reads: [][]*FuturesContractResponse{{linear}, {inverse}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": linear, "BTC_USD": inverse}},
+		{name: "a later read", reads: [][]*FuturesContractResponse{{linear, inverse}, {resized}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": resized, "BTC_USD": inverse}},
+		{name: "a later, longer read", reads: [][]*FuturesContractResponse{{inverse}, {resized, paused}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": resized, "BTC_USD": inverse, "ETH_USDT": paused}},
+		{name: "a later read changing only a contract's state", reads: [][]*FuturesContractResponse{{linear}, {pausedLinear}}, exp: map[string]*FuturesContractResponse{"BTC_USDT": pausedLinear}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			for _, read := range tc.reads {
+				ex.storeFuturesContracts(read)
+			}
+			ex.futuresContractsMu.RLock()
+			defer ex.futuresContractsMu.RUnlock()
+			assert.Equal(t, tc.exp, ex.futuresContracts, "the store should hold each named contract's latest details, and those of contracts a later read leaves out")
+		})
+	}
+}
+
+func TestFuturesContract(t *testing.T) {
+	t.Parallel()
+	apiOff := wrapperLinearContract()
+	apiOff.APIAllowed = false
+	for _, tc := range []struct {
+		name string
+		held []*FuturesContractResponse
+	}{
+		{name: "a contract held alone is served without a request", held: []*FuturesContractResponse{wrapperLinearContract()}},
+		{name: "contracts held together are served without a request", held: []*FuturesContractResponse{wrapperLinearContract(), wrapperInverseContract()}},
+		{name: "a contract held with API trading off is served without a request", held: []*FuturesContractResponse{apiOff}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts(tc.held)
+			for _, exp := range tc.held {
+				c, err := ex.futuresContract(t.Context(), exp.Symbol)
+				require.NoErrorf(t, err, "futuresContract must not error for %s", exp.Symbol)
+				assert.Equalf(t, exp, c, "futuresContract should serve %s as held", exp.Symbol)
+			}
+			assert.Zero(t, requests.Load(), "contracts held should be served without a request")
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		held, exp *FuturesContractResponse
+	}{
+		{name: "an inverse contract not held, beside a linear one held, is read", held: wrapperLinearContract(), exp: wrapperInverseContract()},
+		{name: "a linear contract not held, whose symbol begins with a held inverse one's, is read", held: wrapperInverseContract(), exp: wrapperLinearContract()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresContractsRoute))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts([]*FuturesContractResponse{tc.held})
+			c, err := ex.futuresContract(t.Context(), tc.exp.Symbol)
+			require.NoError(t, err, "futuresContract must not error")
+			assert.Equal(t, tc.exp, c, "futuresContract should return the contract read")
+			assert.EqualValues(t, 1, requests.Load(), "every contract should be read in one request")
+		})
+	}
+
+	t.Run("a contract not held is read with every other once", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := countRequests(futuresHandler(t, futuresContractsRoute))
+		ex := testExchangeFor(t, handler, liveUnavailable)
+		c, err := ex.futuresContract(t.Context(), "BTC_USD")
+		require.NoError(t, err, "futuresContract must not error")
+		assert.Equal(t, wrapperInverseContract(), c, "futuresContract should return the contract read")
+		c, err = ex.futuresContract(t.Context(), "BTC_USDT")
+		require.NoError(t, err, "futuresContract must not error for another contract the read held")
+		assert.Equal(t, wrapperLinearContract(), c, "futuresContract should serve another contract the read held")
+		assert.EqualValues(t, 1, requests.Load(), "every contract should be read in one request")
+	})
+
+	// ETH_USDT's details as the venue lists them, in part; each row adds its state and whether the API can trade it
+	const ethUSDT = `"symbol":"ETH_USDT","baseCoin":"ETH","quoteCoin":"USDT","settleCoin":"USDT","contractSize":0.01,` +
+		`"minLeverage":1,"maxLeverage":500,"priceUnit":0.01,"volUnit":1,"minVol":1,"maxVol":430000,"limitMaxVol":860000,` +
+		`"futureType":1,"createTime":1591243107000`
+	for _, tc := range []struct {
+		name   string
+		held   []*FuturesContractResponse
+		listed string
+	}{
+		{name: "a contract not held, beside two held, is read", held: []*FuturesContractResponse{wrapperLinearContract(), wrapperInverseContract()}, listed: `{` + ethUSDT + `,"state":0,"apiAllowed":true}`},
+		{name: "a contract read with API trading off is returned", listed: `{` + ethUSDT + `,"state":0,"apiAllowed":false}`},
+		{name: "a paused contract read is returned", listed: `{` + ethUSDT + `,"state":4,"apiAllowed":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var exp *FuturesContractResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.listed), &exp), "the contract listed must decode")
+			handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: "[" + tc.listed + "]"}))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts(tc.held)
+			c, err := ex.futuresContract(t.Context(), "ETH_USDT")
+			require.NoError(t, err, "futuresContract must not error")
+			assert.Equal(t, exp, c, "futuresContract should return the contract read")
+			assert.EqualValues(t, 1, requests.Load(), "every contract should be read in one request")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		held []*FuturesContractResponse
+	}{
+		{name: "a contract the venue does not list"},
+		{name: "a contract the venue does not list, beside one held", held: []*FuturesContractResponse{wrapperLinearContract()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresContractsRoute))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts(tc.held)
+			c, err := ex.futuresContract(t.Context(), "ETH_USDT")
+			assert.ErrorIs(t, err, errContractNotFound, "futuresContract should report a contract the venue does not list")
+			assert.ErrorContains(t, err, "ETH_USDT", "the error should name the contract asked for")
+			assert.Nil(t, c, "no contract should be returned")
+			assert.EqualValues(t, 1, requests.Load(), "every contract should be read in one request")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		held []*FuturesContractResponse
+	}{
+		{name: "a venue refusal is returned"},
+		{name: "a venue refusal is returned for a contract not held, beside one held", held: []*FuturesContractResponse{wrapperInverseContract()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":false,"code":510,"message":"Requests are too frequent, please try again later"}`))
+			})
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts(tc.held)
+			c, err := ex.futuresContract(t.Context(), "BTC_USDT")
+			assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+			assert.NotErrorIs(t, err, errContractNotFound, "the venue's refusal should not be reported as a contract it does not list")
+			assert.ErrorContains(t, err, "code 510: Requests are too frequent, please try again later", "the refusal should carry the venue's code and message")
+			assert.Nil(t, c, "no contract should be returned with the refusal")
+			assert.EqualValues(t, 1, requests.Load(), "the refused read should be sent once")
+		})
+	}
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		liveExchange(t, livePublic)
+		// An exchange of its own, which holds no contract until it reads them
+		ex := newIsolatedTestExchange(t)
+		c, err := ex.futuresContract(t.Context(), futuresTradablePair.String())
+		require.NoError(t, err, "futuresContract must not error")
+		assertLiveFuturesContract(t, c)
+		assert.Equal(t, futuresTradablePair.String(), c.Symbol, "the contract asked for should be returned")
+	})
+}
+
 func TestGetFuturesTransferableCurrencies(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFuturesTransferableCurrencies(t.Context())
@@ -762,9 +1057,26 @@ func assertLiveFuturesFundingRate(t *testing.T, r *FuturesFundingRateResponse, s
 	assert.LessOrEqualf(t, next.Hours(), float64(r.CollectCycleHours), "%s's next settlement should fall within its funding interval of the rate's time", r.Symbol)
 }
 
+// futuresIntervalNames are the futures API's names for the candle intervals it serves
+var futuresIntervalNames = []struct {
+	interval kline.Interval
+	value    string
+}{
+	{kline.OneMin, "Min1"},
+	{kline.FiveMin, "Min5"},
+	{kline.FifteenMin, "Min15"},
+	{kline.ThirtyMin, "Min30"},
+	{kline.OneHour, "Min60"},
+	{kline.FourHour, "Hour4"},
+	{kline.EightHour, "Hour8"},
+	{kline.OneDay, "Day1"},
+	{kline.OneWeek, "Week1"},
+	{kline.OneMonth, "Month1"},
+}
+
 func TestFuturesIntervalString(t *testing.T) {
 	t.Parallel()
-	for _, i := range futuresIntervals {
+	for _, i := range futuresIntervalNames {
 		t.Run(i.interval.Short(), func(t *testing.T) {
 			t.Parallel()
 			value, err := futuresIntervalString(i.interval)
@@ -780,7 +1092,7 @@ func TestFuturesIntervalString(t *testing.T) {
 
 func TestFuturesIntervalFromString(t *testing.T) {
 	t.Parallel()
-	for _, i := range futuresIntervals {
+	for _, i := range futuresIntervalNames {
 		t.Run(i.value, func(t *testing.T) {
 			t.Parallel()
 			interval, err := futuresIntervalFromString(i.value)
@@ -794,92 +1106,211 @@ func TestFuturesIntervalFromString(t *testing.T) {
 
 func TestGetFuturesCandles(t *testing.T) {
 	t.Parallel()
-	start, end := futuresWindow()
+	exp := &FuturesCandlesResponse{
+		Time:      futuresCandleHours(),
+		Open:      []float64{81159.9, 80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4},
+		Close:     []float64{80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4, 80746.6},
+		High:      []float64{81188.2, 80935, 80965, 81068.6, 81069.4, 80859.8, 80793.9},
+		Low:       []float64{80574.2, 80586.4, 80801.5, 80811, 80812, 80681.7, 80652},
+		Volume:    []float64{16499022, 10006081, 4030439, 5675471, 5345322, 7363386, 5201999},
+		Amount:    []float64{133289374.01748, 80819744.71053, 32607786.47078, 45927404.41558, 43252606.6287, 59455724.18861, 41996656.52525},
+		RealOpen:  []float64{81160, 80588.3, 80899, 80963.5, 80943.9, 80857.1, 80732.3},
+		RealClose: []float64{80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4, 80746.6},
+		RealHigh:  []float64{81188.2, 80935, 80965, 81068.6, 81069.4, 80859.8, 80793.9},
+		RealLow:   []float64{80574.2, 80586.4, 80801.5, 80811, 80812, 80681.7, 80652},
+	}
+	testFuturesCandles(t, func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
+		return e.GetFuturesCandles(t.Context(), r)
+	}, exp)
+	testFuturesCandleQueries(t, "contract/kline/", (*Exchange).GetFuturesCandles)
+	testFuturesCandleRateLimit(t, "contract/kline/BTC_USDT", futuresCandlesEPL, (*Exchange).GetFuturesCandles, exp)
+}
+
+// futuresCandleHours returns the opening times of the recorded hourly candles of futuresWindow
+func futuresCandleHours() []types.Time {
+	start, _ := futuresWindow()
 	hours := make([]types.Time, 7)
 	for i := range hours {
 		hours[i] = types.Time(start.Add(time.Duration(i) * time.Hour))
 	}
-	none := make([]float64, len(hours))
-	for name, tc := range map[string]struct {
-		get func(*FuturesCandlesRequest) (*FuturesCandlesResponse, error)
-		exp *FuturesCandlesResponse
-	}{
-		"trade": {
-			get: func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
-				return e.GetFuturesCandles(t.Context(), r)
-			},
-			exp: &FuturesCandlesResponse{
-				Time:      hours,
-				Open:      []float64{81159.9, 80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4},
-				Close:     []float64{80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4, 80746.6},
-				High:      []float64{81188.2, 80935, 80965, 81068.6, 81069.4, 80859.8, 80793.9},
-				Low:       []float64{80574.2, 80586.4, 80801.5, 80811, 80812, 80681.7, 80652},
-				Volume:    []float64{16499022, 10006081, 4030439, 5675471, 5345322, 7363386, 5201999},
-				Amount:    []float64{133289374.01748, 80819744.71053, 32607786.47078, 45927404.41558, 43252606.6287, 59455724.18861, 41996656.52525},
-				RealOpen:  []float64{81160, 80588.3, 80899, 80963.5, 80943.9, 80857.1, 80732.3},
-				RealClose: []float64{80588.3, 80898.9, 80963.4, 80943.9, 80857.2, 80732.4, 80746.6},
-				RealHigh:  []float64{81188.2, 80935, 80965, 81068.6, 81069.4, 80859.8, 80793.9},
-				RealLow:   []float64{80574.2, 80586.4, 80801.5, 80811, 80812, 80681.7, 80652},
-			},
-		},
-		// The venue sends index and fair price candles without volumes, and its real prices as each close
-		"index": {
-			get: func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
-				return e.GetFuturesIndexPriceCandles(t.Context(), r)
-			},
-			exp: &FuturesCandlesResponse{
-				Time:      hours,
-				Open:      []float64{81189.1, 80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1},
-				Close:     []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
-				High:      []float64{81212.8, 80965.6, 80995, 81093.3, 81094.5, 80888.2, 80826.7},
-				Low:       []float64{80603.8, 80616.6, 80845.9, 80848.1, 80843.9, 80722.6, 80695.5},
-				Volume:    none,
-				Amount:    none,
-				RealOpen:  []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
-				RealClose: []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
-				RealHigh:  []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
-				RealLow:   []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
-			},
-		},
-		"fair": {
-			get: func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
-				return e.GetFuturesFairPriceCandles(t.Context(), r)
-			},
-			exp: &FuturesCandlesResponse{
-				Time:      hours,
-				Open:      []float64{81158, 80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4},
-				Close:     []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
-				High:      []float64{81185.2, 80935.7, 80965, 81067.6, 81069.2, 80864.2, 80793.9},
-				Low:       []float64{80577, 80586.7, 80808.1, 80813.3, 80812, 80683.5, 80652.1},
-				Volume:    none,
-				Amount:    none,
-				RealOpen:  []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
-				RealClose: []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
-				RealHigh:  []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
-				RealLow:   []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, err := tc.get(nil)
-			require.ErrorIs(t, err, common.ErrNilPointer, "the candle request must refuse a nil request")
-			_, err = tc.get(&FuturesCandlesRequest{Interval: kline.OneHour})
-			require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "the candle request must refuse a request without a symbol")
-			_, err = tc.get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.TenMin})
-			require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "the candle request must refuse an unsupported interval")
-			_, err = tc.get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: end, EndTime: start})
-			require.ErrorIs(t, err, common.ErrStartAfterEnd, "the candle request must refuse a window ending before it starts")
+	return hours
+}
 
-			result, err := tc.get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: end})
+// testFuturesCandles checks a candle request, which get sends, refuses an incomplete request and reads the hourly
+// candles of futuresWindow, which under the mock are the recorded ones exp holds
+func testFuturesCandles(t *testing.T, get func(*FuturesCandlesRequest) (*FuturesCandlesResponse, error), exp *FuturesCandlesResponse) {
+	t.Helper()
+	start, end := futuresWindow()
+	_, err := get(nil)
+	assert.ErrorIs(t, err, common.ErrNilPointer, "the candle request should refuse a nil request")
+	_, err = get(&FuturesCandlesRequest{Interval: kline.OneHour})
+	assert.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "the candle request should refuse a request without a symbol")
+	_, err = get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.TenMin})
+	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "the candle request should refuse an unsupported interval")
+	_, err = get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: end, EndTime: start})
+	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "the candle request should refuse a window ending before it starts")
+
+	result, err := get(&FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: end})
+	require.NoError(t, err, "the candle request must not error")
+	if !mockTests {
+		assertLiveFuturesCandles(t, result, start, end)
+		return
+	}
+	assert.Equal(t, exp, result, "every candle should be decoded")
+}
+
+// testFuturesCandleQueries checks a candle request, which get sends through the exchange it is given, asks prefix
+// followed by the contract's symbol for the interval and times set and leaves out any unset, for the venue to default
+func testFuturesCandleQueries(t *testing.T, prefix string, get func(*Exchange, context.Context, *FuturesCandlesRequest) (*FuturesCandlesResponse, error)) {
+	t.Helper()
+	start, end := futuresWindow()
+	exp := &FuturesCandlesResponse{
+		Time: []types.Time{types.Time(start)}, Open: []float64{81159.9}, Close: []float64{80588.3}, High: []float64{81188.2},
+		Low: []float64{80574.2}, Volume: []float64{16499022}, Amount: []float64{133289374.01748}, RealOpen: []float64{81160},
+		RealClose: []float64{80588.3}, RealHigh: []float64{81188.2}, RealLow: []float64{80574.2},
+	}
+	const reply = `{"time":[1792800000],"open":[81159.9],"close":[80588.3],"high":[81188.2],"low":[80574.2],"vol":[16499022],` +
+		`"amount":[133289374.01748],"realOpen":[81160],"realClose":[80588.3],"realHigh":[81188.2],"realLow":[80574.2]}`
+	for _, tc := range []struct {
+		name  string
+		req   *FuturesCandlesRequest
+		query string
+	}{
+		{name: "the latest candles of the venue's default interval", req: &FuturesCandlesRequest{Symbol: futuresTradablePair}},
+		{name: "a window of the venue's default interval", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end}, query: "end=1792821600&start=1792800000"},
+		{name: "the latest fifteen minute candles", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.FifteenMin}, query: "interval=Min15"},
+		{name: "four hour candles from a start", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.FourHour, StartTime: start}, query: "interval=Hour4&start=1792800000"},
+		{name: "daily candles to an end", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneDay, EndTime: end}, query: "end=1792821600&interval=Day1"},
+		{name: "an inverse contract's latest candles", req: &FuturesCandlesRequest{Symbol: futuresInversePair}},
+		{name: "the latest one minute candles", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneMin}, query: "interval=Min1"},
+		{name: "a window starting between minutes", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: start.Add(30 * time.Second), EndTime: end}, query: "end=1792821600&start=1792800030"},
+		{name: "a window ending between seconds", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end.Add(700 * time.Millisecond)}, query: "end=1792821600&start=1792800000"},
+		{name: "candles from the Unix epoch", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: time.Unix(0, 0)}, query: "start=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := prefix + tc.req.Symbol.String()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: path, query: tc.query, data: reply}), liveUnavailable)
+			result, err := get(ex, t.Context(), tc.req)
 			require.NoError(t, err, "the candle request must not error")
-			if !mockTests {
-				assertLiveFuturesCandles(t, result, start, end)
-				return
-			}
-			assert.Equal(t, tc.exp, result, "every candle should be decoded")
+			assert.Equal(t, exp, result, "the candle sent should be decoded")
 		})
 	}
+}
+
+// testFuturesCandleRateLimit checks a candle request, which get sends through the exchange it is given, names the rate
+// limit epl: with no other endpoint's limiter held, a request naming another fails before it is sent
+func testFuturesCandleRateLimit(t *testing.T, path string, epl request.EndpointLimit, get func(*Exchange, context.Context, *FuturesCandlesRequest) (*FuturesCandlesResponse, error), exp *FuturesCandlesResponse) {
+	t.Helper()
+	t.Run("names its own rate limit", func(t *testing.T) {
+		t.Parallel()
+		const query = "end=1792821600&interval=Min60&start=1792800000"
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: path, query: query, data: recordedData(t, "/api/v1/"+path, query)}), liveUnavailable)
+		request.WithLimiter(request.RateLimitDefinitions{epl: rateLimits[epl]})(ex.Requester)
+		start, end := futuresWindow()
+		result, err := get(ex, t.Context(), &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: end})
+		require.NoError(t, err, "the candle request must name its own rate limit")
+		assert.Equal(t, exp, result, "the recorded candles should be decoded")
+	})
+}
+
+func TestGetFuturesIndexPriceCandles(t *testing.T) {
+	t.Parallel()
+	// The venue sends index price candles with zero volumes, and its real prices as each close
+	hours := futuresCandleHours()
+	none := make([]float64, len(hours))
+	exp := &FuturesCandlesResponse{
+		Time:      hours,
+		Open:      []float64{81189.1, 80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1},
+		Close:     []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
+		High:      []float64{81212.8, 80965.6, 80995, 81093.3, 81094.5, 80888.2, 80826.7},
+		Low:       []float64{80603.8, 80616.6, 80845.9, 80848.1, 80843.9, 80722.6, 80695.5},
+		Volume:    none,
+		Amount:    none,
+		RealOpen:  []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
+		RealClose: []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
+		RealHigh:  []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
+		RealLow:   []float64{80623.5, 80934.2, 80994.7, 80975.5, 80881.2, 80774.1, 80789.8},
+	}
+	testFuturesCandles(t, func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
+		return e.GetFuturesIndexPriceCandles(t.Context(), r)
+	}, exp)
+	testFuturesCandleQueries(t, "contract/kline/index_price/", (*Exchange).GetFuturesIndexPriceCandles)
+	testFuturesCandleRateLimit(t, "contract/kline/index_price/BTC_USDT", futuresIndexPriceCandlesEPL, (*Exchange).GetFuturesIndexPriceCandles, exp)
+}
+
+func TestGetFuturesFairPriceCandles(t *testing.T) {
+	t.Parallel()
+	// The venue sends fair price candles with zero volumes, and its real prices as each close
+	hours := futuresCandleHours()
+	none := make([]float64, len(hours))
+	exp := &FuturesCandlesResponse{
+		Time:      hours,
+		Open:      []float64{81158, 80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4},
+		Close:     []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
+		High:      []float64{81185.2, 80935.7, 80965, 81067.6, 81069.2, 80864.2, 80793.9},
+		Low:       []float64{80577, 80586.7, 80808.1, 80813.3, 80812, 80683.5, 80652.1},
+		Volume:    none,
+		Amount:    none,
+		RealOpen:  []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
+		RealClose: []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
+		RealHigh:  []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
+		RealLow:   []float64{80591.8, 80899, 80963.5, 80944.8, 80857.1, 80732.4, 80746.6},
+	}
+	testFuturesCandles(t, func(r *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
+		return e.GetFuturesFairPriceCandles(t.Context(), r)
+	}, exp)
+	testFuturesCandleQueries(t, "contract/kline/fair_price/", (*Exchange).GetFuturesFairPriceCandles)
+	testFuturesCandleRateLimit(t, "contract/kline/fair_price/BTC_USDT", futuresFairPriceCandlesEPL, (*Exchange).GetFuturesFairPriceCandles, exp)
+}
+
+func Test_getFuturesCandles(t *testing.T) {
+	t.Parallel()
+	start, end := futuresWindow()
+	for _, tc := range []struct {
+		name    string
+		req     *FuturesCandlesRequest
+		err     error
+		context string
+	}{
+		{name: "no request", err: common.ErrNilPointer, context: "*mexc.FuturesCandlesRequest"},
+		{name: "no symbol", req: &FuturesCandlesRequest{Interval: kline.OneHour}, err: currency.ErrSymbolStringEmpty},
+		{name: "an interval below a minute", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.ThirtySecond}, err: kline.ErrUnsupportedInterval, context: "30s"},
+		{name: "an interval the venue doesn't serve", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval, context: "10m0s"},
+		{name: "the raw interval", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.Raw}, err: kline.ErrUnsupportedInterval, context: "-1ns"},
+		{name: "a window ending before it starts", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
+		{name: "a window ending as it starts", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: start}, err: common.ErrStartEqualsEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			result, err := ex.getFuturesCandles(t.Context(), futuresCandlesEPL, "contract/kline/", tc.req)
+			assert.ErrorIs(t, err, tc.err, "getFuturesCandles should refuse the request")
+			if tc.context != "" {
+				assert.ErrorContains(t, err, tc.context, "the refusal should name what it refuses")
+			}
+			assert.Nil(t, result, "no candles should be returned with the refusal")
+			assert.Zero(t, requests.Load(), "a refused request should not be sent")
+		})
+	}
+
+	t.Run("the path and rate limit given", func(t *testing.T) {
+		t.Parallel()
+		const reply = `{"time":[1792800000],"open":[2370.1],"close":[2371.2],"high":[2372.3],"low":[2369.4],"vol":[0],"amount":[0],` +
+			`"realOpen":[2370],"realClose":[2371],"realHigh":[2372],"realLow":[2369]}`
+		ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/kline/fair_price/ETH_USDT", query: "interval=Min60", data: reply}), liveUnavailable)
+		request.WithLimiter(request.RateLimitDefinitions{futuresFairPriceCandlesEPL: rateLimits[futuresFairPriceCandlesEPL]})(ex.Requester)
+		result, err := ex.getFuturesCandles(t.Context(), futuresFairPriceCandlesEPL, "contract/kline/fair_price/", &FuturesCandlesRequest{Symbol: ethUSDT, Interval: kline.OneHour})
+		require.NoError(t, err, "getFuturesCandles must not error")
+		exp := &FuturesCandlesResponse{
+			Time: []types.Time{types.Time(time.Unix(1792800000, 0))}, Open: []float64{2370.1}, Close: []float64{2371.2},
+			High: []float64{2372.3}, Low: []float64{2369.4}, Volume: []float64{0}, Amount: []float64{0},
+			RealOpen: []float64{2370}, RealClose: []float64{2371}, RealHigh: []float64{2372}, RealLow: []float64{2369},
+		}
+		assert.Equal(t, exp, result, "getFuturesCandles should decode the candles read from the path given, under the rate limit given")
+	})
 }
 
 // assertLiveFuturesCandles checks live hourly candles open an hour apart inside the window, each within its range
@@ -1295,6 +1726,48 @@ func TestFuturesIDUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestFuturesIDIs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		id   FuturesID
+		is   uint64
+		exp  bool
+	}{
+		{name: "the same number", id: "739106551624717312", is: 739106551624717312, exp: true},
+		{name: "the number with leading zeros", id: "00739106551624717312", is: 739106551624717312, exp: true},
+		{name: "zero", id: "0", is: 0, exp: true},
+		{name: "the number with trailing text", id: "739106551624717312x", is: 739106551624717312},
+		{name: "the number with spaces", id: " 7 ", is: 7},
+		{name: "a number above 2^32 and its low 32 bits", id: "4294967297", is: 1},
+		{name: "a number the ID only ends with", id: "17", is: 7},
+		{name: "the number padded with zeros to more digits than a uint64 has", id: "000000000000000000007", is: 7, exp: true},
+		{name: "the number with a plus sign", id: "+7", is: 7},
+		// Beyond 2^53, so the two compare equal as float64s
+		{name: "the next number", id: "739106551624717312", is: 739106551624717313},
+		{name: "the empty ID and zero", is: 0},
+		{name: "a non-number and zero", id: "gct-1", is: 0},
+		{name: "a negative number", id: "-1", is: math.MaxUint64},
+		{name: "the uint64 maximum", id: "18446744073709551615", is: math.MaxUint64, exp: true},
+		{name: "one past the uint64 maximum", id: "18446744073709551616", is: math.MaxUint64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.id.Is(tc.is), "Is should match only an ID of the same unsigned number")
+		})
+	}
+}
+
+func TestFuturesIDString(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"739106551624717312", "007", "0", "", " 7 ", "gct-1", "Desk-A5", "null", "1.0", `"7"`} {
+		t.Run(strconv.Quote(id), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, id, FuturesID(id).String(), "String should return the identifier as it is held")
+		})
+	}
+}
+
 func TestOneOrManyUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var one oneOrMany[*FuturesIndexPriceResponse]
@@ -1324,4 +1797,52 @@ func TestFuturesOrderbookLevelsUnmarshalJSON(t *testing.T) {
 	assert.Equal(t, FuturesOrderbookLevels{{Price: 80654.3, Amount: 4963, OrderCount: 1}, {Price: 80654.4, Amount: 7584}}, levels,
 		"every level should be decoded, with no order count where the venue sends none")
 	assert.ErrorIs(t, json.Unmarshal([]byte(`[[80654.3]]`), &levels), errInvalidOrderbookLevel, "a level without its contracts should be refused")
+}
+
+func TestFuturesOrderbookLevelsLevels(t *testing.T) {
+	t.Parallel()
+	deep, deepExp := make(FuturesOrderbookLevels, 1000), make(orderbook.Levels, 1000)
+	for i := range deep {
+		deep[i] = orderbook.Level{Price: float64(100 + i), Amount: float64(i + 1), OrderCount: 1}
+		deepExp[i] = orderbook.Level{Price: float64(100 + i), Amount: float64(i + 1), OrderCount: 1}
+	}
+	for _, tc := range []struct {
+		name   string
+		levels FuturesOrderbookLevels
+		exp    orderbook.Levels
+	}{
+		{
+			name:   "asks",
+			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 738, OrderCount: 2}, {Price: 80564.5, Amount: 184.5, OrderCount: 1}, {Price: 80564.8, Amount: 306}},
+			exp:    orderbook.Levels{{Price: 80564.3, Amount: 738, OrderCount: 2}, {Price: 80564.5, Amount: 184.5, OrderCount: 1}, {Price: 80564.8, Amount: 306}},
+		},
+		{
+			name:   "bids, with a level an update empties",
+			levels: FuturesOrderbookLevels{{Price: 80564.2, Amount: 412, OrderCount: 3}, {Price: 80564.1}, {Price: 80563.9, Amount: 1207, OrderCount: 5}},
+			exp:    orderbook.Levels{{Price: 80564.2, Amount: 412, OrderCount: 3}, {Price: 80564.1}, {Price: 80563.9, Amount: 1207, OrderCount: 5}},
+		},
+		{
+			name:   "a single level, priced below one",
+			levels: FuturesOrderbookLevels{{Price: 0.1234, Amount: 5, OrderCount: 1}},
+			exp:    orderbook.Levels{{Price: 0.1234, Amount: 5, OrderCount: 1}},
+		},
+		{
+			name:   "a level of more contracts than a float32 holds exactly",
+			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 16777217, OrderCount: 40}},
+			exp:    orderbook.Levels{{Price: 80564.3, Amount: 16777217, OrderCount: 40}},
+		},
+		{
+			name:   "a level of more orders than an int32 holds",
+			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 2147483648, OrderCount: 2147483648}},
+			exp:    orderbook.Levels{{Price: 80564.3, Amount: 2147483648, OrderCount: 2147483648}},
+		},
+		{name: "a side a thousand levels deep", levels: deep, exp: deepExp},
+		{name: "an empty side", levels: FuturesOrderbookLevels{}, exp: orderbook.Levels{}},
+		{name: "no levels"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.levels.Levels(), "Levels should keep every level as sent, in order")
+		})
+	}
 }

@@ -39,6 +39,11 @@ func TestSetFuturesTimeWindow(t *testing.T) {
 	assert.Equal(t, map[string][]string{"end_time": {"1761000000000"}}, params, "only the set end should be sent")
 }
 
+func TestValidPositionType(t *testing.T) {
+	t.Parallel()
+	testUint8Validator(t, validPositionType, FuturesPositionTypeLong, FuturesPositionTypeShort)
+}
+
 func TestGetFuturesAccountAssets(t *testing.T) {
 	t.Parallel()
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -1662,6 +1667,46 @@ func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001"), "DeleteFuturesSelfTradePreventionGroup must not error")
 	assert.EqualValues(t, 1, requests.Load(), "DeleteFuturesSelfTradePreventionGroup should send one request")
+}
+
+func TestValidateSelfTradePreventionGroup(t *testing.T) {
+	t.Parallel()
+	one, two, three := []uint64{45359845}, []uint64{45359845, 72009483}, []uint64{45359845, 72009483, 81234567}
+	for _, tc := range []struct {
+		name     string
+		req      *FuturesSelfTradePreventionGroupRequest
+		creating bool
+		err      error
+		mention  string
+	}{
+		{name: "a nil new group", creating: true, err: common.ErrNilPointer},
+		{name: "a nil update", err: common.ErrNilPointer},
+		{name: "a new group without a name or members", req: &FuturesSelfTradePreventionGroupRequest{}, creating: true, err: errSelfTradePreventionGroupNameRequired},
+		{name: "an update without a name or members", req: &FuturesSelfTradePreventionGroupRequest{}, err: errSelfTradePreventionGroupNameRequired},
+		{name: "a new group without a name", req: &FuturesSelfTradePreventionGroupRequest{Blacklist: two}, creating: true, err: errSelfTradePreventionGroupNameRequired},
+		{name: "a new group of one member without a name", req: &FuturesSelfTradePreventionGroupRequest{Blacklist: one}, creating: true, err: errSelfTradePreventionGroupNameRequired},
+		{name: "an update without a name", req: &FuturesSelfTradePreventionGroupRequest{Blacklist: one}, err: errSelfTradePreventionGroupNameRequired},
+		{name: "a new group without members", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001"}, creating: true, err: errUIDRequired},
+		{name: "a new group with an empty member list", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{}}, creating: true, err: errUIDRequired},
+		{name: "an update to an empty member list", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{}}, err: errUIDRequired},
+		{name: "a new group with a member list emptied in place", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: two[:0]}, creating: true, err: errUIDRequired},
+		{name: "an update to a member list emptied in place", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: two[:0]}, err: errUIDRequired},
+		{name: "a new group of one member", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: one}, creating: true, err: errSelfTradePreventionUIDsShort, mention: "1 given"},
+		{name: "a new group of one member taken from a longer list", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: two[:1]}, creating: true, err: errSelfTradePreventionUIDsShort, mention: "1 given"},
+		{name: "a new group of two members", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: two}, creating: true},
+		{name: "a new group of three members", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: three}, creating: true},
+		{name: "an update to one member", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: one}},
+		{name: "an update to two members", req: &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: two}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := validateSelfTradePreventionGroup(tc.req, tc.creating)
+			assert.ErrorIs(t, err, tc.err, "validateSelfTradePreventionGroup should refuse only a nil request, a group without a name or members, or a new one of fewer than two")
+			if tc.mention != "" {
+				assert.ErrorContains(t, err, tc.mention, "the refusal should give the number of members sent")
+			}
+		})
+	}
 }
 
 func TestSameSubAccount(t *testing.T) {

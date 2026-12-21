@@ -83,7 +83,7 @@ func TestExchanges(t *testing.T) {
 	assert.Equal(t, []string{"MEXC"}, new(migration.Version).Exchanges(), "Exchanges should only list MEXC")
 }
 
-func TestUpgradeExchangeSubscriptions(t *testing.T) {
+func TestUpgradeExchange(t *testing.T) {
 	t.Parallel()
 	for name, entries := range map[string][]string{
 		"previous defaults":        previousDefaults,
@@ -118,7 +118,7 @@ func TestUpgradeExchangeSubscriptions(t *testing.T) {
 	}
 }
 
-func TestDowngradeExchangeSubscriptions(t *testing.T) {
+func TestDowngradeExchange(t *testing.T) {
 	t.Parallel()
 	for name, entries := range map[string][]string{
 		"current defaults":  currentDefaults,

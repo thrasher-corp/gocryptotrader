@@ -900,6 +900,42 @@ func TestCarriesData(t *testing.T) {
 	}
 }
 
+func TestEncodeFuturesValues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		values url.Values
+		exp    string
+	}{
+		{name: "nil values"},
+		{name: "no values", values: url.Values{}},
+		{name: "keys out of order", values: url.Values{"symbol": {"BTC_USDT"}, "page_size": {"20"}, "end_time": {"1761000000000"}}, exp: "end_time=1761000000000&page_size=20&symbol=BTC_USDT"},
+		{name: "a key that begins another", values: url.Values{"id2": {"b"}, "id": {"a"}}, exp: "id=a&id2=b"},
+		{name: "keys sorted by byte value", values: url.Values{"pageIndex": {"1"}, "page_size": {"20"}}, exp: "pageIndex=1&page_size=20"},
+		{name: "spaces", values: url.Values{"remark": {"a b c"}}, exp: "remark=a%20b%20c"},
+		{name: "two spaces together", values: url.Values{"remark": {"a  b"}}, exp: "remark=a%20%20b"},
+		{name: "spaces around a value", values: url.Values{"remark": {" a "}}, exp: "remark=%20a%20"},
+		{name: "a slash in a value", values: url.Values{"remark": {"a/b"}}, exp: "remark=a%2Fb"},
+		{name: "a space in a key", values: url.Values{"a b": {"c"}}, exp: "a%20b=c"},
+		{name: "literal pluses", values: url.Values{"remark": {"a+b+c"}}, exp: "remark=a%2Bb%2Bc"},
+		{name: "query delimiters", values: url.Values{"remark": {"a&b=c"}}, exp: "remark=a%26b%3Dc"},
+		{name: "a key outside ASCII", values: url.Values{"z": {"1"}, "é": {"2"}}, exp: "z=1&%C3%A9=2"},
+		{name: "a comma in a value", values: url.Values{"states": {"1,2"}}, exp: "states=1%2C2"},
+		{name: "a percent sign in a value", values: url.Values{"remark": {"a%2Fb"}}, exp: "remark=a%252Fb"},
+		{name: "a key's repeated values", values: url.Values{"states": {"3", "1", "1"}}, exp: "states=3&states=1&states=1"},
+		{name: "a key's repeated values beside another key", values: url.Values{"symbol": {"BTC_USDT"}, "states": {"3", "1"}}, exp: "states=3&states=1&symbol=BTC_USDT"},
+		{name: "a key without values beside another key", values: url.Values{"page_num": nil, "symbol": {"BTC_USDT"}}, exp: "symbol=BTC_USDT"},
+		{name: "an empty value", values: url.Values{"symbol": {""}}, exp: "symbol="},
+		{name: "an empty repeated value", values: url.Values{"states": {"1", ""}}, exp: "states=1&states="},
+		{name: "an empty first value", values: url.Values{"states": {"", "1"}}, exp: "states=&states=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, encodeFuturesValues(tc.values), "encodeFuturesValues should sort the values by key and escape a space as the venue signs it")
+		})
+	}
+}
+
 // droppedAnswerError is the timeout dropAnswerTransport reports in place of the venue's answer
 type droppedAnswerError struct{}
 

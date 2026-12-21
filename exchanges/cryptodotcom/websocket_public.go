@@ -306,7 +306,7 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 			return
 		case <-t.C:
 		}
-		if c, ok := conn.(interface{ IsConnected() bool }); ok && !c.IsConnected() {
+		if !conn.IsConnected() {
 			return
 		}
 		if !e.isConfiguredMarketDataChannel(ctx, s.QualifiedChannel) {

@@ -1927,9 +1927,7 @@ func TestWebsocketConnect(t *testing.T) {
 		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must dial the connection")
 		t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
 		assert.GreaterOrEqual(t, time.Since(start), ex.websocketConnectDelay, "wsConnect should wait the connect delay once it has dialled")
-		connected, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the connection must report whether it is connected")
-		assert.True(t, connected.IsConnected(), "wsConnect should leave the connection connected")
+		assert.True(t, conn.IsConnected(), "wsConnect should leave the connection connected")
 	})
 
 	for _, tc := range []struct {

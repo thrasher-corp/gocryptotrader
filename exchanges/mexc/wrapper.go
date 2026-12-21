@@ -1918,7 +1918,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 	}
 }
 
-// appendFuturesOrders appends the orders not yet seen as order details and reports whether any was added
+// appendFuturesOrders appends the orders not yet seen as order details, and reports whether it met any
 func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Detail, seen common.Seen[FuturesID], orders []*FuturesOrderResponse) (bool, error) {
 	var added bool
 	for _, o := range orders {

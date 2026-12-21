@@ -47,7 +47,7 @@ func TestValidateFuturesOrder(t *testing.T) {
 		"no volume":            {func(o *FuturesOrderRequest) { o.Volume = 0 }, limits.ErrAmountBelowMin},
 		"unpriced limit":       {func(o *FuturesOrderRequest) { o.Price = 0 }, limits.ErrPriceBelowMin},
 		"isolated no leverage": {func(o *FuturesOrderRequest) { o.Leverage = 0 }, errInvalidLeverage},
-		"long external ID":     {func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", futuresExternalOrderIDLimit+1) }, errExternalOrderIDTooLong},
+		"long external ID":     {func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", 33) }, errExternalOrderIDTooLong},
 		"unknown BBO":          {func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber = 5 }, order.ErrUnsupportedOrderType},
 		"BBO with external ID": {func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber, o.ExternalOrderID = 1, "gct-1" }, order.ErrClientOrderIDNotSupported},
 		"unknown loss trend":   {func(o *FuturesOrderRequest) { o.LossTrend = 4 }, errInvalidPriceType},
@@ -67,7 +67,7 @@ func TestValidateFuturesOrder(t *testing.T) {
 		"BBO limit":               func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber, o.Price = 1, 0 },
 		"cross open":              func(o *FuturesOrderRequest) { o.OpenType, o.Leverage = FuturesOpenTypeCross, 0 },
 		"isolated close":          func(o *FuturesOrderRequest) { o.Side, o.Leverage = FuturesSideCloseLong, 0 },
-		"longest external ID":     func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", futuresExternalOrderIDLimit) },
+		"longest external ID":     func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", 32) },
 		"take-profit at fair":     func(o *FuturesOrderRequest) { o.ProfitTrend = FuturesPriceTypeFair },
 		"one-way mode":            func(o *FuturesOrderRequest) { o.PositionMode = FuturesPositionModeOneWay },
 		"cancel taker on a cross": func(o *FuturesOrderRequest) { o.SelfTradePreventionMode = 3 },
@@ -81,6 +81,50 @@ func TestValidateFuturesOrder(t *testing.T) {
 			assert.NoErrorf(t, validateFuturesOrder(o), "an order with %s should be valid", name)
 		})
 	}
+}
+
+// testUint8Validator checks accepts over every uint8 value, one to a subtest, expecting it to accept only those listed
+func testUint8Validator(t *testing.T, accepts func(uint8) bool, accepted ...uint8) {
+	t.Helper()
+	for v := range math.MaxUint8 + 1 {
+		value := uint8(v)
+		t.Run(strconv.Itoa(v), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, slices.Contains(accepted, value), accepts(value), "%d should be accepted only if it is one of %v", value, accepted)
+		})
+	}
+}
+
+func TestValidFuturesSide(t *testing.T) {
+	t.Parallel()
+	testUint8Validator(t, validFuturesSide, FuturesSideOpenLong, FuturesSideCloseShort, FuturesSideOpenShort, FuturesSideCloseLong)
+}
+
+func TestValidFuturesOpenType(t *testing.T) {
+	t.Parallel()
+	testUint8Validator(t, validFuturesOpenType, FuturesOpenTypeIsolated, FuturesOpenTypeCross)
+}
+
+func TestValidFuturesPriceType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		optional bool
+		accepted []uint8
+	}{
+		{name: "required", accepted: []uint8{FuturesPriceTypeLatest, FuturesPriceTypeFair, FuturesPriceTypeIndex}},
+		{name: "optional", optional: true, accepted: []uint8{0, FuturesPriceTypeLatest, FuturesPriceTypeFair, FuturesPriceTypeIndex}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testUint8Validator(t, func(priceType uint8) bool { return validFuturesPriceType(priceType, tc.optional) }, tc.accepted...)
+		})
+	}
+}
+
+func TestIsFuturesLimitOrderType(t *testing.T) {
+	t.Parallel()
+	testUint8Validator(t, isFuturesLimitOrderType, FuturesOrderTypeLimit, FuturesOrderTypePostOnly, FuturesOrderTypeImmediateOrCancel, FuturesOrderTypeFillOrKill)
 }
 
 func TestParseFuturesOrderID(t *testing.T) {

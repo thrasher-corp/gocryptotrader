@@ -1480,6 +1480,115 @@ func TestFuturesVolumes(t *testing.T) {
 	assert.Equal(t, 1000.0, quote, "an inverse contract's quote volume should be its contracts times its size")
 }
 
+func TestFuturesTickerPrice(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.Name = t.Name()
+	// Every price and amount differs, so a field read from another shows. The linear contract is asked for outside the
+	// venue's format, as UpdateTicker returns a ticker under the pair asked for
+	for _, tc := range []struct {
+		name     string
+		ticker   *FuturesTickerResponse
+		contract *FuturesContractResponse
+		pair     currency.Pair
+		exp      *ticker.Price
+	}{
+		{
+			// A linear contract's base volume and open interest are its contracts times their size, and its quote volume is
+			// its turnover
+			name: "linear contract",
+			ticker: &FuturesTickerResponse{
+				ContractID: 10, Symbol: "BTC_USDT", LastPrice: 59859.1, BestBidPrice: 59859, BestAskPrice: 59859.2, Volume24Hour: 528827621,
+				Amount24Hour: 3163024582.71, HoldVolume: 639956119, Low24Hour: 58210.3, High24Hour: 61020.5, PriceChangeRate: -0.0191,
+				PriceChange: -1164.6, IndexPrice: 59871.8, FairPrice: 59860.4, FundingRate: 0.0001, MaxBidPrice: 65845.9,
+				MinAskPrice: 53873.2, Timestamp: types.Time(time.UnixMilli(1795806950938)),
+			},
+			contract: wrapperLinearContract(),
+			pair:     currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter),
+			exp: &ticker.Price{
+				Last: 59859.1, High: 61020.5, Low: 58210.3, Bid: 59859, Ask: 59859.2, BaseVolume: 52882.7621, QuoteVolume: 3163024582.71,
+				OpenInterest: 63995.6119, MarkPrice: 59860.4, IndexPrice: 59871.8, Pair: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter),
+				ExchangeName: ex.Name, AssetType: asset.Futures, LastUpdated: time.UnixMilli(1795806950938),
+			},
+		},
+		{
+			// A contract settled in its quote currency is linear, whichever currency that is
+			name: "linear contract settled in USDC",
+			ticker: &FuturesTickerResponse{
+				ContractID: 1104, Symbol: "BTC_USDC", LastPrice: 59798.5, BestBidPrice: 59798.2, BestAskPrice: 59798.9, Volume24Hour: 11420803,
+				Amount24Hour: 68291044.37, HoldVolume: 30817658, Low24Hour: 58104.6, High24Hour: 60944.2, PriceChangeRate: -0.0187,
+				PriceChange: -1139.4, IndexPrice: 59803.1, FairPrice: 59799.4, FundingRate: 0.00005, MaxBidPrice: 65783.4,
+				MinAskPrice: 53822.8, Timestamp: types.Time(time.UnixMilli(1795806951172)),
+			},
+			contract: &FuturesContractResponse{Symbol: "BTC_USDC", BaseCoin: currency.BTC, QuoteCoin: currency.USDC, SettleCoin: currency.USDC, ContractSize: 0.0001},
+			pair:     currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter),
+			exp: &ticker.Price{
+				Last: 59798.5, High: 60944.2, Low: 58104.6, Bid: 59798.2, Ask: 59798.9, BaseVolume: 1142.0803, QuoteVolume: 68291044.37,
+				OpenInterest: 3081.7658, MarkPrice: 59799.4, IndexPrice: 59803.1, Pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter),
+				ExchangeName: ex.Name, AssetType: asset.Futures, LastUpdated: time.UnixMilli(1795806951172),
+			},
+		},
+		{
+			// A contract settled in its quote currency is linear, whatever its size
+			name: "linear contract sized above one",
+			ticker: &FuturesTickerResponse{
+				ContractID: 169, Symbol: "XEC_USDT", LastPrice: 0.000004352, BestBidPrice: 0.00000435, BestAskPrice: 0.000004353, Volume24Hour: 3204465,
+				Amount24Hour: 140851.35082, HoldVolume: 55355362, Low24Hour: 0.000004323, High24Hour: 0.000004518, PriceChangeRate: 0.0057,
+				PriceChange: 0.000000025, IndexPrice: 0.000004356, FairPrice: 0.000004354, FundingRate: -0.000072, MaxBidPrice: 0.000005227,
+				MinAskPrice: 0.000003484, Timestamp: types.Time(time.UnixMilli(1797886681294)),
+			},
+			contract: &FuturesContractResponse{Symbol: "XEC_USDT", BaseCoin: currency.NewCode("XEC"), QuoteCoin: currency.USDT, SettleCoin: currency.USDT, ContractSize: 10000},
+			pair:     currency.NewPairWithDelimiter("XEC", "USDT", currency.UnderscoreDelimiter),
+			exp: &ticker.Price{
+				Last: 0.000004352, High: 0.000004518, Low: 0.000004323, Bid: 0.00000435, Ask: 0.000004353, BaseVolume: 32044650000, QuoteVolume: 140851.35082,
+				OpenInterest: 553553620000, MarkPrice: 0.000004354, IndexPrice: 0.000004356, Pair: currency.NewPairWithDelimiter("XEC", "USDT", currency.UnderscoreDelimiter),
+				ExchangeName: ex.Name, AssetType: asset.Futures, LastUpdated: time.UnixMilli(1797886681294),
+			},
+		},
+		{
+			// An inverse contract's base volume is its turnover, and its quote volume and open interest are its contracts
+			// times their size
+			name: "inverse contract",
+			ticker: &FuturesTickerResponse{
+				ContractID: 11, Symbol: "BTC_USD", LastPrice: 59798.5, BestBidPrice: 59798.4, BestAskPrice: 59798.6, Volume24Hour: 108710,
+				Amount24Hour: 181.7934, HoldVolume: 1724933, Low24Hour: 58120.7, High24Hour: 60950.1, PriceChangeRate: -0.0189,
+				PriceChange: -1151.6, IndexPrice: 59805.6, FairPrice: 59799.1, FundingRate: 0.0002, MaxBidPrice: 65778.3,
+				MinAskPrice: 53818.6, Timestamp: types.Time(time.UnixMilli(1795806951058)),
+			},
+			contract: wrapperInverseContract(),
+			pair:     futuresInversePair,
+			exp: &ticker.Price{
+				Last: 59798.5, High: 60950.1, Low: 58120.7, Bid: 59798.4, Ask: 59798.6, BaseVolume: 181.7934, QuoteVolume: 10871000,
+				OpenInterest: 172493300, MarkPrice: 59799.1, IndexPrice: 59805.6, Pair: futuresInversePair, ExchangeName: ex.Name,
+				AssetType: asset.Futures, LastUpdated: time.UnixMilli(1795806951058),
+			},
+		},
+		{
+			// A contract settled in its base currency is inverse, whichever currency that is, and is sized as its own
+			name: "inverse contract settled in ETH",
+			ticker: &FuturesTickerResponse{
+				ContractID: 78, Symbol: "ETH_USD", LastPrice: 1483.36, BestBidPrice: 1483.35, BestAskPrice: 1483.37, Volume24Hour: 736704,
+				Amount24Hour: 4852.3363261102, HoldVolume: 14696542, Low24Hour: 1482.26, High24Hour: 1580.76, PriceChangeRate: -0.0316,
+				PriceChange: -48.43, IndexPrice: 1484.4, FairPrice: 1483.5, FundingRate: 0.000001, MaxBidPrice: 1632.84,
+				MinAskPrice: 1335.96, Timestamp: types.Time(time.UnixMilli(1797859122334)),
+			},
+			contract: &FuturesContractResponse{Symbol: "ETH_USD", BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10},
+			pair:     currency.NewPairWithDelimiter("ETH", "USD", currency.UnderscoreDelimiter),
+			exp: &ticker.Price{
+				Last: 1483.36, High: 1580.76, Low: 1482.26, Bid: 1483.35, Ask: 1483.37, BaseVolume: 4852.3363261102, QuoteVolume: 7367040,
+				OpenInterest: 146965420, MarkPrice: 1483.5, IndexPrice: 1484.4, Pair: currency.NewPairWithDelimiter("ETH", "USD", currency.UnderscoreDelimiter),
+				ExchangeName: ex.Name, AssetType: asset.Futures, LastUpdated: time.UnixMilli(1797859122334),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := ex.futuresTickerPrice(tc.ticker, tc.contract, tc.pair)
+			assert.Equal(t, tc.exp, result, "the ticker should be mapped with its volumes and open interest restated in currency")
+		})
+	}
+}
+
 func TestFuturesCost(t *testing.T) {
 	t.Parallel()
 	cost := futuresCost(&FuturesContractResponse{BaseCoin: currency.BTC, QuoteCoin: currency.USDT, SettleCoin: currency.USDT, ContractSize: 0.0001}, 5, 100000)
@@ -1498,6 +1607,7 @@ func TestFuturesQuoteCost(t *testing.T) {
 		{&FuturesContractResponse{BaseCoin: currency.BTC, QuoteCoin: currency.USDT, SettleCoin: currency.USDT, ContractSize: 0.0001}, 50},
 		{&FuturesContractResponse{BaseCoin: currency.BTC, QuoteCoin: currency.USDC, SettleCoin: currency.USDC, ContractSize: 0.0001}, 50},
 		{&FuturesContractResponse{BaseCoin: currency.BTC, QuoteCoin: currency.USD, SettleCoin: currency.BTC, ContractSize: 100}, 500},
+		{&FuturesContractResponse{BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10}, 50},
 	} {
 		t.Run(tc.contract.SettleCoin.String()+" margined", func(t *testing.T) {
 			t.Parallel()
@@ -1717,6 +1827,299 @@ func TestFuturesOrderDetail(t *testing.T) {
 		exp.Cost, exp.CostAsset = 0, currency.EMPTYCODE
 		assert.Equal(t, exp, &detail, "an order on a contract the venue no longer lists should be reported without its cost")
 	})
+
+	t.Run("orders of other kinds", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		// XEC_USDT's size as the venue lists it: each contract is 10000 XEC
+		ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "XEC_USDT", BaseCoin: currency.XEC, QuoteCoin: currency.USDT, SettleCoin: currency.USDT, ContractSize: 10000}})
+		for _, tc := range []struct {
+			name   string
+			change func(*FuturesOrderResponse)
+			exp    func(*order.Detail)
+		}{
+			{
+				name: "a post-only limit order, filled as a maker without a fee",
+				change: func(o *FuturesOrderResponse) {
+					o.OrderType, o.TakerFee, o.TotalFee, o.ZeroTradeTotalFeeBinance = FuturesOrderTypePostOnly, 0, 0, 0
+				},
+				exp: func(d *order.Detail) { d.Type, d.TimeInForce, d.Fee = order.Limit, order.PostOnly, 0 },
+			},
+			{
+				// Five contracts of 10000 XEC filled at 0.000004352 USDT cost 0.2176 USDT
+				name: "a linear contract sized above one, filled at a price below one",
+				change: func(o *FuturesOrderResponse) {
+					o.Symbol, o.Price, o.PriceExact, o.DealAveragePrice, o.DealAveragePriceExact = "XEC_USDT", 0.000004352, 0.000004352, 0.000004352, 0.000004352
+					o.TakerFee, o.TotalFee, o.ZeroTradeTotalFeeBinance = 0.00004352, 0.00004352, 0.00004352
+				},
+				exp: func(d *order.Detail) {
+					d.Pair = currency.NewPairWithDelimiter("XEC", "USDT", currency.UnderscoreDelimiter)
+					d.Price, d.AverageExecutedPrice, d.Cost, d.Fee = 0.000004352, 0.000004352, 0.2176, 0.00004352
+				},
+			},
+			{
+				name: "a limit order the venue places to reduce a position it liquidates",
+				change: func(o *FuturesOrderResponse) {
+					o.OrderType, o.Category = FuturesOrderTypeLimit, FuturesOrderCategoryLiquidationReduction
+				},
+				exp: func(d *order.Detail) { d.Type = order.Liquidation },
+			},
+			{
+				name:   "an opening order in one-way mode",
+				change: func(o *FuturesOrderResponse) { o.PositionMode = FuturesPositionModeOneWay },
+				exp:    func(*order.Detail) {},
+			},
+			{
+				name: "a reduce-only sell in one-way mode",
+				change: func(o *FuturesOrderResponse) {
+					o.PositionMode, o.Side, o.ReduceOnly = FuturesPositionModeOneWay, FuturesSideOpenShort, true
+				},
+				exp: func(d *order.Detail) { d.Side, d.ReduceOnly = order.Sell, true },
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				o := futuresFilledOrder()
+				tc.change(o)
+				detail, err := ex.futuresOrderDetail(t.Context(), o, currency.EMPTYPAIR)
+				require.NoError(t, err, "futuresOrderDetail must not error")
+				exp := futuresFilledOrderDetail(ex.Name)
+				tc.exp(exp)
+				assert.Equal(t, exp, &detail, "the order's detail should follow its own fields and its contract's")
+			})
+		}
+	})
+}
+
+func TestFuturesSymbolPair(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	// The config format differs from the venue's, so a pair built from a symbol shows the format it is put in, and the
+	// inverse contract's pair is stored in neither format nor the config format's case, so the available pair can be
+	// told from one built from its symbol
+	btcUSDT := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+	btcUSD := currency.NewBTCUSD().Lower()
+	require.NoError(t, ex.CurrencyPairs.Store(asset.Futures, &currency.PairStore{
+		AssetEnabled:  true,
+		Available:     currency.Pairs{btcUSDT, btcUSD},
+		RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter},
+		ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter},
+	}), "Store must not error")
+	ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name   string
+		symbol string
+		exp    currency.Pair
+		err    string
+	}{
+		{name: "an available symbol", symbol: "BTC_USDT", exp: btcUSDT},
+		{name: "an available symbol whose pair is stored in another format", symbol: "BTC_USD", exp: btcUSD},
+		{name: "a symbol not available", symbol: "ETH_USDT", exp: ethUSDT},
+		{name: "a symbol not available in lower case", symbol: "eth_usdt", exp: ethUSDT},
+		{name: "a symbol not available without an underscore", symbol: "ETHUSDT", err: "delimiter not found"},
+		{name: "a symbol not available with another delimiter", symbol: "ETH-USDT", err: "delimiter not found"},
+		{name: "no symbol", err: "empty pair string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pair, err := ex.futuresSymbolPair(tc.symbol)
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err, "futuresSymbolPair should return why the symbol names no pair")
+				assert.Equal(t, currency.EMPTYPAIR, pair, "no pair should be returned with the error")
+				return
+			}
+			require.NoError(t, err, "futuresSymbolPair must not error")
+			assert.Equal(t, tc.exp, pair, "futuresSymbolPair should return the symbol's available pair, or the pair it names in the config format")
+		})
+	}
+
+	t.Run("a lower case config format with a slash", func(t *testing.T) {
+		t.Parallel()
+		lower := new(Exchange)
+		require.NoError(t, testexch.Setup(lower), "Setup must not error")
+		btcUSDTLower := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
+		require.NoError(t, lower.CurrencyPairs.Store(asset.Futures, &currency.PairStore{
+			AssetEnabled:  true,
+			Available:     currency.Pairs{btcUSDTLower},
+			RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter},
+			ConfigFormat:  &currency.PairFormat{Delimiter: currency.ForwardSlashDelimiter},
+		}), "Store must not error")
+		for _, tc := range []struct {
+			name, symbol string
+			exp          currency.Pair
+		}{
+			{name: "an available symbol", symbol: "BTC_USDT", exp: btcUSDTLower},
+			{name: "a symbol not available", symbol: "ETH_USDT", exp: currency.NewPairWithDelimiter("eth", "usdt", currency.ForwardSlashDelimiter)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				pair, err := lower.futuresSymbolPair(tc.symbol)
+				require.NoError(t, err, "futuresSymbolPair must not error")
+				assert.Equal(t, tc.exp, pair, "futuresSymbolPair should return the symbol's available pair, or the pair it names in the config format")
+			})
+		}
+	})
+
+	t.Run("a symbol not available in config formats near the venue's", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			format currency.PairFormat
+			exp    currency.Pair
+		}{
+			{name: "lower case with an underscore", format: currency.PairFormat{Delimiter: currency.UnderscoreDelimiter}, exp: currency.NewPairWithDelimiter("eth", "usdt", currency.UnderscoreDelimiter)},
+			{name: "upper case without a delimiter", format: currency.PairFormat{Uppercase: true}, exp: currency.NewPair(currency.ETH, currency.USDT)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				formatted := new(Exchange)
+				require.NoError(t, testexch.Setup(formatted), "Setup must not error")
+				require.NoError(t, formatted.CurrencyPairs.Store(asset.Futures, &currency.PairStore{
+					AssetEnabled:  true,
+					Available:     currency.Pairs{btcUSDT.Format(tc.format)},
+					RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter},
+					ConfigFormat:  &tc.format,
+				}), "Store must not error")
+				pair, err := formatted.futuresSymbolPair("ETH_USDT")
+				require.NoError(t, err, "futuresSymbolPair must not error")
+				assert.Equal(t, tc.exp, pair, "futuresSymbolPair should return the pair the symbol names in the config format")
+			})
+		}
+	})
+
+	t.Run("an exchange without a futures pair format", func(t *testing.T) {
+		t.Parallel()
+		unformatted := new(Exchange)
+		unformatted.CurrencyPairs.UseGlobalFormat = true
+		pair, err := unformatted.futuresSymbolPair("ETH_USDT")
+		assert.ErrorIs(t, err, currency.ErrPairFormatIsNil, "futuresSymbolPair should return why the pair can't be formatted")
+		assert.Equal(t, currency.EMPTYPAIR, pair, "no pair should be returned with the error")
+	})
+}
+
+func TestAppendFuturesOrders(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	withID := func(id FuturesID) *FuturesOrderResponse {
+		o := futuresFilledOrder()
+		o.OrderID = id
+		return o
+	}
+	detailWithID := func(id string) order.Detail {
+		d := futuresFilledOrderDetail(ex.Name)
+		d.OrderID = id
+		return *d
+	}
+	// relisted lists order 1 again at another price, so the copy kept shows
+	relisted := withID("1")
+	relisted.Price = 109000
+	unlisted := withID("9")
+	unlisted.Symbol = "UNLISTED"
+	held := detailWithID("held")
+	unfilledLimitDetail := func(id string, status order.Status) order.Detail {
+		d := detailWithID(id)
+		d.Type, d.TimeInForce, d.Status = order.Limit, order.GoodTillCancel, status
+		d.AverageExecutedPrice, d.ExecutedAmount, d.RemainingAmount = 0, 0, 5
+		d.Cost, d.CostAsset, d.Fee = 0, currency.EMPTYCODE, 0
+		return d
+	}
+	// unfilled was placed a minute before the other orders and is listed after them, as the venue lists the newest first
+	unfilled := withID("1")
+	unfilled.OrderType, unfilled.State = FuturesOrderTypeLimit, FuturesOrderStateUnfilled
+	unfilled.DealAveragePrice, unfilled.DealAveragePriceExact, unfilled.DealVolume = 0, 0, 0
+	unfilled.TakerFee, unfilled.TotalFee, unfilled.ZeroTradeTotalFeeBinance = 0, 0, 0
+	unfilled.CreateTime, unfilled.UpdateTime = types.Time(time.UnixMilli(1761887074000)), types.Time(time.UnixMilli(1761887074000))
+	unfilledDetail := unfilledLimitDetail("1", order.New)
+	unfilledDetail.Date, unfilledDetail.LastUpdated = time.UnixMilli(1761887074000), time.UnixMilli(1761887074000)
+	cancelled := withID("4")
+	cancelled.OrderType, cancelled.State = FuturesOrderTypeLimit, FuturesOrderStateCancelled
+	cancelled.DealAveragePrice, cancelled.DealAveragePriceExact, cancelled.DealVolume = 0, 0, 0
+	cancelled.TakerFee, cancelled.TotalFee, cancelled.ZeroTradeTotalFeeBinance = 0, 0, 0
+	cancelledDetail := unfilledLimitDetail("4", order.Cancelled)
+	invalid := withID("5")
+	invalid.OrderType, invalid.State = FuturesOrderTypeLimit, FuturesOrderStateInvalid
+	invalid.DealAveragePrice, invalid.DealAveragePriceExact, invalid.DealVolume = 0, 0, 0
+	invalid.TakerFee, invalid.TotalFee, invalid.ZeroTradeTotalFeeBinance = 0, 0, 0
+	invalidDetail := unfilledLimitDetail("5", order.Rejected)
+	partial := withID("6")
+	partial.OrderType, partial.State, partial.DealVolume = FuturesOrderTypeLimit, FuturesOrderStateUnfilled, 2
+	partial.TakerFee, partial.TotalFee, partial.ZeroTradeTotalFeeBinance = 0.01316, 0.01316, 0.01316
+	// Two of five contracts of 0.0001 BTC filled at 109777.5 cost 21.9555 USDT
+	partialDetail := detailWithID("6")
+	partialDetail.Type, partialDetail.TimeInForce, partialDetail.Status = order.Limit, order.GoodTillCancel, order.PartiallyFilled
+	partialDetail.ExecutedAmount, partialDetail.RemainingAmount, partialDetail.Cost, partialDetail.Fee = 2, 3, 21.9555, 0.01316
+	for _, tc := range []struct {
+		name    string
+		seen    []FuturesID
+		orders  []*FuturesOrderResponse
+		added   bool
+		exp     []order.Detail
+		expSeen []FuturesID
+		err     string
+	}{
+		{name: "no orders", seen: []FuturesID{"1"}, expSeen: []FuturesID{"1"}},
+		{name: "null orders", seen: []FuturesID{"1"}, orders: []*FuturesOrderResponse{nil, nil}, expSeen: []FuturesID{"1"}},
+		{name: "one new order", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("1")}, added: true, exp: []order.Detail{detailWithID("1")}, expSeen: []FuturesID{"9", "1"}},
+		{
+			name: "new orders listed newest first, one unfilled", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("2"), unfilled}, added: true,
+			exp: []order.Detail{detailWithID("2"), unfilledDetail}, expSeen: []FuturesID{"9", "2", "1"},
+		},
+		{
+			name: "new orders listed oldest first", orders: []*FuturesOrderResponse{unfilled, withID("2")}, added: true,
+			exp: []order.Detail{unfilledDetail, detailWithID("2")}, expSeen: []FuturesID{"1", "2"},
+		},
+		{
+			name: "a cancelled order", orders: []*FuturesOrderResponse{withID("2"), cancelled}, added: true,
+			exp: []order.Detail{detailWithID("2"), cancelledDetail}, expSeen: []FuturesID{"2", "4"},
+		},
+		{name: "an invalid order", orders: []*FuturesOrderResponse{invalid}, added: true, exp: []order.Detail{invalidDetail}, expSeen: []FuturesID{"5"}},
+		{name: "a partly filled order", orders: []*FuturesOrderResponse{partial}, added: true, exp: []order.Detail{partialDetail}, expSeen: []FuturesID{"6"}},
+		{
+			name: "orders whose IDs a float64 can't tell apart", orders: []*FuturesOrderResponse{withID("739106551624717312"), withID("739106551624717313")}, added: true,
+			exp: []order.Detail{detailWithID("739106551624717312"), detailWithID("739106551624717313")}, expSeen: []FuturesID{"739106551624717312", "739106551624717313"},
+		},
+		{name: "orders seen before", seen: []FuturesID{"1", "2"}, orders: []*FuturesOrderResponse{withID("1"), withID("2")}, expSeen: []FuturesID{"1", "2"}},
+		{
+			name: "an order seen before between new ones", seen: []FuturesID{"2"}, orders: []*FuturesOrderResponse{withID("1"), withID("2"), withID("3")}, added: true,
+			exp: []order.Detail{detailWithID("1"), detailWithID("3")}, expSeen: []FuturesID{"1", "2", "3"},
+		},
+		{
+			name: "an order listed twice", orders: []*FuturesOrderResponse{withID("1"), relisted}, added: true,
+			exp: []order.Detail{detailWithID("1")}, expSeen: []FuturesID{"1"},
+		},
+		{
+			name: "null orders between new ones", orders: []*FuturesOrderResponse{nil, withID("1"), nil, withID("2"), nil}, added: true,
+			exp: []order.Detail{detailWithID("1"), detailWithID("2")}, expSeen: []FuturesID{"1", "2"},
+		},
+		{name: "an order whose detail can't be built", orders: []*FuturesOrderResponse{unlisted, withID("1")}, added: true, err: "delimiter not found"},
+		{
+			name: "an order whose detail can't be built after a new one", seen: []FuturesID{"2"}, orders: []*FuturesOrderResponse{withID("2"), withID("1"), unlisted, withID("3")},
+			added: true, exp: []order.Detail{detailWithID("1")}, err: "delimiter not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seen := make(common.Seen[FuturesID])
+			for _, id := range tc.seen {
+				seen[id] = true
+			}
+			details := []order.Detail{held}
+			added, err := ex.appendFuturesOrders(t.Context(), &details, seen, tc.orders)
+			assert.Equal(t, tc.added, added, "appendFuturesOrders should report whether it met an order not seen before")
+			assert.Equal(t, append([]order.Detail{held}, tc.exp...), details, "the details of the orders not seen before should follow those held, in the order listed")
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err, "appendFuturesOrders should return why an order's detail can't be built")
+				return
+			}
+			require.NoError(t, err, "appendFuturesOrders must not error")
+			expSeen := make(common.Seen[FuturesID])
+			for _, id := range tc.expSeen {
+				expSeen[id] = true
+			}
+			assert.Equal(t, expSeen, seen, "every order met should be recorded as seen")
+		})
+	}
 }
 
 func TestFuturesCurrentLeverage(t *testing.T) {
@@ -1773,6 +2176,106 @@ func TestFuturesCurrentLeverage(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestFuturesClosingPosition(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		for _, closing := range []struct{ side, positionType uint8 }{{FuturesSideCloseShort, FuturesPositionTypeShort}, {FuturesSideCloseLong, FuturesPositionTypeLong}} {
+			for _, marginType := range []margin.Type{margin.Unset, margin.Isolated, margin.Multi} {
+				t.Run("side "+strconv.Itoa(int(closing.side))+" margin type "+marginType.String(), func(t *testing.T) {
+					t.Parallel()
+					position, err := ex.futuresClosingPosition(t.Context(), futuresTradablePair, closing.side, marginType)
+					// One margin type is expected a side, so the account's positions shouldn't leave it ambiguous
+					require.NoError(t, err, "futuresClosingPosition must not error")
+					if position == nil {
+						return
+					}
+					assert.Equal(t, "BTC_USDT", position.Symbol, "the position should be the contract's")
+					assert.Equal(t, closing.positionType, position.PositionType, "the position should be of the side the order closes")
+					assert.NotEqual(t, uint8(FuturesPositionStateClosed), position.State, "the position should be open")
+					if marginType != margin.Unset {
+						assert.Equal(t, marginType, futuresMarginType(position.OpenType), "the position should be of the margin type named")
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("positions read refused", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			position, err := ex.futuresClosingPosition(t.Context(), futuresTradablePair, FuturesSideCloseLong, margin.Unset)
+			assert.Nil(t, position, "no position should be returned with the refusal")
+			return err
+		})
+	})
+
+	// Each position has two of its five contracts frozen, so a position partly frozen should still be found
+	position := func(id, symbol, positionType, openType, state string) string {
+		return strings.NewReplacer(`"positionId":1109973831`, `"positionId":`+id, `"symbol":"BTC_USDT"`, `"symbol":"`+symbol+`"`,
+			`"positionType":1`, `"positionType":`+positionType, `"openType":1`, `"openType":`+openType, `"state":1`, `"state":`+state,
+			`"holdVol":5,`, `"holdVol":5,"frozenVol":2,`,
+		).Replace(futuresOpenPositionReply)
+	}
+	isolatedLong, crossLong := position("1", "BTC_USDT", "1", "1", "1"), position("2", "BTC_USDT", "1", "2", "1")
+	isolatedShort, crossShort := position("3", "BTC_USDT", "2", "1", "1"), position("4", "BTC_USDT", "2", "2", "1")
+	otherContract, closed, systemHeld := position("5", "ETH_USDT", "1", "1", "1"), position("6", "BTC_USDT", "1", "1", "3"), position("7", "BTC_USDT", "1", "1", "2")
+	allFrozen := strings.Replace(isolatedLong, `"frozenVol":2,`, `"frozenVol":5,`, 1)
+	heldApart := strings.Replace(isolatedLong, `"holdAvgPrice":109777.5,`, `"holdAvgPrice":109650.25,`, 1)
+	for _, tc := range []struct {
+		name       string
+		side       uint8
+		marginType margin.Type
+		positions  []string
+		exp        string
+		err        error
+	}{
+		{name: "a close short side", side: FuturesSideCloseShort, positions: []string{isolatedLong, isolatedShort}, exp: isolatedShort},
+		{name: "a close long side", side: FuturesSideCloseLong, positions: []string{isolatedShort, isolatedLong}, exp: isolatedLong},
+		{name: "an open long side", side: FuturesSideOpenLong, positions: []string{isolatedShort, isolatedLong}, exp: isolatedLong},
+		{name: "an open short side", side: FuturesSideOpenShort, positions: []string{isolatedShort, isolatedLong}, exp: isolatedLong},
+		{name: "no positions", side: FuturesSideCloseLong},
+		{name: "a null position", side: FuturesSideCloseLong, positions: []string{"null", isolatedLong}, exp: isolatedLong},
+		{name: "another contract's position", side: FuturesSideCloseLong, positions: []string{otherContract}},
+		{name: "a position of the other side", side: FuturesSideCloseLong, positions: []string{isolatedShort}},
+		{name: "a closed position", side: FuturesSideCloseLong, positions: []string{closed}},
+		{name: "a position the system holds", side: FuturesSideCloseLong, positions: []string{systemHeld}, exp: systemHeld},
+		{name: "a position whose contracts are all frozen", side: FuturesSideCloseLong, positions: []string{allFrozen}, exp: allFrozen},
+		{name: "a position held at an average other than its open price", side: FuturesSideCloseLong, positions: []string{heldApart}, exp: heldApart},
+		{name: "a cross position with no margin type named", side: FuturesSideCloseLong, positions: []string{crossLong}, exp: crossLong},
+		{name: "a cross position with isolated named", side: FuturesSideCloseLong, marginType: margin.Isolated, positions: []string{crossLong}},
+		{name: "an isolated position with cross named", side: FuturesSideCloseLong, marginType: margin.Multi, positions: []string{isolatedLong}},
+		{name: "isolated named beside a cross position", side: FuturesSideCloseLong, marginType: margin.Isolated, positions: []string{crossLong, isolatedLong}, exp: isolatedLong},
+		{name: "cross named beside an isolated position", side: FuturesSideCloseShort, marginType: margin.Multi, positions: []string{crossShort, isolatedShort}, exp: crossShort},
+		{name: "isolated and cross longs with no margin type named", side: FuturesSideCloseLong, positions: []string{isolatedLong, crossLong}, err: errMarginTypeAmbiguous},
+		{name: "isolated and cross shorts with no margin type named", side: FuturesSideCloseShort, positions: []string{crossShort, isolatedShort}, err: errMarginTypeAmbiguous},
+		{
+			name: "the position among every kind passed over", side: FuturesSideCloseLong, marginType: margin.Isolated,
+			positions: []string{"null", otherContract, isolatedShort, closed, crossLong, isolatedLong}, exp: isolatedLong,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+				method: http.MethodGet,
+				path:   "private/position/open_positions",
+				query:  "symbol=BTC_USDT",
+				data:   "[" + strings.Join(tc.positions, ",") + "]",
+			}), liveUnavailable)
+			position, err := ex.futuresClosingPosition(t.Context(), futuresTradablePair, tc.side, tc.marginType)
+			require.ErrorIs(t, err, tc.err, "futuresClosingPosition must return the expected error")
+			if tc.exp == "" {
+				assert.Nil(t, position, "no position should be returned")
+				return
+			}
+			var exp *FuturesPositionResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.exp), &exp), "the position expected must decode")
+			assert.Equal(t, exp, position, "the expected position should be returned")
+		})
+	}
 }
 
 func TestFuturesContractResponseIsInverse(t *testing.T) {
@@ -1925,6 +2428,38 @@ func TestFuturesPositionTypes(t *testing.T) {
 	}
 	_, err := futuresPositionTypes(order.ClosePosition)
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "futuresPositionTypes should refuse a side naming no direction")
+}
+
+func TestParseFuturesPositionID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		id   FuturesID
+		exp  uint64
+	}{
+		{name: "a position ID", id: "1109973831", exp: 1109973831},
+		{name: "a position ID with leading zeros", id: "0001109973831", exp: 1109973831},
+		{name: "the largest position ID", id: "18446744073709551615", exp: math.MaxUint64},
+		{name: "zero", id: "0"},
+		{name: "zero with a leading zero", id: "00"},
+		{name: "no position ID", id: ""},
+		{name: "one past the largest position ID", id: "18446744073709551616"},
+		{name: "a negative position ID", id: "-1"},
+		{name: "a position ID which is not a number", id: "abc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			id, err := parseFuturesPositionID(&FuturesPositionResponse{PositionID: tc.id})
+			if tc.exp == 0 {
+				assert.ErrorIs(t, err, errInvalidFuturesID, "parseFuturesPositionID should refuse an ID which is not a positive 64-bit number")
+				assert.ErrorContains(t, err, `position "`+string(tc.id)+`"`, "the error should quote the position's ID")
+				assert.Zero(t, id, "no ID should be returned with the error")
+				return
+			}
+			require.NoError(t, err, "parseFuturesPositionID must not error")
+			assert.Equal(t, tc.exp, id, "the position's ID should be returned as a number")
+		})
+	}
 }
 
 func TestFuturesOrderTypeFromOrderTypeAndTimeInForce(t *testing.T) {
@@ -4909,6 +5444,193 @@ func TestCandlesFromCandlestick(t *testing.T) {
 	assert.Equal(t, exp, candlesFromCandlestick([]*CandlestickData{&c}), "candlesFromCandlestick should stamp the candle with its open time and keep the base volume")
 }
 
+func TestFuturesCandles(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, livePublic)
+		start, end := futuresWindow()
+		candles, err := ex.futuresCandles(t.Context(), futuresTradablePair, kline.OneHour, start, end)
+		require.NoError(t, err, "futuresCandles must not error")
+		require.Len(t, candles, 6, "each of the window's six hours must have its candle")
+		item := &kline.Item{Pair: futuresTradablePair, Asset: asset.Futures, Interval: kline.OneHour, Candles: candles}
+		assertWrapperLiveCandles(t, item, futuresTradablePair, asset.Futures, kline.OneHour, start, end)
+	})
+
+	start, end := futuresWindow()
+	// The venue reads the end as the last candle's open time, in seconds, so the window's exclusive end is sent a second
+	// early, and its start as it is
+	const query = "end=1792821599&interval=Min60&start=1792800000"
+	// A linear contract's volume is its contracts times their size, and an inverse contract's is its turnover
+	for _, tc := range []struct {
+		pair currency.Pair
+		exp  []kline.Candle
+	}{
+		{
+			pair: futuresTradablePair,
+			exp: []kline.Candle{
+				{Time: time.Unix(1792800000, 0), Open: 81159.9, High: 81188.2, Low: 80574.2, Close: 80588.3, Volume: 1649.9022},
+				{Time: time.Unix(1792803600, 0), Open: 80588.3, High: 80935, Low: 80586.4, Close: 80898.9, Volume: 1000.6081},
+				{Time: time.Unix(1792807200, 0), Open: 80898.9, High: 80965, Low: 80801.5, Close: 80963.4, Volume: 403.0439},
+				{Time: time.Unix(1792810800, 0), Open: 80963.4, High: 81068.6, Low: 80811, Close: 80943.9, Volume: 567.5471},
+				{Time: time.Unix(1792814400, 0), Open: 80943.9, High: 81069.4, Low: 80812, Close: 80857.2, Volume: 534.5322},
+				{Time: time.Unix(1792818000, 0), Open: 80857.2, High: 80859.8, Low: 80681.7, Close: 80732.4, Volume: 736.3386},
+			},
+		},
+		{pair: futuresInversePair, exp: futuresInverseCandles().Candles},
+	} {
+		t.Run(tc.pair.String(), func(t *testing.T) {
+			t.Parallel()
+			path := "contract/kline/" + tc.pair.String()
+			ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute, futuresRoute{
+				method: http.MethodGet,
+				path:   path,
+				query:  query,
+				data:   recordedData(t, "/api/v1/"+path, query),
+			}), liveUnavailable)
+			candles, err := ex.futuresCandles(t.Context(), tc.pair, kline.OneHour, start, end)
+			require.NoError(t, err, "futuresCandles must not error")
+			assert.Equal(t, tc.exp, candles, "the recorded candles should be stamped with their open times, their volumes in the base currency")
+		})
+	}
+
+	t.Run("another interval", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/kline/BTC_USD",
+			query:  "end=1792801799&interval=Min15&start=1792800000",
+			data:   `{"time":[1792800000,1792800900],"open":[81160,81002.5],"close":[81002.5,80950],"high":[81188,81010.5],"low":[80990.5,80940],"vol":[45210,38830],"amount":[55.7041,47.9365]}`,
+		}), liveUnavailable)
+		candles, err := ex.futuresCandles(t.Context(), futuresInversePair, kline.FifteenMin, start, start.Add(30*time.Minute))
+		require.NoError(t, err, "futuresCandles must not error")
+		assert.Equal(t, []kline.Candle{
+			{Time: time.Unix(1792800000, 0), Open: 81160, High: 81188, Low: 80990.5, Close: 81002.5, Volume: 55.7041},
+			{Time: time.Unix(1792800900, 0), Open: 81002.5, High: 81010.5, Low: 80940, Close: 80950, Volume: 47.9365},
+		}, candles, "the candles of the interval asked for should be read")
+	})
+
+	t.Run("an interval longer than an hour, on a contract settled in USDC", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/kline/BTC_USDC",
+			query:  "end=1792828799&interval=Hour4&start=1792800000",
+			data: `{"time":[1792800000,1792814400],"open":[81059.9,80860.2],"close":[80860.2,80611.6],"high":[81089.9,80974.2],` +
+				`"low":[80490.0,80558.3],"vol":[310335.0,192609.0],"amount":[2505419.20428,1553773.70784],"realOpen":[81063.4,80850.1],` +
+				`"realClose":[80860.2,80611.6],"realHigh":[81089.9,80974.2],"realLow":[80490.0,80558.3]}`,
+		}), liveUnavailable)
+		ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "BTC_USDC", BaseCoin: currency.BTC, QuoteCoin: currency.USDC, SettleCoin: currency.USDC, ContractSize: 0.0001}})
+		pair := currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter)
+		candles, err := ex.futuresCandles(t.Context(), pair, kline.FourHour, start, start.Add(8*time.Hour))
+		require.NoError(t, err, "futuresCandles must not error")
+		assert.Equal(t, []kline.Candle{
+			{Time: time.Unix(1792800000, 0), Open: 81059.9, High: 81089.9, Low: 80490, Close: 80860.2, Volume: 31.0335},
+			{Time: time.Unix(1792814400, 0), Open: 80860.2, High: 80974.2, Low: 80558.3, Close: 80611.6, Volume: 19.2609},
+		}, candles, "the candles of the interval asked for should be read, a linear contract's volume its contracts times their size")
+	})
+
+	t.Run("other windows and contracts", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			pair     currency.Pair
+			interval kline.Interval
+			end      time.Time
+			contract *FuturesContractResponse
+			query    string
+			data     string
+			exp      []kline.Candle
+		}{
+			{
+				name: "a window ending between candles", pair: futuresInversePair, interval: kline.FifteenMin, end: start.Add(50 * time.Minute),
+				query: "end=1792802999&interval=Min15&start=1792800000",
+				data: `{"time":[1792800000,1792800900,1792801800,1792802700],"open":[81160,81002.5,80950,80921],"close":[81002.5,80950,80921,80987.5],` +
+					`"high":[81188,81010.5,80966,80999],"low":[80990.5,80940,80910.5,80915],"vol":[45210,38830,29750,33120],"amount":[55.7041,47.9365,36.7518,40.9011]}`,
+				exp: []kline.Candle{
+					{Time: time.Unix(1792800000, 0), Open: 81160, High: 81188, Low: 80990.5, Close: 81002.5, Volume: 55.7041},
+					{Time: time.Unix(1792800900, 0), Open: 81002.5, High: 81010.5, Low: 80940, Close: 80950, Volume: 47.9365},
+					{Time: time.Unix(1792801800, 0), Open: 80950, High: 80966, Low: 80910.5, Close: 80921, Volume: 36.7518},
+					{Time: time.Unix(1792802700, 0), Open: 80921, High: 80999, Low: 80915, Close: 80987.5, Volume: 40.9011},
+				},
+			},
+			{
+				name: "an hour without trades", pair: futuresTradablePair, interval: kline.OneHour, end: start.Add(2 * time.Hour),
+				query: "end=1792807199&interval=Min60&start=1792800000",
+				data: `{"time":[1792800000,1792803600],"open":[81159.9,80588.3],"close":[80588.3,80588.3],"high":[81188.2,80588.3],"low":[80574.2,80588.3],` +
+					`"vol":[16499022,0],"amount":[133289374.01748,0]}`,
+				exp: []kline.Candle{
+					{Time: time.Unix(1792800000, 0), Open: 81159.9, High: 81188.2, Low: 80574.2, Close: 80588.3, Volume: 1649.9022},
+					{Time: time.Unix(1792803600, 0), Open: 80588.3, High: 80588.3, Low: 80588.3, Close: 80588.3},
+				},
+			},
+			{
+				name: "an inverse contract settled in ETH", pair: currency.NewPairWithDelimiter("ETH", "USD", currency.UnderscoreDelimiter), interval: kline.OneHour,
+				end:      start.Add(2 * time.Hour),
+				contract: &FuturesContractResponse{Symbol: "ETH_USD", BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10},
+				query:    "end=1792807199&interval=Min60&start=1792800000",
+				data: `{"time":[1792800000,1792803600],"open":[2383.3,2370.35],"close":[2370.35,2377.91],"high":[2384.46,2379.56],"low":[2365.48,2368.38],` +
+					`"vol":[18381.0,21336.0],"amount":[77.55331119146943,89.90889990193509],"realOpen":[2382.89,2370.89],"realClose":[2370.35,2377.91],` +
+					`"realHigh":[2384.46,2379.56],"realLow":[2365.48,2368.38]}`,
+				exp: []kline.Candle{
+					{Time: time.Unix(1792800000, 0), Open: 2383.3, High: 2384.46, Low: 2365.48, Close: 2370.35, Volume: 77.55331119146943},
+					{Time: time.Unix(1792803600, 0), Open: 2370.35, High: 2379.56, Low: 2368.38, Close: 2377.91, Volume: 89.90889990193509},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute, futuresRoute{
+					method: http.MethodGet,
+					path:   "contract/kline/" + tc.pair.String(),
+					query:  tc.query,
+					data:   tc.data,
+				}), liveUnavailable)
+				if tc.contract != nil {
+					ex.storeFuturesContracts([]*FuturesContractResponse{tc.contract})
+				}
+				candles, err := ex.futuresCandles(t.Context(), tc.pair, tc.interval, start, tc.end)
+				require.NoError(t, err, "futuresCandles must not error")
+				assert.Equal(t, tc.exp, candles, "the candles should be read as listed, a linear contract's volume its contracts times their size and an inverse contract's its turnover")
+			})
+		}
+	})
+
+	candlesRoute := func(data, envelope string) futuresRoute {
+		return futuresRoute{method: http.MethodGet, path: "contract/kline/BTC_USDT", query: query, data: data, envelope: envelope}
+	}
+	const twoCandles = `{"time":[1792800000,1792803600],"open":[1,2],"close":[1,2],"high":[1,2],"low":[1,2],"vol":[1,2],"amount":[1,2]}`
+	for _, field := range []string{"time", "open", "close", "high", "low", "vol", "amount"} {
+		t.Run("one more "+field+" entry than the other fields", func(t *testing.T) {
+			t.Parallel()
+			// The extra entry is a Unix time in seconds, so that it decodes in the time field too
+			malformed := strings.Replace(twoCandles, `"`+field+`":[`, `"`+field+`":[1792807200,`, 1)
+			ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute, candlesRoute(malformed, "")), liveUnavailable)
+			candles, err := ex.futuresCandles(t.Context(), futuresTradablePair, kline.OneHour, start, end)
+			assert.ErrorIs(t, err, errMalformedCandles, "futuresCandles should refuse candle fields of unequal lengths")
+			assert.Nil(t, candles, "no candles should be returned with the error")
+		})
+	}
+
+	const refusal = `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`
+	for _, tc := range []struct {
+		name   string
+		routes []futuresRoute
+	}{
+		{name: "candles read refused", routes: []futuresRoute{futuresContractsRoute, candlesRoute("", refusal)}},
+		{name: "contract catalogue read refused", routes: []futuresRoute{candlesRoute(twoCandles, ""), {method: http.MethodGet, path: "contract/detail/country", envelope: refusal}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, tc.routes...), liveUnavailable)
+			candles, err := ex.futuresCandles(t.Context(), futuresTradablePair, kline.OneHour, start, end)
+			assert.ErrorIs(t, err, errFuturesRequestFailed, "futuresCandles should return the venue's refusal")
+			assert.ErrorContains(t, err, "code 510: Requests are too frequent, please try again later", "the refusal should carry the venue's code and message")
+			assert.Nil(t, candles, "no candles should be returned with the refusal")
+		})
+	}
+}
+
 func TestFetchTradablePairs(t *testing.T) {
 	t.Parallel()
 	for k, v := range assetsAndErrors {
@@ -7812,6 +8534,87 @@ func TestTradesForOrder(t *testing.T) {
 	})
 }
 
+func TestFuturesTradeHistory(t *testing.T) {
+	t.Parallel()
+	exchangeName := t.Name()
+	// The fills' amounts and trade IDs differ, the first and last fill one order, two fills of another order follow
+	// each other in the same millisecond, one closing fill is reduce-only, and each names its liquidity with one, both or
+	// neither of the venue's taker fields, so an amount or trade ID read from another fill, a fill taken for its
+	// order's earlier or simultaneous one, a side read from the reduce-only flag or a taker field read alone shows
+	fills := []*FuturesOrderDealResponse{
+		nil,
+		{
+			ID: "9466823344", Symbol: "BTC_USDT", Side: FuturesSideOpenLong, Volume: 5, Price: 109777.5, Fee: 0.0329, FeeCurrency: currency.USDT,
+			IsTaker: true, Category: 1, OrderID: "739106551624717312", Timestamp: types.Time(time.UnixMilli(1761887134000)),
+		},
+		{
+			ID: "9466823351", Symbol: "BTC_USDT", Side: FuturesSideCloseShort, Volume: 3, Price: 109650.1, Fee: 0.0197, FeeCurrency: currency.USDC,
+			Profit: 1.25, Taker: true, Category: 1, OrderID: "739106551624717313", ReduceOnly: true, Timestamp: types.Time(time.UnixMilli(1761887135123)),
+		},
+		nil,
+		{
+			ID: "9466823362", Symbol: "BTC_USDT", Side: FuturesSideOpenShort, Volume: 7, Price: 109702.4, Fee: 0.0154, FeeCurrency: currency.BTC,
+			Category: 2, OrderID: "739106551624717314", Timestamp: types.Time(time.UnixMilli(1761887136000)),
+		},
+		{
+			ID: "9466823363", Symbol: "BTC_USDT", Side: FuturesSideOpenShort, Volume: 1, Price: 109702.5, Fee: 0.0022, FeeCurrency: currency.BTC,
+			Category: 2, OrderID: "739106551624717314", Timestamp: types.Time(time.UnixMilli(1761887136000)),
+		},
+		{
+			ID: "9466823370", Symbol: "BTC_USDT", Side: FuturesSideCloseLong, Volume: 2, Price: 109811.9, Fee: 0.0088, FeeCurrency: currency.USDT,
+			Profit: -0.4, IsTaker: true, Taker: true, Category: 1, OrderID: "739106551624717315", Timestamp: types.Time(time.UnixMilli(1761887137000)),
+		},
+		{
+			ID: "9466823383", Symbol: "BTC_USDT", Side: FuturesSideOpenLong, Volume: 4, Price: 109778.6, Fee: 0.0263, FeeCurrency: currency.USDT,
+			IsTaker: true, Category: 1, OrderID: "739106551624717312", Timestamp: types.Time(time.UnixMilli(1761887138000)),
+		},
+		nil,
+	}
+	for _, tc := range []struct {
+		name  string
+		deals []*FuturesOrderDealResponse
+		exp   []order.TradeHistory
+	}{
+		{
+			name:  "fills between null fills",
+			deals: fills,
+			exp: []order.TradeHistory{
+				{Price: 109777.5, Amount: 5, Fee: 0.0329, FeeAsset: "USDT", Exchange: exchangeName, TID: "9466823344", Side: order.Buy, Timestamp: time.UnixMilli(1761887134000)},
+				{Price: 109650.1, Amount: 3, Fee: 0.0197, FeeAsset: "USDC", Exchange: exchangeName, TID: "9466823351", Side: order.Buy, Timestamp: time.UnixMilli(1761887135123)},
+				{Price: 109702.4, Amount: 7, Fee: 0.0154, FeeAsset: "BTC", Exchange: exchangeName, TID: "9466823362", Side: order.Sell, Timestamp: time.UnixMilli(1761887136000), IsMaker: true},
+				{Price: 109702.5, Amount: 1, Fee: 0.0022, FeeAsset: "BTC", Exchange: exchangeName, TID: "9466823363", Side: order.Sell, Timestamp: time.UnixMilli(1761887136000), IsMaker: true},
+				{Price: 109811.9, Amount: 2, Fee: 0.0088, FeeAsset: "USDT", Exchange: exchangeName, TID: "9466823370", Side: order.Sell, Timestamp: time.UnixMilli(1761887137000)},
+				{Price: 109778.6, Amount: 4, Fee: 0.0263, FeeAsset: "USDT", Exchange: exchangeName, TID: "9466823383", Side: order.Buy, Timestamp: time.UnixMilli(1761887138000)},
+			},
+		},
+		{
+			name: "a limit order's fills at its price listed newest first, the later a maker's without a fee",
+			deals: []*FuturesOrderDealResponse{
+				{
+					ID: "9466823391", Symbol: "BTC_USDT", Side: FuturesSideOpenLong, Volume: 2, Price: 109780, FeeCurrency: currency.USDT, Category: 1,
+					OrderID: "739106551624717316", Timestamp: types.Time(time.UnixMilli(1761887140000)),
+				},
+				{
+					ID: "9466823390", Symbol: "BTC_USDT", Side: FuturesSideOpenLong, Volume: 3, Price: 109780, Fee: 0.0198, FeeCurrency: currency.USDT,
+					IsTaker: true, Category: 1, OrderID: "739106551624717316", Timestamp: types.Time(time.UnixMilli(1761887139000)),
+				},
+			},
+			exp: []order.TradeHistory{
+				{Price: 109780, Amount: 2, FeeAsset: "USDT", Exchange: exchangeName, TID: "9466823391", Side: order.Buy, Timestamp: time.UnixMilli(1761887140000), IsMaker: true},
+				{Price: 109780, Amount: 3, Fee: 0.0198, FeeAsset: "USDT", Exchange: exchangeName, TID: "9466823390", Side: order.Buy, Timestamp: time.UnixMilli(1761887139000)},
+			},
+		},
+		{name: "no fills", exp: []order.TradeHistory{}},
+		{name: "an empty list", deals: []*FuturesOrderDealResponse{}, exp: []order.TradeHistory{}},
+		{name: "only null fills", deals: []*FuturesOrderDealResponse{nil, nil}, exp: []order.TradeHistory{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, futuresTradeHistory(exchangeName, tc.deals), "each fill should be returned as a trade, in the order listed, passing over null fills")
+		})
+	}
+}
+
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	kas := currency.NewPair(currency.NewCode("KAS"), currency.USDT)
@@ -8712,6 +9515,132 @@ func TestCancelOrder(t *testing.T) {
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "987654", Pair: dashed, AssetType: asset.Spot})
 		assertWrapperUnknownOrder(t, err)
 	})
+}
+
+func TestCancelFuturesOrder(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveManipulatesOrders)
+		err := ex.cancelFuturesOrder(t.Context(), &order.Cancel{OrderID: "739106551624717312", AssetType: asset.Futures})
+		assert.Truef(t, refusedAsAbsentOrder(err), "cancelFuturesOrder should be refused with code 2040 for an order the account does not hold, not %v", err)
+	})
+
+	byOrderID := func(data, envelope string) *futuresRoute {
+		return &futuresRoute{method: http.MethodPost, path: "private/order/cancel", body: `[739106551624717312]`, data: data, envelope: envelope}
+	}
+	byClientOrderID := func(clientOrderID, data, envelope string) *futuresRoute {
+		return &futuresRoute{method: http.MethodPost, path: "private/order/cancel_with_external", body: `{"symbol":"BTC_USDT","externalOid":"` + clientOrderID + `"}`, data: data, envelope: envelope}
+	}
+	const (
+		cancelled = `{"orderId":739106551624717312,"errorCode":0,"errorMsg":"success"}`
+		notHeld   = `{"orderId":739106551624717312,"errorCode":2040,"errorMsg":"order not exist"}`
+		closed    = `{"orderId":739106551624717312,"errorCode":2041,"errorMsg":"order state cannot be cancelled"}`
+		another   = `{"orderId":739106551624717313,"errorCode":0,"errorMsg":"success"}`
+		refusal   = `"success":false,"code":602,"message":"Signature verification failed!"`
+	)
+	const longest = "gct-0123456789abcdef0123456789ab"
+	for _, tc := range []struct {
+		name    string
+		cancel  order.Cancel
+		route   *futuresRoute
+		err     error
+		message string
+	}{
+		{name: "by order ID", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("["+cancelled+"]", "")},
+		{name: "by order ID with leading zeros", cancel: order.Cancel{OrderID: "000739106551624717312"}, route: byOrderID("["+cancelled+"]", "")},
+		{
+			name: "by an order ID a float64 can't hold", cancel: order.Cancel{OrderID: "739106551624717313"},
+			route: &futuresRoute{method: http.MethodPost, path: "private/order/cancel", body: `[739106551624717313]`, data: "[" + another + "]"},
+		},
+		{name: "by order ID beside a client order ID", cancel: order.Cancel{OrderID: "739106551624717312", ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byOrderID("["+cancelled+"]", "")},
+		{name: "by order ID beside a client order ID and no pair", cancel: order.Cancel{OrderID: "739106551624717312", ClientOrderID: "gct-1"}, route: byOrderID("["+cancelled+"]", "")},
+		{
+			name: "by order ID refused for the order", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("["+notHeld+"]", ""),
+			err: errFuturesRequestFailed, message: "order 739106551624717312: code 2040: order not exist",
+		},
+		{
+			name: "by order ID with leading zeros refused for the order", cancel: order.Cancel{OrderID: "000739106551624717312"}, route: byOrderID("["+notHeld+"]", ""),
+			err: errFuturesRequestFailed, message: "order 000739106551624717312: code 2040: order not exist",
+		},
+		{
+			name: "by order ID refused for an order which can no longer be cancelled", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("["+closed+"]", ""),
+			err: errFuturesRequestFailed, message: "order 739106551624717312: code 2041: order state cannot be cancelled",
+		},
+		{
+			name: "by order ID refused for the order after another order's outcome", cancel: order.Cancel{OrderID: "739106551624717312"},
+			route: byOrderID("["+another+","+notHeld+"]", ""), err: errFuturesRequestFailed, message: "order 739106551624717312: code 2040: order not exist",
+		},
+		{name: "by order ID without an outcome", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("[]", ""), err: errCancelOutcomeMissing, message: "order 739106551624717312"},
+		{name: "by order ID with a null outcome", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("[null]", ""), err: errCancelOutcomeMissing},
+		{name: "by order ID with another order's outcome", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("["+another+"]", ""), err: errCancelOutcomeMissing},
+		{
+			name: "by order ID refused by the venue", cancel: order.Cancel{OrderID: "739106551624717312"}, route: byOrderID("", refusal),
+			err: errFuturesRequestFailed, message: "code 602: Signature verification failed!",
+		},
+		{name: "by an order ID which is not a number", cancel: order.Cancel{OrderID: "abc"}, err: errInvalidFuturesID},
+		{name: "by an order ID which is not a number, beside a client order ID", cancel: order.Cancel{OrderID: "abc", ClientOrderID: "gct-1", Pair: futuresTradablePair}, err: errInvalidFuturesID},
+		{name: "by a negative order ID", cancel: order.Cancel{OrderID: "-739106551624717312"}, err: errInvalidFuturesID},
+		{name: "by order ID zero", cancel: order.Cancel{OrderID: "0"}, err: errInvalidFuturesID},
+		{
+			name: "by order ID one", cancel: order.Cancel{OrderID: "1"},
+			route: &futuresRoute{method: http.MethodPost, path: "private/order/cancel", body: `[1]`, data: `[{"orderId":1,"errorCode":0,"errorMsg":"success"}]`},
+		},
+		{
+			name: "by the largest order ID a uint64 holds", cancel: order.Cancel{OrderID: "18446744073709551615"},
+			route: &futuresRoute{method: http.MethodPost, path: "private/order/cancel", body: `[18446744073709551615]`, data: `[{"orderId":18446744073709551615,"errorCode":0,"errorMsg":"success"}]`},
+		},
+		{name: "by an order ID with surrounding spaces", cancel: order.Cancel{OrderID: " 739106551624717312 "}, err: errInvalidFuturesID},
+		{name: "by client order ID", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byClientOrderID("gct-1", "["+cancelled+"]", "")},
+		{name: "by a client order ID in mixed case", cancel: order.Cancel{ClientOrderID: "Desk-A5", Pair: futuresTradablePair}, route: byClientOrderID("Desk-A5", "["+cancelled+"]", "")},
+		{name: "by a client order ID of digits", cancel: order.Cancel{ClientOrderID: "731", Pair: futuresTradablePair}, route: byClientOrderID("731", "["+cancelled+"]", "")},
+		{name: "by a client order ID of digits with leading zeros", cancel: order.Cancel{ClientOrderID: "00731", Pair: futuresTradablePair}, route: byClientOrderID("00731", "["+cancelled+"]", "")},
+		{name: "by a client order ID with surrounding spaces", cancel: order.Cancel{ClientOrderID: " gct-1 ", Pair: futuresTradablePair}, route: byClientOrderID(" gct-1 ", "["+cancelled+"]", "")},
+		{name: "by a client order ID of the longest the venue takes", cancel: order.Cancel{ClientOrderID: longest, Pair: futuresTradablePair}, route: byClientOrderID(longest, "["+cancelled+"]", "")},
+		{name: "by client order ID on a pair outside the venue's format", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: currency.NewBTCUSDT()}, route: byClientOrderID("gct-1", "["+cancelled+"]", "")},
+		{
+			name: "by client order ID on a lower case pair with another delimiter", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)},
+			route: byClientOrderID("gct-1", "["+cancelled+"]", ""),
+		},
+		{
+			name: "by client order ID refused for the order", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byClientOrderID("gct-1", "["+notHeld+"]", ""),
+			err: errFuturesRequestFailed, message: "client order gct-1: code 2040: order not exist",
+		},
+		{
+			name: "by client order ID refused for an order which can no longer be cancelled", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair},
+			route: byClientOrderID("gct-1", "["+closed+"]", ""), err: errFuturesRequestFailed, message: "client order gct-1: code 2041: order state cannot be cancelled",
+		},
+		{
+			name: "by client order ID refused for the order after a null outcome", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair},
+			route: byClientOrderID("gct-1", "[null,"+notHeld+"]", ""), err: errFuturesRequestFailed, message: "client order gct-1: code 2040: order not exist",
+		},
+		{name: "by client order ID without an outcome", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byClientOrderID("gct-1", "[]", ""), err: errCancelOutcomeMissing, message: "client order gct-1"},
+		{name: "by client order ID with a null outcome", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byClientOrderID("gct-1", "[null]", ""), err: errCancelOutcomeMissing},
+		{
+			name: "by client order ID refused by the venue", cancel: order.Cancel{ClientOrderID: "gct-1", Pair: futuresTradablePair}, route: byClientOrderID("gct-1", "", refusal),
+			err: errFuturesRequestFailed, message: "code 602: Signature verification failed!",
+		},
+		{name: "by client order ID without a pair", cancel: order.Cancel{ClientOrderID: "gct-1"}, err: currency.ErrCurrencyPairEmpty},
+		{name: "by neither ID", err: order.ErrOrderIDNotSet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var routes []futuresRoute
+			if tc.route != nil {
+				routes = append(routes, *tc.route)
+			}
+			handler, requests := countRequests(futuresHandler(t, routes...))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			cancel := tc.cancel
+			cancel.AssetType = asset.Futures
+			err := ex.cancelFuturesOrder(t.Context(), &cancel)
+			assert.ErrorIs(t, err, tc.err, "cancelFuturesOrder should return the cancellation's outcome")
+			if tc.message != "" {
+				assert.ErrorContains(t, err, tc.message, "the error should name the order or carry the venue's code and message, as the case expects")
+			}
+			assert.EqualValues(t, len(routes), requests.Load(), "the cancellation should be sent once, or not at all where it is refused before sending")
+		})
+	}
 }
 
 func TestCancelAllOrders(t *testing.T) {

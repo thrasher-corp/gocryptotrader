@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -2260,6 +2261,107 @@ func TestFuturesQualifiedChannel(t *testing.T) {
 	}
 }
 
+func TestIsFuturesPairChannel(t *testing.T) {
+	t.Parallel()
+	for channel, perPair := range map[string]bool{
+		subscription.TickerChannel:    true,
+		subscription.OrderbookChannel: true,
+		subscription.AllTradesChannel: true,
+		subscription.CandlesChannel:   true,
+		subscription.MyOrdersChannel:  false,
+		subscription.MyTradesChannel:  false,
+		subscription.MyAccountChannel: false,
+		FuturesPositionsChannel:       false,
+	} {
+		for _, tc := range []struct {
+			name          string
+			authenticated bool
+			pairs         currency.Pairs
+		}{
+			{name: " without the authenticated flag"},
+			{name: " with the authenticated flag", authenticated: true},
+			{name: " for a contract", pairs: currency.Pairs{futuresTradablePair}},
+			{name: " for two contracts", pairs: currency.Pairs{futuresTradablePair, futuresInversePair}},
+		} {
+			t.Run(channel+tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := &subscription.Subscription{Asset: asset.Futures, Channel: channel, Authenticated: tc.authenticated, Pairs: tc.pairs}
+				assert.Equalf(t, perPair, isFuturesPairChannel(s), "isFuturesPairChannel should report whether %s is subscribed per contract", channel)
+			})
+		}
+	}
+}
+
+func TestFuturesSubscriptionTemplate(t *testing.T) {
+	t.Parallel()
+	tmpl, err := newFuturesWebsocketTestExchange(t).futuresSubscriptionTemplate()
+	require.NoError(t, err, "futuresSubscriptionTemplate must not error")
+	for _, tc := range []struct {
+		name  string
+		sub   *subscription.Subscription
+		pairs currency.Pairs
+		exp   string
+	}{
+		{
+			name:  "a public channel once per contract in the order given, named as the venue names it",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.AllTradesChannel},
+			pairs: currency.Pairs{currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), futuresInversePair},
+			exp:   "deal@BTC_USDT<pair>deal@BTC_USD<pair><asset>",
+		},
+		{
+			name:  "a public channel with its depth",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 20},
+			pairs: currency.Pairs{futuresTradablePair},
+			exp:   "depth.full@BTC_USDT@20<pair><asset>",
+		},
+		{
+			name:  "a public channel with a depth other than the default",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 5},
+			pairs: currency.Pairs{futuresTradablePair},
+			exp:   "depth.full@BTC_USDT@5<pair><asset>",
+		},
+		{
+			name:  "a public channel without a depth, at the default",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel},
+			pairs: currency.Pairs{futuresTradablePair},
+			exp:   "depth.full@BTC_USDT@20<pair><asset>",
+		},
+		{
+			name:  "a public channel with its interval",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+			pairs: currency.Pairs{futuresTradablePair},
+			exp:   "kline@BTC_USDT@Min60<pair><asset>",
+		},
+		{
+			name:  "a private channel once without its contract",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel},
+			pairs: currency.Pairs{futuresTradablePair},
+			exp:   "personal.order<asset>",
+		},
+		{
+			name:  "a private channel once, whatever its contracts",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyAccountChannel},
+			pairs: currency.Pairs{futuresTradablePair, futuresInversePair},
+			exp:   "personal.asset<asset>",
+		},
+		{
+			name:  "a private channel with the authenticated flag once, whatever its contracts",
+			sub:   &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true},
+			pairs: currency.Pairs{futuresTradablePair, futuresInversePair},
+			exp:   "personal.order<asset>",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out strings.Builder
+			require.NoError(t, tmpl.Execute(&out, map[string]any{
+				"S": tc.sub, "AssetPairs": map[asset.Item]currency.Pairs{asset.Futures: tc.pairs}, "PairSeparator": "<pair>", "AssetSeparator": "<asset>",
+			}), "Execute must not error")
+			assert.Equal(t, tc.exp, strings.TrimSpace(out.String()), "the template should write each record and the separators the expansion splits them on")
+		})
+	}
+}
+
 func TestGenerateFuturesSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := newFuturesWebsocketTestExchange(t)
@@ -2453,6 +2555,198 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		assert.ElementsMatch(t, []string{"futures personal.asset", "futures personal.position"}, private,
 			"the private futures subscriptions should be kept, and the private spot one left out")
 		assert.Len(t, listenKeyRequests, 3, "each connect should ask for a listen key")
+	})
+}
+
+func TestIsFuturesPrivateChannel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		channel, qualified string
+		private            bool
+	}{
+		{subscription.MyOrdersChannel, "personal.order", true},
+		{subscription.MyTradesChannel, "personal.order.deal", true},
+		{subscription.MyAccountChannel, "personal.asset", true},
+		{FuturesPositionsChannel, "personal.position", true},
+		{subscription.TickerChannel, "ticker@BTC_USDT", false},
+		{subscription.OrderbookChannel, "depth.full@BTC_USDT@20", false},
+		{subscription.AllTradesChannel, "deal@BTC_USDT", false},
+		{subscription.CandlesChannel, "kline@BTC_USDT@Min15", false},
+		// The private channels' prefix later in a public channel doesn't make it private
+		{subscription.TickerChannel, "ticker@personal.order", false},
+		{subscription.MyOrdersChannel, "", false},
+	} {
+		for _, row := range []struct {
+			name          string
+			authenticated bool
+			pairs         currency.Pairs
+		}{
+			{name: " without the authenticated flag"},
+			{name: " with the authenticated flag", authenticated: true},
+			{name: " for a contract", pairs: currency.Pairs{futuresTradablePair}},
+			{name: " for two contracts", authenticated: true, pairs: currency.Pairs{futuresTradablePair, futuresInversePair}},
+		} {
+			t.Run(cmp.Or(tc.qualified, "not yet qualified")+row.name, func(t *testing.T) {
+				t.Parallel()
+				s := &subscription.Subscription{Asset: asset.Futures, Channel: tc.channel, QualifiedChannel: tc.qualified, Authenticated: row.authenticated, Pairs: row.pairs}
+				assert.Equalf(t, tc.private, isFuturesPrivateChannel(s), "isFuturesPrivateChannel should report whether %q is a private channel", tc.qualified)
+			})
+		}
+	}
+}
+
+func TestGenerateFuturesPublicSubscriptions(t *testing.T) {
+	t.Parallel()
+	defaultTopics := []string{
+		"ticker@BTC_USDT", "ticker@BTC_USD",
+		"depth.full@BTC_USDT@20", "depth.full@BTC_USD@20",
+		"deal@BTC_USDT", "deal@BTC_USD",
+		"kline@BTC_USDT@Min15", "kline@BTC_USD@Min15",
+	}
+	tickers := []string{"ticker@BTC_USDT", "ticker@BTC_USD"}
+	futuresTicker := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}
+	flaggedTicker := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Authenticated: true}
+	for _, tc := range []struct {
+		name                  string
+		noPairsEnabled        bool
+		withoutAuthentication bool
+		subs                  subscription.List
+		want                  []string
+		wantErr               error
+	}{
+		{name: "the default subscriptions", subs: defaultSubscriptions, want: defaultTopics},
+		{name: "the default subscriptions without authentication", withoutAuthentication: true, subs: defaultSubscriptions, want: defaultTopics},
+		{
+			name: "private channels left out without the authenticated flag",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel},
+				futuresTicker,
+			},
+			want: tickers,
+		},
+		{
+			name: "spot channels left out",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.HundredMilliseconds},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+				futuresTicker,
+			},
+			want: tickers,
+		},
+		{name: "a flagged public channel subscribed with authentication", subs: subscription.List{flaggedTicker}, want: tickers},
+		{name: "a flagged public channel left out without authentication", withoutAuthentication: true, subs: subscription.List{flaggedTicker}, want: []string{}},
+		{
+			name:    "a channel the venue doesn't serve reported beside those expanded",
+			subs:    subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin}, futuresTicker},
+			want:    tickers,
+			wantErr: kline.ErrUnsupportedInterval,
+		},
+		{
+			name:    "a flagged public channel kept beside a channel the venue doesn't serve",
+			subs:    subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin}, flaggedTicker},
+			want:    tickers,
+			wantErr: kline.ErrUnsupportedInterval,
+		},
+		{
+			name: "candles of two intervals the venue serves kept beside one it doesn't",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.FifteenMin},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+			},
+			want:    []string{"kline@BTC_USDT@Min15", "kline@BTC_USD@Min15", "kline@BTC_USDT@Min60", "kline@BTC_USD@Min60"},
+			wantErr: kline.ErrUnsupportedInterval,
+		},
+		{
+			name: "a private channel without the authenticated flag left out beside a channel the venue doesn't serve",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+				futuresTicker,
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel},
+			},
+			want:    tickers,
+			wantErr: kline.ErrUnsupportedInterval,
+		},
+		{
+			name: "books of two depths",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 5},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 20},
+			},
+			want: []string{"depth.full@BTC_USDT@5", "depth.full@BTC_USD@5", "depth.full@BTC_USDT@20", "depth.full@BTC_USD@20"},
+		},
+		{
+			name: "a flagged channel the venue doesn't serve left for the private connection to report",
+			subs: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin, Authenticated: true}, futuresTicker},
+			want: tickers,
+		},
+		{
+			name: "a spot channel the venue doesn't serve left for the spot connection to report",
+			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: kline.TwentyMilliseconds}, futuresTicker},
+			want: tickers,
+		},
+		{name: "no futures pair enabled", noPairsEnabled: true, subs: defaultSubscriptions, want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			enabled := currency.Pairs{futuresTradablePair, futuresInversePair}
+			if tc.noPairsEnabled {
+				enabled = currency.Pairs{}
+			}
+			// A pair available but not enabled is subscribed if the generator takes the available pairs in place of the enabled ones
+			available := append(slices.Clone(enabled), currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter))
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, available, false), "storing the available futures pairs must not error")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, enabled, true), "storing the enabled futures pairs must not error")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.withoutAuthentication)
+			ex.Features.Subscriptions = tc.subs.Clone()
+			got, err := ex.generateFuturesPublicSubscriptions(t.Context())
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the generator must report the subscription which can't be expanded")
+				assert.ErrorIs(t, err, tc.wantErr, "the generator should say why the subscription can't be expanded")
+			} else {
+				require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+			}
+			assert.ElementsMatch(t, tc.want, got.QualifiedChannels(), "the public futures connection should be given the public futures channels of each enabled contract")
+		})
+	}
+
+	t.Run("each subscription keeps the depth or interval its channel is subscribed with", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTradablePair}, false), "storing the available futures pair must not error")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTradablePair}, true), "storing the enabled futures pair must not error")
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 5},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+		}
+		got, err := ex.generateFuturesPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+		levels, intervals := make(map[string]int, len(got)), make(map[string]kline.Interval, len(got))
+		for _, s := range got {
+			levels[s.QualifiedChannel], intervals[s.QualifiedChannel] = s.Levels, s.Interval
+		}
+		assert.Equal(t, map[string]int{"depth.full@BTC_USDT@5": 5, "kline@BTC_USDT@Min60": 0}, levels, "the book should keep its depth, which its subscription request sends")
+		assert.Equal(t, map[string]kline.Interval{"depth.full@BTC_USDT@5": 0, "kline@BTC_USDT@Min60": kline.OneHour}, intervals, "the candles should keep their interval, which their subscription request sends")
+	})
+
+	t.Run("each subscription keeps its authenticated flag", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTradablePair}, false), "storing the available futures pair must not error")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTradablePair}, true), "storing the enabled futures pair must not error")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{flaggedTicker.Clone(), {Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 20}}
+		got, err := ex.generateFuturesPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+		flags := make(map[string]bool, len(got))
+		for _, s := range got {
+			flags[s.QualifiedChannel] = s.Authenticated
+		}
+		assert.Equal(t, map[string]bool{"ticker@BTC_USDT": true, "depth.full@BTC_USDT@20": false}, flags, "each subscription should keep the authenticated flag it is configured with")
 	})
 }
 
@@ -3482,6 +3776,151 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 	}
 }
 
+// pingHandlerRecorder records the ping handlers set up on a connection rather than starting them, as a started ping
+// handler can outlive the test
+type pingHandlerRecorder struct {
+	websocket.Connection
+	pings []websocket.PingHandler
+}
+
+func (r *pingHandlerRecorder) SetupPingHandler(_ request.EndpointLimit, handler websocket.PingHandler) {
+	r.pings = append(r.pings, handler)
+}
+
+func TestWebsocketFuturesConnectPrivate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                string
+		websocketDisabled, exchangeDisabled bool
+		cancelled, deadline, expired        bool
+		noContracts, emptyRead              bool
+		reads                               int32
+		err                                 error
+	}{
+		{name: "dials the connection given with the venue's ping"},
+		{name: "reads the contracts' details when none are held", noContracts: true, reads: 1},
+		{name: "reads the contracts' details when a read held none", emptyRead: true, reads: 1},
+		{name: "websocket disabled", websocketDisabled: true, err: websocket.ErrWebsocketNotEnabled},
+		{name: "exchange disabled", exchangeDisabled: true, err: websocket.ErrWebsocketNotEnabled},
+		{name: "websocket and exchange disabled", websocketDisabled: true, exchangeDisabled: true, err: websocket.ErrWebsocketNotEnabled},
+		{name: "cancelled context", cancelled: true, err: context.Canceled},
+		{name: "cancelled context with a deadline", cancelled: true, deadline: true, err: context.Canceled},
+		{name: "cancelled context with no contracts' details held", cancelled: true, noContracts: true, err: context.Canceled},
+		{name: "expired deadline", expired: true, err: context.DeadlineExceeded},
+		{name: "expired deadline with no contracts' details held", expired: true, noContracts: true, err: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresContractsRoute))
+			ex := newPrivateTestExchange(t, handler)
+			switch {
+			case tc.emptyRead:
+				ex.storeFuturesContracts(nil)
+			case !tc.noContracts:
+				var contracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+				ex.storeFuturesContracts(contracts)
+			}
+			if tc.websocketDisabled {
+				require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
+			}
+			ex.SetEnabled(!tc.exchangeDisabled)
+			require.Equal(t, !tc.websocketDisabled, ex.Websocket.IsEnabled(), "the websocket must be enabled as the case sets")
+			require.Equal(t, !tc.exchangeDisabled, ex.IsEnabled(), "the exchange must be enabled as the case sets")
+			var upgrades atomic.Int32
+			var extensions atomic.Pointer[string]
+			received := make(chan []byte, 1)
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upgrades.Add(1)
+				offered := r.Header.Get("Sec-WebSocket-Extensions")
+				extensions.Store(&offered)
+				mockws.WsMockUpgrader(t, w, r, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
+					select {
+					case received <- msg:
+					default:
+					}
+					return nil
+				})
+			}))
+			// The connector dials with its own dialler, which reaches a listening server only
+			server.Start()
+			conn, err := ex.Websocket.CreateTestConnection(futuresPrivateConnection)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			conn.SetURL("ws" + strings.TrimPrefix(server.URL, "http"))
+			t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.deadline {
+				cancel()
+				ctx, cancel = context.WithTimeout(t.Context(), time.Minute)
+			}
+			if tc.expired {
+				cancel()
+				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			}
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			recorder := &pingHandlerRecorder{Connection: conn}
+			err = ex.websocketFuturesConnectPrivate(ctx, recorder)
+			assert.Equal(t, tc.reads, requests.Load(), "the contracts' details should be read only when none are held and the context allows")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "websocketFuturesConnectPrivate should return why the connection is not dialled")
+				assert.False(t, conn.IsConnected(), "the connection should not be dialled")
+				assert.Zero(t, upgrades.Load(), "the server should not be reached")
+				assert.Empty(t, recorder.pings, "no ping should be set up")
+				return
+			}
+			require.NoError(t, err, "websocketFuturesConnectPrivate must not error")
+			assert.True(t, conn.IsConnected(), "the connection given should be dialled")
+			assert.EqualValues(t, 1, upgrades.Load(), "the server should be reached once")
+			if offered := extensions.Load(); assert.NotNil(t, offered, "the server should see the upgrade request") {
+				assert.Contains(t, *offered, "permessage-deflate", "the connection should offer compression")
+			}
+			assert.Equal(t, []websocket.PingHandler{{MessageType: gws.TextMessage, Message: []byte(`{"method":"ping"}`), Delay: 15 * time.Second}}, recorder.pings,
+				"the venue's ping should be set up, as it closes a connection which has not pinged within a minute")
+			// The server keeps the first data message it reads until the test takes it, and reads in order, so
+			// a message the connect sent would be taken here ahead of this one
+			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("after the connect")), "SendRawMessage must not error")
+			select {
+			case msg := <-received:
+				assert.Equal(t, "after the connect", string(msg), "no message should be sent by the connect, as the subscriber logs in")
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the server must read the message sent after the connect")
+			}
+		})
+	}
+
+	t.Run("a server that outlasts the context's deadline", func(t *testing.T) {
+		t.Parallel()
+		ex := newPrivateTestExchange(t, futuresHandler(t))
+		var contracts []*FuturesContractResponse
+		require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+		ex.storeFuturesContracts(contracts)
+		// The server withholds the upgrade until the request ends or five seconds pass, so that the context's deadline
+		// should end the dial first, and a dial ignoring its context fails rather than hangs
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}))
+		server.Start()
+		conn, err := ex.Websocket.CreateTestConnection(futuresPrivateConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		conn.SetURL("ws" + strings.TrimPrefix(server.URL, "http"))
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		err = ex.websocketFuturesConnectPrivate(ctx, conn)
+		elapsed := time.Since(start)
+		var timeout net.Error
+		require.ErrorAs(t, err, &timeout, "websocketFuturesConnectPrivate must return why the dial ended")
+		assert.True(t, timeout.Timeout(), "the dial should end with a timeout")
+		assert.GreaterOrEqual(t, elapsed, 1500*time.Millisecond, "the dial should last until the context's deadline")
+	})
+}
+
 func TestWebsocketFuturesConnectUnservedSubscription(t *testing.T) {
 	t.Parallel()
 	for _, pairs := range []currency.Pairs{{futuresTradablePair}, {futuresTradablePair, futuresInversePair}} {
@@ -4333,4 +4772,60 @@ func TestWebsocketFuturesUnsubscribePrivate(t *testing.T) {
 
 	err := ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders})
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "a channel no longer subscribed should not be unsubscribed again")
+}
+
+func TestFuturesPrivateChannelSubscribed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stored *subscription.Subscription
+		// subscribing stores the subscription as being subscribed, as it is while its login awaits an answer, when the
+		// venue can already push the channel
+		subscribing bool
+		channel     string
+		exp         bool
+	}{
+		{name: "nothing subscribed"},
+		{name: "subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true}, exp: true},
+		{name: "subscribed for a contract", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresTradablePair}}, exp: true},
+		{name: "subscribed for two contracts", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresTradablePair, futuresInversePair}}, exp: true},
+		{name: "being subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true}, subscribing: true, exp: true},
+		{name: "being subscribed for a contract", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresTradablePair}}, subscribing: true, exp: true},
+		{name: "subscribed without the authenticated flag", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}, exp: true},
+		{name: "being subscribed without the authenticated flag", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}, subscribing: true, exp: true},
+		{name: "subscribed for spot", stored: &subscription.Subscription{Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true}},
+		{name: "another private channel subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true}},
+		{name: "the positions channel subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true}, channel: FuturesPositionsChannel, exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			switch {
+			case tc.subscribing:
+				require.NoError(t, ex.Websocket.AddSubscriptions(nil, tc.stored), "AddSubscriptions must not error")
+			case tc.stored != nil:
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, tc.stored), "AddSuccessfulSubscriptions must not error")
+			}
+			channel := cmp.Or(tc.channel, subscription.MyOrdersChannel)
+			assert.Equalf(t, tc.exp, ex.futuresPrivateChannelSubscribed(channel), "futuresPrivateChannelSubscribed should report whether the futures %s channel is subscribed", channel)
+		})
+	}
+
+	t.Run("each of the channels subscribed beside others", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		channels := []string{subscription.MyOrdersChannel, subscription.MyTradesChannel, subscription.MyAccountChannel, FuturesPositionsChannel}
+		stored := make(subscription.List, 0, 1+len(channels))
+		stored = append(stored, &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{futuresTradablePair}})
+		for _, channel := range channels {
+			stored = append(stored, &subscription.Subscription{Asset: asset.Futures, Channel: channel, Authenticated: true})
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, stored...), "AddSuccessfulSubscriptions must not error")
+		for _, channel := range channels {
+			t.Run(channel, func(t *testing.T) {
+				t.Parallel()
+				assert.Truef(t, ex.futuresPrivateChannelSubscribed(channel), "futuresPrivateChannelSubscribed should find the futures %s channel among the others", channel)
+			})
+		}
+	})
 }
