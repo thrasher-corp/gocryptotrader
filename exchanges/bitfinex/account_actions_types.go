@@ -241,7 +241,7 @@ func (l *LoginExtraInfo) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes the info as the JSON it holds
 func (l LoginExtraInfo) MarshalJSON() ([]byte, error) {
 	if l == nil {
-		return []byte("null"), nil
+		return []byte(json.Null), nil
 	}
 	return l, nil
 }

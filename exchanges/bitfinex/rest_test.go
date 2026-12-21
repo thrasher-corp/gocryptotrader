@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,19 +26,22 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 const (
 	// canManipulateRealOrders lets live and recording runs with credentials send requests needing write permission. They
-	// place, update and cancel orders, and submit and cancel funding offers, priced to rest away from the market, and
-	// cancel every open BTC/USD spot order and USD funding offer, including any the tests did not place; write settings
-	// and alerts, toggle whether taken funding is kept and transfer between wallets, then send requests meant to reverse
-	// those changes, some of them even when the change failed; set a position's funding type and collateral to their
-	// current values; and request deposit addresses, invoices and tokens. Withdrawals, Thalex transfers, funding returns
-	// and position claims and increases are sent only as requests built to be refused, as is auto-renewal, which is
-	// turned off again if it is accepted
+	// place orders and submit funding offers, priced to rest away from the market, then cancel them; cancel every open
+	// BTC/USD spot order, including any the tests did not place, and send a cancellation of every USD funding offer only
+	// after finding the account holds none; update and cancel orders, and cancel funding offers, by IDs assumed unused, so
+	// an order or offer of the account's with one would be updated or cancelled: liveForeignID, 2^52, and beside it, in
+	// batch cancellations, 2^52+1; write settings and alerts, toggle whether taken funding is kept and transfer between
+	// wallets, then send requests meant to reverse those changes, some of them even when the change failed; set a
+	// position's funding type and collateral to their current values; and request deposit addresses, invoices and tokens.
+	// Withdrawals, Thalex transfers, funding returns and position claims and increases are sent only as requests built to
+	// be refused, as is auto-renewal, which is turned off again if it is accepted
 	canManipulateRealOrders = false
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"
@@ -52,13 +56,6 @@ const (
 
 var e *Exchange
 
-// setTestCredentials enables authenticated support with the given credentials
-func setTestCredentials(ex *Exchange, creds *accounts.Credentials) {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(creds)
-}
-
 // newTestServerExchange returns an exchange, with placeholder credentials, whose REST requests the handler serves, for
 // responses the mock recording cannot express, such as malformed payloads and errors
 func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
@@ -67,7 +64,7 @@ func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
 	ex.SkipAuthCheck = true
 	var requests atomic.Int64
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +187,26 @@ func requireRefusedOnMerits(t *testing.T, err error, method string) {
 		require.NotContainsf(t, requestRefusalNames, strings.TrimSpace(part), "%s must be refused for what it asks, not with one of requestRefusalNames", method)
 	}
 }
+
+// requireRefusedAsUnknownOrder requires err, from a request naming an order by an ID assumed unused, to be Bitfinex
+// refusing it on its merits as an order it does not know. Bitfinex's pages for cancelling and updating orders give no
+// reply for one, so the words checked for, "Order not found", are taken from ccxt, which matches them as an unknown
+// order; they are not verified live
+func requireRefusedAsUnknownOrder(t *testing.T, err error, method string) {
+	t.Helper()
+	requireRefusedOnMerits(t, err, method)
+	require.Containsf(t, strings.ToLower(err.Error()), "order not found", "%s must be refused as an order Bitfinex does not know", method)
+}
+
+// Replies a test server standing in for Bitfinex gives requests naming orders or offers it does not know, for which
+// Bitfinex's pages for these endpoints give no reply; none is verified live. A refusal takes Bitfinex's error array,
+// sent with HTTP 500, in the words ccxt matches as an unknown order, and the offer's mirrors them; a batch cancellation
+// succeeds naming no order, as Cancel Orders (multiple) documents its data as the orders it cancelled
+const (
+	unknownOrderRefusal = `["error",10001,"Order not found."]`
+	unknownOfferRefusal = `["error",10001,"Offer not found."]`
+	noOrdersCancelled   = `[1568711312683,"oc_multi-req",null,null,[],null,"SUCCESS",null]`
+)
 
 // subtestName names a subtest after its case's string, which may be empty
 func subtestName(s string) string {
@@ -494,28 +511,26 @@ func TestNewHistoryBody(t *testing.T) {
 	assert.ErrorIs(t, err, errInvalidSort, "newHistoryBody should refuse an invalid sort")
 	beforeEpoch := time.UnixMilli(-1)
 	_, err = newHistoryBody(beforeEpoch, time.Time{}, 0, 0)
-	assert.ErrorIs(t, err, errTimeBeforeUnixEpoch, "newHistoryBody should refuse a start before 1970")
+	assert.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "newHistoryBody should refuse a start before 1970")
 	_, err = newHistoryBody(time.Time{}, beforeEpoch, 0, 0)
-	assert.ErrorIs(t, err, errTimeBeforeUnixEpoch, "newHistoryBody should refuse an end before 1970")
-}
+	assert.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "newHistoryBody should refuse an end before 1970")
 
-func TestUnixMilliParam(t *testing.T) {
-	t.Parallel()
+	// One bound each, as the window check, which comes first, passes a window with a bound unset
+	tooEarly, tooLate := time.UnixMilli(math.MinInt64).Add(-time.Millisecond), time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
 	for _, tc := range []struct {
-		name string
-		t    time.Time
-		exp  uint64
-		err  error
+		name       string
+		start, end time.Time
+		err        error
 	}{
-		{name: "zero time"},
-		{name: "time since 1970", t: time.UnixMilli(1700000000000), exp: 1700000000000},
-		{name: "time before 1970", t: time.UnixMilli(-1), err: errTimeBeforeUnixEpoch},
+		{name: "a start earlier than a Unix millisecond param holds", start: tooEarly, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "an end earlier than a Unix millisecond param holds", end: tooEarly, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "a start later than a Unix millisecond param holds", start: tooLate, err: common.ErrTimeTooLate},
+		{name: "an end later than a Unix millisecond param holds", end: tooLate, err: common.ErrTimeTooLate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := unixMilliParam(tc.t)
-			require.ErrorIsf(t, err, tc.err, "unixMilliParam must return the expected error for %s", tc.t)
-			assert.Equalf(t, tc.exp, got, "unixMilliParam should give %s in Unix milliseconds", tc.t)
+			_, err := newHistoryBody(tc.start, tc.end, 0, 0)
+			assert.ErrorIsf(t, err, tc.err, "newHistoryBody should refuse %s", tc.name)
 		})
 	}
 }

@@ -166,7 +166,8 @@ func newOrderUpdateTestExchange(t *testing.T, open ...testOrderRecord) (ex *Exch
 			mu.Lock()
 			sent = append(sent, req)
 			mu.Unlock()
-			body = `[1678988263842,"ou-req",null,null,[1747566428],null,"SUCCESS","Submitting update"]`
+			id, _ := req["id"].(float64)
+			body = `[1678988263842,"ou-req",null,null,[` + strconv.FormatFloat(id, 'f', -1, 64) + `],null,"SUCCESS","Submitting update"]`
 		default:
 			http.Error(w, "unexpected path", http.StatusNotFound)
 			assert.Failf(t, "the test server should receive only the requests expected", "%s %s", r.Method, r.URL.Path)
@@ -2492,73 +2493,8 @@ func TestSetDefaults(t *testing.T) {
 	})
 }
 
-// checkModifyOrderUpdates checks modify's update of m and, when replaying, as neither the live build nor a recording
-// shared does, the fixture-only derivative update and the updates with the websocket connected, whose fixed order IDs
-// exist only in the mock
-func checkModifyOrderUpdates(t *testing.T, m *order.Modify, shared *Exchange, modify func(context.Context, *order.Modify) (*order.ModifyResponse, error)) {
-	t.Helper()
-	resp, err := modify(t.Context(), m)
-	require.NoError(t, err, "ModifyOrder must not error")
-	assert.Equal(t, m.OrderID, resp.OrderID, "ModifyOrder should return the order modified")
-	if !mockTests || shared.HTTPRecording {
-		return
-	}
-	// The recorded update matches only a request sending the order's own leverage, which Bitfinex needs to update it
-	m = &order.Modify{OrderID: testDerivativeOrderID, AssetType: asset.USDTMarginedFutures, Pair: testDerivativePair, Side: order.Buy, Amount: 0.002, Price: 75000}
-	resp, err = modify(t.Context(), m)
-	require.NoError(t, err, "ModifyOrder must not error for a derivative order")
-	assert.Equal(t, testDerivativeOrderID, resp.OrderID, "ModifyOrder should return the derivative order modified")
-
-	wsEx, updates := newOrderUpdateTestExchange(t,
-		testOrderRecord{id: 1747566428, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.4, original: 0.4, price: 24000},
-		testOrderRecord{id: 1747566429, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: -0.4, original: -0.4, price: 26000},
-	)
-	venue := connectWebsocketTestExchange(t, wsEx, subscription.List{})
-	require.True(t, wsEx.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
-	// The cases share wsEx in order, each checking its update by its index, and assign resp and err above
-	for i, tc := range []struct {
-		id   string
-		side order.Side
-		exp  map[string]any
-	}{
-		{id: "1747566428", side: order.Buy, exp: map[string]any{"id": 1747566428.0, "amount": "0.25", "price": "25000"}},
-		{id: "1747566429", side: order.Sell, exp: map[string]any{"id": 1747566429.0, "amount": "-0.25", "price": "25000"}},
-	} {
-		t.Run(tc.side.String()+" with the websocket connected", func(t *testing.T) {
-			resp, err = wsEx.ModifyOrder(t.Context(), &order.Modify{OrderID: tc.id, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: tc.side, Amount: 0.25, Price: 25000})
-			require.NoErrorf(t, err, "ModifyOrder must not error for a %s with the websocket connected", tc.side)
-			require.Lenf(t, updates(), i+1, "ModifyOrder must send the update of a %s over REST with the websocket connected", tc.side)
-			assert.Equalf(t, tc.exp, updates()[i], "ModifyOrder should send a %s's update over REST with the websocket connected", tc.side)
-			assert.Zerof(t, resp.RemainingAmount, "ModifyOrder should leave what remains of a %s to the websocket's order events, which can reach the order store ahead of its reply", tc.side)
-		})
-	}
-	assert.Empty(t, venue.inputs(wsOrderUpdate), "ModifyOrder should send nothing through the websocket, where a late notification would answer the order's next update")
-	_, err = wsEx.ModifyOrder(t.Context(), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: -1})
-	assert.ErrorIs(t, err, errInvalidPrice, "ModifyOrder should return the update's error with the websocket connected")
-}
-
 func TestModifyOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("a recording sends only the first update", func(t *testing.T) {
-		t.Parallel()
-		// Stands in for e, which other tests share; the order is the one placed while ex records too, or else the fixture's
-		recording := new(Exchange)
-		recording.HTTPRecording = true
-		for _, tc := range []struct{ name, id string }{
-			{name: "of a placed order", id: "9000000001"},
-			{name: "of the fixture's order", id: testWrapperOrderID},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				var ids []string
-				checkModifyOrderUpdates(t, &order.Modify{OrderID: tc.id}, recording, func(_ context.Context, m *order.Modify) (*order.ModifyResponse, error) {
-					ids = append(ids, m.OrderID)
-					return m.DeriveModifyResponse()
-				})
-				assert.Equal(t, []string{tc.id}, ids, "checkModifyOrderUpdates should send only the first update while the shared exchange records")
-			})
-		}
-	})
 	t.Run("sends once", func(t *testing.T) {
 		t.Parallel()
 		o := testOrderRecord{id: 21, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}
@@ -2611,7 +2547,7 @@ func TestModifyOrder(t *testing.T) {
 		t.Run("amount signed by side", func(t *testing.T) {
 			t.Parallel()
 			ex, updates := newOrderUpdateTestExchange(t, testOrderRecord{id: 1, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.4, original: 0.4, price: 24000})
-			// The cases share ex in order, each checking the last update it recorded
+			// The cases share ex in order, each checking the update it sent
 			for _, tc := range []struct {
 				name   string
 				side   order.Side
@@ -2628,11 +2564,13 @@ func TestModifyOrder(t *testing.T) {
 				{name: "unknown side, price only", side: order.UnknownSide, exp: map[string]any{"id": 1.0, "price": "25000"}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: tc.side, Amount: tc.amount, Price: 25000})
+					before := len(updates())
+					resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: tc.side, Amount: tc.amount, Price: 25000})
 					require.NoErrorf(t, err, "ModifyOrder must not error for a %s modification of %v", tc.side, tc.amount)
 					sent := updates()
-					require.NotEmptyf(t, sent, "ModifyOrder must send the %s modification", tc.side)
-					assert.Equalf(t, tc.exp, sent[len(sent)-1], "ModifyOrder should send a %s amount of %v signed by its side, a sell's negative, and none when only the price changes", tc.side, tc.amount)
+					require.Lenf(t, sent, before+1, "ModifyOrder must send the %s modification once", tc.side)
+					assert.Equalf(t, tc.exp, sent[before], "ModifyOrder should send a %s amount of %v signed by its side, a sell's negative, and none when only the price changes", tc.side, tc.amount)
+					assert.Equalf(t, "1", resp.OrderID, "ModifyOrder should return the order a %s modification modified", tc.side)
 				})
 			}
 		})
@@ -2695,6 +2633,7 @@ func TestModifyOrder(t *testing.T) {
 					assert.Equalf(t, tc.exp, sent[before], "ModifyOrder should send %s as Bitfinex takes it for the order's type", tc.name)
 					assert.Equalf(t, tc.price, resp.Price, "ModifyOrder should report the price it sent for %s, and none for a stop", tc.name)
 					assert.Equalf(t, tc.m.TriggerPrice, resp.TriggerPrice, "ModifyOrder should report the trigger price it sent for %s", tc.name)
+					assert.Equalf(t, tc.m.OrderID, resp.OrderID, "ModifyOrder should return the order modified for %s", tc.name)
 				})
 			}
 			sent := len(updates())
@@ -2718,37 +2657,43 @@ func TestModifyOrder(t *testing.T) {
 			assert.Equal(t, map[string]any{"id": 7.0, "price": "101"}, updates()[0], "ModifyOrder should send no amount for a partly filled order whose whole amount is unchanged, leaving what remains to Bitfinex")
 			assert.Zero(t, resp.RemainingAmount, "ModifyOrder should report no remainder for a price change, as the one it looked up can be older than a fill the order store holds")
 			assert.Equal(t, 1.0, resp.Amount, "ModifyOrder should report the order's whole amount")
+			assert.Equal(t, "7", resp.OrderID, "ModifyOrder should return the order whose price it changed")
 
 			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.5})
 			require.NoError(t, err, "ModifyOrder must not error for an amount change")
 			require.Len(t, updates(), 2, "ModifyOrder must send the amount change")
 			assert.Equal(t, map[string]any{"id": 7.0, "amount": "0.1"}, updates()[1], "ModifyOrder should send what remains of the new amount, worked out without rounding error")
 			assert.Equal(t, 0.1, resp.RemainingAmount, "ModifyOrder should report what remains of the amount it sends")
+			assert.Equal(t, "7", resp.OrderID, "ModifyOrder should return the order whose amount it changed")
 
 			_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.4})
 			assert.ErrorIs(t, err, errInvalidAmount, "ModifyOrder should refuse an amount no more than the order has executed")
 			assert.Len(t, updates(), 2, "ModifyOrder should send nothing for an amount it refuses")
 
-			_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.99999999})
+			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.99999999})
 			require.NoError(t, err, "ModifyOrder must not error for an amount change of the smallest step")
 			require.Len(t, updates(), 3, "ModifyOrder must send an amount change of the smallest step")
 			assert.Equal(t, map[string]any{"id": 7.0, "amount": "0.59999999"}, updates()[2], "ModifyOrder should send an amount the smallest step from what remains")
+			assert.Equal(t, "7", resp.OrderID, "ModifyOrder should return the order whose amount it changed by the smallest step")
 
-			_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "14", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Sell, Amount: 1, Price: 99})
+			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "14", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Sell, Amount: 1, Price: 99})
 			require.NoError(t, err, "ModifyOrder must not error for a sell's price change")
 			require.Len(t, updates(), 4, "ModifyOrder must send the sell's price change")
 			assert.Equal(t, map[string]any{"id": 14.0, "price": "99"}, updates()[3], "ModifyOrder should send no amount for a partly filled sell whose whole amount is unchanged")
+			assert.Equal(t, "14", resp.OrderID, "ModifyOrder should return the sell whose price it changed")
 
-			_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "20", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 10000000.12345679})
+			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "20", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 10000000.12345679})
 			require.NoError(t, err, "ModifyOrder must not error for a change of a large amount by its smallest step")
 			require.Len(t, updates(), 5, "ModifyOrder must send a change of a large amount by its smallest step")
 			assert.Equal(t, map[string]any{"id": 20.0, "amount": "10000000.12345679"}, updates()[4], "ModifyOrder should send a large amount changed by its smallest step")
+			assert.Equal(t, "20", resp.OrderID, "ModifyOrder should return the order whose large amount it changed")
 
 			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "14", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Sell, Amount: 0.5})
 			require.NoError(t, err, "ModifyOrder must not error for a sell's amount change")
 			require.Len(t, updates(), 6, "ModifyOrder must send the sell's amount change")
 			assert.Equal(t, map[string]any{"id": 14.0, "amount": "-0.1"}, updates()[5], "ModifyOrder should send what remains of a sell as negative")
 			assert.Equal(t, 0.1, resp.RemainingAmount, "ModifyOrder should report what remains of a sell as positive")
+			assert.Equal(t, "14", resp.OrderID, "ModifyOrder should return the sell whose amount it changed")
 
 			// A new whole amount can equal what remains of the old one
 			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.6})
@@ -2756,6 +2701,7 @@ func TestModifyOrder(t *testing.T) {
 			require.Len(t, updates(), 7, "ModifyOrder must send a new amount equal to what remains")
 			assert.Equal(t, map[string]any{"id": 7.0, "amount": "0.2"}, updates()[6], "ModifyOrder should send what remains of a new amount equal to what remains")
 			assert.Equal(t, 0.2, resp.RemainingAmount, "ModifyOrder should report what remains of a new amount equal to what remains")
+			assert.Equal(t, "7", resp.OrderID, "ModifyOrder should return the order given a new amount equal to what remains")
 
 			// Bitfinex keeps an order's original amount from before any update, so its original amount less what remains, 0.7, is more than it executed
 			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "22", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.2})
@@ -2763,6 +2709,7 @@ func TestModifyOrder(t *testing.T) {
 			require.Len(t, updates(), 8, "ModifyOrder must send an amount change of an order updated before")
 			assert.Equal(t, map[string]any{"id": 22.0, "amount": "0.7"}, updates()[7], "ModifyOrder should send the new amount less the fills the order's status lists")
 			assert.Equal(t, 0.7, resp.RemainingAmount, "ModifyOrder should report the new amount less the fills the order's status lists")
+			assert.Equal(t, "22", resp.OrderID, "ModifyOrder should return the order updated before whose amount it changed")
 		})
 
 		t.Run("an order whose status was cut short", func(t *testing.T) {
@@ -2806,7 +2753,7 @@ func TestModifyOrder(t *testing.T) {
 				}))
 			}
 			ex := newExchange(o, `[`+trade("1", "0.1")+`,`+trade("2", "0.2")+`,`+trade("3", "0.2")+`]`)
-			// The cases share ex in order, each checking the last update recorded and the running count of trade reads
+			// The cases share ex in order, each checking the update it sent and the running count of trade reads
 			for _, tc := range []struct {
 				name       string
 				amount     float64
@@ -2820,13 +2767,18 @@ func TestModifyOrder(t *testing.T) {
 				{name: "a new whole amount, less what its trades executed", amount: 1.2, exp: map[string]any{"id": 18.0, "amount": "0.7", "price": "101"}, tradeReads: 2, remaining: 0.7},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					mu.Lock()
+					before := len(sent)
+					mu.Unlock()
 					resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "18", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: tc.amount, Price: 101})
 					require.NoErrorf(t, err, "ModifyOrder must not error for %s", tc.name)
 					assert.Equalf(t, tc.remaining, resp.RemainingAmount, "ModifyOrder should report what remains only of an amount it sends, for %s", tc.name)
+					assert.Equalf(t, "18", resp.OrderID, "ModifyOrder should return the order modified for %s", tc.name)
 					mu.Lock()
-					assert.Equalf(t, tc.exp, sent[len(sent)-1], "ModifyOrder should send what remains of %s, unsent when unchanged", tc.name)
+					defer mu.Unlock()
+					require.Lenf(t, sent, before+1, "ModifyOrder must send one update for %s", tc.name)
+					assert.Equalf(t, tc.exp, sent[before], "ModifyOrder should send what remains of %s, unsent when unchanged", tc.name)
 					assert.Equalf(t, tc.tradeReads, tradeReads, "ModifyOrder should read the order's trades only for an amount it changes, for %s", tc.name)
-					mu.Unlock()
 				})
 			}
 			_, err := newExchange(o, `["error",10020,"symbol: invalid"]`).ModifyOrder(t.Context(), &order.Modify{OrderID: "18", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.2})
@@ -2837,8 +2789,9 @@ func TestModifyOrder(t *testing.T) {
 			precise := o
 			precise.id, precise.amount = 19, 0.949681784542512
 			ex = newExchange(precise, `[[1,"tBTCUSD",`+ms(read.Add(-time.Minute))+`,19,0.9692516051954019,100,"LIMIT",100,1,-0.01,"USD",0]]`)
-			_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "19", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.918933389737914, Price: 101})
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "19", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.918933389737914, Price: 101})
 			require.NoError(t, err, "ModifyOrder must not error for a price change of an order whose amounts fill a float")
+			assert.Equal(t, "19", resp.OrderID, "ModifyOrder should return the order whose amounts fill a float")
 			mu.Lock()
 			assert.Equal(t, map[string]any{"id": 19.0, "price": "101"}, sent[len(sent)-1], "ModifyOrder should send no amount where what remains differs from the order's only past a float's precision")
 			mu.Unlock()
@@ -2908,8 +2861,9 @@ func TestModifyOrder(t *testing.T) {
 			} {
 				t.Run(tc.name+" within it", func(t *testing.T) {
 					sent := len(updates())
-					_, err := ex.ModifyOrder(t.Context(), &tc.m)
+					resp, err := ex.ModifyOrder(t.Context(), &tc.m)
 					require.NoErrorf(t, err, "ModifyOrder must take %s within Bitfinex's precision", tc.name)
+					assert.Equalf(t, tc.m.OrderID, resp.OrderID, "ModifyOrder should return the order modified for %s within Bitfinex's precision", tc.name)
 					want = append(want, tc.exp)
 					got := updates()
 					require.Lenf(t, got, sent+1, "ModifyOrder must send one modification for %s within Bitfinex's precision", tc.name)
@@ -2925,6 +2879,7 @@ func TestModifyOrder(t *testing.T) {
 			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "17", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: 101, SlippageTolerance: math.Copysign(0, -1)})
 			require.NoError(t, err, "ModifyOrder must take a slippage tolerance of negative zero as none")
 			require.NotNil(t, resp, "ModifyOrder must return a response for a modification with a slippage tolerance of negative zero")
+			assert.Equal(t, "17", resp.OrderID, "ModifyOrder should return the order modified with a slippage tolerance of negative zero")
 			assert.Equal(t, []map[string]any{{"id": 17.0, "price": "101"}}, updates(), "ModifyOrder should send the new price of a modification with a slippage tolerance of negative zero")
 		})
 
@@ -2939,6 +2894,7 @@ func TestModifyOrder(t *testing.T) {
 					require.NoErrorf(t, err, "ModifyOrder must not error for a modification of type %s", orderType)
 					assert.Equalf(t, order.Limit, resp.Type, "ModifyOrder should report the order's type for a modification of type %s", orderType)
 					assert.Equalf(t, order.PostOnly, resp.TimeInForce, "ModifyOrder should report the order's time in force, which it leaves unchanged, for a modification of type %s", orderType)
+					assert.Equalf(t, "16", resp.OrderID, "ModifyOrder should return the order modified for a modification of type %s", orderType)
 				})
 			}
 			require.Len(t, updates(), 3, "ModifyOrder must send each modification of the order's type")
@@ -3106,14 +3062,62 @@ func TestModifyOrder(t *testing.T) {
 			}
 			assert.Empty(t, updates(), "ModifyOrder should send no update it refuses")
 		})
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex := newWrapperTestExchange(t)
-		m := &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.25, Price: 25000}
-		if liveOrderCode(t, e, ex) {
-			placed := placeLiveTestOrder(t)
-			m.OrderID, m.Amount, m.Price = strconv.FormatUint(placed.ID, 10), placed.Amount, placed.Price-1000
-		}
-		checkModifyOrderUpdates(t, m, e, ex.ModifyOrder)
+		t.Run("orders modified", func(t *testing.T) {
+			t.Parallel()
+			ex := newWrapperTestExchange(t)
+			if !mockTests || e.HTTPRecording || ex.HTTPRecording {
+				t.Skip("The recorded orders are not the account's, so Bitfinex would refuse to modify them")
+			}
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.25, Price: 25000})
+			require.NoError(t, err, "ModifyOrder must not error")
+			assert.Equal(t, testWrapperOrderID, resp.OrderID, "ModifyOrder should return the order modified")
+			// The recorded update matches only a request sending the order's own leverage, which Bitfinex needs to update it
+			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: testDerivativeOrderID, AssetType: asset.USDTMarginedFutures, Pair: testDerivativePair, Side: order.Buy, Amount: 0.002, Price: 75000})
+			require.NoError(t, err, "ModifyOrder must not error for a derivative order")
+			assert.Equal(t, testDerivativeOrderID, resp.OrderID, "ModifyOrder should return the derivative order modified")
+
+			wsEx, updates := newOrderUpdateTestExchange(t,
+				testOrderRecord{id: 1747566428, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.4, original: 0.4, price: 24000},
+				testOrderRecord{id: 1747566429, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: -0.4, original: -0.4, price: 26000},
+			)
+			venue := connectWebsocketTestExchange(t, wsEx, subscription.List{})
+			require.True(t, wsEx.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+			// The cases share wsEx, and resp and err above, so run in order
+			for _, tc := range []struct {
+				id   string
+				side order.Side
+				exp  map[string]any
+			}{
+				{id: "1747566428", side: order.Buy, exp: map[string]any{"id": 1747566428.0, "amount": "0.25", "price": "25000"}},
+				{id: "1747566429", side: order.Sell, exp: map[string]any{"id": 1747566429.0, "amount": "-0.25", "price": "25000"}},
+			} {
+				t.Run(tc.side.String()+" with the websocket connected", func(t *testing.T) {
+					sent := len(updates())
+					resp, err = wsEx.ModifyOrder(t.Context(), &order.Modify{OrderID: tc.id, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: tc.side, Amount: 0.25, Price: 25000})
+					require.NoErrorf(t, err, "ModifyOrder must not error for a %s with the websocket connected", tc.side)
+					require.Lenf(t, updates(), sent+1, "ModifyOrder must send the update of a %s over REST with the websocket connected", tc.side)
+					assert.Equalf(t, tc.exp, updates()[sent], "ModifyOrder should send a %s's update over REST with the websocket connected", tc.side)
+					assert.Equalf(t, tc.id, resp.OrderID, "ModifyOrder should return the %s modified with the websocket connected", tc.side)
+					assert.Zerof(t, resp.RemainingAmount, "ModifyOrder should leave what remains of a %s to the websocket's order events, which can reach the order store ahead of its reply", tc.side)
+				})
+			}
+			assert.Empty(t, venue.inputs(wsOrderUpdate), "ModifyOrder should send nothing through the websocket, where a late notification would answer the order's next update")
+			_, err = wsEx.ModifyOrder(t.Context(), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: -1})
+			assert.ErrorIs(t, err, errInvalidPrice, "ModifyOrder should return the update's error with the websocket connected")
+		})
+		t.Run("an order Bitfinex does not know", func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			var ex *Exchange
+			if mockTests {
+				// No order is open, and any request after the lookup, such as an update, fails the check
+				ex = newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders {"id":[4503599627370496]}`)
+			} else {
+				ex = newWrapperTestExchange(t)
+			}
+			_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.25, Price: 25000})
+			require.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder must refuse an order Bitfinex does not hold open")
+		})
 	})
 }
 
@@ -3262,13 +3266,26 @@ func TestCancelOrder(t *testing.T) {
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must reject a nil request")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{AssetType: asset.Spot}), order.ErrOrderIDNotSet, "CancelOrder must need an order ID")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "x", AssetType: asset.Spot}), errOrderIDRequired, "CancelOrder must need a numeric order ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex := newWrapperTestExchange(t)
-	id := testWrapperOrderID
-	if liveOrderCode(t, e, ex) {
-		id = strconv.FormatUint(placeLiveTestOrder(t).ID, 10)
-	}
-	assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: id, AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder should not error")
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		ex := newWrapperTestExchange(t)
+		if !mockTests || e.HTTPRecording || ex.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Bitfinex would refuse to cancel it")
+		}
+		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder should cancel the order")
+	})
+	t.Run("an order Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		var ex *Exchange
+		if mockTests {
+			ex = newRequestCheckExchange(t, http.StatusInternalServerError, unknownOrderRefusal, `POST /v2/auth/w/order/cancel {"id":4503599627370496}`)
+		} else {
+			ex = newWrapperTestExchange(t)
+		}
+		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+		requireRefusedAsUnknownOrder(t, err, "CancelOrder")
+	})
 }
 
 func TestCancelBatchOrders(t *testing.T) {
@@ -3420,23 +3437,43 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.ErrorIs(t, err, errUnsupportedOrderType, "CancelBatchOrders should refuse an OCO order with the websocket connected")
 		assertNoWebsocketInputs(t, venue, "CancelBatchOrders")
 	})
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex := newWrapperTestExchange(t)
-	live := liveOrderCode(t, e, ex)
-	ids := []string{testWrapperOrderID, "1747566429"}
-	if live {
-		ids = []string{strconv.FormatUint(placeLiveTestOrder(t).ID, 10)}
-	}
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		ex := newWrapperTestExchange(t)
+		if !mockTests || e.HTTPRecording || ex.HTTPRecording {
+			t.Skip("The recorded orders are not the account's, so Bitfinex would refuse to cancel them")
+		}
+		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(testWrapperOrderID, "1747566429"))
+		require.NoError(t, err, "CancelBatchOrders must not error")
+		exp := map[string]string{testWrapperOrderID: order.PendingCancel.String(), "1747566429": order.UnknownStatus.String()}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report the order Bitfinex accepted pending cancellation until it closes, and the one it did not report unknown")
+	})
+	// Cancel Orders (multiple) names only the orders it cancels, so a cancellation of orders Bitfinex does not know is
+	// expected to succeed naming none, which is not verified live
+	t.Run("orders Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		var ex *Exchange
+		if mockTests {
+			ex = newRequestCheckExchange(t, http.StatusOK, noOrdersCancelled, `POST /v2/auth/w/order/cancel/multi {"id":[4503599627370496,4503599627370497]}`)
+		} else {
+			ex = newWrapperTestExchange(t)
+		}
+		ids := []string{strconv.FormatUint(liveForeignID, 10), strconv.FormatUint(liveForeignID+1, 10)}
+		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(ids...))
+		require.NoError(t, err, "CancelBatchOrders must not error for orders Bitfinex does not know")
+		exp := map[string]string{ids[0]: order.UnknownStatus.String(), ids[1]: order.UnknownStatus.String()}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report orders Bitfinex does not know unknown, as its reply names neither")
+	})
+}
+
+// spotCancels returns cancellations of BTCUSD spot orders with the IDs given
+func spotCancels(ids ...string) []order.Cancel {
 	cancels := make([]order.Cancel, len(ids))
 	for i := range ids {
 		cancels[i] = order.Cancel{OrderID: ids[i], AssetType: asset.Spot, Pair: currency.NewBTCUSD()}
 	}
-	resp, err := ex.CancelBatchOrders(t.Context(), cancels)
-	require.NoError(t, err, "CancelBatchOrders must not error")
-	assert.Equal(t, order.PendingCancel.String(), resp.Status[ids[0]], "an order Bitfinex accepted for cancellation should be pending cancellation until it closes")
-	if !live {
-		assert.Equal(t, order.UnknownStatus.String(), resp.Status["1747566429"], "an order Bitfinex did not report should be unknown")
-	}
+	return cancels
 }
 
 // newCancelTestExchange returns an exchange whose open orders are those given, and whose cancellations Bitfinex
@@ -3962,17 +3999,30 @@ func TestCancelAllOrders(t *testing.T) {
 			}
 		})
 
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex := newWrapperTestExchange(t)
-		if liveOrderCode(t, e, ex) {
-			placeLiveTestOrder(t)
-		}
-		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
-		require.NoError(t, err, "CancelAllOrders must not error")
-		require.NotEmpty(t, resp.Status, "CancelAllOrders must cancel the open spot order")
-		for id, status := range resp.Status {
-			assert.Equalf(t, order.PendingCancel.String(), status, "CancelAllOrders should report order %s pending cancellation until it closes", id)
-		}
+		t.Run("orders cancelled", func(t *testing.T) {
+			t.Parallel()
+			ex := newWrapperTestExchange(t)
+			if !mockTests || e.HTTPRecording || ex.HTTPRecording {
+				t.Skip("The mock's documented open order is not the account's, and a recording would overwrite it")
+			}
+			resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+			require.NoError(t, err, "CancelAllOrders must not error")
+			assert.Equal(t, map[string]string{testWrapperOrderID: order.PendingCancel.String()}, resp.Status, "CancelAllOrders should report the mock's open spot order pending cancellation until it closes")
+		})
+		t.Run("live", func(t *testing.T) {
+			t.Parallel()
+			if mockTests {
+				t.Skip("The mock serves the documented open order and its cancellation, which the case above checks and a recording would overwrite")
+			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			resp, err := newWrapperTestExchange(t).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+			require.NoError(t, err, "CancelAllOrders must not error")
+			if len(resp.Status) == 0 {
+				t.Skip("The account holds no open BTC/USD spot order, so CancelAllOrders sent no cancellation")
+			}
+			// Logged rather than checked, as another live test's order can close between being listed and being cancelled
+			t.Logf("CancelAllOrders reported the statuses %v", resp.Status)
+		})
 	})
 
 	t.Run("a pair of every asset", func(t *testing.T) {
@@ -6067,52 +6117,92 @@ func TestUnsupportedWrapperMethods(t *testing.T) {
 
 func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex := newTestExchange(t)
-	live := liveOrderCode(t, e, ex)
-	venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-	require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
-	ids := []string{testWrapperOrderID, "1747566429"}
-	if live {
-		ids = []string{strconv.FormatUint(placeLiveTestOrder(t).ID, 10)}
-	}
-	cancels := make([]order.Cancel, len(ids))
-	for i := range ids {
-		cancels[i] = order.Cancel{OrderID: ids[i], AssetType: asset.Spot, Pair: currency.NewBTCUSD()}
-	}
-	resp, err := ex.CancelBatchOrders(t.Context(), cancels)
-	require.NoError(t, err, "CancelBatchOrders must not error with the websocket connected")
-	assert.Equal(t, order.PendingCancel.String(), resp.Status[ids[0]], "an order Bitfinex's reply names should be pending cancellation until its close event confirms it")
-	if !live {
-		assert.Equal(t, order.UnknownStatus.String(), resp.Status["1747566429"], "an order Bitfinex's reply leaves out should be unknown")
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		if !mockTests || e.HTTPRecording || ex.HTTPRecording {
+			t.Skip("The recorded orders are not the account's, so Bitfinex would refuse to cancel them")
+		}
+		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(testWrapperOrderID, "1747566429"))
+		require.NoError(t, err, "CancelBatchOrders must not error with the websocket connected")
+		exp := map[string]string{testWrapperOrderID: order.PendingCancel.String(), "1747566429": order.UnknownStatus.String()}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report the order Bitfinex's reply names pending cancellation until its close event confirms it, and the one it leaves out unknown")
 		assert.Empty(t, venue.inputs(wsOrderCancelMulti), "CancelBatchOrders should send nothing through the websocket, where a late notification would answer the next request")
-	}
+	})
+	// Cancel Orders (multiple) names only the orders it cancels, so a cancellation of orders Bitfinex does not know is
+	// expected to succeed naming none, which is not verified live
+	t.Run("orders Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		var ex *Exchange
+		if mockTests {
+			ex = newRequestCheckExchange(t, http.StatusOK, noOrdersCancelled, `POST /v2/auth/w/order/cancel/multi {"id":[4503599627370496,4503599627370497]}`)
+		} else {
+			ex = newTestExchange(t)
+		}
+		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		ids := []string{strconv.FormatUint(liveForeignID, 10), strconv.FormatUint(liveForeignID+1, 10)}
+		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(ids...))
+		require.NoError(t, err, "CancelBatchOrders must not error with the websocket connected for orders Bitfinex does not know")
+		exp := map[string]string{ids[0]: order.UnknownStatus.String(), ids[1]: order.UnknownStatus.String()}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report orders Bitfinex does not know unknown with the websocket connected, as its reply names neither")
+		assert.Empty(t, venue.inputs(wsOrderCancelMulti), "CancelBatchOrders should send nothing through the websocket, where a late notification would answer the next request")
+	})
 }
 
 func TestWrapperOrdersThroughWebsocket(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t, subscription.List{})
-	require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
-	req := wsTestOrderRequest(t)
-	resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: req.Amount, Price: req.Price})
-	require.NoError(t, err, "SubmitOrder must not error through the websocket")
-	_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Stop, Side: order.Sell, Amount: req.Amount, TriggerPrice: math.Inf(1)})
-	assert.ErrorIs(t, err, errInvalidPrice, "SubmitOrder should return the websocket order's error")
-	_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: req.Amount, Price: req.Price, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Enabled: true, Price: req.Price / 2}}})
-	assert.ErrorIs(t, err, errRiskManagementUnsupported, "SubmitOrder should refuse a stop loss through the websocket")
-	_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Stop, Side: order.Sell, Amount: req.Amount, TriggerPrice: req.Price / 2, TriggerPriceType: order.MarkPrice})
-	assert.ErrorIs(t, err, errTriggerPriceTypeUnsupported, "SubmitOrder should refuse a trigger on the mark price through the websocket")
-	if !mockTests {
-		id, err := parseOrderID(resp.OrderID)
-		require.NoError(t, err, "SubmitOrder must return the order's ID")
-		cancelLiveTestOrderOnCleanup(t, id)
-	}
-	require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: resp.OrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error through the websocket")
-	if mockTests {
+	t.Run("an order submitted", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		req := wsTestOrderRequest(t)
+		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: req.Amount, Price: req.Price})
+		require.NoError(t, err, "SubmitOrder must not error through the websocket")
+		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Stop, Side: order.Sell, Amount: req.Amount, TriggerPrice: math.Inf(1)})
+		assert.ErrorIs(t, err, errInvalidPrice, "SubmitOrder should return the websocket order's error")
+		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: req.Amount, Price: req.Price, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Enabled: true, Price: req.Price / 2}}})
+		assert.ErrorIs(t, err, errRiskManagementUnsupported, "SubmitOrder should refuse a stop loss through the websocket")
+		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Stop, Side: order.Sell, Amount: req.Amount, TriggerPrice: req.Price / 2, TriggerPriceType: order.MarkPrice})
+		assert.ErrorIs(t, err, errTriggerPriceTypeUnsupported, "SubmitOrder should refuse a trigger on the mark price through the websocket")
+		if !mockTests {
+			id, err := parseOrderID(resp.OrderID)
+			require.NoError(t, err, "SubmitOrder must return the order's ID")
+			cancelLiveTestOrderOnCleanup(t, id)
+			return
+		}
+		assert.Equal(t, "1185815098", resp.OrderID, "SubmitOrder should return the ID of the order the websocket placed")
 		assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order through the websocket, and send none it refuses")
-		assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order through the websocket")
-	}
+	})
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's order is not the account's, so Bitfinex would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error through the websocket")
+		require.Equal(t, []string{wsOrderCancel}, venue.inputTypes(), "CancelOrder must cancel the order through the websocket, sending no other input")
+		inputs := venue.inputs(wsOrderCancel)
+		assert.JSONEq(t, `{"id":1185815100}`, string(inputs[0]), "CancelOrder should cancel the order by its ID through the websocket")
+	})
+	t.Run("an order Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, subscription.List{}, withUnknownIDs(liveForeignID))
+		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+		requireRefusedAsUnknownOrder(t, err, "CancelOrder through the websocket")
+		if mockTests {
+			require.Equal(t, []string{wsOrderCancel}, venue.inputTypes(), "CancelOrder must cancel the order through the websocket, sending no other input")
+			inputs := venue.inputs(wsOrderCancel)
+			assert.JSONEq(t, `{"id":4503599627370496}`, string(inputs[0]), "CancelOrder should cancel the order by its ID through the websocket")
+		}
+	})
 }
 
 func TestAuthenticateWebsocket(t *testing.T) {

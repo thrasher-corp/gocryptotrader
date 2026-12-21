@@ -60,7 +60,6 @@ var (
 	errInvalidPrice           = errors.New("invalid price")
 	errInvalidSort            = errors.New("invalid sort, want 1 for ascending or -1 for descending")
 	errNotificationFailed     = errors.New("request failed")
-	errTimeBeforeUnixEpoch    = errors.New("time before the Unix epoch")
 )
 
 // APIError is an error Bitfinex reports in a response body, as an ["error", CODE, MESSAGE] array or as an object
@@ -316,24 +315,11 @@ func newHistoryBody(start, end time.Time, limit uint64, sort int64) (historyBody
 	}
 	body := historyBody{Limit: limit, Sort: sort}
 	var err error
-	if body.Start, err = unixMilliParam(start); err != nil {
+	if body.Start, err = common.UnixMilliParam(start); err != nil {
 		return historyBody{}, err
 	}
-	if body.End, err = unixMilliParam(end); err != nil {
+	if body.End, err = common.UnixMilliParam(end); err != nil {
 		return historyBody{}, err
 	}
 	return body, nil
-}
-
-// unixMilliParam returns a time as the Unix milliseconds an authenticated body takes, zero, which is left unsent, for the
-// zero time, and an error for a time before 1970, from when Bitfinex has nothing
-func unixMilliParam(t time.Time) (uint64, error) {
-	if t.IsZero() {
-		return 0, nil
-	}
-	ms := t.UnixMilli()
-	if ms < 0 {
-		return 0, fmt.Errorf("%w: %s", errTimeBeforeUnixEpoch, t)
-	}
-	return uint64(ms), nil
 }

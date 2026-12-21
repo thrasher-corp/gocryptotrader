@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -31,7 +32,7 @@ import (
 func newAccountTestExchange(t *testing.T) (*Exchange, *sentConnection) {
 	t.Helper()
 	ex := newTestExchange(t)
-	setTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
 	ex.Features.Enabled.FillsFeed = true
 	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
 	conn, err := ex.Websocket.CreateTestConnection(wsAccountConnection)

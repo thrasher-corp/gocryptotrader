@@ -114,24 +114,31 @@ func TestWebsocketUpdateOrder(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1, Price: 1})
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketUpdateOrder must need an authenticated websocket")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t, nil)
-	id := uint64(1185815100)
-	req := &UpdateOrderRequest{ID: id, Amount: 0.0003, Price: 41000}
-	if !mockTests {
-		placed, err := ex.WebsocketPlaceOrder(t.Context(), liveTestOrderRequest(t))
-		require.NoError(t, err, "WebsocketPlaceOrder must not error")
-		cancelLiveTestOrderOnCleanup(t, placed.ID)
-		req = &UpdateOrderRequest{ID: placed.ID, Amount: placed.Amount, Price: placed.Price - 1000}
-	}
-	updated, err := ex.WebsocketUpdateOrder(t.Context(), req)
-	require.NoError(t, err, "WebsocketUpdateOrder must not error")
-	assert.Equal(t, req.ID, updated.ID, "WebsocketUpdateOrder should return the order updated")
-	if mockTests {
+	t.Run("an order updated", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's order is not the account's, so Bitfinex would refuse to update it")
+		}
+		ex, venue := newWebsocketTestExchange(t, nil)
+		updated, err := ex.WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1185815100, Amount: 0.0003, Price: 41000})
+		require.NoError(t, err, "WebsocketUpdateOrder must not error")
+		assert.Equal(t, uint64(1185815100), updated.ID, "WebsocketUpdateOrder should return the order updated")
+		require.Equal(t, []string{wsOrderUpdate}, venue.inputTypes(), "WebsocketUpdateOrder must send one update and no other input")
 		inputs := venue.inputs(wsOrderUpdate)
-		require.Len(t, inputs, 1, "WebsocketUpdateOrder must send one update")
 		assert.JSONEq(t, `{"id":1185815100,"amount":"0.0003","price":"41000"}`, string(inputs[0]), "WebsocketUpdateOrder should send the update's fields")
-	}
+	})
+	t.Run("an order Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, nil, withUnknownIDs(liveForeignID))
+		_, err := ex.WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: liveForeignID, Price: 25000})
+		requireRefusedAsUnknownOrder(t, err, "WebsocketUpdateOrder")
+		if mockTests {
+			require.Equal(t, []string{wsOrderUpdate}, venue.inputTypes(), "WebsocketUpdateOrder must send one update and no other input")
+			inputs := venue.inputs(wsOrderUpdate)
+			assert.JSONEq(t, `{"id":4503599627370496,"price":"25000"}`, string(inputs[0]), "WebsocketUpdateOrder should send the update of the order named")
+		}
+	})
 }
 
 func TestWebsocketCancelExistingOrder(t *testing.T) {
@@ -141,23 +148,31 @@ func TestWebsocketCancelExistingOrder(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelExistingOrder(t.Context(), 1)
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketCancelExistingOrder must need an authenticated websocket")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t, nil)
-	id := uint64(1185815100)
-	if !mockTests {
-		placed, err := ex.WebsocketPlaceOrder(t.Context(), liveTestOrderRequest(t))
-		require.NoError(t, err, "WebsocketPlaceOrder must not error")
-		cancelLiveTestOrderOnCleanup(t, placed.ID)
-		id = placed.ID
-	}
-	cancelled, err := ex.WebsocketCancelExistingOrder(t.Context(), id)
-	require.NoError(t, err, "WebsocketCancelExistingOrder must not error")
-	assert.Equal(t, id, cancelled.ID, "WebsocketCancelExistingOrder should return the order submitted for cancellation")
-	if mockTests {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's order is not the account's, so Bitfinex would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t, nil)
+		cancelled, err := ex.WebsocketCancelExistingOrder(t.Context(), 1185815100)
+		require.NoError(t, err, "WebsocketCancelExistingOrder must not error")
+		assert.Equal(t, uint64(1185815100), cancelled.ID, "WebsocketCancelExistingOrder should return the order submitted for cancellation")
+		require.Equal(t, []string{wsOrderCancel}, venue.inputTypes(), "WebsocketCancelExistingOrder must send one cancellation and no other input")
 		inputs := venue.inputs(wsOrderCancel)
-		require.Len(t, inputs, 1, "WebsocketCancelExistingOrder must send one cancellation")
 		assert.JSONEq(t, `{"id":1185815100}`, string(inputs[0]), "WebsocketCancelExistingOrder should cancel the order by its ID")
-	}
+	})
+	t.Run("an order Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, nil, withUnknownIDs(liveForeignID))
+		_, err := ex.WebsocketCancelExistingOrder(t.Context(), liveForeignID)
+		requireRefusedAsUnknownOrder(t, err, "WebsocketCancelExistingOrder")
+		if mockTests {
+			require.Equal(t, []string{wsOrderCancel}, venue.inputTypes(), "WebsocketCancelExistingOrder must send one cancellation and no other input")
+			inputs := venue.inputs(wsOrderCancel)
+			assert.JSONEq(t, `{"id":4503599627370496}`, string(inputs[0]), "WebsocketCancelExistingOrder should cancel the order by its ID")
+		}
+	})
 }
 
 func TestWebsocketCancelOrders(t *testing.T) {
@@ -165,21 +180,30 @@ func TestWebsocketCancelOrders(t *testing.T) {
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), nil), common.ErrNilPointer, "WebsocketCancelOrders must reject a nil request")
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{}), errOrdersToCancelRequired, "WebsocketCancelOrders must need orders to cancel")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t, nil)
-	ids := []uint64{1185815100, 1185815101}
-	if !mockTests {
-		placed, err := ex.WebsocketPlaceOrder(t.Context(), liveTestOrderRequest(t))
-		require.NoError(t, err, "WebsocketPlaceOrder must not error")
-		cancelLiveTestOrderOnCleanup(t, placed.ID)
-		ids = []uint64{placed.ID}
-	}
-	require.NoError(t, ex.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: ids}), "WebsocketCancelOrders must not error")
-	if mockTests {
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's orders are not the account's, so Bitfinex would refuse to cancel them")
+		}
+		ex, venue := newWebsocketTestExchange(t, nil)
+		require.NoError(t, ex.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{1185815100, 1185815101}}), "WebsocketCancelOrders must not error")
+		require.Equal(t, []string{wsOrderCancelMulti}, venue.inputTypes(), "WebsocketCancelOrders must send one cancellation and no other input")
 		inputs := venue.inputs(wsOrderCancelMulti)
-		require.Len(t, inputs, 1, "WebsocketCancelOrders must send one cancellation")
 		assert.JSONEq(t, `{"id":[1185815100,1185815101]}`, string(inputs[0]), "WebsocketCancelOrders should cancel the orders by their IDs")
-	}
+	})
+	// Cancel Orders (multiple) names only the orders it cancels, so a cancellation of orders Bitfinex does not know is
+	// expected to succeed naming none, which is not verified live
+	t.Run("orders Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, nil)
+		require.NoError(t, ex.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{liveForeignID, liveForeignID + 1}}), "WebsocketCancelOrders must not error for orders Bitfinex does not know")
+		if mockTests {
+			require.Equal(t, []string{wsOrderCancelMulti}, venue.inputTypes(), "WebsocketCancelOrders must send one cancellation and no other input")
+			inputs := venue.inputs(wsOrderCancelMulti)
+			assert.JSONEq(t, `{"id":[4503599627370496,4503599627370497]}`, string(inputs[0]), "WebsocketCancelOrders should cancel the orders by their IDs")
+		}
+	})
 }
 
 func TestWebsocketSubmitFundingOffer(t *testing.T) {
@@ -218,22 +242,33 @@ func TestWebsocketCancelFundingOffer(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelFundingOffer(t.Context(), 1)
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketCancelFundingOffer must need an authenticated websocket")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newWebsocketTestExchange(t, nil)
-	id := uint64(41238934)
-	if !mockTests {
-		offer, err := ex.WebsocketSubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUST", Amount: 150, Rate: 0.02, Period: 2})
-		require.NoError(t, err, "WebsocketSubmitFundingOffer must not error")
-		id = offer.ID
-	}
-	offer, err := ex.WebsocketCancelFundingOffer(t.Context(), id)
-	require.NoError(t, err, "WebsocketCancelFundingOffer must not error")
-	assert.Equal(t, id, offer.ID, "WebsocketCancelFundingOffer should return the offer submitted for cancellation")
-	if mockTests {
+	t.Run("an offer cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's offer is not the account's, so Bitfinex would refuse to cancel it")
+		}
+		ex, venue := newWebsocketTestExchange(t, nil)
+		offer, err := ex.WebsocketCancelFundingOffer(t.Context(), 41238934)
+		require.NoError(t, err, "WebsocketCancelFundingOffer must not error")
+		assert.Equal(t, uint64(41238934), offer.ID, "WebsocketCancelFundingOffer should return the offer submitted for cancellation")
+		require.Equal(t, []string{wsFundingOfferCancel}, venue.inputTypes(), "WebsocketCancelFundingOffer must send one cancellation and no other input")
 		inputs := venue.inputs(wsFundingOfferCancel)
-		require.Len(t, inputs, 1, "WebsocketCancelFundingOffer must send one cancellation")
-		assert.JSONEq(t, `{"id":`+strconv.FormatUint(id, 10)+`}`, string(inputs[0]), "WebsocketCancelFundingOffer should cancel the offer by its ID")
-	}
+		assert.JSONEq(t, `{"id":41238934}`, string(inputs[0]), "WebsocketCancelFundingOffer should cancel the offer by its ID")
+	})
+	// Bitfinex's page for cancelling an offer gives no reply for one it does not know, so its refusal is checked only to
+	// be on its merits
+	t.Run("an offer Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newWebsocketTestExchange(t, nil, withUnknownIDs(liveForeignID))
+		_, err := ex.WebsocketCancelFundingOffer(t.Context(), liveForeignID)
+		requireRefusedOnMerits(t, err, "WebsocketCancelFundingOffer")
+		if mockTests {
+			require.Equal(t, []string{wsFundingOfferCancel}, venue.inputTypes(), "WebsocketCancelFundingOffer must send one cancellation and no other input")
+			inputs := venue.inputs(wsFundingOfferCancel)
+			assert.JSONEq(t, `{"id":4503599627370496}`, string(inputs[0]), "WebsocketCancelFundingOffer should cancel the offer by its ID")
+		}
+	})
 }
 
 func TestWebsocketCalc(t *testing.T) {

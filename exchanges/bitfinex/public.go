@@ -437,10 +437,7 @@ func (e *Exchange) GetLiquidations(ctx context.Context, req *LiquidationsRequest
 		return nil, err
 	}
 	var resp liquidationsResponse
-	if err := e.SendHTTPRequest(ctx, liquidationsEPL, http.MethodGet, common.EncodeURLValues("liquidations/hist", params), nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, liquidationsEPL, http.MethodGet, common.EncodeURLValues("liquidations/hist", params), nil, &resp)
 }
 
 // GetLeaderboards returns a leaderboard's standings, newest first unless sorted otherwise; Bitfinex returns none,

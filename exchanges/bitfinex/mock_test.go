@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
@@ -46,65 +48,73 @@ func setupMockExchange(ex *Exchange) error {
 	if err := testexch.Setup(ex); err != nil {
 		return err
 	}
-	setTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
 	return testexch.MockHTTPInstance(ex)
 }
 
-// TestRecordingSkipsAccountChanges checks that tests whose requests need write permission send no request through e
-// while it records. It runs serially, as recording changes the exchange every test shares
+// TestRecordingSkipsAccountChanges checks that, while e records, the tests whose requests need write permission send no
+// request through it without keys, or with them unless canManipulateRealOrders is set, and the tests that skip their
+// requests to Bitfinex whenever it records send none at all. It runs serially, as recording changes the exchange every
+// test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
 	if e.HTTPRecording {
 		t.Skip("e is already recording: this test makes e record itself, and ends with e back on the mock HTTP server, not recording")
 	}
-	tests := map[string]func(*testing.T){
+	skippedWhileRecording := map[string]func(*testing.T){
 		"TestCancelAllFundingOffers":               TestCancelAllFundingOffers,
 		"TestCancelExistingOrder":                  TestCancelExistingOrder,
 		"TestCancelFundingOffer":                   TestCancelFundingOffer,
 		"TestCancelOrders":                         TestCancelOrders,
 		"TestChangePositionMargin":                 TestChangePositionMargin,
 		"TestClaimPosition":                        TestClaimPosition,
-		"TestDeleteAlert":                          TestDeleteAlert,
-		"TestDeleteUserSettings":                   TestDeleteUserSettings,
 		"TestFundingAutoRenew":                     TestFundingAutoRenew,
 		"TestFundingClose":                         TestFundingClose,
-		"TestGenerateInvoice":                      TestGenerateInvoice,
 		"TestGenerateToken":                        TestGenerateToken,
-		"TestGetDepositAddress":                    TestGetDepositAddress,
 		"TestIncreasePosition":                     TestIncreasePosition,
-		"TestKeepFunding":                          TestKeepFunding,
-		"TestOrderMultiOp":                         TestOrderMultiOp,
-		"TestPlaceOrder":                           TestPlaceOrder,
-		"TestRequestDepositAddress":                TestRequestDepositAddress,
+		"TestRequestFiatWithdrawal":                TestRequestFiatWithdrawal,
 		"TestRequestThalexDeposit":                 TestRequestThalexDeposit,
 		"TestRequestThalexWithdrawal":              TestRequestThalexWithdrawal,
 		"TestRequestWithdrawal":                    TestRequestWithdrawal,
-		"TestSetAlert":                             TestSetAlert,
-		"TestSetDerivativePositionCollateral":      TestSetDerivativePositionCollateral,
-		"TestSubmitFundingOffer":                   TestSubmitFundingOffer,
-		"TestTransferBetweenWallets":               TestTransferBetweenWallets,
 		"TestUpdateOrder":                          TestUpdateOrder,
-		"TestUpdatePositionFundingType":            TestUpdatePositionFundingType,
 		"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
 		"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
 		"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
-		"TestWriteUserSettings":                    TestWriteUserSettings,
 	}
-	t.Run("with the mock keys", func(t *testing.T) {
+	accountChanging := map[string]func(*testing.T){
+		"TestDeleteAlert":                     TestDeleteAlert,
+		"TestDeleteUserSettings":              TestDeleteUserSettings,
+		"TestGenerateInvoice":                 TestGenerateInvoice,
+		"TestGetDepositAddress":               TestGetDepositAddress,
+		"TestKeepFunding":                     TestKeepFunding,
+		"TestOrderMultiOp":                    TestOrderMultiOp,
+		"TestPlaceOrder":                      TestPlaceOrder,
+		"TestRequestDepositAddress":           TestRequestDepositAddress,
+		"TestSetAlert":                        TestSetAlert,
+		"TestSetDerivativePositionCollateral": TestSetDerivativePositionCollateral,
+		"TestSubmitFundingOffer":              TestSubmitFundingOffer,
+		"TestTransferBetweenWallets":          TestTransferBetweenWallets,
+		"TestUpdatePositionFundingType":       TestUpdatePositionFundingType,
+		"TestWriteUserSettings":               TestWriteUserSettings,
+	}
+	for _, tc := range []struct {
+		name  string
+		creds *accounts.Credentials
+	}{
 		// The mock keys pass the credential check, so only canManipulateRealOrders stops the helper's flagged cases
-		if canManipulateRealOrders {
-			t.Skip("canManipulateRealOrders lets the helper's flagged cases send their requests while recording")
-		}
-		creds := e.GetDefaultCredentials()
-		e.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
-		t.Cleanup(func() { e.SetCredentials(creds) })
-		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records with the mock keys")
-	})
-	t.Run("without keys", func(t *testing.T) {
-		creds := e.GetDefaultCredentials()
-		e.SetCredentials(nil)
-		t.Cleanup(func() { e.SetCredentials(creds) })
-		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records without keys")
-	})
+		{name: "with the mock keys", creds: &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}},
+		{name: "without keys"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tests := maps.Clone(skippedWhileRecording)
+			if tc.creds == nil || !canManipulateRealOrders {
+				maps.Copy(tests, accountChanging)
+			}
+			creds := e.GetDefaultCredentials()
+			e.SetCredentials(tc.creds)
+			t.Cleanup(func() { e.SetCredentials(creds) })
+			assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records")
+		})
+	}
 }
 
 // newTestExchange returns a mock exchange named after the test, so the ticker, order book and account stores it
@@ -151,12 +161,23 @@ func withRefusedResubscriptions(fixtureKey string, n int) websocketVenueOption {
 	return func(v *websocketVenue) { v.refusedResubscriptions[fixtureKey] = n }
 }
 
+// withUnknownIDs makes the mock refuse an update or cancellation of a single order or offer with one of the IDs as one
+// it does not know, with an error notification carrying the ID first, where Bitfinex's own client reads a refused
+// request's; a cancellation of several orders succeeds naming none whatever their IDs
+func withUnknownIDs(ids ...uint64) websocketVenueOption {
+	return func(v *websocketVenue) {
+		for _, id := range ids {
+			v.unknownIDs[id] = true
+		}
+	}
+}
+
 // connectWebsocketTestExchange connects an exchange's websocket to a new mock of Bitfinex's websocket, authenticated
 // when the exchange supports it, with subs subscribed, or none, returning the mock. The websocket is disabled and shut
 // down when the test ends, so its connection monitor does not redial the closed mock
 func connectWebsocketTestExchange(t *testing.T, ex *Exchange, subs subscription.List, opts ...websocketVenueOption) *websocketVenue {
 	t.Helper()
-	venue := &websocketVenue{badChecksums: map[string]bool{}, refusedResubscriptions: map[string]int{}, subscribed: map[string]int{}, auths: map[*gws.Conn]int{}}
+	venue := &websocketVenue{badChecksums: map[string]bool{}, refusedResubscriptions: map[string]int{}, subscribed: map[string]int{}, auths: map[*gws.Conn]int{}, unknownIDs: map[uint64]bool{}}
 	for _, opt := range opts {
 		opt(venue)
 	}
@@ -196,6 +217,8 @@ type websocketVenue struct {
 	refusedAuthNonces int
 	// auths counts each connection's authentications, which venueAuthLimit bounds
 	auths map[*gws.Conn]int
+	// unknownIDs holds the IDs of the orders and offers whose single updates and cancellations are refused
+	unknownIDs map[uint64]bool
 	// conns are the connections the mock serves, and handlers its goroutines serving them, which outlive the test
 	// server, as it does not track the connections it upgrades
 	conns    []*gws.Conn
@@ -274,6 +297,27 @@ func (v *websocketVenue) events(event string) []map[string]any {
 		var req map[string]any
 		if json.Unmarshal(raw, &req) == nil && req["event"] == event {
 			got = append(got, req)
+		}
+	}
+	return got
+}
+
+// inputTypes returns the type of each input request, in arrival order
+func (v *websocketVenue) inputTypes() []string {
+	if v == nil {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var got []string
+	for _, raw := range v.requests {
+		var req []json.RawMessage
+		if json.Unmarshal(raw, &req) != nil || len(req) != 4 {
+			continue
+		}
+		var t string
+		if json.Unmarshal(req[1], &t) == nil {
+			got = append(got, t)
 		}
 	}
 	return got
@@ -414,7 +458,7 @@ func rechannelFrame(frame []byte, channelID int64) []byte {
 }
 
 // answerInput answers an input request, [0, TYPE, null, DATA], with the notification Bitfinex documents for it and,
-// for an accepted order or offer request, the event that follows
+// for a single order it accepts to place, update or cancel, the order event that follows
 func (v *websocketVenue) answerInput(msg []byte, conn *gws.Conn) error {
 	var input []json.RawMessage
 	if err := json.Unmarshal(msg, &input); err != nil || len(input) != 4 {
@@ -453,12 +497,18 @@ func (v *websocketVenue) answerInput(msg []byte, conn *gws.Conn) error {
 		}
 		return writeVenueFrame(conn, []any{0, wsOrderNew, order})
 	case wsOrderUpdate:
+		if v.unknownID(data) {
+			return writeVenueFrame(conn, venueNotification(wsOrderUpdateRequest, venueRefusedRecord(data, 32), "ERROR", "Order not found."))
+		}
 		order := venueOrder(venueID(data), data, "ACTIVE")
 		if err := writeVenueFrame(conn, venueNotification(wsOrderUpdateRequest, order, "SUCCESS", "Submitting update to limit order.")); err != nil {
 			return err
 		}
 		return writeVenueFrame(conn, []any{0, wsOrderUpdate, order})
 	case wsOrderCancel:
+		if v.unknownID(data) {
+			return writeVenueFrame(conn, venueNotification(wsOrderCancelRequest, venueRefusedRecord(data, 32), "ERROR", "Order not found."))
+		}
 		order := venueOrder(venueID(data), map[string]any{"symbol": "tETHUSD", "amount": "-3", "price": "240", "type": "LIMIT"}, "ACTIVE")
 		if err := writeVenueFrame(conn, venueNotification(wsOrderCancelRequest, order, "SUCCESS", "Submitted for cancellation; waiting for confirmation.")); err != nil {
 			return err
@@ -472,6 +522,9 @@ func (v *websocketVenue) answerInput(msg []byte, conn *gws.Conn) error {
 		offer[0], offer[4], offer[14], offer[15] = 41238934, venueFloat(data["amount"]), venueFloat(data["rate"]), data["period"]
 		return writeVenueFrame(conn, venueNotification(wsFundingOfferNewRequest, offer, "SUCCESS", "Submitting funding offer."))
 	case wsFundingOfferCancel:
+		if v.unknownID(data) {
+			return writeVenueFrame(conn, venueNotification(wsFundingOfferCancelRequest, venueRefusedRecord(data, 21), "ERROR", "Offer not found."))
+		}
 		offer := make([]any, 21)
 		offer[0], offer[1], offer[10] = venueID(data), "fUST", "ACTIVE"
 		return writeVenueFrame(conn, venueNotification(wsFundingOfferCancelRequest, offer, "SUCCESS", "Submitted for cancellation; waiting for confirmation."))
@@ -493,6 +546,20 @@ func venueOrder(id uint64, data map[string]any, status string) []any {
 // venueNotification returns a notification frame
 func venueNotification(notificationType string, data any, status, text string) []any {
 	return []any{0, "n", []any{int64(1575287438515), notificationType, nil, nil, data, nil, status, text}}
+}
+
+// unknownID reports whether a request names an order or offer the mock is to refuse as one it does not know
+func (v *websocketVenue) unknownID(data map[string]any) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.unknownIDs[venueID(data)]
+}
+
+// venueRefusedRecord returns an order or offer array of a refused request, of its fields, holding only the request's ID
+func venueRefusedRecord(data map[string]any, fields int) []any {
+	record := make([]any, fields)
+	record[0] = venueID(data)
+	return record
 }
 
 // venueID returns a request's ID

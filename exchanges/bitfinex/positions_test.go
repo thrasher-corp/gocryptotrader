@@ -43,6 +43,32 @@ func newBodyCheckExchange(t *testing.T, response string, bodies ...string) *Exch
 	}))
 }
 
+// newRequestCheckExchange returns an exchange whose REST requests must be those given, in order, each its method, path
+// as sent, with any query, and body separated by spaces, and each answered with response and status
+func newRequestCheckExchange(t *testing.T, status int, response string, requests ...string) *Exchange {
+	t.Helper()
+	var mu sync.Mutex
+	var sent int
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, len(requests), sent, "Every expected request should be sent")
+	})
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err, "Reading the request body should not error")
+		mu.Lock()
+		if assert.Less(t, sent, len(requests), "Only the expected requests should be sent") {
+			assert.Equal(t, requests[sent], r.Method+" "+r.URL.RequestURI()+" "+string(body), "The request should reach the expected endpoint with the expected body")
+		}
+		sent++
+		mu.Unlock()
+		w.WriteHeader(status)
+		_, err = w.Write([]byte(response))
+		assert.NoError(t, err, "Writing the response should not error")
+	}))
+}
+
 // activePositionOfType returns one of the account's active positions of a type, skipping a live test when it has none
 func activePositionOfType(t *testing.T, positionType uint64) *PositionResponse {
 	t.Helper()

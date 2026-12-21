@@ -478,7 +478,7 @@ type liquidationsResponse []LiquidationResponse
 // null holds none, as it would for a plain slice
 func (l *liquidationsResponse) UnmarshalJSON(data []byte) error {
 	*l = (*l)[:0]
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(data), []byte(json.Null)) {
 		return nil
 	}
 	return json.EachArrayElement(data, func(n int, raw []byte, dataType jsonparser.ValueType) error {

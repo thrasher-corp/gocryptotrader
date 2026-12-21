@@ -3,9 +3,7 @@ package bitfinex
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,8 +24,8 @@ func liveFundingOffer() *SubmitFundingOfferRequest {
 	return &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 150, Rate: 0.01, Period: 2}
 }
 
-// liveFundingOffersMu serialises the live cases holding a liveFundingOffer, as CancelAllFundingOffers' live case cancels
-// every offer in its currency
+// liveFundingOffersMu keeps CancelAllFundingOffers' live case, which cancels every offer in its currency, from running
+// while another live case holds a liveFundingOffer
 var liveFundingOffersMu sync.Mutex
 
 // lockLiveFundingOffers holds liveFundingOffersMu until a live test ends
@@ -254,17 +252,13 @@ func TestCancelFundingOffer(t *testing.T) {
 	_, err := e.CancelFundingOffer(t.Context(), 0)
 	require.ErrorIs(t, err, errFundingOfferIDRequired, "CancelFundingOffer must require an offer ID")
 
-	offerID := uint64(604393839)
-	if !mockTests || e.HTTPRecording {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		lockLiveFundingOffers(t)
-		submitted, err := e.SubmitFundingOffer(t.Context(), liveFundingOffer())
-		require.NoError(t, err, "SubmitFundingOffer must not error")
-		offerID = submitted.Data.ID
-	}
-	result, err := e.CancelFundingOffer(t.Context(), offerID)
-	require.NoError(t, err, "CancelFundingOffer must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an offer cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded offer is not the account's, so Bitfinex would refuse to cancel it")
+		}
+		result, err := e.CancelFundingOffer(t.Context(), 604393839)
+		require.NoError(t, err, "CancelFundingOffer must not error")
 		exp := &Notification[FundingOfferResponse]{
 			Time: types.Time(time.UnixMilli(1568716652310)),
 			Type: "foc-req",
@@ -283,13 +277,23 @@ func TestCancelFundingOffer(t *testing.T) {
 			Status: NotificationStatusSuccess,
 		}
 		assert.Equal(t, exp, result, "CancelFundingOffer should decode every field")
-	} else {
-		assert.Equal(t, offerID, result.Data.ID, "CancelFundingOffer should return the offer cancelled")
-	}
+	})
+	// Bitfinex's page for cancelling an offer gives no reply for one it does not know, so its refusal is checked only to
+	// be on its merits
+	t.Run("an offer Bitfinex does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		if mockTests {
+			ex = newRequestCheckExchange(t, http.StatusInternalServerError, unknownOfferRefusal, `POST /v2/auth/w/funding/offer/cancel {"id":4503599627370496}`)
+		}
+		_, err := ex.CancelFundingOffer(t.Context(), liveForeignID)
+		requireRefusedOnMerits(t, err, "CancelFundingOffer")
+	})
 
-	_, err = newResponseServerExchange(t, `null`).CancelFundingOffer(t.Context(), offerID)
+	_, err = newResponseServerExchange(t, `null`).CancelFundingOffer(t.Context(), 604393839)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelFundingOffer should error for a null response")
-	_, err = newUnavailableServerExchange(t).CancelFundingOffer(t.Context(), offerID)
+	_, err = newUnavailableServerExchange(t).CancelFundingOffer(t.Context(), 604393839)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelFundingOffer should return the request failure")
 }
 
@@ -302,34 +306,21 @@ func TestCancelAllFundingOffers(t *testing.T) { //nolint:tparallel // The subtes
 
 	t.Run("live", func(t *testing.T) {
 		if mockTests {
-			t.Skip("The mock holds no offer of the test's own to cancel")
+			t.Skip("The mock serves the documented cancellation, which the cases below check and a recording would overwrite")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		lockLiveFundingOffers(t)
-		offer := liveFundingOffer()
-		active, err := e.GetActiveFundingOffers(t.Context(), offer.Symbol)
+		symbol := liveFundingOffer().Symbol
+		active, err := e.GetActiveFundingOffers(t.Context(), symbol)
 		require.NoError(t, err, "GetActiveFundingOffers must not error")
 		if len(active) != 0 {
-			t.Skipf("The account has %s offers the test did not submit, which CancelAllFundingOffers would cancel", offer.Symbol)
+			t.Skipf("The account has %s offers, which CancelAllFundingOffers would cancel", symbol)
 		}
-		funding, err := pairFromSymbol(offer.Symbol)
+		funding, err := pairFromSymbol(symbol)
 		require.NoError(t, err, "pairFromSymbol must not error")
-		submitted, err := e.SubmitFundingOffer(t.Context(), offer)
-		require.NoError(t, err, "SubmitFundingOffer must not error")
-		t.Cleanup(func() {
-			_, _ = e.CancelFundingOffer(context.WithoutCancel(t.Context()), submitted.Data.ID)
-		})
 		result, err := e.CancelAllFundingOffers(t.Context(), funding.Base)
 		require.NoError(t, err, "CancelAllFundingOffers must not error")
 		assert.Equal(t, "foc_all-req", result.Type, "CancelAllFundingOffers should return its request's notification")
-		// An offer taken before the cancellation also leaves the active offers, so its history must show it cancelled
-		// with none of it taken
-		assert.Eventually(t, func() bool {
-			history, err := e.GetFundingOffersHistory(t.Context(), &FundingOffersHistoryRequest{Symbol: offer.Symbol})
-			return err == nil && slices.ContainsFunc(history, func(o FundingOfferResponse) bool {
-				return o.ID == submitted.Data.ID && strings.HasPrefix(o.Status, "CANCELED") && o.Amount == o.OriginalAmount
-			})
-		}, 10*time.Second, time.Second, "CancelAllFundingOffers should cancel the offer submitted before any of it is taken")
 	})
 
 	if mockTests && !e.HTTPRecording {

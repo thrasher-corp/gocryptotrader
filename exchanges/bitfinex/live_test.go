@@ -42,7 +42,7 @@ func setupLiveExchange(ex *Exchange) error {
 		return err
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		setTestCredentials(ex, apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 	}
 	return nil
 }
@@ -72,6 +72,7 @@ func newWebsocketTestExchange(t *testing.T, subs subscription.List, opts ...webs
 type websocketVenue struct{}
 
 func (*websocketVenue) events(string) []map[string]any  { return nil }
+func (*websocketVenue) inputTypes() []string            { return nil }
 func (*websocketVenue) inputs(string) []json.RawMessage { return nil }
 
 // websocketVenueOption sets the mock of Bitfinex's websocket up, which live tests do not have
@@ -85,6 +86,9 @@ func withRefusedAuthNonces(int) websocketVenueOption { return func(*websocketVen
 
 // withRefusedResubscriptions does nothing live, where Bitfinex cannot be made to refuse a subscription
 func withRefusedResubscriptions(string, int) websocketVenueOption { return func(*websocketVenue) {} }
+
+// withUnknownIDs does nothing live, where Bitfinex itself answers requests naming orders and offers it does not know
+func withUnknownIDs(...uint64) websocketVenueOption { return func(*websocketVenue) {} }
 
 // connectWebsocketTestExchange connects an exchange's websocket to Bitfinex, authenticated when the exchange has
 // credentials, with subs subscribed, or none. The websocket is disabled and shut down when the test ends
