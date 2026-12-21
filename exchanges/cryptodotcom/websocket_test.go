@@ -1639,6 +1639,11 @@ func (c *scriptedConnection) IncomingWithData(signature any, data []byte) bool {
 	return true
 }
 
+// IsConnected reports the connection as connected, as its script never drops it
+func (c *scriptedConnection) IsConnected() bool {
+	return true
+}
+
 // Subscriptions returns the subscriptions stored against the connection, counting the lookups
 func (c *scriptedConnection) Subscriptions() *subscription.Store {
 	c.mu.Lock()
