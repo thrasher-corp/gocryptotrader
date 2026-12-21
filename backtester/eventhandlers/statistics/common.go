@@ -58,7 +58,7 @@ func CalculateBiggestEventDrawdown(closePrices []data.Event) (Swing, error) {
 						Time:  lowestTime,
 						Value: lowestPrice,
 					},
-					DrawdownPercent:  lowestPrice.Sub(highestPrice).Div(highestPrice).Mul(decimal.NewFromInt(100)),
+					DrawdownPercent:  gctmath.PercentageChangeDecimal(highestPrice, lowestPrice),
 					IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
 				})
 			}
@@ -81,7 +81,7 @@ func CalculateBiggestEventDrawdown(closePrices []data.Event) (Swing, error) {
 	}
 	drawdownPercent := decimal.Zero
 	if highestPrice.GreaterThan(decimal.Zero) {
-		drawdownPercent = lowestPrice.Sub(highestPrice).Div(highestPrice).Mul(decimal.NewFromInt(100))
+		drawdownPercent = gctmath.PercentageChangeDecimal(highestPrice, lowestPrice)
 	}
 	if lowestTime.Equal(highestTime) {
 		// create distinction if the greatest drawdown occurs within the same candle
@@ -150,7 +150,7 @@ func CalculateBiggestValueAtTimeDrawdown(closePrices []ValueAtTime, interval gct
 					Time:  lowestTime,
 					Value: lowestPrice,
 				},
-				DrawdownPercent:  lowestPrice.Sub(highestPrice).Div(highestPrice).Mul(decimal.NewFromInt(100)),
+				DrawdownPercent:  gctmath.PercentageChangeDecimal(highestPrice, lowestPrice),
 				IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
 			})
 			// reset the drawdown
@@ -172,7 +172,7 @@ func CalculateBiggestValueAtTimeDrawdown(closePrices []ValueAtTime, interval gct
 	}
 	drawdownPercent := decimal.Zero
 	if highestPrice.GreaterThan(decimal.Zero) {
-		drawdownPercent = lowestPrice.Sub(highestPrice).Div(highestPrice).Mul(decimal.NewFromInt(100))
+		drawdownPercent = gctmath.PercentageChangeDecimal(highestPrice, lowestPrice)
 	}
 	if lowestTime.Equal(highestTime) {
 		// create distinction if the greatest drawdown occurs within the same candle
