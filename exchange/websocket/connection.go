@@ -43,9 +43,11 @@ type Connection interface {
 	SetupPingHandler(request.EndpointLimit, PingHandler)
 	// SendMessageReturnResponse will send a WS message to the connection and wait for response
 	SendMessageReturnResponse(ctx context.Context, epl request.EndpointLimit, signature, request any) ([]byte, error)
-	// SendMessageReturnResponses will send a WS message to the connection and wait for N responses
+	// SendMessageReturnResponses will send a WS message to the connection and wait for N responses; on a timeout or
+	// cancellation the responses received before it are returned with the error
 	SendMessageReturnResponses(ctx context.Context, epl request.EndpointLimit, signature, request any, expected int) ([][]byte, error)
-	// SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses with message inspection
+	// SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses with message inspection;
+	// on a timeout or cancellation the responses received before it are returned with the error
 	SendMessageReturnResponsesWithInspector(ctx context.Context, epl request.EndpointLimit, signature, request any, expected int, messageInspector Inspector) ([][]byte, error)
 	// SendRawMessage sends a message over the connection without JSON encoding it
 	SendRawMessage(ctx context.Context, epl request.EndpointLimit, messageType int, message []byte) error
@@ -82,6 +84,8 @@ type ConnectionSetup struct {
 	// PeerHeartbeatInterval is the expected interval between heartbeats initiated by the server.
 	// A managed socket without a peer heartbeat or a periodic probe expecting a reply can stay idle.
 	PeerHeartbeatInterval time.Duration
+	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used.
+	AuthenticatedOnly bool
 
 	// URL defines the websocket server URL to connect to
 	URL string
@@ -477,13 +481,15 @@ func (c *connection) SendMessageReturnResponse(ctx context.Context, epl request.
 }
 
 // SendMessageReturnResponses will send a WS message to the connection and wait for N responses
-// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked
+// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked, as the responses
+// received before a timeout or cancellation are returned with its error
 func (c *connection) SendMessageReturnResponses(ctx context.Context, epl request.EndpointLimit, signature, payload any, expected int) ([][]byte, error) {
 	return c.SendMessageReturnResponsesWithInspector(ctx, epl, signature, payload, expected, nil)
 }
 
 // SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses
-// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked
+// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked, as the responses
+// received before a timeout or cancellation are returned with its error
 func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context, epl request.EndpointLimit, signature, payload any, expected int, messageInspector Inspector) ([][]byte, error) {
 	outbound, err := json.Marshal(payload)
 	if err != nil {
@@ -504,7 +510,7 @@ func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context
 
 	resps, err := c.waitForResponses(ctx, signature, ch, expected, messageInspector)
 	if err != nil {
-		return nil, err
+		return resps, err
 	}
 
 	if c.Reporter != nil {
@@ -514,35 +520,51 @@ func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context
 	return resps, err
 }
 
-// waitForResponses waits for N responses from a channel
+// waitForResponses waits for N responses from a channel, returning those received before a timeout, cancellation or reader shutdown
+// with its error; responses already queued when it stops count as received, so a sequence they complete succeeds
 func (c *connection) waitForResponses(ctx context.Context, signature any, ch <-chan []byte, expected int, messageInspector Inspector) ([][]byte, error) {
 	timeout := time.NewTimer(c.ResponseMaxLimit * time.Duration(expected))
 	defer timeout.Stop()
 
 	// The reader stops after the frame it is dispatching, so a reply read before retirement still reaches its match.
 	resps := make([][]byte, 0, expected)
+	var stopErr error
+inspection:
 	for range expected {
-		var resp []byte
 		select {
-		case resp = <-ch:
-		case <-c.readerStopped:
-			select {
-			case resp = <-ch:
-			default:
+		case resp := <-ch:
+			resps = append(resps, resp)
+			// Checks recently received message to determine if this is in fact the final message in a sequence of messages.
+			if messageInspector != nil && messageInspector.IsFinal(resp) {
 				c.Match.RemoveSignature(signature)
-				return nil, fmt.Errorf("%s: %w waiting for %v", c.ExchangeName, ErrNotConnected, signature)
+				break inspection
 			}
+		case <-c.readerStopped:
+			stopErr = fmt.Errorf("%s: %w waiting for %v", c.ExchangeName, ErrNotConnected, signature)
+			break inspection
 		case <-timeout.C:
-			c.Match.RemoveSignature(signature)
-			return nil, fmt.Errorf("%s %w %v", c.ExchangeName, ErrSignatureTimeout, signature)
+			stopErr = fmt.Errorf("%s %w %v", c.ExchangeName, ErrSignatureTimeout, signature)
+			break inspection
 		case <-ctx.Done():
-			c.Match.RemoveSignature(signature)
-			return nil, ctx.Err()
+			stopErr = ctx.Err()
+			break inspection
 		}
-		resps = append(resps, resp)
-		if messageInspector != nil && messageInspector.IsFinal(resp) {
-			c.Match.RemoveSignature(signature)
-			break
+	}
+
+	if stopErr != nil {
+		// select chooses among ready cases at random, so responses may still be queued; unregistering first stops any
+		// more being queued, which bounds the drain
+		c.Match.RemoveSignature(signature)
+		for range len(ch) {
+			resp := <-ch
+			resps = append(resps, resp)
+			if messageInspector != nil && messageInspector.IsFinal(resp) {
+				stopErr = nil
+				break
+			}
+		}
+		if stopErr != nil && len(resps) < expected {
+			return resps, stopErr
 		}
 	}
 

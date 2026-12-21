@@ -124,6 +124,8 @@ type Manager struct {
 	AuthConn                      Connection // Authenticated Private connection
 	ExchangeLevelReporter         Reporter   // Latency reporter
 	MaxSubscriptionsPerConnection int
+	// invalidateOrderbooksOnShutdown invalidates the orderbooks the websocket loaded when it shuts down
+	invalidateOrderbooksOnShutdown bool
 
 	// connectionManager stores all *potential* connections for the exchange, organised within websocket structs.
 	// For example, separate connections can be used for Spot, Margin, and Futures trading. This structure is especially useful
@@ -157,6 +159,11 @@ type ManagerSetup struct {
 	FillsFeed bool
 
 	MaxWebsocketSubscriptionsPerConnection int
+
+	// InvalidateOrderbooksOnShutdown invalidates the orderbooks the websocket loaded when its connections shut down, for
+	// an exchange whose REST orderbook snapshots defer to them (orderbook.Book.DeferToWebsocketWithin), so REST snapshots
+	// replace them once the websocket no longer maintains them
+	InvalidateOrderbooksOnShutdown bool
 
 	// RateLimitDefinitions contains the rate limiters shared between WebSocket and REST connections for all endpoints.
 	// These rate limits take precedence over any rate limits specified in individual connection configurations.
@@ -337,6 +344,7 @@ func (m *Manager) Setup(s *ManagerSetup) error {
 		return fmt.Errorf("%s %w", m.exchangeName, errInvalidMaxSubscriptions)
 	}
 	m.MaxSubscriptionsPerConnection = s.MaxWebsocketSubscriptionsPerConnection
+	m.invalidateOrderbooksOnShutdown = s.InvalidateOrderbooksOnShutdown
 	m.setState(disconnectedState)
 
 	m.rateLimitDefinitions = s.RateLimitDefinitions
@@ -606,9 +614,13 @@ func (m *Manager) connect(ctx context.Context) error {
 	m.connectionManagerMu.RLock()
 	empty := len(m.connections) == 0
 	m.connectionManagerMu.RUnlock()
-	if empty && errs != nil {
-		m.setState(disconnectedState)
-		return errs
+	// A cancelled setup attempt cannot recover the remaining sockets with its expired context.
+	if errs != nil && (empty || ctx.Err() != nil) {
+		closeErr, err := m.teardown()
+		if closeErr != nil {
+			log.Errorln(log.WebsocketMgr, closeErr)
+		}
+		return common.AppendError(errs, err)
 	}
 
 	m.setState(connectedState)
@@ -618,6 +630,9 @@ func (m *Manager) connect(ctx context.Context) error {
 // connectSetup opens the missing batches for one endpoint. Regenerating subscriptions on retry
 // honours configuration changes while the endpoint was down and preserves live sibling batches.
 func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
+	if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+		return nil
+	}
 	recovering := ws.retry
 	ws.retry = true
 	var subs subscription.List
@@ -1159,6 +1174,10 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	m.setState(disconnectedState)
 	m.Wg.Wait()
 	m.ShutdownC = make(chan struct{})
+	if m.invalidateOrderbooksOnShutdown {
+		// The readers have stopped, so no snapshot the websocket loads can follow the invalidation
+		m.Orderbook.InvalidateWebsocketOrderbooks()
+	}
 
 	for _, conn := range []Connection{m.Conn, m.AuthConn} {
 		if conn == nil {

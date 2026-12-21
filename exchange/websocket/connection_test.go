@@ -45,7 +45,9 @@ func TestMatchReturnResponses(t *testing.T) {
 			require.NoError(t, reply.Err, "retirement must preserve a matched reply")
 			assert.Equal(t, [][]byte{[]byte("ack")}, reply.Responses, "the matched reply should reach its caller")
 			require.Len(t, partial, 1, "retirement must release a partly answered match")
-			assert.ErrorIs(t, (<-partial).Err, ErrNotConnected, "a match still missing a reply should report retirement rather than the replies so far")
+			reply = <-partial
+			assert.ErrorIs(t, reply.Err, ErrNotConnected, "an incomplete match should report retirement")
+			assert.Equal(t, [][]byte{[]byte("received")}, reply.Responses, "the caller should retain replies received before retirement")
 			_, err = conn.MatchReturnResponses(t.Context(), "late", 1)
 			assert.ErrorIs(t, err, ErrNotConnected, "a retired socket should reject new matches")
 		})
