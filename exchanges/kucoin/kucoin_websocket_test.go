@@ -1479,6 +1479,45 @@ func TestProcessSpotOrderbookWithDepth(t *testing.T) {
 		})
 	}
 
+	t.Run("concurrent realtime deltas from separate sockets", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ku := testInstance(t)
+			ku.Name = t.Name()
+			ku.wsOBUpdateMgr = newUpdateManager(ku)
+			format, err := ku.GetPairFormat(asset.Spot, true)
+			require.NoError(t, err, "the spot request format must be available")
+			pairs := currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)}.Format(format)
+			delta := []byte(`{"data":{"changes":{"bids":[["18891","3","14103844"]]},"sequenceStart":14103844,"sequenceEnd":14103844,"time":1663747970273}}`)
+			start := make(chan struct{})
+			results := make(chan error, len(pairs))
+			for _, pair := range pairs {
+				ctx, retire := context.WithCancel(t.Context())
+				t.Cleanup(retire)
+				go func() {
+					select {
+					case <-start:
+						results <- ku.processSpotOrderbookWithDepth(ctx, delta, pair.String())
+					case <-ctx.Done():
+						results <- ctx.Err()
+					}
+				}()
+			}
+			synctest.Wait()
+			close(start)
+			synctest.Wait()
+			require.Len(t, results, len(pairs), "each socket must process its delta")
+			for range pairs {
+				require.NoError(t, <-results, "each delta must start a sync")
+			}
+			for _, pair := range pairs {
+				id, err := ku.Websocket.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoErrorf(t, err, "the %s book must be available", pair)
+				assert.Equalf(t, int64(14103844), id, "the %s delta should apply over its seed", pair)
+			}
+		})
+	})
+
 	t.Run("level 1 preserves realtime sequence until the socket retires", func(t *testing.T) {
 		t.Parallel()
 		ku := testInstance(t)
