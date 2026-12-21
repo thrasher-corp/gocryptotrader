@@ -91,9 +91,23 @@ func (d *Depth) Retrieve() (*Book, error) {
 
 // LoadSnapshot flushes the bids and asks with a snapshot
 func (d *Depth) LoadSnapshot(incoming *Book) error {
+	_, err := d.loadUnlessStreamed(incoming)
+	return err
+}
+
+// loadUnlessStreamed flushes the bids and asks with a snapshot and reports whether it did by the returning bool. A snapshot that defers to a
+// websocket (Book.DeferToWebsocketWithin) is not loaded over a valid book a websocket loaded and has updated within that
+// long
+func (d *Depth) loadUnlessStreamed(incoming *Book) (bool, error) {
 	d.m.Lock()
 	defer d.m.Unlock()
-	return d.loadSnapshot(incoming, false)
+	if incoming.DeferToWebsocketWithin > 0 && d.validationError == nil && !d.restSnapshot && !d.insertedAt.IsZero() && time.Since(d.insertedAt) < incoming.DeferToWebsocketWithin {
+		return false, nil
+	}
+	if err := d.loadSnapshot(incoming, false); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // LoadSnapshotWithOptions flushes the bids and asks with a snapshot and replaces the depth's options, such as its max
@@ -144,6 +158,17 @@ func (d *Depth) invalidate(withReason error) error {
 	d.validationError = fmt.Errorf("%s %s %s Reason: [%w]", d.exchange, d.pair, d.asset, common.AppendError(ErrOrderbookInvalid, withReason))
 	d.Alert()
 	return d.validationError
+}
+
+// InvalidateWebsocketSnapshot invalidates the depth when a websocket loaded its snapshot, for a websocket that no
+// longer maintains it; a depth holding a REST snapshot, or already invalid, is left as it is
+func (d *Depth) InvalidateWebsocketSnapshot(withReason error) {
+	d.m.Lock()
+	defer d.m.Unlock()
+	if d.validationError != nil || d.restSnapshot {
+		return
+	}
+	_ = d.invalidate(withReason)
 }
 
 // IsValid returns if the underlying book is valid.
