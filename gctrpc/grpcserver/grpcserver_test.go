@@ -309,7 +309,7 @@ func TestStart(t *testing.T) {
 	t.Run("proxy and gateway use the key pair Start loaded", func(t *testing.T) {
 		t.Parallel()
 		tlsDir := t.TempDir()
-		require.NoError(t, genCert(tlsDir), "genCert must not error")
+		require.NoError(t, GenerateCert(tlsDir), "GenerateCert must not error")
 		caCert, err := os.ReadFile(filepath.Join(tlsDir, "cert.pem"))
 		require.NoError(t, err, "ReadFile must not error")
 		var gatewayDone <-chan struct{}
@@ -322,7 +322,7 @@ func TestStart(t *testing.T) {
 			Register: func(r grpc.ServiceRegistrar) {
 				registerTestService(r)
 				// A new pair replaces the files after Start has loaded them
-				require.NoError(t, genCert(tlsDir), "genCert must not error")
+				require.NoError(t, GenerateCert(tlsDir), "GenerateCert must not error")
 			},
 			RegisterProxy: func(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) error {
 				gatewayDone = ctx.Done()
@@ -399,7 +399,7 @@ func TestStart(t *testing.T) {
 	t.Run("invalid certificate", func(t *testing.T) {
 		t.Parallel()
 		tlsDir := t.TempDir()
-		require.NoError(t, genCert(tlsDir), "genCert must not error")
+		require.NoError(t, GenerateCert(tlsDir), "GenerateCert must not error")
 		require.NoError(t, os.WriteFile(filepath.Join(tlsDir, "cert.pem"), []byte("not a certificate"), 0o600), "WriteFile must not error")
 		assert.ErrorIs(t, Start(t.Context(), &Config{Register: registerTestService, TLSDir: tlsDir}), errCertDataIsNil, "Start should return the certificate check error")
 	})
@@ -407,7 +407,7 @@ func TestStart(t *testing.T) {
 	t.Run("key pair load failure", func(t *testing.T) {
 		t.Parallel()
 		tlsDir := t.TempDir()
-		require.NoError(t, genCert(tlsDir), "genCert must not error")
+		require.NoError(t, GenerateCert(tlsDir), "GenerateCert must not error")
 		require.NoError(t, os.WriteFile(filepath.Join(tlsDir, "key.pem"), []byte("not a key"), 0o600), "WriteFile must not error")
 		assert.ErrorContains(t, Start(t.Context(), &Config{Register: registerTestService, TLSDir: tlsDir}), "unable to load gRPC TLS key pair", "Start should report the key pair load failure")
 	})
@@ -416,7 +416,7 @@ func TestStart(t *testing.T) {
 func TestStartProxy(t *testing.T) {
 	t.Parallel()
 	tlsDir := t.TempDir()
-	require.NoError(t, genCert(tlsDir), "genCert must not error")
+	require.NoError(t, GenerateCert(tlsDir), "GenerateCert must not error")
 	keyPair, err := tls.LoadX509KeyPair(filepath.Join(tlsDir, "cert.pem"), filepath.Join(tlsDir, "key.pem"))
 	require.NoError(t, err, "LoadX509KeyPair must not error")
 	registerPing := func(_ context.Context, mux *runtime.ServeMux, _ string, _ []grpc.DialOption) error {
