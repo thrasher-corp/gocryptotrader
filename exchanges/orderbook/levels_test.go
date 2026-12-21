@@ -1,6 +1,8 @@
 package orderbook
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,6 +101,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestUpdateInsertByPrice(t *testing.T) {
+	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
 		{Price: 1, Amount: 1},
@@ -234,22 +237,50 @@ func TestUpdateInsertByPrice(t *testing.T) {
 	Check(t, b, 6, 36, 6)
 
 	t.Run("an update at a level's price takes its price and size as sent", func(t *testing.T) {
+		t.Parallel()
 		asks := askLevels{}
 		asks.load(Levels{{Price: 0.01, StrPrice: "0.010", Amount: 1, StrAmount: "1", OrderCount: 4}, {Price: 0.02, StrPrice: "0.020", Amount: 3, StrAmount: "3", OrderCount: 2}})
-		asks.updateInsertByPrice(Levels{{Price: 0.01, StrPrice: "0.01", Amount: 2, StrAmount: "2.00"}}, 0)
-		exp := Levels{{Price: 0.01, StrPrice: "0.01", Amount: 2, StrAmount: "2.00", OrderCount: 4}, {Price: 0.02, StrPrice: "0.020", Amount: 3, StrAmount: "3", OrderCount: 2}}
-		assert.Equal(t, exp, asks.Levels, "an ask update should replace the level's price and size as sent and keep its other fields")
+		asks.updateInsertByPrice(Levels{{Price: 0.01, StrPrice: "0.01", Amount: 2, StrAmount: "2.00", OrderCount: 6}}, 0)
+		exp := Levels{{Price: 0.01, StrPrice: "0.01", Amount: 2, StrAmount: "2.00", OrderCount: 6}, {Price: 0.02, StrPrice: "0.020", Amount: 3, StrAmount: "3", OrderCount: 2}}
+		assert.Equal(t, exp, asks.Levels, "an ask update should replace the level's price and size as sent and leave the other level")
 
 		bids := bidLevels{}
 		bids.load(Levels{{Price: 0.02, StrPrice: "0.020", Amount: 1, StrAmount: "1", OrderCount: 4}, {Price: 0.01, StrPrice: "0.010", Amount: 3, StrAmount: "3", OrderCount: 2}})
-		bids.updateInsertByPrice(Levels{{Price: 0.02, StrPrice: "0.02", Amount: 2, StrAmount: "2.00"}}, 0)
-		exp = Levels{{Price: 0.02, StrPrice: "0.02", Amount: 2, StrAmount: "2.00", OrderCount: 4}, {Price: 0.01, StrPrice: "0.010", Amount: 3, StrAmount: "3", OrderCount: 2}}
-		assert.Equal(t, exp, bids.Levels, "a bid update should replace the level's price and size as sent and keep its other fields")
+		bids.updateInsertByPrice(Levels{{Price: 0.02, StrPrice: "0.02", Amount: 2, StrAmount: "2.00", OrderCount: 6}}, 0)
+		exp = Levels{{Price: 0.02, StrPrice: "0.02", Amount: 2, StrAmount: "2.00", OrderCount: 6}, {Price: 0.01, StrPrice: "0.010", Amount: 3, StrAmount: "3", OrderCount: 2}}
+		assert.Equal(t, exp, bids.Levels, "a bid update should replace the level's price and size as sent and leave the other level")
 
 		unspelled := askLevels{}
 		unspelled.load(Levels{{Price: 1, StrPrice: "1.0", Amount: 1, StrAmount: "1"}})
 		unspelled.updateInsertByPrice(Levels{{Price: 1, Amount: 2}}, 0)
 		assert.Equal(t, Levels{{Price: 1, Amount: 2}}, unspelled.Levels, "an update sent without the level's price and size as text should leave the level without them")
+	})
+
+	t.Run("order count", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			side    string
+			compare comparison
+			levels  Levels
+			updated int
+		}{
+			{"ask", askCompare, Levels{{Price: 1, Amount: 1, OrderCount: 1}, {Price: 3, Amount: 1, OrderCount: 2}}, 1},
+			{"bid", bidCompare, Levels{{Price: 3, Amount: 1, OrderCount: 2}, {Price: 1, Amount: 1, OrderCount: 1}}, 0},
+		} {
+			t.Run(tc.side, func(t *testing.T) {
+				t.Parallel()
+				l := slices.Clone(tc.levels)
+				// The counts update one book in turn, so each also checks that an update replaces the count before it
+				for _, count := range []int64{5, 0, 4} {
+					t.Run(strconv.FormatInt(count, 10), func(t *testing.T) {
+						l.updateInsertByPrice(Levels{{Price: 3, Amount: 2, OrderCount: count}}, 0, tc.compare)
+						exp := slices.Clone(tc.levels)
+						exp[tc.updated] = Level{Price: 3, Amount: 2, OrderCount: count}
+						assert.Equalf(t, exp, l, "an updated %s level should take the update's order count of %d", tc.side, count)
+					})
+				}
+			})
+		}
 	})
 }
 
@@ -349,7 +380,36 @@ func TestDeleteByID(t *testing.T) {
 	}
 }
 
+func TestUpdateInsertByID(t *testing.T) {
+	t.Parallel()
+	t.Run("order count", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			side    string
+			compare comparison
+			levels  Levels
+			updated int
+		}{
+			{"ask", askCompare, Levels{{Price: 1, Amount: 1, ID: 1, OrderCount: 1}, {Price: 3, Amount: 1, ID: 3, OrderCount: 2}}, 1},
+			{"bid", bidCompare, Levels{{Price: 3, Amount: 1, ID: 3, OrderCount: 2}, {Price: 1, Amount: 1, ID: 1, OrderCount: 1}}, 0},
+		} {
+			t.Run(tc.side, func(t *testing.T) {
+				t.Parallel()
+				l := slices.Clone(tc.levels)
+				// The counts update one book in turn, so each also checks that an update replaces the count before it
+				for _, count := range []int64{5, 0, 4} {
+					require.NoErrorf(t, l.updateInsertByID(Levels{{Price: 3, Amount: 2, ID: 3, OrderCount: count}}, tc.compare), "updateInsertByID must not error for order count %d", count)
+					exp := slices.Clone(tc.levels)
+					exp[tc.updated] = Level{Price: 3, Amount: 2, ID: 3, OrderCount: count}
+					assert.Equalf(t, exp, l, "updateInsertByID should replace the amount and order count %d of the level at an unchanged price", count)
+				}
+			})
+		}
+	})
+}
+
 func TestUpdateInsertByIDAsk(t *testing.T) {
+	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
 		{Price: 1, Amount: 1, ID: 1},
@@ -600,6 +660,33 @@ func TestUpdateInsertByIDAsk(t *testing.T) {
 	}
 
 	Check(t, a, 14, 87, 7)
+
+	t.Run("order count", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			side    string
+			compare comparison
+			levels  Levels
+			updated int
+		}{
+			{"ask", askCompare, Levels{{Price: 1, Amount: 1, ID: 1, OrderCount: 1}, {Price: 3, Amount: 1, ID: 3, OrderCount: 2}}, 1},
+			{"bid", bidCompare, Levels{{Price: 3, Amount: 1, ID: 3, OrderCount: 2}, {Price: 1, Amount: 1, ID: 1, OrderCount: 1}}, 0},
+		} {
+			t.Run(tc.side, func(t *testing.T) {
+				t.Parallel()
+				l := slices.Clone(tc.levels)
+				// The counts update one book in turn, so each also checks that an update replaces the count before it
+				for _, count := range []int64{5, 0, 4} {
+					t.Run(strconv.FormatInt(count, 10), func(t *testing.T) {
+						require.NoErrorf(t, l.updateInsertByID(Levels{{Price: 3, Amount: 2, ID: 3, OrderCount: count}}, tc.compare), "updateInsertByID must not error for a %s level", tc.side)
+						exp := slices.Clone(tc.levels)
+						exp[tc.updated] = Level{Price: 3, Amount: 2, ID: 3, OrderCount: count}
+						assert.Equalf(t, exp, l, "an updated %s level should take the update's order count of %d", tc.side, count)
+					})
+				}
+			})
+		}
+	})
 }
 
 func TestUpdateInsertByIDBids(t *testing.T) {

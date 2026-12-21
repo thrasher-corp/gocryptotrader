@@ -12,6 +12,7 @@ import (
 
 // TestNumberUnmarshalJSON asserts the following behaviour:
 // * Literal numbers and quoted are valid
+// * Values parsing as NaN or an infinity return ErrNonFiniteNumber
 // * Anything else returns errInvalidNumberValue
 func TestNumberUnmarshalJSON(t *testing.T) {
 	t.Parallel()
@@ -38,6 +39,87 @@ func TestNumberUnmarshalJSON(t *testing.T) {
 		err = n.UnmarshalJSON([]byte(i))
 		assert.ErrorIsf(t, err, errInvalidNumberValue, "UnmarshalJSON should error with invalid Value for %q", i)
 	}
+
+	t.Run("non-finite values", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ data, text string }{
+			{`"NaN"`, "NaN"},
+			{`"nan"`, "nan"},
+			{`"Inf"`, "Inf"},
+			{`"+Inf"`, "+Inf"},
+			{`"-Inf"`, "-Inf"},
+			{`"inf"`, "inf"},
+			{`"Infinity"`, "Infinity"},
+			{`"-infinity"`, "-infinity"},
+			{`"NAN"`, "NAN"},
+			{`"+INFINITY"`, "+INFINITY"},
+			{`"nAn"`, "nAn"},
+			{`"+iNF"`, "+iNF"},
+			{`"-InFiNiTy"`, "-InFiNiTy"},
+			{`-Inf`, "-Inf"},
+			{`-infinity`, "-infinity"},
+		} {
+			t.Run(tc.data, func(t *testing.T) {
+				t.Parallel()
+				held := Number(7)
+				err := held.UnmarshalJSON([]byte(tc.data))
+				assert.ErrorIs(t, err, ErrNonFiniteNumber, "UnmarshalJSON should refuse a non-finite value")
+				assert.EqualError(t, err, ErrNonFiniteNumber.Error()+": "+tc.text, "UnmarshalJSON should name the value it refuses")
+				assert.Equal(t, Number(7), held, "UnmarshalJSON should leave the number as it was when it refuses a value")
+			})
+		}
+	})
+
+	t.Run("non-finite values through the JSON decoder", func(t *testing.T) {
+		t.Parallel()
+		for _, text := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "inf", "Infinity", "-infinity", "NAN", "+INFINITY", "nAn", "+iNF", "-InFiNiTy"} {
+			t.Run(text, func(t *testing.T) {
+				t.Parallel()
+				var decoded struct {
+					Value Number `json:"value"`
+				}
+				err := json.Unmarshal([]byte(`{"value":"`+text+`"}`), &decoded)
+				assert.ErrorIs(t, err, ErrNonFiniteNumber, "Unmarshal should refuse a non-finite value")
+				assert.ErrorContains(t, err, text, "Unmarshal should name the value it refuses")
+			})
+		}
+	})
+
+	t.Run("finite values", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			data string
+			exp  float64
+		}{
+			{`"1.7976931348623157e308"`, 1.7976931348623157e308},
+			{`"-1.7976931348623157e308"`, -1.7976931348623157e308},
+			{`"5e-324"`, 5e-324},
+			{`"-0"`, 0},
+			{`1e308`, 1e308},
+			{`-42.5`, -42.5},
+		} {
+			t.Run(tc.data, func(t *testing.T) {
+				t.Parallel()
+				var held Number
+				assert.NoError(t, held.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON should not error for a finite value")
+				assert.Equal(t, tc.exp, held.Float64(), "UnmarshalJSON should decode a finite value")
+			})
+		}
+	})
+
+	t.Run("values parsing to no number", func(t *testing.T) {
+		t.Parallel()
+		for _, data := range []string{`"1e309"`, `"-1e309"`, `"+NaN"`, `"infin"`, `"nanx"`, `NaN`, `Infinity`, `inf`} {
+			t.Run(data, func(t *testing.T) {
+				t.Parallel()
+				held := Number(7)
+				err := held.UnmarshalJSON([]byte(data))
+				assert.ErrorIs(t, err, errInvalidNumberValue, "UnmarshalJSON should refuse a value that is not a number")
+				assert.NotErrorIs(t, err, ErrNonFiniteNumber, "UnmarshalJSON should not report a value that is not a number as non-finite")
+				assert.Equal(t, Number(7), held, "UnmarshalJSON should leave the number as it was when it refuses a value")
+			})
+		}
+	})
 }
 
 // numberHolder marshals a Number from its own MarshalJSON, as request types formatting other fields themselves do
