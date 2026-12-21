@@ -969,8 +969,15 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	ctx, cancel := context.WithCancel(ctx)
 	conn.shutdown = make(chan struct{})
 	conn.readerStopped = make(chan struct{})
+	var invalidateBooks func()
+	if m.invalidateOrderbooksOnShutdown {
+		invalidateBooks = m.Orderbook.TrackConnection(ctx)
+	}
 	conn.cancel = sync.OnceFunc(func() {
 		cancel()
+		if invalidateBooks != nil {
+			invalidateBooks()
+		}
 		close(conn.shutdown)
 	})
 	// Track the socket for inbound authentication and subscription bookkeeping before publishing its route.

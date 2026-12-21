@@ -2443,9 +2443,23 @@ func TestRepairManagedConnections(t *testing.T) {
 			ws.setup.PeerHeartbeatInterval = m.trafficTimeout / 2
 			subscriptions := subscription.List{{Channel: "active"}, {Channel: "silent"}}
 			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subscriptions, nil }
+			m.invalidateOrderbooksOnShutdown = true
+			active, silent := currency.NewBTCUSD(), currency.NewBTCUSDT()
+			ws.setup.Handler = func(ctx context.Context, _ Connection, data []byte) error {
+				pair := active
+				if string(data) == "silent" {
+					pair = silent
+				}
+				return m.Orderbook.LoadSnapshot(ctx, &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), Bids: orderbook.Levels{{Price: 1, Amount: 1}}})
+			}
 			require.NoError(t, m.Connect(t.Context()), "both batches must connect")
 			original := m.snapshotManagedConnections(ws)
 			require.Len(t, original, 2, "the setup must own two sockets")
+			require.NoError(t, original[1].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("silent")), "the silent socket must send its initial book")
+			require.Eventually(t, func() bool {
+				_, err := m.Orderbook.GetOrderbook(silent, asset.Spot)
+				return err == nil
+			}, m.trafficTimeout, time.Millisecond, "the silent book must be available before the missed heartbeat")
 			for range 24 {
 				require.NoError(t, original[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "the healthy socket must continue to carry traffic")
 				time.Sleep(m.trafficTimeout / 4)
@@ -2461,6 +2475,10 @@ func TestRepairManagedConnections(t *testing.T) {
 			assert.NotSame(t, original[1], restored[1], "the silent sibling should have a replacement socket")
 			assert.Same(t, subscriptions[0], original[0].Subscriptions().Get(subscriptions[0]), "the healthy socket should retain its subscription")
 			assert.Same(t, subscriptions[1], restored[1].Subscriptions().Get(subscriptions[1]), "the replacement should own the lost subscription")
+			_, err := m.Orderbook.GetOrderbook(silent, asset.Spot)
+			assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the replacement should await a fresh snapshot")
+			_, err = m.Orderbook.GetOrderbook(active, asset.Spot)
+			assert.NoError(t, err, "the active socket's book should remain valid")
 			assert.Empty(t, original[1].Subscriptions().List(), "the retired socket should release its subscription")
 		})
 	})

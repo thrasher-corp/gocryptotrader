@@ -23,6 +23,7 @@ var (
 // and deleting changes and updates the main store for a stream.
 type Orderbook struct {
 	ob           map[key.PairAsset]*orderbook.Depth
+	owners       map[*orderbook.Depth]<-chan struct{}
 	exchangeName string
 	dataHandler  *stream.Relay
 	verbose      bool
@@ -37,8 +38,30 @@ func (o *Orderbook) Setup(exchangeName string, dataHandler *stream.Relay, verbos
 	o.exchangeName = exchangeName
 	o.dataHandler = dataHandler
 	o.ob = make(map[key.PairAsset]*orderbook.Depth)
+	o.owners = nil
 	o.verbose = verbose
 	return nil
+}
+
+// TrackConnection tracks snapshots by their reader's cancellation channel. Call the returned
+// function after cancelling the reader to invalidate only snapshots it still owns.
+func (o *Orderbook) TrackConnection(ctx context.Context) func() {
+	o.m.Lock()
+	if o.owners == nil {
+		o.owners = make(map[*orderbook.Depth]<-chan struct{})
+	}
+	o.m.Unlock()
+	done := ctx.Done()
+	return func() {
+		o.m.Lock()
+		defer o.m.Unlock()
+		for depth, owner := range o.owners {
+			if owner == done {
+				depth.InvalidateWebsocketSnapshot(errWebsocketShutdown)
+				delete(o.owners, depth)
+			}
+		}
+	}
 }
 
 // LoadSnapshot loads initial snapshot of orderbook data from websocket
@@ -50,6 +73,7 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 	bookKey := key.PairAsset{Base: book.Pair.Base.Item, Quote: book.Pair.Quote.Item, Asset: book.Asset}
 	o.m.RLock()
 	depth, ok := o.ob[bookKey]
+	track := o.owners != nil
 	o.m.RUnlock()
 	if !ok {
 		o.m.Lock()
@@ -68,9 +92,20 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 		o.m.Unlock()
 	}
 
+	if track {
+		// A final frame must either publish before retirement or leave the replacement alone.
+		o.m.Lock()
+		defer o.m.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	book.RestSnapshot = false
 	if err := depth.LoadSnapshot(book); err != nil {
 		return err
+	}
+	if track {
+		o.owners[depth] = ctx.Done()
 	}
 
 	depth.Publish()
@@ -81,7 +116,14 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 func (o *Orderbook) Update(ctx context.Context, u *orderbook.Update) error {
 	o.m.RLock()
 	depth, ok := o.ob[key.PairAsset{Base: u.Pair.Base.Item, Quote: u.Pair.Quote.Item, Asset: u.Asset}]
-	o.m.RUnlock()
+	if o.owners != nil {
+		defer o.m.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	} else {
+		o.m.RUnlock()
+	}
 	if !ok {
 		return fmt.Errorf("%w for Exchange %s CurrencyPair: %s AssetType: %s", orderbook.ErrDepthNotFound, o.exchangeName, u.Pair, u.Asset)
 	}

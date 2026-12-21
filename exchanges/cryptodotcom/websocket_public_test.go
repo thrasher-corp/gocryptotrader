@@ -522,6 +522,11 @@ func TestWebsocketBookResubscription(t *testing.T) {
 				venue.loseAnswers(websocketMethodUnsubscribe, 1)
 				require.ErrorIs(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), websocket.ErrSignatureTimeout, "UnsubscribeChannels must return the unanswered request's timeout")
 			}, invalidated: []asset.Item{asset.Spot, asset.Margin}},
+			{name: "market socket retired", stop: func(t *testing.T, _ *Exchange, conn websocket.Connection, venue *websocketVenue) {
+				t.Helper()
+				venue.rejectSubscriptions(recordedBookChannel, &APIError{Code: 42901, Message: "TOO_MANY_REQUESTS"})
+				require.NoError(t, conn.Shutdown(), "Shutdown must close only the market socket")
+			}, invalidated: []asset.Item{asset.Spot, asset.Margin}},
 			{name: "shut down", stop: func(t *testing.T, ex *Exchange, _ websocket.Connection, _ *websocketVenue) {
 				t.Helper()
 				// Disabled first, so the connection monitor cannot reconnect and reload the books before the REST refresh
