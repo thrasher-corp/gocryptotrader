@@ -1576,6 +1576,7 @@
    "enabled": true,
    "verbose": false,
    "httpTimeout": 15000000000,
+   "websocketMetricsLogging": false,
    "websocketResponseCheckTimeout": 30000000,
    "websocketResponseMaxLimit": 7000000000,
    "websocketTrafficTimeout": 30000000000,
