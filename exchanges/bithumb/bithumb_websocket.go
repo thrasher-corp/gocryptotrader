@@ -49,9 +49,6 @@ func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection)
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{MessageType: gws.PingMessage, Delay: wsPingInterval})
 
-	// TODO: Move order book state reset and worker startup to the manager lifecycle
-	// before allowing this setup to dial multiple sockets.
-	e.setupOrderbookManager(ctx)
 	return nil
 }
 

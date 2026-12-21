@@ -60,7 +60,7 @@ func TestWsHandleData(t *testing.T) {
 		Websocket: websocket.NewManager(),
 	}
 
-	dummy.setupOrderbookManager(t.Context())
+	t.Cleanup(dummy.Websocket.Wg.Wait)
 	dummy.API.Endpoints = e.NewEndpoints()
 
 	welcomeMsg := []byte(`{"status":"0000","resmsg":"Connected Successfully"}`)
@@ -207,7 +207,7 @@ func TestDialWebsocket(t *testing.T) {
 			conn := &migrationTestConnection{err: errDial}
 			err := ex.dialWebsocket(t.Context(), conn)
 			assert.ErrorIs(t, err, tc.wantErr, "only an enabled exchange and websocket should reach the dialler")
-			assert.Nil(t, ex.obm.jobs, "failed dial should not start orderbook workers")
+			assert.Nil(t, ex.obm.feeds, "failed dial should not start orderbook workers")
 			assert.Zero(t, conn.ping, "failed dial should not start a ping")
 		})
 	}
@@ -220,6 +220,7 @@ func TestDialWebsocket(t *testing.T) {
 		}), "exchange setup must succeed")
 		conn := new(migrationTestConnection)
 		require.NoError(t, ex.dialWebsocket(t.Context(), conn), "dial must succeed")
+		assert.Nil(t, ex.obm.feeds, "a dial alone should not start depth workers")
 		assert.Equal(t, websocket.PingHandler{MessageType: gws.PingMessage, Delay: 10 * time.Second}, conn.ping, "connector should send a protocol ping every 10 seconds")
 	})
 
@@ -280,11 +281,93 @@ func TestDialWebsocket(t *testing.T) {
 		}
 	})
 
+	t.Run("depth keeps seeding after a separate ticker socket retires", func(t *testing.T) {
+		t.Parallel()
+		depth := make(chan *gws.Conn, 1)
+		tickerClosed := make(chan struct{})
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gws.IsWebSocketUpgrade(r) {
+				_, err := w.Write([]byte(testDepthSeed))
+				assert.NoError(t, err, "server should send the seed")
+				return
+			}
+			conn, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
+			if !assert.NoError(t, err, "server should upgrade the connection") {
+				return
+			}
+			defer conn.Close()
+			var sub WsSubscribe
+			if !assert.NoError(t, conn.ReadJSON(&sub), "each socket should receive a subscription") {
+				return
+			}
+			switch sub.Type {
+			case "orderbookdepth":
+				select {
+				case depth <- conn:
+				case <-time.After(5 * time.Second):
+					assert.Fail(t, "the test should receive the depth socket")
+					return
+				}
+			case "ticker":
+				defer close(tickerClosed)
+			default:
+				assert.Failf(t, "unexpected subscription", "got %s", sub.Type)
+			}
+			_, _, _ = conn.ReadMessage()
+		}))
+		server.Start()
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{
+				exchange.RestSpot.String():      server.URL,
+				exchange.WebsocketSpot.String(): "ws" + strings.TrimPrefix(server.URL, "http"),
+			}
+			cfg.Features.Enabled.Websocket = true
+		}), "exchange must use the test endpoints")
+		ex.Name = t.Name()
+		t.Cleanup(func() {
+			_ = ex.Websocket.Disable()
+			_ = ex.Websocket.Shutdown()
+		})
+		// Force the same split as a partial subscription retry without relying on a failed write.
+		ex.Websocket.MaxSubscriptionsPerConnection = 1
+		pairs := currency.Pairs{currency.NewPairWithDelimiter("XLM", "KRW", "_"), currency.NewPairWithDelimiter("XRP", "KRW", "_")}
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, true), "both pairs must be enabled")
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel}}
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "depth must connect")
+		var socket *gws.Conn
+		select {
+		case socket = <-depth:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the depth subscription must reach the server")
+		}
+		sendDepth := func(pair currency.Pair) {
+			t.Helper()
+			frame := strings.ReplaceAll(string(wsOrderbookResp), "XLM_KRW", pair.String())
+			require.NoError(t, socket.WriteMessage(gws.TextMessage, []byte(frame)), "the original depth socket must accept the update")
+			require.Eventuallyf(t, func() bool {
+				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+				return err == nil && len(book.Bids) > 0 && book.Bids[0].Price == 398
+			}, 5*time.Second, 10*time.Millisecond, "the depth socket must seed %s", pair)
+		}
+		sendDepth(pairs[0])
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.ThirtyMin})
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "ticker must connect separately")
+		ex.Features.Subscriptions = ex.Features.Subscriptions[:1]
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "only the ticker socket must retire")
+		select {
+		case <-tickerClosed:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the ticker socket must close")
+		}
+		sendDepth(pairs[1])
+	})
+
 	t.Run("order book reseeds after each dial", func(t *testing.T) {
 		t.Parallel()
 		// Both seeds postdate wsOrderbookResp, so its buffered update is dropped and each book is its dial's seed
 		seeds := map[int32]string{
-			1: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"398","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
+			1: testDepthSeed,
 			2: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"399","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
 		}
 		pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
