@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -263,6 +264,51 @@ func TestGetCoinMarginedFuturesBasisData(t *testing.T) {
 	assert.NotEmpty(t, result, "GetCoinMarginedFuturesBasisData should return basis records")
 }
 
+func TestFuturesStatisticsParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	pair := currency.NewCode("BTCUSD")
+	for _, tc := range []struct {
+		name                 string
+		req                  *CoinMarginedFuturesStatisticsRequest
+		contractTypeRequired bool
+		exp                  url.Values
+		err                  error
+	}{
+		{name: "nil request", contractTypeRequired: true, err: common.ErrNilPointer},
+		{name: "empty pair", req: &CoinMarginedFuturesStatisticsRequest{ContractType: ContractTypeCurrentQuarter, Period: kline.FiveMin}, contractTypeRequired: true, err: currency.ErrCurrencyPairEmpty},
+		{name: "required contract type unset", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.FiveMin}, contractTypeRequired: true, err: errContractTypeIsRequired},
+		{name: "empty period", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, ContractType: ContractTypeCurrentQuarter}, contractTypeRequired: true, err: errInvalidPeriodOrInterval},
+		{name: "start after end", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, ContractType: ContractTypeCurrentQuarter, Period: kline.FiveMin, StartTime: endTime, EndTime: startTime}, contractTypeRequired: true, err: common.ErrStartAfterEnd},
+		{
+			name:                 "every parameter",
+			req:                  &CoinMarginedFuturesStatisticsRequest{Pair: currency.NewCode("btcusd"), ContractType: ContractTypeCurrentQuarter, Period: kline.FiveMin, Limit: 30, StartTime: startTime, EndTime: endTime},
+			contractTypeRequired: true,
+			exp:                  url.Values{"pair": {"BTCUSD"}, "contractType": {"CURRENT_QUARTER"}, "period": {"5m"}, "limit": {"30"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}},
+		},
+		{
+			name:                 "required parameters alone",
+			req:                  &CoinMarginedFuturesStatisticsRequest{Pair: pair, ContractType: ContractTypePerpetual, Period: kline.OneDay},
+			contractTypeRequired: true,
+			exp:                  url.Values{"pair": {"BTCUSD"}, "contractType": {"PERPETUAL"}, "period": {"1d"}},
+		},
+		{name: "optional contract type unset", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.OneHour}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"1h"}}},
+		{name: "optional contract type unset for a lower-case pair", req: &CoinMarginedFuturesStatisticsRequest{Pair: currency.NewCode("btcusd"), Period: kline.FiveMin}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"5m"}}},
+		{name: "optional contract type set", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, ContractType: ContractTypeAll, Period: kline.FiveMin}, exp: url.Values{"pair": {"BTCUSD"}, "contractType": {"ALL"}, "period": {"5m"}}},
+		{name: "start time alone", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.TwelveHour, StartTime: startTime}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"12h"}, "startTime": {"1744103854944"}}},
+		{name: "end time alone", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.FourHour, EndTime: endTime}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"4h"}, "endTime": {"1744190254944"}}},
+		{name: "limit alone", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.FifteenMin, Limit: 30}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"15m"}, "limit": {"30"}}},
+		{name: "largest limit alone", req: &CoinMarginedFuturesStatisticsRequest{Pair: pair, Period: kline.FifteenMin, Limit: 500}, exp: url.Values{"pair": {"BTCUSD"}, "period": {"15m"}, "limit": {"500"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.futuresStatisticsParams(tc.req, tc.contractTypeRequired)
+			require.ErrorIs(t, err, tc.err, "futuresStatisticsParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "futuresStatisticsParams should return the parameters set")
+		})
+	}
+}
+
 func TestCoinMarginedFuturesServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.CoinMarginedFuturesServerTime(t.Context())
@@ -374,6 +420,37 @@ func TestGetCoinMarginedFuturesContinuousKlineData(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result, "GetCoinMarginedFuturesContinuousKlineData should return klines")
+}
+
+func TestKlineParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name               string
+		interval           kline.Interval
+		startTime, endTime time.Time
+		limit              uint64
+		exp                url.Values
+		err                error
+	}{
+		{name: "empty interval", startTime: startTime, endTime: endTime, limit: 5, err: kline.ErrInvalidInterval},
+		{name: "start after end", interval: kline.OneHour, startTime: endTime, endTime: startTime, limit: 5, err: common.ErrStartAfterEnd},
+		{
+			name: "every parameter", interval: kline.OneHour, startTime: startTime, endTime: endTime, limit: 5,
+			exp: url.Values{"interval": {"1h"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"5"}},
+		},
+		{name: "interval alone", interval: kline.OneMonth, exp: url.Values{"interval": {"1M"}}},
+		{name: "start time alone", interval: kline.OneDay, startTime: startTime, exp: url.Values{"interval": {"1d"}, "startTime": {"1744103854944"}}},
+		{name: "end time alone", interval: kline.OneWeek, endTime: endTime, exp: url.Values{"interval": {"1w"}, "endTime": {"1744190254944"}}},
+		{name: "limit alone", interval: kline.FifteenMin, limit: 1500, exp: url.Values{"interval": {"15m"}, "limit": {"1500"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.klineParams(tc.interval, tc.startTime, tc.endTime, tc.limit)
+			require.ErrorIs(t, err, tc.err, "klineParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "klineParams should return the parameters set")
+		})
+	}
 }
 
 func TestCoinMarginedFuturesExchangeInfo(t *testing.T) {
@@ -800,6 +877,57 @@ func TestGetCoinMarginedFuturesKlineData(t *testing.T) {
 	assert.NotEmpty(t, result, "GetCoinMarginedFuturesKlineData should return klines")
 }
 
+func TestSymbolKlineParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		req  *CoinMarginedFuturesKlineRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "empty symbol", req: &CoinMarginedFuturesKlineRequest{Interval: kline.OneHour}, err: currency.ErrCurrencyPairEmpty},
+		{name: "empty interval", req: &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair}, err: kline.ErrInvalidInterval},
+		{name: "start after end", req: &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.OneHour, StartTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+		{name: "symbol without a pair format", ex: new(Exchange), req: &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.OneHour}, err: currency.ErrPairManagerNotInitialised},
+		{
+			name: "every parameter",
+			req:  &CoinMarginedFuturesKlineRequest{Symbol: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), Interval: kline.OneHour, StartTime: startTime, EndTime: endTime, Limit: 5},
+			exp:  url.Values{"symbol": {"BTCUSD_PERP"}, "interval": {"1h"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"5"}},
+		},
+		{name: "symbol and interval alone", req: &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.OneDay}, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "interval": {"1d"}}},
+		{
+			name: "start time alone",
+			req:  &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.OneHour, StartTime: startTime},
+			exp:  url.Values{"symbol": {"BTCUSD_PERP"}, "interval": {"1h"}, "startTime": {"1744103854944"}},
+		},
+		{
+			name: "end time alone",
+			req:  &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.OneHour, EndTime: endTime},
+			exp:  url.Values{"symbol": {"BTCUSD_PERP"}, "interval": {"1h"}, "endTime": {"1744190254944"}},
+		},
+		{
+			name: "limit above the default",
+			req:  &CoinMarginedFuturesKlineRequest{Symbol: testCoinMarginedFuturesPair, Interval: kline.FiveMin, Limit: 1000},
+			exp:  url.Values{"symbol": {"BTCUSD_PERP"}, "interval": {"5m"}, "limit": {"1000"}},
+		},
+		{
+			name: "delivery contract's symbol and interval alone",
+			req:  &CoinMarginedFuturesKlineRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), Interval: kline.OneDay},
+			exp:  url.Values{"symbol": {"BTCUSD_261225"}, "interval": {"1d"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).symbolKlineParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "symbolKlineParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "symbolKlineParams should return the formatted symbol and the kline parameters set")
+		})
+	}
+}
+
 // futuresStatisticsTests checks the request validation shared by the coin margined futures statistics endpoints, and
 // returns the request their success case sends
 func futuresStatisticsTests(t *testing.T, contractType ContractType, fn func(*CoinMarginedFuturesStatisticsRequest) error) *CoinMarginedFuturesStatisticsRequest {
@@ -1178,6 +1306,32 @@ func TestGetCoinMarginedFuturesOrderbookTicker(t *testing.T) {
 				return
 			}
 			assert.NotEmpty(t, result, "GetCoinMarginedFuturesOrderbookTicker should return tickers")
+		})
+	}
+}
+
+func TestSymbolOrPairParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		ex     *Exchange
+		symbol currency.Pair
+		pair   currency.Code
+		exp    url.Values
+		err    error
+	}{
+		{name: "symbol and pair together", symbol: testCoinMarginedFuturesPair, pair: currency.NewCode("BTCUSD"), err: errSymbolAndPairMutuallyExclusive},
+		{name: "symbol without a pair format", ex: new(Exchange), symbol: testCoinMarginedFuturesPair, err: currency.ErrPairManagerNotInitialised},
+		{name: "symbol", symbol: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), exp: url.Values{"symbol": {"BTCUSD_PERP"}}},
+		{name: "delivery contract's symbol", symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), exp: url.Values{"symbol": {"BTCUSD_261225"}}},
+		{name: "pair", pair: currency.NewCode("btcusd"), exp: url.Values{"pair": {"BTCUSD"}}},
+		{name: "neither", exp: url.Values{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).symbolOrPairParams(tc.symbol, tc.pair)
+			require.ErrorIs(t, err, tc.err, "symbolOrPairParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "symbolOrPairParams should return the filter given")
 		})
 	}
 }
@@ -1912,6 +2066,47 @@ func TestCoinMarginedFuturesGetOrderData(t *testing.T) {
 	assert.NotNil(t, result, "CoinMarginedFuturesGetOrderData should return the order")
 }
 
+func TestOrderIdentityParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		ex                *Exchange
+		symbol            currency.Pair
+		orderID           uint64
+		origClientOrderID string
+		exp               url.Values
+		err               error
+	}{
+		{name: "empty symbol", orderID: 1573346959, err: currency.ErrCurrencyPairEmpty},
+		{name: "neither ID", symbol: testCoinMarginedFuturesPair, err: order.ErrOrderIDNotSet},
+		{name: "symbol without a pair format", ex: new(Exchange), symbol: testCoinMarginedFuturesPair, orderID: 1573346959, err: currency.ErrPairManagerNotInitialised},
+		{name: "order ID", symbol: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), orderID: 1573346959, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"1573346959"}}},
+		{name: "client order ID", symbol: testCoinMarginedFuturesPair, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "both IDs", symbol: testCoinMarginedFuturesPair, orderID: 283194212, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"283194212"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "order ID wider than 32 bits", symbol: testCoinMarginedFuturesPair, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"20072994037"}}},
+		{name: "order ID too wide for a float64", symbol: testCoinMarginedFuturesPair, orderID: 4611875134427365377, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"4611875134427365377"}}},
+		{
+			name:    "order ID of a delivery contract",
+			symbol:  currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")),
+			orderID: 1573346959,
+			exp:     url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"1573346959"}},
+		},
+		{
+			name:              "client order ID of a delivery contract",
+			symbol:            currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")),
+			origClientOrderID: "myOrder1",
+			exp:               url.Values{"symbol": {"BTCUSD_261225"}, "origClientOrderId": {"myOrder1"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).orderIdentityParams(tc.symbol, tc.orderID, tc.origClientOrderID)
+			require.ErrorIs(t, err, tc.err, "orderIdentityParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "orderIdentityParams should return the formatted symbol and the IDs given")
+		})
+	}
+}
+
 func TestCoinMarginedFuturesModifyOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.CoinMarginedFuturesModifyOrder(t.Context(), nil)
@@ -2153,6 +2348,22 @@ func coinMarginedAlgoOrder() USDTMarginedFuturesAlgoOrderBase {
 	}
 }
 
+// newExactQueryExchange returns a test exchange whose every request must be a method request for path carrying exactly
+// query, besides recvWindow, signature and timestamp, and is answered with reply, and a function reporting how many
+// were sent
+func newExactQueryExchange(t *testing.T, method, path string, query url.Values, reply string) (ex *Exchange, sent func() int32) {
+	t.Helper()
+	var requests atomic.Int32
+	ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, method+" "+path, r.Method+" "+r.URL.Path, "the request should use its method and path")
+		assert.Equal(t, query, unsignedQuery(r), "the request should carry exactly its parameters")
+		_, err := w.Write([]byte(reply))
+		assert.NoError(t, err, "Write should not error")
+	})
+	return ex, requests.Load
+}
+
 // liveCoinMarginedOrders is held for reading by the live cases whose COIN-M orders must stay open until they end, and
 // for writing by the live cases cancelling every COIN-M order of the account or changing its position mode, which run
 // in parallel with them
@@ -2340,6 +2551,138 @@ func TestCoinMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	})
 }
 
+func TestFuturesQueryAlgoOrder(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name  string
+		limit request.EndpointLimit
+	}{
+		{"lookup on the IP pool", coinMarginedFuturesDefaultRate},
+		{"lookup on the cancel pool", coinMarginedFuturesCancelRate},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("no ID", func(t *testing.T) {
+				t.Parallel()
+				_, err := e.futuresQueryAlgoOrder(t.Context(), 0, "", route.limit)
+				require.ErrorIs(t, err, order.ErrOrderIDNotSet, "futuresQueryAlgoOrder must require an algo ID or a client algo ID")
+			})
+			for _, tc := range []struct {
+				name         string
+				algoID       uint64
+				clientAlgoID string
+				params       map[string]string
+			}{
+				{"an algo order named by both IDs", 3100001, "gct-cm-stop", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}},
+				{"an algo order named by its algo ID", 3100001, "", map[string]string{"algoId": "3100001", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}},
+				{"an algo order named by its client algo ID", 0, "gct-cm-stop", map[string]string{"algoId": "", "clientAlgoId": "gct-cm-stop", "orderId": "", "origClientOrderId": ""}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", tc.params, coinMarginedAlgoOrderReply}})
+					limitRequestsTo(t, ex, route.limit)
+					queried, err := ex.futuresQueryAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID, route.limit)
+					require.NoErrorf(t, err, "futuresQueryAlgoOrder must not error for %s", tc.name)
+					assert.Equalf(t, &USDTMarginedFuturesAlgoOrderResponse{USDTMarginedFuturesAlgoOrderBase: coinMarginedAlgoOrder()}, queried, "futuresQueryAlgoOrder should decode %s", tc.name)
+					assert.Equal(t, 1, sent(), "futuresQueryAlgoOrder should send one request")
+				})
+			}
+			for _, tc := range []struct {
+				name     string
+				reply    string
+				refusal  *APIError
+				notFound bool
+			}{
+				{"an algo order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+				{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, _ := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", map[string]string{"algoId": "1", "clientAlgoId": "", "orderId": "", "origClientOrderId": ""}, tc.reply}})
+					limitRequestsTo(t, ex, route.limit)
+					queried, err := ex.futuresQueryAlgoOrder(t.Context(), 1, "", route.limit)
+					var apiErr *APIError
+					require.ErrorAsf(t, err, &apiErr, "futuresQueryAlgoOrder must return the refusal for %s", tc.name)
+					assert.Equalf(t, tc.refusal, apiErr, "futuresQueryAlgoOrder should return the refusal as sent for %s", tc.name)
+					assert.ErrorIsf(t, err, request.ErrBadStatus, "futuresQueryAlgoOrder should return the refusal's HTTP status for %s", tc.name)
+					if tc.notFound {
+						assert.ErrorIsf(t, err, order.ErrOrderNotFound, "futuresQueryAlgoOrder should report the algo order as not found for %s", tc.name)
+					} else {
+						assert.NotErrorIsf(t, err, order.ErrOrderNotFound, "futuresQueryAlgoOrder should not report the algo order as not found for %s", tc.name)
+					}
+					assert.Nilf(t, queried, "futuresQueryAlgoOrder should return no algo order for %s", tc.name)
+				})
+			}
+			t.Run("an algo order of the account's", func(t *testing.T) {
+				t.Parallel()
+				if mockTests {
+					t.Skip("the recorded responses hold no algo order of the account's to look up")
+				}
+				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+				// liveTestAlgoID is the algo ID of a COIN-M algo order of the account's, other than 1, which the cases for an
+				// unknown algo order send. Binance reports only algo orders created within 90 days and, if cancelled or
+				// expired without a fill, within three days. Please supply your own for live testing
+				liveTestAlgoID := uint64(0)
+				if liveTestAlgoID == 0 {
+					t.Skip("liveTestAlgoID names no algo order of the account's to look up")
+				}
+				queried, err := e.futuresQueryAlgoOrder(t.Context(), liveTestAlgoID, "", route.limit)
+				require.NoError(t, err, "futuresQueryAlgoOrder must not error")
+				require.NotNil(t, queried, "futuresQueryAlgoOrder must return the algo order")
+				assert.Equal(t, liveTestAlgoID, queried.AlgoID, "futuresQueryAlgoOrder should return the algo order asked for")
+				assert.NotEmpty(t, queried.Symbol, "futuresQueryAlgoOrder should return the algo order's symbol")
+				assert.NotEmpty(t, queried.AlgoType, "futuresQueryAlgoOrder should return the algo order's algo type")
+				assert.NotEmpty(t, queried.OrderType, "futuresQueryAlgoOrder should return the algo order's order type")
+				assert.NotEmpty(t, queried.Side, "futuresQueryAlgoOrder should return the algo order's side")
+				assert.NotEmpty(t, queried.AlgoStatus, "futuresQueryAlgoOrder should return the algo order's status")
+				assert.False(t, queried.CreateTime.Time().IsZero(), "futuresQueryAlgoOrder should return the algo order's creation time")
+			})
+			t.Run("an algo order Binance does not know", func(t *testing.T) {
+				t.Parallel()
+				if mockTests {
+					t.Skip("a stand-in case above refuses algo ID 1 as Binance's error code table describes")
+				}
+				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+				queried, err := e.futuresQueryAlgoOrder(t.Context(), 1, "", route.limit)
+				var apiErr *APIError
+				require.ErrorAs(t, err, &apiErr, "futuresQueryAlgoOrder must return Binance's refusal")
+				// Binance's COIN-M error code table gives -2013 for an order that does not exist, not verified live for algo
+				// orders
+				assert.Equalf(t, int64(-2013), apiErr.Code, "futuresQueryAlgoOrder should be refused for the unknown algo order, not for the request: %s", apiErr)
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "futuresQueryAlgoOrder should report the algo order as not found")
+				assert.Nil(t, queried, "futuresQueryAlgoOrder should return no algo order")
+			})
+		})
+	}
+	t.Run("whole query", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name         string
+			algoID       uint64
+			clientAlgoID string
+			exp          url.Values
+		}{
+			{"an algo order named by both IDs", 3100001, "gct-cm-stop", url.Values{"algoId": {"3100001"}}},
+			{"an algo order named by its algo ID", 3100001, "", url.Values{"algoId": {"3100001"}}},
+			{"an algo order named by its client algo ID", 0, "gct-cm-stop", url.Values{"clientAlgoId": {"gct-cm-stop"}}},
+			{"an algo order named by an algo ID wider than 32 bits", 20072994037, "", url.Values{"algoId": {"20072994037"}}},
+			{"an algo order named by a client algo ID with capitals and a slash", 0, "Desk/A:B", url.Values{"clientAlgoId": {"Desk/A:B"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				algoOrder := coinMarginedAlgoOrder()
+				algoOrder.AlgoID, algoOrder.ClientAlgoID = cmp.Or(tc.algoID, algoOrder.AlgoID), cmp.Or(tc.clientAlgoID, algoOrder.ClientAlgoID)
+				reply := strings.NewReplacer(`"algoId":3100001`, `"algoId":`+strconv.FormatUint(algoOrder.AlgoID, 10), `"clientAlgoId":"gct-cm-stop"`, `"clientAlgoId":"`+algoOrder.ClientAlgoID+`"`).Replace(coinMarginedAlgoOrderReply)
+				ex, sent := newExactQueryExchange(t, http.MethodGet, "/dapi/v1/algoOrder", tc.exp, reply)
+				queried, err := ex.futuresQueryAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID, coinMarginedFuturesDefaultRate)
+				require.NoErrorf(t, err, "futuresQueryAlgoOrder must not error for %s", tc.name)
+				assert.Equalf(t, &USDTMarginedFuturesAlgoOrderResponse{USDTMarginedFuturesAlgoOrderBase: algoOrder}, queried, "futuresQueryAlgoOrder should return %s", tc.name)
+				assert.Equal(t, int32(1), sent(), "futuresQueryAlgoOrder should send one request")
+			})
+		}
+	})
+}
+
 func TestCoinMarginedFuturesCancelAlgoOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.CoinMarginedFuturesCancelAlgoOrder(t.Context(), 0, "")
@@ -2432,6 +2775,136 @@ func TestCoinMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 	assert.Equal(t, 2, sent(), "CoinMarginedFuturesCurrentAllAlgoOpenOrders should send a request for each listing")
 }
 
+func TestFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).futuresCurrentAllAlgoOpenOrders(t.Context(), "", testCoinMarginedFuturesPair, 0, coinMarginedFuturesOpenAlgoOrdersAllRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "futuresCurrentAllAlgoOpenOrders must return the error formatting the symbol")
+	})
+	exp := []USDTMarginedFuturesAlgoOrderResponse{{USDTMarginedFuturesAlgoOrderBase: coinMarginedAlgoOrder()}}
+	// CoinMarginedFuturesCurrentAllAlgoOpenOrders lists every symbol's open algo orders on the IP pool, and a cancellation
+	// of every symbol's orders on the cancel pool, while one symbol's listing always draws the IP pool's single weight
+	for _, tc := range []struct {
+		name       string
+		algoType   AlgoType
+		symbol     currency.Pair
+		algoID     uint64
+		allSymbols request.EndpointLimit
+		drawsOn    request.EndpointLimit
+		params     map[string]string
+	}{
+		{"every symbol's", "", currency.EMPTYPAIR, 0, coinMarginedFuturesOpenAlgoOrdersAllRate, coinMarginedFuturesOpenAlgoOrdersAllRate, map[string]string{"algoType": "", "symbol": "", "algoId": "", "orderId": ""}},
+		{"every symbol's for a cancellation", "", currency.EMPTYPAIR, 0, coinMarginedFuturesCancelAllListingRate, coinMarginedFuturesCancelAllListingRate, map[string]string{"algoType": "", "symbol": "", "algoId": "", "orderId": ""}},
+		{"every symbol's of an algo type", AlgoTypeConditional, currency.EMPTYPAIR, 0, coinMarginedFuturesOpenAlgoOrdersAllRate, coinMarginedFuturesOpenAlgoOrdersAllRate, map[string]string{"algoType": "CONDITIONAL", "symbol": "", "algoId": "", "orderId": ""}},
+		{"every symbol's of an algo ID", "", currency.EMPTYPAIR, 3100001, coinMarginedFuturesOpenAlgoOrdersAllRate, coinMarginedFuturesOpenAlgoOrdersAllRate, map[string]string{"algoType": "", "symbol": "", "algoId": "3100001", "orderId": ""}},
+		{"a symbol's", "", currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), 0, coinMarginedFuturesOpenAlgoOrdersAllRate, coinMarginedFuturesDefaultRate, map[string]string{"algoType": "", "symbol": "BTCUSD_PERP", "algoId": "", "orderId": ""}},
+		{"a symbol's of an algo type and algo ID", AlgoTypeConditional, testCoinMarginedFuturesPair, 3100001, coinMarginedFuturesOpenAlgoOrdersAllRate, coinMarginedFuturesDefaultRate, map[string]string{"algoType": "CONDITIONAL", "symbol": "BTCUSD_PERP", "algoId": "3100001", "orderId": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/openAlgoOrders", tc.params, "[" + coinMarginedAlgoOrderReply + "]"}})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.futuresCurrentAllAlgoOpenOrders(t.Context(), tc.algoType, tc.symbol, tc.algoID, tc.allSymbols)
+			require.NoError(t, err, "futuresCurrentAllAlgoOpenOrders must not error")
+			assert.Equal(t, exp, result, "futuresCurrentAllAlgoOpenOrders should decode the open algo orders")
+			assert.Equal(t, 1, sent(), "futuresCurrentAllAlgoOpenOrders should send one request")
+		})
+	}
+	t.Run("whole query and every order listed", func(t *testing.T) {
+		t.Parallel()
+		algoOrder := func(algoID uint64, clientAlgoID, symbol string, side Side) USDTMarginedFuturesAlgoOrderResponse {
+			o := coinMarginedAlgoOrder()
+			o.AlgoID, o.ClientAlgoID, o.Symbol, o.Side = algoID, clientAlgoID, symbol, side
+			return USDTMarginedFuturesAlgoOrderResponse{USDTMarginedFuturesAlgoOrderBase: o}
+		}
+		// Listed with the greater algo ID, client algo ID, symbol and side first, so that sorting the reply into ascending
+		// order by any of them changes it
+		descending := []USDTMarginedFuturesAlgoOrderResponse{algoOrder(3100002, "gct-cm-stop-2", "BTCUSD_PERP", SideSell), algoOrder(3100001, "gct-cm-stop", "BTCUSD_261225", SideBuy)}
+		for _, tc := range []struct {
+			name     string
+			algoType AlgoType
+			symbol   currency.Pair
+			algoID   uint64
+			exp      url.Values
+			listed   []USDTMarginedFuturesAlgoOrderResponse
+		}{
+			{"every symbol's", "", currency.EMPTYPAIR, 0, url.Values{}, descending},
+			{"every symbol's of an algo type", AlgoTypeConditional, currency.EMPTYPAIR, 0, url.Values{"algoType": {"CONDITIONAL"}}, descending},
+			{"every symbol's of an algo ID", "", currency.EMPTYPAIR, 3100001, url.Values{"algoId": {"3100001"}}, []USDTMarginedFuturesAlgoOrderResponse{algoOrder(3100001, "gct-cm-stop", "BTCUSD_PERP", SideSell)}},
+			{
+				"every symbol's of an algo ID wider than 32 bits", "", currency.EMPTYPAIR, 20072994037,
+				url.Values{"algoId": {"20072994037"}},
+				[]USDTMarginedFuturesAlgoOrderResponse{algoOrder(20072994037, "gct-cm-stop", "BTCUSD_PERP", SideSell)},
+			},
+			{
+				"a symbol's", "", testCoinMarginedFuturesPair, 0,
+				url.Values{"symbol": {"BTCUSD_PERP"}},
+				[]USDTMarginedFuturesAlgoOrderResponse{algoOrder(3100001, "gct-cm-stop", "BTCUSD_PERP", SideSell), algoOrder(3100002, "gct-cm-stop-2", "BTCUSD_PERP", SideSell)},
+			},
+			{
+				"a delivery contract's", "", currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), 0,
+				url.Values{"symbol": {"BTCUSD_261225"}},
+				[]USDTMarginedFuturesAlgoOrderResponse{algoOrder(3100001, "gct-cm-stop", "BTCUSD_261225", SideSell), algoOrder(3100002, "gct-cm-stop-2", "BTCUSD_261225", SideSell)},
+			},
+			{
+				"a symbol's of an algo type and algo ID", AlgoTypeConditional, testCoinMarginedFuturesPair, 3100001,
+				url.Values{"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSD_PERP"}, "algoId": {"3100001"}},
+				[]USDTMarginedFuturesAlgoOrderResponse{algoOrder(3100001, "gct-cm-stop", "BTCUSD_PERP", SideSell)},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				orders := make([]string, len(tc.listed))
+				for i := range tc.listed {
+					o := &tc.listed[i]
+					orders[i] = strings.NewReplacer(
+						`"algoId":3100001`, `"algoId":`+strconv.FormatUint(o.AlgoID, 10), `"clientAlgoId":"gct-cm-stop"`, `"clientAlgoId":"`+o.ClientAlgoID+`"`,
+						`"symbol":"BTCUSD_PERP"`, `"symbol":"`+o.Symbol+`"`, `"side":"SELL"`, `"side":"`+string(o.Side)+`"`,
+					).Replace(coinMarginedAlgoOrderReply)
+				}
+				ex, sent := newExactQueryExchange(t, http.MethodGet, "/dapi/v1/openAlgoOrders", tc.exp, "["+strings.Join(orders, ",")+"]")
+				result, err := ex.futuresCurrentAllAlgoOpenOrders(t.Context(), tc.algoType, tc.symbol, tc.algoID, coinMarginedFuturesOpenAlgoOrdersAllRate)
+				require.NoError(t, err, "futuresCurrentAllAlgoOpenOrders must not error")
+				assert.Equal(t, tc.listed, result, "futuresCurrentAllAlgoOpenOrders should return every open algo order in the order listed")
+				assert.Equal(t, int32(1), sent(), "futuresCurrentAllAlgoOpenOrders should send one request")
+			})
+		}
+	})
+	t.Run("every symbol's when none are open", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/openAlgoOrders", map[string]string{"algoType": "", "symbol": "", "algoId": "", "orderId": ""}, "[]"}})
+		result, err := ex.futuresCurrentAllAlgoOpenOrders(t.Context(), "", currency.EMPTYPAIR, 0, coinMarginedFuturesOpenAlgoOrdersAllRate)
+		require.NoError(t, err, "futuresCurrentAllAlgoOpenOrders must not error when no algo order is open")
+		assert.Empty(t, result, "futuresCurrentAllAlgoOpenOrders should return no algo orders")
+		assert.Equal(t, 1, sent(), "futuresCurrentAllAlgoOpenOrders should send one request")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ensureTradablePairs(t)
+		for _, tc := range []struct {
+			name       string
+			symbol     currency.Pair
+			allSymbols request.EndpointLimit
+		}{
+			{"a symbol's", coinmTradablePair, coinMarginedFuturesOpenAlgoOrdersAllRate},
+			{"every symbol's for a cancellation", currency.EMPTYPAIR, coinMarginedFuturesCancelAllListingRate},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result, err := e.futuresCurrentAllAlgoOpenOrders(t.Context(), "", tc.symbol, 0, tc.allSymbols)
+				require.NoError(t, err, "futuresCurrentAllAlgoOpenOrders must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, exp, result, "futuresCurrentAllAlgoOpenOrders should decode every field")
+					return
+				}
+				assert.NotNil(t, result, "futuresCurrentAllAlgoOpenOrders should return the open algo orders")
+			})
+		}
+	})
+}
+
 func TestCoinMarginedFuturesQueryAllAlgoOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CoinMarginedFuturesQueryAllAlgoOrders(t.Context(), nil)
@@ -2509,6 +2982,140 @@ func TestGetCoinMarginedFuturesAllOpenOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetCoinMarginedFuturesAllOpenOrders should return orders")
+}
+
+func TestGetFuturesAllOpenOrders(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).getFuturesAllOpenOrders(t.Context(), testCoinMarginedFuturesPair, currency.EMPTYCODE, coinMarginedFuturesGetAllOpenOrdersRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "getFuturesAllOpenOrders must return the error formatting the symbol")
+	})
+	const reply = `[{"avgPrice":"0","clientOrderId":"gct-cm-open","cumBase":"0","executedQty":"0","orderId":1573346962,"origQty":"1","origType":"LIMIT","price":"80000","reduceOnly":false,"side":"BUY","positionSide":"BOTH","status":"NEW","stopPrice":"0","closePosition":false,"symbol":"BTCUSD_PERP","pair":"BTCUSD","time":1744120300000,"timeInForce":"GTC","type":"LIMIT","activatePrice":"0","priceRate":"0","updateTime":1744120300000,"workingType":"CONTRACT_PRICE","priceProtect":false,"priceMatch":"NONE","selfTradePreventionMode":"NONE"}]`
+	exp := []CoinMarginedFuturesOrderDetailResponse{
+		{
+			ClientOrderID:           "gct-cm-open",
+			OrderID:                 1573346962,
+			OriginalQuantity:        1,
+			OriginalType:            "LIMIT",
+			Price:                   80000,
+			Side:                    "BUY",
+			PositionSide:            "BOTH",
+			Status:                  "NEW",
+			Symbol:                  "BTCUSD_PERP",
+			Pair:                    "BTCUSD",
+			Time:                    types.Time(time.UnixMilli(1744120300000)),
+			TimeInForce:             "GTC",
+			OrderType:               "LIMIT",
+			UpdateTime:              types.Time(time.UnixMilli(1744120300000)),
+			WorkingType:             "CONTRACT_PRICE",
+			PriceMatch:              "NONE",
+			SelfTradePreventionMode: "NONE",
+		},
+	}
+	// GetCoinMarginedFuturesAllOpenOrders lists every symbol's open orders on the IP pool, and a cancellation of every
+	// symbol's orders on the cancel pool, while one symbol's listing always draws the IP pool's single weight
+	for _, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		pair       currency.Code
+		allSymbols request.EndpointLimit
+		drawsOn    request.EndpointLimit
+		params     map[string]string
+	}{
+		{"every symbol's", currency.EMPTYPAIR, currency.EMPTYCODE, coinMarginedFuturesGetAllOpenOrdersRate, coinMarginedFuturesGetAllOpenOrdersRate, map[string]string{"symbol": "", "pair": ""}},
+		{"every symbol's for a cancellation", currency.EMPTYPAIR, currency.EMPTYCODE, coinMarginedFuturesCancelAllListingRate, coinMarginedFuturesCancelAllListingRate, map[string]string{"symbol": "", "pair": ""}},
+		{"a pair's", currency.EMPTYPAIR, currency.NewCode("btcusd"), coinMarginedFuturesGetAllOpenOrdersRate, coinMarginedFuturesGetAllOpenOrdersRate, map[string]string{"symbol": "", "pair": "BTCUSD"}},
+		{"a symbol's", currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), currency.EMPTYCODE, coinMarginedFuturesGetAllOpenOrdersRate, coinMarginedFuturesDefaultRate, map[string]string{"symbol": "BTCUSD_PERP", "pair": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/openOrders", tc.params, reply}})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.getFuturesAllOpenOrders(t.Context(), tc.symbol, tc.pair, tc.allSymbols)
+			require.NoError(t, err, "getFuturesAllOpenOrders must not error")
+			assert.Equal(t, exp, result, "getFuturesAllOpenOrders should decode the open orders")
+			assert.Equal(t, 1, sent(), "getFuturesAllOpenOrders should send one request")
+		})
+	}
+	t.Run("whole query and every order listed", func(t *testing.T) {
+		t.Parallel()
+		openOrder := func(orderID uint64, clientOrderID, symbol string, side Side) CoinMarginedFuturesOrderDetailResponse {
+			o := exp[0]
+			o.OrderID, o.ClientOrderID, o.Symbol, o.Side = orderID, clientOrderID, symbol, side
+			return o
+		}
+		// Listed with the greater order ID, client order ID, symbol and side first, so that sorting the reply into ascending
+		// order by any of them changes it
+		descending := []CoinMarginedFuturesOrderDetailResponse{openOrder(1573346963, "gct-cm-open-2", "BTCUSD_PERP", SideSell), openOrder(1573346962, "gct-cm-open", "BTCUSD_261225", SideBuy)}
+		for _, tc := range []struct {
+			name   string
+			symbol currency.Pair
+			pair   currency.Code
+			exp    url.Values
+			listed []CoinMarginedFuturesOrderDetailResponse
+		}{
+			{"every symbol's", currency.EMPTYPAIR, currency.EMPTYCODE, url.Values{}, descending},
+			{"a pair's", currency.EMPTYPAIR, currency.NewCode("btcusd"), url.Values{"pair": {"BTCUSD"}}, descending},
+			{
+				"a symbol's", testCoinMarginedFuturesPair, currency.EMPTYCODE,
+				url.Values{"symbol": {"BTCUSD_PERP"}},
+				[]CoinMarginedFuturesOrderDetailResponse{openOrder(1573346962, "gct-cm-open", "BTCUSD_PERP", SideBuy), openOrder(1573346963, "gct-cm-open-2", "BTCUSD_PERP", SideBuy)},
+			},
+			{
+				"a delivery contract's", currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), currency.EMPTYCODE,
+				url.Values{"symbol": {"BTCUSD_261225"}},
+				[]CoinMarginedFuturesOrderDetailResponse{openOrder(1573346962, "gct-cm-open", "BTCUSD_261225", SideBuy), openOrder(1573346963, "gct-cm-open-2", "BTCUSD_261225", SideBuy)},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				orders := make([]string, len(tc.listed))
+				for i := range tc.listed {
+					o := &tc.listed[i]
+					orders[i] = strings.NewReplacer(
+						`"orderId":1573346962`, `"orderId":`+strconv.FormatUint(o.OrderID, 10), `"clientOrderId":"gct-cm-open"`, `"clientOrderId":"`+o.ClientOrderID+`"`,
+						`"symbol":"BTCUSD_PERP"`, `"symbol":"`+o.Symbol+`"`, `"side":"BUY"`, `"side":"`+string(o.Side)+`"`,
+					).Replace(strings.Trim(reply, "[]"))
+				}
+				ex, sent := newExactQueryExchange(t, http.MethodGet, "/dapi/v1/openOrders", tc.exp, "["+strings.Join(orders, ",")+"]")
+				result, err := ex.getFuturesAllOpenOrders(t.Context(), tc.symbol, tc.pair, coinMarginedFuturesGetAllOpenOrdersRate)
+				require.NoError(t, err, "getFuturesAllOpenOrders must not error")
+				assert.Equal(t, tc.listed, result, "getFuturesAllOpenOrders should return every open order in the order listed")
+				assert.Equal(t, int32(1), sent(), "getFuturesAllOpenOrders should send one request")
+			})
+		}
+	})
+	t.Run("every symbol's when none are open", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/openOrders", map[string]string{"symbol": "", "pair": ""}, "[]"}})
+		result, err := ex.getFuturesAllOpenOrders(t.Context(), currency.EMPTYPAIR, currency.EMPTYCODE, coinMarginedFuturesGetAllOpenOrdersRate)
+		require.NoError(t, err, "getFuturesAllOpenOrders must not error when no order is open")
+		assert.Empty(t, result, "getFuturesAllOpenOrders should return no orders")
+		assert.Equal(t, 1, sent(), "getFuturesAllOpenOrders should send one request")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		for _, tc := range []struct {
+			name       string
+			allSymbols request.EndpointLimit
+		}{
+			{"every symbol's", coinMarginedFuturesGetAllOpenOrdersRate},
+			{"every symbol's for a cancellation", coinMarginedFuturesCancelAllListingRate},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result, err := e.getFuturesAllOpenOrders(t.Context(), currency.EMPTYPAIR, currency.EMPTYCODE, tc.allSymbols)
+				require.NoError(t, err, "getFuturesAllOpenOrders must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, exp, result, "getFuturesAllOpenOrders should decode every field")
+					return
+				}
+				assert.NotNil(t, result, "getFuturesAllOpenOrders should return the open orders")
+			})
+		}
+	})
 }
 
 func TestGetCoinMarginedFuturesOrderModifyHistory(t *testing.T) {

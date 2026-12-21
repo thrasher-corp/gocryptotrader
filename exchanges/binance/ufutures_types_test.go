@@ -11,43 +11,112 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-func TestUSDTMarginedFuturesKlineUnmarshalJSON(t *testing.T) {
+func TestUSDTMarginedFuturesKlineResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var got USDTMarginedFuturesKlineResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1744156800000,"76298.00","83554.90","74578.50","82588.00","560649.862",1744243199999,"44072322884.09750",8799174,"279060.371","21941548090.15170","0"]`), &got), "Unmarshal must not error")
-	exp := USDTMarginedFuturesKlineResponse{
-		OpenTime:                 types.Time(time.UnixMilli(1744156800000)),
-		Open:                     76298,
-		High:                     83554.9,
-		Low:                      74578.5,
-		Close:                    82588,
-		Volume:                   560649.862,
-		CloseTime:                types.Time(time.UnixMilli(1744243199999)),
-		QuoteAssetVolume:         44072322884.0975,
-		NumberOfTrades:           8799174,
-		TakerBuyBaseAssetVolume:  279060.371,
-		TakerBuyQuoteAssetVolume: 21941548090.1517,
+	for _, tc := range []struct {
+		name, input string
+		exp         USDTMarginedFuturesKlineResponse
+	}{
+		{
+			name:  "every element",
+			input: `[1744156800000,"76298.00","83554.90","74578.50","82588.00","560649.862",1744243199999,"44072322884.09750",8799174,"279060.371","21941548090.15170","0"]`,
+			exp: USDTMarginedFuturesKlineResponse{
+				OpenTime:                 types.Time(time.UnixMilli(1744156800000)),
+				Open:                     76298,
+				High:                     83554.9,
+				Low:                      74578.5,
+				Close:                    82588,
+				Volume:                   560649.862,
+				CloseTime:                types.Time(time.UnixMilli(1744243199999)),
+				QuoteAssetVolume:         44072322884.0975,
+				NumberOfTrades:           8799174,
+				TakerBuyBaseAssetVolume:  279060.371,
+				TakerBuyQuoteAssetVolume: 21941548090.1517,
+			},
+		},
+		{
+			name:  "every element of a five minute kline at fractional prices",
+			input: `[1744104000000,"78966.30","79061.60","78964.10","79014.40","324.734",1744104299999,"25659455.72410",9663,"167.358","13223691.09530","0"]`,
+			exp: USDTMarginedFuturesKlineResponse{
+				OpenTime:                 types.Time(time.UnixMilli(1744104000000)),
+				Open:                     78966.3,
+				High:                     79061.6,
+				Low:                      78964.1,
+				Close:                    79014.4,
+				Volume:                   324.734,
+				CloseTime:                types.Time(time.UnixMilli(1744104299999)),
+				QuoteAssetVolume:         25659455.7241,
+				NumberOfTrades:           9663,
+				TakerBuyBaseAssetVolume:  167.358,
+				TakerBuyQuoteAssetVolume: 13223691.0953,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got USDTMarginedFuturesKlineResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.input), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "USDTMarginedFuturesKlineResponse should decode every element")
+		})
 	}
-	assert.Equal(t, exp, got, "USDTMarginedFuturesKlineResponse should decode every element")
-	assert.Error(t, json.Unmarshal([]byte(`{"openTime":1744156800000}`), &got), "USDTMarginedFuturesKlineResponse should reject an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1744156800000,"x"]`), &got), "USDTMarginedFuturesKlineResponse should reject an invalid element")
+	for _, tc := range []struct {
+		name, input string
+		err         error // nil where no sentinel names the error
+	}{
+		{name: "an object", input: `{"openTime":1744156800000}`},
+		{name: "an invalid element", input: `[1744156800000,"x"]`},
+		{name: "a malformed open time", input: `[123]`, err: types.ErrInvalidTimestampFormat},
+		{name: "a non-finite open price", input: `[1744156800000,"NaN"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got USDTMarginedFuturesKlineResponse
+			err := json.Unmarshal([]byte(tc.input), &got)
+			if tc.err == nil {
+				assert.Errorf(t, err, "USDTMarginedFuturesKlineResponse should reject %s", tc.name)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "USDTMarginedFuturesKlineResponse should return the error of %s", tc.name)
+		})
+	}
 }
 
-func TestUSDTMarginedFuturesPriceKlineUnmarshalJSON(t *testing.T) {
+func TestUSDTMarginedFuturesPriceKlineResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var got USDTMarginedFuturesPriceKlineResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1744156800000,"76322.96800000","83567.47466667","74626.60222222","82611.44511111","0",1744243199999,"0",86399,"0","0","0"]`), &got), "Unmarshal must not error")
-	exp := USDTMarginedFuturesPriceKlineResponse{
-		OpenTime:  types.Time(time.UnixMilli(1744156800000)),
-		Open:      76322.968,
-		High:      83567.47466667,
-		Low:       74626.60222222,
-		Close:     82611.44511111,
-		CloseTime: types.Time(time.UnixMilli(1744243199999)),
+	t.Run("the price and time elements", func(t *testing.T) {
+		t.Parallel()
+		var got USDTMarginedFuturesPriceKlineResponse
+		require.NoError(t, json.Unmarshal([]byte(`[1744156800000,"76322.96800000","83567.47466667","74626.60222222","82611.44511111","0",1744243199999,"0",86399,"0","0","0"]`), &got), "Unmarshal must not error")
+		exp := USDTMarginedFuturesPriceKlineResponse{
+			OpenTime:  types.Time(time.UnixMilli(1744156800000)),
+			Open:      76322.968,
+			High:      83567.47466667,
+			Low:       74626.60222222,
+			Close:     82611.44511111,
+			CloseTime: types.Time(time.UnixMilli(1744243199999)),
+		}
+		assert.Equal(t, exp, got, "USDTMarginedFuturesPriceKlineResponse should decode the price and time elements")
+	})
+	for _, tc := range []struct {
+		name, input string
+		err         error // nil where no sentinel names the error
+	}{
+		{name: "an object", input: `{"openTime":1744156800000}`},
+		{name: "an invalid element", input: `[1744156800000,"x"]`},
+		{name: "a malformed open time", input: `[123]`, err: types.ErrInvalidTimestampFormat},
+		{name: "a non-finite open price", input: `[1744156800000,"NaN"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got USDTMarginedFuturesPriceKlineResponse
+			err := json.Unmarshal([]byte(tc.input), &got)
+			if tc.err == nil {
+				assert.Errorf(t, err, "USDTMarginedFuturesPriceKlineResponse should reject %s", tc.name)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "USDTMarginedFuturesPriceKlineResponse should return the error of %s", tc.name)
+		})
 	}
-	assert.Equal(t, exp, got, "USDTMarginedFuturesPriceKlineResponse should decode the price and time elements")
-	assert.Error(t, json.Unmarshal([]byte(`{"openTime":1744156800000}`), &got), "USDTMarginedFuturesPriceKlineResponse should reject an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1744156800000,"x"]`), &got), "USDTMarginedFuturesPriceKlineResponse should reject an invalid element")
 }
 
 func TestUSDTMarginedFuturesDownloadLinkResponseUnmarshal(t *testing.T) {

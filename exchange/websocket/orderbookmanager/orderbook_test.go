@@ -1,6 +1,7 @@
 package orderbookmanager
 
 import (
+	"cmp"
 	"context"
 	"math/rand/v2"
 	"strconv"
@@ -201,6 +202,169 @@ func TestUpdatesAppliedInArrivalOrder(t *testing.T) {
 	require.NoError(t, err, "GetOrderbook must not error")
 	require.Len(t, book.Asks, 1, "GetOrderbook must return one ask level")
 	assert.Equal(t, 2.0, book.Asks[0].Amount, "Update should apply updates in arrival order")
+}
+
+func TestOrderbookPublishedUpdateID(t *testing.T) {
+	// Serial, as its cases publish books to the orderbook package's store, which the package's other tests share
+	pair := currency.NewBTCUSDT()
+	coinMarginedPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	// Depth update IDs Binance returned for these pairs in exchanges/binance/testdata/http.json
+	const spotUpdateID, usdtMarginedUpdateID, coinMarginedUpdateID = 91566051557, 11747025852863, 11747177501814
+	for _, tc := range []struct {
+		name string
+		// pair is the pair looked up, BTCUSDT when unset
+		pair     currency.Pair
+		publish  func(*testing.T, *Orderbook)
+		asset    asset.Item
+		want     int64
+		wantErrs []error
+	}{
+		{name: "no book published", asset: asset.Spot, wantErrs: []error{orderbook.ErrOrderbookNotFound}},
+		{
+			name:  "book the manager loaded",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+			},
+			want: 1336,
+		},
+		{
+			name:  "book a REST request published",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 42}).Process(), "Process must not error")
+			},
+			want: 42,
+		},
+		{
+			name:  "book a REST request published at an update ID beyond 32 bits",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: spotUpdateID}).Process(), "Process must not error")
+			},
+			want: spotUpdateID,
+		},
+		{
+			name:  "book a REST request published at update ID zero",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now()}).Process(), "Process must not error")
+			},
+		},
+		{
+			name:  "book the manager loaded at update ID zero",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now()}), "LoadSnapshot must not error")
+			},
+		},
+		{
+			name:  "margin book a REST request published",
+			asset: asset.Margin,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Margin, LastUpdated: time.Now(), LastUpdateID: 42}).Process(), "Process must not error")
+			},
+			want: 42,
+		},
+		{
+			name:  "futures book the manager loaded",
+			asset: asset.USDTMarginedFutures,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.USDTMarginedFutures, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+			},
+			want: 1336,
+		},
+		{
+			name:  "USDT-margined futures book a REST request published",
+			asset: asset.USDTMarginedFutures,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.USDTMarginedFutures, LastUpdated: time.Now(), LastUpdateID: usdtMarginedUpdateID}).Process(), "Process must not error")
+			},
+			want: usdtMarginedUpdateID,
+		},
+		{
+			name:  "coin-margined futures book a REST request published",
+			pair:  coinMarginedPair,
+			asset: asset.CoinMarginedFutures,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName, Pair: coinMarginedPair, Asset: asset.CoinMarginedFutures, LastUpdated: time.Now(), LastUpdateID: coinMarginedUpdateID}).Process(), "Process must not error")
+			},
+			want: coinMarginedUpdateID,
+		},
+		{
+			name:  "invalidated book",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+				require.NoError(t, o.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
+			},
+			wantErrs: []error{orderbook.ErrOrderbookInvalid, errOrderbookInvalidated},
+		},
+		{
+			name:  "book invalidated by the websocket shutting down",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+				o.InvalidateWebsocketOrderbooks()
+			},
+			wantErrs: []error{orderbook.ErrOrderbookInvalid, errWebsocketShutdown},
+		},
+		{
+			name:  "book an update failed to apply to",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+				require.ErrorIs(t, o.Update(t.Context(), &orderbook.Update{Pair: pair, Asset: asset.Spot, UpdateID: 1337}), orderbook.ErrEmptyUpdate, "Update must reject an update without levels")
+			},
+			wantErrs: []error{orderbook.ErrOrderbookInvalid, orderbook.ErrEmptyUpdate},
+		},
+		{
+			name:  "book of another asset",
+			asset: asset.Margin,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, o.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: o.exchangeName, Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}), "LoadSnapshot must not error")
+			},
+			wantErrs: []error{orderbook.ErrOrderbookNotFound},
+		},
+		{
+			name:  "book of another exchange",
+			asset: asset.Spot,
+			publish: func(t *testing.T, o *Orderbook) {
+				t.Helper()
+				require.NoError(t, (&orderbook.Book{Exchange: o.exchangeName + "Other", Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 1336}).Process(), "Process must not error")
+			},
+			wantErrs: []error{orderbook.ErrOrderbookNotFound},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newTestParams().Orderbook
+			o.exchangeName = uniqueTestExchange(t)
+			if tc.publish != nil {
+				tc.publish(t, o)
+			}
+			got, err := o.publishedUpdateID(cmp.Or(tc.pair, pair), tc.asset)
+			for _, wantErr := range tc.wantErrs {
+				assert.ErrorIs(t, err, wantErr, "publishedUpdateID should return the reason no update ID is published")
+			}
+			if tc.wantErrs == nil {
+				assert.NoError(t, err, "publishedUpdateID should not error")
+			}
+			assert.Equal(t, tc.want, got, "publishedUpdateID should return the published book's update ID")
+		})
+	}
 }
 
 func TestOrderbookLastUpdateID(t *testing.T) {

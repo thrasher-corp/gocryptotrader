@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -21,44 +22,43 @@ import (
 func TestPoolBudgets(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
-		name        string
-		pool        rateLimitPool
-		interval    time.Duration
-		limit       int
-		perEndpoint bool
+		name     string
+		pool     rateLimitPool
+		interval time.Duration
+		limit    int
 	}{
-		{"spot IP", spotIPPool, time.Minute, 5400, false},
-		{"spot cancel", spotCancelPool, time.Minute, 600, false},
-		{"spot order", spotOrderPool, 10 * time.Second, 100, false},
-		{"SAPI IP", sapiIPPool, time.Minute, 12000, true},
-		{"SAPI UID", sapiUIDPool, time.Minute, 180000, true},
-		{"derivatives IP", derivativesIPPool, time.Minute, 1800, false},
-		{"derivatives cancel", derivativesCancelPool, time.Minute, 450, false},
-		{"derivatives heartbeat", derivativesHeartbeatPool, time.Minute, 150, false},
-		{"derivatives order", derivativesOrderPool, time.Minute, 1200, false},
-		{"futures data", futuresDataPool, 5 * time.Minute, 1000, false},
-		{"USDⓈ-M funding", usdtMarginedFuturesFundingPool, 5 * time.Minute, 500, false},
-		{"options IP", optionsIPPool, time.Minute, 240, false},
-		{"options cancel", optionsCancelPool, time.Minute, 100, false},
-		{"options heartbeat", optionsHeartbeatPool, time.Minute, 60, false},
-		{"options order", optionsOrderPool, time.Minute, 100, false},
-		{"portfolio margin IP", portfolioMarginIPPool, time.Minute, 6000, false},
-		{"portfolio margin order", portfolioMarginOrderPool, time.Minute, 1200, false},
-		{"margin max leverage", marginMaxLeveragePool, time.Minute, 1, false},
-		{"withdrawal history", withdrawalHistoryPool, time.Second, 10, false},
-		{"sub-account futures transfer", subAccountFuturesTransferPool, time.Minute, 2000, false},
-		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, 10 * time.Minute, 2, false},
-		{"auto-invest plan creation", autoInvestPlanCreationPool, 3 * time.Second, 1, false},
-		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, 3 * time.Second, 1, false},
-		{"auto-invest plan status", autoInvestPlanStatusPool, 3 * time.Second, 1, false},
-		{"auto-invest plan list", autoInvestPlanListPool, 3 * time.Second, 1, false},
-		{"auto-invest one-time transaction", autoInvestOneTimeTransactionPool, 3 * time.Second, 1, false},
-		{"flexible loan LTV adjustment history", flexibleLoanLTVAdjustmentHistoryPool, time.Second, 5, false},
-		{"VIP loan application status", vipLoanApplicationStatusPool, time.Second, 1, false},
-		{"broker API key creation", brokerCreateAPIKeyPool, time.Second, 1, false},
-		{"broker API key deletion", brokerDeleteAPIKeyPool, time.Second, 1, false},
-		{"broker futures transfer", brokerFuturesTransferPool, time.Minute, 5000, false},
-		{"portfolio margin BNB transfer", portfolioMarginBNBTransferPool, 10 * time.Minute, 10, false},
+		{"spot IP", spotIPPool, time.Minute, 5400},
+		{"spot cancel", spotCancelPool, time.Minute, 600},
+		{"spot order", spotOrderPool, 10 * time.Second, 100},
+		{"SAPI IP", sapiIPPool, time.Minute, 12000},
+		{"SAPI UID", sapiUIDPool, time.Minute, 180000},
+		{"derivatives IP", derivativesIPPool, time.Minute, 1800},
+		{"derivatives cancel", derivativesCancelPool, time.Minute, 450},
+		{"derivatives heartbeat", derivativesHeartbeatPool, time.Minute, 150},
+		{"derivatives order", derivativesOrderPool, time.Minute, 1200},
+		{"futures data", futuresDataPool, 5 * time.Minute, 1000},
+		{"USDⓈ-M funding", usdtMarginedFuturesFundingPool, 5 * time.Minute, 500},
+		{"options IP", optionsIPPool, time.Minute, 240},
+		{"options cancel", optionsCancelPool, time.Minute, 100},
+		{"options heartbeat", optionsHeartbeatPool, time.Minute, 60},
+		{"options order", optionsOrderPool, time.Minute, 100},
+		{"portfolio margin IP", portfolioMarginIPPool, time.Minute, 6000},
+		{"portfolio margin order", portfolioMarginOrderPool, time.Minute, 1200},
+		{"margin max leverage", marginMaxLeveragePool, time.Minute, 1},
+		{"withdrawal history", withdrawalHistoryPool, time.Second, 10},
+		{"sub-account futures transfer", subAccountFuturesTransferPool, time.Minute, 2000},
+		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, 10 * time.Minute, 2},
+		{"auto-invest plan creation", autoInvestPlanCreationPool, 3 * time.Second, 1},
+		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, 3 * time.Second, 1},
+		{"auto-invest plan status", autoInvestPlanStatusPool, 3 * time.Second, 1},
+		{"auto-invest plan list", autoInvestPlanListPool, 3 * time.Second, 1},
+		{"auto-invest one-time transaction", autoInvestOneTimeTransactionPool, 3 * time.Second, 1},
+		{"flexible loan LTV adjustment history", flexibleLoanLTVAdjustmentHistoryPool, time.Second, 5},
+		{"VIP loan application status", vipLoanApplicationStatusPool, time.Second, 1},
+		{"broker API key creation", brokerCreateAPIKeyPool, time.Second, 1},
+		{"broker API key deletion", brokerDeleteAPIKeyPool, time.Second, 1},
+		{"broker futures transfer", brokerFuturesTransferPool, time.Minute, 5000},
+		{"portfolio margin BNB transfer", portfolioMarginBNBTransferPool, 10 * time.Minute, 10},
 	}
 	listed := make(map[rateLimitPool]bool, len(rows))
 	// Each case marks its pool in listed for the check after the loop, so they run in order before it
@@ -66,7 +66,6 @@ func TestPoolBudgets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			listed[tc.pool] = true
 			assert.Equalf(t, rateLimitBudget{tc.interval, tc.limit}, poolBudgets[tc.pool], "pool %d should have its documented budget", tc.pool)
-			assert.Equalf(t, tc.perEndpoint, tc.pool.perEndpoint(), "pool %d should only budget endpoints separately where Binance does", tc.pool)
 		})
 	}
 	for pool := spotIPPool; pool <= portfolioMarginBNBTransferPool; pool++ {
@@ -587,6 +586,122 @@ func TestGetRateLimits(t *testing.T) {
 	assert.Equal(t, len(names), len(definitions), "GetRateLimits should define every endpoint limit and nothing else")
 }
 
+func TestRateLimitPoolPerEndpoint(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name        string
+		pool        rateLimitPool
+		perEndpoint bool
+	}{
+		{"spot IP", spotIPPool, false},
+		{"spot cancel", spotCancelPool, false},
+		{"spot order", spotOrderPool, false},
+		{"SAPI IP", sapiIPPool, true},
+		{"SAPI UID", sapiUIDPool, true},
+		{"derivatives IP", derivativesIPPool, false},
+		{"derivatives cancel", derivativesCancelPool, false},
+		{"derivatives heartbeat", derivativesHeartbeatPool, false},
+		{"derivatives order", derivativesOrderPool, false},
+		{"futures data", futuresDataPool, false},
+		{"USDⓈ-M funding", usdtMarginedFuturesFundingPool, false},
+		{"options IP", optionsIPPool, false},
+		{"options cancel", optionsCancelPool, false},
+		{"options heartbeat", optionsHeartbeatPool, false},
+		{"options order", optionsOrderPool, false},
+		{"portfolio margin IP", portfolioMarginIPPool, false},
+		{"portfolio margin order", portfolioMarginOrderPool, false},
+		{"margin max leverage", marginMaxLeveragePool, false},
+		{"withdrawal history", withdrawalHistoryPool, false},
+		{"sub-account futures transfer", subAccountFuturesTransferPool, false},
+		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, false},
+		{"auto-invest plan creation", autoInvestPlanCreationPool, false},
+		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, false},
+		{"auto-invest plan status", autoInvestPlanStatusPool, false},
+		{"auto-invest plan list", autoInvestPlanListPool, false},
+		{"auto-invest one-time transaction", autoInvestOneTimeTransactionPool, false},
+		{"flexible loan LTV adjustment history", flexibleLoanLTVAdjustmentHistoryPool, false},
+		{"VIP loan application status", vipLoanApplicationStatusPool, false},
+		{"broker API key creation", brokerCreateAPIKeyPool, false},
+		{"broker API key deletion", brokerDeleteAPIKeyPool, false},
+		{"broker futures transfer", brokerFuturesTransferPool, false},
+		{"portfolio margin BNB transfer", portfolioMarginBNBTransferPool, false},
+	}
+	listed := make(map[rateLimitPool]bool, len(rows))
+	for _, tc := range rows {
+		listed[tc.pool] = true
+	}
+	for pool := spotIPPool; pool <= portfolioMarginBNBTransferPool; pool++ {
+		assert.Truef(t, listed[pool], "pool %d should have a row", pool)
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.perEndpoint, tc.pool.perEndpoint(), "the %s pool should only budget its endpoints apart where Binance does", tc.name)
+		})
+	}
+}
+
+func TestNewPoolLimiter(t *testing.T) {
+	t.Parallel()
+	// A cancel or heartbeat pool sends its burst at once and refills the rest of its budget evenly over its interval;
+	// every other pool refills its whole budget evenly with a burst of one
+	rows := []struct {
+		name   string
+		pool   rateLimitPool
+		refill rate.Limit
+		burst  int
+	}{
+		{"spot IP", spotIPPool, 5400.0 / 60, 1},
+		{"spot cancel", spotCancelPool, (600.0 - 100) / 60, 100},
+		{"spot order", spotOrderPool, 100.0 / 10, 1},
+		{"SAPI IP", sapiIPPool, 12000.0 / 60, 1},
+		{"SAPI UID", sapiUIDPool, 180000.0 / 60, 1},
+		{"derivatives IP", derivativesIPPool, 1800.0 / 60, 1},
+		{"derivatives cancel", derivativesCancelPool, (450.0 - 200) / 60, 200},
+		{"derivatives heartbeat", derivativesHeartbeatPool, (150.0 - 50) / 60, 50},
+		{"derivatives order", derivativesOrderPool, 1200.0 / 60, 1},
+		{"futures data", futuresDataPool, 1000.0 / 300, 1},
+		{"USDⓈ-M funding", usdtMarginedFuturesFundingPool, 500.0 / 300, 1},
+		{"options IP", optionsIPPool, 240.0 / 60, 1},
+		{"options cancel", optionsCancelPool, (100.0 - 50) / 60, 50},
+		{"options heartbeat", optionsHeartbeatPool, (60.0 - 20) / 60, 20},
+		{"options order", optionsOrderPool, 100.0 / 60, 1},
+		{"portfolio margin IP", portfolioMarginIPPool, 6000.0 / 60, 1},
+		{"portfolio margin order", portfolioMarginOrderPool, 1200.0 / 60, 1},
+		{"margin max leverage", marginMaxLeveragePool, 1.0 / 60, 1},
+		{"withdrawal history", withdrawalHistoryPool, 10.0 / 1, 1},
+		{"sub-account futures transfer", subAccountFuturesTransferPool, 2000.0 / 60, 1},
+		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, 2.0 / 600, 1},
+		{"auto-invest plan creation", autoInvestPlanCreationPool, 1.0 / 3, 1},
+		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, 1.0 / 3, 1},
+		{"auto-invest plan status", autoInvestPlanStatusPool, 1.0 / 3, 1},
+		{"auto-invest plan list", autoInvestPlanListPool, 1.0 / 3, 1},
+		{"auto-invest one-time transaction", autoInvestOneTimeTransactionPool, 1.0 / 3, 1},
+		{"flexible loan LTV adjustment history", flexibleLoanLTVAdjustmentHistoryPool, 5.0 / 1, 1},
+		{"VIP loan application status", vipLoanApplicationStatusPool, 1.0 / 1, 1},
+		{"broker API key creation", brokerCreateAPIKeyPool, 1.0 / 1, 1},
+		{"broker API key deletion", brokerDeleteAPIKeyPool, 1.0 / 1, 1},
+		{"broker futures transfer", brokerFuturesTransferPool, 5000.0 / 60, 1},
+		{"portfolio margin BNB transfer", portfolioMarginBNBTransferPool, 10.0 / 600, 1},
+	}
+	listed := make(map[rateLimitPool]bool, len(rows))
+	for _, tc := range rows {
+		listed[tc.pool] = true
+	}
+	for pool := spotIPPool; pool <= portfolioMarginBNBTransferPool; pool++ {
+		assert.Truef(t, listed[pool], "pool %d should have a row", pool)
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limiter := newPoolLimiter(tc.pool)
+			require.NotNil(t, limiter, "newPoolLimiter must return a limiter")
+			assert.InDeltaf(t, float64(tc.refill), float64(limiter.Limit()), 1e-9, "the %s pool should refill at its documented rate", tc.name)
+			assert.Equalf(t, tc.burst, limiter.Burst(), "the %s pool should send its documented burst at once", tc.name)
+		})
+	}
+}
+
 func TestEndpointLimiters(t *testing.T) {
 	t.Parallel()
 	const (
@@ -719,6 +834,93 @@ func TestHeartbeatsDoNotQueueBehindMarketData(t *testing.T) { //nolint:tparallel
 			}
 			assert.Positivef(t, limiters[tc.heartbeats[0]].ReserveN(now, 1).DelayFrom(now), "heartbeat limit %d should be spread out beyond its burst", tc.heartbeats[0])
 			assert.Zerof(t, limiters[tc.cancel].ReserveN(now, 1).DelayFrom(now), "cancellation limit %d should not queue behind heartbeats", tc.cancel)
+		})
+	}
+}
+
+func TestSendOnShare(t *testing.T) {
+	t.Parallel()
+	free := func(*testing.T) *request.RateLimiterWithWeight {
+		return request.GetRateLimiterWithWeight(rate.NewLimiter(rate.Inf, 1), 1)
+	}
+	heldFor := func(d time.Duration) func(*testing.T) *request.RateLimiterWithWeight {
+		return func(t *testing.T) *request.RateLimiterWithWeight {
+			t.Helper()
+			limiter := request.NewRateLimitWithWeight(d, 1, 1)
+			require.NoError(t, limiter.RateLimit(t.Context()), "RateLimit must take the limiter's only token")
+			return limiter
+		}
+	}
+	neverRefilled := func(*testing.T) *request.RateLimiterWithWeight {
+		return request.GetRateLimiterWithWeight(rate.NewLimiter(0, 0), 1)
+	}
+	refusal := &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}
+	type attempt struct {
+		limit       request.EndpointLimit
+		waitAllowed bool
+	}
+	// Each caller's share and overflow, so that the attempts show sendOnShare uses the limits it is given
+	for _, caller := range []struct {
+		name            string
+		share, overflow request.EndpointLimit
+	}{
+		{"USDⓈ-M auto-cancel countdown", usdtMarginedFuturesCountdownCancelRate, usdtMarginedFuturesHeartbeatOverflowRate},
+		{"COIN-M auto-cancel countdown", coinMarginedFuturesCountdownCancelRate, coinMarginedFuturesHeartbeatOverflowRate},
+		{"options auto-cancel heartbeat", optionsAutoCancelAllOpenOrdersHeartbeatRate, optionsHeartbeatOverflowRate},
+		{"options auto-cancel countdown", optionsAutoCancelAllOpenOrdersConfigRate, optionsDefaultRate},
+		{"USDⓈ-M position mode", usdtMarginedFuturesPositionModeLookupRate, usdtMarginedFuturesPositionModeRate},
+		{"spot cancel-all listing", spotCancelAllListingRate, spotOpenOrdersAllRate},
+		{"USDⓈ-M cancel-all order listing", usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesGetAllOpenOrdersRate},
+		{"USDⓈ-M cancel-all algo order listing", usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesOpenAlgoOrdersAllRate},
+		{"COIN-M cancel-all order listing", coinMarginedFuturesCancelAllListingRate, coinMarginedFuturesGetAllOpenOrdersRate},
+		{"COIN-M cancel-all algo order listing", coinMarginedFuturesCancelAllListingRate, coinMarginedFuturesOpenAlgoOrdersAllRate},
+		{"options cancel-all listing", optionsCancelAllListingRate, optionsAllQueryOpenOrdersRate},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			t.Parallel()
+			share, overflow := caller.share, caller.overflow
+			for _, tc := range []struct {
+				name            string
+				share, overflow func(*testing.T) *request.RateLimiterWithWeight
+				reply           error
+				attempts        []attempt
+				err             error
+			}{
+				{"share admits the request at once", free, heldFor(time.Hour), nil, []attempt{{share, false}}, nil},
+				{"timeout on the share", free, heldFor(time.Hour), context.DeadlineExceeded, []attempt{{share, false}}, context.DeadlineExceeded},
+				{"refusal on the share", free, heldFor(time.Hour), refusal, []attempt{{share, false}}, refusal},
+				{"overflow admits the request sooner", heldFor(time.Hour), free, nil, []attempt{{share, false}, {overflow, true}}, nil},
+				{"refusal on the overflow", heldFor(time.Hour), free, refusal, []attempt{{share, false}, {overflow, true}}, refusal},
+				// The minute exceeds the deadline, so the wait on the pool held for it fails at once
+				{"held overflow admits the request sooner", heldFor(time.Hour), heldFor(time.Minute), nil, []attempt{{share, false}, {overflow, true}}, context.DeadlineExceeded},
+				{"held overflow admits the request less than a second sooner", heldFor(55900 * time.Millisecond), heldFor(55600 * time.Millisecond), nil, []attempt{{share, false}, {overflow, true}}, context.DeadlineExceeded},
+				{"share admits the request sooner", heldFor(time.Minute), heldFor(time.Hour), nil, []attempt{{share, false}, {share, true}}, context.DeadlineExceeded},
+				{"share and overflow admit the request equally late", neverRefilled, neverRefilled, nil, []attempt{{share, false}, {share, true}}, context.DeadlineExceeded},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					r, err := request.New(t.Name(), new(http.Client), request.WithLimiter(request.RateLimitDefinitions{share: tc.share(t), overflow: tc.overflow(t)}))
+					require.NoError(t, err, "request.New must not error")
+					ex := new(Exchange)
+					require.NoError(t, ex.SetRequester(r), "SetRequester must not error")
+					// A limiter held beyond the deadline refuses at once: for a delay where none is allowed, and otherwise for the
+					// deadline, so it tells the attempts apart without reserving anything
+					probe := heldFor(time.Hour)(t)
+					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+					defer cancel()
+					var attempts []attempt
+					err = ex.sendOnShare(ctx, share, overflow, func(ctx context.Context, f request.EndpointLimit) error {
+						delayRefused := errors.Is(probe.RateLimit(ctx), request.ErrDelayNotAllowed)
+						attempts = append(attempts, attempt{f, !delayRefused})
+						if err := ex.Requester.InitiateRateLimit(ctx, f); err != nil {
+							return err
+						}
+						return tc.reply
+					})
+					assert.ErrorIs(t, err, tc.err, "sendOnShare should return the outcome of its last attempt")
+					assert.Equal(t, tc.attempts, attempts, "sendOnShare should try the share without waiting, then wait on whichever pool admits the request sooner")
+				})
+			}
 		})
 	}
 }

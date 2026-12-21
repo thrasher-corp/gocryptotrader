@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -120,6 +121,37 @@ func TestFlexibleLoanAdjustLTVResponseUnmarshalJSON(t *testing.T) {
 			assert.Equal(t, tc.exp, got.AdjustmentAmount, "Unmarshal should take the amount from the field the reply sends")
 		})
 	}
+}
+
+func TestSentNumberUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		initial sentNumber
+		data    string
+		exp     sentNumber
+	}{
+		{"quoted number", sentNumber{}, `"1.5"`, sentNumber{value: 1.5, sent: true}},
+		{"bare number", sentNumber{}, `7.5`, sentNumber{value: 7.5, sent: true}},
+		{"negative number", sentNumber{}, `"-0.25"`, sentNumber{value: -0.25, sent: true}},
+		{"an amount below a cent", sentNumber{}, `"0.005"`, sentNumber{value: 0.005, sent: true}},
+		{"a bare amount below a cent", sentNumber{}, `0.005`, sentNumber{value: 0.005, sent: true}},
+		{"zero", sentNumber{}, `"0"`, sentNumber{sent: true}},
+		{"null into a reused value", sentNumber{value: 3.5}, `null`, sentNumber{sent: true}},
+		{"empty string into a reused value", sentNumber{value: 3.5}, `""`, sentNumber{sent: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tc.initial
+			require.NoError(t, got.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, got, "UnmarshalJSON should decode the number and record that it was sent")
+		})
+	}
+	t.Run("non-finite number", func(t *testing.T) {
+		t.Parallel()
+		var got sentNumber
+		assert.ErrorIs(t, got.UnmarshalJSON([]byte(`"NaN"`)), types.ErrNonFiniteNumber, "UnmarshalJSON should return the number's error")
+	})
 }
 
 func TestFlexibleLoanBorrow(t *testing.T) {
@@ -413,4 +445,40 @@ func TestFlexibleLoanRepayHistory(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "FlexibleLoanRepayHistory should return a result")
+}
+
+func TestFlexibleLoanHistoryParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *FlexibleLoanHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "start after end", req: &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+		{name: "no filter", req: &FlexibleLoanHistoryRequest{}, exp: url.Values{}},
+		{
+			name: "every parameter",
+			req:  &FlexibleLoanHistoryRequest{LoanCoin: currency.USDT, CollateralCoin: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100},
+			exp:  url.Values{"loanCoin": {"USDT"}, "collateralCoin": {"BTC"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "current": {"1"}, "limit": {"100"}},
+		},
+		{name: "lower-case coins", req: &FlexibleLoanHistoryRequest{LoanCoin: currency.NewCode("atom"), CollateralCoin: currency.NewCode("usdc")}, exp: url.Values{"loanCoin": {"ATOM"}, "collateralCoin": {"USDC"}}},
+		{name: "start time alone", req: &FlexibleLoanHistoryRequest{StartTime: startTime}, exp: url.Values{"startTime": {"1744103854944"}}},
+		{name: "end time alone", req: &FlexibleLoanHistoryRequest{EndTime: endTime}, exp: url.Values{"endTime": {"1744190254944"}}},
+		{name: "loan coin alone", req: &FlexibleLoanHistoryRequest{LoanCoin: currency.USDT}, exp: url.Values{"loanCoin": {"USDT"}}},
+		{name: "collateral coin alone", req: &FlexibleLoanHistoryRequest{CollateralCoin: currency.BTC}, exp: url.Values{"collateralCoin": {"BTC"}}},
+		{name: "page alone", req: &FlexibleLoanHistoryRequest{Current: 2}, exp: url.Values{"current": {"2"}}},
+		{name: "limit alone", req: &FlexibleLoanHistoryRequest{Limit: 50}, exp: url.Values{"limit": {"50"}}},
+		{name: "limit of one", req: &FlexibleLoanHistoryRequest{Limit: 1}, exp: url.Values{"limit": {"1"}}},
+		{name: "page 256 with a limit of one", req: &FlexibleLoanHistoryRequest{Current: 256, Limit: 1}, exp: url.Values{"current": {"256"}, "limit": {"1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := flexibleLoanHistoryParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "flexibleLoanHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "flexibleLoanHistoryParams should return the expected parameters")
+		})
+	}
 }

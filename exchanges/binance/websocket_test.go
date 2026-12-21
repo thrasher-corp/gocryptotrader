@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -68,7 +69,7 @@ func fixtureLines(tb testing.TB, path string) [][]byte {
 
 // newTestExchange returns an exchange set up from the test configuration under the test's name, so stores it writes
 // do not collide with other tests'. In mock tests its REST requests go to the shared mock server and it signs with the
-// placeholder credentials
+// placeholder credentials; in live tests it uses the testnets when useTestNet is set, as the shared exchange does
 func newTestExchange(tb testing.TB) *Exchange {
 	tb.Helper()
 	ex := new(Exchange)
@@ -79,7 +80,12 @@ func newTestExchange(tb testing.TB) *Exchange {
 		ex.API.AuthenticatedSupport = true
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-	} else if apiCredentials.Key != "" && apiCredentials.Secret != "" {
+		return ex
+	}
+	if useTestNet {
+		require.NoError(tb, setTestnetURLs(ex), "setTestnetURLs must not error")
+	}
+	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
 		ex.API.AuthenticatedSupport = true
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(apiCredentials)
@@ -454,6 +460,101 @@ func TestStreamPayloads(t *testing.T) { //nolint:tparallel // the frames decode 
 	}
 }
 
+func TestSpotStreamConnectionSetup(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	setup := ex.spotStreamConnectionSetup(&config.Exchange{WebsocketResponseCheckTimeout: 3 * time.Second, WebsocketResponseMaxLimit: 7 * time.Second})
+	require.NotNil(t, setup, "spotStreamConnectionSetup must return a setup")
+	for _, f := range []struct {
+		field    string
+		got, exp any
+	}{
+		{"Connector", setup.Connector, ex.WebsocketConnect},
+		{"Subscriber", setup.Subscriber, ex.Subscribe},
+		{"Unsubscriber", setup.Unsubscriber, ex.Unsubscribe},
+		{"Handler", setup.Handler, ex.wsHandleData},
+		{"GenerateSubscriptions", setup.GenerateSubscriptions, ex.generateSubscriptions},
+	} {
+		assert.Equalf(t, reflect.ValueOf(f.exp).Pointer(), reflect.ValueOf(f.got).Pointer(), "spotStreamConnectionSetup should set %s to the spot streams' method", f.field)
+	}
+	setup.Connector, setup.Subscriber, setup.Unsubscriber, setup.Handler, setup.GenerateSubscriptions = nil, nil, nil, nil, nil
+	assert.Equal(t, &websocket.ConnectionSetup{
+		URL:                  binanceDefaultWebsocketURL,
+		ResponseCheckTimeout: 3 * time.Second,
+		ResponseMaxLimit:     7 * time.Second,
+		RateLimit:            request.NewWeightedRateLimitByDuration(250 * time.Millisecond),
+		MessageFilter:        asset.Spot,
+	}, setup, "spotStreamConnectionSetup should set up the spot streams with the configured response limits")
+}
+
+// dialRecordingConnection records how a connector dials it and sets up its ping handler, in place of connecting, and
+// fails the dial with dialErr when that is set
+type dialRecordingConnection struct {
+	websocket.Connection
+	dialErr     error
+	dialer      *gws.Dialer
+	header      http.Header
+	params      url.Values
+	pingRate    request.EndpointLimit
+	pingHandler *websocket.PingHandler
+}
+
+func (c *dialRecordingConnection) Dial(_ context.Context, dialer *gws.Dialer, header http.Header, params url.Values) error {
+	c.dialer, c.header, c.params = dialer, header, params
+	return c.dialErr
+}
+
+func (c *dialRecordingConnection) SetupPingHandler(epl request.EndpointLimit, handler websocket.PingHandler) {
+	c.pingRate, c.pingHandler = epl, &handler
+}
+
+func TestWebsocketConnect(t *testing.T) {
+	t.Parallel()
+	t.Run("dials and answers pings", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Config.HTTPTimeout = 7 * time.Second
+		conn := &dialRecordingConnection{}
+		require.NoError(t, ex.WebsocketConnect(t.Context(), conn), "WebsocketConnect must not error")
+		require.NotNil(t, conn.dialer, "WebsocketConnect must dial the connection")
+		assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(conn.dialer.Proxy).Pointer(), "WebsocketConnect should dial through the environment's proxy")
+		dialer := *conn.dialer
+		dialer.Proxy = nil
+		assert.Equal(t, gws.Dialer{HandshakeTimeout: 7 * time.Second}, dialer, "WebsocketConnect should time the handshake out after the configured HTTP timeout")
+		assert.Equal(t, http.Header{}, conn.header, "WebsocketConnect should dial without extra headers")
+		assert.Nil(t, conn.params, "WebsocketConnect should dial without query parameters")
+		assert.Equal(t, wsConnectionMessageRate, conn.pingRate, "WebsocketConnect should rate limit pongs as the connection's messages")
+		assert.Equal(t, &websocket.PingHandler{UseGorillaHandler: true, MessageType: gws.PongMessage, Delay: pingDelay}, conn.pingHandler, "WebsocketConnect should answer the server's pings with pongs")
+	})
+
+	t.Run("dial failure", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := &dialRecordingConnection{dialErr: errTestDial}
+		err := ex.WebsocketConnect(t.Context(), conn)
+		assert.ErrorIs(t, err, errTestDial, "WebsocketConnect should return the dial error")
+		assert.ErrorContains(t, err, ex.Name, "WebsocketConnect should name the exchange in its error")
+		assert.Nil(t, conn.pingHandler, "WebsocketConnect should not set up pings on a connection it could not dial")
+	})
+
+	t.Run("connects the spot streams", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		setup := ex.spotStreamConnectionSetup(ex.Config)
+		setup.SubscriptionsNotRequired = true
+		if mockTests {
+			useMockWebsocket(t, ex, setup, func(testing.TB, []byte, *gws.Conn) error { return nil })
+		} else {
+			useWebsocket(t, ex, setup)
+		}
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		conn, err := ex.Websocket.GetConnection(asset.Spot)
+		require.NoError(t, err, "GetConnection must not error")
+		assert.Equal(t, setup.URL, conn.GetURL(), "WebsocketConnect should connect the spot streams at the setup's URL")
+		assert.True(t, ex.Websocket.IsConnected(), "WebsocketConnect should leave the websocket connected")
+	})
+}
+
 func TestWebsocketHandleData(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
@@ -620,6 +721,201 @@ func TestHandleServerShutdown(t *testing.T) {
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	require.NoError(t, ex.wsHandleData(t.Context(), nil, []byte(`{"stream":"!serverShutdown","data":{"e":"serverShutdown","E":1770123456789}}`)), "wsHandleData must not error for serverShutdown")
 	assert.Eventually(t, func() bool { return !ex.Websocket.IsConnected() }, 30*time.Second, 10*time.Millisecond, "serverShutdown should disconnect, so the connection monitor reconnects")
+}
+
+func TestProcessTrade(t *testing.T) {
+	// Serial: the cases that save trades start the trade package's processor, which is package-level state
+	data := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@trade")
+	undecodable := []byte(`"undecodable"`)
+	// The trade buffer cannot be read, so a trade it refuses shows whether a trade was offered to it
+	zeroQuantity := bytes.Replace(data, []byte(`"q":"0.00011000"`), []byte(`"q":"0.00000000"`), 1)
+	btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", "-")
+	for _, tc := range []struct {
+		name                     string
+		tradeFeed, saveTradeData bool
+		data                     []byte
+		err                      error
+		decodeErr                bool
+		errText                  string
+		relayed                  *trade.Data // the relayed trade without its exchange name, or nil for none
+	}{
+		{
+			name: "buyer is the maker", tradeFeed: true, data: data,
+			relayed: &trade.Data{TID: "6739446511", CurrencyPair: btcusdt, AssetType: asset.Spot, Side: order.Sell, Price: 86104.02, Amount: 0.00011, Timestamp: time.UnixMilli(1791284980614)},
+		},
+		{
+			name: "seller is the maker", tradeFeed: true, data: bytes.Replace(data, []byte(`"m":true`), []byte(`"m":false`), 1),
+			relayed: &trade.Data{TID: "6739446511", CurrencyPair: btcusdt, AssetType: asset.Spot, Side: order.Buy, Price: 86104.02, Amount: 0.00011, Timestamp: time.UnixMilli(1791284980614)},
+		},
+		{name: "trade feed and saving off", data: undecodable},
+		{name: "undecodable", tradeFeed: true, data: undecodable, decodeErr: true},
+		{name: "undecodable while saving trades", saveTradeData: true, data: undecodable, decodeErr: true},
+		{name: "saves trades with saving on", saveTradeData: true, data: zeroQuantity, errText: "received invalid trade data"},
+		{
+			name: "does not save trades with saving off", tradeFeed: true, data: zeroQuantity,
+			relayed: &trade.Data{TID: "6739446511", CurrencyPair: btcusdt, AssetType: asset.Spot, Side: order.Sell, Price: 86104.02, Timestamp: time.UnixMilli(1791284980614)},
+		},
+		{
+			name: "relays and saves trades with the trade feed and saving on", tradeFeed: true, saveTradeData: true, data: zeroQuantity, errText: "received invalid trade data",
+			relayed: &trade.Data{TID: "6739446511", CurrencyPair: btcusdt, AssetType: asset.Spot, Side: order.Sell, Price: 86104.02, Timestamp: time.UnixMilli(1791284980614)},
+		},
+		{name: "unknown symbol", tradeFeed: true, data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("MOONUSDT")), err: currency.ErrPairNotFound},
+		{name: "disabled pair", tradeFeed: true, data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("ETHUSDT"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newTestExchange(t)
+			ex.Features.Enabled.TradeFeed, ex.Features.Enabled.SaveTradeData = tc.tradeFeed, tc.saveTradeData
+			ex.Websocket.Trade.Setup(tc.tradeFeed, ex.Websocket.DataHandler)
+			err := ex.processTrade(tc.data)
+			switch {
+			case tc.decodeErr:
+				assert.Error(t, err, "processTrade should reject an undecodable payload")
+			case tc.errText != "":
+				assert.ErrorContains(t, err, tc.errText, "processTrade should offer the trade to the trade buffer, which refuses it")
+			default:
+				assert.ErrorIs(t, err, tc.err, "processTrade should return the expected error")
+			}
+			var exp []any
+			if tc.relayed != nil {
+				relayed := *tc.relayed
+				relayed.Exchange = ex.Name
+				exp = []any{[]trade.Data{relayed}}
+			}
+			assert.Equal(t, exp, relayedPayloads(ex), "processTrade should relay an enabled pair's trade with the trade feed on")
+		})
+	}
+}
+
+// processTickerRuns numbers TestProcessTicker's cases across repeated runs, so that each case stores its ticker under a
+// name no earlier run has used
+var processTickerRuns atomic.Uint64
+
+func TestProcessTicker(t *testing.T) {
+	t.Parallel()
+	data := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@ticker")
+	btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", "-")
+	stored := &ticker.Price{
+		Last:                       86104.02,
+		LastSize:                   0.00011,
+		VolumeWeightedAveragePrice: 85748.34072691,
+		High:                       86725.12,
+		Low:                        84972.01,
+		Bid:                        86104.01,
+		BidSize:                    7.31683,
+		Ask:                        86104.02,
+		AskSize:                    5.55365,
+		BaseVolume:                 13625.56497,
+		QuoteVolume:                1168369587.644197,
+		Open:                       85948,
+		PercentChange24Hour:        0.182,
+		Close:                      85948,
+		Pair:                       btcusdt,
+		AssetType:                  asset.Spot,
+		LastUpdated:                time.UnixMilli(1791284981016),
+	}
+	// The fixture's last price equals its ask and its open its previous close, which would hide either taking the other's
+	// value
+	distinct := bytes.Replace(data, []byte(`"c":"86104.02000000"`), []byte(`"c":"86103.99000000"`), 1)
+	distinct = bytes.Replace(distinct, []byte(`"x":"85948.00000000"`), []byte(`"x":"85939.00000000"`), 1)
+	distinctStored := *stored
+	distinctStored.Last, distinctStored.Close = 86103.99, 85939
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		pair      currency.Pair // the payload's pair, whose stored ticker is checked
+		err       error
+		decodeErr bool
+		earlier   *ticker.Price // a ticker stored before the payload, without its exchange name
+		stored    *ticker.Price // the stored and relayed ticker without its exchange name, or nil for none
+	}{
+		{name: "stores and relays the ticker", data: data, pair: btcusdt, stored: stored},
+		{
+			name: "replaces the stored ticker", data: data, pair: btcusdt, stored: stored,
+			earlier: &ticker.Price{Last: 86000, Bid: 85999.99, Ask: 86000.01, Pair: btcusdt, AssetType: asset.Spot, LastUpdated: time.UnixMilli(1791284980000)},
+		},
+		{name: "last price apart from the ask and open apart from the previous close", data: distinct, pair: btcusdt, stored: &distinctStored},
+		{name: "locked book", data: bytes.Replace(data, []byte(`"b":"86104.01000000"`), []byte(`"b":"86104.02000000"`), 1), pair: btcusdt, err: ticker.ErrBidEqualsAsk},
+		{name: "undecodable", data: []byte(`"undecodable"`), pair: btcusdt, decodeErr: true},
+		{name: "unknown symbol", data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("MOONUSDT")), pair: currency.NewPairWithDelimiter("MOON", "USDT", "-"), err: currency.ErrPairNotFound},
+		{name: "disabled pair", data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("ETHUSDT")), pair: currency.NewPairWithDelimiter("ETH", "USDT", "-")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Name += " " + strconv.FormatUint(processTickerRuns.Add(1), 10)
+			if tc.earlier != nil {
+				earlier := *tc.earlier
+				earlier.ExchangeName = ex.Name
+				require.NoError(t, ticker.ProcessTicker(&earlier), "ProcessTicker must store the earlier ticker")
+			}
+			err := ex.processTicker(t.Context(), tc.data)
+			if tc.decodeErr {
+				assert.Error(t, err, "processTicker should reject an undecodable payload")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processTicker should return the expected error")
+			}
+			stored, err := ticker.GetTicker(ex.Name, tc.pair, asset.Spot)
+			if tc.stored == nil {
+				assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "processTicker should store no ticker")
+				assert.Empty(t, relayedPayloads(ex), "processTicker should relay no ticker it has not stored")
+				return
+			}
+			require.NoError(t, err, "processTicker must store the ticker")
+			exp := *tc.stored
+			exp.ExchangeName = ex.Name
+			assert.Equal(t, &exp, stored, "processTicker should store every field of the payload")
+			assert.Equal(t, []any{&exp}, relayedPayloads(ex), "processTicker should relay the stored ticker")
+		})
+	}
+}
+
+func TestProcessKline(t *testing.T) {
+	t.Parallel()
+	open := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@kline_1m")
+	closed := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@kline_1s")
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		err       error
+		decodeErr bool
+		interval  kline.Interval
+		candle    *kline.Candle // the relayed candle, or nil for none
+	}{
+		{
+			name: "open candle", data: open, interval: kline.OneMin,
+			candle: &kline.Candle{Time: time.UnixMilli(1791284940000), Open: 86118.01, High: 86118.01, Low: 86104.01, Close: 86104.02, Volume: 4.97348, ValidationIssues: kline.PartialCandle},
+		},
+		{
+			name: "closed candle", data: closed, interval: kline.ThousandMilliseconds,
+			candle: &kline.Candle{Time: time.UnixMilli(1791284980000), Open: 86104.01, High: 86104.03, Low: 86104, Close: 86104.02, Volume: 0.00835},
+		},
+		{name: "unknown interval", data: bytes.Replace(open, []byte(`"i":"1m"`), []byte(`"i":"2m"`), 1), err: kline.ErrInvalidInterval},
+		{name: "undecodable", data: []byte(`"undecodable"`), decodeErr: true},
+		{name: "unknown symbol", data: bytes.ReplaceAll(open, []byte("BTCUSDT"), []byte("MOONUSDT")), err: currency.ErrPairNotFound},
+		{name: "disabled pair", data: bytes.ReplaceAll(open, []byte("BTCUSDT"), []byte("ETHUSDT"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			err := ex.processKline(t.Context(), tc.data)
+			if tc.decodeErr {
+				assert.Error(t, err, "processKline should reject an undecodable payload")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processKline should return the expected error")
+			}
+			var exp []any
+			if tc.candle != nil {
+				exp = []any{kline.Item{
+					Exchange: ex.Name,
+					Pair:     currency.NewPairWithDelimiter("BTC", "USDT", "-"),
+					Asset:    asset.Spot,
+					Interval: tc.interval,
+					Candles:  []kline.Candle{*tc.candle},
+				}}
+			}
+			assert.Equal(t, exp, relayedPayloads(ex), "processKline should relay an enabled pair's candle")
+		})
+	}
 }
 
 func TestProcessOrderbookUpdate(t *testing.T) {
@@ -1320,6 +1616,142 @@ func TestSpotOrderbookSyncAfterReconnect(t *testing.T) {
 	requireBooksFollow(t, ex, pairs, reconnected)
 	for p, fetches := range srv.snapshotFetches(pairs) {
 		assert.Equalf(t, 2, fetches, "%s should synchronise again from one new snapshot after the outdated one", p)
+	}
+}
+
+func TestProcessPartialDepth(t *testing.T) {
+	t.Parallel()
+	depth5 := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@depth5")
+	depth10 := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@depth10@100ms")
+	zeroPrice := bytes.Replace(depth5, []byte(`["86104.00000000","0.02991000"]`), []byte(`["0.00000000","0.02991000"]`), 1)
+	sixLevels := []byte(strings.NewReplacer(
+		`["86104.00000000","0.02997000"]]`, `["86104.00000000","0.02997000"],["86103.99000000","0.10000000"],["86103.98000000","0.20000000"],["86103.97000000","0.30000000"],["86103.96000000","0.40000000"]]`,
+		`["86104.03000000","0.00072000"]]`, `["86104.03000000","0.00072000"],["86104.04000000","0.10000000"],["86104.05000000","0.20000000"],["86104.06000000","0.30000000"],["86104.07000000","0.40000000"]]`,
+	).Replace(string(depth10)))
+	btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", "-")
+	for _, tc := range []struct {
+		name               string
+		symbol             string
+		data               []byte
+		pair               currency.Pair // the symbol's pair, whose stored book is checked
+		bypassVerification bool
+		earlier            *orderbook.Book // a book the websocket loaded before the payload
+		err                error
+		decodeErr          bool
+		exp                *orderbook.Book // the stored book without its exchange, pair, asset and times, or nil for none
+	}{
+		{
+			name: "loads the top levels", symbol: "btcusdt", data: depth5, pair: btcusdt,
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 86104.01, Amount: 7.31683}, {Price: 86104, Amount: 0.02991}},
+				Asks:              orderbook.Levels{{Price: 86104.02, Amount: 5.55365}, {Price: 86104.03, Amount: 0.00072}},
+				LastUpdateID:      101096708675,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "replaces the stored book", symbol: "btcusdt", data: depth10, pair: btcusdt,
+			earlier: &orderbook.Book{
+				Bids:         orderbook.Levels{{Price: 86104.01, Amount: 1}, {Price: 86103.5, Amount: 2}},
+				Asks:         orderbook.Levels{{Price: 86104.02, Amount: 1}, {Price: 86104.5, Amount: 3}},
+				LastUpdateID: 101096708675,
+			},
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 86104.01, Amount: 7.31528}, {Price: 86104, Amount: 0.02997}},
+				Asks:              orderbook.Levels{{Price: 86104.02, Amount: 5.48779}, {Price: 86104.03, Amount: 0.00072}},
+				LastUpdateID:      101096708778,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "loads levels beyond the fifth", symbol: "btcusdt", data: sixLevels, pair: btcusdt,
+			exp: &orderbook.Book{
+				Bids: orderbook.Levels{
+					{Price: 86104.01, Amount: 7.31528},
+					{Price: 86104, Amount: 0.02997},
+					{Price: 86103.99, Amount: 0.1},
+					{Price: 86103.98, Amount: 0.2},
+					{Price: 86103.97, Amount: 0.3},
+					{Price: 86103.96, Amount: 0.4},
+				},
+				Asks: orderbook.Levels{
+					{Price: 86104.02, Amount: 5.48779},
+					{Price: 86104.03, Amount: 0.00072},
+					{Price: 86104.04, Amount: 0.1},
+					{Price: 86104.05, Amount: 0.2},
+					{Price: 86104.06, Amount: 0.3},
+					{Price: 86104.07, Amount: 0.4},
+				},
+				LastUpdateID:      101096708778,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "loads more asks than bids", symbol: "btcusdt", data: bytes.Replace(depth10, []byte(`,["86104.00000000","0.02997000"]`), nil, 1), pair: btcusdt,
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 86104.01, Amount: 7.31528}},
+				Asks:              orderbook.Levels{{Price: 86104.02, Amount: 5.48779}, {Price: 86104.03, Amount: 0.00072}},
+				LastUpdateID:      101096708778,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "loads more bids than asks", symbol: "btcusdt", data: bytes.Replace(depth10, []byte(`,["86104.03000000","0.00072000"]`), nil, 1), pair: btcusdt,
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 86104.01, Amount: 7.31528}, {Price: 86104, Amount: 0.02997}},
+				Asks:              orderbook.Levels{{Price: 86104.02, Amount: 5.48779}},
+				LastUpdateID:      101096708778,
+				ValidateOrderbook: true,
+			},
+		},
+		{name: "zero price", symbol: "btcusdt", data: zeroPrice, pair: btcusdt, err: orderbook.ErrPriceZero},
+		{
+			name: "zero price with verification bypassed", symbol: "btcusdt", data: zeroPrice, pair: btcusdt, bypassVerification: true,
+			exp: &orderbook.Book{
+				Bids:         orderbook.Levels{{Price: 86104.01, Amount: 7.31683}, {Price: 0, Amount: 0.02991}},
+				Asks:         orderbook.Levels{{Price: 86104.02, Amount: 5.55365}, {Price: 86104.03, Amount: 0.00072}},
+				LastUpdateID: 101096708675,
+			},
+		},
+		{name: "undecodable", symbol: "btcusdt", data: []byte(`"undecodable"`), pair: btcusdt, decodeErr: true},
+		{name: "unknown symbol", symbol: "moonusdt", data: depth5, pair: currency.NewPairWithDelimiter("MOON", "USDT", "-"), err: currency.ErrPairNotFound},
+		{name: "disabled pair", symbol: "ethusdt", data: depth5, pair: currency.NewPairWithDelimiter("ETH", "USDT", "-")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.ValidateOrderbook = !tc.bypassVerification
+			if tc.earlier != nil {
+				earlier := *tc.earlier
+				earlier.Exchange, earlier.Pair, earlier.Asset, earlier.LastUpdated, earlier.ValidateOrderbook = ex.Name, tc.pair, asset.Spot, time.Now(), true
+				require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &earlier), "LoadSnapshot must not error")
+				drainRelayed(ex)
+			}
+			before := time.Now()
+			err := ex.processPartialDepth(t.Context(), tc.symbol, tc.data)
+			after := time.Now()
+			if tc.decodeErr {
+				assert.Error(t, err, "processPartialDepth should reject an undecodable payload")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processPartialDepth should return the expected error")
+			}
+			book, err := ex.Websocket.Orderbook.GetOrderbook(tc.pair, asset.Spot)
+			if tc.exp == nil {
+				assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "processPartialDepth should store no book")
+				assert.Empty(t, ex.Websocket.DataHandler.C, "processPartialDepth should relay nothing")
+				return
+			}
+			require.NoError(t, err, "processPartialDepth must store the book")
+			books, others := relayedBooks(t, ex)
+			assert.Empty(t, others, "processPartialDepth should relay nothing but the book")
+			assert.Equal(t, []*orderbook.Book{book}, books, "processPartialDepth should relay the stored book once")
+			assert.WithinRange(t, book.LastUpdated, before, after, "processPartialDepth should date the book when it loads it, as the payload carries no time")
+			assert.WithinRange(t, book.InsertedAt, before, after, "processPartialDepth should load the book during the call rather than keep one an earlier run of the test stored")
+			book.LastUpdated, book.InsertedAt = time.Time{}, time.Time{}
+			exp := *tc.exp
+			exp.Exchange, exp.Pair, exp.Asset = ex.Name, tc.pair, asset.Spot
+			assert.Equal(t, &exp, book, "processPartialDepth should load the payload as the whole book")
+		})
 	}
 }
 

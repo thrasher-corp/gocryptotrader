@@ -2,6 +2,8 @@ package binance
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -10,6 +12,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -176,6 +180,40 @@ func TestGetDailyAccountSnapshot(t *testing.T) {
 				return
 			}
 			assert.NotEmpty(t, result.SnapshotVos, "GetDailyAccountSnapshot should return snapshots")
+		})
+	}
+}
+
+func TestAccountSnapshotParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *AccountSnapshotRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"empty type", &AccountSnapshotRequest{StartTime: start, EndTime: end, Limit: 7}, nil, errSnapshotTypeRequired},
+		{"start after the end", &AccountSnapshotRequest{Type: AccountSnapshotTypeSpot, StartTime: end, EndTime: start}, nil, common.ErrStartAfterEnd},
+		{"type only", &AccountSnapshotRequest{Type: AccountSnapshotTypeSpot}, url.Values{"type": {"SPOT"}}, nil},
+		{"type and limit", &AccountSnapshotRequest{Type: AccountSnapshotTypeMargin, Limit: 30}, url.Values{"type": {"MARGIN"}, "limit": {"30"}}, nil},
+		{"type and a limit between 7 and 30", &AccountSnapshotRequest{Type: AccountSnapshotTypeMargin, Limit: 14}, url.Values{"type": {"MARGIN"}, "limit": {"14"}}, nil},
+		{"spot type and limit", &AccountSnapshotRequest{Type: AccountSnapshotTypeSpot, Limit: 14}, url.Values{"type": {"SPOT"}, "limit": {"14"}}, nil},
+		{"type and start time", &AccountSnapshotRequest{Type: AccountSnapshotTypeSpot, StartTime: start}, url.Values{"type": {"SPOT"}, "startTime": {"1744103854944"}}, nil},
+		{"type and end time", &AccountSnapshotRequest{Type: AccountSnapshotTypeSpot, EndTime: end}, url.Values{"type": {"SPOT"}, "endTime": {"1744190254944"}}, nil},
+		{
+			"every parameter",
+			&AccountSnapshotRequest{Type: AccountSnapshotTypeFutures, StartTime: start, EndTime: end, Limit: 7},
+			url.Values{"type": {"FUTURES"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"7"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := accountSnapshotParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "accountSnapshotParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "accountSnapshotParams should send each parameter set and leave out each one unset")
 		})
 	}
 }
@@ -531,6 +569,51 @@ func TestUserUniversalTransfer(t *testing.T) {
 		return
 	}
 	assert.NotZero(t, result.TransactionID, "UserUniversalTransfer should return a transaction ID")
+}
+
+func TestSetIsolatedSymbols(t *testing.T) {
+	t.Parallel()
+	ethUSDT := currency.NewPair(currency.ETH, currency.USDT)
+	for _, tc := range []struct {
+		name         string
+		ex           *Exchange
+		transferType UniversalTransferType
+		from, to     currency.Pair
+		exp          url.Values
+		err          error
+	}{
+		{"no isolated margin account", e, UniversalTransferTypeMainUSDTMarginedFutures, currency.EMPTYPAIR, currency.EMPTYPAIR, url.Values{"type": {"MAIN_UMFUTURE"}}, nil},
+		{"from an isolated margin account", e, UniversalTransferTypeIsolatedMarginMargin, currency.NewBTCUSDT(), currency.EMPTYPAIR, url.Values{"type": {"ISOLATEDMARGIN_MARGIN"}, "fromSymbol": {"BTCUSDT"}}, nil},
+		{"to an isolated margin account", e, UniversalTransferTypeMarginIsolatedMargin, currency.EMPTYPAIR, ethUSDT, url.Values{"type": {"MARGIN_ISOLATEDMARGIN"}, "toSymbol": {"ETHUSDT"}}, nil},
+		{
+			"between isolated margin accounts in their configured format",
+			e,
+			UniversalTransferTypeIsolatedMarginIsolatedMargin,
+			currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter),
+			currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter),
+			url.Values{"type": {"ISOLATEDMARGIN_ISOLATEDMARGIN"}, "fromSymbol": {"BTCUSDT"}, "toSymbol": {"ETHUSDT"}},
+			nil,
+		},
+		{
+			"between isolated margin accounts of an exchange with only a margin pair format",
+			newSingleAssetExchange(t, asset.Margin),
+			UniversalTransferTypeIsolatedMarginIsolatedMargin,
+			currency.NewBTCUSDT(),
+			ethUSDT,
+			url.Values{"type": {"ISOLATEDMARGIN_ISOLATEDMARGIN"}, "fromSymbol": {"BTCUSDT"}, "toSymbol": {"ETHUSDT"}},
+			nil,
+		},
+		{"from symbol of an exchange without a margin pair format", new(Exchange), UniversalTransferTypeIsolatedMarginMargin, currency.NewBTCUSDT(), currency.EMPTYPAIR, url.Values{"type": {"ISOLATEDMARGIN_MARGIN"}}, currency.ErrPairManagerNotInitialised},
+		{"to symbol of an exchange without a margin pair format", new(Exchange), UniversalTransferTypeMarginIsolatedMargin, currency.EMPTYPAIR, ethUSDT, url.Values{"type": {"MARGIN_ISOLATEDMARGIN"}}, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{"type": {string(tc.transferType)}}
+			err := tc.ex.setIsolatedSymbols(params, tc.from, tc.to)
+			require.ErrorIs(t, err, tc.err, "setIsolatedSymbols must return the expected error")
+			assert.Equal(t, tc.exp, params, "setIsolatedSymbols should add each isolated margin symbol set and leave the other parameters as they are")
+		})
+	}
 }
 
 func TestGetUserWalletBalance(t *testing.T) {
@@ -1465,6 +1548,64 @@ func testLocalEntityWithdrawHistory(t *testing.T, withdrawalHistory func(context
 				return
 			}
 			assert.NotNil(t, result, "withdrawal history should return withdrawals")
+		})
+	}
+}
+
+func TestLocalEntityWithdrawHistory(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"version 1", "/sapi/v1/localentity/withdraw/history"},
+		{"version 2", "/sapi/v2/localentity/withdraw/history"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("request goes out on its route", func(t *testing.T) {
+				t.Parallel()
+				testRouteRequest(t, http.MethodGet, route.path, sapiDefaultRate, `[]`, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.localEntityWithdrawHistory(ctx, route.path, &LocalEntityWithdrawHistoryRequest{})
+					return err
+				})
+			})
+			for _, tc := range []struct {
+				name   string
+				req    *LocalEntityWithdrawHistoryRequest
+				params url.Values
+			}{
+				{"travel rule record IDs alone", &LocalEntityWithdrawHistoryRequest{TravelRuleRecordIDs: []uint64{1234, 1235}}, url.Values{"trId": {"1234,1235"}}},
+				{"travel rule record IDs differing only above 32 bits alone", &LocalEntityWithdrawHistoryRequest{TravelRuleRecordIDs: []uint64{1, 4294967297}}, url.Values{"trId": {"1,4294967297"}}},
+				{"transaction IDs alone", &LocalEntityWithdrawHistoryRequest{TxIDs: []string{"0xb5ef8c13b968a406cc62a93a8bd80f9e9a906ef1b3fcf20a2e48573c17659268", "Off-chain transfer 7c2e9a4b1d3f5e6a"}}, url.Values{"txId": {"0xb5ef8c13b968a406cc62a93a8bd80f9e9a906ef1b3fcf20a2e48573c17659268,Off-chain transfer 7c2e9a4b1d3f5e6a"}}},
+				{"withdraw order ID alone", &LocalEntityWithdrawHistoryRequest{WithdrawOrderID: "WITHDRAWtest123"}, url.Values{"withdrawOrderId": {"WITHDRAWtest123"}}},
+				{"network alone", &LocalEntityWithdrawHistoryRequest{Network: "ETH"}, url.Values{"network": {"ETH"}}},
+				{"coin alone", &LocalEntityWithdrawHistoryRequest{Coin: currency.USDT}, url.Values{"coin": {"USDT"}}},
+				{"lower-case coin alone", &LocalEntityWithdrawHistoryRequest{Coin: currency.USDT.Lower()}, url.Values{"coin": {"USDT"}}},
+				{"zero travel rule status alone", &LocalEntityWithdrawHistoryRequest{TravelRuleStatus: new(uint64(0))}, url.Values{"travelRuleStatus": {"0"}}},
+				{"pending travel rule status alone", &LocalEntityWithdrawHistoryRequest{TravelRuleStatus: new(uint64(1))}, url.Values{"travelRuleStatus": {"1"}}},
+				{"failed travel rule status alone", &LocalEntityWithdrawHistoryRequest{TravelRuleStatus: new(uint64(2))}, url.Values{"travelRuleStatus": {"2"}}},
+				{"offset alone", &LocalEntityWithdrawHistoryRequest{Offset: 1}, url.Values{"offset": {"1"}}},
+				{"limit alone", &LocalEntityWithdrawHistoryRequest{Limit: 100}, url.Values{"limit": {"100"}}},
+				{"start time alone", &LocalEntityWithdrawHistoryRequest{StartTime: start}, url.Values{"startTime": {"1744103854944"}}},
+				{"end time alone", &LocalEntityWithdrawHistoryRequest{EndTime: end}, url.Values{"endTime": {"1744190254944"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestSpotSupplementary, http.MethodGet, route.path, tc.params, sapiDefaultRate, `[]`})
+					result, err := ex.localEntityWithdrawHistory(t.Context(), route.path, tc.req)
+					require.NoError(t, err, "localEntityWithdrawHistory must not error")
+					assert.Empty(t, result, "localEntityWithdrawHistory should decode the empty reply")
+					assert.Equal(t, 1, sent(), "localEntityWithdrawHistory should send one request")
+				})
+			}
+			t.Run("validation and mocked or live history", func(t *testing.T) {
+				t.Parallel()
+				testLocalEntityWithdrawHistory(t, func(ctx context.Context, req *LocalEntityWithdrawHistoryRequest) ([]LocalEntityWithdrawalRecordResponse, error) {
+					return e.localEntityWithdrawHistory(ctx, route.path, req)
+				})
+			})
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -96,4 +97,43 @@ func TestGetFiatPaymentHistory(t *testing.T) {
 		return
 	}
 	assert.True(t, result.Success, "GetFiatPaymentHistory should succeed")
+}
+
+func TestFiatHistoryParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	future := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		arg  *FiatHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "unknown transaction type", arg: &FiatHistoryRequest{TransactionType: 2}, err: errInvalidTransactionType},
+		{name: "begin after end", arg: &FiatHistoryRequest{TransactionType: 1, BeginTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+		{name: "begin at the end", arg: &FiatHistoryRequest{BeginTime: startTime, EndTime: startTime}, err: common.ErrStartEqualsEnd},
+		{name: "begin in the future", arg: &FiatHistoryRequest{BeginTime: future, EndTime: future.Add(time.Hour)}, err: common.ErrStartAfterTimeNow},
+		{name: "deposits without filters", arg: &FiatHistoryRequest{}, exp: url.Values{"transactionType": {"0"}}},
+		{
+			name: "withdrawals with every parameter",
+			arg:  &FiatHistoryRequest{TransactionType: 1, BeginTime: startTime, EndTime: endTime, Page: 10, Rows: 50},
+			exp:  url.Values{"transactionType": {"1"}, "beginTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"10"}, "rows": {"50"}},
+		},
+		{name: "begin time alone", arg: &FiatHistoryRequest{BeginTime: startTime}, exp: url.Values{"transactionType": {"0"}, "beginTime": {"1744103854944"}}},
+		{name: "end time alone", arg: &FiatHistoryRequest{TransactionType: 1, EndTime: endTime}, exp: url.Values{"transactionType": {"1"}, "endTime": {"1744190254944"}}},
+		{name: "page alone", arg: &FiatHistoryRequest{Page: 2}, exp: url.Values{"transactionType": {"0"}, "page": {"2"}}},
+		{name: "rows alone", arg: &FiatHistoryRequest{TransactionType: 1, Rows: 100}, exp: url.Values{"transactionType": {"1"}, "rows": {"100"}}},
+		{name: "first page", arg: &FiatHistoryRequest{Page: 1}, exp: url.Values{"transactionType": {"0"}, "page": {"1"}}},
+		{name: "one row", arg: &FiatHistoryRequest{TransactionType: 1, Rows: 1}, exp: url.Values{"transactionType": {"1"}, "rows": {"1"}}},
+		{name: "one row of deposits", arg: &FiatHistoryRequest{Rows: 1}, exp: url.Values{"transactionType": {"0"}, "rows": {"1"}}},
+		{name: "the most rows", arg: &FiatHistoryRequest{TransactionType: 1, Rows: 500}, exp: url.Values{"transactionType": {"1"}, "rows": {"500"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := fiatHistoryParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "fiatHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "fiatHistoryParams should return the expected parameters")
+		})
+	}
 }

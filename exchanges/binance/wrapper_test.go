@@ -12633,33 +12633,6 @@ func (v *positionModeVenue) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-func TestPositionModeCache(t *testing.T) {
-	t.Parallel()
-	var c positionModeCache
-	_, ok, generation := c.get("a")
-	assert.False(t, ok, "get should report no mode before a lookup")
-	c.set("a", generation, true)
-	hedgeMode, ok, _ := c.get("a")
-	assert.True(t, ok && hedgeMode, "get should return the mode a lookup set")
-	_, ok, generation = c.get("b")
-	assert.False(t, ok, "get should keep each account's mode apart")
-	c.set("b", generation, false)
-	hedgeMode, ok, _ = c.get("b")
-	assert.True(t, ok && !hedgeMode, "get should return each account's own mode")
-
-	// A lookup in flight when the mode is forgotten, as one overlapping a change of mode, sets nothing
-	_, _, stale := c.get("a")
-	c.forget("a")
-	c.set("a", stale, true)
-	_, ok, generation = c.get("a")
-	assert.False(t, ok, "set should not keep the mode of a lookup the account's mode was forgotten during")
-	c.set("a", generation, false)
-	hedgeMode, ok, _ = c.get("a")
-	assert.True(t, ok && !hedgeMode, "set should keep the mode of a lookup started after the account's mode was forgotten")
-	_, ok, _ = c.get("b")
-	assert.True(t, ok, "forget should leave another account's mode")
-}
-
 func TestFuturesPositionModeLookups(t *testing.T) {
 	t.Parallel()
 	// The position mode is looked up once per account, as context credentials can switch accounts per call, and again

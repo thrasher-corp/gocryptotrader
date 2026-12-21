@@ -2,6 +2,7 @@ package binance
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -315,6 +316,44 @@ func TestGetVIPLoanAccruedInterest(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetVIPLoanAccruedInterest should return a result")
+}
+
+func TestVIPLoanHistoryParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *VIPLoanHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"start after the end", &VIPLoanHistoryRequest{StartTime: end, EndTime: start}, nil, common.ErrStartAfterEnd},
+		{"no parameters", &VIPLoanHistoryRequest{}, url.Values{}, nil},
+		{"lower-case loan coin", &VIPLoanHistoryRequest{LoanCoin: currency.ETH.Lower()}, url.Values{"loanCoin": {"ETH"}}, nil},
+		{"order ID alone", &VIPLoanHistoryRequest{OrderID: 12345}, url.Values{"orderId": {"12345"}}, nil},
+		{"order ID above 32 bits alone", &VIPLoanHistoryRequest{OrderID: 4294967297}, url.Values{"orderId": {"4294967297"}}, nil},
+		{"order ID above 63 bits alone", &VIPLoanHistoryRequest{OrderID: 9223372036854775808}, url.Values{"orderId": {"9223372036854775808"}}, nil},
+		{"time window alone", &VIPLoanHistoryRequest{StartTime: start, EndTime: end}, url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}}, nil},
+		{"start time alone", &VIPLoanHistoryRequest{StartTime: start}, url.Values{"startTime": {"1744103854944"}}, nil},
+		{"end time alone", &VIPLoanHistoryRequest{EndTime: end}, url.Values{"endTime": {"1744190254944"}}, nil},
+		{"current alone", &VIPLoanHistoryRequest{Current: 2}, url.Values{"current": {"2"}}, nil},
+		{"first page alone", &VIPLoanHistoryRequest{Current: 1}, url.Values{"current": {"1"}}, nil},
+		{"limit alone", &VIPLoanHistoryRequest{Limit: 10}, url.Values{"limit": {"10"}}, nil},
+		{
+			"every parameter",
+			&VIPLoanHistoryRequest{OrderID: 12345, LoanCoin: currency.BTC, StartTime: start, EndTime: end, Current: 2, Limit: 10},
+			url.Values{"orderId": {"12345"}, "loanCoin": {"BTC"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "current": {"2"}, "limit": {"10"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := vipLoanHistoryParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "vipLoanHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "vipLoanHistoryParams should send each parameter set and leave out each one unset")
+		})
+	}
 }
 
 func TestGetVIPLoanOngoingOrders(t *testing.T) {

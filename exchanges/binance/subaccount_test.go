@@ -2,6 +2,8 @@ package binance
 
 import (
 	"context"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -10,6 +12,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -51,6 +55,28 @@ func TestEnableFuturesSubAccount(t *testing.T) {
 		return
 	}
 	assert.True(t, result.IsFuturesEnabled, "EnableFuturesSubAccount should enable futures")
+}
+
+func TestSubAccountEmailParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		email string
+		exp   url.Values
+		err   error
+	}{
+		{"email", "address@example.com", url.Values{"email": {"address@example.com"}}, nil},
+		{"virtual sub-account email", "something-string_virtual@example.com", url.Values{"email": {"something-string_virtual@example.com"}}, nil},
+		{"empty email", "", nil, errValidEmailRequired},
+		{"email without a domain", "address", nil, errValidEmailRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := subAccountEmailParams(tc.email)
+			require.ErrorIs(t, err, tc.err, "subAccountEmailParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "subAccountEmailParams should hold the email and nothing else")
+		})
+	}
 }
 
 func TestEnableOptionsForSubAccount(t *testing.T) {
@@ -280,6 +306,28 @@ func TestAddIPRestrictionForSubAccountAPIKey(t *testing.T) {
 	assert.NotEmpty(t, result.IPList, "AddIPRestrictionForSubAccountAPIKey should return the IP list")
 }
 
+func TestSubAccountAPIKeyParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		email  string
+		apiKey string
+		exp    url.Values
+		err    error
+	}{
+		{"email and API key", "address@example.com", testSubAccountAPIKey, url.Values{"email": {"address@example.com"}, "subAccountApiKey": {testSubAccountAPIKey}}, nil},
+		{"email without a domain", "address", testSubAccountAPIKey, nil, errValidEmailRequired},
+		{"empty API key", "address@example.com", "", nil, errEmptySubAccountAPIKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := subAccountAPIKeyParams(tc.email, tc.apiKey)
+			require.ErrorIs(t, err, tc.err, "subAccountAPIKeyParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "subAccountAPIKeyParams should hold the email and API key and nothing else")
+		})
+	}
+}
+
 func TestDeleteIPListForSubAccountAPIKey(t *testing.T) {
 	t.Parallel()
 	_, err := e.DeleteIPListForSubAccountAPIKey(t.Context(), "emailaddress", testSubAccountAPIKey, []string{"192.0.2.1"})
@@ -361,6 +409,74 @@ func testSubAccountWalletTransfer(t *testing.T, transfer func(context.Context, *
 		return
 	}
 	assert.NotEmpty(t, result.TransactionID, "transfer should return a transaction ID")
+}
+
+func TestSubAccountWalletTransfer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		path string
+		exp  *SubAccountTransferResponse
+		// coinMargined is set on the route that also moves assets to and from COIN-M futures
+		coinMargined bool
+	}{
+		{"futures transfer", "/sapi/v1/sub-account/futures/transfer", &SubAccountTransferResponse{TransactionID: "2966662589"}, true},
+		{"margin transfer", "/sapi/v1/sub-account/margin/transfer", &SubAccountTransferResponse{TransactionID: "2966662590"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("request goes out on its route", func(t *testing.T) {
+				t.Parallel()
+				testRouteRequest(t, http.MethodPost, tc.path, sapiDefaultRate, `{"txnId":"2966662589"}`, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.subAccountWalletTransfer(ctx, tc.path, &SubAccountWalletTransferRequest{Email: "someone@example.com", Asset: currency.BTC, Amount: 1.1, Type: 1})
+					return err
+				})
+			})
+			for _, transfer := range []struct {
+				name                            string
+				asset                           currency.Code
+				amount                          float64
+				transferType                    uint64
+				coinMargined                    bool
+				sentAsset, sentAmount, sentType string
+			}{
+				{"small amount", currency.BTC, 0.00001, 1, false, "BTC", "0.00001", "1"},
+				{"eight-decimal amount", currency.BTC, 0.87654321, 1, false, "BTC", "0.87654321", "1"},
+				{"transfer back to spot", currency.BTC, 1.1, 2, false, "BTC", "1.1", "2"},
+				{"another asset", currency.ETH, 1.1, 1, false, "ETH", "1.1", "1"},
+				{"lower-case asset", currency.BTC.Lower(), 1.1, 1, false, "BTC", "1.1", "1"},
+				{"transfer from spot to COIN-M", currency.BTC, 1.1, 3, true, "BTC", "1.1", "3"},
+				{"transfer from COIN-M back to spot", currency.BTC, 1.1, 4, true, "BTC", "1.1", "4"},
+			} {
+				if transfer.coinMargined && !tc.coinMargined {
+					continue
+				}
+				t.Run(transfer.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestSpotSupplementary, http.MethodPost, tc.path, url.Values{"email": {"someone@example.com"}, "asset": {transfer.sentAsset}, "amount": {transfer.sentAmount}, "type": {transfer.sentType}}, sapiDefaultRate, `{"txnId":"2966662589"}`})
+					result, err := ex.subAccountWalletTransfer(t.Context(), tc.path, &SubAccountWalletTransferRequest{Email: "someone@example.com", Asset: transfer.asset, Amount: transfer.amount, Type: transfer.transferType})
+					require.NoError(t, err, "subAccountWalletTransfer must not error")
+					assert.Equal(t, &SubAccountTransferResponse{TransactionID: "2966662589"}, result, "subAccountWalletTransfer should decode the transfer")
+					assert.Equal(t, 1, sent(), "subAccountWalletTransfer should send one request")
+				})
+			}
+			t.Run("negative amount", func(t *testing.T) {
+				t.Parallel()
+				ex := newTestServerExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+					assert.Failf(t, "a negative amount should not be sent", "%s %s was sent", r.Method, r.URL.Path)
+				})
+				result, err := ex.subAccountWalletTransfer(t.Context(), tc.path, &SubAccountWalletTransferRequest{Email: "someone@example.com", Asset: currency.BTC, Amount: -1.1, Type: 1})
+				require.ErrorIs(t, err, limits.ErrAmountBelowMin, "subAccountWalletTransfer must reject a negative amount")
+				assert.Nil(t, result, "subAccountWalletTransfer should return no transfer")
+			})
+			t.Run("validation and mocked or live transfer", func(t *testing.T) {
+				t.Parallel()
+				testSubAccountWalletTransfer(t, func(ctx context.Context, req *SubAccountWalletTransferRequest) (*SubAccountTransferResponse, error) {
+					return e.subAccountWalletTransfer(ctx, tc.path, req)
+				}, tc.exp)
+			})
+		})
+	}
 }
 
 func TestGetDetailSubAccountFuturesAccount(t *testing.T) {
@@ -580,6 +696,45 @@ func testSubAccountDepositAddress(t *testing.T, depositAddress func(context.Cont
 				return
 			}
 			assert.NotEmpty(t, result.Address, "deposit address should return an address")
+		})
+	}
+}
+
+func TestSubAccountDepositAddressParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  *SubAccountDepositAddressRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"empty email", &SubAccountDepositAddressRequest{Coin: currency.BTC}, nil, errValidEmailRequired},
+		{"email without a domain", &SubAccountDepositAddressRequest{Email: "the_address", Coin: currency.BTC}, nil, errValidEmailRequired},
+		{"empty coin", &SubAccountDepositAddressRequest{Email: "the_address@example.com"}, nil, currency.ErrCurrencyCodeEmpty},
+		{"coin on its default network", &SubAccountDepositAddressRequest{Email: "destination@example.com", Coin: currency.ETH}, url.Values{"email": {"destination@example.com"}, "coin": {"ETH"}}, nil},
+		{"lower-case coin", &SubAccountDepositAddressRequest{Email: "destination@example.com", Coin: currency.ETH.Lower()}, url.Values{"email": {"destination@example.com"}, "coin": {"ETH"}}, nil},
+		{"coin on a network", &SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.XRP, Network: "XRP"}, url.Values{"email": {"the_address@example.com"}, "coin": {"XRP"}, "network": {"XRP"}}, nil},
+		{"email in mixed case", &SubAccountDepositAddressRequest{Email: "Desk.A@example.com", Coin: currency.BTC}, url.Values{"email": {"Desk.A@example.com"}, "coin": {"BTC"}}, nil},
+		{"small amount without a network", &SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.BTC, Amount: 0.00001}, url.Values{"email": {"the_address@example.com"}, "coin": {"BTC"}, "amount": {"0.00001"}}, nil},
+		{
+			"lightning amount",
+			&SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.BTC, Network: "LIGHTNING", Amount: 0.1},
+			url.Values{"email": {"the_address@example.com"}, "coin": {"BTC"}, "network": {"LIGHTNING"}, "amount": {"0.1"}},
+			nil,
+		},
+		{
+			"eight-decimal lightning amount",
+			&SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.BTC, Network: "LIGHTNING", Amount: 0.87654321},
+			url.Values{"email": {"the_address@example.com"}, "coin": {"BTC"}, "network": {"LIGHTNING"}, "amount": {"0.87654321"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := subAccountDepositAddressParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "subAccountDepositAddressParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "subAccountDepositAddressParams should send each parameter set and leave out each one unset")
 		})
 	}
 }
@@ -1532,6 +1687,82 @@ func testManagedSubAccountTransferLogForEmail(t *testing.T, transferLog func(con
 	}, req, exp)
 }
 
+func TestManagedSubAccountTransferLogForEmail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		path  string
+		limit request.EndpointLimit
+		req   *ManagedSubAccountTransferLogRequest
+		exp   *ManagedSubAccountTransferLogResponse
+	}{
+		{
+			name:  "investor master account",
+			path:  "/sapi/v1/managed-subaccount/queryTransLogForInvestor",
+			limit: sapiDefaultRate,
+			req:   &ManagedSubAccountTransferLogRequest{Page: 1, Limit: 100, Transfers: TransferDirectionTo, TransferFunctionAccountType: AccountTypeSpot},
+			exp: &ManagedSubAccountTransferLogResponse{
+				ManagerSubTransferHistoryVos: []ManagedSubAccountTransfer{
+					{
+						FromEmail:       "manager@example.com",
+						FromAccountType: "SPOT",
+						ToEmail:         "address@example.com",
+						ToAccountType:   "SPOT",
+						Asset:           currency.BNB,
+						Amount:          0.01,
+						ScheduledData:   types.Time(time.Unix(1744156800, 0)),
+						CreateTime:      types.Time(time.Unix(1744110000, 0)),
+						Status:          "SUCCESS",
+						TransactionID:   91077779,
+					},
+				},
+				Count: 1,
+			},
+		},
+		{
+			name:  "trading team master account",
+			path:  "/sapi/v1/managed-subaccount/queryTransLogForTradeParent",
+			limit: managedSubAccountTransferLogRate,
+			req:   &ManagedSubAccountTransferLogRequest{Page: 1, Limit: 10, Transfers: TransferDirectionFrom, TransferFunctionAccountType: AccountTypeIsolatedMargin},
+			exp: &ManagedSubAccountTransferLogResponse{
+				ManagerSubTransferHistoryVos: []ManagedSubAccountTransfer{
+					{
+						FromEmail:       "address@example.com",
+						FromAccountType: "ISOLATED_MARGIN",
+						ToEmail:         "manager@example.com",
+						ToAccountType:   "ISOLATED_MARGIN",
+						Asset:           currency.BNB,
+						Amount:          0.01,
+						ScheduledData:   types.Time(time.Unix(1744156800, 0)),
+						CreateTime:      types.Time(time.Unix(1744110000, 0)),
+						Status:          "SUCCESS",
+						TransactionID:   91077779,
+					},
+				},
+				Count: 1,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("request goes out on its route", func(t *testing.T) {
+				t.Parallel()
+				startTime, endTime := getTime()
+				testRouteRequest(t, http.MethodGet, tc.path, tc.limit, `{"managerSubTransferHistoryVos":[],"count":0}`, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.managedSubAccountTransferLogForEmail(ctx, tc.path, "address@example.com", &ManagedSubAccountTransferLogRequest{StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10}, tc.limit)
+					return err
+				})
+			})
+			t.Run("validation and mocked or live log", func(t *testing.T) {
+				t.Parallel()
+				testManagedSubAccountTransferLogForEmail(t, func(ctx context.Context, email string, req *ManagedSubAccountTransferLogRequest) (*ManagedSubAccountTransferLogResponse, error) {
+					return e.managedSubAccountTransferLogForEmail(ctx, tc.path, email, req, tc.limit)
+				}, tc.req, tc.exp)
+			})
+		})
+	}
+}
+
 func TestGetManagedSubAccountTransferLog(t *testing.T) {
 	t.Parallel()
 	testManagedSubAccountTransferLog(t, e.GetManagedSubAccountTransferLog, &ManagedSubAccountTransferLogRequest{Page: 1, Limit: 10, TransferFunctionAccountType: "MARGIN"}, &ManagedSubAccountTransferLogResponse{
@@ -1576,6 +1807,55 @@ func testManagedSubAccountTransferLog(t *testing.T, transferLog func(context.Con
 		return
 	}
 	assert.NotNil(t, result, "transfer log should return transfers")
+}
+
+func TestManagedSubAccountTransferLogParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *ManagedSubAccountTransferLogRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"unset time window", &ManagedSubAccountTransferLogRequest{Page: 1, Limit: 10}, nil, common.ErrDateUnset},
+		{"unset end time", &ManagedSubAccountTransferLogRequest{StartTime: start, Page: 1, Limit: 10}, nil, common.ErrDateUnset},
+		{"start after the end", &ManagedSubAccountTransferLogRequest{StartTime: end, EndTime: start, Page: 1, Limit: 10}, nil, common.ErrStartAfterEnd},
+		{"unset page", &ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Limit: 10}, nil, errPageNumberRequired},
+		{"unset limit", &ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Page: 1}, nil, errLimitNumberRequired},
+		{
+			"required parameters only",
+			&ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Page: 1, Limit: 10},
+			url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"1"}, "limit": {"10"}},
+			nil,
+		},
+		{
+			"direction without an account type",
+			&ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Page: 1, Limit: 10, Transfers: TransferDirectionTo},
+			url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"1"}, "limit": {"10"}, "transfers": {"TO"}},
+			nil,
+		},
+		{
+			"account type without a direction",
+			&ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Page: 1, Limit: 10, TransferFunctionAccountType: AccountTypeMargin},
+			url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"1"}, "limit": {"10"}, "transferFunctionAccountType": {"MARGIN"}},
+			nil,
+		},
+		{
+			"every parameter",
+			&ManagedSubAccountTransferLogRequest{StartTime: start, EndTime: end, Page: 2, Limit: 500, Transfers: TransferDirectionFrom, TransferFunctionAccountType: AccountTypeMargin},
+			url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"2"}, "limit": {"500"}, "transfers": {"FROM"}, "transferFunctionAccountType": {"MARGIN"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := managedSubAccountTransferLogParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "managedSubAccountTransferLogParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "managedSubAccountTransferLogParams should send each parameter set and leave out each one unset")
+		})
+	}
 }
 
 func TestWithdrawAssetsFromManagedSubAccount(t *testing.T) {

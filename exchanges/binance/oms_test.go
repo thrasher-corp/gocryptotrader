@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -220,6 +221,31 @@ func TestCustomiseFuturesPartnerClientID(t *testing.T) {
 	assert.Equal(t, "1233", result.CustomerID, "CustomiseFuturesPartnerClientID should set the customer ID")
 }
 
+func TestReferralCustomerEmailParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		customerID string
+		email      string
+		exp        url.Values
+		err        error
+	}{
+		{name: "empty customer ID", email: "test@example.com", err: errCustomerIDRequired},
+		{name: "empty email", customerID: "1233", err: errValidEmailRequired},
+		{name: "email without an at sign", customerID: "1233", email: "test.example.com", err: errValidEmailRequired},
+		{name: "email without a domain", customerID: "1233", email: "test@", err: errValidEmailRequired},
+		{name: "customer ID and email", customerID: "1233", email: "test@example.com", exp: url.Values{"customerId": {"1233"}, "email": {"test@example.com"}}},
+		{name: "email with a tag and a subdomain", customerID: "gct-7", email: "desk+binance@mail.example.co.uk", exp: url.Values{"customerId": {"gct-7"}, "email": {"desk+binance@mail.example.co.uk"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := referralCustomerEmailParams(tc.customerID, tc.email)
+			require.ErrorIs(t, err, tc.err, "referralCustomerEmailParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "referralCustomerEmailParams should return the expected parameters")
+		})
+	}
+}
+
 func TestGetFuturesRebateDataOverview(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -318,6 +344,40 @@ func TestGetUserTradeVolume(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetUserTradeVolume should return a result")
+}
+
+func TestReferralVolumeParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		arg  *ReferralVolumeRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "start after end", arg: &ReferralVolumeRequest{StartTime: endTime, EndTime: startTime, Limit: 100}, err: common.ErrStartAfterEnd},
+		{name: "USDⓈ-M without filters", arg: &ReferralVolumeRequest{}, exp: url.Values{}},
+		{name: "USDⓈ-M window and limit", arg: &ReferralVolumeRequest{StartTime: startTime, EndTime: endTime, Limit: 100}, exp: url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"100"}}},
+		{name: "COIN-M without filters", arg: &ReferralVolumeRequest{CoinMargined: true}, exp: url.Values{"type": {"2"}}},
+		{
+			name: "COIN-M window and limit",
+			arg:  &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 10},
+			exp:  url.Values{"type": {"2"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"10"}},
+		},
+		{name: "limit alone", arg: &ReferralVolumeRequest{Limit: 10}, exp: url.Values{"limit": {"10"}}},
+		{name: "limit of one", arg: &ReferralVolumeRequest{Limit: 1}, exp: url.Values{"limit": {"1"}}},
+		{name: "the largest limit", arg: &ReferralVolumeRequest{Limit: 1000}, exp: url.Values{"limit": {"1000"}}},
+		{name: "start time alone", arg: &ReferralVolumeRequest{StartTime: startTime}, exp: url.Values{"startTime": {"1744103854944"}}},
+		{name: "end time alone", arg: &ReferralVolumeRequest{EndTime: endTime}, exp: url.Values{"endTime": {"1744190254944"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := referralVolumeParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "referralVolumeParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "referralVolumeParams should return the expected parameters")
+		})
+	}
 }
 
 func TestGetFuturesClientIfNewUser(t *testing.T) {

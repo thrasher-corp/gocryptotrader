@@ -1,7 +1,9 @@
 package binance
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,11 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -269,6 +274,404 @@ func TestGetUSDTMarginedFuturesCurrentPositionMode(t *testing.T) {
 	assert.NotNil(t, result, "GetUSDTMarginedFuturesCurrentPositionMode should return the position mode")
 }
 
+func TestGetCurrentPositionMode(t *testing.T) {
+	t.Parallel()
+	// Get Current Position Mode draws on the IP pool, and the lookup a Long or Short order makes on the cancel pool
+	pools := []struct {
+		name  string
+		limit request.EndpointLimit
+	}{
+		{"lookup on the IP pool", usdtMarginedFuturesPositionModeRate},
+		{"lookup on the cancel pool", usdtMarginedFuturesPositionModeLookupRate},
+	}
+	for _, tc := range pools {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, mode := range []struct {
+				name, reply string
+				exp         *USDTMarginedFuturesPositionModeResponse
+			}{
+				{"Hedge Mode", `{"dualSidePosition":true}`, &USDTMarginedFuturesPositionModeResponse{DualSidePosition: true}},
+				{"One-way Mode", `{"dualSidePosition":false}`, &USDTMarginedFuturesPositionModeResponse{DualSidePosition: false}},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/fapi/v1/positionSide/dual", map[string]string{"dualSidePosition": ""}, mode.reply}})
+					limitRequestsTo(t, ex, tc.limit)
+					result, err := ex.getCurrentPositionMode(t.Context(), tc.limit)
+					require.NoError(t, err, "getCurrentPositionMode must not error")
+					assert.Equal(t, mode.exp, result, "getCurrentPositionMode should decode the position mode")
+					assert.Equal(t, 1, sent(), "getCurrentPositionMode should send one request")
+				})
+			}
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		for _, tc := range pools {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result, err := e.getCurrentPositionMode(t.Context(), tc.limit)
+				require.NoError(t, err, "getCurrentPositionMode must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &USDTMarginedFuturesPositionModeResponse{DualSidePosition: true}, result, "getCurrentPositionMode should decode every field")
+					return
+				}
+				assert.NotNil(t, result, "getCurrentPositionMode should return the position mode")
+			})
+		}
+	})
+}
+
+// positionModeCacheContents returns copies of c's cached modes and generations, empty rather than nil when c holds
+// none, so tests can compare them whole
+func positionModeCacheContents(c *positionModeCache) (hedgeModes map[string]bool, generations map[string]uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hedgeModes, generations = make(map[string]bool, len(c.hedgeMode)), make(map[string]uint64, len(c.generations))
+	maps.Copy(hedgeModes, c.hedgeMode)
+	maps.Copy(generations, c.generations)
+	return hedgeModes, generations
+}
+
+func TestPositionModeCacheGet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		cache         *positionModeCache
+		hedgeMode, ok bool
+		generation    uint64
+	}{
+		{name: "nothing cached", cache: &positionModeCache{}},
+		{name: "hedge mode cached", cache: &positionModeCache{hedgeMode: map[string]bool{"test-key": true}}, hedgeMode: true, ok: true},
+		{name: "one-way mode cached", cache: &positionModeCache{hedgeMode: map[string]bool{"test-key": false}}, ok: true},
+		{name: "another account's mode cached", cache: &positionModeCache{hedgeMode: map[string]bool{"other-key": true}, generations: map[string]uint64{"other-key": 1}}},
+		{name: "mode forgotten", cache: &positionModeCache{generations: map[string]uint64{"test-key": 2}}, generation: 2},
+		{name: "mode cached after a forget", cache: &positionModeCache{hedgeMode: map[string]bool{"test-key": true}, generations: map[string]uint64{"test-key": 2}}, hedgeMode: true, ok: true, generation: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hedgeMode, ok, generation := tc.cache.get("test-key")
+			assert.Equal(t, tc.hedgeMode, hedgeMode, "get should return the account's cached mode")
+			assert.Equal(t, tc.ok, ok, "get should report whether the account's mode is cached")
+			assert.Equal(t, tc.generation, generation, "get should return the account's generation")
+		})
+	}
+}
+
+func TestPositionModeCacheSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		cache          *positionModeCache
+		generation     uint64
+		hedgeMode      bool
+		expHedgeModes  map[string]bool
+		expGenerations map[string]uint64
+	}{
+		{"hedge mode into an empty cache", &positionModeCache{}, 0, true, map[string]bool{"test-key": true}, map[string]uint64{}},
+		{"one-way mode into an empty cache", &positionModeCache{}, 0, false, map[string]bool{"test-key": false}, map[string]uint64{}},
+		{"a later lookup's mode", &positionModeCache{hedgeMode: map[string]bool{"test-key": true}}, 0, false, map[string]bool{"test-key": false}, map[string]uint64{}},
+		{"a lookup started before a forget", &positionModeCache{generations: map[string]uint64{"test-key": 1}}, 0, true, map[string]bool{}, map[string]uint64{"test-key": 1}},
+		{"a lookup started after a forget", &positionModeCache{generations: map[string]uint64{"test-key": 1}}, 1, true, map[string]bool{"test-key": true}, map[string]uint64{"test-key": 1}},
+		{"a lookup alongside another account's forget", &positionModeCache{generations: map[string]uint64{"other-key": 1}}, 0, true, map[string]bool{"test-key": true}, map[string]uint64{"other-key": 1}},
+		{"a mode beside another account's", &positionModeCache{hedgeMode: map[string]bool{"other-key": false}}, 0, true, map[string]bool{"other-key": false, "test-key": true}, map[string]uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.cache.set("test-key", tc.generation, tc.hedgeMode)
+			hedgeModes, generations := positionModeCacheContents(tc.cache)
+			assert.Equal(t, tc.expHedgeModes, hedgeModes, "set should keep the mode only of a lookup the account's mode was not forgotten during")
+			assert.Equal(t, tc.expGenerations, generations, "set should leave the generations unchanged")
+		})
+	}
+}
+
+func TestPositionModeCacheForget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		cache          *positionModeCache
+		expHedgeModes  map[string]bool
+		expGenerations map[string]uint64
+	}{
+		{"an empty cache", &positionModeCache{}, map[string]bool{}, map[string]uint64{"test-key": 1}},
+		{"a cached mode", &positionModeCache{hedgeMode: map[string]bool{"test-key": true}}, map[string]bool{}, map[string]uint64{"test-key": 1}},
+		{"a mode cached after an earlier forget", &positionModeCache{hedgeMode: map[string]bool{"test-key": false}, generations: map[string]uint64{"test-key": 1}}, map[string]bool{}, map[string]uint64{"test-key": 2}},
+		{"another account's mode", &positionModeCache{hedgeMode: map[string]bool{"other-key": true}, generations: map[string]uint64{"other-key": 1}}, map[string]bool{"other-key": true}, map[string]uint64{"other-key": 1, "test-key": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.cache.forget("test-key")
+			hedgeModes, generations := positionModeCacheContents(tc.cache)
+			assert.Equal(t, tc.expHedgeModes, hedgeModes, "forget should drop the account's mode alone")
+			assert.Equal(t, tc.expGenerations, generations, "forget should advance the account's generation alone")
+		})
+	}
+	t.Run("a lookup in flight", func(t *testing.T) {
+		t.Parallel()
+		var c positionModeCache
+		_, _, generation := c.get("test-key")
+		c.forget("test-key")
+		c.set("test-key", generation, true)
+		hedgeModes, generations := positionModeCacheContents(&c)
+		assert.Equal(t, map[string]bool{}, hedgeModes, "forget should keep a lookup in flight from caching its mode")
+		assert.Equal(t, map[string]uint64{"test-key": 1}, generations, "forget should advance the account's generation")
+	})
+	t.Run("a lookup in flight across a second forget", func(t *testing.T) {
+		t.Parallel()
+		// A change of mode forgets the mode before and after it, so a lookup started between the two, while no mode is
+		// cached, must not keep the mode it read
+		var c positionModeCache
+		c.forget("test-key")
+		_, _, stale := c.get("test-key")
+		c.forget("test-key")
+		c.set("test-key", stale, true)
+		hedgeModes, generations := positionModeCacheContents(&c)
+		assert.Equal(t, map[string]bool{}, hedgeModes, "forget should keep a lookup in flight across it from caching its mode")
+		assert.Equal(t, map[string]uint64{"test-key": 2}, generations, "forget should advance the account's generation each time")
+		_, ok, generation := c.get("test-key")
+		assert.False(t, ok, "get should leave the account's mode to be looked up afresh")
+		assert.Equal(t, uint64(2), generation, "get should return the generation of the second forget")
+		c.set("test-key", generation, false)
+		hedgeModes, _ = positionModeCacheContents(&c)
+		assert.Equal(t, map[string]bool{"test-key": false}, hedgeModes, "set should keep the mode of a lookup started after the second forget")
+	})
+	t.Run("a lookup in flight across forgets of its account and another", func(t *testing.T) {
+		t.Parallel()
+		var c positionModeCache
+		_, _, stale := c.get("test-key")
+		c.forget("test-key")
+		c.forget("other-key")
+		c.set("test-key", stale, true)
+		hedgeModes, generations := positionModeCacheContents(&c)
+		assert.Equal(t, map[string]bool{}, hedgeModes, "another account's forget should not let a lookup the account's mode was forgotten during keep its mode")
+		assert.Equal(t, map[string]uint64{"other-key": 1, "test-key": 1}, generations, "forget should keep the generation of each account forgotten")
+	})
+	t.Run("two accounts' modes across a forget", func(t *testing.T) {
+		t.Parallel()
+		var c positionModeCache
+		_, ok, generation := c.get("a")
+		assert.False(t, ok, "get should report no mode before a lookup")
+		c.set("a", generation, true)
+		hedgeMode, ok, _ := c.get("a")
+		assert.True(t, ok && hedgeMode, "get should return the mode a lookup set")
+		_, ok, generation = c.get("b")
+		assert.False(t, ok, "get should keep each account's mode apart")
+		c.set("b", generation, false)
+		hedgeMode, ok, _ = c.get("b")
+		assert.True(t, ok && !hedgeMode, "get should return each account's own mode")
+
+		// A lookup in flight when the mode is forgotten, as one overlapping a change of mode, sets nothing
+		_, _, stale := c.get("a")
+		c.forget("a")
+		c.set("a", stale, true)
+		_, ok, generation = c.get("a")
+		assert.False(t, ok, "set should not keep the mode of a lookup the account's mode was forgotten during")
+		c.set("a", generation, false)
+		hedgeMode, ok, _ = c.get("a")
+		assert.True(t, ok && !hedgeMode, "set should keep the mode of a lookup started after the account's mode was forgotten")
+		_, ok, _ = c.get("b")
+		assert.True(t, ok, "forget should leave another account's mode")
+		hedgeModes, generations := positionModeCacheContents(&c)
+		assert.Equal(t, map[string]bool{"a": false, "b": false}, hedgeModes, "forget should leave another account's mode and the mode looked up after it")
+		assert.Equal(t, map[string]uint64{"a": 1}, generations, "forget should advance the forgotten account's generation alone")
+	})
+}
+
+func TestPositionMode(t *testing.T) {
+	t.Parallel()
+	t.Run("credentials the context cannot give", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).positionMode(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "invalid"))
+		require.ErrorIs(t, err, common.ErrTypeAssertFailure, "positionMode must return the error getting the credentials")
+	})
+	for _, tc := range []struct {
+		name       string
+		venueModes map[string]bool
+		cached     map[string]bool
+		contextKey string // the API key of the context's credentials, or "" for the exchange's own
+		exp        bool
+		expLookups map[string]int
+		expCached  map[string]bool
+	}{
+		{"a cached hedge mode", map[string]bool{"test-key": false}, map[string]bool{"test-key": true}, "", true, nil, map[string]bool{"test-key": true}},
+		{"a cached one-way mode", map[string]bool{"test-key": true}, map[string]bool{"test-key": false}, "", false, nil, map[string]bool{"test-key": false}},
+		{"an uncached hedge mode", map[string]bool{"test-key": true}, nil, "", true, map[string]int{"test-key": 1}, map[string]bool{"test-key": true}},
+		{"an uncached one-way mode", map[string]bool{"test-key": false}, nil, "", false, map[string]int{"test-key": 1}, map[string]bool{"test-key": false}},
+		{"the context's account's cached mode", map[string]bool{"context-key": false}, map[string]bool{"test-key": false, "context-key": true}, "context-key", true, nil, map[string]bool{"test-key": false, "context-key": true}},
+		{"the context's account's uncached mode", map[string]bool{"test-key": true, "context-key": false}, map[string]bool{"test-key": true}, "context-key", false, map[string]int{"context-key": 1}, map[string]bool{"test-key": true, "context-key": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			venue := &positionModeVenue{hedge: maps.Clone(tc.venueModes)}
+			ex := newTradingTestExchange(t, venue.serve(t))
+			ex.positionModes.hedgeMode = maps.Clone(tc.cached)
+			ctx := t.Context()
+			if tc.contextKey != "" {
+				ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: tc.contextKey, Secret: "context-secret"})
+			}
+			for range 2 {
+				hedgeMode, err := ex.positionMode(ctx)
+				require.NoError(t, err, "positionMode must not error")
+				assert.Equal(t, tc.exp, hedgeMode, "positionMode should return the account's mode")
+			}
+			assert.Equal(t, tc.expLookups, venue.lookupCounts(), "positionMode should look up only a mode it has not cached")
+			hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+			assert.Equal(t, tc.expCached, hedgeModes, "positionMode should cache the account's mode")
+			assert.Equal(t, map[string]uint64{}, generations, "positionMode should forget no mode")
+		})
+	}
+	t.Run("a refused lookup", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := w.Write([]byte(`{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		hedgeMode, err := ex.positionMode(t.Context())
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "positionMode must return the refusal")
+		assert.Equal(t, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, apiErr, "positionMode should return the refusal as sent")
+		assert.False(t, hedgeMode, "positionMode should not report Hedge Mode")
+		hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+		assert.Equal(t, map[string]bool{}, hedgeModes, "positionMode should cache no mode")
+		assert.Equal(t, map[string]uint64{}, generations, "positionMode should forget no mode")
+	})
+	t.Run("a lookup the account's mode is forgotten during", func(t *testing.T) {
+		t.Parallel()
+		var ex *Exchange
+		ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			ex.forgetPositionMode(t.Context())
+			_, err := w.Write([]byte(`{"dualSidePosition":true}`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		hedgeMode, err := ex.positionMode(t.Context())
+		require.NoError(t, err, "positionMode must not error")
+		assert.True(t, hedgeMode, "positionMode should return the mode it looked up")
+		hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+		assert.Equal(t, map[string]bool{}, hedgeModes, "positionMode should not cache a mode forgotten during its lookup")
+		assert.Equal(t, map[string]uint64{"test-key": 1}, generations, "positionMode should leave the forget's generation")
+	})
+	t.Run("a lookup after the account's mode is forgotten", func(t *testing.T) {
+		t.Parallel()
+		venue := &positionModeVenue{hedge: map[string]bool{"test-key": true}}
+		ex := newTradingTestExchange(t, venue.serve(t))
+		ex.forgetPositionMode(t.Context())
+		for range 2 {
+			hedgeMode, err := ex.positionMode(t.Context())
+			require.NoError(t, err, "positionMode must not error")
+			assert.True(t, hedgeMode, "positionMode should return the account's mode")
+		}
+		assert.Equal(t, map[string]int{"test-key": 1}, venue.lookupCounts(), "positionMode should look up only a mode it has not cached since the forget")
+		hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+		assert.Equal(t, map[string]bool{"test-key": true}, hedgeModes, "positionMode should cache the mode it looked up after the forget")
+		assert.Equal(t, map[string]uint64{"test-key": 1}, generations, "positionMode should leave the forget's generation")
+	})
+	t.Run("a lookup the cancel pool's share takes at once", func(t *testing.T) {
+		t.Parallel()
+		venue := &positionModeVenue{hedge: map[string]bool{"test-key": true}}
+		ex := newTradingTestExchange(t, venue.serve(t))
+		limitRequestsTo(t, ex, usdtMarginedFuturesPositionModeLookupRate)
+		hedgeMode, err := ex.positionMode(t.Context())
+		require.NoError(t, err, "positionMode must look the mode up on the cancel pool's share")
+		assert.True(t, hedgeMode, "positionMode should return the account's mode")
+		assert.Equal(t, map[string]int{"test-key": 1}, venue.lookupCounts(), "positionMode should look the mode up once")
+	})
+	t.Run("a lookup the cancel pool's share cannot take at once", func(t *testing.T) {
+		t.Parallel()
+		venue := &positionModeVenue{hedge: map[string]bool{"test-key": true}}
+		ex := newTradingTestExchange(t, venue.serve(t))
+		require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+		exhausted := request.NewRateLimitWithWeight(time.Hour, 1, 1)
+		require.NoError(t, exhausted.RateLimit(t.Context()), "RateLimit must take the limiter's only token")
+		request.WithLimiter(request.RateLimitDefinitions{
+			usdtMarginedFuturesPositionModeLookupRate: exhausted,
+			usdtMarginedFuturesPositionModeRate:       request.NewRateLimitWithWeight(time.Minute, 0, 1),
+		})(ex.Requester)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		hedgeMode, err := ex.positionMode(ctx)
+		require.NoError(t, err, "positionMode must look the mode up on the IP pool")
+		assert.True(t, hedgeMode, "positionMode should return the account's mode")
+		assert.Equal(t, map[string]int{"test-key": 1}, venue.lookupCounts(), "positionMode should look the mode up once")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		hedgeMode, err := ex.positionMode(t.Context())
+		require.NoError(t, err, "positionMode must not error")
+		if mockTests && !ex.HTTPRecording {
+			assert.True(t, hedgeMode, "positionMode should report the recorded Hedge Mode")
+		}
+		hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+		assert.Equal(t, map[string]bool{creds.Key: hedgeMode}, hedgeModes, "positionMode should cache the account's mode")
+		assert.Equal(t, map[string]uint64{}, generations, "positionMode should forget no mode")
+	})
+}
+
+func TestForgetPositionMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		withCredentials func(context.Context) context.Context // nil leaves the exchange's own credentials
+		expHedgeModes   map[string]bool
+		expGenerations  map[string]uint64
+	}{
+		{"the exchange's account", nil, map[string]bool{"context-key": false}, map[string]uint64{"test-key": 1}},
+		{
+			"the context's account",
+			func(ctx context.Context) context.Context {
+				return accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
+			},
+			map[string]bool{"test-key": true},
+			map[string]uint64{"context-key": 1},
+		},
+		{
+			"credentials the context cannot give",
+			func(ctx context.Context) context.Context {
+				return context.WithValue(ctx, accounts.ContextCredentialsFlag, "invalid")
+			},
+			map[string]bool{"test-key": true, "context-key": false},
+			map[string]uint64{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Fail(t, "forgetPositionMode should not send a request")
+			})
+			ex.positionModes.hedgeMode = map[string]bool{"test-key": true, "context-key": false}
+			ctx := t.Context()
+			if tc.withCredentials != nil {
+				ctx = tc.withCredentials(ctx)
+			}
+			ex.forgetPositionMode(ctx)
+			hedgeModes, generations := positionModeCacheContents(&ex.positionModes)
+			assert.Equal(t, tc.expHedgeModes, hedgeModes, "forgetPositionMode should drop the mode of the context's account alone")
+			assert.Equal(t, tc.expGenerations, generations, "forgetPositionMode should advance the generation of the context's account alone")
+		})
+	}
+	t.Run("the next lookup after a change of mode", func(t *testing.T) {
+		t.Parallel()
+		venue := &positionModeVenue{hedge: map[string]bool{"test-key": true}}
+		ex := newTradingTestExchange(t, venue.serve(t))
+		hedgeMode, err := ex.positionMode(t.Context())
+		require.NoError(t, err, "positionMode must not error")
+		require.True(t, hedgeMode, "positionMode must return the account's mode")
+		venue.setHedgeMode("test-key", false)
+		ex.forgetPositionMode(t.Context())
+		hedgeMode, err = ex.positionMode(t.Context())
+		require.NoError(t, err, "positionMode must not error")
+		assert.False(t, hedgeMode, "positionMode should return the account's changed mode")
+		assert.Equal(t, map[string]int{"test-key": 2}, venue.lookupCounts(), "forgetPositionMode should have the account's mode looked up again")
+	})
+}
+
 // testUSDTMarginedFuturesDownloadID runs the cases of a USDⓈ-M request for a download ID
 func testUSDTMarginedFuturesDownloadID(t *testing.T, fn func(*testing.T, time.Time, time.Time) (*USDTMarginedFuturesDownloadIDResponse, error)) {
 	t.Helper()
@@ -313,6 +716,44 @@ func TestUSDTMarginedFuturesTransactionHistoryDownloadID(t *testing.T) {
 	testUSDTMarginedFuturesDownloadID(t, func(t *testing.T, start, end time.Time) (*USDTMarginedFuturesDownloadIDResponse, error) {
 		t.Helper()
 		return e.USDTMarginedFuturesTransactionHistoryDownloadID(t.Context(), start, end)
+	})
+}
+
+func TestUSDTMarginedFuturesDownloadID(t *testing.T) {
+	t.Parallel()
+	histories := []struct{ name, path string }{
+		{"order history", "/fapi/v1/order/asyn"},
+		{"trade history", "/fapi/v1/trade/asyn"},
+		{"transaction history", "/fapi/v1/income/asyn"},
+	}
+	for _, tc := range histories {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodGet, tc.path, map[string]string{"startTime": "1744103854944", "endTime": "1744190254944"}, `{"avgCostTimestampOfLast30d":7241837,"downloadId":"546975389218332672"}`},
+			})
+			limitRequestsTo(t, ex, usdtMarginedFuturesDownloadIDRate)
+			result, err := ex.usdtMarginedFuturesDownloadID(t.Context(), tc.path, time.UnixMilli(1744103854944), time.UnixMilli(1744190254944))
+			require.NoErrorf(t, err, "usdtMarginedFuturesDownloadID must not error for the %s", tc.name)
+			exp := &USDTMarginedFuturesDownloadIDResponse{
+				AverageDownloadTimeOfLast30Days: types.DurationMilliseconds(7241837 * time.Millisecond),
+				DownloadID:                      "546975389218332672",
+			}
+			assert.Equalf(t, exp, result, "usdtMarginedFuturesDownloadID should decode the %s's download ID", tc.name)
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesDownloadID should send one request")
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range histories {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testUSDTMarginedFuturesDownloadID(t, func(t *testing.T, start, end time.Time) (*USDTMarginedFuturesDownloadIDResponse, error) {
+					t.Helper()
+					return e.usdtMarginedFuturesDownloadID(t.Context(), tc.path, start, end)
+				})
+			})
+		}
 	})
 }
 
@@ -361,6 +802,48 @@ func TestUSDTMarginedFuturesTransactionHistoryDownloadLink(t *testing.T) {
 	testUSDTMarginedFuturesDownloadLink(t, func(t *testing.T, id string) (*USDTMarginedFuturesDownloadLinkResponse, error) {
 		t.Helper()
 		return e.USDTMarginedFuturesTransactionHistoryDownloadLink(t.Context(), id)
+	})
+}
+
+func TestUSDTMarginedFuturesDownloadLink(t *testing.T) {
+	t.Parallel()
+	histories := []struct{ name, path string }{
+		{"order history", "/fapi/v1/order/asyn/id"},
+		{"trade history", "/fapi/v1/trade/asyn/id"},
+		{"transaction history", "/fapi/v1/income/asyn/id"},
+	}
+	for _, tc := range histories {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodGet, tc.path, map[string]string{"downloadId": "546975389218332672"}, `{"downloadId":"546975389218332672","status":"completed","url":"https://bin-prod-user-rebate-bucket.s3.amazonaws.com/future-order-history/example.csv","notified":true,"expirationTimestamp":1645009771000,"isExpired":true}`},
+			})
+			limitRequestsTo(t, ex, usdtMarginedFuturesDownloadLinkRate)
+			result, err := ex.usdtMarginedFuturesDownloadLink(t.Context(), tc.path, "546975389218332672")
+			require.NoErrorf(t, err, "usdtMarginedFuturesDownloadLink must not error for the %s", tc.name)
+			exp := &USDTMarginedFuturesDownloadLinkResponse{
+				DownloadID:          "546975389218332672",
+				Status:              "completed",
+				URL:                 "https://bin-prod-user-rebate-bucket.s3.amazonaws.com/future-order-history/example.csv",
+				Notified:            true,
+				ExpirationTimestamp: 1645009771000,
+				IsExpired:           true,
+			}
+			assert.Equalf(t, exp, result, "usdtMarginedFuturesDownloadLink should decode the %s's download link", tc.name)
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesDownloadLink should send one request")
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range histories {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testUSDTMarginedFuturesDownloadLink(t, func(t *testing.T, id string) (*USDTMarginedFuturesDownloadLinkResponse, error) {
+					t.Helper()
+					return e.usdtMarginedFuturesDownloadLink(t.Context(), tc.path, id)
+				})
+			})
+		}
 	})
 }
 
@@ -1156,6 +1639,233 @@ func TestUSDTMarginedFuturesKlineData(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result, "USDTMarginedFuturesKlineData should return klines")
+}
+
+func TestUSDTMarginedFuturesSymbolKlineData(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := getTime()
+	refusing, _ := newCancelStepsExchange(t, nil)
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		arg  *USDTMarginedFuturesKlineRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "empty symbol", arg: &USDTMarginedFuturesKlineRequest{Interval: kline.OneDay}, err: currency.ErrCurrencyPairEmpty},
+		{name: "symbol without a pair format", ex: new(Exchange), arg: &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay}, err: currency.ErrPairManagerNotInitialised},
+		{name: "empty interval", arg: &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT()}, err: kline.ErrInvalidInterval},
+		{name: "start time after the end time", arg: &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay, StartTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var result []USDTMarginedFuturesKlineResponse
+			err := cmp.Or(tc.ex, refusing).usdtMarginedFuturesSymbolKlineData(t.Context(), "/fapi/v1/klines", tc.arg, &result)
+			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesSymbolKlineData must return the expected error")
+			assert.Nil(t, result, "usdtMarginedFuturesSymbolKlineData should decode no klines")
+		})
+	}
+
+	const (
+		klinesReply             = `[[1744156800000,"76298.00","83554.90","74578.50","82588.00","560649.862",1744243199999,"44072322884.09750",8799174,"279060.371","21941548090.15170","0"]]`
+		markPriceKlinesReply    = `[[1744156800000,"76297.90000000","83553.40000000","74588.10000000","82587.90000000","0",1744243199999,"0",86398,"0","0","0"]]`
+		premiumIndexKlinesReply = `[[1744156800000,"-0.00032714","0.00180625","-0.00253650","-0.00028604","0",1744243199999,"0",17279,"0","0","0"]]`
+	)
+	klines := &[]USDTMarginedFuturesKlineResponse{
+		{
+			OpenTime:                 types.Time(time.Unix(1744156800, 0)),
+			Open:                     76298,
+			High:                     83554.9,
+			Low:                      74578.5,
+			Close:                    82588,
+			Volume:                   560649.862,
+			CloseTime:                types.Time(time.UnixMilli(1744243199999)),
+			QuoteAssetVolume:         44072322884.0975,
+			NumberOfTrades:           8799174,
+			TakerBuyBaseAssetVolume:  279060.371,
+			TakerBuyQuoteAssetVolume: 21941548090.1517,
+		},
+	}
+	markPriceKlines := &[]USDTMarginedFuturesPriceKlineResponse{
+		{
+			OpenTime:  types.Time(time.Unix(1744156800, 0)),
+			Open:      76297.9,
+			High:      83553.4,
+			Low:       74588.1,
+			Close:     82587.9,
+			CloseTime: types.Time(time.UnixMilli(1744243199999)),
+		},
+	}
+	premiumIndexKlines := &[]USDTMarginedFuturesPriceKlineResponse{
+		{
+			OpenTime:  types.Time(time.Unix(1744156800, 0)),
+			Open:      -0.00032714,
+			High:      0.00180625,
+			Low:       -0.0025365,
+			Close:     -0.00028604,
+			CloseTime: types.Time(time.UnixMilli(1744243199999)),
+		},
+	}
+	newKlines := func() any { return new([]USDTMarginedFuturesKlineResponse) }
+	newPriceKlines := func() any { return new([]USDTMarginedFuturesPriceKlineResponse) }
+	symbol := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name      string
+		path      string
+		arg       *USDTMarginedFuturesKlineRequest
+		params    map[string]string
+		drawsOn   request.EndpointLimit
+		reply     string
+		newResult func() any
+		exp       any
+	}{
+		{
+			name:      "klines with every parameter",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, StartTime: time.UnixMilli(1744103854944), EndTime: time.UnixMilli(1744190254944), Limit: 5},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "1744103854944", "endTime": "1744190254944", "limit": "5"},
+			drawsOn:   usdtMarginedFuturesKline100Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines for a symbol and interval alone",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "", "endTime": "", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines with a limit alone",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, Limit: 5},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "", "endTime": "", "limit": "5"},
+			drawsOn:   usdtMarginedFuturesKline100Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines with a limit above the default",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, Limit: 1000},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "", "endTime": "", "limit": "1000"},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines from a start time alone",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, StartTime: time.UnixMilli(1744103854944)},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "1744103854944", "endTime": "", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines to an end time alone",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, EndTime: time.UnixMilli(1744190254944)},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "", "endTime": "1744190254944", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "klines for a delivery contract",
+			path:      "/fapi/v1/klines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Interval: kline.OneDay},
+			params:    map[string]string{"symbol": "BTCUSDT_261225", "pair": "", "interval": "1d", "startTime": "", "endTime": "", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     klinesReply,
+			newResult: newKlines,
+			exp:       klines,
+		},
+		{
+			name:      "mark price klines",
+			path:      "/fapi/v1/markPriceKlines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, StartTime: time.UnixMilli(1744103854944), EndTime: time.UnixMilli(1744190254944), Limit: 10},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "1744103854944", "endTime": "1744190254944", "limit": "10"},
+			drawsOn:   usdtMarginedFuturesKline100Rate,
+			reply:     markPriceKlinesReply,
+			newResult: newPriceKlines,
+			exp:       markPriceKlines,
+		},
+		{
+			name:      "mark price klines for a delivery contract",
+			path:      "/fapi/v1/markPriceKlines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Interval: kline.OneDay},
+			params:    map[string]string{"symbol": "BTCUSDT_261225", "pair": "", "interval": "1d", "startTime": "", "endTime": "", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     markPriceKlinesReply,
+			newResult: newPriceKlines,
+			exp:       markPriceKlines,
+		},
+		{
+			name:      "premium index klines",
+			path:      "/fapi/v1/premiumIndexKlines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: symbol, Interval: kline.OneDay, StartTime: time.UnixMilli(1744103854944), EndTime: time.UnixMilli(1744190254944), Limit: 10},
+			params:    map[string]string{"symbol": "BTCUSDT", "interval": "1d", "startTime": "1744103854944", "endTime": "1744190254944", "limit": "10"},
+			drawsOn:   usdtMarginedFuturesKline100Rate,
+			reply:     premiumIndexKlinesReply,
+			newResult: newPriceKlines,
+			exp:       premiumIndexKlines,
+		},
+		{
+			name:      "premium index klines for a delivery contract",
+			path:      "/fapi/v1/premiumIndexKlines",
+			arg:       &USDTMarginedFuturesKlineRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Interval: kline.OneDay},
+			params:    map[string]string{"symbol": "BTCUSDT_261225", "pair": "", "interval": "1d", "startTime": "", "endTime": "", "limit": ""},
+			drawsOn:   usdtMarginedFuturesKline1000Rate,
+			reply:     premiumIndexKlinesReply,
+			newResult: newPriceKlines,
+			exp:       premiumIndexKlines,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, tc.path, tc.params, tc.reply}})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result := tc.newResult()
+			require.NoError(t, ex.usdtMarginedFuturesSymbolKlineData(t.Context(), tc.path, tc.arg, result), "usdtMarginedFuturesSymbolKlineData must not error")
+			assert.Equal(t, tc.exp, result, "usdtMarginedFuturesSymbolKlineData should decode the klines")
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesSymbolKlineData should send one request")
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			path      string
+			limit     uint64
+			newResult func() any
+			exp       any
+		}{
+			{"klines", "/fapi/v1/klines", 5, newKlines, klines},
+			{"mark price klines", "/fapi/v1/markPriceKlines", 10, newPriceKlines, markPriceKlines},
+			{"premium index klines", "/fapi/v1/premiumIndexKlines", 10, newPriceKlines, premiumIndexKlines},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result := tc.newResult()
+				err := e.usdtMarginedFuturesSymbolKlineData(t.Context(), tc.path, &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay, StartTime: startTime, EndTime: endTime, Limit: tc.limit}, result)
+				require.NoError(t, err, "usdtMarginedFuturesSymbolKlineData must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, tc.exp, result, "usdtMarginedFuturesSymbolKlineData should decode every field")
+					return
+				}
+				assert.NotEmpty(t, result, "usdtMarginedFuturesSymbolKlineData should return klines")
+			})
+		}
+	})
 }
 
 func TestUSDTMarginedFuturesKlineDataRequest(t *testing.T) {
@@ -2198,6 +2908,273 @@ func TestUSDTMarginedFuturesNewAlgoOrder(t *testing.T) { //nolint:tparallel // t
 	}
 }
 
+func TestNewAlgoOrderParams(t *testing.T) {
+	t.Parallel()
+	conditional := func(orderType OrderType) *USDTMarginedFuturesNewAlgoOrderRequest {
+		return &USDTMarginedFuturesNewAlgoOrderRequest{AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: orderType}
+	}
+	withPriceMatch := conditional(OrderTypeStop)
+	withPriceMatch.Price, withPriceMatch.TriggerPrice, withPriceMatch.PriceMatch = 80000, 80500, PriceMatchQueue
+	closeWithQuantity := conditional(OrderTypeStopMarket)
+	closeWithQuantity.TriggerPrice, closeWithQuantity.ClosePosition, closeWithQuantity.Quantity = 80000, true, 0.01
+	closeReduceOnly := conditional(OrderTypeStopMarket)
+	closeReduceOnly.TriggerPrice, closeReduceOnly.ClosePosition, closeReduceOnly.ReduceOnly = 80000, true, true
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		arg  *USDTMarginedFuturesNewAlgoOrderRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "empty algo type", arg: &USDTMarginedFuturesNewAlgoOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopMarket}, err: errAlgoTypeRequired},
+		{name: "empty symbol", arg: &USDTMarginedFuturesNewAlgoOrderRequest{AlgoType: AlgoTypeConditional, Side: SideSell, OrderType: OrderTypeStopMarket}, err: currency.ErrCurrencyPairEmpty},
+		{name: "empty side", arg: &USDTMarginedFuturesNewAlgoOrderRequest{AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), OrderType: OrderTypeStopMarket}, err: order.ErrSideIsInvalid},
+		{name: "empty order type", arg: conditional(""), err: order.ErrTypeIsInvalid},
+		{name: "price match with a price", arg: withPriceMatch, err: errPriceMatchWithPrice},
+		{name: "close position with a quantity", arg: closeWithQuantity, err: errClosePositionWithQuantity},
+		{name: "close position with reduce only", arg: closeReduceOnly, err: errClosePositionWithQuantity},
+		{name: "symbol without a pair format", ex: new(Exchange), arg: conditional(OrderTypeStopMarket), err: currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).newAlgoOrderParams(tc.arg, asset.USDTMarginedFutures)
+			require.ErrorIs(t, err, tc.err, "newAlgoOrderParams must return the expected error")
+			assert.Nil(t, params, "newAlgoOrderParams should return no parameters")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		a    asset.Item
+		arg  *USDTMarginedFuturesNewAlgoOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "USDT-margined take profit at a price match",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), Side: SideSell,
+				PositionSide: PositionSideLong, OrderType: OrderTypeTakeProfit, TimeInForce: TimeInForceGoodTillDate, Quantity: 0.01,
+				TriggerPrice: 90000, WorkingType: WorkingTypeMarkPrice, PriceMatch: PriceMatchQueue, PriceProtect: true,
+				ClientAlgoID: "6B2I9XVcJpCjqPAJ4YoFX7", NewOrderResponseType: NewOrderResponseTypeResult,
+				SelfTradePreventionMode: SelfTradePreventionModeExpireMaker, GoodTillDate: time.UnixMilli(1750550400000),
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "positionSide": {"LONG"}, "type": {"TAKE_PROFIT"},
+				"timeInForce": {"GTD"}, "quantity": {"0.01"}, "triggerPrice": {"90000"}, "workingType": {"MARK_PRICE"}, "priceMatch": {"QUEUE"},
+				"priceProtect": {"true"}, "clientAlgoId": {"6B2I9XVcJpCjqPAJ4YoFX7"}, "newOrderRespType": {"RESULT"},
+				"selfTradePreventionMode": {"EXPIRE_MAKER"}, "goodTillDate": {"1750550400000"},
+			},
+		},
+		{
+			name: "USDT-margined reduce only trailing stop",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeTrailingStopMarket,
+				Quantity: 0.01, ReduceOnly: true, ActivatePrice: 89500, CallbackRate: 0.5,
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"TRAILING_STOP_MARKET"}, "quantity": {"0.01"},
+				"reduceOnly": {"true"}, "activatePrice": {"89500"}, "callbackRate": {"0.5"},
+			},
+		},
+		{
+			name: "USDT-margined stop market closing the position",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopMarket, TriggerPrice: 80000,
+				ClosePosition: true,
+			},
+			exp: url.Values{"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, "triggerPrice": {"80000"}, "closePosition": {"true"}},
+		},
+		{
+			name: "USDT-margined stop market closing the position at a fractional trigger price",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopMarket, TriggerPrice: 80000.4,
+				ClosePosition: true,
+			},
+			exp: url.Values{"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, "triggerPrice": {"80000.4"}, "closePosition": {"true"}},
+		},
+		{
+			name: "USDT-margined stop with price protection at a fractional price",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeStop, TimeInForce: TimeInForceGoodTillCancel,
+				Quantity: 0.01, Price: 80000.5, TriggerPrice: 79500, PriceProtect: true,
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"STOP"}, "timeInForce": {"GTC"}, "quantity": {"0.01"},
+				"price": {"80000.5"}, "triggerPrice": {"79500"}, "priceProtect": {"true"},
+			},
+		},
+		{
+			name: "USDT-margined trailing stop at a fractional activation price",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeTrailingStopMarket, Quantity: 0.01,
+				ActivatePrice: 89500.4, CallbackRate: 0.5,
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"TRAILING_STOP_MARKET"}, "quantity": {"0.01"},
+				"activatePrice": {"89500.4"}, "callbackRate": {"0.5"},
+			},
+		},
+		{
+			name: "USDT-margined delivery contract reduce only stop at a price match",
+			a:    asset.USDTMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Side: SideSell,
+				OrderType: OrderTypeStop, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.01, TriggerPrice: 80500, PriceMatch: PriceMatchOpponent,
+				ReduceOnly: true,
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT_261225"}, "side": {"SELL"}, "type": {"STOP"}, "timeInForce": {"GTC"}, "quantity": {"0.01"},
+				"triggerPrice": {"80500"}, "priceMatch": {"OPPONENT"}, "reduceOnly": {"true"},
+			},
+		},
+		{
+			name: "coin-margined stop at a price",
+			a:    asset.CoinMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), Side: SideBuy,
+				PositionSide: PositionSideShort, OrderType: OrderTypeStop, TimeInForce: TimeInForceGoodTillCancel, Quantity: 1, Price: 80000,
+				TriggerPrice: 79500, WorkingType: WorkingTypeContractPrice, ClientAlgoID: "gct-cm-stop",
+			},
+			exp: url.Values{
+				"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSD_PERP"}, "side": {"BUY"}, "positionSide": {"SHORT"}, "type": {"STOP"},
+				"timeInForce": {"GTC"}, "quantity": {"1"}, "price": {"80000"}, "triggerPrice": {"79500"}, "workingType": {"CONTRACT_PRICE"},
+				"clientAlgoId": {"gct-cm-stop"},
+			},
+		},
+		{
+			name: "coin-margined delivery contract stop market",
+			a:    asset.CoinMarginedFutures,
+			arg: &USDTMarginedFuturesNewAlgoOrderRequest{
+				AlgoType: AlgoTypeConditional, Symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), Side: SideSell,
+				OrderType: OrderTypeStopMarket, Quantity: 1, TriggerPrice: 70000,
+			},
+			exp: url.Values{"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSD_261225"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, "quantity": {"1"}, "triggerPrice": {"70000"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.newAlgoOrderParams(tc.arg, tc.a)
+			require.NoErrorf(t, err, "newAlgoOrderParams must not error for a %s", tc.name)
+			assert.Equalf(t, tc.exp, params, "newAlgoOrderParams should build the parameters of a %s", tc.name)
+		})
+	}
+
+	// Each option beside only what its order type requires, on either side, so that no option is sent only with another
+	// or only on one side
+	for _, tc := range []struct {
+		name string
+		arg  USDTMarginedFuturesNewAlgoOrderRequest // without its algo type, symbol and side
+		exp  url.Values                             // without them too
+	}{
+		{
+			"stop market with a position side alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, PositionSide: PositionSideLong},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "positionSide": {"LONG"}},
+		},
+		{
+			"stop market triggered by the mark price alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, WorkingType: WorkingTypeMarkPrice},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "workingType": {"MARK_PRICE"}},
+		},
+		{
+			"stop market with price protection alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, PriceProtect: true},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "priceProtect": {"true"}},
+		},
+		{
+			"stop market with reduce only alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, ReduceOnly: true},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "reduceOnly": {"true"}},
+		},
+		{
+			"stop market with a client algo ID alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, ClientAlgoID: "gct-um-stop"},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "clientAlgoId": {"gct-um-stop"}},
+		},
+		{
+			"stop market with a response type alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, Quantity: 0.002, TriggerPrice: 70000, NewOrderResponseType: NewOrderResponseTypeResult},
+			url.Values{"type": {"STOP_MARKET"}, "quantity": {"0.002"}, "triggerPrice": {"70000"}, "newOrderRespType": {"RESULT"}},
+		},
+		{
+			"stop market closing the position alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, TriggerPrice: 70000, ClosePosition: true},
+			url.Values{"type": {"STOP_MARKET"}, "triggerPrice": {"70000"}, "closePosition": {"true"}},
+		},
+		{
+			"take profit market closing the position alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeTakeProfitMarket, TriggerPrice: 90000, ClosePosition: true},
+			url.Values{"type": {"TAKE_PROFIT_MARKET"}, "triggerPrice": {"90000"}, "closePosition": {"true"}},
+		},
+		{
+			"stop market closing the position with price protection alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStopMarket, TriggerPrice: 70000, ClosePosition: true, PriceProtect: true},
+			url.Values{"type": {"STOP_MARKET"}, "triggerPrice": {"70000"}, "closePosition": {"true"}, "priceProtect": {"true"}},
+		},
+		{
+			"stop at a price alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStop, Quantity: 0.01, Price: 80000, TriggerPrice: 80500},
+			url.Values{"type": {"STOP"}, "quantity": {"0.01"}, "price": {"80000"}, "triggerPrice": {"80500"}},
+		},
+		{
+			"stop at a price match alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStop, Quantity: 0.01, TriggerPrice: 80500, PriceMatch: PriceMatchQueue},
+			url.Values{"type": {"STOP"}, "quantity": {"0.01"}, "triggerPrice": {"80500"}, "priceMatch": {"QUEUE"}},
+		},
+		{
+			"stop with a time in force alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStop, Quantity: 0.01, Price: 80000, TriggerPrice: 80500, TimeInForce: TimeInForceGoodTillCancel},
+			url.Values{"type": {"STOP"}, "quantity": {"0.01"}, "price": {"80000"}, "triggerPrice": {"80500"}, "timeInForce": {"GTC"}},
+		},
+		{
+			"stop with self-trade prevention alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeStop, Quantity: 0.01, Price: 80000, TriggerPrice: 80500, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker},
+			url.Values{"type": {"STOP"}, "quantity": {"0.01"}, "price": {"80000"}, "triggerPrice": {"80500"}, "selfTradePreventionMode": {"EXPIRE_MAKER"}},
+		},
+		{
+			"stop good till a date alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{
+				OrderType: OrderTypeStop, Quantity: 0.01, Price: 80000, TriggerPrice: 80500, TimeInForce: TimeInForceGoodTillDate, GoodTillDate: time.UnixMilli(1750550400000),
+			},
+			url.Values{"type": {"STOP"}, "quantity": {"0.01"}, "price": {"80000"}, "triggerPrice": {"80500"}, "timeInForce": {"GTD"}, "goodTillDate": {"1750550400000"}},
+		},
+		{
+			"trailing stop at a callback rate alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeTrailingStopMarket, Quantity: 0.002, CallbackRate: 1.5},
+			url.Values{"type": {"TRAILING_STOP_MARKET"}, "quantity": {"0.002"}, "callbackRate": {"1.5"}},
+		},
+		{
+			"trailing stop with an activation price alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeTrailingStopMarket, Quantity: 0.002, CallbackRate: 1.5, ActivatePrice: 92000},
+			url.Values{"type": {"TRAILING_STOP_MARKET"}, "quantity": {"0.002"}, "callbackRate": {"1.5"}, "activatePrice": {"92000"}},
+		},
+		{
+			"trailing stop triggered by the mark price alone",
+			USDTMarginedFuturesNewAlgoOrderRequest{OrderType: OrderTypeTrailingStopMarket, Quantity: 0.002, CallbackRate: 1.5, WorkingType: WorkingTypeMarkPrice},
+			url.Values{"type": {"TRAILING_STOP_MARKET"}, "quantity": {"0.002"}, "callbackRate": {"1.5"}, "workingType": {"MARK_PRICE"}},
+		},
+	} {
+		for _, side := range []Side{SideBuy, SideSell} {
+			t.Run(string(side)+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				arg := tc.arg
+				arg.AlgoType, arg.Symbol, arg.Side = AlgoTypeConditional, currency.NewBTCUSDT(), side
+				exp := url.Values{"algoType": {"CONDITIONAL"}, "symbol": {"BTCUSDT"}, "side": {string(side)}}
+				maps.Copy(exp, tc.exp)
+				params, err := e.newAlgoOrderParams(&arg, asset.USDTMarginedFutures)
+				require.NoErrorf(t, err, "newAlgoOrderParams must not error for a %s %s", side, tc.name)
+				assert.Equalf(t, exp, params, "newAlgoOrderParams should build the parameters of a %s %s", side, tc.name)
+			})
+		}
+	}
+}
+
 func TestUSDTMarginedFuturesCancelAlgoOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesCancelAlgoOrder(t.Context(), 0, "")
@@ -2214,6 +3191,31 @@ func TestUSDTMarginedFuturesCancelAlgoOrder(t *testing.T) {
 			Message:      "success",
 		}
 		assert.Equal(t, exp, result, "USDTMarginedFuturesCancelAlgoOrder should decode every field")
+	}
+}
+
+func TestAlgoOrderIDParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		algoID       uint64
+		clientAlgoID string
+		exp          url.Values
+		err          error
+	}{
+		{name: "no ID", err: order.ErrOrderIDNotSet},
+		{name: "algo ID", algoID: 3000000123, exp: url.Values{"algoId": {"3000000123"}}},
+		{name: "algo ID wider than 32 bits", algoID: 20072994037, exp: url.Values{"algoId": {"20072994037"}}},
+		{name: "client algo ID", clientAlgoID: "gct-algo", exp: url.Values{"clientAlgoId": {"gct-algo"}}},
+		{name: "both IDs", algoID: 3000000123, clientAlgoID: "gct-algo", exp: url.Values{"algoId": {"3000000123"}}},
+		{name: "client algo ID with a slash and a colon", clientAlgoID: "Desk/A:B", exp: url.Values{"clientAlgoId": {"Desk/A:B"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := algoOrderIDParams(tc.algoID, tc.clientAlgoID)
+			require.ErrorIs(t, err, tc.err, "algoOrderIDParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "algoOrderIDParams should identify the algo order by its algo ID, or else its client algo ID")
+		})
 	}
 }
 
@@ -2335,6 +3337,78 @@ func TestUSDTMarginedFuturesPlaceBatchOrders(t *testing.T) {
 	}
 }
 
+func TestUSDTMarginedFuturesBatchItem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		params url.Values
+		exp    map[string]string
+	}{
+		{"no parameters", nil, map[string]string{}},
+		{
+			"a limit order's parameters",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000"}, "newClientOrderId": {"testOrder"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "BUY", "type": "LIMIT", "timeInForce": "GTC", "quantity": "0.002", "price": "80000", "newClientOrderId": "testOrder"},
+		},
+		{
+			"a reduce only market order's parameters",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "reduceOnly": {"true"}, "quantity": {"0.002"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "SELL", "type": "MARKET", "reduceOnly": "true", "quantity": "0.002"},
+		},
+		{
+			"a modification's parameters",
+			url.Values{"origClientOrderId": {"myOrder1"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.5"}, "priceMatch": {"QUEUE"}},
+			map[string]string{"origClientOrderId": "myOrder1", "symbol": "BTCUSDT", "side": "SELL", "quantity": "0.5", "priceMatch": "QUEUE"},
+		},
+		{
+			"a modification's parameters by order ID",
+			url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005"}, "modifyId": {"1"}},
+			map[string]string{"orderId": "20072994037", "symbol": "BTCUSDT", "side": "BUY", "quantity": "1", "price": "30005", "modifyId": "1"},
+		},
+		{
+			"a reduce only limit order's parameters at a price match",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "reduceOnly": {"true"}, "quantity": {"0.002"}, "priceMatch": {"QUEUE"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "SELL", "type": "LIMIT", "timeInForce": "GTC", "reduceOnly": "true", "quantity": "0.002", "priceMatch": "QUEUE"},
+		},
+		{
+			"a good till date limit order's parameters",
+			url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "type": {"LIMIT"}, "timeInForce": {"GTD"}, "quantity": {"0.002"}, "price": {"80000"},
+				"newClientOrderId": {"testOrder"}, "newOrderRespType": {"RESULT"}, "selfTradePreventionMode": {"EXPIRE_MAKER"}, "goodTillDate": {"1744300800000"},
+			},
+			map[string]string{
+				"symbol": "BTCUSDT", "side": "BUY", "positionSide": "LONG", "type": "LIMIT", "timeInForce": "GTD", "quantity": "0.002", "price": "80000",
+				"newClientOrderId": "testOrder", "newOrderRespType": "RESULT", "selfTradePreventionMode": "EXPIRE_MAKER", "goodTillDate": "1744300800000",
+			},
+		},
+		{
+			"a limit order's parameters at a fractional price",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000.4"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "SELL", "type": "LIMIT", "timeInForce": "GTC", "quantity": "0.002", "price": "80000.4"},
+		},
+		{
+			"a hedge mode market order's parameters",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "positionSide": {"LONG"}, "type": {"MARKET"}, "quantity": {"0.002"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "SELL", "positionSide": "LONG", "type": "MARKET", "quantity": "0.002"},
+		},
+		{
+			"a modification's parameters by order ID at a price match",
+			url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.002"}, "priceMatch": {"QUEUE"}},
+			map[string]string{"orderId": "20072994037", "symbol": "BTCUSDT", "side": "SELL", "quantity": "0.002", "priceMatch": "QUEUE"},
+		},
+		{
+			"a reduce only limit order's parameters at a price",
+			url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "reduceOnly": {"true"}, "quantity": {"0.002"}, "price": {"80000.4"}},
+			map[string]string{"symbol": "BTCUSDT", "side": "SELL", "type": "LIMIT", "timeInForce": "GTC", "reduceOnly": "true", "quantity": "0.002", "price": "80000.4"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, usdtMarginedFuturesBatchItem(tc.params), "usdtMarginedFuturesBatchItem should carry every parameter as a string")
+		})
+	}
+}
+
 func TestUSDTMarginedFuturesCancelBatchOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesCancelBatchOrders(t.Context(), currency.EMPTYPAIR, []uint64{283194212}, nil)
@@ -2425,6 +3499,44 @@ func TestUSDTMarginedFuturesGetOrderData(t *testing.T) {
 	}
 }
 
+func TestUSDTMarginedFuturesOrderIDParams(t *testing.T) {
+	t.Parallel()
+	symbol := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name              string
+		ex                *Exchange
+		symbol            currency.Pair
+		orderID           uint64
+		origClientOrderID string
+		exp               url.Values
+		err               error
+	}{
+		{name: "empty symbol", orderID: 123, err: currency.ErrCurrencyPairEmpty},
+		{name: "no ID", symbol: symbol, err: order.ErrOrderIDNotSet},
+		{name: "symbol without a pair format", ex: new(Exchange), symbol: symbol, orderID: 123, err: currency.ErrPairManagerNotInitialised},
+		{name: "order ID", symbol: symbol, orderID: 123, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}}},
+		{name: "order ID wider than 32 bits", symbol: symbol, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"20072994037"}}},
+		{name: "client order ID", symbol: symbol, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "both IDs", symbol: symbol, orderID: 123, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "client order ID with a slash and a colon", symbol: symbol, origClientOrderID: "Desk/A:B", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"Desk/A:B"}}},
+		{
+			name: "order ID of a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), orderID: 123,
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"123"}},
+		},
+		{
+			name: "client order ID of a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), origClientOrderID: "myOrder1",
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "origClientOrderId": {"myOrder1"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).usdtMarginedFuturesOrderIDParams(tc.symbol, tc.orderID, tc.origClientOrderID)
+			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesOrderIDParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "usdtMarginedFuturesOrderIDParams should identify the order by its symbol and every ID given")
+		})
+	}
+}
+
 func TestUSDTMarginedFuturesModifyOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesModifyOrder(t.Context(), nil)
@@ -2483,6 +3595,154 @@ func TestUSDTMarginedFuturesModifyOrder(t *testing.T) {
 			ModifyID:                1,
 		}
 		assert.Equal(t, exp, result, "USDTMarginedFuturesModifyOrder should decode every field")
+	}
+}
+
+func TestUSDTMarginedFuturesModifyOrderParams(t *testing.T) {
+	t.Parallel()
+	limit := func(quantity, price float64) *USDTMarginedFuturesModifyOrderRequest {
+		return &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: quantity, Price: price}
+	}
+	withPriceMatch := limit(1, 30005)
+	withPriceMatch.PriceMatch = PriceMatchQueue
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		arg  *USDTMarginedFuturesModifyOrderRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "no ID", arg: &USDTMarginedFuturesModifyOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 1, Price: 30005}, err: order.ErrOrderIDNotSet},
+		{name: "empty symbol", arg: &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Side: SideBuy, Quantity: 1, Price: 30005}, err: currency.ErrCurrencyPairEmpty},
+		{name: "empty side", arg: &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Quantity: 1, Price: 30005}, err: order.ErrSideIsInvalid},
+		{name: "zero quantity", arg: limit(0, 30005), err: limits.ErrAmountBelowMin},
+		{name: "negative quantity", arg: limit(-1, 30005), err: limits.ErrAmountBelowMin},
+		{name: "price match with a price", arg: withPriceMatch, err: errPriceMatchWithPrice},
+		{name: "zero price without a price match", arg: limit(1, 0), err: limits.ErrPriceBelowMin},
+		{name: "negative price without a price match", arg: limit(1, -30005), err: limits.ErrPriceBelowMin},
+		{name: "symbol without a pair format", ex: new(Exchange), arg: limit(1, 30005), err: currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).usdtMarginedFuturesModifyOrderParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesModifyOrderParams must return the expected error")
+			assert.Nil(t, params, "usdtMarginedFuturesModifyOrderParams should return no parameters")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		arg  *USDTMarginedFuturesModifyOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "order ID at a price",
+			arg: &USDTMarginedFuturesModifyOrderRequest{
+				OrderID: 20072994037, Symbol: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), Side: SideBuy, Quantity: 1,
+				Price: 30005, ModifyID: 1, ReduceOnly: true,
+			},
+			exp: url.Values{
+				"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005"}, "modifyId": {"1"},
+				"reduceOnly": {"true"},
+			},
+		},
+		{
+			name: "client order ID at a price match",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.5, PriceMatch: PriceMatchQueue},
+			exp:  url.Values{"origClientOrderId": {"myOrder1"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.5"}, "priceMatch": {"QUEUE"}},
+		},
+		{
+			name: "both IDs",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, OrigClientOrderID: "myOrder1", Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 1, Price: 30005},
+			exp:  url.Values{"orderId": {"20072994037"}, "origClientOrderId": {"myOrder1"}, "symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005"}},
+		},
+		{
+			name: "reduce only order ID at a fractional price",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 1, Price: 30005.4, ReduceOnly: true},
+			exp:  url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005.4"}, "reduceOnly": {"true"}},
+		},
+		{
+			name: "order ID of a delivery contract",
+			arg: &USDTMarginedFuturesModifyOrderRequest{
+				OrderID: 20072994037, Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Side: SideBuy, Quantity: 1, Price: 30005,
+			},
+			exp: url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT_261225"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005"}},
+		},
+		{
+			name: "client order ID of a delivery contract",
+			arg: &USDTMarginedFuturesModifyOrderRequest{
+				OrigClientOrderID: "myOrder1", Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Side: SideBuy, Quantity: 1, Price: 30005,
+			},
+			exp: url.Values{"origClientOrderId": {"myOrder1"}, "symbol": {"BTCUSDT_261225"}, "side": {"BUY"}, "quantity": {"1"}, "price": {"30005"}},
+		},
+		{
+			name: "client order ID at a price with a modify ID wider than 32 bits",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 1, Price: 30005, ModifyID: 20072994037},
+			exp:  url.Values{"origClientOrderId": {"myOrder1"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"1"}, "price": {"30005"}, "modifyId": {"20072994037"}},
+		},
+		{
+			name: "order ID at a price for a quantity of three decimal places",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.123, Price: 30005},
+			exp:  url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.123"}, "price": {"30005"}},
+		},
+		{
+			name: "order ID at the OPPONENT_5 price match",
+			arg:  &USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 1, PriceMatch: PriceMatchOpponent5},
+			exp:  url.Values{"orderId": {"20072994037"}, "symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"1"}, "priceMatch": {"OPPONENT_5"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.usdtMarginedFuturesModifyOrderParams(tc.arg)
+			require.NoErrorf(t, err, "usdtMarginedFuturesModifyOrderParams must not error for the %s", tc.name)
+			assert.Equalf(t, tc.exp, params, "usdtMarginedFuturesModifyOrderParams should build the parameters of the %s", tc.name)
+		})
+	}
+
+	// Each ID, price and option beside only what a modification requires, on either side, so that none is sent only with
+	// another or only on one side
+	for _, tc := range []struct {
+		name string
+		arg  USDTMarginedFuturesModifyOrderRequest // without its symbol, side and quantity
+		exp  url.Values                            // without them too
+	}{
+		{"modification by order ID at a price alone", USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Price: 30005}, url.Values{"orderId": {"20072994037"}, "price": {"30005"}}},
+		{"modification by client order ID at a price alone", USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", Price: 30005}, url.Values{"origClientOrderId": {"myOrder1"}, "price": {"30005"}}},
+		{"modification by order ID at a price match alone", USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, PriceMatch: PriceMatchQueue}, url.Values{"orderId": {"20072994037"}, "priceMatch": {"QUEUE"}}},
+		{"modification by client order ID at a price match alone", USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", PriceMatch: PriceMatchQueue}, url.Values{"origClientOrderId": {"myOrder1"}, "priceMatch": {"QUEUE"}}},
+		{
+			"modification by order ID at a price with a modify ID alone",
+			USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, Price: 30005, ModifyID: 1},
+			url.Values{"orderId": {"20072994037"}, "price": {"30005"}, "modifyId": {"1"}},
+		},
+		{
+			"modification by client order ID at a price match with a modify ID alone",
+			USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", PriceMatch: PriceMatchQueue, ModifyID: 1},
+			url.Values{"origClientOrderId": {"myOrder1"}, "priceMatch": {"QUEUE"}, "modifyId": {"1"}},
+		},
+		{
+			"modification by order ID at a price match with reduce only alone",
+			USDTMarginedFuturesModifyOrderRequest{OrderID: 20072994037, PriceMatch: PriceMatchQueue, ReduceOnly: true},
+			url.Values{"orderId": {"20072994037"}, "priceMatch": {"QUEUE"}, "reduceOnly": {"true"}},
+		},
+		{
+			"modification by client order ID at a price with reduce only alone",
+			USDTMarginedFuturesModifyOrderRequest{OrigClientOrderID: "myOrder1", Price: 30005, ReduceOnly: true},
+			url.Values{"origClientOrderId": {"myOrder1"}, "price": {"30005"}, "reduceOnly": {"true"}},
+		},
+	} {
+		for _, side := range []Side{SideBuy, SideSell} {
+			t.Run(string(side)+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				arg := tc.arg
+				arg.Symbol, arg.Side, arg.Quantity = currency.NewBTCUSDT(), side, 1
+				exp := url.Values{"symbol": {"BTCUSDT"}, "side": {string(side)}, "quantity": {"1"}}
+				maps.Copy(exp, tc.exp)
+				params, err := e.usdtMarginedFuturesModifyOrderParams(&arg)
+				require.NoErrorf(t, err, "usdtMarginedFuturesModifyOrderParams must not error for a %s %s", side, tc.name)
+				assert.Equalf(t, exp, params, "usdtMarginedFuturesModifyOrderParams should build the parameters of a %s %s", side, tc.name)
+			})
+		}
 	}
 }
 
@@ -2546,6 +3806,194 @@ func TestUSDTMarginedFuturesNewOrder(t *testing.T) { //nolint:tparallel // the c
 				assert.Equal(t, exp, result, "USDTMarginedFuturesNewOrder should decode every field")
 			}
 		})
+	}
+}
+
+func TestUSDTMarginedFuturesNewOrderParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		arg  *USDTMarginedFuturesNewOrderRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "empty symbol", arg: &USDTMarginedFuturesNewOrderRequest{Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 0.002}, err: currency.ErrCurrencyPairEmpty},
+		{name: "empty side", arg: &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), OrderType: OrderTypeMarket, Quantity: 0.002}, err: order.ErrSideIsInvalid},
+		{name: "empty order type", arg: &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 0.002}, err: order.ErrTypeIsInvalid},
+		{
+			name: "price match with a price",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002,
+				Price: 80000, PriceMatch: PriceMatchQueue,
+			},
+			err: errPriceMatchWithPrice,
+		},
+		{name: "symbol without a pair format", ex: new(Exchange), arg: &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 0.002}, err: currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).usdtMarginedFuturesNewOrderParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesNewOrderParams must return the expected error")
+			assert.Nil(t, params, "usdtMarginedFuturesNewOrderParams should return no parameters")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		arg  *USDTMarginedFuturesNewOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "good till date limit order at a price",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), Side: SideBuy, PositionSide: PositionSideLong,
+				OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillDate, Quantity: 0.002, Price: 80000, NewClientOrderID: "testOrder",
+				NewOrderResponseType: NewOrderResponseTypeResult, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+				GoodTillDate: time.UnixMilli(1744300800000),
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "type": {"LIMIT"}, "timeInForce": {"GTD"}, "quantity": {"0.002"},
+				"price": {"80000"}, "newClientOrderId": {"testOrder"}, "newOrderRespType": {"RESULT"}, "selfTradePreventionMode": {"EXPIRE_MAKER"},
+				"goodTillDate": {"1744300800000"},
+			},
+		},
+		{
+			name: "reduce only limit order at a price match",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, ReduceOnly: true,
+				Quantity: 0.002, PriceMatch: PriceMatchQueue,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "reduceOnly": {"true"}, "quantity": {"0.002"},
+				"priceMatch": {"QUEUE"},
+			},
+		},
+		{
+			name: "market order",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 0.002},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quantity": {"0.002"}},
+		},
+		{
+			name: "market order without a quantity",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeMarket},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}},
+		},
+		{
+			name: "reduce only market order",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeMarket, Quantity: 0.002, ReduceOnly: true},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "reduceOnly": {"true"}, "quantity": {"0.002"}},
+		},
+		{
+			name: "limit order at a fractional price",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002, Price: 80000.4,
+			},
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000.4"}},
+		},
+		{
+			name: "market order for a delivery contract",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 0.002},
+			exp:  url.Values{"symbol": {"BTCUSDT_261225"}, "side": {"BUY"}, "type": {"MARKET"}, "quantity": {"0.002"}},
+		},
+		{
+			name: "limit order at a price to fill immediately or cancel",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeLimit, TimeInForce: TimeInForceImmediateOrCancel, Quantity: 0.002, Price: 80000},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"IOC"}, "quantity": {"0.002"}, "price": {"80000"}},
+		},
+		{
+			name: "reduce only limit order at a price",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, ReduceOnly: true, Quantity: 0.002, Price: 80000.4,
+			},
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "reduceOnly": {"true"}, "quantity": {"0.002"}, "price": {"80000.4"}},
+		},
+		{
+			name: "market order for the short position",
+			arg:  &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, PositionSide: PositionSideShort, OrderType: OrderTypeMarket, Quantity: 0.002},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "positionSide": {"SHORT"}, "type": {"MARKET"}, "quantity": {"0.002"}},
+		},
+		{
+			name: "limit order expiring the taker of a self-trade",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002, Price: 80000,
+				SelfTradePreventionMode: SelfTradePreventionModeExpireTaker,
+			},
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000"}, "selfTradePreventionMode": {"EXPIRE_TAKER"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.usdtMarginedFuturesNewOrderParams(tc.arg)
+			require.NoErrorf(t, err, "usdtMarginedFuturesNewOrderParams must not error for a %s", tc.name)
+			assert.Equalf(t, tc.exp, params, "usdtMarginedFuturesNewOrderParams should build the parameters of a %s", tc.name)
+		})
+	}
+
+	// Each option beside only what its order type requires, on either side, so that no option is sent only with another
+	// or only on one side
+	for _, tc := range []struct {
+		name string
+		arg  USDTMarginedFuturesNewOrderRequest // without its symbol and side
+		exp  url.Values                         // without them too
+	}{
+		{
+			"market order with a position side alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeMarket, Quantity: 0.002, PositionSide: PositionSideLong},
+			url.Values{"type": {"MARKET"}, "quantity": {"0.002"}, "positionSide": {"LONG"}},
+		},
+		{
+			"market order with reduce only alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeMarket, Quantity: 0.002, ReduceOnly: true},
+			url.Values{"type": {"MARKET"}, "quantity": {"0.002"}, "reduceOnly": {"true"}},
+		},
+		{
+			"market order with a client order ID alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeMarket, Quantity: 0.002, NewClientOrderID: "testOrder"},
+			url.Values{"type": {"MARKET"}, "quantity": {"0.002"}, "newClientOrderId": {"testOrder"}},
+		},
+		{
+			"market order with a response type alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeMarket, Quantity: 0.002, NewOrderResponseType: NewOrderResponseTypeResult},
+			url.Values{"type": {"MARKET"}, "quantity": {"0.002"}, "newOrderRespType": {"RESULT"}},
+		},
+		{
+			"limit order at a price alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002, Price: 80000},
+			url.Values{"type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000"}},
+		},
+		{
+			"limit order at a price match alone",
+			USDTMarginedFuturesNewOrderRequest{OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002, PriceMatch: PriceMatchOpponent},
+			url.Values{"type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "priceMatch": {"OPPONENT"}},
+		},
+		{
+			"limit order with self-trade prevention alone",
+			USDTMarginedFuturesNewOrderRequest{
+				OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.002, Price: 80000, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+			},
+			url.Values{"type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"80000"}, "selfTradePreventionMode": {"EXPIRE_MAKER"}},
+		},
+		{
+			"limit order good till a date alone",
+			USDTMarginedFuturesNewOrderRequest{
+				OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillDate, Quantity: 0.002, Price: 80000, GoodTillDate: time.UnixMilli(1744300800000),
+			},
+			url.Values{"type": {"LIMIT"}, "timeInForce": {"GTD"}, "quantity": {"0.002"}, "price": {"80000"}, "goodTillDate": {"1744300800000"}},
+		},
+	} {
+		for _, side := range []Side{SideBuy, SideSell} {
+			t.Run(string(side)+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				arg := tc.arg
+				arg.Symbol, arg.Side = currency.NewBTCUSDT(), side
+				exp := url.Values{"symbol": {"BTCUSDT"}, "side": {string(side)}}
+				maps.Copy(exp, tc.exp)
+				params, err := e.usdtMarginedFuturesNewOrderParams(&arg)
+				require.NoErrorf(t, err, "usdtMarginedFuturesNewOrderParams must not error for a %s %s", side, tc.name)
+				assert.Equalf(t, exp, params, "usdtMarginedFuturesNewOrderParams should build the parameters of a %s %s", side, tc.name)
+			})
+		}
 	}
 }
 

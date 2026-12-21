@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -133,6 +134,71 @@ func relayedPayloads(ex *Exchange) []any {
 		default:
 			return got
 		}
+	}
+}
+
+// relayedBooks drains what has been relayed so far, returning the books of the order book depths in it and the other
+// payloads apart. A relayed depth is the stored one, so its book is the stored book as it is now
+func relayedBooks(tb testing.TB, ex *Exchange) (books []*orderbook.Book, others []any) {
+	tb.Helper()
+	for {
+		select {
+		case p := <-ex.Websocket.DataHandler.C:
+			depth, ok := p.Data.(*orderbook.Depth)
+			if !ok {
+				others = append(others, p.Data)
+				continue
+			}
+			book, err := depth.Retrieve()
+			require.NoError(tb, err, "Retrieve must not error for a relayed depth")
+			books = append(books, book)
+		default:
+			return books, others
+		}
+	}
+}
+
+// testUserDataSubscriptionGenerator checks that generate, a derivatives asset's user data subscription generator,
+// subscribes the asset's user data stream only with authenticated websocket use, the asset enabled and usable
+// credentials, the exchange's or the context's
+func testUserDataSubscriptionGenerator(t *testing.T, a asset.Item, generate func(*Exchange, context.Context) (subscription.List, error)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name               string
+		authenticated      bool
+		assetDisabled      bool
+		noCredentials      bool
+		contextCredentials bool
+		subscribed         bool
+	}{
+		{name: "authenticated", authenticated: true, subscribed: true},
+		{name: "authenticated websocket use off"},
+		{name: "asset disabled", authenticated: true, assetDisabled: true},
+		{name: "no usable credentials", authenticated: true, noCredentials: true},
+		{name: "credentials in the context", authenticated: true, noCredentials: true, contextCredentials: true, subscribed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			if tc.assetDisabled {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+			}
+			if tc.noCredentials {
+				ex.SetCredentials(&accounts.Credentials{})
+			}
+			ctx := t.Context()
+			if tc.contextCredentials {
+				ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
+			}
+			subs, err := generate(ex, ctx)
+			require.NoErrorf(t, err, "%s user data generation must not error", a)
+			if !tc.subscribed {
+				assert.Emptyf(t, subs, "%s user data should not be subscribed", a)
+				return
+			}
+			assert.Equalf(t, subscription.List{{Channel: userDataStreamChannel, Asset: a, Authenticated: true}}, subs, "%s user data should be subscribed as an authenticated subscription", a)
+		})
 	}
 }
 

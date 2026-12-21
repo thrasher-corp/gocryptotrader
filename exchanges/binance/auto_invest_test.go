@@ -2,6 +2,7 @@ package binance
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -225,6 +226,173 @@ func TestInvestmentPlanAdjustment(t *testing.T) { //nolint:tparallel // The case
 		return
 	}
 	assert.NotZero(t, result.PlanID, "InvestmentPlanAdjustment should return the plan ID")
+}
+
+func TestSetInvestmentPlanParams(t *testing.T) {
+	t.Parallel()
+	monthly := InvestmentPlanSchedule{
+		SubscriptionAmount:          4,
+		SubscriptionCycle:           SubscriptionCycleMonthly,
+		SubscriptionStartDayOfMonth: 1,
+		SubscriptionStartHourOfDay:  8,
+		SourceAsset:                 currency.USDT,
+		FlexibleAllowedToUse:        true,
+		Details:                     testPortfolio,
+	}
+	for _, tc := range []struct {
+		name   string
+		modify func(*InvestmentPlanSchedule)
+		err    error
+	}{
+		{"zero subscription amount", func(s *InvestmentPlanSchedule) { s.SubscriptionAmount = 0 }, limits.ErrAmountBelowMin},
+		{"negative subscription amount", func(s *InvestmentPlanSchedule) { s.SubscriptionAmount = -4 }, limits.ErrAmountBelowMin},
+		{"empty subscription cycle", func(s *InvestmentPlanSchedule) { s.SubscriptionCycle = "" }, errInvalidSubscriptionCycle},
+		{"empty source asset", func(s *InvestmentPlanSchedule) { s.SourceAsset = currency.EMPTYCODE }, currency.ErrCurrencyCodeEmpty},
+		{"empty non-nil portfolio", func(s *InvestmentPlanSchedule) { s.Details = []PortfolioDetail{} }, errPortfolioDetailRequired},
+		{"no portfolio details", func(s *InvestmentPlanSchedule) { s.Details = nil }, errPortfolioDetailRequired},
+		{"portfolio detail without a target asset", func(s *InvestmentPlanSchedule) { s.Details = []PortfolioDetail{{Percentage: 100}} }, currency.ErrCurrencyCodeEmpty},
+		{"portfolio detail without a percentage", func(s *InvestmentPlanSchedule) { s.Details = []PortfolioDetail{{TargetAsset: currency.BTC}} }, errInvalidPercentageAmount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			invalid := monthly
+			tc.modify(&invalid)
+			require.ErrorIs(t, setInvestmentPlanParams(url.Values{}, &invalid), tc.err, "setInvestmentPlanParams must return the expected error")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		schedule InvestmentPlanSchedule
+		params   url.Values
+		exp      url.Values
+	}{
+		{
+			name:     "monthly plan creation",
+			schedule: monthly,
+			params:   url.Values{"sourceType": {"MAIN_SITE"}, "requestId": {"MAIN_SITE12345"}, "planType": {"PORTFOLIO"}},
+			exp: url.Values{
+				"sourceType": {"MAIN_SITE"}, "requestId": {"MAIN_SITE12345"}, "planType": {"PORTFOLIO"},
+				"subscriptionAmount": {"4"}, "subscriptionCycle": {"MONTHLY"}, "subscriptionStartDay": {"1"}, "subscriptionStartTime": {"8"},
+				"sourceAsset": {"USDT"}, "flexibleAllowedToUse": {"true"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "weekly plan adjustment starting at midnight",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 4, SubscriptionCycle: SubscriptionCycleWeekly, SubscriptionStartWeekday: WeekdayMonday, SourceAsset: currency.USDT, Details: testPortfolio},
+			params:   url.Values{"planId": {"1234232"}},
+			exp: url.Values{
+				"planId": {"1234232"}, "subscriptionAmount": {"4"}, "subscriptionCycle": {"WEEKLY"}, "subscriptionStartWeekday": {"MON"},
+				"subscriptionStartTime": {"0"}, "sourceAsset": {"USDT"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "fortnightly plan starting on a Monday at midnight",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 4, SubscriptionCycle: SubscriptionCycleBiWeekly, SubscriptionStartWeekday: WeekdayMonday, SourceAsset: currency.USDT, Details: testPortfolio},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"4"}, "subscriptionCycle": {"BI_WEEKLY"}, "subscriptionStartWeekday": {"MON"}, "subscriptionStartTime": {"0"}, "sourceAsset": {"USDT"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "fortnightly plan starting on a Thursday at midnight",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 4, SubscriptionCycle: SubscriptionCycleBiWeekly, SubscriptionStartWeekday: WeekdayThursday, SourceAsset: currency.USDT, Details: testPortfolio},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"4"}, "subscriptionCycle": {"BI_WEEKLY"}, "subscriptionStartWeekday": {"THU"}, "subscriptionStartTime": {"0"}, "sourceAsset": {"USDT"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "four-hourly plan of a lower-case source asset",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 10.5, SubscriptionCycle: SubscriptionCycle4Hours, SubscriptionStartHourOfDay: 23, SourceAsset: currency.NewCode("fdusd"), Details: []PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 100}}},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"10.5"}, "subscriptionCycle": {"H4"}, "subscriptionStartTime": {"23"}, "sourceAsset": {"FDUSD"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"100"},
+			},
+		},
+		{
+			name:     "hourly plan of the smallest amount using flexible savings",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 0.1, SubscriptionCycle: SubscriptionCycle1Hour, SourceAsset: currency.USDT, FlexibleAllowedToUse: true, Details: testPortfolio},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"0.1"}, "subscriptionCycle": {"H1"}, "subscriptionStartTime": {"0"}, "sourceAsset": {"USDT"}, "flexibleAllowedToUse": {"true"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "daily plan of the largest amount",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 1000000, SubscriptionCycle: SubscriptionCycleDaily, SubscriptionStartHourOfDay: 12, SourceAsset: currency.USDT, Details: testPortfolio},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"1000000"}, "subscriptionCycle": {"DAILY"}, "subscriptionStartTime": {"12"}, "sourceAsset": {"USDT"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+		{
+			name:     "monthly plan of a cent under the largest amount without flexible savings",
+			schedule: InvestmentPlanSchedule{SubscriptionAmount: 999999.99, SubscriptionCycle: SubscriptionCycleMonthly, SubscriptionStartDayOfMonth: 28, SubscriptionStartHourOfDay: 8, SourceAsset: currency.USDT, Details: testPortfolio},
+			params:   url.Values{},
+			exp: url.Values{
+				"subscriptionAmount": {"999999.99"}, "subscriptionCycle": {"MONTHLY"}, "subscriptionStartDay": {"28"}, "subscriptionStartTime": {"8"}, "sourceAsset": {"USDT"},
+				"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, setInvestmentPlanParams(tc.params, &tc.schedule), "setInvestmentPlanParams must not error")
+			assert.Equal(t, tc.exp, tc.params, "setInvestmentPlanParams should add the schedule and portfolio to the caller's parameters")
+		})
+	}
+}
+
+func TestSetPortfolioDetailParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		details []PortfolioDetail
+		err     error
+	}{
+		{"target asset missing from the second detail", []PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 60}, {Percentage: 40}}, currency.ErrCurrencyCodeEmpty},
+		{"percentage missing from the second detail", []PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 60}, {TargetAsset: currency.ETH}}, errInvalidPercentageAmount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, setPortfolioDetailParams(url.Values{}, tc.details), tc.err, "setPortfolioDetailParams must return the expected error")
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		details []PortfolioDetail
+		params  url.Values
+		exp     url.Values
+	}{
+		{"no details beside a plan ID", nil, url.Values{"planId": {"12345"}}, url.Values{"planId": {"12345"}}},
+		{"one target asset", []PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 100}}, url.Values{}, url.Values{"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"100"}}},
+		{
+			"two target assets beside the subscription",
+			testPortfolio,
+			url.Values{"sourceType": {"MAIN_SITE"}, "subscriptionAmount": {"4"}},
+			url.Values{"sourceType": {"MAIN_SITE"}, "subscriptionAmount": {"4"}, "details[0].targetAsset": {"BTC"}, "details[0].percentage": {"60"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"40"}},
+		},
+		{"lower-case target asset", []PortfolioDetail{{TargetAsset: currency.NewCode("eth"), Percentage: 100}}, url.Values{}, url.Values{"details[0].targetAsset": {"ETH"}, "details[0].percentage": {"100"}}},
+		{
+			"a target asset at the smallest percentage",
+			[]PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 99}, {TargetAsset: currency.ETH, Percentage: 1}},
+			url.Values{},
+			url.Values{"details[0].targetAsset": {"BTC"}, "details[0].percentage": {"99"}, "details[1].targetAsset": {"ETH"}, "details[1].percentage": {"1"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, setPortfolioDetailParams(tc.params, tc.details), "setPortfolioDetailParams must not error")
+			assert.Equal(t, tc.exp, tc.params, "setPortfolioDetailParams should add each detail to the caller's parameters by its index")
+		})
+	}
 }
 
 func TestChangePlanStatus(t *testing.T) {

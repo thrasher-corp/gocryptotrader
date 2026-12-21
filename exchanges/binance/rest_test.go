@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,9 +37,9 @@ import (
 
 // Please supply your own keys here for due diligence testing
 const (
-	// canManipulateRealOrders lets the live tests change the account. The live case cancelling a COIN-M algo order
-	// Binance does not know names algo ID 1, assumed unused, expecting Binance to refuse it, and could cancel an active
-	// COIN-M algo order of the account's with that ID
+	// canManipulateRealOrders lets the live tests change the account. The live cases cancelling a COIN-M algo order or
+	// an Algo Trading futures or spot algo order Binance does not know name algo ID 1, assumed unused, expecting Binance
+	// to refuse it, and could cancel an active algo order of the account's with that ID
 	canManipulateRealOrders     = false
 	canManipulateAPICredentials = false
 	useTestNet                  = false
@@ -48,6 +49,20 @@ const (
 var apiCredentials = &accounts.Credentials{
 	Key:    "",
 	Secret: "",
+}
+
+// setTestnetURLs points the exchange's futures and spot supplementary REST URLs at Binance's testnets
+func setTestnetURLs(ex *Exchange) error {
+	for k, v := range map[exchange.URL]string{
+		exchange.RestUSDTMargined:      "https://testnet.binancefuture.com",
+		exchange.RestCoinMargined:      "https://testnet.binancefuture.com",
+		exchange.RestSpotSupplementary: "https://testnet.binance.vision",
+	} {
+		if err := ex.API.Endpoints.SetRunningURL(k.String(), v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var (
@@ -1341,6 +1356,34 @@ func TestGetKlines(t *testing.T) {
 	}
 }
 
+func TestSetSymbolParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ex    *Exchange
+		pairs currency.Pairs
+		exp   url.Values
+		err   error
+	}{
+		{"no pairs", e, nil, url.Values{}, nil},
+		{"one pair", e, currency.Pairs{currency.NewBTCUSDT()}, url.Values{"symbol": {"BTCUSDT"}}, nil},
+		{"one lower-case pair with a delimiter", e, currency.Pairs{currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter)}, url.Values{"symbol": {"ETHUSDT"}}, nil},
+		{"several pairs", e, currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, url.Values{"symbols": {`["BTCUSDT","ETHUSDT"]`}}, nil},
+		{"several pairs on an exchange with only a spot pair format", newSingleAssetExchange(t, asset.Spot), currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, url.Values{"symbols": {`["BTCUSDT","ETHUSDT"]`}}, nil},
+		{"empty pair", e, currency.Pairs{currency.EMPTYPAIR}, url.Values{}, currency.ErrCurrencyPairEmpty},
+		{"empty pair after a pair", e, currency.Pairs{currency.NewBTCUSDT(), currency.EMPTYPAIR}, url.Values{}, currency.ErrCurrencyPairEmpty},
+		{"exchange without a spot pair format", new(Exchange), currency.Pairs{currency.NewBTCUSDT()}, url.Values{}, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			err := tc.ex.setSymbolParams(params, tc.pairs)
+			require.ErrorIs(t, err, tc.err, "setSymbolParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "setSymbolParams should set symbol for one pair and symbols for several, and nothing on an error")
+		})
+	}
+}
+
 func TestCancelAllOpenOrderOnSymbol(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelAllOpenOrderOnSymbol(t.Context(), currency.EMPTYPAIR)
@@ -1700,6 +1743,155 @@ func TestNewOrder(t *testing.T) {
 				return
 			}
 			assert.NotZero(t, result.OrderID, "NewOrder should return the order ID")
+		})
+	}
+}
+
+func TestNewOrderParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		req  *NewOrderRequest
+		err  error
+	}{
+		{"nil request", e, nil, common.ErrNilPointer},
+		{"empty pair", e, &NewOrderRequest{Side: SideBuy, Type: OrderTypeLimit}, currency.ErrCurrencyPairEmpty},
+		{"empty side", e, &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit}, order.ErrSideIsInvalid},
+		{"empty type", e, &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy}, order.ErrTypeIsInvalid},
+		{"exchange without a spot pair format", new(Exchange), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, Quantity: 0.001}, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := tc.ex.newOrderParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "newOrderParams must reject the order")
+			assert.Nil(t, params, "newOrderParams should return no parameters for a rejected order")
+		})
+	}
+
+	shibUSDT := currency.NewPair(currency.SHIB, currency.USDT)
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		req  *NewOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "required parameters only",
+			ex:   e,
+			req:  &NewOrderRequest{Symbol: currency.NewPair(currency.LTC, currency.BTC), Side: SideBuy, Type: OrderTypeMarket},
+			exp:  url.Values{"symbol": {"LTCBTC"}, "side": {"BUY"}, "type": {"MARKET"}},
+		},
+		{
+			name: "required parameters on an exchange with only a spot pair format",
+			ex:   newSingleAssetExchange(t, asset.Spot),
+			req:  &NewOrderRequest{Symbol: currency.NewPair(currency.LTC, currency.BTC), Side: SideBuy, Type: OrderTypeMarket},
+			exp:  url.Values{"symbol": {"LTCBTC"}, "side": {"BUY"}, "type": {"MARKET"}},
+		},
+		{
+			name: "market order by a small quantity",
+			ex:   e,
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.00001},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.00001"}},
+		},
+		{
+			name: "market order by quote quantity",
+			ex:   e,
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, QuoteOrderQuantity: 100, NewOrderResponseType: NewOrderResponseTypeResult},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"100"}, "newOrderRespType": {"RESULT"}},
+		},
+		{
+			name: "limit order with a client order ID and strategy",
+			ex:   e,
+			req: &NewOrderRequest{
+				Symbol:                  currency.NewBTCUSDT(),
+				Side:                    SideSell,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceImmediateOrCancel,
+				Quantity:                0.003,
+				Price:                   86000,
+				NewClientOrderID:        "gct-limit-1",
+				StrategyID:              37463720,
+				StrategyType:            1000000,
+				NewOrderResponseType:    NewOrderResponseTypeFull,
+				SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+			},
+			exp: url.Values{
+				"symbol":                  {"BTCUSDT"},
+				"side":                    {"SELL"},
+				"type":                    {"LIMIT"},
+				"timeInForce":             {"IOC"},
+				"quantity":                {"0.003"},
+				"price":                   {"86000"},
+				"newClientOrderId":        {"gct-limit-1"},
+				"strategyId":              {"37463720"},
+				"strategyType":            {"1000000"},
+				"newOrderRespType":        {"FULL"},
+				"selfTradePreventionMode": {"EXPIRE_MAKER"},
+			},
+		},
+		{
+			name: "pegged trailing stop limit order",
+			ex:   e,
+			req: &NewOrderRequest{
+				Symbol:                     currency.NewBTCUSDT(),
+				Side:                       SideSell,
+				Type:                       OrderTypeStopLossLimit,
+				TimeInForce:                TimeInForceGoodTillCancel,
+				Quantity:                   0.01,
+				StopPrice:                  85000,
+				TrailingDeltaInBasisPoints: 200,
+				IcebergQuantity:            0.002,
+				NewOrderResponseType:       NewOrderResponseTypeResult,
+				PegPriceType:               PegPriceTypePrimaryPeg,
+				PegOffsetValue:             5,
+				PegOffsetType:              PegOffsetTypePriceLevel,
+			},
+			exp: url.Values{
+				"symbol":           {"BTCUSDT"},
+				"side":             {"SELL"},
+				"type":             {"STOP_LOSS_LIMIT"},
+				"timeInForce":      {"GTC"},
+				"quantity":         {"0.01"},
+				"stopPrice":        {"85000"},
+				"trailingDelta":    {"200"},
+				"icebergQty":       {"0.002"},
+				"newOrderRespType": {"RESULT"},
+				"pegPriceType":     {"PRIMARY_PEG"},
+				"pegOffsetValue":   {"5"},
+				"pegOffsetType":    {"PRICE_LEVEL"},
+			},
+		},
+		{name: "time in force alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}}},
+		{name: "small quote order quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewPair(currency.LTC, currency.BTC), Side: SideBuy, Type: OrderTypeMarket, QuoteOrderQuantity: 0.00005}, exp: url.Values{"symbol": {"LTCBTC"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"0.00005"}}},
+		{name: "market sell by quote quantity", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, QuoteOrderQuantity: 100}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quoteOrderQty": {"100"}}},
+		{name: "small price alone", ex: e, req: &NewOrderRequest{Symbol: shibUSDT, Side: SideBuy, Type: OrderTypeLimit, Price: 0.00001234}, exp: url.Values{"symbol": {"SHIBUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"0.00001234"}}},
+		{name: "client order ID alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, NewClientOrderID: "gct-limit-1"}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "newClientOrderId": {"gct-limit-1"}}},
+		{name: "strategy ID alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, StrategyID: 37463720}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "strategyId": {"37463720"}}},
+		{name: "strategy type alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, StrategyType: 1000000}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "strategyType": {"1000000"}}},
+		{name: "small stop price alone", ex: e, req: &NewOrderRequest{Symbol: shibUSDT, Side: SideSell, Type: OrderTypeStopLoss, StopPrice: 0.00001234}, exp: url.Values{"symbol": {"SHIBUSDT"}, "side": {"SELL"}, "type": {"STOP_LOSS"}, "stopPrice": {"0.00001234"}}},
+		{name: "trailing delta alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeStopLoss, TrailingDeltaInBasisPoints: 200}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_LOSS"}, "trailingDelta": {"200"}}},
+		{name: "small iceberg quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, IcebergQuantity: 0.00001}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "icebergQty": {"0.00001"}}},
+		{name: "self-trade prevention mode alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "selfTradePreventionMode": {"EXPIRE_MAKER"}}},
+		{name: "peg price type alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, PegPriceType: PegPriceTypePrimaryPeg}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "pegPriceType": {"PRIMARY_PEG"}}},
+		{name: "MARKET_PEG peg price type alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, PegPriceType: PegPriceTypeMarketPeg}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "pegPriceType": {"MARKET_PEG"}}},
+		{name: "peg offset value alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, PegOffsetValue: 5}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "pegOffsetValue": {"5"}}},
+		{name: "largest peg offset value alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, PegOffsetValue: 100}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "pegOffsetValue": {"100"}}},
+		{name: "peg offset type alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, PegOffsetType: PegOffsetTypePriceLevel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "pegOffsetType": {"PRICE_LEVEL"}}},
+		{name: "eight-decimal quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.87654321}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.87654321"}}},
+		{name: "eight-decimal quote order quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewPair(currency.LTC, currency.BTC), Side: SideBuy, Type: OrderTypeMarket, QuoteOrderQuantity: 0.87654321}, exp: url.Values{"symbol": {"LTCBTC"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"0.87654321"}}},
+		{name: "eight-decimal price alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewPair(currency.NEO, currency.BTC), Side: SideBuy, Type: OrderTypeLimit, Price: 0.87654321}, exp: url.Values{"symbol": {"NEOBTC"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"0.87654321"}}},
+		{name: "eight-decimal stop price alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewPair(currency.NEO, currency.BTC), Side: SideSell, Type: OrderTypeStopLoss, StopPrice: 0.87654321}, exp: url.Values{"symbol": {"NEOBTC"}, "side": {"SELL"}, "type": {"STOP_LOSS"}, "stopPrice": {"0.87654321"}}},
+		{name: "eight-decimal iceberg quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, IcebergQuantity: 0.87654321}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "icebergQty": {"0.87654321"}}},
+		{name: "ACK response type for a limit order alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, NewOrderResponseType: NewOrderResponseTypeAcknowledgement}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "newOrderRespType": {"ACK"}}},
+		{name: "NONE self-trade prevention mode alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, SelfTradePreventionMode: SelfTradePreventionModeNone}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "selfTradePreventionMode": {"NONE"}}},
+		{name: "strategy ID above 32 bits alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, StrategyID: 4294967297}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "strategyId": {"4294967297"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := tc.ex.newOrderParams(tc.req)
+			require.NoError(t, err, "newOrderParams must not error")
+			assert.Equal(t, tc.exp, params, "newOrderParams should send each parameter set and leave out each one unset")
 		})
 	}
 }
@@ -2204,17 +2396,54 @@ func TestCancelReplaceOutcome(t *testing.T) {
 	assert.Nil(t, got, "cancelReplaceOutcome should return no outcome when the data does not decode")
 }
 
-func TestAPIError(t *testing.T) {
+func TestAPIErrorError(t *testing.T) {
 	t.Parallel()
-	err := &APIError{Code: -2013, Message: "Order does not exist."}
-	assert.Equal(t, "API error response: order not found: code -2013 msg Order does not exist.", err.Error(), "Error should name the mapped error, code and message")
-	assert.ErrorIs(t, err, errAPIResponse, "APIError should match errAPIResponse")
-	assert.ErrorIs(t, err, order.ErrOrderNotFound, "APIError should match the error its code maps to")
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		exp  string
+	}{
+		{"mapped code", &APIError{Code: -2013, Message: "Order does not exist."}, "API error response: order not found: code -2013 msg Order does not exist."},
+		{"mapped unauthorised code", &APIError{Code: -1002, Message: "You are not authorized to execute this request."}, "API error response: authenticated request failed: code -1002 msg You are not authorized to execute this request."},
+		{"mapped invalid symbol code", &APIError{Code: -1121, Message: "Invalid symbol."}, "API error response: pair not found: code -1121 msg Invalid symbol."},
+		{"unmapped code", &APIError{Code: -1100, Message: "Illegal characters found in parameter 'symbols'."}, "API error response: code -1100 msg Illegal characters found in parameter 'symbols'."},
+		{"unmapped code with data", &APIError{Code: -1003, Message: "Way too much request weight used.", Data: json.RawMessage(`{"retryAfter":1659146400000}`)}, `API error response: code -1003 msg Way too much request weight used. data {"retryAfter":1659146400000}`},
+		{"mapped code with data", &APIError{Code: -2013, Message: "Order does not exist.", Data: json.RawMessage(`{"cancelResult":"FAILURE","newOrderResult":"NOT_ATTEMPTED"}`)}, `API error response: order not found: code -2013 msg Order does not exist. data {"cancelResult":"FAILURE","newOrderResult":"NOT_ATTEMPTED"}`},
+		{"mapped invalid symbol code with data", &APIError{Code: -1121, Message: "Invalid symbol.", Data: json.RawMessage(`{"symbol":"MOONUSDT"}`)}, `API error response: pair not found: code -1121 msg Invalid symbol. data {"symbol":"MOONUSDT"}`},
+		{"mapped invalid symbol code with array data", &APIError{Code: -1121, Message: "Invalid symbol.", Data: json.RawMessage(`[1,2]`)}, `API error response: pair not found: code -1121 msg Invalid symbol. data [1,2]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.err.Error(), "Error should name the mapped error, code and message, and the data when there is any")
+		})
+	}
+}
 
-	err = &APIError{Code: -1003, Message: "Way too much request weight used.", Data: json.RawMessage(`{"retryAfter":1659146400000}`)}
-	assert.Equal(t, `API error response: code -1003 msg Way too much request weight used. data {"retryAfter":1659146400000}`, err.Error(), "Error should include the data")
-	assert.ErrorIs(t, err, errAPIResponse, "APIError should match errAPIResponse without a mapped error")
-	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "APIError should not match an unmapped error")
+func TestAPIErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     *APIError
+		exp     []error
+		notErrs []error
+	}{
+		{"unauthorised", &APIError{Code: -1002, Message: "You are not authorized to execute this request."}, []error{errAPIResponse, request.ErrAuthRequestFailed}, []error{currency.ErrPairNotFound, order.ErrOrderNotFound}},
+		{"invalid symbol", &APIError{Code: -1121, Message: "Invalid symbol."}, []error{errAPIResponse, currency.ErrPairNotFound}, []error{request.ErrAuthRequestFailed, order.ErrOrderNotFound}},
+		{"unknown order", &APIError{Code: -2013, Message: "Order does not exist."}, []error{errAPIResponse, order.ErrOrderNotFound}, []error{request.ErrAuthRequestFailed, currency.ErrPairNotFound}},
+		{"unmapped code", &APIError{Code: -1100, Message: "Illegal characters found in parameter 'symbols'."}, []error{errAPIResponse}, []error{request.ErrAuthRequestFailed, currency.ErrPairNotFound, order.ErrOrderNotFound}},
+		{"unmapped code with data", &APIError{Code: -1003, Message: "Way too much request weight used.", Data: json.RawMessage(`{"retryAfter":1659146400000}`)}, []error{errAPIResponse}, []error{request.ErrAuthRequestFailed, currency.ErrPairNotFound, order.ErrOrderNotFound}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.err.Unwrap(), "Unwrap should return errAPIResponse and the error the code maps to")
+			for _, want := range tc.exp {
+				assert.ErrorIs(t, tc.err, want, "APIError should match errAPIResponse and the error its code maps to")
+			}
+			for _, unwanted := range tc.notErrs {
+				assert.NotErrorIs(t, tc.err, unwanted, "APIError should not match an error another code maps to")
+			}
+		})
+	}
 }
 
 func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
@@ -2635,6 +2864,117 @@ func TestNewOrderUsingSORTest(t *testing.T) {
 		return
 	}
 	assert.NotZero(t, result.StandardCommissionForOrder, "NewOrderUsingSORTest should return the commission rates")
+}
+
+func TestSOROrderParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		req  *SOROrderRequest
+		err  error
+	}{
+		{"nil request", e, nil, common.ErrNilPointer},
+		{"empty pair", e, &SOROrderRequest{Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5}, currency.ErrCurrencyPairEmpty},
+		{"empty side", e, &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit, Quantity: 0.5}, order.ErrSideIsInvalid},
+		{"empty type", e, &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 0.5}, order.ErrTypeIsInvalid},
+		{"zero quantity", e, &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit}, order.ErrAmountIsInvalid},
+		{"negative quantity", e, &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: -0.5}, order.ErrAmountIsInvalid},
+		{"exchange without a spot pair format", new(Exchange), &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2}, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := tc.ex.sorOrderParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "sorOrderParams must reject the order")
+			assert.Nil(t, params, "sorOrderParams should return no parameters for a rejected order")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		req  *SOROrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "required parameters only",
+			ex:   e,
+			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.00001},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.00001"}},
+		},
+		{
+			name: "required parameters on an exchange with only a spot pair format",
+			ex:   newSingleAssetExchange(t, asset.Spot),
+			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.00001},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.00001"}},
+		},
+		{
+			name: "market order",
+			ex:   e,
+			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, NewOrderResponseType: NewOrderResponseTypeResult},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "newOrderRespType": {"RESULT"}},
+		},
+		{
+			name: "limit order with every parameter",
+			ex:   e,
+			req: &SOROrderRequest{
+				Symbol:                  currency.NewBTCUSDT(),
+				Side:                    SideBuy,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceGoodTillCancel,
+				Quantity:                0.5,
+				Price:                   86200,
+				NewClientOrderID:        "sBI1KM6nNtOfj5tccZSKly",
+				StrategyID:              1,
+				StrategyType:            1000000,
+				IcebergQuantity:         0.1,
+				NewOrderResponseType:    NewOrderResponseTypeFull,
+				SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+			},
+			exp: url.Values{
+				"symbol":                  {"BTCUSDT"},
+				"side":                    {"BUY"},
+				"type":                    {"LIMIT"},
+				"timeInForce":             {"GTC"},
+				"quantity":                {"0.5"},
+				"price":                   {"86200"},
+				"newClientOrderId":        {"sBI1KM6nNtOfj5tccZSKly"},
+				"strategyId":              {"1"},
+				"strategyType":            {"1000000"},
+				"icebergQty":              {"0.1"},
+				"newOrderRespType":        {"FULL"},
+				"selfTradePreventionMode": {"EXPIRE_MAKER"},
+			},
+		},
+		{
+			name: "limit order without an iceberg quantity",
+			ex:   e,
+			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Price: 86000, Quantity: 0.002},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"86000"}},
+		},
+		{name: "time in force alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, TimeInForce: TimeInForceGoodTillCancel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "timeInForce": {"GTC"}}},
+		{name: "IOC time in force alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, TimeInForce: TimeInForceImmediateOrCancel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "timeInForce": {"IOC"}}},
+		{name: "small price alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewPair(currency.SHIB, currency.USDT), Side: SideBuy, Type: OrderTypeLimit, Quantity: 1000000, Price: 0.00001234}, exp: url.Values{"symbol": {"SHIBUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1000000"}, "price": {"0.00001234"}}},
+		{name: "client order ID alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, NewClientOrderID: "sBI1KM6nNtOfj5tccZSKly"}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "newClientOrderId": {"sBI1KM6nNtOfj5tccZSKly"}}},
+		{name: "strategy ID alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, StrategyID: 1}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "strategyId": {"1"}}},
+		{name: "strategy type alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, StrategyType: 1000000}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "strategyType": {"1000000"}}},
+		{name: "small iceberg quantity alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, IcebergQuantity: 0.00001}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "icebergQty": {"0.00001"}}},
+		{name: "self-trade prevention mode alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "selfTradePreventionMode": {"EXPIRE_MAKER"}}},
+		{name: "eight-decimal quantity", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 1.87654321}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"1.87654321"}}},
+		{name: "eight-decimal price alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewPair(currency.NEO, currency.BTC), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, Price: 0.87654321}, exp: url.Values{"symbol": {"NEOBTC"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "price": {"0.87654321"}}},
+		{name: "eight-decimal iceberg quantity alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 1, IcebergQuantity: 0.87654321}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "icebergQty": {"0.87654321"}}},
+		{name: "ACK response type alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, NewOrderResponseType: NewOrderResponseTypeAcknowledgement}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "newOrderRespType": {"ACK"}}},
+		{name: "NONE self-trade prevention mode alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, SelfTradePreventionMode: SelfTradePreventionModeNone}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "selfTradePreventionMode": {"NONE"}}},
+		{name: "strategy ID above 32 bits alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, StrategyID: 4294967297}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "strategyId": {"4294967297"}}},
+		{name: "strategy ID above 63 bits alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeMarket, Quantity: 0.2, StrategyID: 9223372036854775808}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.2"}, "strategyId": {"9223372036854775808"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := tc.ex.sorOrderParams(tc.req)
+			require.NoError(t, err, "sorOrderParams must not error")
+			assert.Equal(t, tc.exp, params, "sorOrderParams should send each parameter set and leave out each one unset")
+		})
+	}
 }
 
 func TestGetCommissionRates(t *testing.T) {
@@ -3568,6 +3908,52 @@ func newTestServerExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	return ex
 }
 
+// limitRequestsTo leaves ex's requester the rate limit usable alone, so that a request drawing on any other fails before
+// it is sent, as a requester whose limiter is disabled still requires the request's limit to be defined
+func limitRequestsTo(t *testing.T, ex *Exchange, usable request.EndpointLimit) {
+	t.Helper()
+	definitions := ex.Requester.GetRateLimiterDefinitions()
+	require.Contains(t, definitions, usable, "the usable rate limit must be defined")
+	request.WithLimiter(request.RateLimitDefinitions{usable: definitions[usable]})(ex.Requester)
+}
+
+// newSingleAssetExchange returns an exchange whose only pair format is an uppercase request format for asset a, so
+// formatting a symbol for any other asset errors
+func newSingleAssetExchange(t *testing.T, a asset.Item) *Exchange {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, ex.CurrencyPairs.StoreFormat(a, &currency.PairFormat{Uppercase: true}, false), "StoreFormat must not error")
+	return ex
+}
+
+// testRouteRequest sends a request with send to a test server exchange replying with reply, whose requester holds only
+// the given rate limit, and checks one request goes out to method and path on the spot supplementary endpoint's host.
+// The test server answers every host, so the host tells that endpoint apart from the others
+func testRouteRequest(t *testing.T, method, path string, limit request.EndpointLimit, reply string, send func(context.Context, *Exchange) error) {
+	t.Helper()
+	var (
+		mu    sync.Mutex
+		hosts []string
+	)
+	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hosts = append(hosts, r.Host)
+		mu.Unlock()
+		assert.Equal(t, method, r.Method, "the request should use the route's method")
+		assert.Equal(t, path, r.URL.Path, "the request should be sent to the route's path")
+		_, _ = w.Write([]byte(reply))
+	})
+	endpoint, err := ex.API.Endpoints.GetURL(exchange.RestSpotSupplementary)
+	require.NoError(t, err, "GetURL must not error")
+	endpointURL, err := url.Parse(endpoint)
+	require.NoError(t, err, "the spot supplementary URL must parse")
+	limitRequestsTo(t, ex, limit)
+	require.NoError(t, send(t.Context(), ex), "the request must go out on the route's limit")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{endpointURL.Host}, hosts, "the route should send one request, to the spot supplementary endpoint's host")
+}
+
 // capRequests fails a test whose fake venue is asked for more requests than any test needs, as a pager that never stops
 // would ask, rather than letting the test run until go test's timeout
 func capRequests(t *testing.T, handler http.HandlerFunc) http.HandlerFunc {
@@ -3708,6 +4094,39 @@ func TestSendRequest(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCheckErrorResponse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		exp  error
+	}{
+		{"empty body", ``, nil},
+		{"null body", `null`, nil},
+		{"array body", `[{"symbol":"BTCUSDT","orderId":11}]`, nil},
+		{"HTML body", `<html><body>Bad Gateway</body></html>`, nil},
+		{"truncated error object", `{"code":-1121,"msg":`, nil},
+		{"object without a code", `{"mins":5,"price":"86164.33298681","closeTime":1791284810512}`, nil},
+		{"success code", `{"code":200,"msg":"success"}`, nil},
+		{"zero code", `{"code":0,"msg":"success"}`, nil},
+		{"negative code", `{"code":-1121,"msg":"Invalid symbol."}`, &APIError{Code: -1121, Message: "Invalid symbol."}},
+		{
+			"negative code with data",
+			`{"code":-2022,"msg":"Order cancel-replace failed.","data":{"cancelResult":"FAILURE","newOrderResult":"NOT_ATTEMPTED"}}`,
+			&APIError{Code: -2022, Message: "Order cancel-replace failed.", Data: json.RawMessage(`{"cancelResult":"FAILURE","newOrderResult":"NOT_ATTEMPTED"}`)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkErrorResponse(json.RawMessage(tc.body))
+			if tc.exp != nil {
+				require.ErrorIs(t, err, errAPIResponse, "checkErrorResponse must return an API error for a negative code")
+			}
+			assert.Equal(t, tc.exp, err, "checkErrorResponse should return the code, message and data of an error object with a negative code, and nothing for any other body")
+		})
+	}
 }
 
 func TestSendAuthHTTPRequest(t *testing.T) {

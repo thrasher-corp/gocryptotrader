@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -40,14 +39,8 @@ func TestMain(m *testing.M) {
 		e.SetCredentials(apiCredentials)
 	}
 	if useTestNet {
-		for k, v := range map[exchange.URL]string{
-			exchange.RestUSDTMargined:      "https://testnet.binancefuture.com",
-			exchange.RestCoinMargined:      "https://testnet.binancefuture.com",
-			exchange.RestSpotSupplementary: "https://testnet.binance.vision",
-		} {
-			if err := e.API.Endpoints.SetRunningURL(k.String(), v); err != nil {
-				log.Fatalf("Binance SetRunningURL error: %s", err)
-			}
+		if err := setTestnetURLs(e); err != nil {
+			log.Fatalf("Binance SetRunningURL error: %s", err)
 		}
 	}
 	e.Websocket.DataHandler = stream.NewRelay(sharedtestvalues.WebsocketRelayBufferCapacity)

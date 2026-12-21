@@ -1,6 +1,9 @@
 package binance
 
 import (
+	"context"
+	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -9,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -124,6 +128,43 @@ func TestGetETHRedemptionHistory(t *testing.T) {
 	assert.NotNil(t, result, "GetETHRedemptionHistory should return a result")
 }
 
+func TestStakingRedemptionHistoryParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *StakingRedemptionHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"start after the end", &StakingRedemptionHistoryRequest{StartTime: end, EndTime: start}, nil, common.ErrStartAfterEnd},
+		{"no parameters", &StakingRedemptionHistoryRequest{}, url.Values{}, nil},
+		{"redemption ID alone", &StakingRedemptionHistoryRequest{RedeemID: 1234567}, url.Values{"redeemId": {"1234567"}}, nil},
+		{"redemption ID above 32 bits alone", &StakingRedemptionHistoryRequest{RedeemID: 4294967297}, url.Values{"redeemId": {"4294967297"}}, nil},
+		{"redemption ID above 53 bits alone", &StakingRedemptionHistoryRequest{RedeemID: 9007199254740993}, url.Values{"redeemId": {"9007199254740993"}}, nil},
+		{"time window alone", &StakingRedemptionHistoryRequest{StartTime: start, EndTime: end}, url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}}, nil},
+		{"start time alone", &StakingRedemptionHistoryRequest{StartTime: start}, url.Values{"startTime": {"1744103854944"}}, nil},
+		{"end time alone", &StakingRedemptionHistoryRequest{EndTime: end}, url.Values{"endTime": {"1744190254944"}}, nil},
+		{"current alone", &StakingRedemptionHistoryRequest{Current: 2}, url.Values{"current": {"2"}}, nil},
+		{"first page alone", &StakingRedemptionHistoryRequest{Current: 1}, url.Values{"current": {"1"}}, nil},
+		{"size alone", &StakingRedemptionHistoryRequest{Size: 10}, url.Values{"size": {"10"}}, nil},
+		{
+			"every parameter",
+			&StakingRedemptionHistoryRequest{RedeemID: 1234567, StartTime: start, EndTime: end, Current: 2, Size: 10},
+			url.Values{"redeemId": {"1234567"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "current": {"2"}, "size": {"10"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := stakingRedemptionHistoryParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "stakingRedemptionHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "stakingRedemptionHistoryParams should send each parameter set and leave out each one unset")
+		})
+	}
+}
+
 func TestGetETHStakingHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetETHStakingHistory(t.Context(), nil)
@@ -154,6 +195,43 @@ func TestGetETHStakingHistory(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetETHStakingHistory should return a result")
+}
+
+func TestStakingSubscriptionHistoryParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		req  *StakingSubscriptionHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{"nil request", nil, nil, common.ErrNilPointer},
+		{"start after the end", &StakingSubscriptionHistoryRequest{StartTime: end, EndTime: start}, nil, common.ErrStartAfterEnd},
+		{"no parameters", &StakingSubscriptionHistoryRequest{}, url.Values{}, nil},
+		{"purchase ID alone", &StakingSubscriptionHistoryRequest{PurchaseID: 1234567}, url.Values{"purchaseId": {"1234567"}}, nil},
+		{"purchase ID above 32 bits alone", &StakingSubscriptionHistoryRequest{PurchaseID: 4294967297}, url.Values{"purchaseId": {"4294967297"}}, nil},
+		{"purchase ID above 53 bits alone", &StakingSubscriptionHistoryRequest{PurchaseID: 9007199254740993}, url.Values{"purchaseId": {"9007199254740993"}}, nil},
+		{"time window alone", &StakingSubscriptionHistoryRequest{StartTime: start, EndTime: end}, url.Values{"startTime": {"1744103854944"}, "endTime": {"1744190254944"}}, nil},
+		{"start time alone", &StakingSubscriptionHistoryRequest{StartTime: start}, url.Values{"startTime": {"1744103854944"}}, nil},
+		{"end time alone", &StakingSubscriptionHistoryRequest{EndTime: end}, url.Values{"endTime": {"1744190254944"}}, nil},
+		{"current alone", &StakingSubscriptionHistoryRequest{Current: 2}, url.Values{"current": {"2"}}, nil},
+		{"first page alone", &StakingSubscriptionHistoryRequest{Current: 1}, url.Values{"current": {"1"}}, nil},
+		{"size alone", &StakingSubscriptionHistoryRequest{Size: 10}, url.Values{"size": {"10"}}, nil},
+		{
+			"every parameter",
+			&StakingSubscriptionHistoryRequest{PurchaseID: 1234567, StartTime: start, EndTime: end, Current: 2, Size: 100},
+			url.Values{"purchaseId": {"1234567"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "current": {"2"}, "size": {"100"}},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := stakingSubscriptionHistoryParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "stakingSubscriptionHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "stakingSubscriptionHistoryParams should send each parameter set and leave out each one unset")
+		})
+	}
 }
 
 func TestGetWBETHRateHistory(t *testing.T) {
@@ -277,6 +355,109 @@ func TestGetWBETHWrapHistory(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetWBETHWrapHistory should return a result")
+}
+
+func TestGetWBETHWrapOrUnwrapHistory(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := getTime()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		path string
+		size uint64
+		exp  *WBETHWrapHistoryResponse
+	}{
+		{
+			name: "unwrap history",
+			path: "/sapi/v1/eth-staking/wbeth/history/unwrapHistory",
+			size: 10,
+			exp: &WBETHWrapHistoryResponse{
+				Rows: []WBETHWrap{
+					{
+						Time:         types.Time(time.Unix(1744156800, 0)),
+						FromAsset:    currency.NewCode("WBETH"),
+						FromAmount:   1,
+						ToAsset:      currency.BETH,
+						ToAmount:     1.06753333,
+						ExchangeRate: 1.06753333,
+						Status:       "SUCCESS",
+					},
+				},
+				Total: 1,
+			},
+		},
+		{
+			name: "wrap history",
+			path: "/sapi/v1/eth-staking/wbeth/history/wrapHistory",
+			size: 100,
+			exp: &WBETHWrapHistoryResponse{
+				Rows: []WBETHWrap{
+					{
+						Time:         types.Time(time.Unix(1744156800, 0)),
+						FromAsset:    currency.BETH,
+						FromAmount:   1.06753333,
+						ToAsset:      currency.NewCode("WBETH"),
+						ToAmount:     1,
+						ExchangeRate: 1.06753333,
+						Status:       "SUCCESS",
+					},
+				},
+				Total: 1,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("request goes out on its route", func(t *testing.T) {
+				t.Parallel()
+				testRouteRequest(t, http.MethodGet, tc.path, wbethWrapOrUnwrapHistoryRate, `{"rows":[],"total":0}`, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.getWBETHWrapOrUnwrapHistory(ctx, &EarnHistoryRequest{}, tc.path)
+					return err
+				})
+			})
+			for _, filter := range []struct {
+				name   string
+				req    *EarnHistoryRequest
+				params url.Values
+			}{
+				{"start time alone", &EarnHistoryRequest{StartTime: start}, url.Values{"startTime": {"1744103854944"}}},
+				{"end time alone", &EarnHistoryRequest{EndTime: end}, url.Values{"endTime": {"1744190254944"}}},
+				{"current alone", &EarnHistoryRequest{Current: 2}, url.Values{"current": {"2"}}},
+				{"size alone", &EarnHistoryRequest{Size: 10}, url.Values{"size": {"10"}}},
+				{"page size of one alone", &EarnHistoryRequest{Size: 1}, url.Values{"size": {"1"}}},
+			} {
+				t.Run(filter.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestSpotSupplementary, http.MethodGet, tc.path, filter.params, wbethWrapOrUnwrapHistoryRate, `{"rows":[],"total":0}`})
+					result, err := ex.getWBETHWrapOrUnwrapHistory(t.Context(), filter.req, tc.path)
+					require.NoError(t, err, "getWBETHWrapOrUnwrapHistory must not error")
+					assert.Equal(t, &WBETHWrapHistoryResponse{Rows: []WBETHWrap{}}, result, "getWBETHWrapOrUnwrapHistory should decode the empty page")
+					assert.Equal(t, 1, sent(), "getWBETHWrapOrUnwrapHistory should send one request")
+				})
+			}
+			t.Run("nil request", func(t *testing.T) {
+				t.Parallel()
+				_, err := e.getWBETHWrapOrUnwrapHistory(t.Context(), nil, tc.path)
+				require.ErrorIs(t, err, common.ErrNilPointer, "getWBETHWrapOrUnwrapHistory must reject a nil request")
+			})
+			t.Run("start after the end", func(t *testing.T) {
+				t.Parallel()
+				_, err := e.getWBETHWrapOrUnwrapHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime}, tc.path)
+				require.ErrorIs(t, err, common.ErrStartAfterEnd, "getWBETHWrapOrUnwrapHistory must reject a start after the end")
+			})
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+				result, err := e.getWBETHWrapOrUnwrapHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: tc.size}, tc.path)
+				require.NoError(t, err, "getWBETHWrapOrUnwrapHistory must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, tc.exp, result, "getWBETHWrapOrUnwrapHistory should decode every field")
+					return
+				}
+				assert.NotNil(t, result, "getWBETHWrapOrUnwrapHistory should return a result")
+			})
+		})
+	}
 }
 
 func TestRedeemETH(t *testing.T) {

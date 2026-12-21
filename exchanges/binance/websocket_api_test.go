@@ -1727,6 +1727,7 @@ func TestWebsocketPlaceNewOrder(t *testing.T) {
 
 	t.Run("order expired by self-trade prevention", func(t *testing.T) {
 		t.Parallel()
+		ex := newWsAPITestExchange(t, true, canManipulateRealOrders)
 		got, err := ex.WebsocketPlaceNewOrder(t.Context(), &WebsocketPlaceOrderRequest{
 			Symbol:                  currency.NewBTCUSDT(),
 			Side:                    "SELL",
@@ -1763,6 +1764,7 @@ func TestWebsocketPlaceNewOrder(t *testing.T) {
 
 	t.Run("transfer order expired by a decrement", func(t *testing.T) {
 		t.Parallel()
+		ex := newWsAPITestExchange(t, true, canManipulateRealOrders)
 		got, err := ex.WebsocketPlaceNewOrder(t.Context(), &WebsocketPlaceOrderRequest{
 			Symbol:                  currency.NewBTCUSDT(),
 			Side:                    "SELL",
@@ -1927,6 +1929,7 @@ func TestWebsocketPlaceNewSOROrder(t *testing.T) {
 
 	t.Run("order expired by self-trade prevention", func(t *testing.T) {
 		t.Parallel()
+		ex := newWsAPITestExchange(t, true, canManipulateRealOrders)
 		got, err := ex.WebsocketPlaceNewSOROrder(t.Context(), &WebsocketSOROrderRequest{
 			Symbol:                  currency.NewBTCUSDT(),
 			Side:                    "BUY",
@@ -2200,6 +2203,7 @@ func TestWebsocketAccountPreventedMatches(t *testing.T) {
 
 		t.Run("match expiring both orders of an account in no trade group", func(t *testing.T) {
 			t.Parallel()
+			ex := newWsAPITestExchange(t, true)
 			got, err := ex.WebsocketAccountPreventedMatches(t.Context(), &WebsocketPreventedMatchesRequest{Symbol: currency.NewBTCUSDT(), PreventedMatchID: 2})
 			require.NoError(t, err, "WebsocketAccountPreventedMatches must not error for an account in no trade group")
 			exp := []WebsocketPreventedMatchResponse{

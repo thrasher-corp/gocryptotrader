@@ -405,26 +405,104 @@ func TestGetEOptionsCandlesticks(t *testing.T) {
 	assert.NotNil(t, result, "GetEOptionsCandlesticks should return klines")
 }
 
-func TestEOptionsCandlestickUnmarshalJSON(t *testing.T) {
+func TestEOptionsCandlestickResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var c EOptionsCandlestickResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000",137,"22.49","10575.20000","0"]`), &c), "Unmarshal must not error")
-	exp := EOptionsCandlestickResponse{
-		OpenTime:                 types.Time(time.UnixMilli(1791158400000)),
-		Open:                     810,
-		High:                     980,
-		Low:                      190,
-		Close:                    305,
-		Volume:                   43.19,
-		CloseTime:                types.Time(time.UnixMilli(1791244799999)),
-		QuoteAssetVolume:         18514.35,
-		NumberOfTrades:           137,
-		TakerBuyBaseAssetVolume:  22.49,
-		TakerBuyQuoteAssetVolume: 10575.2,
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  EOptionsCandlestickResponse
+	}{
+		{
+			name: "an array",
+			data: `[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000",137,"22.49","10575.20000","0"]`,
+			exp: EOptionsCandlestickResponse{
+				OpenTime:                 types.Time(time.UnixMilli(1791158400000)),
+				Open:                     810,
+				High:                     980,
+				Low:                      190,
+				Close:                    305,
+				Volume:                   43.19,
+				CloseTime:                types.Time(time.UnixMilli(1791244799999)),
+				QuoteAssetVolume:         18514.35,
+				NumberOfTrades:           137,
+				TakerBuyBaseAssetVolume:  22.49,
+				TakerBuyQuoteAssetVolume: 10575.2,
+			},
+		},
+		{
+			name: "a recorded kline without trades",
+			data: `[1791127800000,"6225.000","6225.000","6225.000","6225.000","0.00",1791128099999,"0.00000",0,"0.00","0.00000","0"]`,
+			exp: EOptionsCandlestickResponse{
+				OpenTime:  types.Time(time.UnixMilli(1791127800000)),
+				Open:      6225,
+				High:      6225,
+				Low:       6225,
+				Close:     6225,
+				CloseTime: types.Time(time.UnixMilli(1791128099999)),
+			},
+		},
+		{
+			name: "fractional prices to the option price scale",
+			data: `[1791158400000,"810.123","980.456","190.789","305.012","43.19",1791244799999,"18514.35000",137,"22.49","10575.20000","0"]`,
+			exp: EOptionsCandlestickResponse{
+				OpenTime:                 types.Time(time.UnixMilli(1791158400000)),
+				Open:                     810.123,
+				High:                     980.456,
+				Low:                      190.789,
+				Close:                    305.012,
+				Volume:                   43.19,
+				CloseTime:                types.Time(time.UnixMilli(1791244799999)),
+				QuoteAssetVolume:         18514.35,
+				NumberOfTrades:           137,
+				TakerBuyBaseAssetVolume:  22.49,
+				TakerBuyQuoteAssetVolume: 10575.2,
+			},
+		},
+		{
+			name: "a quote volume to five decimals",
+			data: `[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35001",137,"22.49","10575.20000","0"]`,
+			exp: EOptionsCandlestickResponse{
+				OpenTime:                 types.Time(time.UnixMilli(1791158400000)),
+				Open:                     810,
+				High:                     980,
+				Low:                      190,
+				Close:                    305,
+				Volume:                   43.19,
+				CloseTime:                types.Time(time.UnixMilli(1791244799999)),
+				QuoteAssetVolume:         18514.35001,
+				NumberOfTrades:           137,
+				TakerBuyBaseAssetVolume:  22.49,
+				TakerBuyQuoteAssetVolume: 10575.2,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var c EOptionsCandlestickResponse
+			require.NoError(t, c.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, c, "UnmarshalJSON should decode every element")
+		})
 	}
-	assert.Equal(t, exp, c, "EOptionsCandlestickResponse should decode every element")
-	assert.Error(t, json.Unmarshal([]byte(`{"open":"810.000"}`), &c), "Unmarshal should error on an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000","many"]`), &c), "Unmarshal should error on a malformed trade count")
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"an object", `{"open":"810.000"}`},
+		{"a malformed trade count", `[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000","many"]`},
+		{"a malformed trade count in a complete kline", `[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000","many","22.49","10575.20000","0"]`},
+		{"a fractional trade count in a complete kline", `[1791158400000,"810.000","980.000","190.000","305.000","43.19",1791244799999,"18514.35000",137.5,"22.49","10575.20000","0"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var c EOptionsCandlestickResponse
+			assert.Errorf(t, c.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON should error on %s", tc.name)
+		})
+	}
+	t.Run("a non-finite open price", func(t *testing.T) {
+		t.Parallel()
+		var c EOptionsCandlestickResponse
+		assert.ErrorIs(t, c.UnmarshalJSON([]byte(`[1791158400000,"NaN","980.000","190.000","305.000","43.19",1791244799999,"18514.35000",137,"22.49","10575.20000","0"]`)), types.ErrNonFiniteNumber, "UnmarshalJSON should return the open price's error")
+	})
 }
 
 func TestGetEOptionsOpenInterests(t *testing.T) {

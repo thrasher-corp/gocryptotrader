@@ -1,15 +1,19 @@
 package binance
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -57,6 +61,11 @@ func TestGenerateOptionsMarketSubscriptions(t *testing.T) {
 	subs, err = ex.generateOptionsMarketSubscriptions(t.Context())
 	require.NoError(t, err, "generating subscriptions for a disabled asset must not error")
 	assert.Empty(t, subs, "a disabled asset should generate no subscriptions, so its connection is skipped")
+}
+
+func TestGenerateOptionsUserDataSubscriptions(t *testing.T) {
+	t.Parallel()
+	testUserDataSubscriptionGenerator(t, asset.Options, (*Exchange).generateOptionsUserDataSubscriptions)
 }
 
 func TestWebsocketHandleOptionsData(t *testing.T) {
@@ -113,6 +122,274 @@ func TestWebsocketHandleOptionsData(t *testing.T) {
 		LastUpdated:  time.UnixMilli(1791283337855),
 		LastPushed:   time.UnixMilli(1791283337870),
 	}, got, "partial depth should load the top levels into the options order book")
+}
+
+func TestProcessOptionsDepth(t *testing.T) {
+	t.Parallel()
+	const diffStream, partialStream = "btc-261030-85000-c@depth@100ms", "btc-261030-85000-c@depth10@100ms"
+	partial := fixtureFrameData(t, "testdata/wsOptions.jsonl", partialStream)
+	var diffs [][]byte
+	for _, frame := range fixtureFrames(t, "testdata/wsOptions.jsonl") {
+		if stream, data, _, err := decodeStreamFrame(frame); err == nil && stream == diffStream {
+			diffs = append(diffs, data)
+		}
+	}
+	require.Len(t, diffs, 2, "the fixture must hold two diff depth events")
+
+	zeroPrice := bytes.Replace(partial, []byte(`["3640.000","5.12"]`), []byte(`["0.000","5.12"]`), 1)
+	// A partial depth payload is loaded as a snapshot, which needs no synchronisation, so these exchanges have none
+	for _, tc := range []struct {
+		name               string
+		data               []byte
+		bypassVerification bool
+		err                error
+		exp                *orderbook.Book // the stored book without its exchange name, or nil for none
+	}{
+		{
+			name: "partial depth loads the top levels", data: partial,
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 3645, Amount: 2.17}, {Price: 3640, Amount: 5.12}},
+				Asks:              orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3675, Amount: 5.62}},
+				Pair:              testOptionsPair,
+				Asset:             asset.Options,
+				LastUpdated:       time.UnixMilli(1791283337855),
+				LastPushed:        time.UnixMilli(1791283337870),
+				LastUpdateID:      42788078248,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "partial depth without asks", data: bytes.Replace(partial, []byte(`"a":[["3670.000","0.56"],["3675.000","5.62"]]`), []byte(`"a":[]`), 1),
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{{Price: 3645, Amount: 2.17}, {Price: 3640, Amount: 5.12}},
+				Asks:              orderbook.Levels{},
+				Pair:              testOptionsPair,
+				Asset:             asset.Options,
+				LastUpdated:       time.UnixMilli(1791283337855),
+				LastPushed:        time.UnixMilli(1791283337870),
+				LastUpdateID:      42788078248,
+				ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "partial depth without bids", data: bytes.Replace(partial, []byte(`"b":[["3645.000","2.17"],["3640.000","5.12"]]`), []byte(`"b":[]`), 1),
+			exp: &orderbook.Book{
+				Bids:              orderbook.Levels{},
+				Asks:              orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3675, Amount: 5.62}},
+				Pair:              testOptionsPair,
+				Asset:             asset.Options,
+				LastUpdated:       time.UnixMilli(1791283337855),
+				LastPushed:        time.UnixMilli(1791283337870),
+				LastUpdateID:      42788078248,
+				ValidateOrderbook: true,
+			},
+		},
+		{name: "partial depth with a zero price", data: zeroPrice, err: orderbook.ErrPriceZero},
+		{
+			name: "partial depth with a zero price and verification bypassed", data: zeroPrice, bypassVerification: true,
+			exp: &orderbook.Book{
+				Bids:         orderbook.Levels{{Price: 3645, Amount: 2.17}, {Price: 0, Amount: 5.12}},
+				Asks:         orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3675, Amount: 5.62}},
+				Pair:         testOptionsPair,
+				Asset:        asset.Options,
+				LastUpdated:  time.UnixMilli(1791283337855),
+				LastPushed:   time.UnixMilli(1791283337870),
+				LastUpdateID: 42788078248,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			ex.orderbookSync = nil
+			ex.ValidateOrderbook = !tc.bypassVerification
+			before := time.Now()
+			err := ex.processOptionsDepth(t.Context(), partialStream, tc.data)
+			after := time.Now()
+			assert.ErrorIs(t, err, tc.err, "processOptionsDepth should return the expected error")
+			book, err := ex.Websocket.Orderbook.GetOrderbook(testOptionsPair, asset.Options)
+			if tc.exp == nil {
+				assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "processOptionsDepth should store no book")
+				assert.Empty(t, ex.Websocket.DataHandler.C, "processOptionsDepth should relay nothing")
+				return
+			}
+			require.NoError(t, err, "processOptionsDepth must store the book")
+			books, others := relayedBooks(t, ex)
+			assert.Empty(t, others, "processOptionsDepth should relay nothing but the book")
+			assert.Equal(t, []*orderbook.Book{book}, books, "processOptionsDepth should relay the stored book once")
+			assert.WithinRange(t, book.InsertedAt, before, after, "processOptionsDepth should load the book during the call rather than keep one an earlier run of the test stored")
+			book.InsertedAt = time.Time{}
+			exp := *tc.exp
+			exp.Exchange = ex.Name
+			assert.Equal(t, &exp, book, "processOptionsDepth should load the payload as the whole book")
+		})
+	}
+
+	empty := []byte(`{"e":"depthUpdate","E":1791283338036,"T":1791283337955,"s":"BTC-261030-85000-C","U":42788078249,"u":42788078260,"pu":42788078248,"b":[],"a":[]}`)
+	bidsAlone := []byte(`{"e":"depthUpdate","E":1791283338036,"T":1791283337955,"s":"BTC-261030-85000-C","U":42788078249,"u":42788078260,"pu":42788078248,"b":[["3645.000","3.25"]],"a":[]}`)
+	const snapshotUpdateID = 42788078000
+	for _, tc := range []struct {
+		name   string
+		events [][]byte
+		exp    *orderbookState
+	}{
+		{
+			name: "diff depth synchronises the book", events: diffs,
+			exp: &orderbookState{
+				Bids:         orderbook.Levels{{Price: 3645, Amount: 2.17}, {Price: 3640, Amount: 5.12}},
+				Asks:         orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3680, Amount: 4.01}, {Price: 3690, Amount: 4.01}},
+				LastUpdateID: 42788078248,
+				LastUpdated:  time.UnixMilli(1791283337855),
+				LastPushed:   time.UnixMilli(1791283337936),
+			},
+		},
+		{
+			// The event still moves the book's update ID on, or the next event would not follow it
+			name: "diff depth without level changes", events: append(slices.Clone(diffs), empty),
+			exp: &orderbookState{
+				Bids:         orderbook.Levels{{Price: 3645, Amount: 2.17}, {Price: 3640, Amount: 5.12}},
+				Asks:         orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3680, Amount: 4.01}, {Price: 3690, Amount: 4.01}},
+				LastUpdateID: 42788078260,
+				LastUpdated:  time.UnixMilli(1791283337955),
+				LastPushed:   time.UnixMilli(1791283338036),
+			},
+		},
+		{
+			name: "diff depth with bids alone", events: append(slices.Clone(diffs), bidsAlone),
+			exp: &orderbookState{
+				Bids:         orderbook.Levels{{Price: 3645, Amount: 3.25}, {Price: 3640, Amount: 5.12}},
+				Asks:         orderbook.Levels{{Price: 3670, Amount: 0.56}, {Price: 3680, Amount: 4.01}, {Price: 3690, Amount: 4.01}},
+				LastUpdateID: 42788078260,
+				LastUpdated:  time.UnixMilli(1791283337955),
+				LastPushed:   time.UnixMilli(1791283338036),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, delivery := range []struct {
+				name  string
+				paced bool // each event is sent once the book holds the one before
+			}{
+				{name: "events back to back"},
+				{name: "one event at a time", paced: true},
+			} {
+				t.Run(delivery.name, func(t *testing.T) {
+					t.Parallel()
+					ex := newDerivativesTestExchange(t)
+					var fetches atomic.Int32
+					useTestOrderbookSync(ex, func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
+						fetches.Add(1)
+						return &orderbook.Book{
+							Exchange:     ex.Name,
+							Pair:         p,
+							Asset:        a,
+							Bids:         orderbook.Levels{{Price: 3645, Amount: 1}, {Price: 3640, Amount: 5.12}},
+							Asks:         orderbook.Levels{{Price: 3675, Amount: 5}, {Price: 3680, Amount: 4.01}, {Price: 3690, Amount: 4.01}},
+							LastUpdateID: snapshotUpdateID,
+							LastUpdated:  time.UnixMilli(1),
+						}, nil
+					})
+					var (
+						sentMu sync.Mutex
+						// sent holds the update ID the book had as each relay sent with ctx was about to be queued, by
+						// the number of relays queued before it
+						sent    = map[int]int64{}
+						expSent = map[int]int64{0: snapshotUpdateID}
+						ctx     = t.Context()
+					)
+					if delivery.paced {
+						registerRelayPauseKey()
+						ctx = &relayPauseContext{Context: ctx, pause: func() {
+							id, err := ex.Websocket.Orderbook.LastUpdateID(testOptionsPair, asset.Options)
+							if err != nil {
+								return
+							}
+							sentMu.Lock()
+							sent[len(ex.Websocket.DataHandler.C)] = id
+							sentMu.Unlock()
+						}}
+					}
+					for i, event := range tc.events {
+						require.NoError(t, returnWithin(func() error { return ex.processOptionsDepth(ctx, diffStream, event) }), "processOptionsDepth must not error")
+						if !delivery.paced {
+							continue
+						}
+						finalUpdateID, err := jsonparser.GetInt(event, "u")
+						require.NoError(t, err, "the event's final update ID must decode")
+						require.Eventually(t, func() bool {
+							id, err := ex.Websocket.Orderbook.LastUpdateID(testOptionsPair, asset.Options)
+							return err == nil && id == finalUpdateID
+						}, 30*time.Second, 10*time.Millisecond, "the order book must take each event before the next is sent")
+						// The first event is applied from the queue holding it until the snapshot loads, with a frozen
+						// copy of ctx that cannot pause, so its relay, the second, is not recorded
+						if i > 0 {
+							expSent[i+1] = finalUpdateID
+						}
+					}
+					var got *orderbookState
+					require.Eventually(t, func() bool {
+						var err error
+						got, err = storedOrderbookState(ex, testOptionsPair, asset.Options)
+						return err == nil && got.LastUpdateID == tc.exp.LastUpdateID
+					}, 30*time.Second, 10*time.Millisecond, "the order book must synchronise to the last event")
+					assert.Equal(t, tc.exp, got, "processOptionsDepth should apply each event to the snapshot")
+					assert.Equal(t, int32(1), fetches.Load(), "processOptionsDepth should synchronise events that follow each other from one snapshot")
+					// The book takes an event's update ID before the event's relay is queued
+					relays := len(tc.events) + 1
+					require.Eventually(t, func() bool { return len(ex.Websocket.DataHandler.C) >= relays }, 30*time.Second, 10*time.Millisecond, "processOptionsDepth must relay the book on its snapshot and on each event")
+					books, others := relayedBooks(t, ex)
+					assert.Empty(t, others, "processOptionsDepth should relay nothing but the book")
+					for _, book := range books {
+						book.InsertedAt = time.Time{}
+					}
+					exp := &orderbook.Book{
+						Exchange: ex.Name, Pair: testOptionsPair, Asset: asset.Options, Bids: tc.exp.Bids, Asks: tc.exp.Asks,
+						LastUpdateID: tc.exp.LastUpdateID, LastUpdated: tc.exp.LastUpdated, LastPushed: tc.exp.LastPushed,
+					}
+					assert.Equal(t, slices.Repeat([]*orderbook.Book{exp}, relays), books, "processOptionsDepth should relay the exchange's synchronised options book once on its snapshot and once on each event")
+					if delivery.paced {
+						sentMu.Lock()
+						assert.Equal(t, expSent, sent, "processOptionsDepth should relay the snapshot first, and each event once the book holds it")
+						sentMu.Unlock()
+					}
+					assert.Never(t, func() bool { return len(ex.Websocket.DataHandler.C) != 0 }, 500*time.Millisecond, time.Millisecond, "processOptionsDepth should relay nothing more once its snapshot and events are relayed")
+				})
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		stream    string
+		data      []byte
+		err       error
+		decodeErr bool
+	}{
+		{name: "undecodable", stream: diffStream, data: []byte(`"undecodable"`), decodeErr: true},
+		{name: "unknown symbol", stream: "btc-261231-150000-c@depth@100ms", data: bytes.ReplaceAll(diffs[0], []byte("BTC-261030-85000-C"), []byte("BTC-261231-150000-C")), err: currency.ErrPairNotFound},
+		{name: "disabled pair diff depth", stream: "eth-261009-2700-c@depth@100ms", data: bytes.ReplaceAll(diffs[0], []byte("BTC-261030-85000-C"), []byte("ETH-261009-2700-C"))},
+		{name: "disabled pair partial depth", stream: "eth-261009-2700-c@depth10@100ms", data: bytes.ReplaceAll(partial, []byte("BTC-261030-85000-C"), []byte("ETH-261009-2700-C"))},
+		{name: "diff depth without the order book synchronisation", stream: diffStream, data: diffs[0], err: errOrderbookSyncNotSetUp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			// Without a synchronisation, a diff depth event that reached it would error
+			ex.orderbookSync = nil
+			err := ex.processOptionsDepth(t.Context(), tc.stream, tc.data)
+			if tc.decodeErr {
+				assert.Error(t, err, "processOptionsDepth should reject an undecodable payload")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processOptionsDepth should return the expected error")
+			}
+			for _, p := range []currency.Pair{testOptionsPair, testOptionsDisabledPair} {
+				_, err := ex.Websocket.Orderbook.GetOrderbook(p, asset.Options)
+				assert.ErrorIsf(t, err, orderbook.ErrDepthNotFound, "processOptionsDepth should store no %s book", p)
+			}
+			assert.Empty(t, ex.Websocket.DataHandler.C, "processOptionsDepth should relay nothing")
+		})
+	}
 }
 
 func TestProcessOptionsTicker(t *testing.T) {
@@ -178,6 +455,123 @@ func TestProcessOptionsTicker(t *testing.T) {
 				Last: 3660, LastSize: 1.25, VolumeWeightedAveragePrice: 3650.092, High: 4085, Low: 3540, Bid: tc.expBid, Ask: tc.expAsk, BaseVolume: 175, QuoteVolume: 643766.05,
 				Open: 3904, PercentChange24Hour: -6.25, Pair: testOptionsPair, ExchangeName: ex.Name, AssetType: asset.Options, LastUpdated: time.UnixMilli(1791283461766),
 			}, got, "the stored ticker should take its best bid and ask from a usable order book")
+		})
+	}
+}
+
+func TestProcessOptionsTrade(t *testing.T) {
+	// Serial: the cases that save trades start the trade package's processor, which is package-level state
+	data := fixtureFrameData(t, "testdata/wsOptions.jsonl", "btcusdt@optionTrade")
+	undecodable := []byte(`"undecodable"`)
+	// The trade buffer cannot be read, so a trade it refuses shows whether a trade was offered to it
+	zeroQuantity := bytes.Replace(data, []byte(`"q":"1.00"`), []byte(`"q":"0.00"`), 1)
+	largeIDFractional := []byte(strings.NewReplacer(`"t":467`, `"t":4294967297`, `"p":"3660.000"`, `"p":"3660.125"`, `"q":"1.00"`, `"q":"1.25"`).Replace(string(data)))
+	for _, tc := range []struct {
+		name                     string
+		tradeFeed, saveTradeData bool
+		data                     []byte
+		err                      error
+		decodeErr                bool
+		errText                  string
+		relayed                  *trade.Data // the relayed trade without its exchange name, or nil for none
+	}{
+		{
+			name: "taker bought", tradeFeed: true, data: data,
+			relayed: &trade.Data{TID: "467", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660, Amount: 1, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{
+			name: "trade ID above 32 bits with a fractional price and quantity", tradeFeed: true, data: largeIDFractional,
+			relayed: &trade.Data{TID: "4294967297", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660.125, Amount: 1.25, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{
+			name: "trade ID above 63 bits", tradeFeed: true, data: bytes.Replace(data, []byte(`"t":467`), []byte(`"t":9223372036854775808`), 1),
+			relayed: &trade.Data{TID: "9223372036854775808", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660, Amount: 1, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{
+			name: "quantity with more precision than float32", tradeFeed: true, data: bytes.Replace(data, []byte(`"q":"1.00"`), []byte(`"q":"1.23"`), 1),
+			relayed: &trade.Data{TID: "467", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660, Amount: 1.23, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{
+			name: "taker sold", tradeFeed: true, data: bytes.Replace(data, []byte(`"S":"BUY"`), []byte(`"S":"SELL"`), 1),
+			relayed: &trade.Data{TID: "467", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Sell, Price: 3660, Amount: 1, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{name: "trade feed and saving off", data: undecodable},
+		{name: "undecodable", tradeFeed: true, data: undecodable, decodeErr: true},
+		{name: "undecodable while saving trades", saveTradeData: true, data: undecodable, decodeErr: true},
+		{name: "saves trades with saving on", saveTradeData: true, data: zeroQuantity, errText: "received invalid trade data"},
+		{
+			name: "does not save trades with saving off", tradeFeed: true, data: zeroQuantity,
+			relayed: &trade.Data{TID: "467", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{
+			name: "relays and saves trades with the trade feed and saving on", tradeFeed: true, saveTradeData: true, data: zeroQuantity, errText: "received invalid trade data",
+			relayed: &trade.Data{TID: "467", CurrencyPair: testOptionsPair, AssetType: asset.Options, Side: order.Buy, Price: 3660, Timestamp: time.UnixMilli(1791283461746)},
+		},
+		{name: "invalid side", tradeFeed: true, data: bytes.Replace(data, []byte(`"S":"BUY"`), []byte(`"S":"UP"`), 1), err: order.ErrSideIsInvalid},
+		{name: "unknown symbol", tradeFeed: true, data: bytes.ReplaceAll(data, []byte("BTC-261030-85000-C"), []byte("BTC-261231-150000-C")), err: currency.ErrPairNotFound},
+		{name: "disabled pair", tradeFeed: true, data: bytes.ReplaceAll(data, []byte("BTC-261030-85000-C"), []byte("ETH-261009-2700-C"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newDerivativesTestExchange(t)
+			ex.Features.Enabled.TradeFeed, ex.Features.Enabled.SaveTradeData = tc.tradeFeed, tc.saveTradeData
+			ex.Websocket.Trade.Setup(tc.tradeFeed, ex.Websocket.DataHandler)
+			err := ex.processOptionsTrade(tc.data)
+			switch {
+			case tc.decodeErr:
+				assert.Error(t, err, "processOptionsTrade should reject an undecodable payload")
+			case tc.errText != "":
+				assert.ErrorContains(t, err, tc.errText, "processOptionsTrade should offer the trade to the trade buffer, which refuses it")
+			default:
+				assert.ErrorIs(t, err, tc.err, "processOptionsTrade should return the expected error")
+			}
+			var exp []any
+			if tc.relayed != nil {
+				relayed := *tc.relayed
+				relayed.Exchange = ex.Name
+				exp = []any{[]trade.Data{relayed}}
+			}
+			assert.Equal(t, exp, relayedPayloads(ex), "processOptionsTrade should relay an enabled pair's trade with the trade feed on")
+		})
+	}
+}
+
+func TestProcessOptionsKline(t *testing.T) {
+	t.Parallel()
+	closed := fixtureFrameData(t, "testdata/wsOptions.jsonl", "btc-261030-85000-c@kline_1m")
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		err       error
+		decodeErr bool
+		candle    *kline.Candle // the relayed candle, or nil for none
+	}{
+		{
+			name: "closed candle", data: closed,
+			candle: &kline.Candle{Time: time.UnixMilli(1791283440000), Open: 3610, High: 3620, Low: 3605, Close: 3615, Volume: 1.2},
+		},
+		{
+			name: "open candle", data: bytes.Replace(closed, []byte(`"x":true`), []byte(`"x":false`), 1),
+			candle: &kline.Candle{Time: time.UnixMilli(1791283440000), Open: 3610, High: 3620, Low: 3605, Close: 3615, Volume: 1.2, ValidationIssues: kline.PartialCandle},
+		},
+		{name: "unknown interval", data: bytes.Replace(closed, []byte(`"i":"1m"`), []byte(`"i":"2m"`), 1), err: kline.ErrInvalidInterval},
+		{name: "undecodable", data: []byte(`"undecodable"`), decodeErr: true},
+		{name: "unknown symbol", data: bytes.ReplaceAll(closed, []byte("BTC-261030-85000-C"), []byte("BTC-261231-150000-C")), err: currency.ErrPairNotFound},
+		{name: "disabled pair", data: bytes.ReplaceAll(closed, []byte("BTC-261030-85000-C"), []byte("ETH-261009-2700-C"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			err := ex.processOptionsKline(t.Context(), tc.data)
+			if tc.decodeErr {
+				assert.Error(t, err, "processOptionsKline should reject an undecodable payload")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processOptionsKline should return the expected error")
+			}
+			var exp []any
+			if tc.candle != nil {
+				exp = []any{kline.Item{Exchange: ex.Name, Pair: testOptionsPair, Asset: asset.Options, Interval: kline.OneMin, Candles: []kline.Candle{*tc.candle}}}
+			}
+			assert.Equal(t, exp, relayedPayloads(ex), "processOptionsKline should relay an enabled pair's candle")
 		})
 	}
 }

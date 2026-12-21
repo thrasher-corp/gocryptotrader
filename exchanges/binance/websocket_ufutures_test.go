@@ -1930,8 +1930,6 @@ func TestGenerateUserDataSubscriptions(t *testing.T) { //nolint:tparallel // the
 	ex := newDerivativesTestExchange(t)
 	generators := map[asset.Item]func(context.Context) (subscription.List, error){
 		asset.USDTMarginedFutures: ex.generateUSDTMarginedFuturesUserDataSubscriptions,
-		asset.CoinMarginedFutures: ex.generateCoinMarginedFuturesUserDataSubscriptions,
-		asset.Options:             ex.generateOptionsUserDataSubscriptions,
 	}
 	// The cases share ex, whose authenticated use is turned on after them, so they run in order
 	for a, generate := range generators {
@@ -1953,18 +1951,37 @@ func TestGenerateUserDataSubscriptions(t *testing.T) { //nolint:tparallel // the
 		})
 	}
 	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Options, false), "SetAssetEnabled must not error")
-	subs, err := ex.generateOptionsUserDataSubscriptions(t.Context())
-	require.NoError(t, err, "options user data generation must not error")
-	assert.Empty(t, subs, "a disabled asset should not subscribe its user data")
+	t.Run("options disabled", func(t *testing.T) {
+		subs, err := ex.generateUserDataSubscriptions(t.Context(), asset.Options)
+		require.NoError(t, err, "options user data generation must not error")
+		assert.Empty(t, subs, "a disabled asset should not subscribe its user data")
+	})
 	ex.SetCredentials(&accounts.Credentials{})
-	subs, err = ex.generateUSDTMarginedFuturesUserDataSubscriptions(t.Context())
-	require.NoError(t, err, "USDⓈ-M user data generation must not error")
-	assert.Empty(t, subs, "user data should not be subscribed without usable credentials")
+	t.Run("credentials unset", func(t *testing.T) {
+		subs, err := ex.generateUSDTMarginedFuturesUserDataSubscriptions(t.Context())
+		require.NoError(t, err, "USDⓈ-M user data generation must not error")
+		assert.Empty(t, subs, "user data should not be subscribed without usable credentials")
+	})
 	t.Run("credentials in the context", func(t *testing.T) {
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
 		subs, err := ex.generateUSDTMarginedFuturesUserDataSubscriptions(ctx)
 		require.NoError(t, err, "USDⓈ-M user data generation must not error")
+		require.Len(t, subs, 1, "USDⓈ-M user data generation must return one subscription")
 		testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures}}, subs)
+		assert.True(t, subs[0].Authenticated, "USDⓈ-M user data subscription should be authenticated")
+	})
+	t.Run("credentials in the context with options disabled", func(t *testing.T) {
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
+		subs, err := ex.generateUserDataSubscriptions(ctx, asset.Options)
+		require.NoError(t, err, "options user data generation must not error")
+		assert.Empty(t, subs, "a disabled asset should not subscribe its user data with credentials in the context")
+	})
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	t.Run("credentials in the context without authenticated websocket use", func(t *testing.T) {
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
+		subs, err := ex.generateUSDTMarginedFuturesUserDataSubscriptions(ctx)
+		require.NoError(t, err, "USDⓈ-M user data generation must not error")
+		assert.Empty(t, subs, "user data should not be subscribed without authenticated websocket use, even with credentials in the context")
 	})
 }
 

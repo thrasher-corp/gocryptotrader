@@ -2,6 +2,7 @@ package binance
 
 import (
 	"net/http"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -493,24 +495,81 @@ func TestGetBorrowOrRepayRecordsInMarginAccount(t *testing.T) {
 	}
 }
 
-func TestPortfolioMarginMarginAccountBorrowRepay(t *testing.T) {
+func TestMarginAccountBorrowRepay(t *testing.T) {
 	t.Parallel()
-	_, err := e.MarginAccountBorrowRepay(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "MarginAccountBorrowRepay must reject a nil request")
-	req := &MarginAccountBorrowRepayRequest{IsIsolated: true}
-	_, err = e.MarginAccountBorrowRepay(t.Context(), req)
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "MarginAccountBorrowRepay must reject an empty asset")
-	req.Asset = currency.BTC
-	_, err = e.MarginAccountBorrowRepay(t.Context(), req)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "MarginAccountBorrowRepay must reject isolated margin without a symbol")
-	req.Symbol = currency.NewBTCUSDT()
-	_, err = e.MarginAccountBorrowRepay(t.Context(), req)
-	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "MarginAccountBorrowRepay must reject a zero amount")
-	req.Amount = 0.001
-	_, err = e.MarginAccountBorrowRepay(t.Context(), req)
-	require.ErrorIs(t, err, errLendingTypeRequired, "MarginAccountBorrowRepay must reject an empty type")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	for _, tc := range []struct {
+		name string
+		req  *MarginAccountBorrowRepayRequest
+		err  error
+	}{
+		{"nil request", nil, common.ErrNilPointer},
+		{"empty asset", &MarginAccountBorrowRepayRequest{IsIsolated: true}, currency.ErrCurrencyCodeEmpty},
+		{"isolated margin without a symbol", &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true}, currency.ErrCurrencyPairEmpty},
+		{"zero amount", &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: currency.NewBTCUSDT()}, limits.ErrAmountBelowMin},
+		{"negative amount", &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: currency.NewBTCUSDT(), Amount: -0.001, Type: BorrowRepayTypeRepay}, limits.ErrAmountBelowMin},
+		{"empty type", &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: currency.NewBTCUSDT(), Amount: 0.001}, errLendingTypeRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.MarginAccountBorrowRepay(t.Context(), tc.req)
+			require.ErrorIs(t, err, tc.err, "MarginAccountBorrowRepay must return the expected error")
+			assert.Nil(t, result, "MarginAccountBorrowRepay should return no transaction")
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		req    *MarginAccountBorrowRepayRequest
+		params url.Values
+	}{
+		{
+			"cross margin borrow",
+			&MarginAccountBorrowRepayRequest{Asset: currency.ETH, Amount: 0.1234, Type: BorrowRepayTypeBorrow},
+			url.Values{"asset": {"ETH"}, "isIsolated": {"FALSE"}, "amount": {"0.1234"}, "type": {"BORROW"}},
+		},
+		{
+			"cross margin repayment leaving out a symbol",
+			&MarginAccountBorrowRepayRequest{Asset: currency.ETH, Symbol: currency.NewBTCUSDT(), Amount: 0.1234, Type: BorrowRepayTypeRepay},
+			url.Values{"asset": {"ETH"}, "isIsolated": {"FALSE"}, "amount": {"0.1234"}, "type": {"REPAY"}},
+		},
+		{
+			"cross margin borrow of the smallest BTC amount",
+			&MarginAccountBorrowRepayRequest{Asset: currency.BTC, Amount: 0.00000001, Type: BorrowRepayTypeBorrow},
+			url.Values{"asset": {"BTC"}, "isIsolated": {"FALSE"}, "amount": {"0.00000001"}, "type": {"BORROW"}},
+		},
+		{
+			"cross margin borrow to eight decimals",
+			&MarginAccountBorrowRepayRequest{Asset: currency.ETH, Amount: 1.23456789, Type: BorrowRepayTypeBorrow},
+			url.Values{"asset": {"ETH"}, "isIsolated": {"FALSE"}, "amount": {"1.23456789"}, "type": {"BORROW"}},
+		},
+		{
+			"isolated margin borrow",
+			&MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: currency.NewBTCUSDT(), Amount: 0.001, Type: BorrowRepayTypeBorrow},
+			url.Values{"asset": {"BTC"}, "isIsolated": {"TRUE"}, "symbol": {"BTCUSDT"}, "amount": {"0.001"}, "type": {"BORROW"}},
+		},
+		{
+			"isolated margin repayment in lower case",
+			&MarginAccountBorrowRepayRequest{Asset: currency.NewCode("usdt"), IsIsolated: true, Symbol: currency.NewPairWithDelimiter("btc", "usdt", currency.UnderscoreDelimiter), Amount: 25.5, Type: BorrowRepayTypeRepay},
+			url.Values{"asset": {"USDT"}, "isIsolated": {"TRUE"}, "symbol": {"BTCUSDT"}, "amount": {"25.5"}, "type": {"REPAY"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/margin/borrow-repay", tc.params, marginAccountBorrowRepayRate, `{"tranId":100000001}`})
+			result, err := ex.MarginAccountBorrowRepay(t.Context(), tc.req)
+			require.NoError(t, err, "MarginAccountBorrowRepay must not error")
+			assert.Equal(t, &MarginAccountBorrowRepayResponse{TransactionID: 100000001}, result, "MarginAccountBorrowRepay should decode the transaction")
+			assert.Equal(t, 1, sent(), "MarginAccountBorrowRepay should send one request")
+		})
+	}
+	t.Run("isolated margin without a margin pair format", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/margin/borrow-repay", url.Values{}, marginAccountBorrowRepayRate, `{"tranId":100000001}`})
+		ex.CurrencyPairs.Delete(asset.Margin)
+		result, err := ex.MarginAccountBorrowRepay(t.Context(), &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: currency.NewBTCUSDT(), Amount: 0.001, Type: BorrowRepayTypeBorrow})
+		require.ErrorIs(t, err, currency.ErrAssetNotFound, "MarginAccountBorrowRepay must return the error of a missing pair format")
+		assert.Nil(t, result, "MarginAccountBorrowRepay should return no transaction")
+		assert.Zero(t, sent(), "MarginAccountBorrowRepay should send no request")
+	})
 	for _, tc := range []struct {
 		name string
 		req  *MarginAccountBorrowRepayRequest
@@ -529,6 +588,7 @@ func TestPortfolioMarginMarginAccountBorrowRepay(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.MarginAccountBorrowRepay(t.Context(), tc.req)
 			require.NoError(t, err, "MarginAccountBorrowRepay must not error")
 			if mockTests && !e.HTTPRecording {

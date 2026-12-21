@@ -1,6 +1,7 @@
 package orderbookmanager
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -677,6 +678,114 @@ func TestSyncAfterStaleUpdate(t *testing.T) {
 			f.process(t, tc.stale, tc.stale)
 			f.synchronise(t, tc.snapshot)
 			f.requireLastUpdateID(t, tc.loaded)
+		})
+	}
+}
+
+func TestUpdateManagerCheckSnapshot(t *testing.T) {
+	// Serial, as its cases publish books to the orderbook package's store, which the package's other tests share
+	for _, tc := range []struct {
+		name          string
+		asset         asset.Item
+		withdrawn     int64
+		published     int64
+		invalidate    bool
+		restPublished int64
+		queued        []int64
+		// queuedFrom holds the queued updates' first update IDs, each the same as its update ID when unset
+		queuedFrom       []int64
+		snapshot         int64
+		outdatedAgainst  int64
+		wantKeptUpdates  []int64
+		wantOutdatedFail bool
+	}{
+		{name: "nothing published", queued: []int64{5}, snapshot: 1, wantKeptUpdates: []int64{5}},
+		{name: "snapshot at the withdrawn update ID", withdrawn: 1336, queued: []int64{1330}, snapshot: 1336, wantKeptUpdates: []int64{1330}},
+		{name: "snapshot past the withdrawn update ID", withdrawn: 1336, snapshot: 1337},
+		{name: "snapshot behind the withdrawn update ID", withdrawn: 1336, snapshot: 1335, outdatedAgainst: 1336, wantOutdatedFail: true},
+		{name: "snapshot behind with a queued update past it", withdrawn: 1336, queued: []int64{1334, 1336}, snapshot: 1335, wantKeptUpdates: []int64{1334, 1336}},
+		{name: "snapshot behind with a queued update past it after a gap", withdrawn: 1336, queued: []int64{1338}, snapshot: 1335, wantKeptUpdates: []int64{1338}},
+		{name: "snapshot behind with queued updates up to it", withdrawn: 1336, queued: []int64{1334, 1335}, snapshot: 1335, outdatedAgainst: 1336, wantOutdatedFail: true},
+		{name: "snapshot behind within a queued update's range", withdrawn: 1336, queued: []int64{1336}, queuedFrom: []int64{1334}, snapshot: 1335, wantKeptUpdates: []int64{1336}},
+		{name: "restarted update IDs with a queued update past the snapshot", withdrawn: 1336, queued: []int64{7}, snapshot: 6, wantKeptUpdates: []int64{7}},
+		{name: "published book ahead of the withdrawn update ID", withdrawn: 1336, published: 1340, snapshot: 1338, outdatedAgainst: 1340, wantOutdatedFail: true},
+		{name: "published book behind the withdrawn update ID", withdrawn: 1336, published: 1330, snapshot: 1333, outdatedAgainst: 1336, wantOutdatedFail: true},
+		{name: "snapshot at the published book", published: 1340, snapshot: 1340},
+		{name: "snapshot behind the published book", published: 1340, queued: []int64{1339}, snapshot: 1339, outdatedAgainst: 1340, wantOutdatedFail: true},
+		{name: "snapshot behind the published book with a queued update past it", published: 1340, queued: []int64{1341}, queuedFrom: []int64{1340}, snapshot: 1339, wantKeptUpdates: []int64{1341}},
+		{name: "invalidated published book", published: 1340, invalidate: true, snapshot: 1},
+		{name: "invalidated published book behind the withdrawn update ID", withdrawn: 1336, published: 1340, invalidate: true, snapshot: 1335, outdatedAgainst: 1336, wantOutdatedFail: true},
+		{name: "snapshot behind a book a REST request published", restPublished: 1340, snapshot: 1338, outdatedAgainst: 1340, wantOutdatedFail: true},
+		{name: "snapshot at the withdrawn update ID behind a book a REST request published", withdrawn: 1336, restPublished: 1340, snapshot: 1336, outdatedAgainst: 1340, wantOutdatedFail: true},
+		{name: "snapshot at the withdrawn update ID behind a book a REST request published with a queued update past it", withdrawn: 1336, restPublished: 1340, queued: []int64{1337}, queuedFrom: []int64{1335}, snapshot: 1336, wantKeptUpdates: []int64{1337}},
+		{name: "snapshot at update ID zero behind the withdrawn update ID", withdrawn: 1336, snapshot: 0, outdatedAgainst: 1336, wantOutdatedFail: true},
+		{name: "futures snapshot behind a futures book a REST request published", asset: asset.USDTMarginedFutures, restPublished: 1340, snapshot: 1338, outdatedAgainst: 1340, wantOutdatedFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []struct {
+				name                string
+				loadSnapshotsAtOnce bool
+			}{
+				{name: "loading snapshots at once", loadSnapshotsAtOnce: true},
+				{name: "waiting for a queued update past the snapshot"},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					tp := newTestParams()
+					tp.LoadSnapshotsAtOnce = mode.loadSnapshotsAtOnce
+					tp.Orderbook.exchangeName = uniqueTestExchange(t)
+					m := NewUpdateManager(&tp)
+					pair := currency.NewBTCUSDT()
+					a := cmp.Or(tc.asset, asset.Spot)
+					cache, err := m.loadCache(pair, a)
+					require.NoError(t, err, "loadCache must not error")
+					if tc.published != 0 {
+						require.NoError(t, m.ob.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: m.ob.exchangeName, Pair: pair, Asset: a, LastUpdated: time.Now(), LastUpdateID: tc.published}), "LoadSnapshot must not error")
+						if tc.invalidate {
+							require.NoError(t, m.ob.InvalidateOrderbook(pair, a), "InvalidateOrderbook must not error")
+						}
+					}
+					if tc.restPublished != 0 {
+						require.NoError(t, (&orderbook.Book{Exchange: m.ob.exchangeName, Pair: pair, Asset: a, LastUpdated: time.Now(), LastUpdateID: tc.restPublished}).Process(), "Process must not error")
+					}
+					pending := make([]pendingUpdate, 0, len(tc.queued))
+					wantPending := make([]pendingUpdate, 0, len(tc.queued))
+					for i, id := range tc.queued {
+						first := id
+						if tc.queuedFrom != nil {
+							first = tc.queuedFrom[i]
+						}
+						pending = append(pending, pendingUpdate{update: &orderbook.Update{Pair: pair, Asset: a, UpdateID: id}, firstUpdateID: first})
+						wantPending = append(wantPending, pendingUpdate{update: &orderbook.Update{Pair: pair, Asset: a, UpdateID: id}, firstUpdateID: first})
+					}
+					cache.m.Lock()
+					cache.state = cacheStateQueuing
+					cache.withdrawnUpdateID = tc.withdrawn
+					cache.updates = append(cache.updates, pending...)
+					cache.m.Unlock()
+
+					snapshot := &orderbook.Book{Exchange: m.ob.exchangeName, Pair: pair, Asset: a, LastUpdateID: tc.snapshot}
+					err = m.checkSnapshot(cache, pair, a, snapshot)
+					assert.Equal(t, &orderbook.Book{Exchange: m.ob.exchangeName, Pair: pair, Asset: a, LastUpdateID: tc.snapshot}, snapshot, "checkSnapshot should leave the snapshot as fetched")
+					cache.m.Lock()
+					defer cache.m.Unlock()
+					queued := make([]int64, 0, len(cache.updates))
+					for i := range cache.updates {
+						queued = append(queued, cache.updates[i].update.UpdateID)
+					}
+					assert.Equal(t, tc.withdrawn, cache.withdrawnUpdateID, "checkSnapshot should keep the withdrawn update ID")
+					if !tc.wantOutdatedFail {
+						assert.NoError(t, err, "checkSnapshot should accept the snapshot")
+						assert.Equal(t, cacheStateQueuing, cache.state, "checkSnapshot should leave the cache's state alone for a snapshot it accepts")
+						assert.Equal(t, append([]int64{}, tc.wantKeptUpdates...), queued, "checkSnapshot should keep the queued updates for a snapshot it accepts")
+						assert.Equal(t, wantPending, append([]pendingUpdate{}, cache.updates...), "checkSnapshot should keep each queued update with its first update ID for a snapshot it accepts")
+						return
+					}
+					require.ErrorIs(t, err, ErrOrderbookSnapshotOutdated, "checkSnapshot must reject the snapshot")
+					assert.ErrorContains(t, err, fmt.Sprintf("snapshot update ID %d precedes published update ID %d", tc.snapshot, tc.outdatedAgainst), "checkSnapshot should name the snapshot's and the published book's update IDs")
+					assert.Equal(t, cacheStateInitialised, cache.state, "checkSnapshot should reset the cache's state for a snapshot it rejects")
+					assert.Empty(t, queued, "checkSnapshot should clear the queued updates for a snapshot it rejects")
+				})
+			}
 		})
 	}
 }

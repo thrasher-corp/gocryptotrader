@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,6 +234,71 @@ func TestPortfolioMarginBNBTransfer(t *testing.T) {
 	assert.NotZero(t, result.TransactionID, "PortfolioMarginBNBTransfer should return a transaction ID")
 }
 
+func TestPortfolioMarginTransferBNB(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name  string
+		ePath exchange.URL
+		path  string
+		limit request.EndpointLimit
+	}{
+		{"portfolio margin", exchange.RestFuturesSupplementary, "/papi/v1/bnb-transfer", portfolioMarginBNBTransferRate},
+		{"portfolio margin pro", exchange.RestSpotSupplementary, "/sapi/v1/portfolio/bnb-transfer", transferBNBRate},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name         string
+				amount       float64
+				transferSide BNBTransferSide
+				err          error
+			}{
+				{"zero amount", 0, BNBTransferSideToUSDTMargined, limits.ErrAmountBelowMin},
+				{"negative amount", -0.0001, BNBTransferSideToUSDTMargined, limits.ErrAmountBelowMin},
+				{"empty transfer side", 0.0001, "", errTransferSideRequired},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result, err := e.portfolioMarginTransferBNB(t.Context(), route.ePath, route.path, tc.amount, tc.transferSide, route.limit)
+					require.ErrorIs(t, err, tc.err, "portfolioMarginTransferBNB must return the expected error")
+					assert.Nil(t, result, "portfolioMarginTransferBNB should return no transfer")
+				})
+			}
+			for _, tc := range []struct {
+				name         string
+				amount       float64
+				transferSide BNBTransferSide
+				params       url.Values
+			}{
+				{"into USDⓈ-M futures", 0.0001, BNBTransferSideToUSDTMargined, url.Values{"amount": {"0.0001"}, "transferSide": {"TO_UM"}}},
+				{"out of USDⓈ-M futures", 1.5, BNBTransferSideFromUSDTMargined, url.Values{"amount": {"1.5"}, "transferSide": {"FROM_UM"}}},
+				{"out of USDⓈ-M futures to eight decimals", 1.23456789, BNBTransferSideFromUSDTMargined, url.Values{"amount": {"1.23456789"}, "transferSide": {"FROM_UM"}}},
+				{"the smallest BNB amount", 0.00000001, BNBTransferSideToUSDTMargined, url.Values{"amount": {"0.00000001"}, "transferSide": {"TO_UM"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{route.ePath, http.MethodPost, route.path, tc.params, route.limit, `{"tranId":100000001}`})
+					result, err := ex.portfolioMarginTransferBNB(t.Context(), route.ePath, route.path, tc.amount, tc.transferSide, route.limit)
+					require.NoError(t, err, "portfolioMarginTransferBNB must not error")
+					assert.Equal(t, &PortfolioMarginTransactionResponse{TransactionID: 100000001}, result, "portfolioMarginTransferBNB should decode the transfer")
+					assert.Equal(t, 1, sent(), "portfolioMarginTransferBNB should send one request")
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				result, err := e.portfolioMarginTransferBNB(t.Context(), route.ePath, route.path, 0.0001, BNBTransferSideToUSDTMargined, route.limit)
+				require.NoError(t, err, "portfolioMarginTransferBNB must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &PortfolioMarginTransactionResponse{TransactionID: 100000001}, result, "portfolioMarginTransferBNB should decode every field")
+					return
+				}
+				assert.NotZero(t, result.TransactionID, "portfolioMarginTransferBNB should return a transaction ID")
+			})
+		})
+	}
+}
+
 func TestGetPortfolioMarginAutoRepayFuturesStatus(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -261,6 +327,51 @@ func TestChangePortfolioMarginAutoRepayFuturesStatus(t *testing.T) {
 		return
 	}
 	assert.Equal(t, "success", result.Message, "ChangePortfolioMarginAutoRepayFuturesStatus should report success")
+}
+
+func TestPortfolioMarginChangeAutoRepayFuturesStatus(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name  string
+		ePath exchange.URL
+		path  string
+		limit request.EndpointLimit
+	}{
+		{"portfolio margin", exchange.RestFuturesSupplementary, "/papi/v1/repay-futures-switch", portfolioMarginChangeAutoRepayFuturesStatusRate},
+		{"portfolio margin pro", exchange.RestSpotSupplementary, "/sapi/v1/portfolio/repay-futures-switch", changeAutoRepayFuturesStatusRate},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name      string
+				autoRepay bool
+				params    url.Values
+			}{
+				{"turned on", true, url.Values{"autoRepay": {"true"}}},
+				{"turned off", false, url.Values{"autoRepay": {"false"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{route.ePath, http.MethodPost, route.path, tc.params, route.limit, `{"msg":"success"}`})
+					result, err := ex.portfolioMarginChangeAutoRepayFuturesStatus(t.Context(), route.ePath, route.path, tc.autoRepay, route.limit)
+					require.NoError(t, err, "portfolioMarginChangeAutoRepayFuturesStatus must not error")
+					assert.Equal(t, &PortfolioMarginMessageResponse{Message: "success"}, result, "portfolioMarginChangeAutoRepayFuturesStatus should decode the reply")
+					assert.Equal(t, 1, sent(), "portfolioMarginChangeAutoRepayFuturesStatus should send one request")
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				result, err := e.portfolioMarginChangeAutoRepayFuturesStatus(t.Context(), route.ePath, route.path, false, route.limit)
+				require.NoError(t, err, "portfolioMarginChangeAutoRepayFuturesStatus must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &PortfolioMarginMessageResponse{Message: "success"}, result, "portfolioMarginChangeAutoRepayFuturesStatus should decode every field")
+					return
+				}
+				assert.Equal(t, "success", result.Message, "portfolioMarginChangeAutoRepayFuturesStatus should report success")
+			})
+		})
+	}
 }
 
 func TestChangePortfolioMarginCoinMarginedInitialLeverage(t *testing.T) {
@@ -340,6 +451,34 @@ func TestChangePortfolioMarginUSDTMarginedInitialLeverage(t *testing.T) {
 	assert.Equal(t, uint64(29), result.Leverage, "ChangePortfolioMarginUSDTMarginedInitialLeverage should return the new leverage")
 }
 
+func TestPortfolioMarginLeverageParams(t *testing.T) {
+	t.Parallel()
+	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	for _, tc := range []struct {
+		name     string
+		symbol   currency.Pair
+		a        asset.Item
+		leverage uint64
+		exp      url.Values
+		err      error
+	}{
+		{name: "empty symbol", a: asset.USDTMarginedFutures, leverage: 29, err: currency.ErrCurrencyPairEmpty},
+		{name: "zero leverage", symbol: cmPair, a: asset.CoinMarginedFutures, err: errLeverageRequired},
+		{name: "asset without a pair format", symbol: currency.NewBTCUSDT(), a: asset.Futures, leverage: 29, err: currency.ErrAssetNotFound},
+		{name: "COIN-M perpetual", symbol: cmPair, a: asset.CoinMarginedFutures, leverage: 29, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "leverage": {"29"}}},
+		{name: "USDⓈ-M perpetual", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, leverage: 29, exp: url.Values{"symbol": {"BTCUSDT"}, "leverage": {"29"}}},
+		{name: "leverage of one", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, leverage: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "leverage": {"1"}}},
+		{name: "USDⓈ-M delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, leverage: 125, exp: url.Values{"symbol": {"BTCUSDT_261225"}, "leverage": {"125"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.portfolioMarginLeverageParams(tc.symbol, tc.a, tc.leverage)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginLeverageParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginLeverageParams should return the expected parameters")
+		})
+	}
+}
+
 func TestGetPortfolioMarginUSDTMarginedCurrentPositionMode(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -369,6 +508,49 @@ func TestChangePortfolioMarginUSDTMarginedPositionMode(t *testing.T) {
 		return
 	}
 	assert.Equal(t, "success", result.Message, "ChangePortfolioMarginUSDTMarginedPositionMode should report success")
+}
+
+func TestPortfolioMarginChangePositionMode(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name string
+		path string
+	}{
+		{"COIN-M", "/papi/v1/cm/positionSide/dual"},
+		{"USDⓈ-M", "/papi/v1/um/positionSide/dual"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name             string
+				dualSidePosition bool
+				params           url.Values
+			}{
+				{"hedge mode", true, url.Values{"dualSidePosition": {"true"}}},
+				{"one-way mode", false, url.Values{"dualSidePosition": {"false"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodPost, route.path, tc.params, portfolioMarginDefaultRate, `{"code":200,"msg":"success"}`})
+					result, err := ex.portfolioMarginChangePositionMode(t.Context(), route.path, tc.dualSidePosition)
+					require.NoError(t, err, "portfolioMarginChangePositionMode must not error")
+					assert.Equal(t, &SuccessResponse{Code: 200, Message: "success"}, result, "portfolioMarginChangePositionMode should decode the reply")
+					assert.Equal(t, 1, sent(), "portfolioMarginChangePositionMode should send one request")
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				result, err := e.portfolioMarginChangePositionMode(t.Context(), route.path, true)
+				require.NoError(t, err, "portfolioMarginChangePositionMode must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &SuccessResponse{Code: 200, Message: "success"}, result, "portfolioMarginChangePositionMode should decode every field")
+					return
+				}
+				assert.Equal(t, "success", result.Message, "portfolioMarginChangePositionMode should report success")
+			})
+		})
+	}
 }
 
 func TestGetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(t *testing.T) {
@@ -619,6 +801,114 @@ func TestGetPortfolioMarginUSDTMarginedIncomeHistory(t *testing.T) {
 	assert.NotNil(t, result, "GetPortfolioMarginUSDTMarginedIncomeHistory should return income records")
 }
 
+func TestPortfolioMarginIncomeHistory(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, route := range []struct {
+		name                   string
+		path                   string
+		a                      asset.Item
+		limit                  request.EndpointLimit
+		pair, delivery         currency.Pair
+		symbol, deliverySymbol string
+		incomeType             IncomeType
+		reply                  string
+		exp                    []IncomeItemResponse
+	}{
+		{
+			name: "COIN-M", path: "/papi/v1/cm/income", a: asset.CoinMarginedFutures, limit: portfolioMarginGetCoinMarginedIncomeHistoryRate,
+			pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), symbol: "BTCUSD_PERP",
+			delivery: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), deliverySymbol: "BTCUSD_261225",
+			incomeType: IncomeTypeRealisedPNL,
+			reply:      `[{"symbol":"BTCUSD_PERP","incomeType":"REALIZED_PNL","income":"-0.00000375","asset":"BTC","info":"REALIZED_PNL","time":1744110000000,"tranId":"9689322392","tradeId":"2059192"}]`,
+			exp:        []IncomeItemResponse{{Symbol: "BTCUSD_PERP", IncomeType: IncomeTypeRealisedPNL, Income: -0.00000375, Asset: currency.BTC, Info: "REALIZED_PNL", Time: types.Time(time.Unix(1744110000, 0)), TransactionID: "9689322392", TradeID: "2059192"}},
+		},
+		{
+			name: "USDⓈ-M", path: "/papi/v1/um/income", a: asset.USDTMarginedFutures, limit: portfolioMarginGetUSDTMarginedIncomeHistoryRate,
+			pair: currency.NewBTCUSDT(), symbol: "BTCUSDT",
+			delivery: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), deliverySymbol: "BTCUSDT_261225",
+			incomeType: IncomeTypeCommission,
+			reply:      `[{"symbol":"BTCUSDT","incomeType":"COMMISSION","income":"-0.01000000","asset":"USDT","info":"COMMISSION","time":1744110000000,"tranId":"9689322393","tradeId":"2059193"}]`,
+			exp:        []IncomeItemResponse{{Symbol: "BTCUSDT", IncomeType: IncomeTypeCommission, Income: -0.01, Asset: currency.USDT, Info: "COMMISSION", Time: types.Time(time.Unix(1744110000, 0)), TransactionID: "9689322393", TradeID: "2059193"}},
+		},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name string
+				a    asset.Item
+				arg  *PortfolioMarginIncomeHistoryRequest
+				err  error
+			}{
+				{"nil request", route.a, nil, common.ErrNilPointer},
+				{"start after end", route.a, &PortfolioMarginIncomeHistoryRequest{Symbol: route.pair, StartTime: endTime, EndTime: startTime}, common.ErrStartAfterEnd},
+				{"asset without a pair format", asset.Futures, &PortfolioMarginIncomeHistoryRequest{Symbol: route.pair}, currency.ErrAssetNotFound},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result, err := e.portfolioMarginIncomeHistory(t.Context(), route.path, tc.a, tc.arg, route.limit)
+					require.ErrorIs(t, err, tc.err, "portfolioMarginIncomeHistory must return the expected error")
+					assert.Nil(t, result, "portfolioMarginIncomeHistory should return no income records")
+				})
+			}
+			for _, tc := range []struct {
+				name   string
+				arg    *PortfolioMarginIncomeHistoryRequest
+				params url.Values
+			}{
+				{"no filter", &PortfolioMarginIncomeHistoryRequest{}, url.Values{}},
+				{
+					"every parameter",
+					&PortfolioMarginIncomeHistoryRequest{Symbol: route.pair, IncomeType: route.incomeType, StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10},
+					url.Values{"symbol": {route.symbol}, "incomeType": {string(route.incomeType)}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"1"}, "limit": {"10"}},
+				},
+				{"delivery contract", &PortfolioMarginIncomeHistoryRequest{Symbol: route.delivery}, url.Values{"symbol": {route.deliverySymbol}}},
+				{"start time alone", &PortfolioMarginIncomeHistoryRequest{StartTime: startTime}, url.Values{"startTime": {"1744103854944"}}},
+				{"end time alone", &PortfolioMarginIncomeHistoryRequest{EndTime: endTime}, url.Values{"endTime": {"1744190254944"}}},
+				{"income type alone", &PortfolioMarginIncomeHistoryRequest{IncomeType: route.incomeType}, url.Values{"incomeType": {string(route.incomeType)}}},
+				{"page alone", &PortfolioMarginIncomeHistoryRequest{Page: 2}, url.Values{"page": {"2"}}},
+				{"limit alone", &PortfolioMarginIncomeHistoryRequest{Limit: 100}, url.Values{"limit": {"100"}}},
+				{"limit of one", &PortfolioMarginIncomeHistoryRequest{Limit: 1}, url.Values{"limit": {"1"}}},
+				{"page 256 with a limit of one", &PortfolioMarginIncomeHistoryRequest{Page: 256, Limit: 1}, url.Values{"page": {"256"}, "limit": {"1"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					requested := tc.params.Get("symbol")
+					reply, exp := route.reply, route.exp
+					if requested != "" {
+						reply = strings.Replace(reply, `"symbol":"`+route.symbol+`"`, `"symbol":"`+requested+`"`, 1)
+						exp = []IncomeItemResponse{route.exp[0]}
+						exp[0].Symbol = requested
+					}
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodGet, route.path, tc.params, route.limit, reply})
+					result, err := ex.portfolioMarginIncomeHistory(t.Context(), route.path, route.a, tc.arg, route.limit)
+					require.NoError(t, err, "portfolioMarginIncomeHistory must not error")
+					assert.Equal(t, exp, result, "portfolioMarginIncomeHistory should decode the income records")
+					assert.Equal(t, 1, sent(), "portfolioMarginIncomeHistory should send one request")
+					if requested != "" {
+						for i := range result {
+							assert.Equalf(t, requested, result[i].Symbol, "portfolioMarginIncomeHistory should return income record %d of the symbol asked for", i)
+						}
+					}
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+				ensureTradablePairs(t)
+				start, end := getTime()
+				result, err := e.portfolioMarginIncomeHistory(t.Context(), route.path, route.a, &PortfolioMarginIncomeHistoryRequest{Symbol: assetToTradablePairMap[route.a], IncomeType: route.incomeType, StartTime: start, EndTime: end, Page: 1, Limit: 10}, route.limit)
+				require.NoError(t, err, "portfolioMarginIncomeHistory must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, route.exp, result, "portfolioMarginIncomeHistory should decode every field")
+					return
+				}
+				assert.NotNil(t, result, "portfolioMarginIncomeHistory should return income records")
+			})
+		})
+	}
+}
+
 func TestGetPortfolioMarginCoinMarginedUserCommissionRate(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginCoinMarginedUserCommissionRate(t.Context(), currency.EMPTYPAIR)
@@ -659,6 +949,84 @@ func TestGetPortfolioMarginUSDTMarginedUserCommissionRate(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result.Symbol, "GetPortfolioMarginUSDTMarginedUserCommissionRate should return the symbol")
+}
+
+func TestPortfolioMarginUserCommissionRate(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name                   string
+		path                   string
+		a                      asset.Item
+		limit                  request.EndpointLimit
+		pair, delivery         currency.Pair
+		symbol, deliverySymbol string
+		reply                  string
+		exp                    *PortfolioMarginCommissionRateResponse
+	}{
+		{
+			name: "COIN-M", path: "/papi/v1/cm/commissionRate", a: asset.CoinMarginedFutures, limit: portfolioMarginGetCoinMarginedUserCommissionRate,
+			pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), symbol: "BTCUSD_PERP",
+			delivery: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), deliverySymbol: "BTCUSD_261225",
+			reply: `{"symbol":"BTCUSD_PERP","makerCommissionRate":"0.00015","takerCommissionRate":"0.00040"}`,
+			exp:   &PortfolioMarginCommissionRateResponse{Symbol: "BTCUSD_PERP", MakerCommissionRate: 0.00015, TakerCommissionRate: 0.0004},
+		},
+		{
+			name: "USDⓈ-M", path: "/papi/v1/um/commissionRate", a: asset.USDTMarginedFutures, limit: portfolioMarginGetUSDTMarginedUserCommissionRate,
+			pair: currency.NewBTCUSDT(), symbol: "BTCUSDT",
+			delivery: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), deliverySymbol: "BTCUSDT_261225",
+			reply: `{"symbol":"BTCUSDT","makerCommissionRate":"0.0002","takerCommissionRate":"0.0004"}`,
+			exp:   &PortfolioMarginCommissionRateResponse{Symbol: "BTCUSDT", MakerCommissionRate: 0.0002, TakerCommissionRate: 0.0004},
+		},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name   string
+				symbol currency.Pair
+				a      asset.Item
+				err    error
+			}{
+				{"empty symbol", currency.EMPTYPAIR, route.a, currency.ErrCurrencyPairEmpty},
+				{"asset without a pair format", route.pair, asset.Futures, currency.ErrAssetNotFound},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result, err := e.portfolioMarginUserCommissionRate(t.Context(), route.path, tc.symbol, tc.a, route.limit)
+					require.ErrorIs(t, err, tc.err, "portfolioMarginUserCommissionRate must return the expected error")
+					assert.Nil(t, result, "portfolioMarginUserCommissionRate should return no commission rates")
+				})
+			}
+			for _, tc := range []struct {
+				name   string
+				symbol currency.Pair
+				params url.Values
+			}{
+				{"perpetual", route.pair, url.Values{"symbol": {route.symbol}}},
+				{"delivery contract", route.delivery, url.Values{"symbol": {route.deliverySymbol}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodGet, route.path, tc.params, route.limit, route.reply})
+					result, err := ex.portfolioMarginUserCommissionRate(t.Context(), route.path, tc.symbol, route.a, route.limit)
+					require.NoError(t, err, "portfolioMarginUserCommissionRate must not error")
+					assert.Equal(t, route.exp, result, "portfolioMarginUserCommissionRate should decode the commission rates")
+					assert.Equal(t, 1, sent(), "portfolioMarginUserCommissionRate should send one request")
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+				ensureTradablePairs(t)
+				result, err := e.portfolioMarginUserCommissionRate(t.Context(), route.path, assetToTradablePairMap[route.a], route.a, route.limit)
+				require.NoError(t, err, "portfolioMarginUserCommissionRate must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, route.exp, result, "portfolioMarginUserCommissionRate should decode every field")
+					return
+				}
+				assert.NotEmpty(t, result.Symbol, "portfolioMarginUserCommissionRate should return the symbol")
+			})
+		})
+	}
 }
 
 func TestGetPortfolioMarginMarginMaxBorrow(t *testing.T) {
@@ -856,6 +1224,45 @@ func TestGetPortfolioMarginMarginRepayRecord(t *testing.T) {
 	assert.NotNil(t, result, "GetPortfolioMarginMarginRepayRecord should return repay records")
 }
 
+func TestPortfolioMarginLoanRepayRecordParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		arg  *PortfolioMarginMarginLoanRepayRecordRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "empty asset", arg: &PortfolioMarginMarginLoanRepayRecordRequest{TransactionID: 12807067523}, err: currency.ErrCurrencyCodeEmpty},
+		{name: "neither transaction ID nor start time", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, EndTime: endTime}, err: errStartTimeRequired},
+		{name: "start after end", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+		{name: "transaction ID alone", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523}, exp: url.Values{"asset": {"ETH"}, "txId": {"12807067523"}}},
+		{name: "start time alone", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: startTime}, exp: url.Values{"asset": {"ETH"}, "startTime": {"1744103854944"}}},
+		{name: "transaction ID up to an end time", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 2970933056, EndTime: endTime}, exp: url.Values{"asset": {"ETH"}, "txId": {"2970933056"}, "endTime": {"1744190254944"}}},
+		{name: "lower-case asset", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.NewCode("eth"), TransactionID: 12807067523}, exp: url.Values{"asset": {"ETH"}, "txId": {"12807067523"}}},
+		{name: "current page of a transaction", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523, Current: 2}, exp: url.Values{"asset": {"ETH"}, "txId": {"12807067523"}, "current": {"2"}}},
+		{name: "first page of a transaction", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523, Current: 1}, exp: url.Values{"asset": {"ETH"}, "txId": {"12807067523"}, "current": {"1"}}},
+		{name: "smallest transaction ID", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 1}, exp: url.Values{"asset": {"ETH"}, "txId": {"1"}}},
+		{name: "page size from a start time", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: startTime, Size: 100}, exp: url.Values{"asset": {"ETH"}, "startTime": {"1744103854944"}, "size": {"100"}}},
+		{name: "archived records from a start time", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: startTime, Archived: true}, exp: url.Values{"asset": {"ETH"}, "startTime": {"1744103854944"}, "archived": {"true"}}},
+		{name: "archived records of a transaction", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523, Archived: true}, exp: url.Values{"asset": {"ETH"}, "txId": {"12807067523"}, "archived": {"true"}}},
+		{name: "first page from a start time", arg: &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: startTime, Current: 1}, exp: url.Values{"asset": {"ETH"}, "startTime": {"1744103854944"}, "current": {"1"}}},
+		{
+			name: "every parameter",
+			arg:  &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523, StartTime: startTime, EndTime: endTime, Current: 10, Size: 1, Archived: true},
+			exp:  url.Values{"asset": {"ETH"}, "txId": {"12807067523"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "current": {"10"}, "size": {"1"}, "archived": {"true"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := portfolioMarginLoanRepayRecordParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginLoanRepayRecordParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginLoanRepayRecordParams should return the expected parameters")
+		})
+	}
+}
+
 func TestGetPortfolioMarginNegativeBalanceInterestHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginNegativeBalanceInterestHistory(t.Context(), nil)
@@ -881,6 +1288,39 @@ func TestGetPortfolioMarginNegativeBalanceInterestHistory(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetPortfolioMarginNegativeBalanceInterestHistory should return interest records")
+}
+
+func TestPortfolioMarginNegativeBalanceInterestHistoryParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		arg  *PortfolioMarginNegativeBalanceInterestHistoryRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "start after end", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.ETH, StartTime: endTime, EndTime: startTime}, err: common.ErrStartAfterEnd},
+		{name: "no filter", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{}, exp: url.Values{}},
+		{name: "lower-case asset", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.NewCode("usdt")}, exp: url.Values{"asset": {"USDT"}}},
+		{name: "size alone", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{Size: 10}, exp: url.Values{"size": {"10"}}},
+		{name: "size of one", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{Size: 1}, exp: url.Values{"size": {"1"}}},
+		{name: "size of 20", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{Size: 20}, exp: url.Values{"size": {"20"}}},
+		{name: "start time alone", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{StartTime: startTime}, exp: url.Values{"startTime": {"1744103854944"}}},
+		{name: "end time alone", arg: &PortfolioMarginNegativeBalanceInterestHistoryRequest{EndTime: endTime}, exp: url.Values{"endTime": {"1744190254944"}}},
+		{
+			name: "every parameter",
+			arg:  &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Size: 10},
+			exp:  url.Values{"asset": {"ETH"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "size": {"10"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := portfolioMarginNegativeBalanceInterestHistoryParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginNegativeBalanceInterestHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginNegativeBalanceInterestHistoryParams should return the expected parameters")
+		})
+	}
 }
 
 func TestGetPortfolioMarginUSDTMarginedPositionInformation(t *testing.T) {
@@ -1057,6 +1497,83 @@ func TestCancelAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 	assert.NotEmpty(t, result.Message, "CancelAllPortfolioMarginUSDTMarginedOrders should return a message")
 }
 
+func TestPortfolioMarginCancelAllOpenOrders(t *testing.T) {
+	t.Parallel()
+	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	for _, route := range []struct {
+		name                   string
+		path                   string
+		a                      asset.Item
+		pair, delivery         currency.Pair
+		symbol, deliverySymbol string
+	}{
+		{"COIN-M orders", "/papi/v1/cm/allOpenOrders", asset.CoinMarginedFutures, cmPair, currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), "BTCUSD_PERP", "BTCUSD_261225"},
+		{"USDⓈ-M orders", "/papi/v1/um/allOpenOrders", asset.USDTMarginedFutures, currency.NewBTCUSDT(), currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), "BTCUSDT", "BTCUSDT_261225"},
+		{"COIN-M algo orders", "/papi/v1/cm/algo/allOpenOrders", asset.CoinMarginedFutures, cmPair, currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), "BTCUSD_PERP", "BTCUSD_261225"},
+		{"USDⓈ-M algo orders", "/papi/v1/um/algo/allOpenOrders", asset.USDTMarginedFutures, currency.NewBTCUSDT(), currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), "BTCUSDT", "BTCUSDT_261225"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name   string
+				symbol currency.Pair
+				a      asset.Item
+				err    error
+			}{
+				{"empty symbol", currency.EMPTYPAIR, route.a, currency.ErrCurrencyPairEmpty},
+				{"asset without a pair format", route.pair, asset.Futures, currency.ErrAssetNotFound},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result, err := e.portfolioMarginCancelAllOpenOrders(t.Context(), route.path, tc.symbol, tc.a)
+					require.ErrorIs(t, err, tc.err, "portfolioMarginCancelAllOpenOrders must return the expected error")
+					assert.Nil(t, result, "portfolioMarginCancelAllOpenOrders should return no cancellation")
+				})
+			}
+			for _, tc := range []struct {
+				name   string
+				symbol currency.Pair
+				params url.Values
+			}{
+				{"perpetual", route.pair, url.Values{"symbol": {route.symbol}}},
+				{"delivery contract", route.delivery, url.Values{"symbol": {route.deliverySymbol}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodDelete, route.path, tc.params, portfolioMarginDefaultRate, `{"code":200,"msg":"The operation of cancel all open order is done."}`})
+					result, err := ex.portfolioMarginCancelAllOpenOrders(t.Context(), route.path, tc.symbol, route.a)
+					require.NoError(t, err, "portfolioMarginCancelAllOpenOrders must not error")
+					assert.Equal(t, &SuccessResponse{Code: 200, Message: "The operation of cancel all open order is done."}, result, "portfolioMarginCancelAllOpenOrders should decode the cancellation")
+					assert.Equal(t, 1, sent(), "portfolioMarginCancelAllOpenOrders should send one request")
+				})
+			}
+			t.Run("a symbol Binance does not list", func(t *testing.T) {
+				t.Parallel()
+				ex, _ := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodDelete, route.path, url.Values{"symbol": {route.symbol}}, portfolioMarginDefaultRate, `{"code":-1121,"msg":"Invalid symbol."}`})
+				result, err := ex.portfolioMarginCancelAllOpenOrders(t.Context(), route.path, route.pair, route.a)
+				var apiErr *APIError
+				require.ErrorAs(t, err, &apiErr, "portfolioMarginCancelAllOpenOrders must return the refusal")
+				assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "portfolioMarginCancelAllOpenOrders should return the refusal as sent")
+				assert.ErrorIs(t, err, currency.ErrPairNotFound, "portfolioMarginCancelAllOpenOrders should report the symbol as not found")
+				assert.ErrorIs(t, err, request.ErrBadStatus, "portfolioMarginCancelAllOpenOrders should return the refusal's HTTP status")
+				assert.Nil(t, result, "portfolioMarginCancelAllOpenOrders should return no cancellation")
+			})
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				ensureTradablePairs(t)
+				result, err := e.portfolioMarginCancelAllOpenOrders(t.Context(), route.path, assetToTradablePairMap[route.a], route.a)
+				require.NoError(t, err, "portfolioMarginCancelAllOpenOrders must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &SuccessResponse{Code: 200, Message: "The operation of cancel all open order is done."}, result, "portfolioMarginCancelAllOpenOrders should decode every field")
+					return
+				}
+				assert.NotEmpty(t, result.Message, "portfolioMarginCancelAllOpenOrders should return a message")
+			})
+		})
+	}
+}
+
 func TestGetPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginCoinMarginedOrder(t.Context(), currency.EMPTYPAIR, 1234, "")
@@ -1093,6 +1610,48 @@ func TestGetPortfolioMarginCoinMarginedOrder(t *testing.T) {
 		return
 	}
 	assert.NotZero(t, result.OrderID, "GetPortfolioMarginCoinMarginedOrder should return the order ID")
+}
+
+func TestPortfolioMarginOrderParams(t *testing.T) {
+	t.Parallel()
+	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	for _, tc := range []struct {
+		name              string
+		symbol            currency.Pair
+		a                 asset.Item
+		orderID           uint64
+		origClientOrderID string
+		exp               url.Values
+		err               error
+	}{
+		{name: "empty symbol", a: asset.CoinMarginedFutures, orderID: 73, err: currency.ErrCurrencyPairEmpty},
+		{name: "neither order ID nor client order ID", symbol: cmPair, a: asset.CoinMarginedFutures, err: order.ErrOrderIDNotSet},
+		{name: "asset without a pair format", symbol: cmPair, a: asset.Futures, orderID: 73, err: currency.ErrAssetNotFound},
+		{name: "COIN-M order by its order ID", symbol: cmPair, a: asset.CoinMarginedFutures, orderID: 73, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"73"}}},
+		{name: "USDⓈ-M order by its client order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, origClientOrderID: "gct-um-1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"gct-um-1"}}},
+		{
+			name: "margin order by both IDs", symbol: currency.NewBTCUSDT(), a: asset.Margin, orderID: 12434, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO",
+			exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"12434"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}},
+		},
+		{
+			name: "USDⓈ-M delivery contract order by its order ID", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, orderID: 73,
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"73"}},
+		},
+		{name: "largest order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: math.MaxUint64, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"18446744073709551615"}}},
+		{name: "smallest order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}},
+		{name: "margin order by its client order ID", symbol: currency.NewBTCUSDT(), a: asset.Margin, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}}},
+		{
+			name: "COIN-M delivery contract order by its order ID", symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), a: asset.CoinMarginedFutures, orderID: 73,
+			exp: url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"73"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.portfolioMarginOrderParams(tc.symbol, tc.a, tc.orderID, tc.origClientOrderID)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginOrderParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginOrderParams should return the expected parameters")
+		})
+	}
 }
 
 func TestNewPortfolioMarginCoinMarginedOrder(t *testing.T) {
@@ -1172,6 +1731,101 @@ func TestNewPortfolioMarginCoinMarginedOrder(t *testing.T) {
 				return
 			}
 			assert.NotZero(t, result.OrderID, "NewPortfolioMarginCoinMarginedOrder should return an order ID")
+		})
+	}
+}
+
+func TestPortfolioMarginNewFuturesOrderParams(t *testing.T) {
+	t.Parallel()
+	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	for _, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		a          asset.Item
+		side       order.Side
+		orderType  string
+		price      float64
+		priceMatch string
+		exp        url.Values
+		err        error
+	}{
+		{name: "empty symbol", a: asset.CoinMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 75000.5, err: currency.ErrCurrencyPairEmpty},
+		{name: "unknown side", symbol: cmPair, a: asset.CoinMarginedFutures, orderType: "LIMIT", price: 75000.5, err: order.ErrSideIsInvalid},
+		{name: "position side in place of an order side", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Long, orderType: "LIMIT", price: 75000.5, err: order.ErrSideIsInvalid},
+		{name: "empty order type", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Buy, price: 75000.5, err: order.ErrTypeIsInvalid},
+		{name: "price with price match", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", price: 75000.5, priceMatch: "QUEUE", err: errPriceMatchWithPrice},
+		{name: "asset without a pair format", symbol: cmPair, a: asset.Futures, side: order.Buy, orderType: "LIMIT", price: 75000.5, err: currency.ErrAssetNotFound},
+		{
+			name: "COIN-M limit order", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 75000.5,
+			exp: url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"75000.5"}},
+		},
+		{
+			name: "USDⓈ-M price in cents", symbol: currency.NewPair(currency.ETH, currency.USDT), a: asset.USDTMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 2716.47,
+			exp: url.Values{"symbol": {"ETHUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"2716.47"}},
+		},
+		{
+			name: "USDⓈ-M price a tick under the largest", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", price: 4529763.9,
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "price": {"4529763.9"}},
+		},
+		{
+			name: "USDⓈ-M limit order matching the queue", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", priceMatch: "QUEUE",
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "priceMatch": {"QUEUE"}},
+		},
+		{
+			name: "USDⓈ-M market order on a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, side: order.Buy, orderType: "MARKET",
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "side": {"BUY"}, "type": {"MARKET"}},
+		},
+		{
+			name: "USDⓈ-M price below a cent", symbol: currency.NewPair(currency.VTHO, currency.USDT), a: asset.USDTMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 0.0007297,
+			exp: url.Values{"symbol": {"VTHOUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"0.0007297"}},
+		},
+		{
+			name: "USDⓈ-M price match leaving out a negative price", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", price: -1, priceMatch: "QUEUE",
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "priceMatch": {"QUEUE"}},
+		},
+		{
+			name: "COIN-M limit order matching the opponent", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Sell, orderType: "LIMIT", priceMatch: "OPPONENT",
+			exp: url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"SELL"}, "type": {"LIMIT"}, "priceMatch": {"OPPONENT"}},
+		},
+		{
+			name: "COIN-M limit order on a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), a: asset.CoinMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 75000.5,
+			exp: url.Values{"symbol": {"BTCUSD_261225"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"75000.5"}},
+		},
+		{
+			name: "USDⓈ-M stop market order without a price", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "STOP_MARKET",
+			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_MARKET"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.portfolioMarginNewFuturesOrderParams(tc.symbol, tc.a, tc.side, tc.orderType, tc.price, tc.priceMatch)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginNewFuturesOrderParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginNewFuturesOrderParams should return the expected parameters")
+		})
+	}
+}
+
+func TestPortfolioMarginOrderSide(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		side order.Side
+		exp  string
+		err  error
+	}{
+		{side: order.Buy, exp: "BUY"},
+		{side: order.Sell, exp: "SELL"},
+		{side: order.UnknownSide, err: order.ErrSideIsInvalid},
+		{side: order.Bid, err: order.ErrSideIsInvalid},
+		{side: order.Ask, err: order.ErrSideIsInvalid},
+		{side: order.Long, err: order.ErrSideIsInvalid},
+		{side: order.Short, err: order.ErrSideIsInvalid},
+		{side: order.AnySide, err: order.ErrSideIsInvalid},
+	} {
+		t.Run(tc.side.String(), func(t *testing.T) {
+			t.Parallel()
+			side, err := portfolioMarginOrderSide(tc.side)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginOrderSide must return the expected error")
+			assert.Equal(t, tc.exp, side, "portfolioMarginOrderSide should return the side as Binance writes it")
 		})
 	}
 }
@@ -1959,6 +2613,69 @@ func TestPortfolioMarginMarginAccountRepay(t *testing.T) {
 	assert.NotZero(t, result.TransactionID, "PortfolioMarginMarginAccountRepay should return a transaction ID")
 }
 
+func TestPortfolioMarginMarginAccountBorrowRepay(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name          string
+		path          string
+		transactionID uint64
+	}{
+		{"borrow", "/papi/v1/marginLoan", 100000001},
+		{"repay", "/papi/v1/repayLoan", 100000002},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name   string
+				ccy    currency.Code
+				amount float64
+				err    error
+			}{
+				{"empty asset", currency.EMPTYCODE, 0.001, currency.ErrCurrencyCodeEmpty},
+				{"zero amount", currency.USDT, 0, limits.ErrAmountBelowMin},
+				{"negative amount", currency.USDT, -0.001, limits.ErrAmountBelowMin},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					result, err := e.portfolioMarginMarginAccountBorrowRepay(t.Context(), route.path, tc.ccy, tc.amount)
+					require.ErrorIs(t, err, tc.err, "portfolioMarginMarginAccountBorrowRepay must return the expected error")
+					assert.Nil(t, result, "portfolioMarginMarginAccountBorrowRepay should return no transaction")
+				})
+			}
+			for _, tc := range []struct {
+				name   string
+				ccy    currency.Code
+				amount float64
+				params url.Values
+			}{
+				{"USDT", currency.USDT, 0.001, url.Values{"asset": {"USDT"}, "amount": {"0.001"}}},
+				{"lower-case asset", currency.NewCode("usdt"), 25, url.Values{"asset": {"USDT"}, "amount": {"25"}}},
+				{"the smallest BTC amount", currency.BTC, 0.00000001, url.Values{"asset": {"BTC"}, "amount": {"0.00000001"}}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newSupplementaryRequestExchange(t, supplementaryRequest{exchange.RestFuturesSupplementary, http.MethodPost, route.path, tc.params, portfolioMarginMarginAccountLoanAndRepayRate, `{"tranId":100000001}`})
+					result, err := ex.portfolioMarginMarginAccountBorrowRepay(t.Context(), route.path, tc.ccy, tc.amount)
+					require.NoError(t, err, "portfolioMarginMarginAccountBorrowRepay must not error")
+					assert.Equal(t, &PortfolioMarginTransactionResponse{TransactionID: 100000001}, result, "portfolioMarginMarginAccountBorrowRepay should decode the transaction")
+					assert.Equal(t, 1, sent(), "portfolioMarginMarginAccountBorrowRepay should send one request")
+				})
+			}
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				result, err := e.portfolioMarginMarginAccountBorrowRepay(t.Context(), route.path, currency.USDT, 0.001)
+				require.NoError(t, err, "portfolioMarginMarginAccountBorrowRepay must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &PortfolioMarginTransactionResponse{TransactionID: route.transactionID}, result, "portfolioMarginMarginAccountBorrowRepay should decode every field")
+					return
+				}
+				assert.NotZero(t, result.TransactionID, "portfolioMarginMarginAccountBorrowRepay should return a transaction ID")
+			})
+		})
+	}
+}
+
 func TestGetPortfolioMarginMarginAccountTradeList(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginMarginAccountTradeList(t.Context(), nil)
@@ -2198,6 +2915,48 @@ func TestGetAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetAllPortfolioMarginUSDTMarginedOrders should return orders")
+}
+
+func TestPortfolioMarginOrdersParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		a          asset.Item
+		orderID    uint64
+		start, end time.Time
+		limit      uint64
+		exp        url.Values
+		err        error
+	}{
+		{name: "empty symbol", a: asset.Margin, limit: 10, err: currency.ErrCurrencyPairEmpty},
+		{name: "start after end", symbol: currency.NewBTCUSDT(), a: asset.Margin, start: endTime, end: startTime, err: common.ErrStartAfterEnd},
+		{name: "asset without a pair format", symbol: currency.NewBTCUSDT(), a: asset.Futures, err: currency.ErrAssetNotFound},
+		{name: "margin symbol alone", symbol: currency.NewBTCUSDT(), a: asset.Margin, exp: url.Values{"symbol": {"BTCUSDT"}}},
+		{
+			name: "margin every parameter", symbol: currency.NewBTCUSDT(), a: asset.Margin, orderID: 1234, start: startTime, end: endTime, limit: 10,
+			exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1234"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"10"}},
+		},
+		{
+			name: "USDⓈ-M delivery contract from an order ID", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, orderID: 1234,
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"1234"}},
+		},
+		{name: "USDⓈ-M limit alone", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, limit: 10, exp: url.Values{"symbol": {"BTCUSDT"}, "limit": {"10"}}},
+		{name: "USDⓈ-M from the first order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}},
+		{name: "USDⓈ-M limit of one", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, limit: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "limit": {"1"}}},
+		{name: "USDⓈ-M start time alone", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, start: startTime, exp: url.Values{"symbol": {"BTCUSDT"}, "startTime": {"1744103854944"}}},
+		{name: "USDⓈ-M end time alone", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, end: endTime, exp: url.Values{"symbol": {"BTCUSDT"}, "endTime": {"1744190254944"}}},
+		{name: "USDⓈ-M from an order ID above 32 bits", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: 6071832819, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"6071832819"}}},
+		{name: "USDⓈ-M limit of 500", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, limit: 500, exp: url.Values{"symbol": {"BTCUSDT"}, "limit": {"500"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.portfolioMarginOrdersParams(tc.symbol, tc.a, tc.orderID, tc.start, tc.end, tc.limit)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginOrdersParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginOrdersParams should return the expected parameters")
+		})
+	}
 }
 
 func TestGetPortfolioMarginCoinMarginedOpenOrder(t *testing.T) {
@@ -2506,6 +3265,59 @@ func TestGetUsersPortfolioMarginUSDTMarginedForceOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetUsersPortfolioMarginUSDTMarginedForceOrders should return orders")
+}
+
+func TestPortfolioMarginForceOrdersParams(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	cmWith, cmWithout := portfolioMarginGetUserCoinMarginedForceOrdersWithSymbolRate, portfolioMarginGetUserCoinMarginedForceOrdersWithoutSymbolRate
+	umWith, umWithout := portfolioMarginGetUserUSDTMarginedForceOrdersWithSymbolRate, portfolioMarginGetUserUSDTMarginedForceOrdersWithoutSymbolRate
+	for _, tc := range []struct {
+		name                      string
+		arg                       *PortfolioMarginForceOrdersRequest
+		a                         asset.Item
+		withSymbol, withoutSymbol request.EndpointLimit
+		exp                       url.Values
+		expLimit                  request.EndpointLimit
+		err                       error
+	}{
+		{name: "nil request", a: asset.CoinMarginedFutures, withSymbol: cmWith, withoutSymbol: cmWithout, err: common.ErrNilPointer},
+		{name: "start after end", arg: &PortfolioMarginForceOrdersRequest{StartTime: endTime, EndTime: startTime, Limit: 10}, a: asset.CoinMarginedFutures, withSymbol: cmWith, withoutSymbol: cmWithout, err: common.ErrStartAfterEnd},
+		{name: "asset without a pair format", arg: &PortfolioMarginForceOrdersRequest{Symbol: currency.NewBTCUSDT()}, a: asset.Futures, withSymbol: umWith, withoutSymbol: umWithout, err: currency.ErrAssetNotFound},
+		{name: "COIN-M every symbol", arg: &PortfolioMarginForceOrdersRequest{}, a: asset.CoinMarginedFutures, withSymbol: cmWith, withoutSymbol: cmWithout, exp: url.Values{}, expLimit: cmWithout},
+		{
+			name: "COIN-M symbol with every parameter",
+			arg:  &PortfolioMarginForceOrdersRequest{Symbol: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), AutoCloseType: AutoCloseTypeAutoDeleveraging, StartTime: startTime, EndTime: endTime, Limit: 10},
+			a:    asset.CoinMarginedFutures, withSymbol: cmWith, withoutSymbol: cmWithout,
+			exp:      url.Values{"symbol": {"BTCUSD_PERP"}, "autoCloseType": {"ADL"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"10"}},
+			expLimit: cmWith,
+		},
+		{
+			name: "USDⓈ-M every symbol's liquidations", arg: &PortfolioMarginForceOrdersRequest{AutoCloseType: AutoCloseTypeLiquidation}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout,
+			exp: url.Values{"autoCloseType": {"LIQUIDATION"}}, expLimit: umWithout,
+		},
+		{
+			name: "USDⓈ-M delivery contract", arg: &PortfolioMarginForceOrdersRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225"))}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout,
+			exp: url.Values{"symbol": {"BTCUSDT_261225"}}, expLimit: umWith,
+		},
+		{name: "USDⓈ-M limit alone", arg: &PortfolioMarginForceOrdersRequest{Limit: 10}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout, exp: url.Values{"limit": {"10"}}, expLimit: umWithout},
+		{name: "USDⓈ-M limit of one", arg: &PortfolioMarginForceOrdersRequest{Limit: 1}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout, exp: url.Values{"limit": {"1"}}, expLimit: umWithout},
+		{name: "USDⓈ-M start time alone", arg: &PortfolioMarginForceOrdersRequest{StartTime: startTime}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout, exp: url.Values{"startTime": {"1744103854944"}}, expLimit: umWithout},
+		{name: "USDⓈ-M end time alone", arg: &PortfolioMarginForceOrdersRequest{EndTime: endTime}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout, exp: url.Values{"endTime": {"1744190254944"}}, expLimit: umWithout},
+		{name: "USDⓈ-M limit of 50", arg: &PortfolioMarginForceOrdersRequest{Limit: 50}, a: asset.USDTMarginedFutures, withSymbol: umWith, withoutSymbol: umWithout, exp: url.Values{"limit": {"50"}}, expLimit: umWithout},
+		{
+			name: "COIN-M delivery contract", arg: &PortfolioMarginForceOrdersRequest{Symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225"))}, a: asset.CoinMarginedFutures, withSymbol: cmWith, withoutSymbol: cmWithout,
+			exp: url.Values{"symbol": {"BTCUSD_261225"}}, expLimit: cmWith,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, limit, err := e.portfolioMarginForceOrdersParams(tc.arg, tc.a, tc.withSymbol, tc.withoutSymbol)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginForceOrdersParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginForceOrdersParams should return the expected parameters")
+			assert.Equal(t, tc.expLimit, limit, "portfolioMarginForceOrdersParams should return the weight of a query with or without a symbol")
+		})
+	}
 }
 
 func TestGetPortfolioMarginUSDTMarginedAccountTradeList(t *testing.T) {
@@ -2861,6 +3673,42 @@ func unsignedQuery(r *http.Request) url.Values {
 		query.Del(signed)
 	}
 	return query
+}
+
+// supplementaryRequest is the request a test expects on the spot or portfolio margin supplementary endpoint: its
+// method, path and parameters other than recvWindow, signature and timestamp, the rate limit it draws on and the reply
+type supplementaryRequest struct {
+	ePath        exchange.URL
+	method, path string
+	params       url.Values
+	limit        request.EndpointLimit
+	reply        string
+}
+
+// newSupplementaryRequestExchange returns a test exchange whose every request must be want, sent to its endpoint's own
+// host, and a function reporting how many were sent. Its limiter holds only the rate limit want draws on, so a request
+// drawing on another fails before it is sent, and a reply holding a Binance error code is sent with a 400 status
+func newSupplementaryRequestExchange(t *testing.T, want supplementaryRequest) (ex *Exchange, sent func() int) {
+	t.Helper()
+	hosts := map[exchange.URL]string{exchange.RestSpotSupplementary: "sapi.test", exchange.RestFuturesSupplementary: "papi.test"}
+	require.Contains(t, hosts, want.ePath, "the expected request's endpoint must have a test host")
+	var count atomic.Int32
+	ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		assert.Equal(t, hosts[want.ePath], r.Host, "the request should reach its endpoint's host")
+		assert.Equal(t, want.method+" "+want.path, r.Method+" "+r.URL.Path, "the request should use its method and path")
+		assert.Equal(t, want.params, unsignedQuery(r), "the request should carry exactly its parameters")
+		if strings.HasPrefix(want.reply, `{"code":-`) {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		_, err := w.Write([]byte(want.reply))
+		assert.NoError(t, err, "Write should not error")
+	})
+	for u, host := range hosts {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), "http://"+host), "SetRunningURL must not error for %s", u)
+	}
+	limitRequestsTo(t, ex, want.limit)
+	return ex, func() int { return int(count.Load()) }
 }
 
 // testPortfolioMarginAlgoOrderRequests checks the IDs an algo order lookup sends, which its reply cannot show as

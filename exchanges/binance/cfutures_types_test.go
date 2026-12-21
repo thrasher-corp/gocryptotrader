@@ -518,59 +518,122 @@ func TestCoinMarginedFuturesAccountBalanceResponseUnmarshal(t *testing.T) {
 	}
 }
 
-func TestCoinMarginedFuturesCandleStickUnmarshalJSON(t *testing.T) {
+func TestCoinMarginedFuturesCandleStickResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var c CoinMarginedFuturesCandleStickResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"86473.8","86950.4","84911.4","85712.2","9107384",1791244799999,"10598.59035224",192291,"4347561","5055.74120577","0"]`), &c), "Unmarshal must not error")
-	exp := CoinMarginedFuturesCandleStickResponse{
-		OpenTime:                  types.Time(time.UnixMilli(1791158400000)),
-		Open:                      86473.8,
-		High:                      86950.4,
-		Low:                       84911.4,
-		Close:                     85712.2,
-		VolumeInContracts:         9107384,
-		CloseTime:                 types.Time(time.UnixMilli(1791244799999)),
-		BaseAssetVolume:           10598.59035224,
-		NumberOfTrades:            192291,
-		TakerBuyVolumeInContracts: 4347561,
-		TakerBuyBaseAssetVolume:   5055.74120577,
+	t.Run("every element", func(t *testing.T) {
+		t.Parallel()
+		var c CoinMarginedFuturesCandleStickResponse
+		require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"86473.8","86950.4","84911.4","85712.2","9107384",1791244799999,"10598.59035224",192291,"4347561","5055.74120577","0"]`), &c), "Unmarshal must not error")
+		exp := CoinMarginedFuturesCandleStickResponse{
+			OpenTime:                  types.Time(time.UnixMilli(1791158400000)),
+			Open:                      86473.8,
+			High:                      86950.4,
+			Low:                       84911.4,
+			Close:                     85712.2,
+			VolumeInContracts:         9107384,
+			CloseTime:                 types.Time(time.UnixMilli(1791244799999)),
+			BaseAssetVolume:           10598.59035224,
+			NumberOfTrades:            192291,
+			TakerBuyVolumeInContracts: 4347561,
+			TakerBuyBaseAssetVolume:   5055.74120577,
+		}
+		assert.Equal(t, exp, c, "CoinMarginedFuturesCandleStickResponse should decode every element")
+	})
+	for _, tc := range []struct {
+		name, input string
+		err         error // nil where no sentinel names the error
+	}{
+		{name: "an object", input: `{"openTime":1791158400000}`},
+		{name: "a malformed trade count", input: `[1791158400000,"86473.8","86950.4","84911.4","85712.2","9107384",1791244799999,"10598.59035224","many"]`},
+		{name: "a malformed open time", input: `[123]`, err: types.ErrInvalidTimestampFormat},
+		{name: "a non-finite open price", input: `[1791158400000,"NaN"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var c CoinMarginedFuturesCandleStickResponse
+			err := json.Unmarshal([]byte(tc.input), &c)
+			if tc.err == nil {
+				assert.Errorf(t, err, "Unmarshal should error on %s", tc.name)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "Unmarshal should return the error of %s", tc.name)
+		})
 	}
-	assert.Equal(t, exp, c, "CoinMarginedFuturesCandleStickResponse should decode every element")
-	assert.Error(t, json.Unmarshal([]byte(`{"openTime":1791158400000}`), &c), "Unmarshal should error on an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1791158400000,"86473.8","86950.4","84911.4","85712.2","9107384",1791244799999,"10598.59035224","many"]`), &c), "Unmarshal should error on a malformed trade count")
 }
 
-func TestCoinMarginedFuturesPriceCandleStickUnmarshalJSON(t *testing.T) {
+func TestCoinMarginedFuturesPriceCandleStickResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var c CoinMarginedFuturesPriceCandleStickResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"86506.81356609","86981.89291707","84971.36471527","85749.09994179","0",1791244799999,"0",86400,"0","0","0"]`), &c), "Unmarshal must not error")
-	exp := CoinMarginedFuturesPriceCandleStickResponse{
-		OpenTime:          types.Time(time.UnixMilli(1791158400000)),
-		Open:              86506.81356609,
-		High:              86981.89291707,
-		Low:               84971.36471527,
-		Close:             85749.09994179,
-		CloseTime:         types.Time(time.UnixMilli(1791244799999)),
-		NumberOfBasicData: 86400,
+	t.Run("every element", func(t *testing.T) {
+		t.Parallel()
+		var c CoinMarginedFuturesPriceCandleStickResponse
+		require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"86506.81356609","86981.89291707","84971.36471527","85749.09994179","0",1791244799999,"0",86400,"0","0","0"]`), &c), "Unmarshal must not error")
+		exp := CoinMarginedFuturesPriceCandleStickResponse{
+			OpenTime:          types.Time(time.UnixMilli(1791158400000)),
+			Open:              86506.81356609,
+			High:              86981.89291707,
+			Low:               84971.36471527,
+			Close:             85749.09994179,
+			CloseTime:         types.Time(time.UnixMilli(1791244799999)),
+			NumberOfBasicData: 86400,
+		}
+		assert.Equal(t, exp, c, "CoinMarginedFuturesPriceCandleStickResponse should decode every element")
+	})
+	for _, tc := range []struct {
+		name, input string
+		err         error // nil where no sentinel names the error
+	}{
+		{name: "an object", input: `{"openTime":1791158400000}`},
+		{name: "a negative sample count", input: `[1791158400000,"86506.81356609","86981.89291707","84971.36471527","85749.09994179","0",1791244799999,"0",-1]`},
+		{name: "a malformed open time", input: `[123]`, err: types.ErrInvalidTimestampFormat},
+		{name: "a non-finite open price", input: `[1791158400000,"NaN"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var c CoinMarginedFuturesPriceCandleStickResponse
+			err := json.Unmarshal([]byte(tc.input), &c)
+			if tc.err == nil {
+				assert.Errorf(t, err, "Unmarshal should error on %s", tc.name)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "Unmarshal should return the error of %s", tc.name)
+		})
 	}
-	assert.Equal(t, exp, c, "CoinMarginedFuturesPriceCandleStickResponse should decode every element")
-	assert.Error(t, json.Unmarshal([]byte(`{"openTime":1791158400000}`), &c), "Unmarshal should error on an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1791158400000,"86506.81356609","86981.89291707","84971.36471527","85749.09994179","0",1791244799999,"0",-1]`), &c), "Unmarshal should error on a negative sample count")
 }
 
-func TestCoinMarginedFuturesPremiumIndexCandleStickUnmarshalJSON(t *testing.T) {
+func TestCoinMarginedFuturesPremiumIndexCandleStickResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var c CoinMarginedFuturesPremiumIndexCandleStickResponse
-	require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"-0.00051341","0.00033899","-0.00122261","-0.00043352","0",1791244799999,"0",17280,"0","0","0"]`), &c), "Unmarshal must not error")
-	exp := CoinMarginedFuturesPremiumIndexCandleStickResponse{
-		OpenTime:  types.Time(time.UnixMilli(1791158400000)),
-		Open:      -0.00051341,
-		High:      0.00033899,
-		Low:       -0.00122261,
-		Close:     -0.00043352,
-		CloseTime: types.Time(time.UnixMilli(1791244799999)),
+	t.Run("every element", func(t *testing.T) {
+		t.Parallel()
+		var c CoinMarginedFuturesPremiumIndexCandleStickResponse
+		require.NoError(t, json.Unmarshal([]byte(`[1791158400000,"-0.00051341","0.00033899","-0.00122261","-0.00043352","0",1791244799999,"0",17280,"0","0","0"]`), &c), "Unmarshal must not error")
+		exp := CoinMarginedFuturesPremiumIndexCandleStickResponse{
+			OpenTime:  types.Time(time.UnixMilli(1791158400000)),
+			Open:      -0.00051341,
+			High:      0.00033899,
+			Low:       -0.00122261,
+			Close:     -0.00043352,
+			CloseTime: types.Time(time.UnixMilli(1791244799999)),
+		}
+		assert.Equal(t, exp, c, "CoinMarginedFuturesPremiumIndexCandleStickResponse should decode every element")
+	})
+	for _, tc := range []struct {
+		name, input string
+		err         error // nil where no sentinel names the error
+	}{
+		{name: "an object", input: `{"openTime":1791158400000}`},
+		{name: "a malformed price", input: `[1791158400000,"low"]`},
+		{name: "a malformed open time", input: `[123]`, err: types.ErrInvalidTimestampFormat},
+		{name: "a non-finite open price", input: `[1791158400000,"NaN"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var c CoinMarginedFuturesPremiumIndexCandleStickResponse
+			err := json.Unmarshal([]byte(tc.input), &c)
+			if tc.err == nil {
+				assert.Errorf(t, err, "Unmarshal should error on %s", tc.name)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "Unmarshal should return the error of %s", tc.name)
+		})
 	}
-	assert.Equal(t, exp, c, "CoinMarginedFuturesPremiumIndexCandleStickResponse should decode every element")
-	assert.Error(t, json.Unmarshal([]byte(`{"openTime":1791158400000}`), &c), "Unmarshal should error on an object")
-	assert.Error(t, json.Unmarshal([]byte(`[1791158400000,"low"]`), &c), "Unmarshal should error on a malformed price")
 }

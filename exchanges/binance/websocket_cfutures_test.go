@@ -39,6 +39,11 @@ func TestGenerateCoinMarginedFuturesSubscriptions(t *testing.T) {
 	assert.Empty(t, subs, "a disabled asset should generate no subscriptions, so its connection is skipped")
 }
 
+func TestGenerateCoinMarginedFuturesUserDataSubscriptions(t *testing.T) {
+	t.Parallel()
+	testUserDataSubscriptionGenerator(t, asset.CoinMarginedFutures, (*Exchange).generateCoinMarginedFuturesUserDataSubscriptions)
+}
+
 func TestWebsocketHandleCoinMarginedFuturesData(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)

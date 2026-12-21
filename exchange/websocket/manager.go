@@ -870,6 +870,9 @@ func (m *Manager) connectOptional(ctx context.Context) {
 		if !ws.optionalReaderReturned() {
 			continue
 		}
+		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+			continue
+		}
 		if time.Now().Before(ws.optionalRetryAt) {
 			continue
 		}
