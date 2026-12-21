@@ -100,10 +100,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 42207,
-    "bytes": 10619341,
+    "allocs": 43502,
+    "bytes": 10962424,
     "allocs_tolerance": 0.004,
-    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in November 2026, with LBank's contracts, Bitstamp's perpetual contracts and MEXC's spot and futures pairs in testdata/configtest.json, gave medians from 42196 to 42226. 0.4% is about 169 allocations either side of the budget, which covers that range with headroom"
+    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, MEXC's spot and futures pairs and Crypto.com in testdata/configtest.json, gave medians from 43502 to 43503. 0.4% is about 174 allocations either side of the budget, which covers that range with headroom"
   },
   "currency.BenchmarkFindDifferences": {
     "allocs": 2,
