@@ -459,6 +459,48 @@ func TestTrackConnection(t *testing.T) {
 // TestLoadSnapshot logic test
 func TestLoadSnapshot(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rest bool
+	}{
+		{name: "retired reader cannot create a book"},
+		{name: "retired reader cannot change a REST book", rest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := new(Orderbook)
+			require.NoError(t, o.Setup(t.Name(), stream.NewRelay(1), false), "Setup must initialise the store")
+			pair := currency.NewBTCUSDT()
+			var before *orderbook.Book
+			if tc.rest {
+				rest := &orderbook.Book{
+					Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastPushed: time.Now(),
+					Bids: orderbook.Levels{{Price: 7, Amount: 2}}, Asks: orderbook.Levels{{Price: 8, Amount: 2}},
+				}
+				require.NoError(t, rest.Process(), "the REST snapshot must load")
+				var err error
+				before, err = orderbook.Get(t.Name(), pair, asset.Spot)
+				require.NoError(t, err, "the REST snapshot must be readable")
+				require.True(t, before.RestSnapshot, "the initial book must be marked as REST")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			retire := o.TrackConnection(ctx)
+			cancel()
+			retire()
+			book := &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 11, Bids: orderbook.Levels{{Price: 1, Amount: 1}}}
+			require.ErrorIs(t, o.LoadSnapshot(ctx, book), context.Canceled, "the first snapshot from a retired reader must be rejected")
+			_, err := o.GetOrderbook(pair, asset.Spot)
+			assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "a rejected snapshot should not register a websocket depth")
+			after, err := orderbook.Get(t.Name(), pair, asset.Spot)
+			if !tc.rest {
+				assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "a rejected snapshot should not create a global book")
+				return
+			}
+			require.NoError(t, err, "the REST snapshot must remain readable")
+			assert.Equal(t, before, after, "the REST levels, source and timestamps should remain unchanged")
+		})
+	}
+
 	t.Run("retired reader cannot overwrite a replacement", func(t *testing.T) {
 		t.Parallel()
 		o := new(Orderbook)

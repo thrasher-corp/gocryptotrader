@@ -75,8 +75,15 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 	depth, ok := o.ob[bookKey]
 	track := o.owners != nil
 	o.m.RUnlock()
-	if !ok {
+	if !ok || track {
 		o.m.Lock()
+		// Deployment can return an existing REST depth. Check cancellation before
+		// assigning its options and keep retirement serialised with the load.
+		track = o.owners != nil
+		if track && ctx.Err() != nil {
+			o.m.Unlock()
+			return ctx.Err()
+		}
 		depth, ok = o.ob[bookKey]
 		if !ok {
 			// Associate orderbook pointer with local exchange depth map
@@ -89,15 +96,10 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 			depth = newDepth
 			o.ob[bookKey] = depth
 		}
-		o.m.Unlock()
-	}
-
-	if track {
-		// A final frame must either publish before retirement or leave the replacement alone.
-		o.m.Lock()
-		defer o.m.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err
+		if track {
+			defer o.m.Unlock()
+		} else {
+			o.m.Unlock()
 		}
 	}
 	book.RestSnapshot = false
