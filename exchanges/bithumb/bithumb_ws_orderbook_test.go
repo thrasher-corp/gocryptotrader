@@ -163,7 +163,7 @@ func TestUpdateLocalBuffer(t *testing.T) {
 			if i == 10 {
 				close(release)
 			}
-			frame := fmt.Appendf(nil, `{"type":"orderbookdepth","content":{"list":[{"symbol":"XLM_KRW","orderType":"bid","price":"399.8","quantity":"%d","total":"1"}],"datetime":"%d"}}`, i+1, 1628835823606000+i*1000)
+			frame := fmt.Appendf(nil, `{"type":"orderbookdepth","content":{"list":[{"symbol":"XLM_KRW","orderType":"bid","price":"399.8","quantity":"%d","total":"1"}],"datetime":"%d"}}`, i+1, 1628835823606000+int64(i)*1000)
 			require.NoError(t, ex.wsHandleData(t.Context(), nil, frame), "each frame must be accepted")
 		}
 		pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
