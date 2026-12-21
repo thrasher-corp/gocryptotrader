@@ -120,13 +120,12 @@ var (
 		ThreeDay,
 		FiveDay,
 		OneWeek,
-		FifteenDay,
 		TwoWeek,
+		FifteenDay,
 		ThreeWeek,
 		OneMonth,
 		ThreeMonth,
 		SixMonth,
-		NineMonth,
 		OneYear,
 	}
 )
