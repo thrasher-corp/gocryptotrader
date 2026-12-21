@@ -1248,26 +1248,115 @@ func TestDecodeResponse(t *testing.T) {
 	})
 }
 
-func TestAPIError(t *testing.T) {
+func TestAPIErrorError(t *testing.T) {
 	t.Parallel()
-	err := &APIError{Code: 109421, Message: "order not found"}
-	assert.Equal(t, "BingX API error: order not found: code 109421 msg order not found", err.Error(), "Error should name the mapped error, code and message")
-	assert.ErrorIs(t, err, order.ErrOrderNotFound, "a mapped code should match its package error")
-	assert.ErrorIs(t, err, errAPIResponse, "every API error should match errAPIResponse")
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		want string
+	}{
+		{
+			name: "mapped code",
+			err:  &APIError{Code: 109421, Message: "order not found"},
+			want: "BingX API error: order not found: code 109421 msg order not found",
+		},
+		{
+			name: "unmapped code with data",
+			err:  &APIError{Code: 100404, Message: "not found", Data: json.RawMessage(`{"a":1}`)},
+			want: `BingX API error: code 100404 msg not found data {"a":1}`,
+		},
+		{
+			name: "mapped code with data",
+			err:  &APIError{Code: 100413, Message: "Incorrect apiKey", Data: json.RawMessage(`{"b":2}`)},
+			want: `BingX API error: authenticated request failed: code 100413 msg Incorrect apiKey data {"b":2}`,
+		},
+		{
+			name: "empty data",
+			err:  &APIError{Code: 100400, Message: "Invalid data format", Data: json.RawMessage{}},
+			want: "BingX API error: code 100400 msg Invalid data format",
+		},
+		{
+			name: "array data",
+			err:  &APIError{Code: 100400, Message: "Invalid data format", Data: json.RawMessage(`[1]`)},
+			want: "BingX API error: code 100400 msg Invalid data format data [1]",
+		},
+		{
+			name: "string data",
+			err:  &APIError{Code: 100400, Message: "Invalid data format", Data: json.RawMessage("detail")},
+			want: "BingX API error: code 100400 msg Invalid data format data detail",
+		},
+		{
+			name: "number data without a message",
+			err:  &APIError{Code: 100413, Data: json.RawMessage("1")},
+			want: "BingX API error: authenticated request failed: code 100413 msg  data 1",
+		},
+		{
+			name: "seven-digit code",
+			err:  &APIError{Code: 1109421, Message: "order not found"},
+			want: "BingX API error: code 1109421 msg order not found",
+		},
+		{
+			name: "negative code",
+			err:  &APIError{Code: -109421, Message: "order not found"},
+			want: "BingX API error: code -109421 msg order not found",
+		},
+		{
+			name: "code past 32 bits",
+			err:  &APIError{Code: 1<<32 + 109421, Message: "order not found"},
+			want: "BingX API error: code 4295076717 msg order not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.err.Error(), "Error should name the mapped error, code, message and any data")
+		})
+	}
+}
 
-	err = &APIError{Code: 100404, Message: "not found", Data: json.RawMessage(`{"a":1}`)}
-	assert.Equal(t, `BingX API error: code 100404 msg not found data {"a":1}`, err.Error(), "Error should add the data")
-	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "an ambiguous code should not be mapped")
-	assert.Equal(t, []error{errAPIResponse}, err.Unwrap(), "Unwrap should return errAPIResponse alone for an unmapped code")
-
+func TestAPIErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		want error
+	}{
+		{"unknown order", &APIError{Code: 109421, Message: "order not found"}, order.ErrOrderNotFound},
+		{"unknown pair", &APIError{Code: 109425}, currency.ErrPairNotFound},
+		{"signature failure", &APIError{Code: 100001}, request.ErrAuthRequestFailed},
+		{"missing signature", &APIError{Code: 100412}, request.ErrAuthRequestFailed},
+		{"incorrect API key with data", &APIError{Code: 100413, Message: "Incorrect apiKey", Data: json.RawMessage(`{"b":2}`)}, request.ErrAuthRequestFailed},
+		{"IP address not whitelisted", &APIError{Code: 100419}, request.ErrAuthRequestFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ElementsMatch(t, []error{errAPIResponse, tc.want}, tc.err.Unwrap(), "Unwrap should return errAPIResponse and the mapped error")
+			assert.ErrorIs(t, tc.err, tc.want, "a mapped code should match its package error")
+			assert.ErrorIs(t, tc.err, errAPIResponse, "every API error should match errAPIResponse")
+		})
+	}
+	for _, err := range []*APIError{
+		{Code: 100404, Message: "not found", Data: json.RawMessage(`{"a":1}`)},
+		{Code: 100421, Message: "Null timestamp or timestamp mismatch"},
+		{Code: -109421, Message: "order not found"},
+		{Code: 1109421, Message: "order not found"},
+		{Code: 1<<32 + 109421, Message: "order not found"},
+	} {
+		t.Run("unmapped code "+strconv.FormatInt(err.Code, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, []error{errAPIResponse}, err.Unwrap(), "Unwrap should return errAPIResponse alone for an unmapped code")
+			assert.ErrorIs(t, err, errAPIResponse, "every API error should match errAPIResponse")
+			assert.NotErrorIs(t, err, order.ErrOrderNotFound, "an unmapped code should not match a mapped error")
+		})
+	}
 	for code, target := range errorCodeToErrorMap {
 		t.Run(strconv.FormatInt(code, 10), func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIsf(t, &APIError{Code: code}, target, "code %d should match its mapped error", code)
+			err := &APIError{Code: code}
+			assert.ElementsMatch(t, []error{errAPIResponse, target}, err.Unwrap(), "Unwrap should return errAPIResponse and the mapped error")
+			assert.ErrorIsf(t, err, target, "code %d should match its mapped error", code)
+			assert.ErrorIs(t, err, errAPIResponse, "every API error should match errAPIResponse")
 		})
 	}
-	assert.ErrorIs(t, &APIError{Code: 109425}, currency.ErrPairNotFound, "an unknown pair code should match ErrPairNotFound")
-	assert.ErrorIs(t, &APIError{Code: 100001}, request.ErrAuthRequestFailed, "a signature failure should match ErrAuthRequestFailed")
 }
 
 func TestAPIErrorOutcomeUnknown(t *testing.T) {

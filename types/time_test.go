@@ -292,3 +292,27 @@ func TestISO8601TimeMarshalJSON(t *testing.T) {
 		assert.True(t, ts.Time().Equal(decoded), "a marshalled time should decode to the same instant")
 	})
 }
+
+func TestISO8601TimeTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want time.Time
+	}{
+		{"offset and nanoseconds", time.Date(2026, 10, 23, 1, 7, 1, 123456789, time.FixedZone("", 7200))},
+		{"named zone", time.Date(2026, 1, 15, 8, 30, 0, 0, time.FixedZone("EET", 7200))},
+		{"zero offset", time.Date(2026, 1, 15, 8, 30, 0, 0, time.FixedZone("GMT", 0))},
+		{"local time", time.Date(2026, 1, 15, 8, 30, 0, 0, time.Local)},
+		{"Unix epoch at -03:45", time.Unix(0, 0).In(time.FixedZone("", -13500))},
+		{"first second of the Unix epoch", time.Date(1970, 1, 1, 0, 0, 0, 123456789, time.UTC)},
+		{"before the Unix epoch", time.Date(1960, 1, 2, 12, 34, 56, 500000000, time.FixedZone("", 7200))},
+		{"beyond Unix nanoseconds", time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC)},
+		{"zero instant at +01:00", time.Time{}.In(time.FixedZone("", 3600))},
+		{"zero time", time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, ISO8601Time(tc.want).Time(), "Time should return the time unchanged")
+		})
+	}
+}
