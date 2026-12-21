@@ -54,6 +54,7 @@ $ ./gctcli withdrawcryptofunds --exchange=binance --currency=USDT --address=TJU9
 | Bybit | Yes | Yes | |
 | Coinbase | No | No | No|
 | COINUT | No | No | NA |
+| Cryptodotcom | Yes | Yes | |
 | Deribit | Yes | Yes | |
 | Gate | Yes | Yes | |
 | Gemini | No | No | |
