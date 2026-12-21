@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/Masterminds/sprig/v3 v3.3.0
-	github.com/buger/jsonparser v1.6.1
+	github.com/buger/jsonparser v1.7.0
 	github.com/bytedance/sonic v1.16.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/grpc-ecosystem/go-grpc-middleware v1.4.0
