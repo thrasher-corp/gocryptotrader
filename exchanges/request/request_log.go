@@ -43,7 +43,7 @@ func isSensitiveLogKey(name string) bool {
 	return false
 }
 
-var sensitiveLogKeySuffixes = []string{"key", "keyid", "sign", "signature", "authent", "authorization", "passphrase", "password", "secret", "token", "cookie", "tfa", "user"}
+var sensitiveLogKeySuffixes = []string{"key", "keyid", "sig", "sign", "signature", "authent", "authorization", "passphrase", "password", "secret", "token", "cookie", "tfa", "user"}
 
 var sensitiveLogKeyNameSuffixes = []string{"authorization_data"}
 

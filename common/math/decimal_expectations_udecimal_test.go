@@ -11,4 +11,5 @@ const (
 	expectedDecimalInformationDeviation            = "0.028992588851865803"
 	expectedDecimalInformationRatio                = "0.2078117283966610747"
 	expectedDecimalCalmarRatio                     = "0.1428571428571428571"
+	expectedDecimalPercentageChange                = "-14.28571428571428571"
 )
