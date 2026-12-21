@@ -453,7 +453,7 @@ func TestBaseCode(t *testing.T) {
 	}
 }
 
-func TestRegister(t *testing.T) {
+func TestBaseCodesRegister(t *testing.T) {
 	t.Parallel()
 	type registered struct {
 		Symbol, Lower string
