@@ -166,6 +166,9 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,
 		InvalidateOrderbooksOnShutdown:         true,
+		OrderbookChannels: map[string]asset.Items{
+			subscription.OrderbookChannel: {asset.Spot, asset.Margin},
+		},
 	}); err != nil {
 		return err
 	}

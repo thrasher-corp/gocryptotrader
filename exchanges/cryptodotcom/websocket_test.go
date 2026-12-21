@@ -1739,6 +1739,29 @@ func TestSetupWebsocket(t *testing.T) {
 		}
 	}
 
+	t.Run("shared spot and margin book", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock enables BTC_USD for both spot and margin")
+		}
+		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				venue := newMarketDataVenue(t)
+				subs := recordedBookChannelSubscription()
+				subs[0].Asset = a
+				ex, err := newMarketDataTestExchange(t, venue, subs)
+				require.NoError(t, err, "Connect must subscribe to the shared book")
+				requireBooksAt(t, ex, spotBTCUSD, recordedBookUpdateID)
+				for _, covered := range []asset.Item{asset.Spot, asset.Margin} {
+					assert.Truef(t, ex.Websocket.IsOrderbookConnected(spotBTCUSD, covered), "the shared feed should cover %s", covered)
+				}
+				assert.False(t, ex.Websocket.IsOrderbookConnected(spotBTCUSD, asset.Futures), "the shared feed should exclude derivatives")
+				assert.False(t, ex.Websocket.IsOrderbookConnected(spotBTCUSDT, a), "the shared feed should exclude other pairs")
+			})
+		}
+	})
+
 	t.Run("market data connections", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)
