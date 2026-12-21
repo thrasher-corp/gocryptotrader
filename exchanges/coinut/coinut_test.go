@@ -746,7 +746,7 @@ func TestSubmitOrder(t *testing.T) {
 		{name: "maximum identifier", clientOrderID: math.MaxUint32},
 	} {
 		t.Run("client order identifier over the websocket "+tc.name, func(t *testing.T) {
-			// Do not run these cases in parallel because each connection writes to Coinut's shared channels map.
+			t.Parallel()
 			// WebSockets start with an HTTP upgrade; the handler below inspects the order frame.
 			server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
 				var req WsSubmitOrderRequest
@@ -1171,6 +1171,69 @@ func TestWsTicker(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
+}
+
+func TestWsHeartbeat(t *testing.T) {
+	t.Parallel()
+	heartbeat := []byte(`{"nonce":1,"reply":"hb","status":["OK"]}`)
+
+	t.Run("replies are handled when nothing has connected", func(t *testing.T) {
+		t.Parallel()
+		h := new(Exchange)
+		require.NoError(t, testexch.Setup(h), "exchange must initialise")
+		for i := range 2 {
+			done := make(chan error, 1)
+			go func() { done <- h.wsHandleData(t.Context(), heartbeat) }()
+			select {
+			case err := <-done:
+				require.NoErrorf(t, err, "heartbeat reply %d must not error", i+1)
+			case <-time.After(time.Second):
+				require.FailNowf(t, "heartbeat reply must not block", "reply %d", i+1)
+			}
+		}
+	})
+
+	t.Run("replies do not stall the connection reader", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
+			var req WsSubmitOrderRequest
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return err
+			}
+			if req.Request != "new_order" {
+				return nil
+			}
+			for range 2 {
+				if err := conn.WriteMessage(gws.TextMessage, heartbeat); err != nil {
+					return err
+				}
+			}
+			return conn.WriteMessage(gws.TextMessage, []byte(`{"nonce":`+strconv.FormatInt(req.Nonce, 10)+`,"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":7,"side":"BUY","qty":"2","price":"100","open_qty":"2"}`))
+		}))
+		server.Start()
+		h := new(Exchange)
+		require.NoError(t, testexch.Setup(h), "exchange must initialise")
+		h.instrumentMap.Seed("LTCUSDT", 7)
+		h.API.AuthenticatedWebsocketSupport = false
+		h.Features.Subscriptions = nil
+		require.NoError(t, h.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "mock websocket URL must install")
+		h.Websocket.SetSubscriptionsNotRequired()
+		t.Cleanup(func() {
+			if err := h.Websocket.Disable(); err != nil {
+				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "mock websocket should disable")
+			}
+			if err := h.Websocket.Shutdown(); err != nil {
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "mock websocket should shut down")
+			}
+		})
+		require.NoError(t, h.Websocket.Enable(t.Context()), "mock websocket must connect")
+		h.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		response, err := h.SubmitOrder(ctx, &order.Submit{Exchange: h.Name, Pair: currency.NewPair(currency.LTC, currency.USDT), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 2, ClientID: "account", ClientOrderID: "1"})
+		require.NoError(t, err, "order reply after two heartbeat replies must be read")
+		assert.Equal(t, "42", response.OrderID, "websocket order ID should be returned")
+	})
 }
 
 func TestWsGetInstruments(t *testing.T) {
