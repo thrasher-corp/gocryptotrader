@@ -760,6 +760,31 @@ func TestOrderEntryBudgets(t *testing.T) {
 	}, websocketOrderBudgets, "each websocket order entry operation should draw on its REST operation's budgets")
 }
 
+func TestOrderEntryBudgetsForCategory(t *testing.T) {
+	t.Parallel()
+	budgets := orderEntryBudgets{
+		derivatives: orderBudget{rest: 1, websocket: 2},
+		option:      orderBudget{rest: 3, websocket: 4},
+		spot:        orderBudget{rest: 5, websocket: 6},
+	}
+	for _, tc := range []struct {
+		category string
+		exp      orderBudget
+	}{
+		{cLinear, budgets.derivatives},
+		{cInverse, budgets.derivatives},
+		{cOption, budgets.option},
+		{cSpot, budgets.spot},
+		{"spread", budgets.derivatives},
+		{"", budgets.derivatives},
+	} {
+		t.Run(strconv.Quote(tc.category), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, budgets.forCategory(tc.category), "forCategory should return the budget orders in category %q draw on", tc.category)
+		})
+	}
+}
+
 func TestGetWebsocketRateLimitEPLByCategory(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

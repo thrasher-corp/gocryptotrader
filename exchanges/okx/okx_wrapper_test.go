@@ -2083,6 +2083,43 @@ func TestOrderAmounts(t *testing.T) {
 	}
 }
 
+func TestSizedInQuoteCurrency(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		assetType asset.Item
+		ordType   string
+		side      order.Side
+		tgtCcy    string
+		exp       bool
+	}{
+		{"spot market buy in the quote currency", asset.Spot, orderMarket, order.Buy, targetCurrencyQuote, true},
+		{"spot market sell in the quote currency", asset.Spot, orderMarket, order.Sell, targetCurrencyQuote, true},
+		{"spot market buy in the base currency", asset.Spot, orderMarket, order.Buy, targetCurrencyBase, false},
+		{"spot market buy without tgtCcy", asset.Spot, orderMarket, order.Buy, "", true},
+		{"spot market bid without tgtCcy", asset.Spot, orderMarket, order.Bid, "", true},
+		{"spot market sell without tgtCcy", asset.Spot, orderMarket, order.Sell, "", false},
+		{"spot market order of an unknown side without tgtCcy", asset.Spot, orderMarket, order.UnknownSide, "", false},
+		{"spot market buy with an unrecognised tgtCcy", asset.Spot, orderMarket, order.Buy, "abcd", false},
+		{"spot market buy with a one-character tgtCcy", asset.Spot, orderMarket, order.Buy, "x", false},
+		{"spot limit buy without tgtCcy", asset.Spot, orderLimit, order.Buy, "", false},
+		{"spot post-only buy without tgtCcy", asset.Spot, orderPostOnly, order.Buy, "", false},
+		{"spot fill-or-kill buy without tgtCcy", asset.Spot, orderFOK, order.Buy, "", false},
+		{"spot immediate-or-cancel buy without tgtCcy", asset.Spot, orderIOC, order.Buy, "", false},
+		{"margin market buy without tgtCcy", asset.Margin, orderMarket, order.Buy, "", true},
+		{"margin market buy in the base currency", asset.Margin, orderMarket, order.Buy, targetCurrencyBase, true},
+		{"margin market sell without tgtCcy", asset.Margin, orderMarket, order.Sell, "", false},
+		{"margin limit buy without tgtCcy", asset.Margin, orderLimit, order.Buy, "", false},
+		{"perpetual swap market buy without tgtCcy", asset.PerpetualSwap, orderMarket, order.Buy, "", false},
+		{"futures market buy without tgtCcy", asset.Futures, orderMarket, order.Buy, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, sizedInQuoteCurrency(tc.assetType, tc.ordType, tc.side, tc.tgtCcy), "sizedInQuoteCurrency should report whether OKX states the order's size in the quote currency")
+		})
+	}
+}
+
 func TestSpreadOrderToDetail(t *testing.T) {
 	t.Parallel()
 	format, err := e.GetPairFormat(asset.Spread, true)

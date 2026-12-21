@@ -30,7 +30,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -99,6 +98,19 @@ type signatureConnection struct {
 
 func (c *signatureConnection) SendMessageReturnResponse(ctx context.Context, epl request.EndpointLimit, signature, req any) ([]byte, error) {
 	c.signatures = append(c.signatures, signature)
+	return c.FixtureConnection.SendMessageReturnResponse(ctx, epl, signature, req)
+}
+
+// contextConnection is a FixtureConnection that returns a request's context error once the context is done, as a
+// connection waiting for the request's reply does
+type contextConnection struct {
+	*FixtureConnection
+}
+
+func (c *contextConnection) SendMessageReturnResponse(ctx context.Context, epl request.EndpointLimit, signature, req any) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return c.FixtureConnection.SendMessageReturnResponse(ctx, epl, signature, req)
 }
 
@@ -411,6 +423,29 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 	}
 }
 
+// auxiliaryStream returns an exchange connected through setup to the stream at path, with subs configured, its
+// connection and the mock stream answering with reply, which serves the connection unless live tests run. The setup's
+// message filter is set to path, so that the connection can be looked up
+func auxiliaryStream(t *testing.T, path string, setup func(ex *Exchange, streamURL string) *websocket.ConnectionSetup, reply func(*SubscriptionRequest) []byte, subs subscription.List) (*Exchange, websocket.Connection, *streamMock) {
+	t.Helper()
+	streamURL := mainnetStreamOrigin + path
+	mock := &streamMock{reply: reply}
+	if mockTests {
+		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mock.handle))
+		server.Start()
+		streamURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	}
+	ex := newStreamInstance(t, func(ex *Exchange) *websocket.ConnectionSetup {
+		s := setup(ex, streamURL)
+		s.MessageFilter = path
+		return s
+	}, subs)
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(path)
+	require.NoError(t, err, "GetConnection must not error")
+	return ex, conn, mock
+}
+
 // TestAuxiliaryStreamSubscriptions connects each stream made only for configured channels, which subscribes through its
 // connection's subscriber, then unsubscribes through its unsubscriber once the channels are no longer configured. Live
 // runs use Bybit's streams, and mock runs a local stream answering as Bybit's does
@@ -455,15 +490,7 @@ func TestAuxiliaryStreamSubscriptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			subs, topics := tc.subscriptions(t)
-			streamURL := mainnetStreamOrigin + tc.path
-			mock := &streamMock{reply: tc.reply(t)}
-			if mockTests {
-				server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mock.handle))
-				server.Start()
-				streamURL = "ws" + strings.TrimPrefix(server.URL, "http")
-			}
-			ex := newStreamInstance(t, func(ex *Exchange) *websocket.ConnectionSetup { return tc.setup(ex, streamURL) }, subs)
-			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			ex, _, mock := auxiliaryStream(t, tc.path, tc.setup, tc.reply(t), subs)
 			stored := ex.Websocket.GetSubscriptions()
 			assert.ElementsMatch(t, topics, stored.QualifiedChannels(), "Connect should subscribe to every configured topic")
 			for _, s := range stored {
@@ -2487,6 +2514,84 @@ func TestRecordSubscriptions(t *testing.T) {
 	require.ErrorIs(t, err, subscription.ErrNotFound, "recordSubscriptions must report removing a subscription it does not hold")
 }
 
+func spotTicker(base string) *subscription.Subscription {
+	return &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPairWithDelimiter(base, "USDT", "")}, QualifiedChannel: "tickers." + base + "USDT"}
+}
+
+func TestRecordSubscriptionsLocked(t *testing.T) {
+	t.Parallel()
+	ex := websocketTestInstance(t)
+	conn, other := &FixtureConnection{}, &FixtureConnection{}
+	ex.topicMu.Lock()
+	t.Cleanup(ex.topicMu.Unlock)
+	require.Nil(t, ex.topicHolders, "a new exchange must hold no records")
+
+	btc, eth := spotTicker("BTC"), spotTicker("ETH")
+	require.NoError(t, ex.recordSubscriptionsLocked(conn, subscribeOperation, subscription.List{btc, eth}), "recordSubscriptionsLocked must not error")
+	assert.Equal(t, map[*subscription.Subscription]topicHolder{btc: {conn: conn}, eth: {conn: conn}}, ex.topicHolders, "recordSubscriptionsLocked should record the connection each subscription holds its topic on")
+	assert.ElementsMatch(t, subscription.List{btc, eth}, ex.Websocket.GetSubscriptions(), "recordSubscriptionsLocked should store the subscriptions")
+	assert.Equal(t, subscription.SubscribedState, btc.State(), "recordSubscriptionsLocked should mark a subscription subscribed")
+	ex.topicHolders[eth] = topicHolder{conn: conn, leaving: []uint64{1}}
+	assert.ErrorIs(t, ex.recordSubscriptionsLocked(other, subscribeOperation, subscription.List{eth}), subscription.ErrDuplicate, "recordSubscriptionsLocked should report a subscription the manager already stores")
+	assert.Equal(t, map[*subscription.Subscription]topicHolder{btc: {conn: conn}, eth: {conn: other}}, ex.topicHolders, "recordSubscriptionsLocked should record the connection a subscription was recorded on last, without the marks of its earlier record, and keep the other records")
+	assert.Same(t, other, ex.topicHolders[eth].conn, "recordSubscriptionsLocked should record the connection a subscription was recorded on last")
+	assert.ErrorIs(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{spotTicker("XRP")}), subscription.ErrNotFound, "recordSubscriptionsLocked should report unsubscribing a subscription the manager does not store")
+	assert.Contains(t, ex.topicHolders, btc, "recordSubscriptionsLocked should keep the record of a holder the subscriptions unsubscribed do not name")
+
+	// An equal copy names the holder on its own connection, and the records of an equal holder on another connection and
+	// of a holder sharing its topic under another asset stay
+	elsewhere := spotTicker("BTC")
+	ex.topicHolders[elsewhere] = topicHolder{conn: other}
+	margin := spotTicker("BTC")
+	margin.Asset = asset.Margin
+	require.NoError(t, ex.recordSubscriptionsLocked(conn, subscribeOperation, subscription.List{margin}), "recordSubscriptionsLocked must not error")
+	copied := btc.Clone()
+	require.NoError(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{copied}), "recordSubscriptionsLocked must not error when unsubscribing")
+	assert.NotContains(t, ex.topicHolders, btc, "recordSubscriptionsLocked should drop the record of the holder an equal copy names")
+	assert.Contains(t, ex.topicHolders, elsewhere, "recordSubscriptionsLocked should keep the record of an equal holder on another connection")
+	assert.Contains(t, ex.topicHolders, margin, "recordSubscriptionsLocked should keep the record of a holder sharing the topic that the copy does not name")
+	assert.Nil(t, ex.Websocket.GetSubscription(btc), "recordSubscriptionsLocked should remove the subscription the copy names")
+	assert.Same(t, margin, ex.Websocket.GetSubscription(margin), "recordSubscriptionsLocked should keep a subscription the copy does not name")
+	assert.Equal(t, subscription.UnsubscribedState, copied.State(), "recordSubscriptionsLocked should mark the subscription unsubscribed")
+	assert.ErrorIs(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{copied}), subscription.ErrNotFound, "recordSubscriptionsLocked should report a subscription the manager does not store")
+	require.NoError(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{margin}), "recordSubscriptionsLocked must not error when unsubscribing")
+	delete(ex.topicHolders, elsewhere)
+	require.NoError(t, ex.recordSubscriptionsLocked(other, unsubscribeOperation, subscription.List{eth}), "recordSubscriptionsLocked must not error when unsubscribing")
+	assert.Empty(t, ex.topicHolders, "recordSubscriptionsLocked should drop the record of a holder unsubscribed on its own connection")
+
+	t.Run("connection the manager tracks", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := optionStreamConnection(t, func(testing.TB, []byte, *gws.Conn) error { return nil })
+		btc, eth := spotTicker("BTC"), spotTicker("ETH")
+		ex.topicMu.Lock()
+		defer ex.topicMu.Unlock()
+		require.NoError(t, ex.recordSubscriptionsLocked(conn, subscribeOperation, subscription.List{btc, eth}), "recordSubscriptionsLocked must not error")
+		require.NoError(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{btc.Clone(), eth.Clone()}), "recordSubscriptionsLocked must remove the subscriptions from the connection storing them")
+		assert.Empty(t, ex.topicHolders, "recordSubscriptionsLocked should drop the record of each holder unsubscribed")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "recordSubscriptionsLocked should remove each subscription unsubscribed")
+	})
+
+	t.Run("key naming two holders", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		conn := &FixtureConnection{}
+		usdt, usdc := spotTicker("SOL"), spotTicker("SOL")
+		usdc.Pairs = currency.Pairs{currency.NewPairWithDelimiter("SOL", "USDC", "")}
+		ex.topicMu.Lock()
+		defer ex.topicMu.Unlock()
+		require.NoError(t, ex.recordSubscriptionsLocked(conn, subscribeOperation, subscription.List{usdt, usdc}), "recordSubscriptionsLocked must not error")
+		named := spotTicker("SOL")
+		named.Key = subscription.IgnoringPairsKey{Subscription: named}
+		require.NoError(t, ex.recordSubscriptionsLocked(conn, unsubscribeOperation, subscription.List{named}), "recordSubscriptionsLocked must not error when unsubscribing")
+		assert.Contains(t, ex.topicHolders, usdt, "recordSubscriptionsLocked should keep the records of every holder a key names")
+		assert.Contains(t, ex.topicHolders, usdc, "recordSubscriptionsLocked should keep the records of every holder a key names")
+		kept := slices.DeleteFunc(subscription.List{usdt, usdc}, func(s *subscription.Subscription) bool { return ex.Websocket.GetSubscription(s) != s })
+		require.Len(t, kept, 1, "the manager must remove one of the holders the key names")
+		assert.Equal(t, subscription.List{kept[0]}, ex.holdersLocked(conn), "holdersLocked should return the holder the manager kept")
+		assert.Equal(t, map[*subscription.Subscription]topicHolder{kept[0]: {conn: conn}}, ex.topicHolders, "holdersLocked should drop the record of the holder the manager removed")
+	})
+}
+
 func TestHandleNoTopicWebsocketResponse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2999,6 +3104,144 @@ func TestTopicHolderMarks(t *testing.T) { //nolint:tparallel // cases share ex, 
 	assert.Equal(t, subscription.List{scalar}, marks.holders, "shareTopics should mark the holder an equal scalar key names")
 	require.NoError(t, ex.recordSubscriptions(conn, unsubscribeOperation, pending), "recordSubscriptions must not error")
 	assert.NotContains(t, ex.topicHolders, scalar, "recordSubscriptions should forget the holder an equal scalar key unsubscribed")
+}
+
+func TestKeepHolders(t *testing.T) {
+	t.Parallel()
+	ex := websocketTestInstance(t)
+	conn := &FixtureConnection{}
+	btc, eth, dropped := spotTicker("BTC"), spotTicker("ETH"), spotTicker("SOL")
+	btcBook := bookDepth{stream: "wss://stream.bybit.com/v5/public/spot", symbol: "BTCUSDT", depth: "50"}
+	ethBook := bookDepth{stream: "wss://stream.bybit.com/v5/public/spot", symbol: "ETHUSDT", depth: "200"}
+	ex.topicHolders = map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{1, 2, 3}}, eth: {conn: conn, leaving: []uint64{1}}}
+	ex.bookDepths = map[bookDepth]int{btcBook: 3, ethBook: 1}
+
+	ex.keepHolders(topicMarks{request: 5})
+	assert.Equal(t, map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{1, 2, 3}}, eth: {conn: conn, leaving: []uint64{1}}}, ex.topicHolders, "keepHolders should leave the records for a request that marked nothing")
+	assert.Equal(t, map[bookDepth]int{btcBook: 3, ethBook: 1}, ex.bookDepths, "keepHolders should leave the depths for a request that asked for none")
+
+	ex.keepHolders(topicMarks{request: 2, holders: subscription.List{btc, eth, dropped}})
+	assert.Equal(t, topicHolder{conn: conn, leaving: []uint64{1, 3}}, ex.topicHolders[btc], "keepHolders should clear only the request's own mark and keep the holder's connection")
+	assert.Equal(t, []uint64{1}, ex.topicHolders[eth].leaving, "keepHolders should leave the marks of a holder the request did not mark")
+	assert.NotContains(t, ex.topicHolders, dropped, "keepHolders should not record a holder whose record was dropped")
+	assert.Equal(t, map[bookDepth]int{btcBook: 3, ethBook: 1}, ex.bookDepths, "keepHolders should leave the depths for a request that asked for none")
+
+	ex.keepHolders(topicMarks{request: 4, depths: []bookDepth{btcBook, ethBook}})
+	assert.Equal(t, []uint64{1, 3}, ex.topicHolders[btc].leaving, "keepHolders should leave the marks for a request that marked no holders")
+	assert.Equal(t, map[bookDepth]int{btcBook: 2}, ex.bookDepths, "keepHolders should release the depths the request asked for")
+
+	ex.keepHolders(topicMarks{request: 6, depths: []bookDepth{btcBook}})
+	assert.Equal(t, map[bookDepth]int{btcBook: 1}, ex.bookDepths, "keepHolders should release the one depth a request that marked no holders asked for")
+
+	ex.keepHolders(topicMarks{request: 1, holders: subscription.List{btc, eth}, depths: []bookDepth{btcBook}})
+	assert.Equal(t, []uint64{3}, ex.topicHolders[btc].leaving, "keepHolders should clear a holder's first mark when it is the request's")
+	assert.Empty(t, ex.topicHolders[eth].leaving, "keepHolders should clear the last mark of a holder")
+	assert.Len(t, ex.topicHolders, 2, "keepHolders should keep the record of a holder whose marks it clears")
+	assert.Empty(t, ex.bookDepths, "keepHolders should release a depth no request asks for")
+
+	ex.keepHolders(topicMarks{request: 3, holders: subscription.List{btc}})
+	assert.Empty(t, ex.topicHolders[btc].leaving, "keepHolders should clear the last mark of a holder")
+
+	ex.keepHolders(topicMarks{request: 1, holders: subscription.List{btc}})
+	assert.Empty(t, ex.topicHolders[btc].leaving, "keepHolders should leave a holder its request no longer marks")
+}
+
+func TestHoldersLocked(t *testing.T) {
+	t.Parallel()
+	ex := websocketTestInstance(t)
+	conn, other := &FixtureConnection{}, &FixtureConnection{}
+	assert.Nil(t, ex.holdersLocked(conn), "holdersLocked should return nothing without records")
+
+	held, gone := spotTicker("BTC"), spotTicker("ETH")
+	require.NoError(t, ex.recordSubscriptions(conn, subscribeOperation, subscription.List{held}), "recordSubscriptions must not error")
+	ex.topicMu.Lock()
+	assert.Equal(t, subscription.List{held}, ex.holdersLocked(conn), "holdersLocked should return a connection's only recorded subscription")
+	ex.topicMu.Unlock()
+
+	// The replaced subscription shares its topic and its scalar key with the one replacing it
+	heldElsewhere, goneElsewhere := spotTicker("SOL"), spotTicker("XRP")
+	replaced, replacement := spotTicker("ADA"), spotTicker("ADA")
+	replaced.Key, replacement.Key = "ada ticker", "ada ticker"
+	require.NoError(t, ex.recordSubscriptions(conn, subscribeOperation, subscription.List{gone, replaced}), "recordSubscriptions must not error")
+	require.NoError(t, ex.recordSubscriptions(other, subscribeOperation, subscription.List{heldElsewhere, goneElsewhere}), "recordSubscriptions must not error")
+	// The manager removes a subscription an equal copy names without changing the stored one's state
+	require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, gone.Clone(), goneElsewhere, replaced), "RemoveSubscriptions must not error")
+	require.Equal(t, subscription.SubscribedState, gone.State(), "a subscription removed through an equal copy must keep its state")
+	require.NoError(t, ex.recordSubscriptions(other, subscribeOperation, subscription.List{replacement}), "recordSubscriptions must not error")
+	ex.topicMu.Lock()
+	t.Cleanup(ex.topicMu.Unlock)
+	assert.Equal(t, subscription.List{held}, ex.holdersLocked(conn), "holdersLocked should return the stored subscriptions recorded on the connection")
+	assert.Equal(t, map[*subscription.Subscription]topicHolder{held: {conn: conn}, heldElsewhere: {conn: other}, replacement: {conn: other}}, ex.topicHolders, "holdersLocked should drop the records of subscriptions the manager no longer stores on any connection, those it replaced included")
+	assert.ElementsMatch(t, subscription.List{heldElsewhere, replacement}, ex.holdersLocked(other), "holdersLocked should return the stored subscriptions recorded on another connection")
+	assert.Nil(t, ex.holdersLocked(&FixtureConnection{}), "holdersLocked should return nothing for a connection without records")
+
+	t.Run("equal holders on two connections", func(t *testing.T) {
+		t.Parallel()
+		ex, tracked := optionStreamConnection(t, func(testing.TB, []byte, *gws.Conn) error { return nil })
+		untracked := &FixtureConnection{}
+		held, equal := spotTicker("BTC"), spotTicker("BTC")
+		require.NoError(t, ex.recordSubscriptions(tracked, subscribeOperation, subscription.List{held}), "recordSubscriptions must not error")
+		require.NoError(t, ex.recordSubscriptions(untracked, subscribeOperation, subscription.List{equal}), "recordSubscriptions must not error")
+		ex.topicMu.Lock()
+		defer ex.topicMu.Unlock()
+		holders := ex.holdersLocked(untracked)
+		require.Len(t, holders, 1, "holdersLocked must return the holder recorded on the connection")
+		assert.Same(t, equal, holders[0], "holdersLocked should return a stored holder equal to one stored on another connection")
+		holders = ex.holdersLocked(tracked)
+		require.Len(t, holders, 1, "holdersLocked must return the holder recorded on the connection")
+		assert.Same(t, held, holders[0], "holdersLocked should return the stored holder recorded on the connection")
+		assert.Len(t, ex.topicHolders, 2, "holdersLocked should keep the records of both stored holders")
+	})
+}
+
+// matchEveryKey is a custom key whose Match accepts every key, which the websocket manager's store never compares with a
+// stored key that is not matchable
+type matchEveryKey struct{}
+
+func (matchEveryKey) Match(subscription.MatchableKey) bool { return true }
+
+func (matchEveryKey) GetSubscription() *subscription.Subscription { return nil }
+
+func (matchEveryKey) String() string { return "every key" }
+
+func TestNamesSubscription(t *testing.T) {
+	t.Parallel()
+	keyed := func(s *subscription.Subscription, key any) *subscription.Subscription {
+		s.Key = key
+		return s
+	}
+	ignoringPairs := func(s *subscription.Subscription) *subscription.Subscription {
+		return keyed(s, subscription.IgnoringPairsKey{Subscription: s})
+	}
+	ethTrades, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+	sameTopic, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+	otherTopic, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestRangeSymbol)
+	itself := keyed(spotTicker("BTC"), topicKey{})
+	stored := spotTicker("BTC")
+	for _, tc := range []struct {
+		name   string
+		s, h   *subscription.Subscription
+		expect bool
+	}{
+		{name: "the holder itself, whatever its key", s: itself, h: itself, expect: true},
+		{name: "an equal copy", s: stored.Clone(), h: stored, expect: true},
+		{name: "a subscription to another pair", s: spotTicker("ETH"), h: stored, expect: false},
+		{name: "an equal scalar key", s: keyed(spotTicker("ETH"), "ticker"), h: keyed(spotTicker("BTC"), "ticker"), expect: true},
+		{name: "another scalar key", s: keyed(spotTicker("BTC"), "eth ticker"), h: keyed(spotTicker("BTC"), "btc ticker"), expect: false},
+		{name: "a scalar key for a holder with a matchable key", s: keyed(spotTicker("BTC"), "ticker"), h: spotTicker("BTC"), expect: false},
+		{name: "a matchable key for a holder with a scalar key", s: spotTicker("BTC"), h: keyed(spotTicker("BTC"), "ticker"), expect: false},
+		{name: "a key ignoring pairs for a holder of another pair", s: ignoringPairs(spotTicker("ETH")), h: spotTicker("BTC"), expect: true},
+		{name: "an exact key for a holder ignoring pairs", s: spotTicker("ETH"), h: ignoringPairs(spotTicker("BTC")), expect: false},
+		{name: "a key ignoring pairs for a holder of another channel", s: ignoringPairs(spotTicker("ETH")), h: &subscription.Subscription{Channel: subscription.AllTradesChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, expect: false},
+		{name: "a topic key for the same topic", s: sameTopic, h: ethTrades, expect: true},
+		{name: "a topic key for another topic", s: otherTopic, h: ethTrades, expect: false},
+		{name: "a key matching every key for a holder with a scalar key", s: keyed(spotTicker("BTC"), matchEveryKey{}), h: keyed(spotTicker("BTC"), "ticker"), expect: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expect, namesSubscription(tc.s, tc.h), "namesSubscription should report whether the subscription names the holder")
+		})
+	}
 }
 
 // TestShareTopicsWhileUnsubscribing holds the reply to a topic's last unsubscribe, and checks that a subscribe to the
@@ -3579,77 +3822,81 @@ func relayedFrames(ex *Exchange) []any {
 	return got
 }
 
-// TestTopicConnectionSetups covers the connections whose subscriptions name a Bybit topic rather than an asset
-func TestTopicConnectionSetups(t *testing.T) {
-	t.Parallel()
-	ex := testInstance(t)
-	cfg := &config.Exchange{WebsocketResponseCheckTimeout: time.Second, WebsocketResponseMaxLimit: 2 * time.Second}
-	eventURL, rfqURL := testnetStreamOrigin+eventPublicPath, testnetStreamOrigin+rfqPublicPath
-	for name, tc := range map[string]struct {
-		setup     *websocket.ConnectionSetup
-		streamURL string
-	}{
-		"EventPublicConnectionSetup": {setup: ex.EventPublicConnectionSetup(cfg, eventURL), streamURL: eventURL},
-		"RFQPublicConnectionSetup":   {setup: ex.RFQPublicConnectionSetup(cfg, rfqURL), streamURL: rfqURL},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			setup := tc.setup
-			assert.Equalf(t, tc.streamURL, setup.URL, "%s should connect to the URL given", name)
-			assert.Equalf(t, time.Second, setup.ResponseCheckTimeout, "%s should use the configured response check timeout", name)
-			assert.Equalf(t, 2*time.Second, setup.ResponseMaxLimit, "%s should use the configured response limit", name)
-			for field, fn := range map[string]any{"Connector": setup.Connector, "Subscriber": setup.Subscriber, "Unsubscriber": setup.Unsubscriber, "Handler": setup.Handler} {
-				assert.NotNilf(t, fn, "%s should set %s", name, field)
-			}
-			require.NotNilf(t, setup.GenerateSubscriptions, "%s must set GenerateSubscriptions", name)
-			subs, err := setup.GenerateSubscriptions(t.Context())
-			require.NoErrorf(t, err, "%s GenerateSubscriptions must not error", name)
-			assert.Emptyf(t, subs, "%s GenerateSubscriptions should generate no subscriptions by default", name)
-		})
-	}
+func topicKeyed(t *testing.T, channel, topic string) (*subscription.Subscription, topicKey) {
+	t.Helper()
+	s := topicSubscription(&subscription.Subscription{Channel: channel}, topic)
+	require.NotNil(t, s, "topicSubscription must return a subscription")
+	key, ok := s.Key.(topicKey)
+	require.True(t, ok, "topicSubscription must key the subscription by its topic")
+	return s, key
 }
 
-func TestTopicKey(t *testing.T) {
+func TestTopicKeyGetSubscription(t *testing.T) {
 	t.Parallel()
-	a := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
-	b := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestRangeSymbol)
-	c := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
-	for _, s := range []*subscription.Subscription{a, b, c} {
-		require.NotNil(t, s, "topicSubscription must return a subscription")
-	}
-	key, ok := a.Key.(topicKey)
-	require.True(t, ok, "topicSubscription must key the subscription by its topic")
-	sameTopic, ok := c.Key.(topicKey)
-	require.True(t, ok, "topicSubscription must key the subscription by its topic")
-	otherTopic, ok := b.Key.(topicKey)
-	require.True(t, ok, "topicSubscription must key the subscription by its topic")
-	assert.True(t, key.Match(sameTopic), "Match should match a subscription to the same channel and topic")
-	assert.False(t, key.Match(otherTopic), "Match should not match a subscription to another topic")
-	assert.False(t, key.Match(nil), "Match should not match a nil key")
-	assert.False(t, topicKey{}.Match(key), "Match should not match from an uninitialised key")
-	assert.Equal(t, a, key.GetSubscription(), "GetSubscription should return the keyed subscription")
-	assert.Equal(t, "event.publicTrade publicTrade.ETHUSDT-6NOV26-2200-BELOW", key.String(), "String should name the channel and topic")
-	assert.Equal(t, "Uninitialised topicKey", topicKey{}.String(), "String should describe an uninitialised key")
-
-	store := subscription.NewStore()
-	require.NoError(t, store.Add(a), "Add must not error")
-	require.NoError(t, store.Add(b), "Add must store a second topic of the same channel")
-	assert.ErrorIs(t, store.Add(c), subscription.ErrDuplicate, "Add should reject a second subscription to the same topic")
-
-	t.Run("same topic on another channel", func(t *testing.T) {
+	t.Run("keyed subscription", func(t *testing.T) {
 		t.Parallel()
-		trade := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
-		book := topicSubscription(&subscription.Subscription{Channel: ChannelEventOrderbook}, "publicTrade."+eventTestTargetSymbol)
-		require.NotNil(t, trade, "topicSubscription must return a subscription")
-		require.NotNil(t, book, "topicSubscription must return a subscription")
-		tradeKey, ok := trade.Key.(topicKey)
-		require.True(t, ok, "topicSubscription must key the subscription by its topic")
-		bookKey, ok := book.Key.(topicKey)
-		require.True(t, ok, "topicSubscription must key the subscription by its topic")
-		assert.False(t, tradeKey.Match(bookKey), "Match should not match a subscription to the same topic on another channel")
+		s, key := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+		assert.Same(t, s, key.GetSubscription(), "GetSubscription should return the keyed subscription")
+	})
+
+	t.Run("uninitialised key", func(t *testing.T) {
+		t.Parallel()
+		assert.Nil(t, topicKey{}.GetSubscription(), "GetSubscription should return no subscription for an uninitialised key")
+	})
+}
+
+func TestTopicKeyString(t *testing.T) {
+	t.Parallel()
+	t.Run("keyed subscription", func(t *testing.T) {
+		t.Parallel()
+		_, key := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+		assert.Equal(t, "event.publicTrade publicTrade.ETHUSDT-6NOV26-2200-BELOW", key.String(), "String should name the channel and topic")
+	})
+
+	t.Run("uninitialised key", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "Uninitialised topicKey", topicKey{}.String(), "String should describe an uninitialised key")
+	})
+}
+
+func TestTopicKeyMatch(t *testing.T) {
+	t.Parallel()
+	_, key := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+	_, sameTopic := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+	_, otherTopic := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestRangeSymbol)
+	_, otherChannel := topicKeyed(t, ChannelEventOrderbook, "publicTrade."+eventTestTargetSymbol)
+	exact := &subscription.Subscription{Channel: ChannelEventPublicTrade, QualifiedChannel: "publicTrade." + eventTestTargetSymbol}
+	for _, tc := range []struct {
+		name   string
+		key    topicKey
+		other  subscription.MatchableKey
+		expect bool
+	}{
+		{name: "same channel and topic", key: key, other: sameTopic, expect: true},
+		{name: "exact key to the same channel and topic", key: key, other: subscription.ExactKey{Subscription: exact}, expect: true},
+		{name: "another topic", key: key, other: otherTopic},
+		{name: "same topic on another channel", key: key, other: otherChannel},
+		{name: "nil key", key: key},
+		{name: "key without a subscription", key: key, other: topicKey{}},
+		{name: "uninitialised key", key: topicKey{}, other: key},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expect, tc.key.Match(tc.other), "Match should match only a key to the same channel and topic")
+		})
+	}
+
+	t.Run("manager store", func(t *testing.T) {
+		t.Parallel()
+		trade, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
+		otherTrade, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestRangeSymbol)
+		book, _ := topicKeyed(t, ChannelEventOrderbook, "publicTrade."+eventTestTargetSymbol)
+		duplicate, _ := topicKeyed(t, ChannelEventPublicTrade, "publicTrade."+eventTestTargetSymbol)
 		store := subscription.NewStore()
 		require.NoError(t, store.Add(trade), "Add must not error")
-		assert.NoError(t, store.Add(book), "Add should store a subscription to the same topic on another channel")
+		require.NoError(t, store.Add(otherTrade), "Add must store a second topic of the same channel")
+		require.NoError(t, store.Add(book), "Add must store a subscription to the same topic on another channel")
+		assert.ErrorIs(t, store.Add(duplicate), subscription.ErrDuplicate, "Add should reject a second subscription to the same topic")
 	})
 }
 
@@ -4467,6 +4714,30 @@ func TestApplyTopicResults(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCommandSignature(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		topics []string
+		exp    string
+	}{
+		{name: "no topics", exp: "COMMAND_RESP "},
+		{name: "one topic", topics: []string{"publicTrade.BTCUSDT-15MIN-DOWN"}, exp: "COMMAND_RESP publicTrade.BTCUSDT-15MIN-DOWN"},
+		{name: "topics out of order", topics: []string{"publicTrade.BTCUSDT-15MIN-DOWN", "orderbook.25.FAILUSDT-15MIN-DOWN", "orderbook.25.BTCUSDT-15MIN-DOWN"}, exp: "COMMAND_RESP orderbook.25.BTCUSDT-15MIN-DOWN,orderbook.25.FAILUSDT-15MIN-DOWN,publicTrade.BTCUSDT-15MIN-DOWN"},
+		{name: "topics with spare capacity", topics: []string{"publicTrade.BTCUSDT-15MIN-DOWN", "orderbook.25.BTCUSDT-15MIN-DOWN"}[:1], exp: "COMMAND_RESP publicTrade.BTCUSDT-15MIN-DOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			given := slices.Clone(tc.topics)
+			assert.Equal(t, tc.exp, commandSignature(tc.topics), "commandSignature should list the topics in sorted order")
+			assert.Equal(t, given, tc.topics, "commandSignature should leave the order of the topics given")
+			reversed := slices.Clone(tc.topics)
+			slices.Reverse(reversed)
+			assert.Equal(t, tc.exp, commandSignature(reversed), "commandSignature should sign the topics alike in any order")
+		})
+	}
 }
 
 func TestHandleCommandFrame(t *testing.T) {

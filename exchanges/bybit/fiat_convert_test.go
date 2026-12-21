@@ -377,35 +377,43 @@ func TestFiatConvertStatusResponseUnmarshalJSON(t *testing.T) {
 	assert.Error(t, got.UnmarshalJSON([]byte(`{"quoteTaxId":5}`)), "UnmarshalJSON should reject a non-string sampled quote ID")
 }
 
-func TestFiatTradeUnmarshalJSON(t *testing.T) {
+func TestFiatTradeResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	exp := FiatTradeResponse{TradeNumber: "TradeNo123456", QuoteTransactionID: "QuoteTaxId123456"}
 	for _, tc := range []struct {
-		name string
-		data string
+		name   string
+		used   FiatTradeResponse
+		data   string
+		expect FiatTradeResponse
 	}{
-		{"documented key", `{"tradeNo":"TradeNo123456","quoteTxId":"QuoteTaxId123456"}`},
-		{"sampled key", `{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId123456"}`},
-		{"documented key before sampled key", `{"tradeNo":"TradeNo123456","quoteTxId":"QuoteTaxId123456","quoteTaxId":"QuoteTaxId654321"}`},
-		{"documented key after sampled key", `{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId654321","quoteTxId":"QuoteTaxId123456"}`},
-		{"empty documented key", `{"tradeNo":"TradeNo123456","quoteTxId":"","quoteTaxId":"QuoteTaxId123456"}`},
-		{"null documented key", `{"tradeNo":"TradeNo123456","quoteTxId":null,"quoteTaxId":"QuoteTaxId123456"}`},
+		{name: "documented key", data: `{"tradeNo":"TradeNo123456","quoteTxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "sampled key", data: `{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "documented key before sampled key", data: `{"tradeNo":"TradeNo123456","quoteTxId":"QuoteTaxId123456","quoteTaxId":"QuoteTaxId654321"}`, expect: exp},
+		{name: "documented key after sampled key", data: `{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId654321","quoteTxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "empty documented key", data: `{"tradeNo":"TradeNo123456","quoteTxId":"","quoteTaxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "null documented key", data: `{"tradeNo":"TradeNo123456","quoteTxId":null,"quoteTaxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "neither key", data: `{"tradeNo":"TradeNo123456"}`, expect: FiatTradeResponse{TradeNumber: "TradeNo123456"}},
+		{name: "no trade number", data: `{"quoteTaxId":"QuoteTaxId123456"}`, expect: FiatTradeResponse{QuoteTransactionID: "QuoteTaxId123456"}},
+		// A conversion decoded into a used one takes the new conversion's quote ID, whichever key it arrives under, and,
+		// as encoding/json leaves a field the data leaves out, keeps its own when the data holds neither key
+		{name: "sampled key into a used conversion", used: FiatTradeResponse{QuoteTransactionID: "old"}, data: `{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId123456"}`, expect: exp},
+		{name: "neither key into a used conversion", used: FiatTradeResponse{QuoteTransactionID: "old"}, data: `{"tradeNo":"TradeNo123456"}`, expect: FiatTradeResponse{TradeNumber: "TradeNo123456", QuoteTransactionID: "old"}},
+		{name: "neither key with a status and sub-user into a used conversion", used: FiatTradeResponse{QuoteTransactionID: "old"}, data: `{"tradeNo":"TradeNo123456","status":"success","subUserId":"8123"}`, expect: FiatTradeResponse{TradeNumber: "TradeNo123456", Status: "success", QuoteTransactionID: "old", SubUserID: "8123"}},
+		{name: "one-character quote ID", data: `{"tradeNo":"TradeNo123456","quoteTxId":"7"}`, expect: FiatTradeResponse{TradeNumber: "TradeNo123456", QuoteTransactionID: "7"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var got FiatTradeResponse
+			got := tc.used
 			require.NoError(t, got.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
-			assert.Equal(t, exp, got, "UnmarshalJSON should decode the quote ID")
+			assert.Equal(t, tc.expect, got, "UnmarshalJSON should decode the trade number and quote ID")
 		})
 	}
-	var got FiatTradeResponse
-	require.NoError(t, got.UnmarshalJSON([]byte(`{"tradeNo":"TradeNo123456"}`)), "UnmarshalJSON must not error without either key")
-	assert.Equal(t, FiatTradeResponse{TradeNumber: "TradeNo123456"}, got, "UnmarshalJSON should leave the quote ID empty without either key")
-	// A conversion decoded into a used one takes the new conversion's quote ID, whichever key it arrives under
-	reused := FiatTradeResponse{QuoteTransactionID: "old"}
-	require.NoError(t, reused.UnmarshalJSON([]byte(`{"tradeNo":"TradeNo123456","quoteTaxId":"QuoteTaxId123456"}`)), "UnmarshalJSON must not error for a used conversion")
-	assert.Equal(t, exp, reused, "UnmarshalJSON should replace a used conversion's quote ID with the sampled key's value")
-	assert.Error(t, got.UnmarshalJSON([]byte(`{"quoteTaxId":5}`)), "UnmarshalJSON should reject a non-string sampled quote ID")
+
+	t.Run("non-string sampled quote ID into a decoded conversion", func(t *testing.T) {
+		t.Parallel()
+		got := FiatTradeResponse{TradeNumber: "TradeNo123456"}
+		assert.Error(t, got.UnmarshalJSON([]byte(`{"quoteTaxId":5}`)), "UnmarshalJSON should reject a non-string sampled quote ID")
+	})
 }
 
 func TestFiatTradeNotificationUnmarshal(t *testing.T) {

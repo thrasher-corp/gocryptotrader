@@ -2,6 +2,7 @@ package order
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -382,39 +383,91 @@ func TestFeesScalar(t *testing.T) {
 	}
 }
 
-// TestSetFees checks the compatibility policy for Fee and FeeAsset: reported fees in one currency keep them as before
-// and fees naming a fee asset set them to its amount, while no fees, fees in several currencies naming none, or fees
-// with no amount in their fee asset leave no single amount standing for part of the fees
-func TestSetFees(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		fees     Fees
-		fee      float64
-		feeAsset currency.Code
-	}{
+// setFeesCase is fees SetFees is given and the single fee they leave in Fee and FeeAsset, which start as 1 ETH
+type setFeesCase struct {
+	name     string
+	fees     Fees
+	fee      float64
+	feeAsset currency.Code
+}
+
+// withOwnAmounts returns f holding a copy of its amounts, to compare with fees whose amounts could change
+func withOwnAmounts(f Fees) Fees {
+	f.amounts = slices.Clone(f.amounts)
+	return f
+}
+
+// setFeesCases are the compatibility policy for Fee and FeeAsset: reported fees in one currency keep them as before and
+// fees naming a fee asset set them to its amount, while no fees, fees in several currencies naming none, or fees with no
+// amount in their fee asset leave no single amount standing for part of the fees
+func setFeesCases(t *testing.T) []setFeesCase {
+	t.Helper()
+	return []setFeesCase{
 		{name: "not reported", fees: Fees{}, fee: 1, feeAsset: currency.ETH},
+		{name: "not reported with a fee asset", fees: Fees{}.WithFeeAsset(currency.USDT), fee: 1, feeAsset: currency.ETH},
 		{name: "no fees", fees: newTestFees(t)},
 		{name: "one currency", fees: newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: -0.2}), fee: -0.2, feeAsset: currency.USDT},
 		{name: "several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 0.001}, FeeAmount{Currency: currency.USDT, Amount: 0.2})},
 		{name: "fee asset among several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}, FeeAmount{Currency: currency.USDT, Amount: 0.3}).WithFeeAsset(currency.USDT), fee: 0.3, feeAsset: currency.USDT},
 		{name: "no amount in the fee asset", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}).WithFeeAsset(currency.USDT)},
-	} {
+	}
+}
+
+func TestDetailSetFees(t *testing.T) {
+	t.Parallel()
+	for _, tc := range setFeesCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			exp := &Detail{Fees: withOwnAmounts(tc.fees), Fee: tc.fee, FeeAsset: tc.feeAsset}
 			d := &Detail{Fee: 1, FeeAsset: currency.ETH}
 			d.SetFees(tc.fees)
-			assert.Equal(t, &Detail{Fees: tc.fees, Fee: tc.fee, FeeAsset: tc.feeAsset}, d, "Detail.SetFees should set the fees and their single fee")
-
-			s := &SubmitResponse{Fee: 1, FeeAsset: currency.ETH}
-			s.SetFees(tc.fees)
-			assert.Equal(t, &SubmitResponse{Fees: tc.fees, Fee: tc.fee, FeeAsset: tc.feeAsset}, s, "SubmitResponse.SetFees should set the fees and their single fee")
-
-			fill := &TradeHistory{Fee: 1, FeeAsset: currency.ETH.String()}
-			fill.SetFees(tc.fees)
-			assert.Equal(t, &TradeHistory{Fees: tc.fees, Fee: tc.fee, FeeAsset: tc.feeAsset.String()}, fill, "TradeHistory.SetFees should set the fees and their single fee")
+			assert.Equal(t, exp, d, "Detail.SetFees should set the fees and their single fee")
 		})
 	}
+	t.Run("not reported after earlier fees", func(t *testing.T) {
+		t.Parallel()
+		d := &Detail{Fees: newTestFees(t, FeeAmount{Currency: currency.ETH, Amount: 1}), Fee: 1, FeeAsset: currency.ETH}
+		d.SetFees(Fees{})
+		assert.Equal(t, &Detail{Fee: 1, FeeAsset: currency.ETH}, d, "Detail.SetFees should replace earlier fees with fees not reported")
+	})
+}
+
+func TestSubmitResponseSetFees(t *testing.T) {
+	t.Parallel()
+	for _, tc := range setFeesCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &SubmitResponse{Fees: withOwnAmounts(tc.fees), Fee: tc.fee, FeeAsset: tc.feeAsset}
+			s := &SubmitResponse{Fee: 1, FeeAsset: currency.ETH}
+			s.SetFees(tc.fees)
+			assert.Equal(t, exp, s, "SubmitResponse.SetFees should set the fees and their single fee")
+		})
+	}
+	t.Run("not reported after earlier fees", func(t *testing.T) {
+		t.Parallel()
+		s := &SubmitResponse{Fees: newTestFees(t, FeeAmount{Currency: currency.ETH, Amount: 1}), Fee: 1, FeeAsset: currency.ETH}
+		s.SetFees(Fees{})
+		assert.Equal(t, &SubmitResponse{Fee: 1, FeeAsset: currency.ETH}, s, "SubmitResponse.SetFees should replace earlier fees with fees not reported")
+	})
+}
+
+func TestTradeHistorySetFees(t *testing.T) {
+	t.Parallel()
+	for _, tc := range setFeesCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &TradeHistory{Fees: withOwnAmounts(tc.fees), Fee: tc.fee, FeeAsset: tc.feeAsset.String()}
+			fill := &TradeHistory{Fee: 1, FeeAsset: currency.ETH.String()}
+			fill.SetFees(tc.fees)
+			assert.Equal(t, exp, fill, "TradeHistory.SetFees should set the fees and their single fee")
+		})
+	}
+	t.Run("not reported after earlier fees", func(t *testing.T) {
+		t.Parallel()
+		fill := &TradeHistory{Fees: newTestFees(t, FeeAmount{Currency: currency.ETH, Amount: 1}), Fee: 1, FeeAsset: currency.ETH.String()}
+		fill.SetFees(Fees{})
+		assert.Equal(t, &TradeHistory{Fee: 1, FeeAsset: currency.ETH.String()}, fill, "TradeHistory.SetFees should replace earlier fees with fees not reported")
+	})
 }
 
 func TestDetailMergeFees(t *testing.T) {

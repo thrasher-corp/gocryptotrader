@@ -883,6 +883,211 @@ func TestAdvancedEarnPlaceOrderRequestPayload(t *testing.T) {
 	}
 }
 
+// payloadRejection is a change to an Advanced Earn extra that its payload must reject with err, naming field when set
+type payloadRejection[T any] struct {
+	name   string
+	modify func(*T)
+	err    error
+	field  string
+}
+
+// testPayloadRejections makes each change to a fresh valid extra, so that payload must reject each change on its own
+func testPayloadRejections[T any](t *testing.T, valid func() *T, payload func(*T) (map[string]any, error), rejections []payloadRejection[T]) {
+	t.Helper()
+	for _, tc := range rejections {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			x := valid()
+			tc.modify(x)
+			body, err := payload(x)
+			require.ErrorIs(t, err, tc.err, "payload must reject the extra")
+			if tc.field != "" {
+				assert.ErrorContains(t, err, tc.field, "payload should name the parameter it rejects")
+			}
+			assert.Nil(t, body, "payload should return no parameters for an extra it rejects")
+		})
+	}
+}
+
+func TestDualAssetsOrderExtraPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *DualAssetsOrderExtra {
+		return &DualAssetsOrderExtra{OrderDirection: "BuyLow", SelectPrice: 2325.5, APYScaledBy1E8: 857565000}
+	}
+	t.Run("every parameter", func(t *testing.T) {
+		t.Parallel()
+		body, err := valid().payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"orderDirection": "BuyLow", "selectPrice": "2325.5", "apyE8": uint64(857565000)}, body, "payload should build every parameter")
+	})
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&DualAssetsOrderExtra{OrderDirection: "B", SelectPrice: 0.00000001, APYScaledBy1E8: 1}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"orderDirection": "B", "selectPrice": "0.00000001", "apyE8": uint64(1)}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*DualAssetsOrderExtra).payload, []payloadRejection[DualAssetsOrderExtra]{
+		{name: "nothing set", modify: func(x *DualAssetsOrderExtra) { *x = DualAssetsOrderExtra{} }, err: errAdvancedEarnDirectionNotSet},
+		{name: "no orderDirection", modify: func(x *DualAssetsOrderExtra) { x.OrderDirection = "" }, err: errAdvancedEarnDirectionNotSet},
+		{name: "no selectPrice", modify: func(x *DualAssetsOrderExtra) { x.SelectPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "selectPrice"},
+		{name: "negative selectPrice", modify: func(x *DualAssetsOrderExtra) { x.SelectPrice = -2325.5 }, err: errAdvancedEarnPriceNotSet, field: "selectPrice"},
+		{name: "no apyE8", modify: func(x *DualAssetsOrderExtra) { x.APYScaledBy1E8 = 0 }, err: errAdvancedEarnAPYNotSet},
+	})
+}
+
+func TestSmartLeverageStakeExtraPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *SmartLeverageStakeExtra {
+		return &SmartLeverageStakeExtra{InitialPrice: 68403.1, BreakevenPrice: 68650.2}
+	}
+	t.Run("every parameter", func(t *testing.T) {
+		t.Parallel()
+		body, err := valid().payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"initialPrice": "68403.1", "breakevenPrice": "68650.2"}, body, "payload should build every parameter")
+	})
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&SmartLeverageStakeExtra{InitialPrice: 0.00000001, BreakevenPrice: 0.00000001}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"initialPrice": "0.00000001", "breakevenPrice": "0.00000001"}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*SmartLeverageStakeExtra).payload, []payloadRejection[SmartLeverageStakeExtra]{
+		{name: "nothing set", modify: func(x *SmartLeverageStakeExtra) { *x = SmartLeverageStakeExtra{} }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "no initialPrice", modify: func(x *SmartLeverageStakeExtra) { x.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "negative initialPrice", modify: func(x *SmartLeverageStakeExtra) { x.InitialPrice = -68403.1 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "no breakevenPrice", modify: func(x *SmartLeverageStakeExtra) { x.BreakevenPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "breakevenPrice"},
+		{name: "negative breakevenPrice", modify: func(x *SmartLeverageStakeExtra) { x.BreakevenPrice = -68650.2 }, err: errAdvancedEarnPriceNotSet, field: "breakevenPrice"},
+	})
+}
+
+func TestAdvancedEarnRedeemExtraPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *AdvancedEarnRedeemExtra {
+		return &AdvancedEarnRedeemExtra{PositionID: "1277", EstimatedRedeemAmount: 77.8469, IsSlippageProtected: true}
+	}
+	t.Run("every parameter", func(t *testing.T) {
+		t.Parallel()
+		body, err := valid().payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"positionId": "1277", "estRedeemAmount": "77.8469", "isSlippageProtected": true}, body, "payload should build every parameter")
+	})
+	t.Run("without slippage protection", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&AdvancedEarnRedeemExtra{PositionID: "2848", EstimatedRedeemAmount: 148.21}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"positionId": "2848", "estRedeemAmount": "148.21"}, body, "payload should leave out slippage protection that is not asked for")
+	})
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&AdvancedEarnRedeemExtra{PositionID: "7", EstimatedRedeemAmount: 0.00000001}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"positionId": "7", "estRedeemAmount": "0.00000001"}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*AdvancedEarnRedeemExtra).payload, []payloadRejection[AdvancedEarnRedeemExtra]{
+		{name: "nothing set", modify: func(x *AdvancedEarnRedeemExtra) { *x = AdvancedEarnRedeemExtra{} }, err: errAdvancedEarnPositionIDNotSet},
+		{name: "no positionId", modify: func(x *AdvancedEarnRedeemExtra) { x.PositionID = "" }, err: errAdvancedEarnPositionIDNotSet},
+		{name: "no estRedeemAmount", modify: func(x *AdvancedEarnRedeemExtra) { x.EstimatedRedeemAmount = 0 }, err: errAdvancedEarnRedeemAmountNotSet},
+		{name: "negative estRedeemAmount", modify: func(x *AdvancedEarnRedeemExtra) { x.EstimatedRedeemAmount = -77.8469 }, err: errAdvancedEarnRedeemAmountNotSet},
+	})
+}
+
+func TestDoubleWinStakeExtraPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *DoubleWinStakeExtra {
+		return &DoubleWinStakeExtra{Leverage: 245.18, InitialPrice: 66333.94, LowerPrice: 63000, UpperPrice: 70000}
+	}
+	for _, tc := range []struct {
+		name       string
+		lower      float64
+		upper      float64
+		parameters map[string]any
+	}{
+		{name: "every parameter", lower: 63000, upper: 70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "63000", "upperPrice": "70000"}},
+		{name: "without a price range", parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94"}},
+		{name: "lower price only", lower: 63000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "63000"}},
+		{name: "upper price only", upper: 70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "upperPrice": "70000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			x := valid()
+			x.LowerPrice, x.UpperPrice = tc.lower, tc.upper
+			body, err := x.payload()
+			require.NoError(t, err, "payload must not error")
+			assert.Equal(t, tc.parameters, body, "payload should build the parameters set")
+		})
+	}
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&DoubleWinStakeExtra{Leverage: 0.00000001, InitialPrice: 0.00000001, LowerPrice: 0.00000001, UpperPrice: 0.00000001}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"leverage": "0.00000001", "initialPrice": "0.00000001", "lowerPrice": "0.00000001", "upperPrice": "0.00000001"}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*DoubleWinStakeExtra).payload, []payloadRejection[DoubleWinStakeExtra]{
+		{name: "nothing set", modify: func(x *DoubleWinStakeExtra) { *x = DoubleWinStakeExtra{} }, err: errAdvancedEarnLeverageNotSet},
+		{name: "no leverage", modify: func(x *DoubleWinStakeExtra) { x.Leverage = 0 }, err: errAdvancedEarnLeverageNotSet},
+		{name: "negative leverage", modify: func(x *DoubleWinStakeExtra) { x.Leverage = -245.18 }, err: errAdvancedEarnLeverageNotSet},
+		{name: "no initialPrice", modify: func(x *DoubleWinStakeExtra) { x.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "negative initialPrice", modify: func(x *DoubleWinStakeExtra) { x.InitialPrice = -66333.94 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+	})
+}
+
+func TestDiscountBuyOrderExtraPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *DiscountBuyOrderExtra {
+		return &DiscountBuyOrderExtra{InitialPrice: 74571.32, PurchasePrice: 74019, KnockoutPrice: 76050, KnockoutCouponScaledBy1E8: 1000000, SettleType: "Base", InstitutionUID: "100307526"}
+	}
+	t.Run("every parameter", func(t *testing.T) {
+		t.Parallel()
+		body, err := valid().payload()
+		require.NoError(t, err, "payload must not error")
+		exp := map[string]any{"initialPrice": "74571.32", "purchasePrice": "74019", "knockoutPrice": "76050", "knockoutCouponE8": "1000000", "settleType": "Base", "instUid": "100307526"}
+		assert.Equal(t, exp, body, "payload should build every parameter")
+	})
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&DiscountBuyOrderExtra{InitialPrice: 0.00000001, PurchasePrice: 0.00000001, KnockoutPrice: 0.00000001, KnockoutCouponScaledBy1E8: 1, SettleType: "B", InstitutionUID: "7"}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"initialPrice": "0.00000001", "purchasePrice": "0.00000001", "knockoutPrice": "0.00000001", "knockoutCouponE8": "1", "settleType": "B", "instUid": "7"}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*DiscountBuyOrderExtra).payload, []payloadRejection[DiscountBuyOrderExtra]{
+		{name: "nothing set", modify: func(x *DiscountBuyOrderExtra) { *x = DiscountBuyOrderExtra{} }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "no initialPrice", modify: func(x *DiscountBuyOrderExtra) { x.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "negative initialPrice", modify: func(x *DiscountBuyOrderExtra) { x.InitialPrice = -74571.32 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "no purchasePrice", modify: func(x *DiscountBuyOrderExtra) { x.PurchasePrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "purchasePrice"},
+		{name: "negative purchasePrice", modify: func(x *DiscountBuyOrderExtra) { x.PurchasePrice = -74019 }, err: errAdvancedEarnPriceNotSet, field: "purchasePrice"},
+		{name: "no knockoutPrice", modify: func(x *DiscountBuyOrderExtra) { x.KnockoutPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "knockoutPrice"},
+		{name: "negative knockoutPrice", modify: func(x *DiscountBuyOrderExtra) { x.KnockoutPrice = -76050 }, err: errAdvancedEarnPriceNotSet, field: "knockoutPrice"},
+		{name: "no knockoutCouponE8", modify: func(x *DiscountBuyOrderExtra) { x.KnockoutCouponScaledBy1E8 = 0 }, err: errAdvancedEarnKnockoutCouponNotSet},
+		{name: "no settleType", modify: func(x *DiscountBuyOrderExtra) { x.SettleType = "" }, err: errAdvancedEarnSettleTypeNotSet},
+		{name: "no instUid", modify: func(x *DiscountBuyOrderExtra) { x.InstitutionUID = "" }, err: errAdvancedEarnInstitutionUIDNotSet},
+	})
+}
+
+func TestAdvancedEarnInterestCardPayload(t *testing.T) {
+	t.Parallel()
+	valid := func() *AdvancedEarnInterestCard {
+		return &AdvancedEarnInterestCard{AwardID: 1234567, SpecCode: "DUAL_ASSETS_APR_BOOST"}
+	}
+	t.Run("every parameter", func(t *testing.T) {
+		t.Parallel()
+		body, err := valid().payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"awardId": uint64(1234567), "specCode": "DUAL_ASSETS_APR_BOOST"}, body, "payload should build every parameter")
+	})
+	t.Run("minimal values", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&AdvancedEarnInterestCard{AwardID: 1, SpecCode: "A"}).payload()
+		require.NoError(t, err, "payload must not error")
+		assert.Equal(t, map[string]any{"awardId": uint64(1), "specCode": "A"}, body, "payload should accept minimal values, checking each parameter on its own")
+	})
+	testPayloadRejections(t, valid, (*AdvancedEarnInterestCard).payload, []payloadRejection[AdvancedEarnInterestCard]{
+		{name: "nothing set", modify: func(x *AdvancedEarnInterestCard) { *x = AdvancedEarnInterestCard{} }, err: errAdvancedEarnAwardIDNotSet},
+		{name: "no awardId", modify: func(x *AdvancedEarnInterestCard) { x.AwardID = 0 }, err: errAdvancedEarnAwardIDNotSet},
+		{name: "no specCode", modify: func(x *AdvancedEarnInterestCard) { x.SpecCode = "" }, err: errAdvancedEarnSpecCodeNotSet},
+	})
+}
+
 func TestGetAdvancedEarnPositionInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAdvancedEarnPositionInfo(t.Context(), nil)

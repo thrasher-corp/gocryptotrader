@@ -2,6 +2,7 @@ package bybit
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -33,6 +35,94 @@ func rfqReply(tb testing.TB) func(*SubscriptionRequest) []byte {
 		require.NoError(tb, err, "Marshal must not error")
 		return b
 	}
+}
+
+func TestRFQPublicConnectionSetup(t *testing.T) {
+	t.Parallel()
+	streamURL := testnetStreamOrigin + rfqPublicPath
+	newSetup := func(t *testing.T, subs subscription.List) (*Exchange, *websocket.ConnectionSetup) {
+		t.Helper()
+		ex := testInstance(t)
+		if subs != nil {
+			ex.Features.Subscriptions = subs
+		}
+		setup := ex.RFQPublicConnectionSetup(&config.Exchange{WebsocketResponseCheckTimeout: time.Second, WebsocketResponseMaxLimit: 2 * time.Second}, streamURL)
+		require.NotNil(t, setup, "RFQPublicConnectionSetup must return a setup")
+		return ex, setup
+	}
+	_, setup := newSetup(t, nil)
+	assert.Equal(t, streamURL, setup.URL, "RFQPublicConnectionSetup should connect to the URL given")
+	assert.Equal(t, time.Second, setup.ResponseCheckTimeout, "RFQPublicConnectionSetup should use the configured response check timeout")
+	assert.Equal(t, 2*time.Second, setup.ResponseMaxLimit, "RFQPublicConnectionSetup should use the configured response limit")
+	for field, fn := range map[string]any{"Connector": setup.Connector, "GenerateSubscriptions": setup.GenerateSubscriptions, "Subscriber": setup.Subscriber, "Unsubscriber": setup.Unsubscriber, "Handler": setup.Handler} {
+		require.NotNilf(t, fn, "RFQPublicConnectionSetup must set %s", field)
+	}
+
+	t.Run("connector", func(t *testing.T) {
+		t.Parallel()
+		_, setup := newSetup(t, nil)
+		dialled := &pingConnection{FixtureConnection: &FixtureConnection{}}
+		require.NoError(t, setup.Connector(t.Context(), dialled), "Connector must not error")
+		assert.Len(t, dialled.handlers, 1, "Connector should start the connection's heartbeat")
+		assert.Empty(t, dialled.sent, "Connector should connect without authenticating")
+	})
+
+	t.Run("failed dial", func(t *testing.T) {
+		t.Parallel()
+		_, setup := newSetup(t, nil)
+		exp := errors.New("dial error")
+		failing := &pingConnection{FixtureConnection: &FixtureConnection{dialError: exp}}
+		assert.ErrorIs(t, setup.Connector(t.Context(), failing), exp, "Connector should return the dial error")
+		assert.Empty(t, failing.handlers, "Connector should start no heartbeat on a connection it could not dial")
+	})
+
+	t.Run("default subscriptions", func(t *testing.T) {
+		t.Parallel()
+		_, setup := newSetup(t, nil)
+		subs, err := setup.GenerateSubscriptions(t.Context())
+		require.NoError(t, err, "GenerateSubscriptions must not error")
+		assert.Empty(t, subs, "GenerateSubscriptions should generate no subscriptions by default")
+	})
+
+	t.Run("configured subscriptions", func(t *testing.T) {
+		t.Parallel()
+		ex, setup := newSetup(t, subscription.List{{Enabled: true, Channel: ChannelRFQPublicTrades}})
+		subs, err := setup.GenerateSubscriptions(t.Context())
+		require.NoError(t, err, "GenerateSubscriptions must not error")
+		require.Equal(t, []string{ChannelRFQPublicTrades}, subs.QualifiedChannels(), "GenerateSubscriptions must generate the configured public trade topic")
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: setup.Handler}
+		require.NoError(t, setup.Subscriber(t.Context(), conn, subs), "Subscriber must not error")
+		stored := ex.Websocket.GetSubscriptions()
+		require.Len(t, stored, 1, "Subscriber must store the subscription")
+		assert.Same(t, subs[0], stored[0], "Subscriber should store the subscription generated")
+		assert.Equal(t, ChannelRFQPublicTrades, stored[0].Channel, "Subscriber should store the subscription to the channel configured")
+		assert.Equal(t, ChannelRFQPublicTrades, stored[0].QualifiedChannel, "Subscriber should store the subscription to the topic generated")
+		require.NoError(t, setup.Unsubscriber(t.Context(), conn, subs), "Unsubscriber must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "Unsubscriber should remove the subscriptions")
+		require.Len(t, conn.sent, 2, "Subscriber and Unsubscriber must each send a request")
+		assert.Equal(t, subscribeOperation, conn.sent[0].Operation, "Subscriber should send a subscribe request")
+		assert.Equal(t, []string{ChannelRFQPublicTrades}, conn.sent[0].Arguments, "Subscriber should name the topic generated")
+		assert.Equal(t, unsubscribeOperation, conn.sent[1].Operation, "Unsubscriber should send an unsubscribe request")
+		assert.Equal(t, []string{ChannelRFQPublicTrades}, conn.sent[1].Arguments, "Unsubscriber should name the topic generated")
+	})
+
+	t.Run("rejected topics", func(t *testing.T) {
+		t.Parallel()
+		ex, setup := newSetup(t, nil)
+		subs := subscription.List{topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, "rfq.open.FAIL")}
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: setup.Handler}
+		assert.ErrorIs(t, setup.Subscriber(t.Context(), conn, subs), errTopicsRejected, "Subscriber should report a topic Bybit rejected")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "Subscriber should not store a subscription whose topic Bybit rejected")
+		assert.ErrorIs(t, setup.Unsubscriber(t.Context(), conn, subs), errTopicsRejected, "Unsubscriber should report a topic Bybit rejected")
+	})
+
+	t.Run("handler", func(t *testing.T) {
+		t.Parallel()
+		ex, setup := newSetup(t, nil)
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), handler: setup.Handler}
+		testexch.FixtureToDataHandler(t, "testdata/wsRFQPublic.jsonl", func(ctx context.Context, b []byte) error { return setup.Handler(ctx, conn, b) })
+		assert.Equal(t, rfqPublicFixtureFrames(), relayedFrames(ex), "Handler should relay each fixture frame decoded")
+	})
 }
 
 func TestGenerateRFQPublicSubscriptions(t *testing.T) {
@@ -83,6 +173,92 @@ func TestRFQPublicSubscribe(t *testing.T) {
 
 	unrouted := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }}
 	assert.Error(t, ex.rfqPublicSubscribe(t.Context(), unrouted, subs), "rfqPublicSubscribe should return a malformed reply's error")
+}
+
+func TestRFQPublicUnsubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+		ex, conn, mock := auxiliaryStream(t, rfqPublicPath, func(ex *Exchange, streamURL string) *websocket.ConnectionSetup {
+			return ex.RFQPublicConnectionSetup(ex.Config, streamURL)
+		}, rfqReply(t), subscription.List{{Enabled: true, Channel: ChannelRFQPublicTrades}})
+		stored := ex.Websocket.GetSubscriptions()
+		require.Len(t, stored, 1, "Connect must subscribe to the public trade topic")
+		require.NoError(t, ex.rfqPublicUnsubscribe(t.Context(), conn, stored), "rfqPublicUnsubscribe must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "rfqPublicUnsubscribe should remove the subscription")
+		assert.Equal(t, subscription.UnsubscribedState, stored[0].State(), "rfqPublicUnsubscribe should mark the subscription unsubscribed")
+		if !mockTests {
+			return
+		}
+		requests := mock.received()
+		require.Len(t, requests, 2, "the stream must receive a subscribe and an unsubscribe request")
+		assert.Equal(t, unsubscribeOperation, requests[1].Operation, "rfqPublicUnsubscribe should send an unsubscribe request")
+		assert.Equal(t, []string{ChannelRFQPublicTrades}, requests[1].Arguments, "rfqPublicUnsubscribe should name the public trade topic")
+	})
+
+	t.Run("rejected request", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		failing := topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, "rfq.open.FAIL")
+		trades := topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, ChannelRFQPublicTrades)
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: ex.wsHandleRFQPublicData}
+		subs := subscription.List{failing, trades}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		err := ex.rfqPublicUnsubscribe(t.Context(), conn, subs)
+		require.ErrorIs(t, err, errTopicsRejected, "rfqPublicUnsubscribe must report the topics of a request Bybit rejected")
+		assert.ErrorContains(t, err, "Params Error", "rfqPublicUnsubscribe should include Bybit's reason")
+		for _, s := range subs {
+			assert.ErrorContainsf(t, err, s.QualifiedChannel, "rfqPublicUnsubscribe should name rejected topic %s", s.QualifiedChannel)
+			assert.Samef(t, s, ex.Websocket.GetSubscription(s), "rfqPublicUnsubscribe should keep subscription %s of a rejected request", s.QualifiedChannel)
+		}
+		require.Len(t, conn.sent, 1, "rfqPublicUnsubscribe must send one request for the batch")
+		assert.Equal(t, unsubscribeOperation, conn.sent[0].Operation, "rfqPublicUnsubscribe should send an unsubscribe request")
+	})
+
+	t.Run("list with spare capacity", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		trades := topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, ChannelRFQPublicTrades)
+		failing := topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, "rfq.open.FAIL")
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: ex.wsHandleRFQPublicData}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, trades, failing), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.rfqPublicUnsubscribe(t.Context(), conn, subscription.List{trades, failing}[:1]), "rfqPublicUnsubscribe must not error")
+		require.Len(t, conn.sent, 1, "rfqPublicUnsubscribe must send one request")
+		assert.Equal(t, []string{ChannelRFQPublicTrades}, conn.sent[0].Arguments, "rfqPublicUnsubscribe should name only the topics in its list")
+		assert.Nil(t, ex.Websocket.GetSubscription(trades), "rfqPublicUnsubscribe should remove the subscription in its list")
+		assert.Same(t, failing, ex.Websocket.GetSubscription(failing), "rfqPublicUnsubscribe should keep a subscription past the end of its list")
+	})
+
+	for _, tc := range []struct {
+		name      string
+		conn      websocket.Connection
+		cancelled bool
+		err       []error
+	}{
+		{name: "failed send", conn: &topicFixtureConnection{match: websocket.NewMatch(), sendErr: errFixtureSend}, err: []error{errFixtureSend}},
+		{name: "cancelled context", conn: &contextConnection{FixtureConnection: &FixtureConnection{}}, cancelled: true, err: []error{context.Canceled}},
+		{name: "null reply", conn: &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`null`) }}, err: []error{errTopicsRejected, common.ErrNoResponse}},
+		{name: "malformed reply", conn: &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testInstance(t)
+			trades := topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, ChannelRFQPublicTrades)
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(tc.conn, trades), "AddSuccessfulSubscriptions must not error")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			err := ex.rfqPublicUnsubscribe(ctx, tc.conn, subscription.List{trades})
+			require.ErrorContains(t, err, "unsubscribe "+ChannelRFQPublicTrades, "rfqPublicUnsubscribe must name the topic it could not unsubscribe")
+			for _, want := range tc.err {
+				require.ErrorIs(t, err, want, "rfqPublicUnsubscribe must return the expected error")
+			}
+			assert.Same(t, trades, ex.Websocket.GetSubscription(trades), "rfqPublicUnsubscribe should keep a subscription it could not unsubscribe")
+			assert.Equal(t, subscription.SubscribedState, trades.State(), "rfqPublicUnsubscribe should leave the subscription subscribed")
+		})
+	}
 }
 
 func TestManageRFQSubscriptions(t *testing.T) {
@@ -251,7 +427,26 @@ func TestWebsocketHandleRFQPublicData(t *testing.T) {
 	}
 
 	testexch.FixtureToDataHandler(t, "testdata/wsRFQPublic.jsonl", handle)
-	exp := []any{
+	assert.Equal(t, rfqPublicFixtureFrames(), relayedFrames(ex), "wsHandleRFQPublicData should relay every frame")
+
+	ch, err := conn.match.Set("100", 1)
+	require.NoError(t, err, "match.Set must not error")
+	reply := []byte(`{"req_id":"100","success":true,"ret_msg":"","op":"subscribe","conn_id":"dat23sjnufgc73fclss0-1m5nqb"}`)
+	require.NoError(t, handle(t.Context(), reply), "wsHandleRFQPublicData must route a subscription reply")
+	require.Len(t, ch, 1, "wsHandleRFQPublicData must deliver the reply to its request")
+	assert.Equal(t, reply, <-ch, "wsHandleRFQPublicData should deliver the reply to its request")
+	assert.NoError(t, handle(t.Context(), []byte(`{"req_id":"ping1","op":"pong","args":["1791534244031"],"conn_id":"dat23sjnufgc73fclss0-1m5nqb"}`)), "wsHandleRFQPublicData should ignore a pong")
+	assert.ErrorIs(t, handle(t.Context(), []byte(`{"req_id":"101","success":true,"op":"unsubscribe"}`)), websocket.ErrSignatureNotMatched, "wsHandleRFQPublicData should reject a reply no request awaits")
+	assert.ErrorIs(t, handle(t.Context(), []byte(`{"op":"auth","success":true}`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject an unknown operation")
+	assert.ErrorIs(t, handle(t.Context(), []byte(`null`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject a null frame")
+	assert.ErrorIs(t, handle(t.Context(), []byte(`{"topic":"rfq.open.rfqs"}`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject an unknown topic")
+	assert.Error(t, handle(t.Context(), []byte(`{"topic":`)), "wsHandleRFQPublicData should reject malformed JSON")
+	assert.Error(t, handle(t.Context(), []byte(`{"op":["subscribe"]}`)), "wsHandleRFQPublicData should reject a malformed reply")
+}
+
+// rfqPublicFixtureFrames returns the frames testdata/wsRFQPublic.jsonl decodes to
+func rfqPublicFixtureFrames() []any {
+	return []any{
 		&WebsocketRFQPublicTradeUpdate{
 			ID:           "rfq_public_trades_1791008130310",
 			Topic:        "rfq.open.public.trades",
@@ -284,21 +479,6 @@ func TestWebsocketHandleRFQPublicData(t *testing.T) {
 			},
 		},
 	}
-	assert.Equal(t, exp, relayedFrames(ex), "wsHandleRFQPublicData should relay every frame")
-
-	ch, err := conn.match.Set("100", 1)
-	require.NoError(t, err, "match.Set must not error")
-	reply := []byte(`{"req_id":"100","success":true,"ret_msg":"","op":"subscribe","conn_id":"dat23sjnufgc73fclss0-1m5nqb"}`)
-	require.NoError(t, handle(t.Context(), reply), "wsHandleRFQPublicData must route a subscription reply")
-	require.Len(t, ch, 1, "wsHandleRFQPublicData must deliver the reply to its request")
-	assert.Equal(t, reply, <-ch, "wsHandleRFQPublicData should deliver the reply to its request")
-	assert.NoError(t, handle(t.Context(), []byte(`{"req_id":"ping1","op":"pong","args":["1791534244031"],"conn_id":"dat23sjnufgc73fclss0-1m5nqb"}`)), "wsHandleRFQPublicData should ignore a pong")
-	assert.ErrorIs(t, handle(t.Context(), []byte(`{"req_id":"101","success":true,"op":"unsubscribe"}`)), websocket.ErrSignatureNotMatched, "wsHandleRFQPublicData should reject a reply no request awaits")
-	assert.ErrorIs(t, handle(t.Context(), []byte(`{"op":"auth","success":true}`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject an unknown operation")
-	assert.ErrorIs(t, handle(t.Context(), []byte(`null`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject a null frame")
-	assert.ErrorIs(t, handle(t.Context(), []byte(`{"topic":"rfq.open.rfqs"}`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject an unknown topic")
-	assert.Error(t, handle(t.Context(), []byte(`{"topic":`)), "wsHandleRFQPublicData should reject malformed JSON")
-	assert.Error(t, handle(t.Context(), []byte(`{"op":["subscribe"]}`)), "wsHandleRFQPublicData should reject a malformed reply")
 }
 
 func TestWebsocketHandleRFQPrivateData(t *testing.T) {

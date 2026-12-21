@@ -155,16 +155,153 @@ func TestWebsocketHandleAdvancedEarnData(t *testing.T) {
 	}
 }
 
+var cancelledContextCases = []struct {
+	name    string
+	enabled bool
+}{
+	{name: "cancelled context"},
+	{name: "cancelled context with an enabled subscription", enabled: true},
+}
+
+func TestAdvancedEarnSubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := advancedEarnStream(t, AdvancedEarnDualAssetsOffersChannel)
+		doubleWin := &subscription.Subscription{Enabled: true, Channel: AdvancedEarnDoubleWinOffersChannel}
+		err := ex.AdvancedEarnSubscribe(t.Context(), conn, subscription.List{
+			{Enabled: true, Channel: "earn.sharkfin.offers"},
+			doubleWin,
+		})
+		require.ErrorIs(t, err, errAdvancedEarnSubscriptionRejected, "AdvancedEarnSubscribe must report a rejected topic")
+		assert.ErrorContains(t, err, "subscribe earn.sharkfin.offers", "AdvancedEarnSubscribe should name the rejected topic")
+		assert.ElementsMatch(t, []string{AdvancedEarnDualAssetsOffersChannel, AdvancedEarnDoubleWinOffersChannel}, advancedEarnSubscriptionChannels(ex.Websocket.GetSubscriptions()), "AdvancedEarnSubscribe should still subscribe to the topics after a rejected one")
+		assert.Equal(t, subscription.SubscribedState, doubleWin.State(), "AdvancedEarnSubscribe should mark an accepted topic subscribed")
+		timeout := time.After(time.Minute)
+		for {
+			select {
+			case payload := <-ex.Websocket.DataHandler.C:
+				switch data := payload.Data.(type) {
+				case []DoubleWinOffer:
+					assert.NotEmpty(t, data, "the stream should relay the offers of a topic AdvancedEarnSubscribe subscribed to")
+					return
+				case error:
+					require.NoError(t, data, "the stream must not relay errors")
+				}
+			case <-timeout:
+				require.FailNow(t, "the stream must relay the offers of a topic AdvancedEarnSubscribe subscribed to within a minute")
+			}
+		}
+	})
+
+	t.Run("rejected topic", func(t *testing.T) {
+		t.Parallel()
+		ex := newAdvancedEarnTestExchange(t)
+		conn := &FixtureConnection{reply: advancedEarnReply}
+		sharkFin := &subscription.Subscription{Channel: "earn.sharkfin.offers"}
+		dualAssets := &subscription.Subscription{Channel: AdvancedEarnDualAssetsOffersChannel}
+		err := ex.AdvancedEarnSubscribe(t.Context(), conn, subscription.List{sharkFin, dualAssets})
+		require.ErrorIs(t, err, errAdvancedEarnSubscriptionRejected, "AdvancedEarnSubscribe must report a rejected topic")
+		assert.ErrorContains(t, err, "subscribe earn.sharkfin.offers", "AdvancedEarnSubscribe should name the rejected topic")
+		assert.Equal(t, [][]string{{"earn.sharkfin.offers"}, {AdvancedEarnDualAssetsOffersChannel}}, advancedEarnRequestTopics(t, conn, "subscribe"), "AdvancedEarnSubscribe should send each topic in a subscribe request of its own")
+		assert.Nil(t, ex.Websocket.GetSubscription(sharkFin), "AdvancedEarnSubscribe should not store a subscription whose topic the stream rejected")
+		assert.Same(t, dualAssets, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnSubscribe should still subscribe to the topics after a rejected one")
+		assert.Equal(t, subscription.SubscribedState, dualAssets.State(), "AdvancedEarnSubscribe should mark an accepted topic subscribed")
+	})
+
+	t.Run("list with spare capacity", func(t *testing.T) {
+		t.Parallel()
+		ex := newAdvancedEarnTestExchange(t)
+		conn := &FixtureConnection{reply: advancedEarnReply}
+		dualAssets := &subscription.Subscription{Channel: AdvancedEarnDualAssetsOffersChannel}
+		doubleWin := &subscription.Subscription{Channel: AdvancedEarnDoubleWinOffersChannel}
+		require.NoError(t, ex.AdvancedEarnSubscribe(t.Context(), conn, subscription.List{dualAssets, doubleWin}[:1]), "AdvancedEarnSubscribe must not error")
+		assert.Equal(t, [][]string{{AdvancedEarnDualAssetsOffersChannel}}, advancedEarnRequestTopics(t, conn, "subscribe"), "AdvancedEarnSubscribe should send only the topics in its list")
+		assert.Same(t, dualAssets, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnSubscribe should subscribe to the topic in its list")
+		assert.Nil(t, ex.Websocket.GetSubscription(doubleWin), "AdvancedEarnSubscribe should not subscribe to a topic past the end of its list")
+	})
+
+	for _, tc := range cancelledContextCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAdvancedEarnTestExchange(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			dualAssets := &subscription.Subscription{Enabled: tc.enabled, Channel: AdvancedEarnDualAssetsOffersChannel}
+			err := ex.AdvancedEarnSubscribe(ctx, &contextConnection{FixtureConnection: &FixtureConnection{reply: advancedEarnReply}}, subscription.List{dualAssets})
+			require.ErrorIs(t, err, context.Canceled, "AdvancedEarnSubscribe must send its requests with the context it is given")
+			assert.Nil(t, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnSubscribe should not store a subscription whose request its context ended")
+		})
+	}
+}
+
+func TestAdvancedEarnUnsubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := advancedEarnStream(t, advancedEarnChannels...)
+		subs := ex.Websocket.GetSubscriptions()
+		require.Len(t, subs, len(advancedEarnChannels), "Connect must subscribe to every configured channel")
+		i := slices.IndexFunc(subs, func(s *subscription.Subscription) bool { return s.Channel == AdvancedEarnDoubleWinOffersChannel })
+		require.NotEqual(t, -1, i, "Connect must subscribe to the double win offers")
+		kept := subs[i]
+		leaving := slices.Delete(slices.Clone(subs), i, i+1)
+		require.NoError(t, ex.AdvancedEarnUnsubscribe(t.Context(), conn, leaving), "AdvancedEarnUnsubscribe must not error")
+		assert.Equal(t, subscription.List{kept}, ex.Websocket.GetSubscriptions(), "AdvancedEarnUnsubscribe should remove only the subscriptions it unsubscribes")
+		for _, s := range leaving {
+			assert.Equalf(t, subscription.UnsubscribedState, s.State(), "AdvancedEarnUnsubscribe should mark %s unsubscribed", s.Channel)
+		}
+		require.NoError(t, ex.AdvancedEarnUnsubscribe(t.Context(), conn, subscription.List{kept}), "AdvancedEarnUnsubscribe must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "AdvancedEarnUnsubscribe should remove every subscription")
+	})
+
+	t.Run("rejected topic", func(t *testing.T) {
+		t.Parallel()
+		ex := newAdvancedEarnTestExchange(t)
+		conn := &FixtureConnection{reply: advancedEarnReply}
+		sharkFin := &subscription.Subscription{Channel: "earn.sharkfin.offers"}
+		dualAssets := &subscription.Subscription{Channel: AdvancedEarnDualAssetsOffersChannel}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sharkFin, dualAssets), "AddSuccessfulSubscriptions must not error")
+		err := ex.AdvancedEarnUnsubscribe(t.Context(), conn, subscription.List{sharkFin, dualAssets})
+		require.ErrorIs(t, err, errAdvancedEarnSubscriptionRejected, "AdvancedEarnUnsubscribe must report a rejected topic")
+		assert.ErrorContains(t, err, "unsubscribe earn.sharkfin.offers", "AdvancedEarnUnsubscribe should name the rejected topic")
+		assert.Equal(t, [][]string{{"earn.sharkfin.offers"}, {AdvancedEarnDualAssetsOffersChannel}}, advancedEarnRequestTopics(t, conn, "unsubscribe"), "AdvancedEarnUnsubscribe should send each topic in an unsubscribe request of its own")
+		assert.Same(t, sharkFin, ex.Websocket.GetSubscription(sharkFin), "AdvancedEarnUnsubscribe should keep a subscription whose topic the stream rejected")
+		assert.Nil(t, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnUnsubscribe should still unsubscribe the topics after a rejected one")
+	})
+
+	t.Run("list with spare capacity", func(t *testing.T) {
+		t.Parallel()
+		ex := newAdvancedEarnTestExchange(t)
+		conn := &FixtureConnection{reply: advancedEarnReply}
+		dualAssets := &subscription.Subscription{Channel: AdvancedEarnDualAssetsOffersChannel}
+		doubleWin := &subscription.Subscription{Channel: AdvancedEarnDoubleWinOffersChannel}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, dualAssets, doubleWin), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.AdvancedEarnUnsubscribe(t.Context(), conn, subscription.List{dualAssets, doubleWin}[:1]), "AdvancedEarnUnsubscribe must not error")
+		assert.Equal(t, [][]string{{AdvancedEarnDualAssetsOffersChannel}}, advancedEarnRequestTopics(t, conn, "unsubscribe"), "AdvancedEarnUnsubscribe should send only the topics in its list")
+		assert.Nil(t, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnUnsubscribe should remove the subscription in its list")
+		assert.Same(t, doubleWin, ex.Websocket.GetSubscription(doubleWin), "AdvancedEarnUnsubscribe should keep a subscription past the end of its list")
+	})
+
+	for _, tc := range cancelledContextCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAdvancedEarnTestExchange(t)
+			conn := &contextConnection{FixtureConnection: &FixtureConnection{reply: advancedEarnReply}}
+			dualAssets := &subscription.Subscription{Enabled: tc.enabled, Channel: AdvancedEarnDualAssetsOffersChannel}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, dualAssets), "AddSuccessfulSubscriptions must not error")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := ex.AdvancedEarnUnsubscribe(ctx, conn, subscription.List{dualAssets})
+			require.ErrorIs(t, err, context.Canceled, "AdvancedEarnUnsubscribe must send its requests with the context it is given")
+			assert.Same(t, dualAssets, ex.Websocket.GetSubscription(dualAssets), "AdvancedEarnUnsubscribe should keep a subscription whose request its context ended")
+		})
+	}
+}
+
 func TestAdvancedEarnOffersStream(t *testing.T) {
 	t.Parallel()
-	url := mainnetStreamOrigin + advancedEarnPath
-	if mockTests {
-		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, advancedEarnMockStream))
-		server.Start()
-		url = "ws" + strings.TrimPrefix(server.URL, "http")
-	}
-	ex := newAdvancedEarnStreamInstance(t, url, advancedEarnChannels...)
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	ex, conn := advancedEarnStream(t, advancedEarnChannels...)
 	subs := ex.Websocket.GetSubscriptions()
 	assert.ElementsMatch(t, advancedEarnChannels, advancedEarnSubscriptionChannels(subs), "Connect should subscribe to every configured Advanced Earn channel")
 	for _, s := range subs {
@@ -180,12 +317,10 @@ func TestAdvancedEarnOffersStream(t *testing.T) {
 		}
 	}
 
-	conn, err := ex.Websocket.GetConnection(AdvancedEarnOffersConnection)
-	require.NoError(t, err, "GetConnection must not error")
 	require.NoError(t, ex.AdvancedEarnUnsubscribe(t.Context(), conn, subs), "AdvancedEarnUnsubscribe must not error")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "AdvancedEarnUnsubscribe should remove every subscription")
 
-	err = ex.AdvancedEarnSubscribe(t.Context(), conn, subscription.List{
+	err := ex.AdvancedEarnSubscribe(t.Context(), conn, subscription.List{
 		{Enabled: true, Channel: "earn.sharkfin.offers"},
 		{Enabled: true, Channel: AdvancedEarnDoubleWinOffersChannel},
 	})
@@ -319,6 +454,23 @@ func newAdvancedEarnStreamInstance(t *testing.T, url string, channels ...string)
 		subs[i] = &subscription.Subscription{Enabled: true, Channel: c}
 	}
 	return newStreamInstance(t, func(ex *Exchange) *websocket.ConnectionSetup { return ex.AdvancedEarnConnectionSetup(ex.Config, url) }, subs)
+}
+
+// advancedEarnStream returns an exchange connected to the Advanced Earn offers stream, which a mock serves unless live
+// tests run, with channels subscribed, and its connection
+func advancedEarnStream(t *testing.T, channels ...string) (*Exchange, websocket.Connection) {
+	t.Helper()
+	url := mainnetStreamOrigin + advancedEarnPath
+	if mockTests {
+		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, advancedEarnMockStream))
+		server.Start()
+		url = "ws" + strings.TrimPrefix(server.URL, "http")
+	}
+	ex := newAdvancedEarnStreamInstance(t, url, channels...)
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(AdvancedEarnOffersConnection)
+	require.NoError(t, err, "GetConnection must not error")
+	return ex, conn
 }
 
 // advancedEarnMockStream answers like the fp stream: a topic it does not know is rejected with Params Error, a pong

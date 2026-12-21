@@ -802,21 +802,52 @@ func TestRestResponseAPIError(t *testing.T) {
 	}
 }
 
-func TestAPIError(t *testing.T) {
+func TestAPIErrorError(t *testing.T) {
 	t.Parallel()
-	err := &APIError{Code: 110001, Message: "Order does not exist", ExtendedInfo: json.RawMessage(`{"list":[{"code":110001,"msg":"Order does not exist"}]}`)}
-	assert.Equal(t, `bybit API error: order not found: code 110001 msg Order does not exist retExtInfo {"list":[{"code":110001,"msg":"Order does not exist"}]}`, err.Error(), "Error should include the mapped error, code, message and details")
-	assert.ErrorIs(t, err, order.ErrOrderNotFound, "a mapped code should unwrap to its package error")
-	assert.ErrorIs(t, err, errAPIResponse, "every APIError should unwrap to errAPIResponse")
-
-	err = &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{}`)}
-	assert.Equal(t, "bybit API error: code 10001 msg params error", err.Error(), "Error should leave out empty details")
-	assert.Equal(t, []error{errAPIResponse}, err.Unwrap(), "an unmapped code should unwrap to errAPIResponse only")
-	for _, empty := range []string{`""`, "null", ""} {
-		t.Run(strconv.Quote(empty), func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    *APIError
+		expect string
+	}{
+		{name: "mapped code", err: &APIError{Code: 110001, Message: "Order does not exist", ExtendedInfo: json.RawMessage(`{"list":[{"code":110001,"msg":"Order does not exist"}]}`)}, expect: `bybit API error: order not found: code 110001 msg Order does not exist retExtInfo {"list":[{"code":110001,"msg":"Order does not exist"}]}`},
+		{name: "unmapped code with details", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{"list":[{"code":10001,"msg":"params error"}]}`)}, expect: `bybit API error: code 10001 msg params error retExtInfo {"list":[{"code":10001,"msg":"params error"}]}`},
+		{name: "empty details", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{}`)}, expect: "bybit API error: code 10001 msg params error"},
+		{name: "details sent as an empty string", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`""`)}, expect: "bybit API error: code 10001 msg params error"},
+		{name: "details sent as null", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage("null")}, expect: "bybit API error: code 10001 msg params error"},
+		{name: "no details", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage("")}, expect: "bybit API error: code 10001 msg params error"},
+		{name: "details of one character", err: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage("0")}, expect: "bybit API error: code 10001 msg params error retExtInfo 0"},
+		{name: "a result without details", err: &APIError{Code: 3400045, Message: "Set margin mode failed", Result: json.RawMessage(`{"reasons":[{"reasonCode":"3400000","reasonMsg":"Equity needs to be equal to or greater than 1000 USDC"}]}`)}, expect: "bybit API error: code 3400045 msg Set margin mode failed"},
+		{name: "negative code", err: &APIError{Code: -1, Message: "params error"}, expect: "bybit API error: code -1 msg params error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(empty)}
-			assert.Equalf(t, "bybit API error: code 10001 msg params error", err.Error(), "Error should leave out details sent as %q", empty)
+			assert.Equal(t, tc.expect, tc.err.Error(), "Error should name any mapped error, the code and message, and any details")
+		})
+	}
+}
+
+func TestAPIErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	t.Run("mapped code", func(t *testing.T) {
+		t.Parallel()
+		err := &APIError{Code: 110001, Message: "Order does not exist", ExtendedInfo: json.RawMessage(`{"list":[{"code":110001,"msg":"Order does not exist"}]}`)}
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "a mapped code should unwrap to its package error")
+		assert.ErrorIs(t, err, errAPIResponse, "every APIError should unwrap to errAPIResponse")
+	})
+
+	t.Run("unmapped code", func(t *testing.T) {
+		t.Parallel()
+		err := &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{}`)}
+		assert.Equal(t, []error{errAPIResponse}, err.Unwrap(), "an unmapped code should unwrap to errAPIResponse only")
+		assert.NotErrorIs(t, err, order.ErrOrderNotFound, "an unmapped code should not unwrap to a package error")
+	})
+
+	mapped := map[int64]error{110001: order.ErrOrderNotFound, 170213: order.ErrOrderNotFound, 170121: currency.ErrPairNotFound}
+	require.Len(t, errorCodeToErrorMap, len(mapped), "every mapped code must have its package error listed here")
+	for code, exp := range mapped {
+		t.Run(strconv.FormatInt(code, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, []error{errAPIResponse, exp}, (&APIError{Code: code}).Unwrap(), "Unwrap should return errAPIResponse and the package error for the code")
 		})
 	}
 }

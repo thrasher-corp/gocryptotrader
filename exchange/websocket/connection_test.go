@@ -2,13 +2,17 @@ package websocket
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -17,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 func TestMatchReturnResponses(t *testing.T) {
@@ -159,6 +164,121 @@ func TestSendTimeStamper(t *testing.T) {
 		assert.WithinDuration(t, sent[2].Add(wait), sent[3], time.Millisecond, "SendJSONMessage should send a payload stamped once its rate limit wait is over")
 		assert.Equal(t, &sendTimedRequest{RequestID: 2}, second, "SendMessageReturnResponse should leave the payload it was given unchanged")
 		assert.Equal(t, &sendTimedRequest{RequestID: 3}, third, "SendJSONMessage should leave the payload it was given unchanged")
+	})
+}
+
+func TestConnectionWriteMessage(t *testing.T) {
+	// Not parallel: the verbose cases set the process-wide log config and log hook
+	type frame struct {
+		messageType int
+		data        []byte
+	}
+	frames := make(chan frame, 1)
+	stopped, handled := make(chan struct{}), make(chan struct{})
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handled)
+		c, err := new(gws.Upgrader).Upgrade(w, r, nil)
+		if !assert.NoError(t, err, "Upgrade should not error") {
+			return
+		}
+		defer c.Close()
+		for {
+			messageType, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- frame{messageType, data}:
+			case <-stopped:
+				return
+			}
+		}
+	}))
+	// The server does not wait for a handler whose connection it upgraded, so one waiting on a frame nothing receives
+	// would outlive the test
+	t.Cleanup(func() { close(stopped) })
+	streamURL := "ws" + mock.URL[len("http"):] + "/ws"
+	exchangeName := t.Name()
+	wc := &connection{ExchangeName: exchangeName, URL: streamURL + "?listenKey=placeholder", Match: NewMatch()}
+	require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	t.Cleanup(func() {
+		if wc.IsConnected() {
+			assert.NoError(t, wc.Shutdown(), "Shutdown should not error")
+		}
+	})
+	received := func(t *testing.T) frame {
+		t.Helper()
+		select {
+		case f := <-frames:
+			return f
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the server must receive the message written")
+			return frame{}
+		}
+	}
+
+	type logEntry struct{ header, subLogger, message string }
+	var logMu sync.Mutex
+	var logged []logEntry
+	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
+	log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
+		logMu.Lock()
+		logged = append(logged, logEntry{header, subLogger, fmt.Sprint(a...)})
+		logMu.Unlock()
+		return true
+	})
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+	})
+	logs := func() []logEntry {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return slices.Clone(logged)
+	}
+
+	for _, tc := range []struct {
+		name           string
+		messageType    int
+		data           []byte
+		verbose        bool
+		verboseRequest bool
+	}{
+		{name: "text", messageType: gws.TextMessage, data: []byte(`{"op":"ping"}`)},
+		{name: "binary", messageType: gws.BinaryMessage, data: []byte{0x00, 0xff, 0x10}},
+		{name: "verbose connection", messageType: gws.TextMessage, data: []byte(`{"op":"subscribe"}`), verbose: true},
+		{name: "verbose request", messageType: gws.TextMessage, data: []byte(`{"op":"unsubscribe"}`), verboseRequest: true},
+	} {
+		// The cases share the connection and the log, so they run in order
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(logs())
+			wc.Verbose = tc.verbose
+			ctx := t.Context()
+			if tc.verboseRequest {
+				ctx = request.WithVerbose(ctx)
+			}
+			want := frame{tc.messageType, slices.Clone(tc.data)}
+			require.NoError(t, wc.writeMessage(ctx, tc.messageType, tc.data), "writeMessage must not error")
+			assert.Equal(t, want, received(t), "writeMessage should write the message as given")
+			written := logs()[before:]
+			if tc.verbose || tc.verboseRequest {
+				assert.Equal(t, []logEntry{{"[DEBUG]", "WEBSOCKET", exchangeName + " " + streamURL + ": Sending message: " + string(want.data)}}, written, "writeMessage should log a verbose write's message as text to the websocket logger, naming the connection's URL without its query")
+			} else {
+				assert.Empty(t, written, "writeMessage should not log a write that is not verbose")
+			}
+		})
+	}
+
+	t.Run("closed connection", func(t *testing.T) {
+		require.NoError(t, wc.Shutdown(), "Shutdown must not error")
+		assert.Error(t, wc.writeMessage(t.Context(), gws.TextMessage, []byte(`{"op":"ping"}`)), "writeMessage should return the error of a write to a closed connection")
+		select {
+		case <-handled:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the server must stop reading once the connection closes")
+		}
+		assert.Empty(t, frames, "writeMessage should write each message once")
 	})
 }
 

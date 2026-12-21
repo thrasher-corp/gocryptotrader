@@ -44,6 +44,30 @@ func TestWithWeight(t *testing.T) {
 	assert.False(t, ok, "a weight belongs to one request, so a frozen context should not carry it")
 }
 
+func TestWeightFromContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		ctx    func(context.Context) context.Context
+		weight Weight
+		ok     bool
+	}{
+		{name: "no weight", ctx: func(ctx context.Context) context.Context { return ctx }},
+		{name: "weighted", ctx: func(ctx context.Context) context.Context { return WithWeight(ctx, 3) }, weight: 3, ok: true},
+		{name: "weighted zero", ctx: func(ctx context.Context) context.Context { return WithWeight(ctx, 0) }, ok: true},
+		{name: "derived from a weighted context", ctx: func(ctx context.Context) context.Context { return context.WithoutCancel(WithWeight(ctx, 3)) }, weight: 3, ok: true},
+		{name: "weighted again", ctx: func(ctx context.Context) context.Context { return WithWeight(WithWeight(ctx, 3), 7) }, weight: 7, ok: true},
+		{name: "another type under the weight key", ctx: func(ctx context.Context) context.Context { return context.WithValue(ctx, weightKey{}, 3) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			weight, ok := weightFromContext(tc.ctx(t.Context()))
+			assert.Equal(t, tc.ok, ok, "weightFromContext should report whether the context carries a weight")
+			assert.Equal(t, tc.weight, weight, "weightFromContext should return the weight the context carries")
+		})
+	}
+}
+
 func TestNewRateLimitBarrierContexts(t *testing.T) {
 	t.Parallel()
 

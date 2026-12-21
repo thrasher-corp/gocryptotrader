@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -1819,30 +1820,50 @@ func TestGetP2PChatMessageList(t *testing.T) {
 	assert.NotNil(t, result.Messages, "GetP2PChatMessageList should return messages")
 }
 
-func TestP2PChatMessageContent(t *testing.T) {
+func TestP2PChatMessageMessageContent(t *testing.T) {
 	t.Parallel()
-	m := &P2PChatMessage{
-		ID:      preciseNumber(t, "1920001234567889"),
-		Message: `{"content":"/fiat/p2p/oss/showObj/otc/9001/payment-proof.png","msgCode":"1","msgType":"2","fileName":"payment-proof.png","size":"102400"}`,
-	}
-	content, err := m.MessageContent()
-	require.NoError(t, err, "MessageContent must not error")
-	exp := &P2PChatMessageContent{
-		Content:     "/fiat/p2p/oss/showObj/otc/9001/payment-proof.png",
-		MessageCode: "1",
-		MessageType: "2",
-		FileName:    "payment-proof.png",
-		Size:        102400,
-	}
-	assert.Equal(t, exp, content, "MessageContent should decode every field")
+	t.Run("content", func(t *testing.T) {
+		t.Parallel()
+		m := &P2PChatMessage{
+			ID:      preciseNumber(t, "1920001234567889"),
+			Message: `{"content":"/fiat/p2p/oss/showObj/otc/9001/payment-proof.png","msgCode":"1","msgType":"2","fileName":"payment-proof.png","size":"102400"}`,
+		}
+		content, err := m.MessageContent()
+		require.NoError(t, err, "MessageContent must not error")
+		exp := &P2PChatMessageContent{
+			Content:     "/fiat/p2p/oss/showObj/otc/9001/payment-proof.png",
+			MessageCode: "1",
+			MessageType: "2",
+			FileName:    "payment-proof.png",
+			Size:        102400,
+		}
+		assert.Equal(t, exp, content, "MessageContent should decode every field")
+	})
 
-	m.Message = "null"
-	_, err = m.MessageContent()
-	assert.ErrorIs(t, err, common.ErrNoResponse, "MessageContent should reject a message without content")
-
-	m.Message = "Hello"
-	_, err = m.MessageContent()
-	assert.Error(t, err, "MessageContent should reject a message that is not JSON")
+	for _, tc := range []struct {
+		name    string
+		message string
+		err     error
+	}{
+		{name: "no content", message: "null", err: common.ErrNoResponse},
+		{name: "not JSON", message: "Hello"},
+		{name: "a field that does not decode", message: `{"content":"/fiat/p2p/oss/showObj/otc/9001/payment-proof.png","size":"large"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &P2PChatMessage{ID: preciseNumber(t, "1920001234567889"), Message: tc.message}
+			content, err := m.MessageContent()
+			require.Error(t, err, "MessageContent must reject the message")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "MessageContent should reject a message without content")
+			} else {
+				var decoded *P2PChatMessageContent
+				assert.Equal(t, json.Unmarshal([]byte(tc.message), &decoded), errors.Unwrap(err), "MessageContent should wrap the error decoding the message")
+			}
+			assert.ErrorContains(t, err, "P2P chat message 1920001234567889", "MessageContent should name the message")
+			assert.Nil(t, content, "MessageContent should return no content with an error")
+		})
+	}
 }
 
 func TestP2PFieldsDecodeEitherForm(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -1417,7 +1416,7 @@ func TestGetAirdropDailyPNLRecords(t *testing.T) {
 	assert.NoError(t, err, "GetAirdropDailyPNLRecords should not error for the next page")
 }
 
-func TestEarnYieldHistoryResponseUnmarshal(t *testing.T) {
+func TestEarnYieldHistoryResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	exp := EarnYieldHistoryResponse{
 		NextPageCursor: "eyJpZCI6MTAwMjA5N30=",
@@ -1442,22 +1441,39 @@ func TestEarnYieldHistoryResponseUnmarshal(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			var result EarnYieldHistoryResponse
-			require.NoErrorf(t, json.Unmarshal([]byte(`{"`+key+`":[`+row+`],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`), &result), "Unmarshal must not error for %s", key)
-			assert.Equalf(t, exp, result, "EarnYieldHistoryResponse should decode the yields from %s", key)
+			require.NoErrorf(t, result.UnmarshalJSON([]byte(`{"`+key+`":[`+row+`],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`)), "UnmarshalJSON must not error for %s", key)
+			assert.Equalf(t, exp, result, "UnmarshalJSON should decode the yields from %s", key)
+		})
+		t.Run(key+" on the last page", func(t *testing.T) {
+			t.Parallel()
+			var result EarnYieldHistoryResponse
+			require.NoErrorf(t, result.UnmarshalJSON([]byte(`{"`+key+`":[`+row+`],"nextPageCursor":""}`)), "UnmarshalJSON must not error for %s", key)
+			assert.Equalf(t, EarnYieldHistoryResponse{Yield: exp.Yield}, result, "UnmarshalJSON should decode the yields from %s without a cursor", key)
 		})
 	}
-	// An empty yield is still the response's yields, whatever list holds
-	var emptyYield EarnYieldHistoryResponse
-	require.NoError(t, json.Unmarshal([]byte(`{"yield":[],"list":[`+row+`]}`), &emptyYield), "Unmarshal must not error for an empty yield")
-	assert.Empty(t, emptyYield.Yield, "EarnYieldHistoryResponse should take an empty yield over list")
-	// Yields under yield win over yields under list, and a response decoded into a used one replaces its yields
-	reused := EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}
-	require.NoError(t, json.Unmarshal([]byte(`{"yield":[`+row+`],"list":[{"id":"other"}],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`), &reused), "Unmarshal must not error for both keys")
-	assert.Equal(t, exp, reused, "EarnYieldHistoryResponse should take the yields under yield when both keys are sent")
-	reused.Yield = []EarnYield{{ID: "old"}}
-	require.NoError(t, json.Unmarshal([]byte(`{"list":[`+row+`],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`), &reused), "Unmarshal must not error for a used response")
-	assert.Equal(t, exp, reused, "EarnYieldHistoryResponse should replace a used response's yields with those under list")
-	require.NoError(t, json.Unmarshal([]byte(`{"nextPageCursor":""}`), &reused), "Unmarshal must not error without either key")
-	assert.Equal(t, exp.Yield, reused.Yield, "EarnYieldHistoryResponse should keep its yields when the response sends neither key")
-	assert.Error(t, json.Unmarshal([]byte(`{"list":"bad"}`), &reused), "Unmarshal should reject yields that are not a list")
+	for _, tc := range []struct {
+		name   string
+		used   EarnYieldHistoryResponse
+		data   string
+		expect EarnYieldHistoryResponse
+	}{
+		// An empty yield is still the response's yields, whatever list holds
+		{name: "empty yield and a list", data: `{"yield":[],"list":[` + row + `]}`, expect: EarnYieldHistoryResponse{Yield: []EarnYield{}}},
+		{name: "yield and list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"yield":[` + row + `],"list":[{"id":"other"}],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`, expect: exp},
+		{name: "list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"list":[` + row + `],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`, expect: exp},
+		{name: "empty list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"list":[],"nextPageCursor":""}`, expect: EarnYieldHistoryResponse{Yield: []EarnYield{}}},
+		{name: "neither key into a used response", used: exp, data: `{"nextPageCursor":""}`, expect: EarnYieldHistoryResponse{Yield: exp.Yield}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := tc.used
+			require.NoError(t, result.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.expect, result, "UnmarshalJSON should take the yields under yield, else those under list, and keep its own without either")
+		})
+	}
+	t.Run("yields that are not a list into a used response", func(t *testing.T) {
+		t.Parallel()
+		result := EarnYieldHistoryResponse{Yield: exp.Yield}
+		assert.Error(t, result.UnmarshalJSON([]byte(`{"list":"bad"}`)), "UnmarshalJSON should reject yields that are not a list")
+	})
 }

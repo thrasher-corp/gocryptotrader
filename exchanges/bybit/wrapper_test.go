@@ -8167,6 +8167,30 @@ func assertOptionsInstrumentQueries(t *testing.T, queries []url.Values, caller s
 	assert.ElementsMatch(t, baseCoins, requestedBaseCoins, caller+" should query every option base coin exactly once")
 }
 
+func TestOrderTypeFromString(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		orderType string
+		exp       order.Type
+		err       error
+	}{
+		{orderType: "Market", exp: order.Market},
+		{orderType: "Limit", exp: order.Limit},
+		{orderType: "UNKNOWN", exp: order.UnknownType},
+		{orderType: "Block trade Roll Back", exp: order.UnknownType},
+		{orderType: "Block trade-Limit", exp: order.Limit},
+		{orderType: "", exp: order.UnknownType, err: order.ErrUnrecognisedOrderType},
+		{orderType: "Block trade", exp: order.UnknownType, err: order.ErrUnrecognisedOrderType},
+	} {
+		t.Run(strconv.Quote(tc.orderType), func(t *testing.T) {
+			t.Parallel()
+			got, err := orderTypeFromString(tc.orderType)
+			assert.ErrorIsf(t, err, tc.err, "orderTypeFromString should return the expected error for order type %q", tc.orderType)
+			assert.Equalf(t, tc.exp, got, "orderTypeFromString should return the order type of %q", tc.orderType)
+		})
+	}
+}
+
 func TestQuoteSized(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
