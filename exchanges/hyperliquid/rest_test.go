@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -43,13 +44,16 @@ var (
 const (
 	// canManipulateRealOrders lets live tests change the account the credentials act for. They place and cancel orders
 	// that cannot fill (small limits far from the market, a reduce-only TWAP and a trailing stop that never activates),
-	// buy about $11 of BTC at market and sell it back, paying taker fees, cancel the test pair's open orders only when
-	// the account holds none of its own, clear any scheduled cancel, set the account's current leverage, margin and
-	// abstraction settings again, and move funds between its own balances and positions, outcome tokens and, 1000 quote
-	// tokens at a time, a HIP-3 backstop liquidator. Some actions last: 0.01 HYPE staked, 0.01 HYPE unstaked through the
-	// 7 day queue, 0.01 HYPE delegated to a validator for at least a day, a 1 hour API wallet for a discarded key, 0.0005
-	// USDC of request weight, and any unclaimed referral rewards claimed. Funds only reach other addresses and vaults, and
-	// gossip priority is only bid for, when the operator values above are set
+	// buy about $11 of BTC at market and sell it back, paying taker fees, ask to cancel the test pair's open orders after
+	// finding none, which would also cancel one placed meanwhile, clear any scheduled cancel, set the account's current
+	// leverage, margin and abstraction settings again, and move funds between its own balances and positions, outcome
+	// tokens and, 1000 quote tokens at a time, a HIP-3 backstop liquidator. Some actions last: 0.01 HYPE staked, 0.01 HYPE
+	// unstaked through the 7 day queue, 0.01 HYPE delegated to a validator for at least a day, a 1 hour API wallet for a
+	// discarded key, 0.0005 USDC of request weight, and any unclaimed referral rewards claimed. Funds only reach other
+	// addresses and vaults, and gossip priority is only bid for, when the operator values above are set. The amend and
+	// cancel tests name order IDs 1 and 2, client order IDs 0x00000000000000000000000000000001 and
+	// 0x00000000000000000000000000000002 and TWAP order ID 1, assumed unused, expecting Hyperliquid to refuse them, and
+	// could amend or cancel an order or TWAP order of the account's with one of those IDs
 	canManipulateRealOrders = false
 	// testPrivateKey is the Python SDK's public signing test key, which mock mode signs with; testAccountAddress is its
 	// account address
@@ -756,7 +760,6 @@ func TestGetUserRateLimit(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserRateLimit should return a request failure")
 }
 
-//nolint:tparallel // The cases run in order before the requests after them, which call GetOrderStatus too
 func TestGetOrderStatus(t *testing.T) {
 	t.Parallel()
 	// The requests after the loop, the next loop's among them, call GetOrderStatus too, so the cases run in order before them
@@ -783,14 +786,38 @@ func TestGetOrderStatus(t *testing.T) {
 		{User: testTraderAddress, ClientOrderID: testClientOrderID},
 	} {
 		t.Run("order "+cmp.Or(arg.ClientOrderID, strconv.FormatUint(arg.OrderID, 10)), func(t *testing.T) {
+			if !mockTests || e.HTTPRecording {
+				t.Skip("The recorded order exists only in the mock responses")
+			}
 			result, err := e.GetOrderStatus(t.Context(), arg)
 			require.NoErrorf(t, err, "GetOrderStatus must not error for %+v", arg)
-			if mockTests && !e.HTTPRecording {
-				exp := &OrderStatusResponse{Status: "order", Order: &HistoricalOrderResponse{Order: testOpenOrder(), Status: "open", StatusTimestamp: milli(1791275930650)}}
-				assert.Equalf(t, exp, result, "GetOrderStatus should decode the order for %+v", arg)
-			} else {
-				assert.Containsf(t, []string{"order", "unknownOid"}, result.Status, "GetOrderStatus should return a known status for %+v", arg)
+			exp := &OrderStatusResponse{Status: "order", Order: &HistoricalOrderResponse{Order: testOpenOrder(), Status: "open", StatusTimestamp: milli(1791275930650)}}
+			assert.Equalf(t, exp, result, "GetOrderStatus should decode the order for %+v", arg)
+		})
+	}
+	if !mockTests {
+		t.Run("an order of the account's", func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			// liveOrderID is the order ID of a recent limit order of the account the credentials act for, as orderStatus
+			// can report an older open order as unknown; please supply your own for live testing
+			liveOrderID := uint64(0)
+			if liveOrderID == 0 {
+				t.Skip("liveOrderID names no order of the account's to look up")
 			}
+			user, err := e.getWatchAddress(t.Context())
+			require.NoError(t, err, "getWatchAddress must not error")
+			result, err := e.GetOrderStatus(t.Context(), &OrderStatusRequest{User: user, OrderID: liveOrderID})
+			require.NoError(t, err, "GetOrderStatus must not error for the account's order")
+			assert.Equal(t, "order", result.Status, "GetOrderStatus should find the account's order")
+			require.NotNil(t, result.Order, "GetOrderStatus must return the account's order")
+			assert.Equal(t, liveOrderID, result.Order.Order.OrderID, "GetOrderStatus should return the order asked for")
+			assert.NotEmpty(t, result.Order.Order.Coin, "GetOrderStatus should return the order's market")
+			assert.NotEmpty(t, result.Order.Order.Side, "GetOrderStatus should return the order's side")
+			assert.Positive(t, result.Order.Order.LimitPrice.Float64(), "GetOrderStatus should return the order's limit price")
+			assert.Positive(t, result.Order.Order.OriginalSize.Float64(), "GetOrderStatus should return the order's size")
+			assert.False(t, result.Order.Order.Timestamp.Time().IsZero(), "GetOrderStatus should return the order's placement time")
+			assert.NotEmpty(t, result.Order.Status, "GetOrderStatus should return the order's status")
 		})
 	}
 

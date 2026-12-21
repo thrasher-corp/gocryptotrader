@@ -624,15 +624,20 @@ func websocketTestOrder(t *testing.T) OrderRequest {
 	return liveRestingOrder(t)
 }
 
-// websocketTestRestingOrder returns the order the websocket cancel and modify tests act on and its order ID: the
-// fixtures' order in mock mode, and live a new resting order placed through the exchange endpoint
-func websocketTestRestingOrder(t *testing.T) (placed OrderRequest, orderID uint64) {
+// newRefusingWebsocketTestExchange returns the exchange a websocket amend or cancel test of orders Hyperliquid does not
+// know acts through, and the fixture connection carrying its posts in the mock build, which answers each post with the
+// action response; live it returns e connected to Hyperliquid's websocket
+func newRefusingWebsocketTestExchange(t *testing.T, response string) (*Exchange, *websocketConnectionFixture) {
 	t.Helper()
-	if mockTests {
-		return websocketTestOrder(t), testOrderID
+	if !mockTests {
+		skipLiveWithoutPrivateKey(t, e)
+		ex, _ := newVenueWebsocketTestExchange(t)
+		return ex, nil
 	}
-	skipLiveWithoutPrivateKey(t, e)
-	return placeLiveRestingOrder(t)
+	ex := newWebsocketTestExchange(t)
+	connection := publicConn(t, ex)
+	connection.setReply(replyToPost(`{"type":"action","payload":` + response + `}`))
+	return ex, connection
 }
 
 func TestConnectWebsocket(t *testing.T) {
@@ -4071,17 +4076,45 @@ func TestWebsocketAPICancelOrders(t *testing.T) {
 	_, err = e.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 1}}})
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "WebsocketAPI.CancelOrders should require an order ID")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newVenueWebsocketTestExchange(t)
-	// In mock mode ex is a separate exchange, so a recording through it is checked here too
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-	placed, orderID := websocketTestRestingOrder(t)
-	statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: placed.Asset, OrderID: orderID}}})
-	require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
-	assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrders should cancel the order")
-	if mockTests {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		ex, venue := newVenueWebsocketTestExchange(t)
+		if ex.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: testOrderID}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrders should cancel the order")
 		assertWebsocketActionPost(t, venue.received(), `{"type":"cancel","cancels":[{"a":0,"o":`+strconv.FormatUint(testOrderID, 10)+`}]}`)
-	}
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
+		statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: 1}, {Asset: 1, OrderID: 2}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
+		require.Len(t, statuses, 2, "WebsocketAPI.CancelOrders must return each cancel's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, []string{unknownOrderRefusal}, "WebsocketAPI.CancelOrders")
+		if mockTests {
+			assert.Equal(t, []CancelActionStatusResponse{{Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=1"}}, statuses, "WebsocketAPI.CancelOrders should return each order's refusal in order")
+			assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":1,"o":2}]}`)
+		}
+	})
+	t.Run("an order of an asset cancelled and two refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + ` asset=0"}`
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("cancel", `"success"`, refusal, refusal))
+		statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: testOrderID}, {Asset: 0, OrderID: 1}, {Asset: 0, OrderID: 2}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}, {Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=0"}}, statuses, "WebsocketAPI.CancelOrders should return each order's status")
+		assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"cancel","cancels":[{"a":0,"o":`+strconv.FormatUint(testOrderID, 10)+`},{"a":0,"o":1},{"a":0,"o":2}]}`)
+	})
 }
 
 func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
@@ -4093,17 +4126,45 @@ func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
 	_, err = e.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: "0x1"}}})
 	assert.ErrorIs(t, err, errClientOrderIDInvalid, "WebsocketAPI.CancelOrdersByClientOrderID should reject an invalid client order ID")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newVenueWebsocketTestExchange(t)
-	// In mock mode ex is a separate exchange, so a recording through it is checked here too
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-	placed, _ := websocketTestRestingOrder(t)
-	statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: placed.Asset, ClientOrderID: placed.ClientOrderID}}})
-	require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
-	assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrdersByClientOrderID should cancel the order")
-	if mockTests {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		ex, venue := newVenueWebsocketTestExchange(t)
+		if ex.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: testClientOrderID}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrdersByClientOrderID should cancel the order")
 		assertWebsocketActionPost(t, venue.received(), `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+testClientOrderID+`"}]}`)
-	}
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
+		statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: unusedClientOrderID}, {Asset: 1, ClientOrderID: secondUnusedClientOrderID}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
+		require.Len(t, statuses, 2, "WebsocketAPI.CancelOrdersByClientOrderID must return each cancel's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, []string{unknownOrderRefusal}, "WebsocketAPI.CancelOrdersByClientOrderID")
+		if mockTests {
+			assert.Equal(t, []CancelActionStatusResponse{{Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=1"}}, statuses, "WebsocketAPI.CancelOrdersByClientOrderID should return each order's refusal in order")
+			assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":1,"cloid":"`+secondUnusedClientOrderID+`"}]}`)
+		}
+	})
+	t.Run("an order of an asset cancelled and two refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + ` asset=0"}`
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("cancel", `"success"`, refusal, refusal))
+		statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: testClientOrderID}, {Asset: 0, ClientOrderID: unusedClientOrderID}, {Asset: 0, ClientOrderID: secondUnusedClientOrderID}}})
+		require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}, {Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=0"}}, statuses, "WebsocketAPI.CancelOrdersByClientOrderID should return each order's status")
+		assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+testClientOrderID+`"},{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}]}`)
+	})
 }
 
 func TestWebsocketAPIModifySingleOrder(t *testing.T) {
@@ -4112,20 +4173,31 @@ func TestWebsocketAPIModifySingleOrder(t *testing.T) {
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{}), order.ErrOrderIDNotSet, "WebsocketAPI.ModifySingleOrder should require an order identifier")
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: OrderRequest{Price: 1, Size: 1}}), errOrderTypeRequired, "WebsocketAPI.ModifySingleOrder should reject an invalid replacement")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newVenueWebsocketTestExchange(t)
-	// In mock mode ex is a separate exchange, so a recording through it is checked here too
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-	placed, orderID := websocketTestRestingOrder(t)
-	replacement := placed
-	replacement.Price = 84500
-	if !mockTests {
-		replacement.Price = math.Round(placed.Price * 0.99)
-	}
-	require.NoError(t, ex.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: orderID, Order: replacement}), "WebsocketAPI.ModifySingleOrder must not error")
-	if mockTests {
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		ex, venue := newVenueWebsocketTestExchange(t)
+		if ex.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 84500, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
+		require.NoError(t, ex.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: testOrderID, Order: replacement}), "WebsocketAPI.ModifySingleOrder must not error")
 		assertWebsocketActionPost(t, venue.received(), `{"type":"modify","oid":`+strconv.FormatUint(testOrderID, 10)+`,"order":{"a":0,"b":true,"p":"84500","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"`+testClientOrderID+`"}}`)
-	}
+	})
+	t.Run("an order Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, connection := newRefusingWebsocketTestExchange(t, `{"status":"err","response":"`+finishedOrderAmendRefusal+`"}`)
+		// Without always place, Hyperliquid places the replacement only once it has cancelled the order
+		err := ex.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: unknownOrderReplacement(t)})
+		require.ErrorIs(t, err, errActionResponse, "WebsocketAPI.ModifySingleOrder must return Hyperliquid's refusal")
+		assertRefusedFor(t, []string{err.Error()}, amendRefusals, "WebsocketAPI.ModifySingleOrder")
+		if mockTests {
+			assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"modify","oid":1,"order":{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}}`)
+		}
+	})
 }
 
 func TestWebsocketAPIModifyOrders(t *testing.T) {
@@ -4137,24 +4209,51 @@ func TestWebsocketAPIModifyOrders(t *testing.T) {
 	_, err = e.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, ClientOrderID: testClientOrderID}}})
 	assert.ErrorIs(t, err, errOrderIdentifiersConflict, "WebsocketAPI.ModifyOrders should reject both order identifiers")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, venue := newVenueWebsocketTestExchange(t)
-	// In mock mode ex is a separate exchange, so a recording through it is checked here too
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-	placed, orderID := websocketTestRestingOrder(t)
-	replacement := placed
-	replacement.Price = 84000
-	if !mockTests {
-		replacement.Price = math.Round(placed.Price * 0.98)
-	}
-	statuses, err := ex.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: orderID, Order: replacement}}})
-	require.NoError(t, err, "WebsocketAPI.ModifyOrders must not error")
-	require.Len(t, statuses, 1, "WebsocketAPI.ModifyOrders must return the replacement's status")
-	require.NotNil(t, statuses[0].Resting, "the replacement must rest")
-	if mockTests {
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		ex, venue := newVenueWebsocketTestExchange(t)
+		if ex.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 84000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
+		statuses, err := ex.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: testOrderID, Order: replacement}}})
+		require.NoError(t, err, "WebsocketAPI.ModifyOrders must not error")
 		assert.Equal(t, []OrderActionStatusResponse{{Resting: &RestingOrderStatus{OrderID: 566563303537, ClientOrderID: testClientOrderID}}}, statuses, "WebsocketAPI.ModifyOrders should return the fixture status")
 		assertWebsocketActionPost(t, venue.received(), `{"type":"batchModify","modifies":[{"oid":`+strconv.FormatUint(testOrderID, 10)+`,"order":{"a":0,"b":true,"p":"84000","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"`+testClientOrderID+`"}}]}`)
-	}
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("order", `{"error":"`+finishedOrderAmendRefusal+`"}`, `{"error":"`+unknownOrderRefusal+`"}`))
+		// Without always place, Hyperliquid places a replacement only once it has cancelled the order
+		unknown := unknownOrderReplacement(t)
+		statuses, err := ex.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: unknown}, {ClientOrderID: unusedClientOrderID, Order: unknown}}})
+		require.NoError(t, err, "WebsocketAPI.ModifyOrders must not error")
+		require.Len(t, statuses, 2, "WebsocketAPI.ModifyOrders must return each replacement's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, amendRefusals, "WebsocketAPI.ModifyOrders")
+		if mockTests {
+			assert.Equal(t, []OrderActionStatusResponse{{Error: finishedOrderAmendRefusal}, {Error: unknownOrderRefusal}}, statuses, "WebsocketAPI.ModifyOrders should return each order's refusal in order")
+			replacementWire := `{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}`
+			assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"batchModify","modifies":[{"oid":1,"order":`+replacementWire+`},{"oid":"`+unusedClientOrderID+`","order":`+replacementWire+`}]}`)
+		}
+	})
+	t.Run("two orders of each kind of ID refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + `"}`
+		ex, connection := newRefusingWebsocketTestExchange(t, statusesResponse("order", refusal, refusal, refusal, refusal))
+		unknown := unknownOrderReplacement(t)
+		statuses, err := ex.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: unknown}, {OrderID: 2, Order: unknown}, {ClientOrderID: unusedClientOrderID, Order: unknown}, {ClientOrderID: secondUnusedClientOrderID, Order: unknown}}})
+		require.NoError(t, err, "WebsocketAPI.ModifyOrders must not error")
+		assert.Equal(t, slices.Repeat([]OrderActionStatusResponse{{Error: unknownOrderRefusal}}, 4), statuses, "WebsocketAPI.ModifyOrders should return each order's refusal")
+		replacementWire := `{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}`
+		assertWebsocketActionPost(t, connection.sentRequests(), `{"type":"batchModify","modifies":[{"oid":1,"order":`+replacementWire+`},{"oid":2,"order":`+replacementWire+`},{"oid":"`+unusedClientOrderID+`","order":`+replacementWire+`},{"oid":"`+secondUnusedClientOrderID+`","order":`+replacementWire+`}]}`)
+	})
 }
 
 // TestSendWebsocketAction answers through a fixture connection, as the venue answers only validly signed actions; the

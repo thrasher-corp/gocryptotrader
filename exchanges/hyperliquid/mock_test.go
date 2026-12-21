@@ -100,13 +100,13 @@ func newUserSignedTestExchange(t *testing.T) *Exchange {
 // TestActionTestsSendNoRequestsWhileRecording checks that the action tests send no HTTP request through the exchange
 // they act through while it records, and that the websocket trade tests send their mock websocket nothing, as a trade
 // signed with an authority their exchange has cached sends no HTTP request. The mock keys pass the credential check, so
-// only canManipulateRealOrders skips the actions. The user-signed tests' own exchange records first and the websocket
-// trade tests' own exchange last, while e does not, so a guard checking e instead fails the test. It runs serially, as
-// recording changes the exchanges the tests share
+// only canManipulateRealOrders skips the actions; the tests amending or cancelling given orders skip their requests
+// through that exchange whenever it records, so they are checked with canManipulateRealOrders set too, unlike
+// TestCancelAllOrders, which then reads the test pair's open orders through it and, finding none, calls
+// CancelAllOrders, which reads them again to cancel any found. The user-signed tests' own exchange records first and
+// the websocket trade tests' own exchange last, while e does not, so a guard checking e instead fails the test. It runs
+// serially, as recording changes the exchanges the tests share
 func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
-	if canManipulateRealOrders {
-		t.Skip("The action tests act while recording when canManipulateRealOrders is set")
-	}
 	destination, priorityIP, evmRecipient, vault := liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress
 	t.Cleanup(func() {
 		liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress = destination, priorityIP, evmRecipient, vault
@@ -114,6 +114,9 @@ func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
 	// Set, so that a test whose live path needs one of them cannot skip for want of it in place of its guard
 	liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress = testOtherAddress, "192.0.2.10", testOtherAddress, testVaultAddress
 	t.Run("user-signed exchange", func(t *testing.T) {
+		if canManipulateRealOrders {
+			t.Skip("The user-signed action tests act while recording when canManipulateRealOrders is set")
+		}
 		ex := newUserSignedTestExchange(t)
 		require.True(t, sharedtestvalues.AreAPICredentialsSet(ex), "The user-signed exchange must hold the mock keys")
 		recordingUserSignedExchange.Store(ex)
@@ -137,37 +140,42 @@ func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
 	})
 	t.Run("e", func(t *testing.T) {
 		require.True(t, sharedtestvalues.AreAPICredentialsSet(e), "e must hold the mock keys")
-		sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
-			"TestAgentSetUserAbstraction":        TestAgentSetUserAbstraction,
-			"TestBidGossipPriority":              TestBidGossipPriority,
-			"TestCancelAllOrders":                TestCancelAllOrders,
-			"TestCancelBatchOrders":              TestCancelBatchOrders,
-			"TestCancelOrder":                    TestCancelOrder,
-			"TestCancelOrders":                   TestCancelOrders,
-			"TestCancelOrdersByClientOrderID":    TestCancelOrdersByClientOrderID,
-			"TestCancelTWAPOrder":                TestCancelTWAPOrder,
-			"TestClaimRewards":                   TestClaimRewards,
-			"TestInvalidatePendingNonce":         TestInvalidatePendingNonce,
-			"TestMergeOutcome":                   TestMergeOutcome,
-			"TestMergeQuestion":                  TestMergeQuestion,
-			"TestModifyOrder":                    TestModifyOrder,
-			"TestModifyOrders":                   TestModifyOrders,
-			"TestModifySingleOrder":              TestModifySingleOrder,
-			"TestNegateOutcome":                  TestNegateOutcome,
-			"TestPlaceOrders":                    TestPlaceOrders,
-			"TestPlaceTWAPOrder":                 TestPlaceTWAPOrder,
-			"TestPlaceTrailingStopOrder":         TestPlaceTrailingStopOrder,
-			"TestReserveRequestWeight":           TestReserveRequestWeight,
-			"TestScheduleCancel":                 TestScheduleCancel,
-			"TestSetLeverage":                    TestSetLeverage,
-			"TestSplitOutcome":                   TestSplitOutcome,
-			"TestSubmitOrder":                    TestSubmitOrder,
-			"TestTopUpIsolatedOnlyMargin":        TestTopUpIsolatedOnlyMargin,
-			"TestTransferHIP3BackstopLiquidator": TestTransferHIP3BackstopLiquidator,
-			"TestTransferVaultUSDC":              TestTransferVaultUSDC,
-			"TestUpdateIsolatedMargin":           TestUpdateIsolatedMargin,
-			"TestUpdateLeverage":                 TestUpdateLeverage,
-		})
+		tests := map[string]func(*testing.T){
+			"TestCancelBatchOrders":           TestCancelBatchOrders,
+			"TestCancelOrder":                 TestCancelOrder,
+			"TestCancelOrders":                TestCancelOrders,
+			"TestCancelOrdersByClientOrderID": TestCancelOrdersByClientOrderID,
+			"TestCancelTWAPOrder":             TestCancelTWAPOrder,
+			"TestModifyOrder":                 TestModifyOrder,
+			"TestModifyOrders":                TestModifyOrders,
+			"TestModifySingleOrder":           TestModifySingleOrder,
+		}
+		if !canManipulateRealOrders {
+			maps.Copy(tests, map[string]func(*testing.T){
+				"TestAgentSetUserAbstraction":        TestAgentSetUserAbstraction,
+				"TestBidGossipPriority":              TestBidGossipPriority,
+				"TestCancelAllOrders":                TestCancelAllOrders,
+				"TestClaimRewards":                   TestClaimRewards,
+				"TestInvalidatePendingNonce":         TestInvalidatePendingNonce,
+				"TestMergeOutcome":                   TestMergeOutcome,
+				"TestMergeQuestion":                  TestMergeQuestion,
+				"TestNegateOutcome":                  TestNegateOutcome,
+				"TestPlaceOrders":                    TestPlaceOrders,
+				"TestPlaceTWAPOrder":                 TestPlaceTWAPOrder,
+				"TestPlaceTrailingStopOrder":         TestPlaceTrailingStopOrder,
+				"TestReserveRequestWeight":           TestReserveRequestWeight,
+				"TestScheduleCancel":                 TestScheduleCancel,
+				"TestSetLeverage":                    TestSetLeverage,
+				"TestSplitOutcome":                   TestSplitOutcome,
+				"TestSubmitOrder":                    TestSubmitOrder,
+				"TestTopUpIsolatedOnlyMargin":        TestTopUpIsolatedOnlyMargin,
+				"TestTransferHIP3BackstopLiquidator": TestTransferHIP3BackstopLiquidator,
+				"TestTransferVaultUSDC":              TestTransferVaultUSDC,
+				"TestUpdateIsolatedMargin":           TestUpdateIsolatedMargin,
+				"TestUpdateLeverage":                 TestUpdateLeverage,
+			})
+		}
+		sent := testexch.RequestsWhileRecording(t, e, tests)
 		assert.Empty(t, sent, "The action tests should send no HTTP request through e while it records")
 	})
 	t.Run("websocket trade exchange", func(t *testing.T) {
@@ -175,13 +183,16 @@ func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
 		require.True(t, sharedtestvalues.AreAPICredentialsSet(ex), "The websocket trade exchange must hold the mock keys")
 		recordingVenueWebsocket.Store(&venueWebsocketTestExchange{exchange: ex, venue: venue})
 		t.Cleanup(func() { recordingVenueWebsocket.Store(nil) })
-		sent := testexch.RequestsWhileRecording(t, ex, map[string]func(*testing.T){
+		tests := map[string]func(*testing.T){
 			"TestWebsocketAPICancelOrders":                TestWebsocketAPICancelOrders,
 			"TestWebsocketAPICancelOrdersByClientOrderID": TestWebsocketAPICancelOrdersByClientOrderID,
 			"TestWebsocketAPIModifyOrders":                TestWebsocketAPIModifyOrders,
 			"TestWebsocketAPIModifySingleOrder":           TestWebsocketAPIModifySingleOrder,
-			"TestWebsocketAPIPlaceOrders":                 TestWebsocketAPIPlaceOrders,
-		})
+		}
+		if !canManipulateRealOrders {
+			tests["TestWebsocketAPIPlaceOrders"] = TestWebsocketAPIPlaceOrders
+		}
+		sent := testexch.RequestsWhileRecording(t, ex, tests)
 		assert.Empty(t, sent, "The websocket trade tests should send no HTTP request through their exchange while it records")
 		assert.Empty(t, venue.received(), "The websocket trade tests should send their mock websocket nothing while their exchange records")
 	})

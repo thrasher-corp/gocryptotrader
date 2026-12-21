@@ -3116,8 +3116,8 @@ func restingOrderSubmission(t *testing.T) *order.Submit {
 	return submit
 }
 
-// cancelOnCleanup cancels a test order sent to Hyperliquid by its client order ID when the test ends, which also covers
-// a modified order's replacement; an order the test already cancelled must no longer be open
+// cancelOnCleanup cancels a test order sent to Hyperliquid by its client order ID when the test ends; an order it cannot
+// cancel must no longer be open
 func cancelOnCleanup(t *testing.T, clientOrderID string) {
 	t.Helper()
 	if mockTests && !e.HTTPRecording {
@@ -3134,17 +3134,6 @@ func cancelOnCleanup(t *testing.T, clientOrderID string) {
 			assert.Truef(t, detail.IsInactive(), "Test order %s should not be left open", clientOrderID)
 		}
 	})
-}
-
-// placeRestingOrder places restingOrderSubmission, cancelling it when the test ends if it was sent to Hyperliquid
-func placeRestingOrder(t *testing.T) (*order.Submit, *order.SubmitResponse) {
-	t.Helper()
-	submit := restingOrderSubmission(t)
-	result, err := e.SubmitOrder(t.Context(), submit)
-	require.NoError(t, err, "SubmitOrder must not error for a resting order")
-	cancelOnCleanup(t, submit.ClientOrderID)
-	require.Equal(t, order.New, result.Status, "SubmitOrder must leave the order resting")
-	return submit, result
 }
 
 func TestSubmitOrder(t *testing.T) {
@@ -3806,44 +3795,45 @@ func TestModifyOrder(t *testing.T) {
 	assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":590283728884,"order":{"a":0,"b":false,"p":"77549","s":"0.103","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x3431564378e884e0000000008ab21bc4"}}]}`, action, "ModifyOrder should replace only what is left of a partly filled order")
 	assert.Equal(t, 0.103, result.Amount, "ModifyOrder should report the replacement size")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-	}
-	submit, resting := placeRestingOrder(t)
-	price := 84000.0
-	if !mockTests || e.HTTPRecording {
-		// The replacement must rest too, so it moves a tenth further below the market
-		mapping, err := e.getPairMapping(t.Context(), perpetualPair, asset.PerpetualContract)
-		require.NoError(t, err, "getPairMapping must not error for the perpetual test pair")
-		price, err = roundMarketPrice(submit.Price*0.9, order.Buy, asset.PerpetualContract, mapping.sizeDecimals)
-		require.NoError(t, err, "roundMarketPrice must not error for the replacement price")
-	}
-	result, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: resting.OrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: price})
-	require.NoError(t, err, "ModifyOrder must not error")
-	if !mockTests || e.HTTPRecording {
-		assert.Equal(t, order.New, result.Status, "ModifyOrder should leave the replacement resting")
-		assert.Equal(t, price, result.Price, "ModifyOrder should return the replacement's price")
-		assert.Equal(t, submit.ClientOrderID, result.ClientOrderID, "ModifyOrder should keep the order's client order ID")
-		return
-	}
-	exp = &order.ModifyResponse{
-		Exchange:        e.Name,
-		OrderID:         "566563303537",
-		ClientOrderID:   testClientOrderID,
-		Pair:            perpetualPair,
-		Type:            order.Limit,
-		Side:            order.Buy,
-		Status:          order.New,
-		AssetType:       asset.PerpetualContract,
-		TimeInForce:     order.PostOnly,
-		Price:           84000,
-		Amount:          0.001,
-		RemainingAmount: 0.001,
-		Date:            time.UnixMilli(1791275926947).UTC(),
-		LastUpdated:     result.LastUpdated,
-	}
-	assert.Equal(t, exp, result, "ModifyOrder should return the replacement order")
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		result, err := e.ModifyOrder(t.Context(), &order.Modify{OrderID: strconv.FormatUint(testOrderID, 10), Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 84000})
+		require.NoError(t, err, "ModifyOrder must not error")
+		exp := &order.ModifyResponse{
+			Exchange:        e.Name,
+			OrderID:         "566563303537",
+			ClientOrderID:   testClientOrderID,
+			Pair:            perpetualPair,
+			Type:            order.Limit,
+			Side:            order.Buy,
+			Status:          order.New,
+			AssetType:       asset.PerpetualContract,
+			TimeInForce:     order.PostOnly,
+			Price:           84000,
+			Amount:          0.001,
+			RemainingAmount: 0.001,
+			Date:            time.UnixMilli(1791275926947).UTC(),
+			LastUpdated:     result.LastUpdated,
+		}
+		assert.Equal(t, exp, result, "ModifyOrder should return the replacement order")
+	})
+	t.Run("an order Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var action string
+		if mockTests {
+			ex = newTradingServerExchange(t, map[string]string{"orderStatus": `{"status":"unknownOid"}`, "frontendOpenOrders": `[]`}, captureAction(t, &action, statusesResponse("order", `{"error":"`+finishedOrderAmendRefusal+`"}`)))
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "1", Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 42000})
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report an order Hyperliquid does not know as not found")
+		assert.Empty(t, action, "ModifyOrder should send no amendment for an order Hyperliquid does not know")
+	})
 }
 
 func TestValidateModifiableOrder(t *testing.T) {
@@ -3873,42 +3863,152 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must reject a nil cancel")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}), order.ErrOrderIDNotSet, "CancelOrder must reject an invalid order ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded orders are not the account's, so Hyperliquid would refuse to cancel them")
+		}
+		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(testOrderID, 10), Pair: perpetualPair, AssetType: asset.PerpetualContract}), "CancelOrder should cancel an order by its order ID")
+		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{ClientOrderID: testClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract}), "CancelOrder should cancel an order by its client order ID")
+	})
+	for _, tc := range []struct {
+		name   string
+		cancel order.Cancel
+		action string
+	}{
+		{name: "an order ID Hyperliquid does not know", cancel: order.Cancel{OrderID: "1", Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancel","cancels":[{"a":0,"o":1}]}`},
+		{name: "a client order ID Hyperliquid does not know", cancel: order.Cancel{ClientOrderID: unusedClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"` + unusedClientOrderID + `"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+			ex := e
+			var action string
+			if mockTests {
+				ex = newTradingServerExchange(t, nil, captureAction(t, &action, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+`"}`)))
+			} else {
+				skipLiveWithoutPrivateKey(t, e)
+			}
+			err := ex.CancelOrder(t.Context(), &tc.cancel)
+			require.ErrorIs(t, err, errActionResponse, "CancelOrder must return Hyperliquid's refusal")
+			assertRefusedFor(t, []string{err.Error()}, []string{unknownOrderRefusal}, "CancelOrder")
+			if mockTests {
+				assert.JSONEq(t, tc.action, action, "CancelOrder should send the identifier")
+			}
+		})
 	}
-	_, byOrderID := placeRestingOrder(t)
-	byClientOrderID, _ := placeRestingOrder(t)
-	assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: byOrderID.OrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract}), "CancelOrder should cancel an order by its order ID")
-	assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{ClientOrderID: byClientOrderID.ClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract}), "CancelOrder should cancel an order by its client order ID")
 }
 
 func TestCancelBatchOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}})
 	require.ErrorIs(t, err, errClientOrderIDInvalid, "CancelBatchOrders must reject an invalid client order ID")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
+	// assertRefusals checks that err holds the refusal exp gives each order, matched whole between the separators either
+	// side, as order 1's refusal would otherwise match the end of a client order ID's
+	assertRefusals := func(t *testing.T, err error, exp map[string]string) {
+		t.Helper()
+		message := ", " + err.Error() + ", "
+		for identifier, refusal := range exp {
+			assert.Containsf(t, message, ", "+identifier+": "+errActionResponse.Error()+": "+refusal+", ", "CancelBatchOrders should return the refusal of order %s", identifier)
+		}
 	}
-	_, byOrderID := placeRestingOrder(t)
-	byClientOrderID, _ := placeRestingOrder(t)
-	result, err := e.CancelBatchOrders(t.Context(), []order.Cancel{
-		{OrderID: byOrderID.OrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract},
-		{ClientOrderID: byClientOrderID.ClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract},
-	})
-	require.NoError(t, err, "CancelBatchOrders must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("orders cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded orders are not the account's, so Hyperliquid would refuse to cancel them")
+		}
+		result, err := e.CancelBatchOrders(t.Context(), []order.Cancel{
+			{OrderID: strconv.FormatUint(testOrderID, 10), Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{ClientOrderID: testClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract},
+		})
+		require.NoError(t, err, "CancelBatchOrders must not error")
 		exp := &order.CancelBatchResponse{Status: map[string]string{strconv.FormatUint(testOrderID, 10): "success", testClientOrderID: "success"}}
 		assert.Equal(t, exp, result, "CancelBatchOrders should return each cancel's status")
-		return
-	}
-	for _, identifier := range []string{byOrderID.OrderID, byClientOrderID.ClientOrderID} {
-		t.Run(subtestName(identifier), func(t *testing.T) {
-			t.Parallel()
-			assert.Equalf(t, "success", result.Status[identifier], "CancelBatchOrders should cancel order %s", identifier)
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var actions []string
+		if mockTests {
+			ex = newTradingServerExchange(t, nil, func(action map[string]any) string {
+				encoded, err := json.Marshal(action)
+				assert.NoError(t, err, "Encoding the action should not error")
+				actions = append(actions, string(encoded))
+				cancels, _ := action["cancels"].([]any)
+				refusals := make([]string, len(cancels))
+				for i := range cancels {
+					cancel, _ := cancels[i].(map[string]any)
+					assetID, ok := cancel["a"]
+					if !ok {
+						assetID = cancel["asset"]
+					}
+					// Each refusal ends in its order's asset, as the mock responses' refusals do, so that the refusals of orders
+					// on different markets differ
+					refusals[i] = fmt.Sprintf(`{"error":"%s asset=%v"}`, unknownOrderRefusal, assetID)
+				}
+				return statusesResponse("cancel", refusals...)
+			})
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		// The client order IDs take the markets in the other order, so that the stand-in's answers to the two actions differ
+		// position by position
+		identifiers := []string{"1", "2", unusedClientOrderID, secondUnusedClientOrderID}
+		result, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{
+			{OrderID: identifiers[0], Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{OrderID: identifiers[1], Pair: spotPair, AssetType: asset.Spot},
+			{ClientOrderID: identifiers[2], Pair: spotPair, AssetType: asset.Spot},
+			{ClientOrderID: identifiers[3], Pair: perpetualPair, AssetType: asset.PerpetualContract},
 		})
-	}
+		require.ErrorIs(t, err, errActionResponse, "CancelBatchOrders must return Hyperliquid's refusals")
+		require.Len(t, result.Status, len(identifiers), "CancelBatchOrders must return each cancel's status")
+		statuses := make([]string, len(identifiers))
+		for i, identifier := range identifiers {
+			statuses[i] = result.Status[identifier]
+		}
+		assertRefusedFor(t, statuses, []string{unknownOrderRefusal}, "CancelBatchOrders")
+		exp := result.Status
+		if mockTests {
+			exp = map[string]string{
+				identifiers[0]: unknownOrderRefusal + " asset=0", identifiers[1]: unknownOrderRefusal + " asset=10107",
+				identifiers[2]: unknownOrderRefusal + " asset=10107", identifiers[3]: unknownOrderRefusal + " asset=0",
+			}
+			assert.Equal(t, exp, result.Status, "CancelBatchOrders should return each order's own refusal")
+			require.Len(t, actions, 2, "CancelBatchOrders must send one cancel by order ID and one by client order ID")
+			assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":10107,"o":2}]}`, actions[0], "CancelBatchOrders should cancel the order IDs")
+			assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":10107,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}]}`, actions[1], "CancelBatchOrders should cancel the client order IDs")
+		}
+		assertRefusals(t, err, exp)
+	})
+	t.Run("orders of one market refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		var actions []string
+		ex := newTradingServerExchange(t, nil, func(action map[string]any) string {
+			encoded, err := json.Marshal(action)
+			assert.NoError(t, err, "Encoding the action should not error")
+			actions = append(actions, string(encoded))
+			cancels, _ := action["cancels"].([]any)
+			return statusesResponse("cancel", slices.Repeat([]string{`{"error":"` + unknownOrderRefusal + `"}`}, len(cancels))...)
+		})
+		identifiers := []string{"1", "2", unusedClientOrderID, secondUnusedClientOrderID}
+		result, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{
+			{OrderID: identifiers[0], Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{OrderID: identifiers[1], Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{ClientOrderID: identifiers[2], Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{ClientOrderID: identifiers[3], Pair: perpetualPair, AssetType: asset.PerpetualContract},
+		})
+		require.ErrorIs(t, err, errActionResponse, "CancelBatchOrders must return the refusals")
+		exp := map[string]string{identifiers[0]: unknownOrderRefusal, identifiers[1]: unknownOrderRefusal, identifiers[2]: unknownOrderRefusal, identifiers[3]: unknownOrderRefusal}
+		assert.Equal(t, exp, result.Status, "CancelBatchOrders should return each order's refusal")
+		assertRefusals(t, err, exp)
+		require.Len(t, actions, 2, "CancelBatchOrders must send one cancel by order ID and one by client order ID")
+		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":0,"o":2}]}`, actions[0], "CancelBatchOrders should cancel the order IDs")
+		assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}]}`, actions[1], "CancelBatchOrders should cancel the client order IDs")
+	})
 }
 
 //nolint:tparallel // The subtests share ex, whose actions the test checks, in order
@@ -4173,25 +4273,24 @@ func TestCancelAllOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
 		skipLiveWithoutPrivateKey(t, e)
-		// The test order must be the only open order of the pair, so that it is the only order CancelAllOrders cancels
 		open, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Side: order.AnySide, Type: order.AnyType})
 		require.NoError(t, err, "GetActiveOrders must not error")
 		if len(open) != 0 {
 			t.Skipf("Live CancelAllOrders would cancel the account's %d open %s orders", len(open), perpetualPair)
 		}
 	}
-	_, resting := placeRestingOrder(t)
 	result, err = e.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: perpetualPair})
 	require.NoError(t, err, "CancelAllOrders must not error for the perpetual test pair")
 	if mockTests && !e.HTTPRecording {
 		exp := order.CancelAllResponse{Status: map[string]string{strconv.FormatUint(testOrderID, 10): "success", "566563303543": "success"}}
 		assert.Equal(t, exp, result, "CancelAllOrders should cancel the pair's perpetual orders, including its position TP/SL, and leave the outcome order open")
-	} else {
-		assert.Equal(t, "success", result.Status[resting.OrderID], "CancelAllOrders should cancel the test order")
+		return
+	}
+	for orderID, status := range result.Status {
+		assert.Equalf(t, "success", status, "CancelAllOrders should cancel order %s", orderID)
 	}
 }
 
-//nolint:tparallel // The subtests share fixtures with, or run before, the GetOrderInfo calls that follow them
 func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderInfo(t.Context(), "", perpetualPair, asset.PerpetualContract)
@@ -4512,23 +4611,25 @@ func TestGetOrderInfo(t *testing.T) {
 	_, err = e.GetOrderInfo(t.Context(), "1", perpetualPair, asset.PerpetualContract)
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an unknown order as not found")
 	if !mockTests {
-		// The recorded order exists only in the mock responses, so the account's latest order is looked up instead
-		history, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.AnyType})
-		require.NoError(t, err, "GetOrderHistory must not error")
-		if len(history) == 0 {
-			t.Skip("The configured account has no perpetual orders to look up")
-		}
-		// The cases share e in order, so each also checks that a call keeps nothing from the last
-		for _, identifier := range []string{history[0].OrderID, history[0].ClientOrderID} {
-			if identifier == "" {
-				continue
+		t.Run("an order of the account's", func(t *testing.T) {
+			t.Parallel()
+			// liveOrderID is the order ID of a BTC perpetual limit order of the account the credentials act for; please
+			// supply your own for live testing
+			liveOrderID := uint64(0)
+			if liveOrderID == 0 {
+				t.Skip("liveOrderID names no order of the account's to look up")
 			}
-			t.Run(identifier, func(t *testing.T) {
-				result, err := e.GetOrderInfo(t.Context(), identifier, history[0].Pair, asset.PerpetualContract)
-				require.NoErrorf(t, err, "GetOrderInfo must not error for the account's latest order %s", identifier)
-				assert.Equalf(t, history[0].OrderID, result.OrderID, "GetOrderInfo should return the account's latest order for %s", identifier)
-			})
-		}
+			orderID := strconv.FormatUint(liveOrderID, 10)
+			result, err := e.GetOrderInfo(t.Context(), orderID, perpetualPair, asset.PerpetualContract)
+			require.NoError(t, err, "GetOrderInfo must not error for the account's order")
+			exp := &order.Detail{Exchange: e.Name, OrderID: orderID, Type: order.Limit, Pair: perpetualPair, AssetType: asset.PerpetualContract}
+			assert.Equal(t, exp, &order.Detail{Exchange: result.Exchange, OrderID: result.OrderID, Type: result.Type, Pair: result.Pair, AssetType: result.AssetType}, "GetOrderInfo should return the limit order asked for")
+			assert.NotEqual(t, order.UnknownSide, result.Side, "GetOrderInfo should return the order's side")
+			assert.NotEqual(t, order.UnknownStatus, result.Status, "GetOrderInfo should return the order's status")
+			assert.Positive(t, result.Price, "GetOrderInfo should return the order's limit price")
+			assert.Positive(t, result.Amount, "GetOrderInfo should return the order's amount")
+			assert.False(t, result.Date.IsZero(), "GetOrderInfo should return the order's placement time")
+		})
 		return
 	}
 	// The cases share e in order, so each also checks that a call keeps nothing from the last

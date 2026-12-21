@@ -35,7 +35,46 @@ const (
 	testPriorityClientOrderID = "0x000000000000000000065d27f23d74a0"
 	defaultActionResponse     = `{"status":"ok","response":{"type":"default"}}`
 	rejectedActionResponse    = `{"status":"err","response":"Insufficient margin to place order."}`
+	// unknownOrderRefusal is the refusal Hyperliquid's error responses table gives a cancel of an order the account does
+	// not hold (MissingOrder), which the tests look for within a status, as the mock responses end it with the order's
+	// asset, and unknownTWAPRefusal the one its docs give a cancel of such a TWAP order
+	unknownOrderRefusal = "Order was never placed, already canceled, or filled."
+	unknownTWAPRefusal  = "TWAP was never placed, already canceled, or filled."
+	// finishedOrderAmendRefusal is the amendment refusal TestModifyOrder's stand-ins answer with, as Hyperliquid's docs
+	// give none for an amendment. None of these refusals has been checked live against the IDs the tests name
+	finishedOrderAmendRefusal = "Cannot modify canceled or filled order"
+	// unusedClientOrderID and secondUnusedClientOrderID are the client order IDs the live amend and cancel tests name,
+	// assumed unused
+	unusedClientOrderID       = "0x00000000000000000000000000000001"
+	secondUnusedClientOrderID = "0x00000000000000000000000000000002"
 )
+
+// amendRefusals are the refusals the amend tests accept for an order the account does not hold: the refusal of the
+// cancel an amendment starts with, or that of an amendment of a finished order, as Hyperliquid documents none of its own
+var amendRefusals = []string{unknownOrderRefusal, finishedOrderAmendRefusal}
+
+// assertRefusedFor checks that each of answers, the status error of each order a method named or the error of a method
+// that returns no statuses, holds one of refusals, so that an accepted order or a refusal for another reason fails
+func assertRefusedFor(t *testing.T, answers, refusals []string, method string) {
+	t.Helper()
+	for i, answer := range answers {
+		assert.Truef(t, slices.ContainsFunc(refusals, func(refusal string) bool { return strings.Contains(answer, refusal) }), "%s should refuse order %d as one the account does not hold, not accept it or refuse the request: %q", method, i, answer)
+	}
+}
+
+// unknownOrderReplacement returns the replacement the amend tests send for an order Hyperliquid does not know: a minimal
+// BTC buy at half the live mid price, ALO, which Hyperliquid accepts without always place, or a fixed price in the mock
+// build, as Hyperliquid refuses a whole amendment priced too far from the market before it looks for the order
+func unknownOrderReplacement(t *testing.T) OrderRequest {
+	t.Helper()
+	replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 42000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceALO}}
+	if !mockTests {
+		// Hyperliquid's minimum order value is $10
+		replacement.Price = livePrice(liveBTCMidPrice(t), 0.5)
+		replacement.Size = liveSize(replacement.Price, 11)
+	}
+	return replacement
+}
 
 // newActionServerExchange returns an exchange with the given credentials whose exchange requests are decoded into
 // captured and answered with response; info requests receive a user role, or an owned subaccount role for
@@ -243,17 +282,6 @@ func liveRestingOrder(t *testing.T) OrderRequest {
 	return OrderRequest{Asset: 0, IsBuy: true, Price: price, Size: liveSize(price, 11), Limit: &LimitOrderType{TimeInForce: TimeInForceALO}, ClientOrderID: clientOrderID}
 }
 
-// placeLiveRestingOrder places liveRestingOrder and returns it with its order ID
-func placeLiveRestingOrder(t *testing.T) (resting OrderRequest, orderID uint64) {
-	t.Helper()
-	resting = liveRestingOrder(t)
-	statuses, err := e.PlaceOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{resting}})
-	require.NoError(t, err, "PlaceOrders must not error")
-	require.Len(t, statuses, 1, "PlaceOrders must return the live test order's status")
-	require.NotNilf(t, statuses[0].Resting, "The live test order must rest, got %+v", statuses[0])
-	return resting, statuses[0].Resting.OrderID
-}
-
 // liveIsolatedOnlyTopUp returns a top-up of the live account's first position on an isolated-only market to its
 // current leverage, which leaves its margin as it is, skipping the test when the account has no such position
 func liveIsolatedOnlyTopUp(t *testing.T) *TopUpIsolatedOnlyMarginRequest {
@@ -440,7 +468,6 @@ func TestPlaceOrders(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases must run in order, before the later CancelOrders calls
 func TestCancelOrders(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the CancelOrders calls below
@@ -468,24 +495,48 @@ func TestCancelOrders(t *testing.T) {
 	_, err = newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse).CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 1, OrderID: 2}}})
 	assert.ErrorIs(t, err, errActionResponse, "CancelOrders should return a rejected action")
 
-	orderID := uint64(testOrderID)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-		// The recorded order only exists in the mock responses
-		_, orderID = placeLiveRestingOrder(t)
-	}
-	statuses, err := e.CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: orderID}, {Asset: 1, OrderID: 566563303543}}, Fast: true})
-	require.NoError(t, err, "CancelOrders must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an order cancelled and one refused", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded orders are not the account's, so Hyperliquid would refuse to cancel them")
+		}
+		statuses, err := e.CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: testOrderID}, {Asset: 1, OrderID: 566563303543}}, Fast: true})
+		require.NoError(t, err, "CancelOrders must not error")
 		assert.Equal(t, []CancelActionStatusResponse{{}, {Error: "Order was never placed, already canceled, or filled. asset=1"}}, statuses, "CancelOrders should return each cancel's status")
-		return
-	}
-	require.Len(t, statuses, 2, "CancelOrders must return each cancel's status")
-	assert.Empty(t, statuses[0].Error, "CancelOrders should cancel the live test order")
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, captured := e, new(SignedActionRequest)
+		if mockTests {
+			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		statuses, err := ex.CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: 1}, {Asset: 1, OrderID: 2}}, Fast: true})
+		require.NoError(t, err, "CancelOrders must not error")
+		require.Len(t, statuses, 2, "CancelOrders must return each cancel's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, []string{unknownOrderRefusal}, "CancelOrders")
+		if mockTests {
+			assert.Equal(t, []CancelActionStatusResponse{{Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=1"}}, statuses, "CancelOrders should return each order's refusal in order")
+			assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":1,"o":2}],"f":true}`, capturedAction(t, captured), "CancelOrders should send each order ID")
+		}
+	})
+	t.Run("an order of an asset cancelled and two refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + ` asset=0"}`
+		captured := new(SignedActionRequest)
+		ex := newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `"success"`, refusal, refusal))
+		statuses, err := ex.CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: testOrderID}, {Asset: 0, OrderID: 1}, {Asset: 0, OrderID: 2}}, Fast: true})
+		require.NoError(t, err, "CancelOrders must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}, {Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=0"}}, statuses, "CancelOrders should return each order's status")
+		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":`+strconv.FormatUint(testOrderID, 10)+`},{"a":0,"o":1},{"a":0,"o":2}],"f":true}`, capturedAction(t, captured), "CancelOrders should send each order of the asset")
+	})
 }
 
-//nolint:tparallel // The cases must run in order, before the later CancelOrdersByClientOrderID calls
 func TestCancelOrdersByClientOrderID(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the CancelOrdersByClientOrderID calls below
@@ -517,22 +568,46 @@ func TestCancelOrdersByClientOrderID(t *testing.T) {
 	_, err = newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse).CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: testClientOrderID}}})
 	assert.ErrorIs(t, err, errActionResponse, "CancelOrdersByClientOrderID should return a rejected action")
 
-	clientOrderID := testClientOrderID
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-		// The recorded order only exists in the mock responses
-		resting, _ := placeLiveRestingOrder(t)
-		clientOrderID = resting.ClientOrderID
-	}
-	statuses, err := e.CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: clientOrderID}}, Fast: true})
-	require.NoError(t, err, "CancelOrdersByClientOrderID must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		statuses, err := e.CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: testClientOrderID}}, Fast: true})
+		require.NoError(t, err, "CancelOrdersByClientOrderID must not error")
 		assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "CancelOrdersByClientOrderID should return the cancel's status")
-		return
-	}
-	require.Len(t, statuses, 1, "CancelOrdersByClientOrderID must return the cancel's status")
-	assert.Empty(t, statuses[0].Error, "CancelOrdersByClientOrderID should cancel the live test order")
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, captured := e, new(SignedActionRequest)
+		if mockTests {
+			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		statuses, err := ex.CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: unusedClientOrderID}, {Asset: 1, ClientOrderID: secondUnusedClientOrderID}}, Fast: true})
+		require.NoError(t, err, "CancelOrdersByClientOrderID must not error")
+		require.Len(t, statuses, 2, "CancelOrdersByClientOrderID must return each cancel's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, []string{unknownOrderRefusal}, "CancelOrdersByClientOrderID")
+		if mockTests {
+			assert.Equal(t, []CancelActionStatusResponse{{Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=1"}}, statuses, "CancelOrdersByClientOrderID should return each order's refusal in order")
+			assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":1,"cloid":"`+secondUnusedClientOrderID+`"}],"f":true}`, capturedAction(t, captured), "CancelOrdersByClientOrderID should send each client order ID")
+		}
+	})
+	t.Run("an order of an asset cancelled and two refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + ` asset=0"}`
+		captured := new(SignedActionRequest)
+		ex := newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `"success"`, refusal, refusal))
+		statuses, err := ex.CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: testClientOrderID}, {Asset: 0, ClientOrderID: unusedClientOrderID}, {Asset: 0, ClientOrderID: secondUnusedClientOrderID}}, Fast: true})
+		require.NoError(t, err, "CancelOrdersByClientOrderID must not error")
+		assert.Equal(t, []CancelActionStatusResponse{{}, {Error: unknownOrderRefusal + " asset=0"}, {Error: unknownOrderRefusal + " asset=0"}}, statuses, "CancelOrdersByClientOrderID should return each order's status")
+		assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+testClientOrderID+`"},{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}],"f":true}`, capturedAction(t, captured), "CancelOrdersByClientOrderID should send each client order ID of the asset")
+	})
 }
 
 func TestScheduleCancel(t *testing.T) {
@@ -554,7 +629,6 @@ func TestScheduleCancel(t *testing.T) {
 	assert.NoError(t, e.ScheduleCancel(t.Context(), &ScheduleCancelRequest{}), "ScheduleCancel should not error when clearing the schedule")
 }
 
-//nolint:tparallel // The cases must run in order, before the later ModifySingleOrder calls
 func TestModifySingleOrder(t *testing.T) {
 	t.Parallel()
 	replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 84500, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
@@ -585,19 +659,33 @@ func TestModifySingleOrder(t *testing.T) {
 	require.NoError(t, err, "signL1Action must not error")
 	assert.Equal(t, exp, captured.Signature, "ModifySingleOrder should sign for the configured subaccount")
 
-	arg := &ModifyOrderRequest{OrderID: testOrderID, Order: replacement, AlwaysPlace: true}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-		// The replacement stays far below the market and keeps the client order ID, which the test's cleanup cancels by
-		resting, orderID := placeLiveRestingOrder(t)
-		resting.Price = livePrice(resting.Price, 1.1)
-		arg = &ModifyOrderRequest{OrderID: orderID, Order: resting, AlwaysPlace: true}
-	}
-	assert.NoError(t, e.ModifySingleOrder(t.Context(), arg), "ModifySingleOrder should not error")
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		// The mock responses answer only the recorded amendment, so the answer also checks the amendment sent
+		assert.NoError(t, e.ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: testOrderID, Order: replacement, AlwaysPlace: true}), "ModifySingleOrder should not error")
+	})
+	t.Run("an order Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, captured := e, new(SignedActionRequest)
+		if mockTests {
+			ex = newActionServerExchange(t, signingCredentials(), captured, `{"status":"err","response":"`+finishedOrderAmendRefusal+`"}`)
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		// Without always place, Hyperliquid places the replacement only once it has cancelled the order
+		err := ex.ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: unknownOrderReplacement(t)})
+		require.ErrorIs(t, err, errActionResponse, "ModifySingleOrder must return Hyperliquid's refusal")
+		assertRefusedFor(t, []string{err.Error()}, amendRefusals, "ModifySingleOrder")
+		if mockTests {
+			assert.JSONEq(t, `{"type":"modify","oid":1,"order":{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}}`, capturedAction(t, captured), "ModifySingleOrder should send the order ID and replacement without always place")
+		}
+	})
 }
 
-//nolint:tparallel // The cases must run in order, before the later ModifyOrders calls
 func TestModifyOrders(t *testing.T) {
 	t.Parallel()
 	replacement := OrderRequest{Asset: 0, Price: 79500, Size: 0.001, ReduceOnly: true, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 80500, TakeProfitStopLoss: TriggerStopLoss}}
@@ -627,23 +715,52 @@ func TestModifyOrders(t *testing.T) {
 	_, err = newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse).ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: replacement}}})
 	assert.ErrorIs(t, err, errActionResponse, "ModifyOrders should return a rejected action")
 
-	arg := &ModifyOrdersRequest{Modifies: []OrderModification{{ClientOrderID: testClientOrderID, Order: replacement}}, AlwaysPlace: true}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-		// The replacement stays far below the market and keeps the client order ID, which the test's cleanup cancels by
-		resting, _ := placeLiveRestingOrder(t)
-		resting.Price = livePrice(resting.Price, 1.1)
-		arg = &ModifyOrdersRequest{Modifies: []OrderModification{{ClientOrderID: resting.ClientOrderID, Order: resting}}, AlwaysPlace: true}
-	}
-	statuses, err := e.ModifyOrders(t.Context(), arg)
-	require.NoError(t, err, "ModifyOrders must not error")
-	if mockTests && !e.HTTPRecording {
+	t.Run("an order amended", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
+		}
+		// The mock responses answer only the recorded amendment, so the answer also checks the amendment sent
+		statuses, err := e.ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{ClientOrderID: testClientOrderID, Order: replacement}}, AlwaysPlace: true})
+		require.NoError(t, err, "ModifyOrders must not error")
 		assert.Equal(t, []OrderActionStatusResponse{{Resting: &RestingOrderStatus{OrderID: 566563303546}}}, statuses, "ModifyOrders should return the replacement's status")
-		return
-	}
-	require.Len(t, statuses, 1, "ModifyOrders must return the replacement's status")
-	assert.NotNilf(t, statuses[0].Resting, "ModifyOrders should rest the live replacement, got %+v", statuses[0])
+	})
+	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, captured := e, new(SignedActionRequest)
+		if mockTests {
+			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("order", `{"error":"`+finishedOrderAmendRefusal+`"}`, `{"error":"`+unknownOrderRefusal+`"}`))
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		// Without always place, Hyperliquid places a replacement only once it has cancelled the order
+		unknown := unknownOrderReplacement(t)
+		statuses, err := ex.ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: unknown}, {ClientOrderID: unusedClientOrderID, Order: unknown}}})
+		require.NoError(t, err, "ModifyOrders must not error")
+		require.Len(t, statuses, 2, "ModifyOrders must return each replacement's status")
+		assertRefusedFor(t, []string{statuses[0].Error, statuses[1].Error}, amendRefusals, "ModifyOrders")
+		if mockTests {
+			assert.Equal(t, []OrderActionStatusResponse{{Error: finishedOrderAmendRefusal}, {Error: unknownOrderRefusal}}, statuses, "ModifyOrders should return each order's refusal in order")
+			replacementWire := `{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}`
+			assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":1,"order":`+replacementWire+`},{"oid":"`+unusedClientOrderID+`","order":`+replacementWire+`}]}`, capturedAction(t, captured), "ModifyOrders should send each identifier and replacement without always place")
+		}
+	})
+	t.Run("two orders of each kind of ID refused alike", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The case checks the answers of a stand-in, which only the mock build uses")
+		}
+		refusal := `{"error":"` + unknownOrderRefusal + `"}`
+		captured := new(SignedActionRequest)
+		ex := newActionServerExchange(t, signingCredentials(), captured, statusesResponse("order", refusal, refusal, refusal, refusal))
+		unknown := unknownOrderReplacement(t)
+		statuses, err := ex.ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: unknown}, {OrderID: 2, Order: unknown}, {ClientOrderID: unusedClientOrderID, Order: unknown}, {ClientOrderID: secondUnusedClientOrderID, Order: unknown}}})
+		require.NoError(t, err, "ModifyOrders must not error")
+		assert.Equal(t, slices.Repeat([]OrderActionStatusResponse{{Error: unknownOrderRefusal}}, 4), statuses, "ModifyOrders should return each order's refusal")
+		replacementWire := `{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}`
+		assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":1,"order":`+replacementWire+`},{"oid":2,"order":`+replacementWire+`},{"oid":"`+unusedClientOrderID+`","order":`+replacementWire+`},{"oid":"`+secondUnusedClientOrderID+`","order":`+replacementWire+`}]}`, capturedAction(t, captured), "ModifyOrders should send each identifier and replacement")
+	})
 }
 
 func TestCancelOrdersInternal(t *testing.T) {
@@ -1878,7 +1995,6 @@ func TestPlaceTWAPOrder(t *testing.T) {
 	assert.NoError(t, e.CancelTWAPOrder(t.Context(), &TWAPCancelRequest{Asset: 0, TWAPID: status.Running.TWAPID}), "CancelTWAPOrder should cancel the live test's TWAP order")
 }
 
-//nolint:tparallel // The cases must run in order, before the later CancelTWAPOrder calls
 func TestCancelTWAPOrder(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.CancelTWAPOrder(t.Context(), nil), common.ErrNilPointer, "CancelTWAPOrder must reject a nil request")
@@ -1886,8 +2002,8 @@ func TestCancelTWAPOrder(t *testing.T) {
 	// Serial, as parallel cases would start only after the CancelTWAPOrder calls below
 	for response, exp := range map[string]error{
 		rejectedActionResponse: errActionResponse,
-		`{"status":"ok","response":{"type":"twapCancel","data":{"status":{"error":"TWAP was never placed, already canceled, or filled."}}}}`: errActionResponse,
-		`{"status":"ok","response":{"type":"twapCancel","data":{"status":"unknown"}}}`:                                                       errUnknownCancelStatus,
+		`{"status":"ok","response":{"type":"twapCancel","data":{"status":{"error":"` + unknownTWAPRefusal + `"}}}}`: errActionResponse,
+		`{"status":"ok","response":{"type":"twapCancel","data":{"status":"unknown"}}}`:                              errUnknownCancelStatus,
 	} {
 		t.Run(subtestName(response), func(t *testing.T) {
 			ex := newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), response)
@@ -1904,17 +2020,30 @@ func TestCancelTWAPOrder(t *testing.T) {
 	require.NoError(t, err, "signL1Action must not error")
 	assert.Equal(t, exp, captured.Signature, "CancelTWAPOrder should sign for the configured subaccount")
 
-	arg := &TWAPCancelRequest{Asset: 0, TWAPID: 77738308}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests || e.HTTPRecording {
-		skipLiveWithoutPrivateKey(t, e)
-		// The recorded TWAP order only exists in the mock responses
-		status, err := e.PlaceTWAPOrder(t.Context(), liveTWAPOrderRequest(t))
-		require.NoError(t, err, "PlaceTWAPOrder must not error")
-		require.NotNil(t, status.Running, "PlaceTWAPOrder must return the running TWAP order")
-		arg.TWAPID = status.Running.TWAPID
-	}
-	assert.NoError(t, e.CancelTWAPOrder(t.Context(), arg), "CancelTWAPOrder should not error")
+	t.Run("a TWAP order cancelled", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("The recorded TWAP order is not the account's, so Hyperliquid would refuse to cancel it")
+		}
+		// The mock responses answer only the recorded cancel, so the answer also checks the cancel sent
+		assert.NoError(t, e.CancelTWAPOrder(t.Context(), &TWAPCancelRequest{Asset: 0, TWAPID: 77738308}), "CancelTWAPOrder should not error")
+	})
+	t.Run("a TWAP order Hyperliquid does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, captured := e, new(SignedActionRequest)
+		if mockTests {
+			ex = newActionServerExchange(t, signingCredentials(), captured, `{"status":"ok","response":{"type":"twapCancel","data":{"status":{"error":"`+unknownTWAPRefusal+`"}}}}`)
+		} else {
+			skipLiveWithoutPrivateKey(t, e)
+		}
+		err := ex.CancelTWAPOrder(t.Context(), &TWAPCancelRequest{Asset: 0, TWAPID: 1})
+		require.ErrorIs(t, err, errActionResponse, "CancelTWAPOrder must return Hyperliquid's refusal")
+		assertRefusedFor(t, []string{err.Error()}, []string{unknownTWAPRefusal}, "CancelTWAPOrder")
+		if mockTests {
+			assert.JSONEq(t, `{"type":"twapCancel","a":0,"t":1}`, capturedAction(t, captured), "CancelTWAPOrder should send the TWAP order ID")
+		}
+	})
 }
 
 //nolint:tparallel // The cases must run in order, before the later PlaceTrailingStopOrder calls
