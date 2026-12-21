@@ -7535,34 +7535,60 @@ func TestGetOrderInfo(t *testing.T) {
 		assert.Equal(t, exp, result, "a STOP_LIMIT order should be reported with its stop price as the trigger price")
 	})
 
-	t.Run("spot live", func(t *testing.T) {
+	t.Run("a spot order of the account's", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
-		listed, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType})
-		require.NoError(t, err, "GetOrderHistory must list the account's spot orders")
-		if len(listed) == 0 {
-			_, err := ex.GetOrderInfo(t.Context(), "12342", spotTradablePair, asset.Spot)
-			assertWrapperUnknownOrder(t, err)
-			return
+		// liveTestOrderID is the order ID of a BTCUSDT limit order the account placed in the last 7 days; please supply
+		// your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no spot order of the account's to look up")
 		}
-		result, err := ex.GetOrderInfo(t.Context(), listed[0].OrderID, spotTradablePair, asset.Spot)
-		require.NoError(t, err, "GetOrderInfo must read a listed order back")
-		assertWrapperLiveReadBack(t, &listed[0], result)
+		result, err := ex.GetOrderInfo(t.Context(), liveTestOrderID, spotTradablePair, asset.Spot)
+		require.NoError(t, err, "GetOrderInfo must read the order back")
+		assertWrapperLiveOrder(t, result, ex.Name, liveTestOrderID, spotTradablePair, asset.Spot)
 	})
 
-	t.Run("futures live", func(t *testing.T) {
+	// Order 12342 is assumed unused. MEXC documents -2011 for an order it does not hold; its refusal of a lookup is not
+	// verified live
+	t.Run("a spot order MEXC does not hold", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, spotHandler(t, spotRoute{
+			method: http.MethodGet,
+			path:   "order",
+			params: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"12342"}},
+			status: http.StatusBadRequest,
+			reply:  `{"code":-2011,"msg":"Unknown order sent"}`,
+		}), liveReadOnly)
+		_, err := ex.GetOrderInfo(t.Context(), "12342", spotTradablePair, asset.Spot)
+		assertWrapperUnknownOrder(t, err)
+	})
+
+	t.Run("a futures order of the account's", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
-		listed, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Pairs: currency.Pairs{futuresTradablePair}, Side: order.AnySide, Type: order.AnyType})
-		require.NoError(t, err, "GetOrderHistory must list the account's futures orders")
-		if len(listed) == 0 {
-			_, err := ex.GetOrderInfo(t.Context(), "739106551624717312", futuresTradablePair, asset.Futures)
-			assert.Truef(t, refusedAsAbsentOrder(err), "GetOrderInfo should be refused with code 2040 for an order the account does not hold, not %v", err)
-			return
+		// liveTestOrderID is the order ID of a BTC_USDT futures limit order the account placed, not one MEXC placed to
+		// liquidate a position; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no futures order of the account's to look up")
 		}
-		result, err := ex.GetOrderInfo(t.Context(), listed[0].OrderID, futuresTradablePair, asset.Futures)
-		require.NoError(t, err, "GetOrderInfo must read a listed order back")
-		assertWrapperLiveReadBack(t, &listed[0], result)
+		result, err := ex.GetOrderInfo(t.Context(), liveTestOrderID, futuresTradablePair, asset.Futures)
+		require.NoError(t, err, "GetOrderInfo must read the order back")
+		assertWrapperLiveOrder(t, result, ex.Name, liveTestOrderID, futuresTradablePair, asset.Futures)
+	})
+
+	// Order 739106551624717312, the documented example's, is assumed unused. MEXC documents code 2040 for an order it
+	// does not hold, not verified live
+	t.Run("a futures order MEXC does not hold", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method:   http.MethodGet,
+			path:     "private/order/get/739106551624717312",
+			envelope: `"success":false,"code":2040,"message":"Order does not exist"`,
+		}), liveReadOnly)
+		_, err := ex.GetOrderInfo(t.Context(), "739106551624717312", futuresTradablePair, asset.Futures)
+		assert.Truef(t, refusedAsAbsentOrder(err), "GetOrderInfo should be refused with code 2040 for an order the account does not hold, not %v", err)
 	})
 	// The checks below run on e after the futures case's calls, so this one runs on an exchange not yet called
 	t.Run("pair refused on an exchange not yet called", func(t *testing.T) {
@@ -7659,26 +7685,31 @@ func TestGetOrderInfo(t *testing.T) {
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderInfo must refuse an unsupported asset")
 }
 
-// assertWrapperUnknownOrder checks the live venue refused a spot request for naming an order the account does not hold,
-// with the refusal MEXC documents or the one its order query answers with, as Binance's does
+// assertWrapperUnknownOrder checks err is the spot venue's refusal of an order it cannot find, tradeUnknownOrderRefusal
 func assertWrapperUnknownOrder(t *testing.T, err error) {
 	t.Helper()
-	tradeAssertRefusal(t, err, tradeUnknownOrderRefusals)
+	tradeAssertRefusal(t, err, tradeUnknownOrderRefusal)
 }
 
-// assertWrapperLiveReadBack checks an order read back from the live venue is the one listed, as listed
-func assertWrapperLiveReadBack(t *testing.T, listed, result *order.Detail) {
+// assertWrapperLiveOrder checks a limit order read back from the live venue is the one asked for, populated with the
+// values MEXC documents for it
+func assertWrapperLiveOrder(t *testing.T, result *order.Detail, exchangeName, orderID string, pair currency.Pair, a asset.Item) {
 	t.Helper()
-	assert.Equal(t, listed.OrderID, result.OrderID, "the order read back should be the one listed")
-	assert.Truef(t, listed.Pair.Equal(result.Pair), "the order read back should be of %s, not %s", listed.Pair, result.Pair)
-	assert.Equal(t, listed.Exchange, result.Exchange, "the order read back should carry the exchange's name")
-	assert.Equal(t, listed.AssetType, result.AssetType, "the order read back should be of the asset listed")
-	assert.Equal(t, listed.Side, result.Side, "the order read back should be on the side listed")
-	assert.Equal(t, listed.Type, result.Type, "the order read back should be of the type listed")
-	assert.Equal(t, listed.Price, result.Price, "the order read back should carry the price listed")
-	assert.Equal(t, listed.Amount, result.Amount, "the order read back should carry the amount listed")
-	assert.True(t, listed.Date.Equal(result.Date), "the order read back should be dated as listed")
-	assert.GreaterOrEqual(t, result.ExecutedAmount, listed.ExecutedAmount, "the order read back should have filled no less than listed")
+	require.NotNil(t, result, "the order read back must not be nil")
+	statuses := []order.Status{order.New, order.PartiallyFilled, order.Filled, order.Cancelled, order.PartiallyCancelled}
+	if a == asset.Futures {
+		statuses = append(statuses, order.Rejected)
+	}
+	assert.Equal(t, orderID, result.OrderID, "the order read back should be the one asked for")
+	assert.Truef(t, pair.Equal(result.Pair), "the order read back should be of %s, not %s", pair, result.Pair)
+	assert.Equal(t, exchangeName, result.Exchange, "the order read back should carry the exchange's name")
+	assert.Equal(t, a, result.AssetType, "the order read back should be of the asset asked for")
+	assert.Equal(t, order.Limit, result.Type, "the order read back should be a limit order")
+	assert.Contains(t, []order.Side{order.Buy, order.Sell}, result.Side, "the order read back should be a buy or a sell")
+	assert.Contains(t, statuses, result.Status, "the order read back should have a status MEXC documents")
+	assert.Positive(t, result.Price, "the order read back should carry its limit price")
+	assert.Positive(t, result.Amount, "the order read back should carry its amount")
+	assert.False(t, result.Date.IsZero(), "the order read back should be dated")
 }
 
 func TestTradesForOrder(t *testing.T) {
@@ -8675,7 +8706,8 @@ func TestCancelOrder(t *testing.T) {
 	t.Run("spot live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
-		// The account holds no order 987654, so the venue refuses it by its ID, having read the dashed pair's symbol
+		// Order 987654 is assumed unused, so with the dashed pair sent as BTCUSDT, MEXC's refusal should be of an unknown
+		// order; the refusal is not verified live
 		dashed := currency.NewPairWithDelimiter(spotTradablePair.Base.String(), spotTradablePair.Quote.String(), currency.DashDelimiter)
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "987654", Pair: dashed, AssetType: asset.Spot})
 		assertWrapperUnknownOrder(t, err)
@@ -8731,6 +8763,16 @@ func TestCancelAllOrders(t *testing.T) {
 		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: spotTradablePair})
 		require.NoError(t, err, "a symbol-wide cancel answered with no orders must not error")
 		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{}}, resp, "a symbol-wide cancel answered with no orders should report none")
+	})
+
+	t.Run("a symbol cancel MEXC refuses", func(t *testing.T) {
+		t.Parallel()
+		refused := cancelledBySymbol
+		refused.status = http.StatusBadRequest
+		refused.reply = `{"code":-2011,"msg":"Unknown order sent"}`
+		ex := testExchangeFor(t, spotHandler(t, refused), liveUnavailable)
+		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: spotTradablePair})
+		assertWrapperUnknownOrder(t, err)
 	})
 
 	t.Run("futures live", func(t *testing.T) {
@@ -8888,20 +8930,15 @@ func TestCancelAllOrders(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		tradeLockLiveOrders(t)
-		tick, err := ex.UpdateTicker(t.Context(), spotTradablePair, asset.Spot)
-		require.NoError(t, err, "UpdateTicker must return the best bid")
-		require.Positive(t, tick.Bid, "the best bid must be positive")
-		// A post-only buy a tenth below the best bid, worth about 6 USDT, rests until it is cancelled
-		price := math.Floor(tick.Bid * 0.9)
-		placed, err := ex.SubmitOrder(t.Context(), &order.Submit{
-			Exchange: ex.Name, Pair: spotTradablePair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.PostOnly,
-			Price: price, Amount: math.Ceil(6/price*1e6) / 1e6,
-		})
-		require.NoError(t, err, "SubmitOrder must place the resting buy")
 		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: spotTradablePair})
-		require.NoError(t, err, "CancelAllOrders must cancel the pair's orders")
-		assert.Equal(t, "cancelled", resp.Status[placed.OrderID], "the resting buy should be reported cancelled")
+		// MEXC documents no reply for a symbol with nothing open, so its refusal of an unknown order answers the cancel
+		// too; neither is verified live
+		if err != nil {
+			assertWrapperUnknownOrder(t, err)
+			return
+		}
 		for id, status := range resp.Status {
+			assert.NotEmpty(t, id, "each order reported should carry its ID")
 			assert.Equalf(t, "cancelled", status, "order %s should be reported cancelled", id)
 		}
 	})

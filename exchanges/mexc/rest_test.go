@@ -44,6 +44,19 @@ import (
 )
 
 // Please supply your own keys here to do authenticated endpoint testing
+//
+// canManipulateRealOrders lets live tests with credentials change the account they act for, for example by placing,
+// amending and cancelling orders, changing positions, leverage and margin settings, managing sub-accounts and
+// self-trade prevention groups, and moving and withdrawing funds; the tests managing API keys also need
+// canManipulateAPIEndpoints. The cancel-all tests cancel the account's open spot orders on BTCUSDT and on every symbol,
+// and its open futures, plan and take-profit and stop-loss orders on BTC_USDT. The tests cancelling orders by ID name
+// IDs assumed unused, for MEXC to refuse, and could cancel an active order of the account's with one of them: spot
+// orders 1 and 987654 on BTCUSDT; futures orders 1000 to 1049, 101716841474621953, 108886241042563584 and
+// 739106551624717312, and those with external IDs ext_11 and gct-1 on BTC_USDT; plan orders 1 on BTC_USDT and 2 on
+// ETH_USDT; take-profit and stop-loss orders 1 on BTC_USDT and 2 on ETH_USDT; and trailing order 739628779353703936 on
+// DOGE_USDT. The tests amending futures order 739204819784386560 skip while it is unfinished, and those amending plan
+// order 739206374277809664, take-profit and stop-loss order 357859177 and trailing order 739628779353703936 skip while
+// any order of their kind is open
 const (
 	apiKey                    = ""
 	apiSecret                 = ""
@@ -1788,6 +1801,8 @@ type spotRoute struct {
 	body string
 	// public routes serve requests sent without a key or signature
 	public bool
+	// status is the reply's HTTP status, 200 when unset
+	status int
 	reply  string
 }
 
@@ -1863,6 +1878,9 @@ func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
 			assertSpotSigned(t, r, body)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if routes[i].status != 0 {
+			w.WriteHeader(routes[i].status)
+		}
 		_, _ = w.Write([]byte(routes[i].reply))
 	}
 }
