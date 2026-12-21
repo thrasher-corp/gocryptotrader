@@ -3,7 +3,6 @@ package bingx
 import (
 	"context"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1047,8 +1046,8 @@ func TestSpotOrderFee(t *testing.T) {
 	}{
 		{name: "charged fee reported negative", reply: testSpotOrderReply("FILLED", "3", "-0.3"), executed: "3", fee: "0.3"},
 		{name: "charged fee reported positive", reply: testSpotOrderReply("FILLED", "3", "0.3"), executed: "3", fee: "0.3"},
-		{name: "executed quantity not a number", reply: testSpotOrderReply("FILLED", "NaN", "-0.3"), err: errSpotOrderFeeNotFinite},
-		{name: "infinite fee", reply: testSpotOrderReply("FILLED", "3", "Infinity"), err: errSpotOrderFeeNotFinite},
+		{name: "executed quantity not a number", reply: testSpotOrderReply("FILLED", "NaN", "-0.3"), err: types.ErrNonFiniteNumber},
+		{name: "infinite fee", reply: testSpotOrderReply("FILLED", "3", "Infinity"), err: types.ErrNonFiniteNumber},
 		{name: "refused", reply: `{"code":100400,"msg":"refused"}`, err: errAPIResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1065,27 +1064,6 @@ func TestSpotOrderFee(t *testing.T) {
 			assert.Equal(t, tc.fee, fee.String(), "spotOrderFee should return the fee as paid")
 			assert.Equal(t, currency.USDT, feeAsset, "spotOrderFee should return the fee's currency")
 			assert.Equal(t, time.UnixMilli(1700000002000), updated, "spotOrderFee should return the order's update time")
-		})
-	}
-}
-
-func TestFiniteDecimal(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		n   types.Number
-		exp string
-		ok  bool
-	}{
-		{1.5, "1.5", true},
-		{types.Number(math.NaN()), "0", false},
-		{types.Number(math.Inf(1)), "0", false},
-		{types.Number(math.Inf(-1)), "0", false},
-	} {
-		t.Run(tc.n.String(), func(t *testing.T) {
-			t.Parallel()
-			d, ok := finiteDecimal(tc.n)
-			assert.Equal(t, tc.ok, ok, "finiteDecimal should report whether the number is finite")
-			assert.Equal(t, tc.exp, d.String(), "finiteDecimal should return the number as a decimal, or zero")
 		})
 	}
 }

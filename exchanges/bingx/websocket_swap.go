@@ -234,7 +234,10 @@ func (e *Exchange) wsHandlePerpetualAccountData(ctx context.Context, conn websoc
 // CALCULATED fill is added to the order's running total on state, the account connection the event arrived on, which
 // the detail carries; nil, for a connection no longer tracked, keeps no totals. BingX reports a charged fee as a
 // negative amount. The detail is relayed through the exchange's perpetualOrderRelay. The event is of the product keyed
-// by a, and of the asset wsEventAsset gives its symbol
+// by a, and of the asset wsEventAsset gives its symbol. The detail of an asset that is not enabled is not sent, as the
+// order manager would track the order and could cancel it, but goes through the relay as one sent, so a held event
+// behind it is still dropped, and its fill still adds to the order's total, both holding should the asset be enabled
+// again
 func (e *Exchange) wsProcessPerpetualOrderUpdate(ctx context.Context, state *websocketConnection, a asset.Item, data []byte) error {
 	var resp WebsocketPerpetualOrderUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -306,7 +309,13 @@ func (e *Exchange) wsProcessPerpetualOrderUpdate(ctx context.Context, state *web
 			fees.forget(orderID)
 		}
 	}
-	return e.wsState.orderRelay.relay(d, executed, func() error { return e.Websocket.DataHandler.Send(ctx, d) })
+	enabled := e.GetAssetTypes(true).Contains(a)
+	return e.wsState.orderRelay.relay(d, executed, func() error {
+		if !enabled {
+			return nil
+		}
+		return e.Websocket.DataHandler.Send(ctx, d)
+	})
 }
 
 // wsPerpetualOrderStatus converts a perpetual order event's status. Coin-M events are converted as coin-M replies are,
@@ -766,8 +775,8 @@ func (r *perpetualOrderFeeRead) end() {
 
 // wsProcessPerpetualAccountUpdate relays an ACCOUNT_UPDATE event's balances and positions, of the perpetual product
 // keyed by a. A balance's wb is its wallet balance, and nothing in the event gives the margin available or held, so the
-// balances are relayed as the event reports them rather than stored, and the balances of the assets they are of,
-// those swapCurrencyAsset gives their currencies on the USDT-M product, are refreshed over REST instead, once for a
+// balances are relayed as the event reports them rather than stored, and the balances of the enabled assets they are
+// of, those swapCurrencyAsset gives their currencies on the USDT-M product, are refreshed over REST instead, once for a
 // burst of events, for the account of the credentials the connection's listen key was created for. A connection no
 // longer tracked refreshes nothing, as its session has ended. A position is of the asset wsEventAsset gives its
 // symbol, and one whose symbol cannot be read is left out

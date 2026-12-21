@@ -429,6 +429,7 @@ type testListenKeyServer struct {
 	// failExtensions is how many extensions to refuse before replying with extendReply
 	failExtensions  int
 	balanceRequests map[string]int
+	withUSDCBalance bool
 	// apiKeys holds the API key of each request, by method and path
 	apiKeys map[string][]string
 }
@@ -437,6 +438,17 @@ type testListenKeyServer struct {
 var testBalanceReplies = map[string]string{
 	"/openApi/swap/v3/user/balance":  `{"code":0,"msg":"","data":[{"userId":"116***295","asset":"USDT","balance":"194.8212","equity":"196.7431","unrealizedProfit":"1.9219","realisedProfit":"-109.2504","availableMargin":"193.7609","usedMargin":"1.0602","freezedMargin":"0.0000"}]}`,
 	"/openApi/cswap/v1/user/balance": `{"code":0,"msg":"","timestamp":1718421301887,"data":[{"asset":"BTC","balance":"0.14438227","equity":"0.14428116","unrealizedProfit":"-0.0001011","availableMargin":"0.14317271","usedMargin":"0.00110845","freezedMargin":"0","shortUid":"12345678"}]}`,
+}
+
+// testUSDTAndUSDCBalanceReply is a perpetual balance reply holding a USDT balance, which USDT-M holds, and a USDC
+// balance, which USDC-M holds
+const testUSDTAndUSDCBalanceReply = `{"code":0,"msg":"","data":[{"asset":"USDT","balance":"194.8212","availableMargin":"193.7609","usedMargin":"1.0602","freezedMargin":"0"},{"asset":"USDC","balance":"50","availableMargin":"40","usedMargin":"8","freezedMargin":"2"}]}`
+
+// replyWithUSDCBalance makes the server answer the USDT-M product's balance requests with testUSDTAndUSDCBalanceReply
+func (s *testListenKeyServer) replyWithUSDCBalance() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withUSDCBalance = true
 }
 
 // balanceRequestCount returns how many balance requests the server answered on a path
@@ -469,6 +481,9 @@ func (s *testListenKeyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			s.balanceRequests = make(map[string]int)
 		}
 		s.balanceRequests[r.URL.Path]++
+		if s.withUSDCBalance && r.URL.Path == "/openApi/swap/v3/user/balance" {
+			reply = testUSDTAndUSDCBalanceReply
+		}
 		s.mu.Unlock()
 		_, _ = w.Write([]byte(reply))
 		return
@@ -506,6 +521,17 @@ func (s *testListenKeyServer) requestKeys(route string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.apiKeys[route])
+}
+
+// requests returns the API keys of the requests the server received, by route, each route's sorted
+func (s *testListenKeyServer) requests() map[string][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requests := make(map[string][]string, len(s.apiKeys))
+	for route, keys := range s.apiKeys {
+		requests[route] = slices.Sorted(slices.Values(keys))
+	}
+	return requests
 }
 
 func (s *testListenKeyServer) counts() (created, extended int) {
@@ -910,14 +936,23 @@ func TestWebsocketConnectAccount(t *testing.T) {
 			name string
 			// enabled, when set, holds the assets enabled, which are otherwise every asset
 			enabled []asset.Item
+			// usdcBalance answers the USDT-M product's balance requests with testUSDTAndUSDCBalanceReply in place of the
+			// documented reply, which holds no USDC balance
+			usdcBalance bool
+			// refreshed holds the assets the USDT-M product's connection streams whose balances are refreshed
+			refreshed []asset.Item
 		}{
-			{"every asset enabled", nil},
-			// The USDT-M product's connection streams USDC-M's account events whether or not USDC-M is enabled
-			{"USDC-M disabled", []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}},
+			{"every asset enabled", nil, false, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}},
+			{"USDT-M enabled without USDC-M", []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}, false, []asset.Item{asset.USDTMarginedFutures}},
+			{"USDT-M enabled without USDC-M, with a USDC balance", []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}, true, []asset.Item{asset.USDTMarginedFutures}},
+			{"USDC-M enabled without USDT-M", []asset.Item{asset.Spot, asset.USDCMarginedFutures, asset.CoinMarginedFutures}, true, []asset.Item{asset.USDCMarginedFutures}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				rest := newTestListenKeyServer(t)
+				if tc.usdcBalance {
+					rest.replyWithUSDCBalance()
+				}
 				configure := []func(*config.Exchange){testWebsocketAuthenticated}
 				if tc.enabled != nil {
 					configure = append(configure, testWebsocketAssets(tc.enabled...))
@@ -944,16 +979,37 @@ func TestWebsocketConnectAccount(t *testing.T) {
 				connect(asset.USDTMarginedFutures, websocketSwapAccountFilter, exchange.RestUSDTMargined)
 				connect(asset.CoinMarginedFutures, websocketCoinMarginedAccountFilter, exchange.RestCoinMargined)
 				testWaitBackground(t, ex)
-				assert.Equal(t, 2, rest.balanceRequestCount("/openApi/swap/v3/user/balance"), "wsConnectAccount should refresh the USDT-M and the USDC-M balances once the account connection is up")
+				assert.Equal(t, len(tc.refreshed), rest.balanceRequestCount("/openApi/swap/v3/user/balance"), "wsConnectAccount should refresh the balances of each enabled asset the USDT-M product's connection streams once the connection is up")
 				assert.Equal(t, 1, rest.balanceRequestCount("/openApi/cswap/v1/user/balance"), "wsConnectAccount should refresh the coin-M balances once the account connection is up")
-				for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
-					assert.Equalf(t, uint64(1), ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, a)], "wsConnectAccount should refresh the %s balances once", a)
-				}
+				assert.Equal(t, uint64(1), ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.CoinMarginedFutures)], "wsConnectAccount should refresh the coin-M balances once")
 				assert.Zero(t, ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, asset.Spot)], "wsConnectAccount should not refresh spot balances, which spot's account events carry")
 				creds, err := ex.GetCredentials(t.Context())
 				require.NoError(t, err, "GetCredentials must not error")
-				_, err = ex.Accounts.GetBalance("", creds, asset.USDTMarginedFutures, currency.USDT)
-				assert.NoError(t, err, "wsConnectAccount should store the refreshed balances")
+				for _, swap := range []struct {
+					a    asset.Item
+					code currency.Code
+					exp  accounts.Balance
+				}{
+					{asset.USDTMarginedFutures, currency.USDT, accounts.Balance{Currency: currency.USDT, Total: 194.8212, Hold: 1.0602, Free: 193.7609}},
+					{asset.USDCMarginedFutures, currency.USDC, accounts.Balance{Currency: currency.USDC, Total: 50, Hold: 10, Free: 40}},
+				} {
+					tickets := ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, swap.a)]
+					if !slices.Contains(tc.refreshed, swap.a) {
+						assert.Zerof(t, tickets, "wsConnectAccount should not refresh the balances of %s, which is not enabled", swap.a)
+						_, err := ex.Accounts.SubAccounts(creds, swap.a)
+						assert.ErrorIsf(t, err, accounts.ErrNoSubAccounts, "wsConnectAccount should store no balances under %s, which is not enabled", swap.a)
+						continue
+					}
+					assert.Equalf(t, uint64(1), tickets, "wsConnectAccount should refresh the %s balances once", swap.a)
+					if !tc.usdcBalance && swap.a == asset.USDCMarginedFutures {
+						continue
+					}
+					stored, err := ex.Accounts.GetBalance("", creds, swap.a, swap.code)
+					if assert.NoErrorf(t, err, "wsConnectAccount should store the %s balances", swap.a) {
+						swap.exp.UpdatedAt = stored.UpdatedAt
+						assert.Equalf(t, swap.exp, stored, "wsConnectAccount should store REST's %s balance as %s's", swap.code, swap.a)
+					}
+				}
 			})
 		}
 	})
@@ -1679,6 +1735,143 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 		assert.ErrorIs(t, err, subscription.ErrNotSupported, "the unsupported channel should be reported")
 		assert.Equal(t, []string{"ACCOUNT_UPDATE"}, subs.QualifiedChannels(), "an account stream should be generated once")
 	})
+
+	t.Run("balance refresh", func(t *testing.T) {
+		t.Parallel()
+		const swapRoute, coinRoute = "GET /openApi/swap/v3/user/balance", "GET /openApi/cswap/v1/user/balance"
+		for _, tc := range []struct {
+			name string
+			// a is the asset whose subscriptions are generated, which an account connection of its product streams
+			a asset.Item
+			// enabled, when set, holds the assets enabled, which are otherwise every asset
+			enabled []asset.Item
+			// unavailable, when set, leaves the account streams unavailable and returns the context to generate with
+			unavailable func(ex *Exchange, ctx context.Context, host string) context.Context
+			// route is the balance request the generation sends, empty when it sends none
+			route string
+		}{
+			{name: "USDT-M", a: asset.USDTMarginedFutures, route: swapRoute},
+			{name: "USDC-M", a: asset.USDCMarginedFutures, route: swapRoute},
+			{name: "coin-M", a: asset.CoinMarginedFutures, route: coinRoute},
+			{name: "USDT-M enabled without USDC-M", a: asset.USDTMarginedFutures, enabled: []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}, route: swapRoute},
+			{name: "USDC-M enabled without USDT-M", a: asset.USDCMarginedFutures, enabled: []asset.Item{asset.Spot, asset.USDCMarginedFutures, asset.CoinMarginedFutures}, route: swapRoute},
+			{name: "USDT-M not enabled", a: asset.USDTMarginedFutures, enabled: []asset.Item{asset.Spot, asset.USDCMarginedFutures, asset.CoinMarginedFutures}},
+			{name: "USDC-M not enabled", a: asset.USDCMarginedFutures, enabled: []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}},
+			{name: "authenticated websocket use not possible", a: asset.USDCMarginedFutures, unavailable: func(ex *Exchange, ctx context.Context, _ string) context.Context {
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+				return ctx
+			}},
+			{name: "credentials not valid", a: asset.USDCMarginedFutures, unavailable: func(_ *Exchange, ctx context.Context, _ string) context.Context {
+				return accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "caller-key"})
+			}},
+			{name: "listen key requests waiting", a: asset.USDCMarginedFutures, unavailable: func(ex *Exchange, ctx context.Context, host string) context.Context {
+				ex.wsRecordListenKeyFailure(host)
+				return ctx
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				rest := newTestListenKeyServer(t)
+				configure := []func(*config.Exchange){testWebsocketAuthenticated}
+				if tc.enabled != nil {
+					configure = append(configure, testWebsocketAssets(tc.enabled...))
+				}
+				ex := newWebsocketTestExchange(t, configure...)
+				testRESTEndpoints(t, ex, rest.URL)
+				ex.balances.interval = time.Millisecond
+				ex.wsTrackConnection(&testWebsocketConnection{}, newTestSession(t, ex).ch, false, wsProduct(tc.a), &accounts.Credentials{Key: "account-key", Secret: "account-secret"})
+				ctx := context.WithoutCancel(t.Context())
+				if tc.unavailable != nil {
+					ctx = tc.unavailable(ex, ctx, rest.URL)
+				}
+				ePath := exchange.RestUSDTMargined
+				if tc.a == asset.CoinMarginedFutures {
+					ePath = exchange.RestCoinMargined
+				}
+				_, err := ex.wsGenerateAccountSubscriptions(ctx, tc.a, ePath)
+				require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
+				testWaitBackground(t, ex)
+				expected := map[string][]string{}
+				if tc.route != "" {
+					expected[tc.route] = []string{"account-key"}
+				}
+				assert.Equal(t, expected, rest.requests(), "generating an asset's subscriptions should refresh its balances for the account connection streaming it only while it is enabled and its account streams are available")
+			})
+		}
+	})
+}
+
+func TestWebsocketRefreshStreamedBalances(t *testing.T) {
+	t.Parallel()
+	const swapRoute, coinRoute = "GET /openApi/swap/v3/user/balance", "GET /openApi/cswap/v1/user/balance"
+	for _, tc := range []struct {
+		name string
+		// account is the product keying the tracked connection's account, asset.Empty for a market connection
+		account asset.Item
+		a       asset.Item
+		// enabled, when set, holds the assets enabled, which are otherwise every asset
+		enabled []asset.Item
+		down    bool
+		// ended is whether the connection's session has ended while it is still tracked
+		ended       bool
+		callerEnded bool
+		// second tracks another account connection of the same product, for the account of second-key
+		second bool
+		// route is the balance request the refresh sends, empty when it sends none
+		route string
+	}{
+		{name: "USDC-M on the USDT-M product's account connection", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, route: swapRoute},
+		{name: "USDT-M on the USDT-M product's account connection", account: asset.USDTMarginedFutures, a: asset.USDTMarginedFutures, route: swapRoute},
+		{name: "coin-M on its account connection", account: asset.CoinMarginedFutures, a: asset.CoinMarginedFutures, route: coinRoute},
+		{name: "spot on its account connection", account: asset.Spot, a: asset.Spot},
+		{name: "USDC-M not enabled", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, enabled: []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures}},
+		{name: "USDC-M on a market connection", account: asset.Empty, a: asset.USDCMarginedFutures},
+		{name: "USDC-M on the coin-M account connection", account: asset.CoinMarginedFutures, a: asset.USDCMarginedFutures},
+		{name: "USDC-M on a connection gone down", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, down: true},
+		{name: "USDC-M on a connection whose session has ended", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, ended: true},
+		{name: "USDC-M once the caller's context has ended", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, callerEnded: true, route: swapRoute},
+		{name: "USDC-M on two account connections", account: asset.USDTMarginedFutures, a: asset.USDCMarginedFutures, second: true, route: swapRoute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rest := newTestListenKeyServer(t)
+			configure := []func(*config.Exchange){testWebsocketAuthenticated}
+			if tc.enabled != nil {
+				configure = append(configure, testWebsocketAssets(tc.enabled...))
+			}
+			ex := newWebsocketTestExchange(t, configure...)
+			testRESTEndpoints(t, ex, rest.URL)
+			ex.balances.interval = time.Millisecond
+			session := newTestSession(t, ex)
+			conn := &testWebsocketConnection{}
+			state := ex.wsTrackConnection(conn, session.ch, false, tc.account, &accounts.Credentials{Key: "account-key", Secret: "account-secret"})
+			conn.down.Store(tc.down)
+			if tc.ended {
+				ended := make(chan struct{})
+				close(ended)
+				state.session = ended
+			}
+			keys := []string{"account-key"}
+			if tc.second {
+				ex.wsTrackConnection(&testWebsocketConnection{}, session.ch, false, tc.account, &accounts.Credentials{Key: "second-key", Secret: "second-secret"})
+				keys = append(keys, "second-key")
+			}
+			// The caller's context carries other credentials and, like a flush's context.TODO, never ends unless the case ends it
+			ctx := accounts.DeployCredentialsToContext(context.WithoutCancel(t.Context()), &accounts.Credentials{Key: "caller-key", Secret: "caller-secret"})
+			if tc.callerEnded {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			ex.wsRefreshStreamedBalances(ctx, tc.a)
+			testWaitBackground(t, ex)
+			expected := map[string][]string{}
+			if tc.route != "" {
+				expected[tc.route] = keys
+			}
+			assert.Equal(t, expected, rest.requests(), "the refresh should request the asset's balances once for each perpetual account connection streaming it, for the connection's account")
+		})
+	}
 }
 
 func TestWebsocketAccountStreamName(t *testing.T) {

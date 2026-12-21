@@ -293,13 +293,8 @@ func parseOrderID(orderID string) (uint64, error) {
 }
 
 // averagePrice returns the float nearest to quote over executed once each is converted to a decimal, or 0 when the
-// executed quantity is not positive in decimal arithmetic or either value is not a finite number
+// executed quantity is not positive in decimal arithmetic
 func averagePrice(quote, executed types.Number) float64 {
-	for _, v := range []types.Number{quote, executed} {
-		if math.IsNaN(v.Float64()) || math.IsInf(v.Float64(), 0) {
-			return 0
-		}
-	}
 	divisor := executed.Decimal()
 	if !divisor.IsPositive() {
 		return 0
@@ -802,11 +797,7 @@ func replacementQuantity(orderID string, amount float64, original, executed type
 	if executed != 0 {
 		return 0, fmt.Errorf("%w: order %s has executed %v", errModifyPartlyExecuted, orderID, executed.Float64())
 	}
-	chosen := cmp.Or(amount, original.Float64())
-	if math.IsNaN(chosen) || math.IsInf(chosen, 0) {
-		return 0, fmt.Errorf("%w: order %s has a total of %v", order.ErrAmountIsInvalid, orderID, chosen)
-	}
-	total := decimal.MustFromFloat(chosen)
+	total := decimal.MustFromFloat(cmp.Or(amount, original.Float64()))
 	if !total.IsPositive() {
 		return 0, fmt.Errorf("%w: order %s has a total of %s", order.ErrAmountIsInvalid, orderID, total)
 	}

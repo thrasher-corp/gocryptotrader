@@ -779,13 +779,14 @@ func (e *Exchange) saveBalanceSnapshot(ctx context.Context, k *balanceKey, ticke
 	return subAccounts, true, err
 }
 
-// refreshBalances refreshes the balances of ctx's account's asset over REST after a stream event changed them or a
-// perpetual account connection came up, or has the refresh running for them go once more after it, so a burst of
-// events costs one refresh more. A refresh runs for session, the websocket session of the connection the event arrived
-// on, and ends with it, while a refresh the event leaves pending runs with the event's context for the session of the
-// event, even once the running refresh's own session has ended
+// refreshBalances schedules a REST refresh of the balances of ctx's account for asset a after a perpetual balance push,
+// when a perpetual account connection comes up or while account subscriptions are generated for an asset it streams.
+// Each refresh runs with its call's context, less its cancellation, for session, the websocket session of the
+// connection the call was for, and while one runs, calls for the same credentials and asset leave at most one further
+// refresh pending, the latest accepted call's. A call that finds the asset not enabled schedules nothing, as the USDT-M
+// product's account connection streams the events of USDT-M and USDC-M whichever is enabled
 func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, session <-chan struct{}) {
-	if session == nil {
+	if session == nil || !e.GetAssetTypes(true).Contains(a) {
 		return
 	}
 	select {
@@ -798,7 +799,7 @@ func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, session <-
 		log.Errorf(log.WebsocketMgr, "%s %s balance refresh failed: %v", e.Name, a, err)
 		return
 	}
-	// The refresh outlives the event, whose context ends with it
+	// The refresh can outlive the call, so it keeps the call's values without its deadline or cancellation
 	refresh := balanceRefresh{ctx: context.WithoutCancel(ctx), session: session}
 	b := &e.balances
 	b.mu.Lock()
@@ -816,9 +817,10 @@ func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, session <-
 	e.wsState.background.Go(func() { e.runBalanceRefresh(&k, refresh, interval) })
 }
 
-// runBalanceRefresh runs refresh, a refresh of an account asset's balances, then once more after each interval in which
-// another event changed them, with the context of the latest. Once the refresh's session ends, a refresh an event of a
-// newer session left pending runs for that session, and one an ended session left pending is dropped
+// runBalanceRefresh tries refresh, a refresh of an account asset's balances, then waits for the interval to pass or the
+// refresh's session to end, whichever comes first. It drops a pending refresh whose own session has ended and stops if
+// none remains; otherwise it tries the pending refresh with its own context and session, even once the previous session
+// has ended. Each attempt checks that the asset is still enabled before requesting its balances
 func (e *Exchange) runBalanceRefresh(k *balanceKey, refresh balanceRefresh, interval time.Duration) {
 	b := &e.balances
 	for {
@@ -850,8 +852,12 @@ func (e *Exchange) runBalanceRefresh(k *balanceKey, refresh balanceRefresh, inte
 }
 
 // updateSessionBalances refreshes an asset's balances with a request that ends once session does, logging a failure
-// while session lasts; one once it has ended goes unlogged, as the next connection refreshes the balances again
+// while session lasts; one once it has ended goes unlogged, as the next connection refreshes the balances again.
+// Nothing is requested for an asset not enabled when the refresh runs
 func (e *Exchange) updateSessionBalances(ctx context.Context, a asset.Item, session <-chan struct{}) {
+	if !e.GetAssetTypes(true).Contains(a) {
+		return
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	e.wsState.background.Go(func() {

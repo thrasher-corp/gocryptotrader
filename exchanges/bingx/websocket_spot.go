@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +21,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
-	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -267,9 +265,8 @@ func (e *Exchange) wsProcessSpotOrderUpdate(ctx context.Context, conn websocket.
 		return e.Websocket.DataHandler.Send(ctx, d)
 	}
 	var fill *spotOrderFill
-	filled, filledOK := finiteDecimal(resp.LastFilledQuantity)
-	if fee, feeOK := finiteDecimal(resp.FeeAmount); resp.ExecutionType == ExecutionTypeTrade && filledOK && feeOK && filled.IsPositive() {
-		fill = &spotOrderFill{from: executed.Sub(filled), to: executed, fee: fee.Neg()}
+	if filled := resp.LastFilledQuantity.Decimal(); resp.ExecutionType == ExecutionTypeTrade && filled.IsPositive() {
+		fill = &spotOrderFill{from: executed.Sub(filled), to: executed, fee: resp.FeeAmount.Decimal().Neg()}
 	}
 	// Copied for the lookup, as the receiver can keep d and update it
 	event := *d
@@ -346,20 +343,7 @@ func (e *Exchange) spotOrderFee(ctx context.Context, pair currency.Pair, orderID
 	if err != nil {
 		return decimal.Zero, decimal.Zero, currency.EMPTYCODE, time.Time{}, err
 	}
-	executed, executedOK := finiteDecimal(o.ExecutedQuantity)
-	fee, feeOK := finiteDecimal(o.Fee)
-	if !executedOK || !feeOK {
-		return decimal.Zero, decimal.Zero, currency.EMPTYCODE, time.Time{}, fmt.Errorf("%w: executed quantity %v, fee %v", errSpotOrderFeeNotFinite, o.ExecutedQuantity.Float64(), o.Fee.Float64())
-	}
-	return executed, fee.Abs(), o.FeeAsset, o.UpdateTime.Time(), nil
-}
-
-// finiteDecimal returns n as a decimal, and whether it is a finite number, which alone a decimal holds
-func finiteDecimal(n types.Number) (decimal.Decimal, bool) {
-	if f := n.Float64(); math.IsNaN(f) || math.IsInf(f, 0) {
-		return decimal.Zero, false
-	}
-	return n.Decimal(), true
+	return o.ExecutedQuantity.Decimal(), o.Fee.Decimal().Abs(), o.FeeAsset, o.UpdateTime.Time(), nil
 }
 
 // spotOrderFees keeps the fees of the spot orders an account connection streams. A spot order event reports the

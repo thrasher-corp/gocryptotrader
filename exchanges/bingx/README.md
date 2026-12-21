@@ -55,8 +55,16 @@ reconnects and subscribes to what is wanted.
 Account streams connect with a listen key, which is created through REST, extended every 30 minutes and never deleted,
 as other clients of the account may use it. While listen key requests are failing the public streams connect without
 the account streams, which follow once a key is available. Credentials BingX refuses turn authenticated websocket
-support off. Perpetual balance events carry wallet balances alone, so a perpetual account's balances are refreshed
-over REST after them, and whenever its account connection comes up, which fetches the changes made while it was down.
+support off. Perpetual balance events give the wallet balance but leave out the available and held margin, so a
+tracked account connection asks for a REST refresh of the enabled assets whose balances an event reports, and whenever
+a perpetual account connection comes up it asks for the current balances of each enabled asset it streams, to bring
+them up to date after any time it was down. The USDT-M account connection carries USDC-M's events too, whichever of
+the two is enabled; a disabled asset's balances are not refreshed and its order updates are not relayed, though a
+balance request or an order update that passed its check before the asset was disabled can still store its reply or be
+relayed, and its wallet balance and position events are still relayed. A subscription flush that generates the account
+subscriptions, as one does while authenticated websocket use is possible with valid credentials and no listen key
+wait, asks for a refresh of the enabled assets' balances on each perpetual account connection streaming them, which
+covers assets enabled again.
 
 The spot and coin-M candle streams follow UTC+8 periods for intervals of six hours and longer, while candles fetched
 over REST follow UTC periods.

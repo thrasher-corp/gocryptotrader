@@ -205,10 +205,7 @@ func (e *Exchange) AuthoriseSubAccountInternalTransfer(ctx context.Context, subU
 	params.Set("subUids", strings.Join(uids, ","))
 	params.Set("transferable", strconv.FormatBool(transferable))
 	var resp bool
-	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/account/v1/innerTransfer/authorizeSubAccount", params, authoriseSubAccountInternalTransferRate, &resp); err != nil {
-		return false, err
-	}
-	return resp, nil
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/account/v1/innerTransfer/authorizeSubAccount", params, authoriseSubAccountInternalTransferRate, &resp)
 }
 
 // SubAccountInternalTransfer transfers a coin from the sub-account making the request to another account. Only a

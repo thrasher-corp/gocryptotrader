@@ -414,17 +414,11 @@ func TestAveragePrice(t *testing.T) {
 		{name: "price below a billionth", quote: 0.652, executed: 3000000000, exp: 0.652 / 3000000000},
 		{name: "nothing executed", quote: 21},
 		{name: "negative executed quantity", quote: 21, executed: -2},
-		{name: "NaN quote", quote: types.Number(math.NaN()), executed: 2},
-		{name: "infinite quote", quote: types.Number(math.Inf(1)), executed: 2},
-		{name: "negative infinite quote", quote: types.Number(math.Inf(-1)), executed: 2},
-		{name: "NaN executed quantity", quote: 21, executed: types.Number(math.NaN())},
-		{name: "infinite executed quantity", quote: 21, executed: types.Number(math.Inf(1))},
-		{name: "negative infinite executed quantity", quote: 21, executed: types.Number(math.Inf(-1))},
 		{name: "executed quantity beyond the decimal backend's precision", quote: beyondPrecision, executed: beyondPrecision, exp: beyondPrecisionAverage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, averagePrice(tc.quote, tc.executed), "averagePrice should return the float nearest to the quote over the executed quantity as decimals, and 0 when that quantity is not positive or either value is not finite")
+			assert.Equal(t, tc.exp, averagePrice(tc.quote, tc.executed), "averagePrice should return the float nearest to the quote over the executed quantity as decimals, and 0 when that quantity is not positive")
 		})
 	}
 }
@@ -1949,8 +1943,6 @@ func TestReplacementQuantity(t *testing.T) {
 		{name: "existing total below the decimal backend's precision", original: 1e-20, exp: tiny, err: tinyErr},
 		{name: "desired total with a NaN existing total", amount: 2, original: types.Number(math.NaN()), exp: 2},
 		{name: "desired total with an infinite existing total", amount: 2, original: types.Number(math.Inf(-1)), exp: 2},
-		{name: "NaN existing total", original: types.Number(math.NaN()), err: order.ErrAmountIsInvalid},
-		{name: "infinite existing total", original: types.Number(math.Inf(1)), err: order.ErrAmountIsInvalid},
 		{name: "NaN executed quantity", amount: 2, original: 1, executed: types.Number(math.NaN()), err: errModifyPartlyExecuted},
 		{name: "existing total less the executed quantity", original: 3, executed: 1, err: errModifyPartlyExecuted},
 		{name: "desired total less the executed quantity", amount: 10, original: 10, executed: 4, err: errModifyPartlyExecuted},

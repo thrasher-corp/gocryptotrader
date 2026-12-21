@@ -93,7 +93,6 @@ var (
 	errWebsocketListenKeyBackoff              = errors.New("listen key requests waiting after a failure")
 	errWebsocketListenKeyExtension            = errors.New("listen key extension failed")
 	errWebsocketListenKeyExpired              = errors.New("listen key expired")
-	errSpotOrderFeeNotFinite                  = errors.New("spot order fee lookup returned a value that is not a finite number")
 )
 
 // websocketKlineIntervals are the candle intervals every product streams
@@ -360,8 +359,8 @@ func (e *Exchange) wsConnectMarket(ctx context.Context, conn websocket.Connectio
 // the product's account endpoints, ePath. The key is passed as a dial query value, keeping it out of the connection's
 // URL, and out of the error a failed dial returns. The connection streams the account of the credentials the key was
 // created for, which it keeps, so the balances its events store and refresh are that account's whatever the exchange's
-// default credentials become. Once a perpetual product's account connection is up, the balances of each asset it
-// streams are refreshed for the connection's session, fetching the changes made while it was disconnected, which
+// default credentials become. Once a perpetual product's account connection is up, the balances of each enabled asset
+// it streams are refreshed for the connection's session, fetching the changes made while it was disconnected, which
 // include those of a refresh the end of the previous session cut off, and its open orders are read to start their fee
 // totals
 func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connection, a asset.Item, ePath exchange.URL) error {
@@ -660,11 +659,16 @@ func (e *Exchange) wsGenerateMarketSubscriptions(a asset.Item) (subscription.Lis
 // ones, when authenticated websocket use is possible with the credentials ctx carries or, when it carries none, the
 // exchange's. Nothing is returned while listen key requests to the REST host at ePath wait after a failure, so the
 // other connections connect without the account streams, which a scheduled flush brings back once the wait ends. A
-// perpetual account connection is pushed every event, so its subscriptions keep the connection while they are wanted
+// perpetual account connection is pushed every event, so its subscriptions keep the connection while they are wanted.
+// Past those checks, generating an enabled perpetual asset's subscriptions, as a flush does, also asks for its balances
+// on the account connections already streaming it, as automatic refreshes of them can be skipped while it is not
+// enabled, so a flush that gets this far after it is enabled again asks for them even when none of its subscriptions
+// changes
 func (e *Exchange) wsGenerateAccountSubscriptions(ctx context.Context, a asset.Item, ePath exchange.URL) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() || !e.GetAssetTypes(true).Contains(a) || !e.AreCredentialsValid(ctx) || e.wsListenKeyWaiting(ePath) {
 		return subscription.List{}, nil
 	}
+	e.wsRefreshStreamedBalances(ctx, a)
 	subs := make(subscription.List, 0, 2)
 	var errs error
 	for _, s := range e.Features.Subscriptions {
@@ -687,6 +691,27 @@ func (e *Exchange) wsGenerateAccountSubscriptions(ctx context.Context, a asset.I
 		return subs, fmt.Errorf("%w: %s: %w", websocket.ErrSubscriptionPartial, a, errs)
 	}
 	return subs, nil
+}
+
+// wsRefreshStreamedBalances refreshes a perpetual asset's balances for each account connection streaming it, for the
+// connection's session and the account of the credentials its listen key was created for
+func (e *Exchange) wsRefreshStreamedBalances(ctx context.Context, a asset.Item) {
+	product := wsProduct(a)
+	if product != asset.USDTMarginedFutures && product != asset.CoinMarginedFutures {
+		return
+	}
+	s := &e.wsState
+	s.mu.Lock()
+	var streaming []*websocketConnection
+	for c, state := range s.connections {
+		if state.account == product && wsIsConnected(c) {
+			streaming = append(streaming, state)
+		}
+	}
+	s.mu.Unlock()
+	for _, state := range streaming {
+		e.refreshBalances(accounts.DeployCredentialsToContext(ctx, state.credentials), a, state.session)
+	}
 }
 
 // wsAccountStreamName returns the stream an account data channel subscribes to on spot, and the event it stands for

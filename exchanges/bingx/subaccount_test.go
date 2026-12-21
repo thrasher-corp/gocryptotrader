@@ -397,6 +397,16 @@ func TestAuthoriseSubAccountInternalTransfer(t *testing.T) {
 		assert.False(t, result, "AuthoriseSubAccountInternalTransfer should not report success with an error")
 	})
 
+	t.Run("false result for a true request", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"timestamp":1702520269455,"data":false}`)
+		})
+		result, err := ex.AuthoriseSubAccountInternalTransfer(t.Context(), []uint64{16789999}, true)
+		require.NoError(t, err, "AuthoriseSubAccountInternalTransfer must not error")
+		assert.False(t, result, "AuthoriseSubAccountInternalTransfer should return BingX's result rather than the value requested")
+	})
+
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

@@ -1355,10 +1355,9 @@ func TestAccountBalances(t *testing.T) {
 	_, err := e.accountBalances(t.Context(), asset.Futures)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "accountBalances must reject an unsupported asset")
 	refused := `{"code":100001,"msg":"signature"}`
-	perpetual := `{"code":0,"msg":"","data":[{"asset":"USDT","balance":"194.8212","availableMargin":"193.7609","usedMargin":"1.0602","freezedMargin":"0"},{"asset":"USDC","balance":"50","availableMargin":"40","usedMargin":"8","freezedMargin":"2"}]}`
 	ex, _ := wrapperTestServer(t, map[string][]string{
 		"GET /openApi/spot/v1/account/balance": {`{"code":0,"data":{"balances":[{"asset":"USDT","free":"2","locked":"1"}]}}`, refused},
-		"GET /openApi/swap/v3/user/balance":    {perpetual, refused, perpetual, refused},
+		"GET /openApi/swap/v3/user/balance":    {testUSDTAndUSDCBalanceReply, refused, testUSDTAndUSDCBalanceReply, refused},
 		"GET /openApi/cswap/v1/user/balance":   {testBalanceReplies["/openApi/cswap/v1/user/balance"], refused},
 	})
 	for _, tc := range []struct {
@@ -1860,6 +1859,134 @@ func TestRefreshBalances(t *testing.T) {
 		assert.Empty(t, ex.balances.running, "refreshBalances should start no refresh for an account its credentials cannot name")
 		assert.Empty(t, requests(), "refreshBalances should request nothing for an account its credentials cannot name")
 	})
+
+	t.Run("assets not enabled", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			enabled []asset.Item
+		}{
+			{"USDT-M, USDC-M and coin-M enabled", []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures}},
+			{"USDT-M enabled alone", []asset.Item{asset.USDTMarginedFutures}},
+			{"USDC-M enabled alone", []asset.Item{asset.USDCMarginedFutures}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				server := newTestListenKeyServer(t)
+				server.replyWithUSDCBalance()
+				ex := newWebsocketTestExchange(t, testWebsocketAuthenticated, testWebsocketAssets(tc.enabled...))
+				testRESTEndpoints(t, ex, server.URL)
+				ex.balances.interval = time.Hour
+				session := make(chan struct{})
+				perpetual := []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures}
+				for _, a := range perpetual {
+					ex.refreshBalances(t.Context(), a, session)
+				}
+				requests := func() int {
+					return server.balanceRequestCount("/openApi/swap/v3/user/balance") + server.balanceRequestCount("/openApi/cswap/v1/user/balance")
+				}
+				require.Eventually(t, func() bool {
+					return requests() == len(tc.enabled)
+				}, 5*time.Second, time.Millisecond, "refreshBalances must refresh the balances of each enabled asset")
+				ex.balances.mu.Lock()
+				for _, a := range perpetual {
+					k := testAccountBalanceKey(t.Context(), t, ex, a)
+					assert.Equalf(t, slices.Contains(tc.enabled, a), ex.balances.running[k], "refreshBalances should start a refresh for %s only while it is enabled", a)
+				}
+				ex.balances.mu.Unlock()
+				close(session)
+				testWaitBackground(t, ex)
+				assert.Equal(t, len(tc.enabled), requests(), "refreshBalances should request the balances of the enabled assets alone")
+				creds, err := ex.GetCredentials(t.Context())
+				require.NoError(t, err, "GetCredentials must not error")
+				for _, a := range perpetual {
+					tickets := ex.balances.tickets[testAccountBalanceKey(t.Context(), t, ex, a)]
+					if slices.Contains(tc.enabled, a) {
+						assert.Equalf(t, uint64(1), tickets, "refreshBalances should refresh the %s balances once", a)
+						continue
+					}
+					assert.Zerof(t, tickets, "refreshBalances should not refresh the balances of %s, which is not enabled", a)
+					_, err := ex.Accounts.SubAccounts(creds, a)
+					assert.ErrorIsf(t, err, accounts.ErrNoSubAccounts, "refreshBalances should store no balances under %s, which is not enabled", a)
+				}
+			})
+		}
+	})
+
+	t.Run("asset disabled while its refresh runs", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			a asset.Item
+			// late has the event arrive once the asset is disabled, and the asset enabled again before the refresh ends,
+			// rather than leave a refresh pending before the asset is disabled
+			late bool
+		}{
+			{asset.USDTMarginedFutures, false},
+			{asset.USDCMarginedFutures, false},
+			{asset.CoinMarginedFutures, false},
+			{asset.USDTMarginedFutures, true},
+			{asset.USDCMarginedFutures, true},
+			{asset.CoinMarginedFutures, true},
+		} {
+			name := tc.a.String() + " disabled with a refresh pending"
+			if tc.late {
+				name = tc.a.String() + " event while not enabled"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				a := tc.a
+				var requests atomic.Int32
+				arrived, release := make(chan struct{}), make(chan struct{})
+				var releaseOnce sync.Once
+				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+				ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					if requests.Add(1) == 1 {
+						close(arrived)
+						select {
+						case <-release:
+						case <-time.After(5 * time.Second):
+						}
+					}
+					_, _ = io.WriteString(w, testUSDTAndUSDCBalanceReply)
+				})
+				ex.balances.interval = time.Millisecond
+				session := make(chan struct{})
+				ex.refreshBalances(t.Context(), a, session)
+				select {
+				case <-arrived:
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "the first balance request must arrive")
+				}
+				k := testAccountBalanceKey(t.Context(), t, ex, a)
+				pending := func() bool {
+					ex.balances.mu.Lock()
+					defer ex.balances.mu.Unlock()
+					_, ok := ex.balances.pending[k]
+					return ok
+				}
+				if tc.late {
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+					ex.refreshBalances(t.Context(), a, session)
+					assert.Falsef(t, pending(), "refreshBalances should leave no refresh pending for an event while %s is not enabled", a)
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, true), "SetAssetEnabled must not error for %s", a)
+				} else {
+					ex.refreshBalances(t.Context(), a, session)
+					require.True(t, pending(), "refreshBalances must leave a refresh pending while the asset's refresh runs")
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+				}
+				releaseOnce.Do(func() { close(release) })
+				require.Eventually(t, func() bool {
+					ex.balances.mu.Lock()
+					defer ex.balances.mu.Unlock()
+					return !ex.balances.running[k]
+				}, 5*time.Second, time.Millisecond, "the asset's refresh must finish")
+				close(session)
+				testWaitBackground(t, ex)
+				assert.Equalf(t, int32(1), requests.Load(), "only the first refresh should request the balances of %s", a)
+				assert.Equalf(t, uint64(1), ex.balances.tickets[k], "only the first refresh should refresh the balances of %s", a)
+			})
+		}
+	})
 }
 
 func TestRunBalanceRefresh(t *testing.T) {
@@ -2027,6 +2154,47 @@ func TestUpdateSessionBalances(t *testing.T) {
 		require.Len(t, got, 1, "updateSessionBalances must log a refresh that failed while its session lasts")
 		assert.Contains(t, got[0], "usdtmarginedfutures balance refresh failed", "updateSessionBalances should log the asset whose refresh failed")
 		assert.Contains(t, got[0], "code 100001", "updateSessionBalances should log the refresh's error")
+	})
+
+	t.Run("assets not enabled", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			enabled []asset.Item
+		}{
+			{"USDT-M, USDC-M and coin-M enabled", []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures}},
+			{"USDT-M enabled alone", []asset.Item{asset.USDTMarginedFutures}},
+			{"USDC-M enabled alone", []asset.Item{asset.USDCMarginedFutures}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server := newTestListenKeyServer(t)
+				server.replyWithUSDCBalance()
+				ex := newWebsocketTestExchange(t, testWebsocketAuthenticated, testWebsocketAssets(tc.enabled...))
+				testRESTEndpoints(t, ex, server.URL)
+				creds, err := ex.GetCredentials(t.Context())
+				require.NoError(t, err, "GetCredentials must not error")
+				for _, perpetual := range []struct {
+					a    asset.Item
+					path string
+				}{
+					{asset.USDTMarginedFutures, "/openApi/swap/v3/user/balance"},
+					{asset.USDCMarginedFutures, "/openApi/swap/v3/user/balance"},
+					{asset.CoinMarginedFutures, "/openApi/cswap/v1/user/balance"},
+				} {
+					a := perpetual.a
+					before := server.balanceRequestCount(perpetual.path)
+					ex.updateSessionBalances(t.Context(), a, make(chan struct{}))
+					if slices.Contains(tc.enabled, a) {
+						assert.Equalf(t, before+1, server.balanceRequestCount(perpetual.path), "updateSessionBalances should request the %s balances", a)
+						continue
+					}
+					assert.Equalf(t, before, server.balanceRequestCount(perpetual.path), "updateSessionBalances should not request the balances of %s, which is not enabled", a)
+					_, err := ex.Accounts.SubAccounts(creds, a)
+					assert.ErrorIsf(t, err, accounts.ErrNoSubAccounts, "updateSessionBalances should store no balances under %s, which is not enabled", a)
+				}
+				testWaitBackground(t, ex)
+				assert.Empty(t, logged(ex.Name), "updateSessionBalances should log no failure for an asset it leaves alone")
+			})
+		}
 	})
 }
 
