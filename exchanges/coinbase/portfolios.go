@@ -127,8 +127,5 @@ func (e *Exchange) MovePortfolioFunds(ctx context.Context, req *MovePortfolioFun
 		TargetPortfolioUUID: req.TargetPortfolioUUID,
 	}
 	var resp *MovePortfolioFundsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"portfolios/move_funds", nil, body, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"portfolios/move_funds", nil, body, &resp)
 }

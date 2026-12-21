@@ -57,6 +57,24 @@ func readJSONRPC(t *testing.T, r *http.Request) (receivedJSONRPC, bool) {
 	return req, assert.NoError(t, json.Unmarshal(body, &req), "The request body should be JSON")
 }
 
+// assertDerivativesHTTPRequest checks that a gateway request a test server received was posted as JSON-RPC 2.0 to its
+// method's path alone under /api/v2/, with the access token for a private/ method, as the gateway docs' private
+// examples show, and none for any other method, which needs none. The /api/v2/ and private/ prefixes are written out
+// rather than taken from the senders, so a change to the senders' own does not change what it expects. It takes the
+// path from the method the request names, so a case that must show which method was sent checks that itself. It reports
+// a failure with assert, as it runs in a handler
+func assertDerivativesHTTPRequest(t *testing.T, r *http.Request, req receivedJSONRPC) {
+	t.Helper()
+	assert.Equal(t, http.MethodPost, r.Method, "A gateway request should be posted")
+	assert.Equal(t, "/api/v2/"+req.Method, r.URL.RequestURI(), "A gateway request should be posted to its method's path alone")
+	assert.Equal(t, "2.0", req.JSONRPC, "A gateway request should name JSON-RPC 2.0")
+	if strings.HasPrefix(req.Method, "private/") {
+		assert.Equal(t, "Bearer "+testDerivativesAccessToken, r.Header.Get("Authorization"), "A private gateway request should send the access token")
+		return
+	}
+	assert.Empty(t, r.Header.Get("Authorization"), "A public gateway request should send no access token")
+}
+
 // testDerivativesAuthHandler answers public/auth with an access token, for test servers of private methods
 func testDerivativesAuthHandler(t *testing.T, w http.ResponseWriter, token string) {
 	t.Helper()
@@ -84,6 +102,49 @@ var gatewayCodeReportResults = []struct {
 }{
 	{name: "directly", result: func(r *gatewayCodeReport) any { return r }},
 	{name: "through a pointer to its pointer", result: func(r *gatewayCodeReport) any { return &r }},
+}
+
+// derivativesPartialResult is a result the senders decode a response into, part of which a test response can leave
+// undecodable, as they decode any method's result into what they are given
+type derivativesPartialResult struct {
+	OrderID string  `json:"order_id"`
+	Amount  float64 `json:"amount"`
+}
+
+// derivativesFailedResults are responses to a failed gateway request that carry a derivativesPartialResult all the
+// same, each with a check of the error a sender returns for it
+var derivativesFailedResults = []struct {
+	name   string
+	status int
+	body   string
+	check  func(t *testing.T, body string, err error)
+}{
+	{"a result that fails to decode", http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"order_id":"partial","amount":"oops"}}`, func(t *testing.T, body string, err error) {
+		t.Helper()
+		decodeErr := json.Unmarshal([]byte(body), &JSONRPCResponse{Result: new(*derivativesPartialResult)})
+		require.Error(t, decodeErr, "The response must fail to decode")
+		assert.ErrorContains(t, err, decodeErr.Error(), "The sender should return the failure decoding the response")
+	}},
+	{"an error beside a result", http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"order_id":"returned"},"error":{"code":10004,"message":"order_not_found"}}`, func(t *testing.T, _ string, err error) {
+		t.Helper()
+		derivativesErr, ok := errors.AsType[*DerivativesError](err)
+		require.True(t, ok, "The sender must return the error the gateway reports")
+		assert.Equal(t, &DerivativesError{Code: 10004, Message: "order_not_found"}, derivativesErr, "The sender should return the error the gateway reports")
+	}},
+	{"a result with an error status", http.StatusBadRequest, `{"jsonrpc":"2.0","id":1,"result":{"order_id":"refused"}}`, func(t *testing.T, body string, err error) {
+		t.Helper()
+		assert.ErrorIs(t, err, request.ErrBadStatus, "The sender should return the error status")
+		assert.ErrorContains(t, err, request.ErrBadStatus.Error()+": 400 raw response: "+body, "The sender should return the status and the response with the error status")
+	}},
+}
+
+func newStatusServerExchange(t *testing.T, status int, body string) *Exchange {
+	t.Helper()
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, err := w.Write([]byte(body))
+		assert.NoError(t, err, "Writing the response should not error")
+	}))
 }
 
 // derivativesRequestRefusalCodes are the codes of the gateway's errors that refuse or fail a request itself rather than
@@ -324,6 +385,37 @@ func TestGlobalDerivativesSendHTTPRequest(t *testing.T) {
 			assert.Equalf(t, 1, report.checks, "SendHTTPRequest should check a result passed %s once", passed.name)
 		}
 	})
+
+	for _, passed := range gatewayCodeReportResults {
+		t.Run("leaves a result passed "+passed.name+" to the attempt after one the gateway asks to retry", func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			retried := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) == 1 {
+					writeJSONRPC(t, w, `{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`)
+					return
+				}
+				writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":{}}`)
+			}))
+			report := &gatewayCodeReport{code: 10004}
+			err := retried.GlobalDerivatives().SendHTTPRequest(t.Context(), derivativesNonMatchingEPL, "public/ticker", nil, passed.result(report))
+			derivativesErr, ok := errors.AsType[*DerivativesError](err)
+			require.True(t, ok, "SendHTTPRequest must return the failure the result reports")
+			assert.Equal(t, &DerivativesError{Code: 10004, Message: "reported by the result"}, derivativesErr, "SendHTTPRequest should return the failure the result reports after the gateway asks to retry")
+			assert.Equal(t, int64(2), requests.Load(), "SendHTTPRequest should send the request again after the gateway asks to retry")
+			assert.Equal(t, 1, report.checks, "SendHTTPRequest should check the result once after the gateway asks to retry")
+		})
+	}
+
+	for _, tc := range derivativesFailedResults {
+		t.Run("zeroes the result for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var resp *derivativesPartialResult
+			err := newStatusServerExchange(t, tc.status, tc.body).GlobalDerivatives().SendHTTPRequest(t.Context(), derivativesNonMatchingEPL, "public/ticker", nil, &resp)
+			tc.check(t, tc.body, err)
+			assert.Nilf(t, resp, "SendHTTPRequest should leave no result for %s", tc.name)
+		})
+	}
 }
 
 // newRateLimitedServerExchange returns an exchange whose REST requests the handler serves and whose requester waits on
@@ -739,6 +831,53 @@ func TestGlobalDerivativesSendAuthenticatedHTTPRequest(t *testing.T) {
 			}
 		}
 	})
+
+	for _, refusal := range []struct {
+		name string
+		err  *DerivativesError
+	}{
+		{"asks to retry", &DerivativesError{Code: derivativesErrorCodeRetry, Message: "retry"}},
+		{"refuses the token of", &DerivativesError{Code: derivativesErrorCodeUnauthorised, Message: "unauthorized"}},
+	} {
+		for _, passed := range gatewayCodeReportResults {
+			t.Run("leaves a result passed "+passed.name+" to the attempt after one the gateway "+refusal.name, func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int64
+				refused := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/v2/public/auth" {
+						testDerivativesAuthHandler(t, w, "fresh-token")
+						return
+					}
+					if requests.Add(1) == 1 {
+						body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "error": refusal.err})
+						if assert.NoError(t, err, "Marshalling the refusal should not error") {
+							writeJSONRPC(t, w, string(body))
+						}
+						return
+					}
+					writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":{}}`)
+				}))
+				report := &gatewayCodeReport{code: 10004}
+				err := refused.GlobalDerivatives().SendAuthenticatedHTTPRequest(t.Context(), derivativesNonMatchingEPL, "private/get_order_state", nil, passed.result(report))
+				derivativesErr, ok := errors.AsType[*DerivativesError](err)
+				require.True(t, ok, "SendAuthenticatedHTTPRequest must return the failure the result reports")
+				assert.Equal(t, &DerivativesError{Code: 10004, Message: "reported by the result"}, derivativesErr, "SendAuthenticatedHTTPRequest should return the failure the result reports after the gateway's refusal")
+				assert.Equal(t, int64(2), requests.Load(), "SendAuthenticatedHTTPRequest should send the request again after the gateway's refusal")
+				assert.Equal(t, 1, report.checks, "SendAuthenticatedHTTPRequest should check the result once after the gateway's refusal")
+			})
+		}
+	}
+
+	for _, tc := range derivativesFailedResults {
+		t.Run("zeroes the result for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var resp *derivativesPartialResult
+			err := newStatusServerExchange(t, tc.status, tc.body).GlobalDerivatives().SendAuthenticatedHTTPRequest(t.Context(), derivativesNonMatchingEPL, "private/get_order_state", nil, &resp)
+			tc.check(t, tc.body, err)
+			assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendAuthenticatedHTTPRequest should report the failure as an authenticated request's")
+			assert.Nilf(t, resp, "SendAuthenticatedHTTPRequest should leave no result for %s", tc.name)
+		})
+	}
 }
 
 func TestGlobalDerivativesSendRequest(t *testing.T) {
@@ -1105,6 +1244,37 @@ func TestWebsocketAPISendRequestOnConnection(t *testing.T) {
 			assert.Len(t, conn.requests, 2, "sendRequestOnConnection should send the request again after the gateway asks to retry")
 		})
 	})
+	for _, passed := range gatewayCodeReportResults {
+		t.Run("leaves a result passed "+passed.name+" to the attempt after one the gateway asks to retry", func(t *testing.T) {
+			t.Parallel()
+			ws := newTestExchange(t).WebsocketAPI()
+			synctest.Test(t, func(t *testing.T) {
+				conn := &requestConnection{gatewayError: &DerivativesError{Code: derivativesErrorCodeRetry, Message: "retry"}, gatewayErrors: 1, result: json.RawMessage(`{}`)}
+				report := &gatewayCodeReport{code: 10004}
+				err := ws.sendRequestOnConnection(t.Context(), conn, derivativesNonMatchingEPL, "private/get_order_state", nil, passed.result(report))
+				derivativesErr, ok := errors.AsType[*DerivativesError](err)
+				require.True(t, ok, "sendRequestOnConnection must return the failure the result reports")
+				assert.Equal(t, &DerivativesError{Code: 10004, Message: "reported by the result"}, derivativesErr, "sendRequestOnConnection should return the failure the result reports after the gateway asks to retry")
+				assert.Len(t, conn.requests, 2, "sendRequestOnConnection should send the request again after the gateway asks to retry")
+				assert.Equal(t, 1, report.checks, "sendRequestOnConnection should check the result once after the gateway asks to retry")
+			})
+		})
+	}
+	for _, tc := range derivativesFailedResults {
+		if tc.status != http.StatusOK {
+			// A websocket response has no status
+			continue
+		}
+		t.Run("zeroes the result for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &requestConnection{frame: json.RawMessage(tc.body)}
+			var resp *derivativesPartialResult
+			err := newTestExchange(t).WebsocketAPI().sendRequestOnConnection(t.Context(), conn, derivativesNonMatchingEPL, "private/get_order_state", nil, &resp)
+			tc.check(t, tc.body, err)
+			assert.Nilf(t, resp, "sendRequestOnConnection should leave no result for %s", tc.name)
+			assert.Lenf(t, conn.requests, 1, "sendRequestOnConnection should send a request answered with %s once", tc.name)
+		})
+	}
 	t.Run("returns only the error the gateway reports", func(t *testing.T) {
 		t.Parallel()
 		conn := &requestConnection{gatewayError: &DerivativesError{Code: -32602, Message: "Invalid params"}}

@@ -2123,16 +2123,18 @@ func (e *Exchange) modifyDerivativesOrder(ctx context.Context, m *order.Modify) 
 
 // derivativesOrderLookup calls a gateway method naming an order by its ID in one scope, the main account or the
 // isolated margin subaccounts, and then the other when the gateway does not find the order, as the gateway searches
-// only the scope a request names
+// only the scope a request names. An order neither scope holds is reported with both scopes' refusals, in the order
+// the scopes were asked
 func derivativesOrderLookup[T any](isolatedFirst bool, call func(isolated bool) (T, error)) (T, error) {
 	resp, err := call(isolatedFirst)
 	if !isDerivativesOrderNotFound(err) {
 		return resp, err
 	}
-	if resp, err = call(!isolatedFirst); isDerivativesOrderNotFound(err) {
-		return resp, fmt.Errorf("%w: %w", order.ErrOrderNotFound, err)
+	resp, otherErr := call(!isolatedFirst)
+	if isDerivativesOrderNotFound(otherErr) {
+		return resp, fmt.Errorf("%w: %w; %w", order.ErrOrderNotFound, err, otherErr)
 	}
-	return resp, err
+	return resp, otherErr
 }
 
 // isDerivativesOrderNotFound reports whether the gateway did not find an order in the scope a request named

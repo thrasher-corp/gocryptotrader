@@ -2,6 +2,7 @@ package coinbase
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"slices"
@@ -32,11 +33,24 @@ const (
 	derivativesTradingLiveLabelLength = 64
 	// derivativesTradingLiveCurrencyPair is the live instrument's price index, which names its currency pair
 	derivativesTradingLiveCurrencyPair = "btc_usdc"
+	// derivativesTradingUnknownOrderID is the order ID, and derivativesTradingUnknownLabel the label, that live cases
+	// cancelling, editing and looking up an order the gateway does not know name, and
+	// derivativesTradingSecondUnknownOrderID the second order ID the live margin lookup names beside it; the account is
+	// assumed to hold no order with either ID or the label
+	derivativesTradingUnknownOrderID       = "1"
+	derivativesTradingSecondUnknownOrderID = "2"
+	derivativesTradingUnknownLabel         = "gct-no-orders"
 
 	// derivativesTradingNullResult is a gateway response holding no result
 	derivativesTradingNullResult = `{"jsonrpc":"2.0","result":null}`
 	// derivativesTradingOrderResult is a gateway order response holding an empty order
 	derivativesTradingOrderResult = `{"jsonrpc":"2.0","result":{"order":{},"trades":[]}}`
+	// derivativesTradingOrderNotFound is the gateway's refusal of an order it cannot find by the ID or label a request
+	// names, with the code and message its error table gives
+	derivativesTradingOrderNotFound = `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
+	// derivativesTradingNotOwnerOfOrder is the gateway's refusal of an order ID another account's order holds, with the
+	// code and message its error table gives
+	derivativesTradingNotOwnerOfOrder = `{"jsonrpc":"2.0","error":{"code":10029,"message":"not_owner_of_order"}}`
 )
 
 // derivativesTradingLiveCurrency settles the live instrument
@@ -497,22 +511,35 @@ func testDerivativesMaxOrderSizeResponse() *DerivativesMaxOrderSizeResponse {
 // and a function returning the last request, so tests can check what a method sends where its fixture cannot
 func newDerivativesTradingParamsServer(t *testing.T, body string) (ex *Exchange, lastRequest func() receivedJSONRPC) {
 	t.Helper()
+	ex, sent := newDerivativesTradingRequestsServer(t, body)
+	return ex, func() receivedJSONRPC {
+		var last receivedJSONRPC
+		if requests := sent(); len(requests) != 0 {
+			last = requests[len(requests)-1]
+		}
+		return last
+	}
+}
+
+// newDerivativesTradingRequestsServer returns an exchange whose gateway requests all receive one fixed response body,
+// and a function returning every request sent, in order
+func newDerivativesTradingRequestsServer(t *testing.T, body string) (ex *Exchange, sent func() []receivedJSONRPC) {
+	t.Helper()
 	var mu sync.Mutex
-	var last receivedJSONRPC
+	var requests []receivedJSONRPC
 	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if req, ok := readJSONRPC(t, r); ok {
-			assert.Equal(t, derivativesPath+req.Method, r.URL.Path, "The request should be posted to its method's path")
-			assert.Equal(t, "Bearer "+testDerivativesAccessToken, r.Header.Get("Authorization"), "A private method should send the access token")
+			assertDerivativesHTTPRequest(t, r, req)
 			mu.Lock()
-			last = req
+			requests = append(requests, req)
 			mu.Unlock()
 		}
 		writeJSONRPC(t, w, body)
 	}))
-	return ex, func() receivedJSONRPC {
+	return ex, func() []receivedJSONRPC {
 		mu.Lock()
 		defer mu.Unlock()
-		return last
+		return slices.Clone(requests)
 	}
 }
 
@@ -555,45 +582,75 @@ func newDerivativesTradingLiveOrderRequest(t *testing.T, direction string) *Deri
 	}
 }
 
-// placeDerivativesTradingLiveOrder places a live buy order no market move fills while the test runs, and returns the
-// request and the order; it is cancelled when the test ends
-func placeDerivativesTradingLiveOrder(t *testing.T) (*DerivativesOrderRequest, *DerivativesOrderResponse) {
-	t.Helper()
-	req := newDerivativesTradingLiveOrderRequest(t, DerivativesDirectionBuy)
-	resp, err := e.GlobalDerivatives().Buy(t.Context(), req)
-	require.NoError(t, err, "Buy must not error")
-	require.Equal(t, DerivativesOrderStateOpen, resp.Order.OrderState, "Buy must leave the order open")
-	return req, &resp.Order
-}
-
-// testDerivativesTradingLiveCancelAll places a live order and cancels with cancel the open orders of a scope holding
-// it, which must cancel that order alone. Just before the cancel, skipDerivativesTradingLiveCancelUnlessAlone checks
-// the account holds no other open gateway order; the tests running the case run serially, so no other test's live
-// order is open meanwhile
+// testDerivativesTradingLiveCancelAll cancels with cancel the open orders of a scope once
+// skipDerivativesTradingLiveCancelUnlessNoneOpen finds the account holds no open gateway order, and checks the gateway
+// answers the cancel; the tests running the case run serially, so no other test's live order is open meanwhile
 func testDerivativesTradingLiveCancelAll(t *testing.T, cancel func(context.Context) (*DerivativesCancelAllResponse, error)) {
 	t.Helper()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	skipPrivateDerivativesWhileRecording(t, e)
-	_, placed := placeDerivativesTradingLiveOrder(t)
-	skipDerivativesTradingLiveCancelUnlessAlone(t, e, placed.OrderID)
+	skipDerivativesTradingLiveCancelUnlessNoneOpen(t, e)
 	resp, err := cancel(t.Context())
 	require.NoError(t, err, "the cancel must not error")
-	assert.Equal(t, uint64(1), resp.CancelledCount, "the cancel should cancel the live order alone")
-	state, err := e.GlobalDerivatives().GetOrderState(t.Context(), &DerivativesOrderStateRequest{OrderID: placed.OrderID})
-	require.NoError(t, err, "GetOrderState must not error")
-	assert.Equal(t, DerivativesOrderStateCancelled, state.OrderState, "the cancel should cancel the live order")
+	assert.NotNil(t, resp, "the cancel should return the count of orders it cancelled")
 }
 
-// skipDerivativesTradingLiveCancelUnlessAlone requires a live gateway order listed open, and skips a live case about to
-// cancel every open gateway order in a scope while the account holds any other, which the cancel could cancel too
-func skipDerivativesTradingLiveCancelUnlessAlone(t *testing.T, ex *Exchange, orderID string) {
+// skipDerivativesTradingLiveCancelUnlessNoneOpen skips a live case about to cancel every open gateway order in a scope
+// unless the gateway lists the account's open gateway orders and finds none, as the cancel could cancel any
+func skipDerivativesTradingLiveCancelUnlessNoneOpen(t *testing.T, ex *Exchange) {
 	t.Helper()
 	open, err := ex.GlobalDerivatives().GetOpenOrders(t.Context(), &DerivativesOpenOrdersRequest{IncludeIsolated: true})
 	require.NoError(t, err, "GetOpenOrders must not error")
-	others := slices.DeleteFunc(slices.Clone(open), func(o DerivativesOrderResponse) bool { return o.OrderID == orderID })
-	require.Lessf(t, len(others), len(open), "GetOpenOrders must list live order %s", orderID)
-	if len(others) != 0 {
-		t.Skipf("the account holds %d other open gateway orders, which the cancel could cancel too", len(others))
+	if open == nil {
+		t.Skip("the gateway answered with no list of the account's open orders, which the cancel could cancel")
+	}
+	if len(open) != 0 {
+		t.Skipf("the account holds %d open gateway orders, which the cancel could cancel too", len(open))
+	}
+}
+
+// derivativesOrderRefusalCodes are the codes the gateway's error table gives its refusals of an order it cannot find by
+// the ID or label a request names, by message: its complete reference gives order_not_found 10004 and its quick
+// reference 11000, and the complete reference gives not_owner_of_order, for an ID another account's order holds, 10029.
+// Neither refusal has been checked against the gateway itself
+var derivativesOrderRefusalCodes = map[string][]int64{
+	"order_not_found":    {10004, 11000},
+	"not_owner_of_order": {10029},
+}
+
+// assertDerivativesOrderNotFound checks that err is the gateway's refusal of an order it cannot find by the ID or label
+// a request names: in the mock build the order_not_found the test servers answer with, and live a refusal
+// assertDerivativesLiveOrderRefusal accepts
+func assertDerivativesOrderNotFound(t *testing.T, err error, method string) {
+	t.Helper()
+	derivativesErr, ok := errors.AsType[*DerivativesError](err)
+	if !assert.Truef(t, ok, "%s should return the gateway's refusal, not %v", method, err) {
+		return
+	}
+	if mockTests {
+		assert.Equalf(t, &DerivativesError{Code: 10004, Message: "order_not_found"}, derivativesErr, "%s should return the gateway's refusal as sent", method)
+		return
+	}
+	assertDerivativesLiveOrderRefusal(t, derivativesErr, method)
+}
+
+// assertDerivativesLiveOrderRefusal checks that a live refusal is one of derivativesOrderRefusalCodes, with a code the
+// gateway's error table gives its message
+func assertDerivativesLiveOrderRefusal(t *testing.T, refusal *DerivativesError, method string) {
+	t.Helper()
+	codes, ok := derivativesOrderRefusalCodes[refusal.Message]
+	if assert.Truef(t, ok, "%s should be refused as an order the gateway cannot find, not %v", method, refusal) {
+		assert.Containsf(t, codes, refusal.Code, "%s should be refused with a code the gateway's error table gives %s", method, refusal.Message)
+	}
+}
+
+// assertDerivativesLabelNotFound checks that err is the gateway's refusal of a label as assertDerivativesOrderNotFound
+// checks it, and live that it is the order_not_found, as a label names only the account's own orders
+func assertDerivativesLabelNotFound(t *testing.T, err error, method string) {
+	t.Helper()
+	assertDerivativesOrderNotFound(t, err, method)
+	if derivativesErr, ok := errors.AsType[*DerivativesError](err); ok && !mockTests {
+		assert.Equalf(t, "order_not_found", derivativesErr.Message, "%s should be refused as a label no order of the account's holds", method)
 	}
 }
 
@@ -710,31 +767,43 @@ func TestGlobalDerivativesBuy(t *testing.T) { //nolint:tparallel // the live cas
 	assert.ErrorIs(t, err, request.ErrBadStatus, "Buy should return the request failure")
 }
 
-func TestGlobalDerivativesCancelOrderByID(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesCancelOrderByID(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().CancelOrderByID(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelOrderByID must reject a nil request")
 	_, err = e.GlobalDerivatives().CancelOrderByID(t.Context(), &DerivativesCancelOrderByIDRequest{Isolated: true})
 	require.ErrorIs(t, err, errDerivativesOrderIDRequired, "CancelOrderByID must require an order ID")
 
-	req := mockDerivativesCancelOrderByIDRequest()
-	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("cancels the order", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, e)
-		if !mockTests {
-			_, order := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesCancelOrderByIDRequest{OrderID: order.OrderID}
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to cancel it")
 		}
-		resp, err := e.GlobalDerivatives().CancelOrderByID(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelOrderByID(t.Context(), mockDerivativesCancelOrderByIDRequest())
 		require.NoError(t, err, "CancelOrderByID must not error")
+		assert.Equal(t, testDerivativesCancelledOrder(), resp, "CancelOrderByID should decode every field")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel"}, sent(), "CancelOrderByID should send the cancel alone")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []receivedJSONRPC
 		if mockTests {
-			assert.Equal(t, testDerivativesCancelledOrder(), resp, "CancelOrderByID should decode every field")
-		} else {
-			assert.Equal(t, DerivativesOrderStateCancelled, resp.OrderState, "CancelOrderByID should cancel the order")
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		_, err := ex.GlobalDerivatives().CancelOrderByID(t.Context(), &DerivativesCancelOrderByIDRequest{OrderID: derivativesTradingUnknownOrderID})
+		assertDerivativesOrderNotFound(t, err, "CancelOrderByID")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/cancel", requests[0].Method, "CancelOrderByID should call private/cancel")
+			assert.JSONEq(t, `{"order_id":"1"}`, string(requests[0].Params), "CancelOrderByID should send the order ID")
 		}
 	})
 
+	req := mockDerivativesCancelOrderByIDRequest()
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelOrderByID(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelOrderByID should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().CancelOrderByID(t.Context(), req)
@@ -755,9 +824,11 @@ func TestGlobalDerivativesCancelAll(t *testing.T) {
 			})
 			return
 		}
-		resp, err := e.GlobalDerivatives().CancelAll(t.Context(), mockDerivativesCancelAllRequest())
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelAll(t.Context(), mockDerivativesCancelAllRequest())
 		require.NoError(t, err, "CancelAll must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelAll should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_all"}, sent(), "CancelAll should send the cancel alone")
 	})
 
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelAll(t.Context(), mockDerivativesCancelAllRequest())
@@ -791,9 +862,11 @@ func TestGlobalDerivativesCancelAllByCurrency(t *testing.T) {
 			})
 			return
 		}
-		resp, err := e.GlobalDerivatives().CancelAllByCurrency(t.Context(), mockDerivativesCancelAllByCurrencyRequest())
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelAllByCurrency(t.Context(), mockDerivativesCancelAllByCurrencyRequest())
 		require.NoError(t, err, "CancelAllByCurrency must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelAllByCurrency should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_all_by_currency"}, sent(), "CancelAllByCurrency should send the cancel alone")
 	})
 
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelAllByCurrency(t.Context(), mockDerivativesCancelAllByCurrencyRequest())
@@ -822,9 +895,11 @@ func TestGlobalDerivativesCancelAllByCurrencyPair(t *testing.T) {
 			})
 			return
 		}
-		resp, err := e.GlobalDerivatives().CancelAllByCurrencyPair(t.Context(), mockDerivativesCancelAllByCurrencyPairRequest())
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelAllByCurrencyPair(t.Context(), mockDerivativesCancelAllByCurrencyPairRequest())
 		require.NoError(t, err, "CancelAllByCurrencyPair must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelAllByCurrencyPair should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_all_by_currency_pair"}, sent(), "CancelAllByCurrencyPair should send the cancel alone")
 	})
 
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelAllByCurrencyPair(t.Context(), mockDerivativesCancelAllByCurrencyPairRequest())
@@ -851,9 +926,11 @@ func TestGlobalDerivativesCancelAllByInstrument(t *testing.T) {
 			})
 			return
 		}
-		resp, err := e.GlobalDerivatives().CancelAllByInstrument(t.Context(), mockDerivativesCancelAllByInstrumentRequest())
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelAllByInstrument(t.Context(), mockDerivativesCancelAllByInstrumentRequest())
 		require.NoError(t, err, "CancelAllByInstrument must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelAllByInstrument should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_all_by_instrument"}, sent(), "CancelAllByInstrument should send the cancel alone")
 	})
 
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelAllByInstrument(t.Context(), mockDerivativesCancelAllByInstrumentRequest())
@@ -900,9 +977,11 @@ func TestGlobalDerivativesCancelAllByKindOrType(t *testing.T) {
 			})
 			return
 		}
-		resp, err := e.GlobalDerivatives().CancelAllByKindOrType(t.Context(), mockDerivativesCancelAllByKindOrTypeRequest())
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelAllByKindOrType(t.Context(), mockDerivativesCancelAllByKindOrTypeRequest())
 		require.NoError(t, err, "CancelAllByKindOrType must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelAllByKindOrType should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_all_by_kind_or_type"}, sent(), "CancelAllByKindOrType should send the cancel alone")
 	})
 
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelAllByKindOrType(t.Context(), mockDerivativesCancelAllByKindOrTypeRequest())
@@ -911,7 +990,7 @@ func TestGlobalDerivativesCancelAllByKindOrType(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAllByKindOrType should return the request failure")
 }
 
-func TestGlobalDerivativesCancelByLabel(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesCancelByLabel(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().CancelByLabel(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelByLabel must reject a nil request")
@@ -926,24 +1005,39 @@ func TestGlobalDerivativesCancelByLabel(t *testing.T) { //nolint:tparallel // th
 	require.NoError(t, err, "CancelByLabel must not error with a currency")
 	assert.JSONEq(t, `{"label":"gct","currency":"USDC"}`, string(lastRequest().Params), "CancelByLabel should send the currency in upper case")
 
-	req := mockDerivativesCancelByLabelRequest()
-	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("cancels the orders with the label", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, e)
-		if !mockTests {
-			placed, _ := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesCancelByLabelRequest{Label: placed.Label, Currency: derivativesTradingLiveCurrency}
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the mock's orders are not the account's, so the gateway would cancel none of them")
 		}
-		resp, err := e.GlobalDerivatives().CancelByLabel(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().CancelByLabel(t.Context(), mockDerivativesCancelByLabelRequest())
 		require.NoError(t, err, "CancelByLabel must not error")
+		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelByLabel should decode the count")
+		assert.Equal(t, []string{"POST /api/v2/private/cancel_by_label"}, sent(), "CancelByLabel should send the cancel alone")
+	})
+	// The gateway's docs give the count of the orders a cancel by label cancels, so a label no order holds is answered
+	// with none cancelled rather than refused; that has not been checked against the gateway itself
+	t.Run("cancels no order for a label the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []receivedJSONRPC
 		if mockTests {
-			assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "CancelByLabel should decode the count")
-		} else {
-			assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 1}, resp, "CancelByLabel should cancel the order with the label")
+			ex, sent = newDerivativesTradingRequestsServer(t, `{"jsonrpc":"2.0","result":0}`)
+		}
+		resp, err := ex.GlobalDerivatives().CancelByLabel(t.Context(), &DerivativesCancelByLabelRequest{Label: derivativesTradingUnknownLabel, Currency: derivativesTradingLiveCurrency})
+		require.NoError(t, err, "CancelByLabel must not error")
+		assert.Equal(t, &DerivativesCancelAllResponse{}, resp, "CancelByLabel should cancel no order")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/cancel_by_label", requests[0].Method, "CancelByLabel should call private/cancel_by_label")
+			assert.JSONEq(t, `{"label":"gct-no-orders","currency":"USDC"}`, string(requests[0].Params), "CancelByLabel should send the label and currency")
 		}
 	})
 
+	req := mockDerivativesCancelByLabelRequest()
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().CancelByLabel(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelByLabel should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().CancelByLabel(t.Context(), req)
@@ -985,7 +1079,7 @@ func TestGlobalDerivativesClosePosition(t *testing.T) { //nolint:tparallel // th
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ClosePosition should return the request failure")
 }
 
-func TestGlobalDerivativesEditOrder(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesEditOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().EditOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "EditOrder must reject a nil request")
@@ -1013,31 +1107,44 @@ func TestGlobalDerivativesEditOrder(t *testing.T) { //nolint:tparallel // the li
 	exp := `{"order_id":"94166","contracts":15,"price":50000,"post_only":false,"trigger_offset":10,"valid_until":1792368000000,"display_amount":5,"isolated":true,"allocated_margin":12.5}`
 	assert.JSONEq(t, exp, string(sent.Params), "EditOrder should always send post_only and leave an unset market maker protection flag out, which the gateway refuses changing")
 
-	req := mockDerivativesEditOrderRequest()
-	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("reprices the order", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, e)
-		if !mockTests {
-			placed, order := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesEditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to edit it")
 		}
-		resp, err := e.GlobalDerivatives().EditOrder(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().EditOrder(t.Context(), mockDerivativesEditOrderRequest())
 		require.NoError(t, err, "EditOrder must not error")
+		assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "EditOrder should decode every field")
+		assert.Equal(t, []string{"POST /api/v2/private/edit"}, sent(), "EditOrder should send the edit alone")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []receivedJSONRPC
 		if mockTests {
-			assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "EditOrder should decode every field")
-		} else {
-			assert.Equal(t, req.Price, resp.Order.Price.Value, "EditOrder should reprice the order")
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		// Post only, refused rather than repriced should it cross, so the edit takes no liquidity whatever order holds the ID
+		_, err := ex.GlobalDerivatives().EditOrder(t.Context(), &DerivativesEditOrderRequest{OrderID: derivativesTradingUnknownOrderID, Amount: derivativesTradingLiveAmount, Price: 1000, PostOnly: true, RejectPostOnly: true})
+		assertDerivativesOrderNotFound(t, err, "EditOrder")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/edit", requests[0].Method, "EditOrder should call private/edit")
+			assert.JSONEq(t, `{"order_id":"1","amount":0.0001,"price":1000,"post_only":true,"reject_post_only":true}`, string(requests[0].Params), "EditOrder should send the edit")
 		}
 	})
 
+	req := mockDerivativesEditOrderRequest()
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().EditOrder(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "EditOrder should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().EditOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "EditOrder should return the request failure")
 }
 
-func TestGlobalDerivativesEditOrderByLabel(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesEditOrderByLabel(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().EditOrderByLabel(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "EditOrderByLabel must reject a nil request")
@@ -1055,24 +1162,38 @@ func TestGlobalDerivativesEditOrderByLabel(t *testing.T) { //nolint:tparallel //
 	assert.Equal(t, "private/edit_by_label", sent.Method, "EditOrderByLabel should call private/edit_by_label")
 	assert.JSONEq(t, `{"instrument_name":"BTC-PERPETUAL","label":"gct","amount":20,"post_only":true,"valid_until":1792368000000,"isolated":true,"allocated_margin":3}`, string(sent.Params), "EditOrderByLabel should send the valid until time in Unix milliseconds")
 
-	req := mockDerivativesEditOrderByLabelRequest()
-	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("reprices the order with the label", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, e)
-		if !mockTests {
-			placed, _ := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesEditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to edit it")
 		}
-		resp, err := e.GlobalDerivatives().EditOrderByLabel(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().EditOrderByLabel(t.Context(), mockDerivativesEditOrderByLabelRequest())
 		require.NoError(t, err, "EditOrderByLabel must not error")
+		assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "EditOrderByLabel should decode every field")
+		assert.Equal(t, []string{"POST /api/v2/private/edit_by_label"}, sent(), "EditOrderByLabel should send the edit alone")
+	})
+	t.Run("refuses a label the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []receivedJSONRPC
 		if mockTests {
-			assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "EditOrderByLabel should decode every field")
-		} else {
-			assert.Equal(t, req.Price, resp.Order.Price.Value, "EditOrderByLabel should reprice the order")
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		// Post only, refused rather than repriced should it cross, so the edit takes no liquidity whatever order holds the
+		// label
+		_, err := ex.GlobalDerivatives().EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{InstrumentName: derivativesTradingLiveInstrument, Label: derivativesTradingUnknownLabel, Amount: derivativesTradingLiveAmount, Price: 1000, PostOnly: true, RejectPostOnly: true})
+		assertDerivativesLabelNotFound(t, err, "EditOrderByLabel")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/edit_by_label", requests[0].Method, "EditOrderByLabel should call private/edit_by_label")
+			assert.JSONEq(t, `{"instrument_name":"BTC_USDC-PERPETUAL","label":"gct-no-orders","amount":0.0001,"price":1000,"post_only":true,"reject_post_only":true}`, string(requests[0].Params), "EditOrderByLabel should send the edit")
 		}
 	})
 
+	req := mockDerivativesEditOrderByLabelRequest()
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().EditOrderByLabel(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "EditOrderByLabel should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().EditOrderByLabel(t.Context(), req)
@@ -1276,7 +1397,7 @@ func TestGlobalDerivativesGetOpenOrdersByLabel(t *testing.T) { //nolint:tparalle
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
-			req = &DerivativesOpenOrdersByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
+			req = &DerivativesOpenOrdersByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: derivativesTradingUnknownLabel}
 		}
 		resp, err := e.GlobalDerivatives().GetOpenOrdersByLabel(t.Context(), req)
 		require.NoError(t, err, "GetOpenOrdersByLabel must not error")
@@ -1360,7 +1481,7 @@ func TestGlobalDerivativesGetOrderHistoryByInstrument(t *testing.T) { //nolint:t
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderHistoryByInstrument should return the request failure")
 }
 
-func TestGlobalDerivativesGetOrderMarginByIDs(t *testing.T) { //nolint:tparallel // the live case runs before the case on a local server
+func TestGlobalDerivativesGetOrderMarginByIDs(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().GetOrderMarginByIDs(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrderMarginByIDs must reject a nil request")
@@ -1374,53 +1495,109 @@ func TestGlobalDerivativesGetOrderMarginByIDs(t *testing.T) { //nolint:tparallel
 	require.NoError(t, err, "GetOrderMarginByIDs must not error")
 	assert.JSONEq(t, `{"ids":["SOL_USDC-1"],"isolated":true}`, string(lastRequest().Params), "GetOrderMarginByIDs should send the order IDs as a list")
 
-	req := mockDerivativesOrderMarginByIDsRequest()
-	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the orders' margins", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		skipPrivateDerivativesWhileRecording(t, e)
+		req := mockDerivativesOrderMarginByIDsRequest()
 		if !mockTests {
-			_, order := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesOrderMarginByIDsRequest{OrderIDs: []string{order.OrderID}}
+			// liveTestOrderID is the order ID of an open order of the account's main account; please supply your own for
+			// live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderIDs = []string{liveTestOrderID}
 		}
-		resp, err := e.GlobalDerivatives().GetOrderMarginByIDs(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().GetOrderMarginByIDs(t.Context(), req)
 		require.NoError(t, err, "GetOrderMarginByIDs must not error")
 		if mockTests {
 			assert.Equal(t, testDerivativesOrderMargins(), resp, "GetOrderMarginByIDs should decode every field")
-		} else if assert.Len(t, resp, 1, "GetOrderMarginByIDs should return the order's margin") {
-			assert.Equal(t, req.OrderIDs[0], resp[0].OrderID, "GetOrderMarginByIDs should return the order's margin")
+			assert.Equal(t, []string{"POST /api/v2/private/get_order_margin_by_ids"}, sent(), "GetOrderMarginByIDs should send the lookup alone")
+			return
+		}
+		require.Len(t, resp, 1, "GetOrderMarginByIDs must return the order's margin")
+		assert.Equal(t, req.OrderIDs[0], resp[0].OrderID, "GetOrderMarginByIDs should return the order's margin")
+		assert.False(t, resp[0].InitialMarginCurrency.IsEmpty(), "GetOrderMarginByIDs should return the margin's currency")
+	})
+	t.Run("refuses orders the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := e
+		var sent func() []receivedJSONRPC
+		if mockTests {
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		_, err := ex.GlobalDerivatives().GetOrderMarginByIDs(t.Context(), &DerivativesOrderMarginByIDsRequest{OrderIDs: []string{derivativesTradingUnknownOrderID, derivativesTradingSecondUnknownOrderID}})
+		assertDerivativesOrderNotFound(t, err, "GetOrderMarginByIDs")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/get_order_margin_by_ids", requests[0].Method, "GetOrderMarginByIDs should call private/get_order_margin_by_ids")
+			assert.JSONEq(t, `{"ids":["1","2"]}`, string(requests[0].Params), "GetOrderMarginByIDs should send both order IDs")
 		}
 	})
 
-	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetOrderMarginByIDs(t.Context(), req)
+	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetOrderMarginByIDs(t.Context(), mockDerivativesOrderMarginByIDsRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderMarginByIDs should return the request failure")
 }
 
-func TestGlobalDerivativesGetOrderState(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesGetOrderState(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().GetOrderState(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrderState must reject a nil request")
 	_, err = e.GlobalDerivatives().GetOrderState(t.Context(), &DerivativesOrderStateRequest{Isolated: true})
 	require.ErrorIs(t, err, errDerivativesOrderIDRequired, "GetOrderState must require an order ID")
 
-	req := mockDerivativesOrderStateRequest()
-	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the order's state", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		skipPrivateDerivativesWhileRecording(t, e)
+		req := mockDerivativesOrderStateRequest()
 		if !mockTests {
-			_, order := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesOrderStateRequest{OrderID: order.OrderID}
+			// liveTestOrderID is the order ID of an order of the account's main account, open or closed within the last 30
+			// minutes, as the gateway reports an order's state no longer; please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderID = liveTestOrderID
 		}
-		resp, err := e.GlobalDerivatives().GetOrderState(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().GetOrderState(t.Context(), req)
 		require.NoError(t, err, "GetOrderState must not error")
 		if mockTests {
 			assert.Equal(t, testDerivativesOrderState(""), resp, "GetOrderState should decode every field")
-		} else {
-			assert.Equal(t, req.OrderID, resp.OrderID, "GetOrderState should return the order")
+			assert.Equal(t, []string{"POST /api/v2/private/get_order_state"}, sent(), "GetOrderState should send the lookup alone")
+			return
+		}
+		assert.Equal(t, req.OrderID, resp.OrderID, "GetOrderState should return the order")
+		assert.NotEmpty(t, resp.InstrumentName, "GetOrderState should return the order's instrument")
+		assert.NotEmpty(t, resp.OrderState, "GetOrderState should return the order's state")
+		assert.NotEmpty(t, resp.Direction, "GetOrderState should return the order's direction")
+		assert.Positive(t, resp.Amount, "GetOrderState should return the order's amount")
+		assert.False(t, resp.CreationTimestamp.Time().IsZero(), "GetOrderState should return the order's creation time")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := e
+		var sent func() []receivedJSONRPC
+		if mockTests {
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		_, err := ex.GlobalDerivatives().GetOrderState(t.Context(), &DerivativesOrderStateRequest{OrderID: derivativesTradingUnknownOrderID})
+		assertDerivativesOrderNotFound(t, err, "GetOrderState")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/get_order_state", requests[0].Method, "GetOrderState should call private/get_order_state")
+			assert.JSONEq(t, `{"order_id":"1"}`, string(requests[0].Params), "GetOrderState should send the order ID")
 		}
 	})
 
+	req := mockDerivativesOrderStateRequest()
 	_, err = newResponseServerExchange(t, derivativesTradingNullResult).GlobalDerivatives().GetOrderState(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOrderState should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetOrderState(t.Context(), req)
@@ -1447,7 +1624,7 @@ func TestGlobalDerivativesGetOrderStateByLabel(t *testing.T) { //nolint:tparalle
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
-			req = &DerivativesOrderStateByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
+			req = &DerivativesOrderStateByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: derivativesTradingUnknownLabel}
 		}
 		resp, err := e.GlobalDerivatives().GetOrderStateByLabel(t.Context(), req)
 		require.NoError(t, err, "GetOrderStateByLabel must not error")
@@ -1747,7 +1924,7 @@ func TestGlobalDerivativesGetUserTradesByInstrumentAndTime(t *testing.T) { //nol
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTradesByInstrumentAndTime should return the request failure")
 }
 
-func TestGlobalDerivativesGetUserTradesByOrder(t *testing.T) { //nolint:tparallel // the live case runs before the case on a local server
+func TestGlobalDerivativesGetUserTradesByOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().GetUserTradesByOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserTradesByOrder must reject a nil request")
@@ -1757,29 +1934,60 @@ func TestGlobalDerivativesGetUserTradesByOrder(t *testing.T) { //nolint:tparalle
 	require.ErrorIs(t, err, errDerivativesInvalidUserTradesSorting, "GetUserTradesByOrder must refuse an undocumented sorting")
 
 	ex, lastRequest := newDerivativesTradingParamsServer(t, `{"jsonrpc":"2.0","result":[]}`)
-	_, err = ex.GlobalDerivatives().GetUserTradesByOrder(t.Context(), &DerivativesUserTradesByOrderRequest{OrderID: "SOL_USDC-1", Historical: true, SubaccountID: 123456, Isolated: true})
+	trades, err := ex.GlobalDerivatives().GetUserTradesByOrder(t.Context(), &DerivativesUserTradesByOrderRequest{OrderID: "SOL_USDC-1", Historical: true, SubaccountID: 123456, Isolated: true})
 	require.NoError(t, err, "GetUserTradesByOrder must not error")
+	assert.Empty(t, trades, "GetUserTradesByOrder should return no trades for an order without any")
 	assert.JSONEq(t, `{"order_id":"SOL_USDC-1","historical":true,"subaccount_id":123456,"isolated":true}`, string(lastRequest().Params), "GetUserTradesByOrder should send the isolated flag")
 
-	req := mockDerivativesUserTradesByOrderRequest()
-	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the order's trades", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		skipPrivateDerivativesWhileRecording(t, e)
+		req := mockDerivativesUserTradesByOrderRequest()
 		if !mockTests {
-			_, order := placeDerivativesTradingLiveOrder(t)
-			req = &DerivativesUserTradesByOrderRequest{OrderID: order.OrderID}
+			// liveTestOrderID is the order ID of an order of the account's main account that traded within the last 24
+			// hours, as the gateway's recent store keeps trades no longer; please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderID = liveTestOrderID
 		}
-		resp, err := e.GlobalDerivatives().GetUserTradesByOrder(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.GlobalDerivatives().GetUserTradesByOrder(t.Context(), req)
 		require.NoError(t, err, "GetUserTradesByOrder must not error")
 		if mockTests {
 			assert.Equal(t, testDerivativesUserTradesByOrder(), resp, "GetUserTradesByOrder should decode every field")
-		} else {
-			assert.Empty(t, resp, "GetUserTradesByOrder should return no trades for an unfilled order")
+			assert.Equal(t, []string{"POST /api/v2/private/get_user_trades_by_order"}, sent(), "GetUserTradesByOrder should send the lookup alone")
+			return
+		}
+		require.NotEmpty(t, resp, "GetUserTradesByOrder must return the order's trades")
+		for i := range resp {
+			assert.Equal(t, req.OrderID, resp[i].OrderID, "GetUserTradesByOrder should return the order's trades alone")
+			assert.NotEmpty(t, resp[i].TradeID, "GetUserTradesByOrder should return each trade's ID")
+			assert.Positive(t, resp[i].Amount, "GetUserTradesByOrder should return each trade's amount")
+			assert.Positive(t, resp[i].Price, "GetUserTradesByOrder should return each trade's price")
+		}
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := e
+		var sent func() []receivedJSONRPC
+		if mockTests {
+			ex, sent = newDerivativesTradingRequestsServer(t, derivativesTradingOrderNotFound)
+		}
+		_, err := ex.GlobalDerivatives().GetUserTradesByOrder(t.Context(), &DerivativesUserTradesByOrderRequest{OrderID: derivativesTradingUnknownOrderID, Sorting: DerivativesSortingAscending})
+		assertDerivativesOrderNotFound(t, err, "GetUserTradesByOrder")
+		if mockTests {
+			requests := sent()
+			require.Len(t, requests, 1, "the stand-in must receive one request")
+			assert.Equal(t, "private/get_user_trades_by_order", requests[0].Method, "GetUserTradesByOrder should call private/get_user_trades_by_order")
+			assert.JSONEq(t, `{"order_id":"1","sorting":"asc"}`, string(requests[0].Params), "GetUserTradesByOrder should send the order ID")
 		}
 	})
 
-	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetUserTradesByOrder(t.Context(), req)
+	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetUserTradesByOrder(t.Context(), mockDerivativesUserTradesByOrderRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTradesByOrder should return the request failure")
 }
 

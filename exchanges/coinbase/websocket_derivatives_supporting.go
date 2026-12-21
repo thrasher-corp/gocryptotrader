@@ -26,10 +26,7 @@ func (w WebsocketAPI) Hello(ctx context.Context, req *DerivativesHelloRequest) (
 	}
 	var resp *DerivativesHelloResponse
 	params := &DerivativesHelloWireRequest{ClientName: req.ClientName, ClientVersion: req.ClientVersion}
-	if err := w.SendRequest(ctx, derivativesNonMatchingEPL, "public/hello", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, w.SendRequest(ctx, derivativesNonMatchingEPL, "public/hello", params, &resp)
 }
 
 // GetStatus returns the platform's lock status as GlobalDerivativesAPI.GetStatus does, over the websocket

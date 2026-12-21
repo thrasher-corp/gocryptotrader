@@ -26,10 +26,7 @@ func (g GlobalDerivativesAPI) getCancelOnDisconnect(ctx context.Context, overWeb
 		return nil, err
 	}
 	var resp *DerivativesCancelOnDisconnectResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_cancel_on_disconnect", &DerivativesCancelOnDisconnectWireRequest{Scope: scope}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_cancel_on_disconnect", &DerivativesCancelOnDisconnectWireRequest{Scope: scope}, &resp)
 }
 
 // validateDerivativesCancelOnDisconnectScope checks a cancel on disconnect scope is empty, which the gateway defaults

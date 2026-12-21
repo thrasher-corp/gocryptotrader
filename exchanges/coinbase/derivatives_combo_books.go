@@ -26,10 +26,7 @@ func (g GlobalDerivativesAPI) createCombo(ctx context.Context, overWebsocket boo
 		return nil, err
 	}
 	var resp *DerivativesComboResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/create_combo", &DerivativesCreateComboWireRequest{Trades: trades}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/create_combo", &DerivativesCreateComboWireRequest{Trades: trades}, &resp)
 }
 
 // GetLegPrices returns each leg's price for a price of the whole combo structure, derived from the legs' mark prices;
@@ -46,10 +43,7 @@ func (g GlobalDerivativesAPI) getLegPrices(ctx context.Context, overWebsocket bo
 		return nil, err
 	}
 	var resp *DerivativesLegPricesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_leg_prices", &DerivativesLegPricesWireRequest{Legs: req.Legs, Price: req.Price}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_leg_prices", &DerivativesLegPricesWireRequest{Legs: req.Legs, Price: req.Price}, &resp)
 }
 
 // validateDerivativesComboTrades checks a combo structure has trades, each with an instrument, a positive amount and a
@@ -82,10 +76,7 @@ func (g GlobalDerivativesAPI) getComboDetails(ctx context.Context, overWebsocket
 		return nil, errDerivativesComboIDRequired
 	}
 	var resp *DerivativesComboResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_combo_details", &DerivativesComboIDWireRequest{ComboID: comboID}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_combo_details", &DerivativesComboIDWireRequest{ComboID: comboID}, &resp)
 }
 
 // GetComboIDs returns the IDs of a settlement currency's combos in a state, or in either state

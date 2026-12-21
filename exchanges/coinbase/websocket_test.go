@@ -73,7 +73,7 @@ func newWebsocketTestExchange(t *testing.T) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, testCredentials(t))
+	sharedtestvalues.SetTestCredentials(ex, testCredentials(t))
 	ex.Features.Enabled.TradeFeed = true
 	for a, pairs := range testWebsocketPairs {
 		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, false), "StorePairs must not error for available %s pairs", a)

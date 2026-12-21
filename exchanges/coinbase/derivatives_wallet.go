@@ -75,10 +75,7 @@ func (g GlobalDerivativesAPI) submitTransferBetweenSubaccounts(ctx context.Conte
 		Nonce:       req.Nonce,
 	}
 	var resp *DerivativesTransferResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/submit_transfer_between_subaccounts", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/submit_transfer_between_subaccounts", params, &resp)
 }
 
 // validateDerivativesTransferNonce checks a transfer's idempotency nonce is left out or 8 to 128 characters long

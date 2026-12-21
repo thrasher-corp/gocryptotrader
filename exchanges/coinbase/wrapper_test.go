@@ -3022,36 +3022,74 @@ func TestDerivativesTradeHistory(t *testing.T) {
 
 func TestModifyOrder(t *testing.T) {
 	t.Parallel()
+	ex := newWrapperTestExchange(t)
+	_, err := ex.ModifyOrder(t.Context(), &order.Modify{})
+	require.ErrorIs(t, err, order.ErrPairIsEmpty, "ModifyOrder must validate the modification")
+	_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Spot})
+	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ModifyOrder must refuse an order without an ID or label")
+	_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, ClientOrderID: "client"})
+	require.ErrorIs(t, err, errOrderIDRequired, "ModifyOrder must refuse an Advanced Trade order without an ID")
+	_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Options, OrderID: "1"})
+	require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an asset Coinbase does not trade")
 
 	t.Run("edits spot and gateway orders", func(t *testing.T) {
 		t.Parallel()
-		ex := newWrapperTestExchange(t)
-		_, err := ex.ModifyOrder(t.Context(), &order.Modify{})
-		require.ErrorIs(t, err, order.ErrPairIsEmpty, "ModifyOrder must validate the modification")
-		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Spot})
-		require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ModifyOrder must refuse an order without an ID or label")
-		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, ClientOrderID: "client"})
-		require.ErrorIs(t, err, errOrderIDRequired, "ModifyOrder must refuse an Advanced Trade order without an ID")
-		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Options, OrderID: "1"})
-		require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an asset Coinbase does not trade")
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, ex)
-		spot := &order.Modify{OrderID: testSandboxOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 68000.44, Amount: 1}
-		gateway := &order.Modify{OrderID: testWrapperDerivativesOrderID, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Price: 50100, Amount: 0.001}
-		if !mockTests {
-			spot.OrderID, spot.Price, spot.Amount = newLiveTestOrder(t, ex), 1100, liveTestOrderSize
-			placed, placedOrder := placeDerivativesTradingLiveOrder(t)
-			gateway.OrderID, gateway.Price, gateway.Amount = placedOrder.OrderID, placed.Price-10, placed.Amount
+		if !mockTests || ex.HTTPRecording {
+			t.Skip("the mock's orders are not the account's, so Coinbase would refuse to edit them")
 		}
-		resp, err := ex.ModifyOrder(t.Context(), spot)
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: testSandboxOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 68000.44, Amount: 1})
 		require.NoError(t, err, "ModifyOrder must not error for a spot order")
-		assert.Equal(t, spot.Price, resp.Price, "ModifyOrder should return the spot order's price")
+		// The mock holds no read of the order, so the edit names neither its asset nor its pair
+		assert.Equal(t, &order.ModifyResponse{OrderID: testSandboxOrderID, Price: 68000.44, Amount: 1}, resp, "ModifyOrder should return the spot order's edit")
 		_, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: testUnknownOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 68000.44, Amount: 1})
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report an order Coinbase does not know")
 
-		resp, err = ex.ModifyOrder(t.Context(), gateway)
+		resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: testWrapperDerivativesOrderID, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Price: 50100, Amount: 0.001})
 		require.NoError(t, err, "ModifyOrder must not error for a gateway order")
-		assert.Equal(t, gateway.OrderID, resp.OrderID, "ModifyOrder should return the gateway order's ID")
+		exp := &order.ModifyResponse{
+			OrderID:         testWrapperDerivativesOrderID,
+			ClientOrderID:   "gct-wrapper-order",
+			Pair:            testUSDCPerpetual,
+			Type:            order.Limit,
+			Side:            order.Buy,
+			Status:          order.Open,
+			AssetType:       asset.USDCMarginedFutures,
+			TimeInForce:     order.GoodTillCancel,
+			Price:           50100,
+			Amount:          0.001,
+			RemainingAmount: 0.001,
+			Date:            time.UnixMilli(1616155547764),
+			LastUpdated:     time.UnixMilli(1616155550773),
+		}
+		assert.Equal(t, exp, resp, "ModifyOrder should return the edited gateway order")
+	})
+	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		spotEx, gatewayEx := ex, ex
+		var spotSent func() []string
+		var gatewaySent func() []receivedJSONRPC
+		if mockTests {
+			spotEx, spotSent = newUnknownOrderServerExchange(t)
+			gatewayEx, gatewaySent = newDerivativesMethodServer(t, derivativesTradingRefusalByScope)
+		}
+		_, err := spotEx.ModifyOrder(t.Context(), &order.Modify{OrderID: testUnknownOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: liveTestOrderPrice, Amount: liveTestOrderSize})
+		assert.ErrorIs(t, err, errOrderNotEdited, "ModifyOrder should report the spot edit Coinbase did not place")
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report a spot order Coinbase does not know")
+		assert.EqualError(t, err, "order not edited: order not found: ORDER_NOT_FOUND", "ModifyOrder should report Coinbase's refusal of the spot edit")
+		// Post only, so an edit of an order the account does hold cannot take liquidity
+		_, err = gatewayEx.ModifyOrder(t.Context(), &order.Modify{OrderID: derivativesTradingUnknownOrderID, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Price: 1000, Amount: derivativesTradingLiveAmount, TimeInForce: order.PostOnly})
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report a gateway order the gateway does not know")
+		assertDerivativesScopesRefused(t, err, "ModifyOrder")
+		if mockTests {
+			exp := []string{
+				"GET /api/v3/brokerage/orders/historical/" + testUnknownOrderID,
+				`POST /api/v3/brokerage/orders/edit {"order_id":"` + testUnknownOrderID + `","price":"1000","size":"0.002"}`,
+			}
+			assert.Equal(t, exp, spotSent(), "ModifyOrder should read the spot order, then send its edit")
+			exp = []string{`private/get_order_state {"order_id":"1"}`, `private/get_order_state {"order_id":"1","isolated":true}`}
+			assert.Equal(t, exp, describedRequests(gatewaySent()), "ModifyOrder should look the gateway order up in the main account, then the isolated margin subaccounts, and send no edit")
+		}
 	})
 
 	t.Run("reports the asset and pair of the order it edits", func(t *testing.T) {
@@ -3894,7 +3932,8 @@ func TestModifyDerivativesOrder(t *testing.T) {
 }
 
 // newDerivativesMethodServer returns an exchange whose gateway HTTP requests are each answered with the body answer
-// returns for it, and a function returning the requests sent since it was last called
+// returns for it, once checked as assertDerivativesHTTPRequest checks them, and a function returning the requests sent
+// since it was last called
 func newDerivativesMethodServer(t *testing.T, answer func(req receivedJSONRPC) string) (ex *Exchange, sent func() []receivedJSONRPC) {
 	t.Helper()
 	var mu sync.Mutex
@@ -3904,6 +3943,7 @@ func newDerivativesMethodServer(t *testing.T, answer func(req receivedJSONRPC) s
 		if !ok {
 			return
 		}
+		assertDerivativesHTTPRequest(t, r, req)
 		mu.Lock()
 		requests = append(requests, req)
 		mu.Unlock()
@@ -3915,6 +3955,50 @@ func newDerivativesMethodServer(t *testing.T, answer func(req receivedJSONRPC) s
 		got := requests
 		requests = nil
 		return got
+	}
+}
+
+// derivativesTradingRefusalByScope answers a request naming the main account with the gateway's not_owner_of_order and
+// one naming the isolated margin subaccounts with its order_not_found, so a test tells the scopes' refusals apart
+func derivativesTradingRefusalByScope(req receivedJSONRPC) string {
+	if strings.Contains(string(req.Params), `"isolated":true`) {
+		return derivativesTradingOrderNotFound
+	}
+	return derivativesTradingNotOwnerOfOrder
+}
+
+// derivativesRefusals returns the gateway refusals err holds, in order
+func derivativesRefusals(err error) []*DerivativesError {
+	switch v := err.(type) {
+	case *DerivativesError:
+		return []*DerivativesError{v}
+	case interface{ Unwrap() []error }:
+		var refusals []*DerivativesError
+		for _, wrapped := range v.Unwrap() {
+			refusals = append(refusals, derivativesRefusals(wrapped)...)
+		}
+		return refusals
+	case interface{ Unwrap() error }:
+		return derivativesRefusals(v.Unwrap())
+	}
+	return nil
+}
+
+// assertDerivativesScopesRefused checks that err holds the gateway's refusal of an order in each scope a wrapper looked
+// in, main account first: in the mock build the not_owner_of_order and order_not_found derivativesTradingRefusalByScope
+// answers with, and live a refusal in each that assertDerivativesLiveOrderRefusal accepts
+func assertDerivativesScopesRefused(t *testing.T, err error, method string) {
+	t.Helper()
+	refusals := derivativesRefusals(err)
+	if mockTests {
+		exp := []*DerivativesError{{Code: 10029, Message: "not_owner_of_order"}, {Code: 10004, Message: "order_not_found"}}
+		assert.Equalf(t, exp, refusals, "%s should return the main account's refusal, then the isolated margin subaccounts'", method)
+		return
+	}
+	if assert.Lenf(t, refusals, 2, "%s should return the gateway's refusal in each scope, not %v", method, err) {
+		for _, refusal := range refusals {
+			assertDerivativesLiveOrderRefusal(t, refusal, method)
+		}
 	}
 }
 
@@ -4520,7 +4604,7 @@ func TestAdvancedTradeCursorCycles(t *testing.T) {
 func TestDerivativesOrderLookup(t *testing.T) {
 	t.Parallel()
 	notFound := &DerivativesError{Code: 10004, Message: derivativesOrderNotFound}
-	notOwner := &DerivativesError{Code: 11050, Message: derivativesNotOwnerOfOrder}
+	notOwner := &DerivativesError{Code: 10029, Message: derivativesNotOwnerOfOrder}
 	var scopes []bool
 	got, err := derivativesOrderLookup(false, func(isolated bool) (string, error) {
 		scopes = append(scopes, isolated)
@@ -4536,7 +4620,10 @@ func TestDerivativesOrderLookup(t *testing.T) {
 	scopes = nil
 	_, err = derivativesOrderLookup(true, func(isolated bool) (string, error) {
 		scopes = append(scopes, isolated)
-		return "", fmt.Errorf("%w: %w", errTestJWT, notOwner)
+		if isolated {
+			return "", fmt.Errorf("%w: %w", errTestJWT, notOwner)
+		}
+		return "", notFound
 	})
 	require.ErrorIs(t, err, order.ErrOrderNotFound, "derivativesOrderLookup must report an order neither scope holds")
 	assert.Equal(t, []bool{true, false}, scopes, "derivativesOrderLookup should look in the scope asked for first")
@@ -4549,6 +4636,27 @@ func TestDerivativesOrderLookup(t *testing.T) {
 	assert.ErrorIs(t, err, errTestJWT, "derivativesOrderLookup should return any other error")
 	assert.Equal(t, []bool{false}, scopes, "derivativesOrderLookup should not look elsewhere after any other error")
 	assert.False(t, isDerivativesOrderNotFound(&DerivativesError{Message: "other"}), "isDerivativesOrderNotFound should not report another gateway error")
+
+	for _, tc := range []struct {
+		name          string
+		isolatedFirst bool
+		exp           []*DerivativesError
+	}{
+		{"main account first", false, []*DerivativesError{notFound, notOwner}},
+		{"isolated margin subaccounts first", true, []*DerivativesError{notOwner, notFound}},
+	} {
+		t.Run("reports both scopes' refusals, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := derivativesOrderLookup(tc.isolatedFirst, func(isolated bool) (string, error) {
+				if isolated {
+					return "", fmt.Errorf("%w: %w", errTestJWT, notOwner)
+				}
+				return "", notFound
+			})
+			require.ErrorIs(t, err, order.ErrOrderNotFound, "derivativesOrderLookup must report an order neither scope holds")
+			assert.Equal(t, tc.exp, derivativesRefusals(err), "derivativesOrderLookup should report each scope's refusal in the order it asked")
+		})
+	}
 }
 
 func TestCancelOrder(t *testing.T) {
@@ -4641,17 +4749,34 @@ func TestCancelOrder(t *testing.T) {
 	})
 	t.Run("cancels a spot and a gateway order", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-		skipPrivateDerivativesWhileRecording(t, ex)
-		spotID, gatewayID := testSandboxOrderID, testWrapperDerivativesOrderID
-		if !mockTests {
-			spotID = newLiveTestOrder(t, ex)
-			_, placed := placeDerivativesTradingLiveOrder(t)
-			gatewayID = placed.OrderID
+		if !mockTests || ex.HTTPRecording {
+			t.Skip("the mock's orders are not the account's, so Coinbase would refuse to cancel them")
 		}
-		require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: spotID, AssetType: asset.Spot}), "CancelOrder must not error for a spot order")
+		require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testSandboxOrderID, AssetType: asset.Spot}), "CancelOrder must not error for a spot order")
 		assert.ErrorIs(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testUnknownOrderID, AssetType: asset.Spot}), order.ErrOrderNotFound, "CancelOrder should report an order Coinbase does not know")
-		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: gatewayID, AssetType: asset.USDCMarginedFutures}), "CancelOrder should not error for a gateway order")
+		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testWrapperDerivativesOrderID, AssetType: asset.USDCMarginedFutures}), "CancelOrder should not error for a gateway order")
+	})
+	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		spotEx, gatewayEx := ex, ex
+		var spotSent func() []string
+		var gatewaySent func() []receivedJSONRPC
+		if mockTests {
+			spotEx, spotSent = newUnknownOrderServerExchange(t)
+			gatewayEx, gatewaySent = newDerivativesMethodServer(t, derivativesTradingRefusalByScope)
+		}
+		err := spotEx.CancelOrder(t.Context(), &order.Cancel{OrderID: testUnknownOrderID, AssetType: asset.Spot})
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder should report a spot order Coinbase does not know")
+		assert.EqualError(t, err, `order not found: order "`+testUnknownOrderID+`": UNKNOWN_CANCEL_ORDER`, "CancelOrder should report Coinbase's refusal of the spot order")
+		err = gatewayEx.CancelOrder(t.Context(), &order.Cancel{OrderID: derivativesTradingUnknownOrderID, AssetType: asset.USDCMarginedFutures})
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder should report a gateway order the gateway does not know")
+		assertDerivativesScopesRefused(t, err, "CancelOrder")
+		if mockTests {
+			assert.Equal(t, []string{`POST /api/v3/brokerage/orders/batch_cancel {"order_ids":["` + testUnknownOrderID + `"]}`}, spotSent(), "CancelOrder should send one cancel of the spot order")
+			exp := []string{`private/cancel {"order_id":"1"}`, `private/cancel {"order_id":"1","isolated":true}`}
+			assert.Equal(t, exp, describedRequests(gatewaySent()), "CancelOrder should cancel the gateway order in the main account, then the isolated margin subaccounts")
+		}
 	})
 	t.Run("reports an Advanced Trade answer that does not decode", func(t *testing.T) {
 		t.Parallel()
@@ -4686,14 +4811,35 @@ func TestCancelBatchOrders(t *testing.T) {
 	})
 	t.Run("cancels an Advanced Trade order", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-		spotID := testSandboxOrderID
 		if !mockTests || ex.HTTPRecording {
-			spotID = newLiveTestOrder(t, ex)
+			t.Skip("the mock's order is not the account's, so Coinbase would refuse to cancel it")
 		}
-		resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: spotID, AssetType: asset.Spot}})
+		resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: testSandboxOrderID, AssetType: asset.Spot}})
 		require.NoError(t, err, "CancelBatchOrders must not error")
-		assert.Equal(t, map[string]string{spotID: order.PendingCancel.String()}, resp.Status, "CancelBatchOrders should report the Advanced Trade order pending cancellation")
+		assert.Equal(t, map[string]string{testSandboxOrderID: order.PendingCancel.String()}, resp.Status, "CancelBatchOrders should report the Advanced Trade order pending cancellation")
+		resp, err = ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: testUnknownOrderID, AssetType: asset.Spot}})
+		require.NoError(t, err, "CancelBatchOrders must not error for an order Coinbase does not know")
+		exp := map[string]string{testUnknownOrderID: `order not found: order "` + testUnknownOrderID + `": UNKNOWN_CANCEL_ORDER`}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report an order Coinbase does not know with its refusal")
+	})
+	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		batchEx := ex
+		var sent func() []string
+		if mockTests {
+			batchEx, sent = newUnknownOrderServerExchange(t)
+		}
+		resp, err := batchEx.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: testUnknownOrderID, AssetType: asset.Spot}, {OrderID: testSecondUnknownOrderID, AssetType: asset.Spot}})
+		require.NoError(t, err, "CancelBatchOrders must not error, reporting each order's refusal in its status")
+		exp := map[string]string{
+			testUnknownOrderID:       `order not found: order "` + testUnknownOrderID + `": UNKNOWN_CANCEL_ORDER`,
+			testSecondUnknownOrderID: `order not found: order "` + testSecondUnknownOrderID + `": UNKNOWN_CANCEL_ORDER`,
+		}
+		assert.Equal(t, exp, resp.Status, "CancelBatchOrders should report each order Coinbase does not know with its refusal")
+		if mockTests {
+			assert.Equal(t, []string{`POST /api/v3/brokerage/orders/batch_cancel {"order_ids":["` + testUnknownOrderID + `","` + testSecondUnknownOrderID + `"]}`}, sent(), "CancelBatchOrders should send one cancel naming both orders")
+		}
 	})
 	t.Run("reports an Advanced Trade order named twice pending cancellation", func(t *testing.T) {
 		t.Parallel()
@@ -5007,21 +5153,14 @@ func TestCancelBatchOrders(t *testing.T) {
 	})
 }
 
-// skipLiveSpotCancelUnlessAlone waits for a live spot order to be listed active, as a listing can lag a placement, and
-// skips a live case about to cancel every active order of its pair while the account holds any other, which the cancel
-// could cancel too
-func skipLiveSpotCancelUnlessAlone(t *testing.T, ex *Exchange, pair currency.Pair, orderID string) {
+// skipLiveSpotCancelUnlessNoneActive skips a live case about to cancel every active order of a spot pair while the
+// account holds any, which the cancel would cancel too
+func skipLiveSpotCancelUnlessNoneActive(t *testing.T, ex *Exchange, pair currency.Pair) {
 	t.Helper()
-	req := &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{pair}, Type: order.AnyType, Side: order.AnySide}
-	isLiveOrder := func(d order.Detail) bool { return d.OrderID == orderID }
-	require.Eventuallyf(t, func() bool {
-		active, err := ex.GetActiveOrders(t.Context(), req)
-		return err == nil && slices.ContainsFunc(active, isLiveOrder)
-	}, 30*time.Second, time.Second, "GetActiveOrders must list live order %s", orderID)
-	active, err := ex.GetActiveOrders(t.Context(), req)
+	active, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{pair}, Type: order.AnyType, Side: order.AnySide})
 	require.NoError(t, err, "GetActiveOrders must not error")
-	if others := slices.DeleteFunc(active, isLiveOrder); len(others) != 0 {
-		t.Skipf("the account holds %d other active %s orders, which the cancel could cancel too", len(others), pair)
+	if len(active) != 0 {
+		t.Skipf("the account holds %d active %s orders, which the cancel would cancel too", len(active), pair)
 	}
 }
 
@@ -5040,28 +5179,27 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case run
 		skipPrivateDerivativesWhileRecording(t, ex)
 		spot := &order.Cancel{AssetType: asset.Spot}
 		gateway := &order.Cancel{AssetType: asset.USDCMarginedFutures, Pair: testUSDCPerpetual}
-		var spotID, gatewayID string
 		if !mockTests {
 			spot.Pair = currency.NewBTCUSD()
-			spotID = newLiveTestOrder(t, ex)
-			_, placed := placeDerivativesTradingLiveOrder(t)
-			gatewayID = placed.OrderID
-			skipLiveSpotCancelUnlessAlone(t, ex, spot.Pair, spotID)
+			skipLiveSpotCancelUnlessNoneActive(t, ex, spot.Pair)
+			skipDerivativesTradingLiveCancelUnlessNoneOpen(t, ex)
 		}
+		sent := captureTestRequests(t, ex)
 		resp, err := ex.CancelAllOrders(t.Context(), spot)
 		require.NoError(t, err, "CancelAllOrders must not error for spot")
 		if mockTests {
-			assert.NotEmpty(t, resp.Status, "CancelAllOrders should report the spot orders it cancelled")
-		} else {
-			assert.Equal(t, map[string]string{spotID: order.PendingCancel.String()}, resp.Status, "CancelAllOrders should cancel the live spot order alone")
-			skipDerivativesTradingLiveCancelUnlessAlone(t, ex, gatewayID)
+			assert.Equal(t, map[string]string{"ff6e8dad-22c4-422d-bbf2-3c55b70e42d2": order.PendingCancel.String()}, resp.Status, "CancelAllOrders should report the spot order it cancelled pending cancellation")
 		}
 		resp, err = ex.CancelAllOrders(t.Context(), gateway)
 		require.NoError(t, err, "CancelAllOrders must not error for a gateway instrument")
 		if mockTests {
-			assert.NotEmpty(t, resp.Status, "CancelAllOrders should report the gateway orders it cancelled")
-		} else {
-			assert.Equal(t, map[string]string{gatewayID: order.Cancelled.String()}, resp.Status, "CancelAllOrders should cancel the live gateway order alone")
+			assert.Equal(t, map[string]string{testWrapperDerivativesOrderID: order.Cancelled.String()}, resp.Status, "CancelAllOrders should report the gateway order it cancelled")
+			exp := []string{
+				"GET /api/v3/brokerage/orders/historical/batch?limit=1000&order_status=OPEN&order_status=PENDING&order_status=QUEUED&order_status=EDIT_QUEUED&order_status=CANCEL_QUEUED&product_type=SPOT",
+				"POST /api/v3/brokerage/orders/batch_cancel",
+				"POST /api/v2/private/cancel_all_by_instrument",
+			}
+			assert.Equal(t, exp, sent(), "CancelAllOrders should list the spot orders and cancel them and the instrument's gateway orders alone")
 		}
 	})
 	t.Run("cancels the gateway orders a filter matches", func(t *testing.T) {
@@ -6005,41 +6143,151 @@ func TestGetOrderInfo(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetOrderInfo must refuse an empty order ID")
 	_, err = ex.GetOrderInfo(t.Context(), "1", currency.NewBTCUSD(), asset.Options)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderInfo must refuse an asset Coinbase does not trade")
-	t.Run("returns the live test orders", func(t *testing.T) {
+	t.Run("returns a spot order", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
-			t.Skip("the mock holds no replies for the orders the live case places")
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
+		if ex.HTTPRecording {
+			t.Skip("the mock's order is not the account's, so a recording cannot look it up")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-		spotID := newLiveTestOrder(t, ex)
-		d, err := ex.GetOrderInfo(t.Context(), spotID, currency.NewBTCUSD(), asset.Spot)
-		require.NoError(t, err, "GetOrderInfo must not error for the live spot order")
-		assert.Equal(t, spotID, d.OrderID, "GetOrderInfo should return the live spot order")
-		assert.Equal(t, liveTestOrderSize, d.Amount, "GetOrderInfo should return the live spot order's size")
-		_, placed := placeDerivativesTradingLiveOrder(t)
-		d, err = ex.GetOrderInfo(t.Context(), placed.OrderID, testUSDCPerpetual, asset.USDCMarginedFutures)
-		require.NoError(t, err, "GetOrderInfo must not error for the live gateway order")
-		assert.Equal(t, placed.OrderID, d.OrderID, "GetOrderInfo should return the live gateway order")
-		assert.Equal(t, derivativesTradingLiveAmount, d.Amount, "GetOrderInfo should return the live gateway order's amount")
-	})
-	t.Run("returns the recorded orders", func(t *testing.T) {
-		t.Parallel()
+		orderID := testSandboxBracketedOrderID
 		if !mockTests {
-			sharedTestCredentials(t, ex)
-			t.Skip("live order IDs are the account's own")
+			// liveTestOrderID is the order ID of a BTC-USD limit order of the account's; please supply your own for live
+			// testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			orderID = liveTestOrderID
 		}
-		skipPrivateDerivativesWhileRecording(t, ex)
-		d, err := ex.GetOrderInfo(t.Context(), testSandboxBracketedOrderID, currency.NewBTCUSD(), asset.Spot)
-		require.NoError(t, err, "GetOrderInfo must not error for a spot order")
-		assert.Equal(t, testSandboxBracketedOrderID, d.OrderID, "GetOrderInfo should return the spot order")
-		assert.Equal(t, asset.Spot, d.AssetType, "GetOrderInfo should return the spot order's asset")
-		_, err = ex.GetOrderInfo(t.Context(), testSandboxBracketedOrderID, testETHUSD, asset.Spot)
+		got, err := ex.GetOrderInfo(t.Context(), orderID, currency.NewBTCUSD(), asset.Spot)
+		require.NoError(t, err, "GetOrderInfo must not error")
+		if mockTests {
+			exp := &order.Detail{
+				TimeInForce:          order.GoodTillCancel,
+				Price:                99900.83,
+				Amount:               0.05,
+				AverageExecutedPrice: 99900.83,
+				ExecutedAmount:       0.01,
+				RemainingAmount:      0.04,
+				Cost:                 999.0083,
+				Fee:                  0.69930581,
+				Exchange:             ex.Name,
+				OrderID:              "c6981abf-a8b4-4209-b33f-2aa6ee8cd72f",
+				ClientOrderID:        "originating_order",
+				AccountID:            "eec99928-3d46-5b38-a1ca-122d0e5fb7f0",
+				Type:                 order.Limit,
+				Side:                 order.Buy,
+				Status:               order.PartiallyFilled,
+				AssetType:            asset.Spot,
+				Date:                 time.Date(2024, 12, 11, 18, 36, 12, 323813000, time.UTC),
+				Pair:                 currency.NewBTCUSD(),
+				Trades: []order.TradeHistory{
+					{Price: 70000.44, Amount: 0.00137199, Fee: 0.3841596147024, Exchange: ex.Name, TID: "d006d1e0-cf64-4cdf-8fe1-8441221cd96f", Type: order.Limit, Side: order.Buy, Timestamp: time.Date(2024, 6, 27, 20, 32, 6, 568973000, time.UTC), IsMaker: true, Total: 96.0399036756},
+					{Price: 60000.44, Amount: 1, Fee: 480.00352, Exchange: ex.Name, TID: "0b639999-60d1-4b9c-bf2e-90b3b5f48dfd", Type: order.Limit, Side: order.Buy, Timestamp: time.Date(2024, 6, 18, 19, 59, 10, 102220957, time.UTC), Total: 60000.44},
+					{Price: 61000.44, Amount: 1, Fee: 488.00352, Exchange: ex.Name, TID: "2a013f5a-f8e1-4f73-b15b-336fcf4d88d6", Type: order.Limit, Side: order.Buy, Timestamp: time.Date(2024, 6, 18, 19, 58, 42, 263681859, time.UTC), Total: 61000.44},
+				},
+			}
+			assert.Equal(t, exp, got, "GetOrderInfo should return every field of the order")
+		} else {
+			exp := &order.Detail{Exchange: ex.Name, OrderID: orderID, Type: order.Limit, Pair: currency.NewBTCUSD(), AssetType: asset.Spot}
+			assert.Equal(t, exp, &order.Detail{Exchange: got.Exchange, OrderID: got.OrderID, Type: got.Type, Pair: got.Pair, AssetType: got.AssetType}, "GetOrderInfo should return the limit order asked for")
+			assert.NotEqual(t, order.UnknownSide, got.Side, "GetOrderInfo should return the order's side")
+			assert.NotEqual(t, order.UnknownStatus, got.Status, "GetOrderInfo should return the order's status")
+			assert.Positive(t, got.Price, "GetOrderInfo should return the order's limit price")
+			assert.Positive(t, got.Amount, "GetOrderInfo should return the order's amount")
+			assert.False(t, got.Date.IsZero(), "GetOrderInfo should return the order's creation time")
+		}
+		_, err = ex.GetOrderInfo(t.Context(), orderID, testETHUSD, asset.Spot)
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return an order of another pair")
-
-		d, err = ex.GetOrderInfo(t.Context(), testWrapperDerivativesOrderID, testUSDCPerpetual, asset.USDCMarginedFutures)
-		require.NoError(t, err, "GetOrderInfo must not error for a gateway order")
-		assert.Equal(t, testWrapperDerivativesOrderID, d.OrderID, "GetOrderInfo should return the gateway order")
-		assert.NotEmpty(t, d.Trades, "GetOrderInfo should return the gateway order's trades")
+	})
+	t.Run("returns a gateway order", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
+		skipPrivateDerivativesWhileRecording(t, ex)
+		orderID := testWrapperDerivativesOrderID
+		if !mockTests {
+			// liveTestOrderID is the order ID of a BTC_USDC-PERPETUAL limit order of the account's; please supply your
+			// own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			orderID = liveTestOrderID
+		}
+		got, err := ex.GetOrderInfo(t.Context(), orderID, testUSDCPerpetual, asset.USDCMarginedFutures)
+		require.NoError(t, err, "GetOrderInfo must not error")
+		if mockTests {
+			exp := &order.Detail{
+				TimeInForce:          order.GoodTillCancel,
+				Price:                50000,
+				Amount:               0.001,
+				AverageExecutedPrice: 118.94,
+				RemainingAmount:      0.001,
+				Fee:                  0.00036801,
+				FeeAsset:             currency.USDC,
+				Exchange:             ex.Name,
+				OrderID:              testWrapperDerivativesOrderID,
+				ClientOrderID:        "gct-wrapper-order",
+				Type:                 order.Limit,
+				Side:                 order.Buy,
+				Status:               order.Open,
+				AssetType:            asset.USDCMarginedFutures,
+				Date:                 time.UnixMilli(1550219749176),
+				LastUpdated:          time.UnixMilli(1550219810944),
+				Pair:                 testUSDCPerpetual,
+				MarginType:           margin.Multi,
+				Trades: []order.TradeHistory{
+					{Price: 203.8, Amount: 100, Fee: 0.00036801, Exchange: ex.Name, TID: "USDC-2000000001", Type: order.Limit, Side: order.Buy, Timestamp: time.UnixMilli(1590480712800), FeeAsset: "USDC"},
+				},
+			}
+			assert.Equal(t, exp, got, "GetOrderInfo should return every field of the order")
+		} else {
+			exp := &order.Detail{Exchange: ex.Name, OrderID: orderID, Type: order.Limit, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures}
+			assert.Equal(t, exp, &order.Detail{Exchange: got.Exchange, OrderID: got.OrderID, Type: got.Type, Pair: got.Pair, AssetType: got.AssetType}, "GetOrderInfo should return the limit order asked for")
+			assert.NotEqual(t, order.UnknownSide, got.Side, "GetOrderInfo should return the order's side")
+			assert.NotEqual(t, order.UnknownStatus, got.Status, "GetOrderInfo should return the order's status")
+			assert.Positive(t, got.Price, "GetOrderInfo should return the order's limit price")
+			assert.Positive(t, got.Amount, "GetOrderInfo should return the order's amount")
+			assert.False(t, got.Date.IsZero(), "GetOrderInfo should return the order's creation time")
+		}
+	})
+	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
+		spotEx, gatewayEx := ex, ex
+		var spotSent func() []string
+		var gatewaySent func() []receivedJSONRPC
+		if mockTests {
+			spotEx, spotSent = newUnknownOrderServerExchange(t)
+			gatewayEx, gatewaySent = newDerivativesMethodServer(t, func(req receivedJSONRPC) string {
+				switch req.Method {
+				case "private/get_subaccounts":
+					return `{"jsonrpc":"2.0","result":[{"id":1000,"type":"main","isolated":null}]}`
+				case "private/get_order_history_by_instrument":
+					return `{"jsonrpc":"2.0","result":{"orders":[],"continuation":"none"}}`
+				}
+				return derivativesTradingOrderNotFound
+			})
+		}
+		_, err := spotEx.GetOrderInfo(t.Context(), testUnknownOrderID, currency.NewBTCUSD(), asset.Spot)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report a spot order Coinbase does not know")
+		assert.EqualError(t, err, "order not found: authenticated request failed: NOT_FOUND: order with this orderID was not found", "GetOrderInfo should report Coinbase's refusal of the spot order")
+		// The gateway's refusals give way to a search of the order history, which finds no order rather than refusing one
+		_, err = gatewayEx.GetOrderInfo(t.Context(), derivativesTradingUnknownOrderID, testUSDCPerpetual, asset.USDCMarginedFutures)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report a gateway order the gateway does not know")
+		_, refused := errors.AsType[*DerivativesError](err)
+		assert.False(t, refused, "GetOrderInfo should report the history search finding no order rather than the gateway's refusals")
+		if mockTests {
+			assert.Equal(t, []string{"GET /api/v3/brokerage/orders/historical/" + testUnknownOrderID}, spotSent(), "GetOrderInfo should read the spot order alone")
+			exp := []string{
+				`private/get_order_state {"order_id":"1"}`,
+				`private/get_order_state {"order_id":"1","isolated":true}`,
+				`private/get_subaccounts {"include_isolated":true}`,
+				`private/get_order_history_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","count":1000,"include_old":true,"include_unfilled":true,"with_continuation":true}`,
+				`private/get_order_history_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","count":1000,"include_old":true,"include_unfilled":true,"with_continuation":true,"historical":true}`,
+			}
+			assert.Equal(t, exp, describedRequests(gatewaySent()), "GetOrderInfo should look the gateway order up in each scope, then in the instrument's recent and historical order history")
+		}
 	})
 	t.Run("leaves out a reversed fill", func(t *testing.T) {
 		t.Parallel()

@@ -28,10 +28,7 @@ func (e *Exchange) GetTransactionSummary(ctx context.Context, req *TransactionSu
 		return nil, err
 	}
 	var resp *TransactionSummaryResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"transaction_summary", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"transaction_summary", params, nil, &resp)
 }
 
 // params validates a transaction summary request and returns its query; Coinbase reads the UNKNOWN values its enums

@@ -294,13 +294,15 @@ type requestConnection struct {
 	gatewayError *DerivativesError
 	// gatewayErrors, when set, answers only that many requests with gatewayError and the rest with result
 	gatewayErrors int
-	err           error
-	requests      []JSONRPCRequest
+	// frame, when set, answers every request in place of result and gatewayError
+	frame    json.RawMessage
+	err      error
+	requests []JSONRPCRequest
 	// sent, when set, is called with the endpoint limit each request is sent on
 	sent func(request.EndpointLimit)
 }
 
-// SendMessageReturnResponse records a request and answers it with the connection's result or gateway error, or
+// SendMessageReturnResponse records a request and answers it with the connection's frame, result or gateway error, or
 // refuses it past the limit
 func (c *requestConnection) SendMessageReturnResponse(_ context.Context, epl request.EndpointLimit, _, payload any) ([]byte, error) {
 	req, ok := payload.(*JSONRPCRequest)
@@ -316,6 +318,9 @@ func (c *requestConnection) SendMessageReturnResponse(_ context.Context, epl req
 	}
 	if c.err != nil {
 		return nil, c.err
+	}
+	if c.frame != nil {
+		return c.frame, nil
 	}
 	if c.gatewayError != nil && (c.gatewayErrors == 0 || len(c.requests) <= c.gatewayErrors) {
 		return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": c.gatewayError})

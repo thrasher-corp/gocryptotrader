@@ -175,10 +175,7 @@ func (e *Exchange) ListFills(ctx context.Context, req *ListFillsRequest) (*ListF
 		return nil, err
 	}
 	var resp *ListFillsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/fills", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/fills", params, nil, &resp)
 }
 
 // ListOrders returns a page of the account's orders, filtered by the request; Coinbase lists only orders placed
@@ -190,10 +187,7 @@ func (e *Exchange) ListOrders(ctx context.Context, req *ListOrdersRequest) (*Lis
 		return nil, err
 	}
 	var resp *ListOrdersResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/batch", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/batch", params, nil, &resp)
 }
 
 // PreviewOrder previews an order as CreateOrder would place it, returning its totals, commission and a preview ID to

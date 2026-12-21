@@ -38,7 +38,7 @@ func setupLiveExchange(ex *Exchange) error {
 		return err
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		setTestCredentials(ex, apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 	}
 	return nil
 }
@@ -53,6 +53,20 @@ func newTestExchange(tb testing.TB) *Exchange {
 	ex.Name = tb.Name()
 	ex.Requester = e.Requester
 	return ex
+}
+
+// newCapturingTestExchange returns the package exchange and a function giving no requests, as nothing captures the
+// requests sent live
+func newCapturingTestExchange(t *testing.T) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	return e, captureTestRequests(t, e)
+}
+
+// captureTestRequests returns a function giving no requests and leaves the exchange as it is, as nothing captures the
+// requests sent live
+func captureTestRequests(t *testing.T, _ *Exchange) func() []string {
+	t.Helper()
+	return func() []string { return nil }
 }
 
 // derivativesWebsocketTestExchange connects, on first use, the gateway websocket of the exchange every live test
@@ -71,12 +85,16 @@ type derivativesVenue struct{}
 
 // derivativesVenueRequest stands in for a request the mock records
 type derivativesVenueRequest struct {
-	Method string
-	Params []byte
+	JSONRPC string
+	Method  string
+	Params  []byte
 }
 
 // requestsFor returns nothing, as nothing records the requests sent live
 func (*derivativesVenue) requestsFor(string) []derivativesVenueRequest { return nil }
+
+// testRequests returns nothing, as nothing records the requests sent live
+func (*derivativesVenue) testRequests() []derivativesVenueRequest { return nil }
 
 // override does nothing, as nothing answers the requests sent live but the gateway
 func (*derivativesVenue) override(string, []byte) {}

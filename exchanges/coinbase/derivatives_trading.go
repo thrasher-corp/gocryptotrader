@@ -74,10 +74,7 @@ func (g GlobalDerivativesAPI) placeOrder(ctx context.Context, overWebsocket bool
 	}
 	params.ValidUntil = validUntil
 	var resp *DerivativesOrderTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, method, params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, method, params, &resp)
 }
 
 // CancelOrderByID cancels an open order or trigger order and returns it; an isolated margin order is only found with
@@ -94,10 +91,7 @@ func (g GlobalDerivativesAPI) cancelOrderByID(ctx context.Context, overWebsocket
 		return nil, errDerivativesOrderIDRequired
 	}
 	var resp *DerivativesOrderResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel", req, &resp)
 }
 
 // CancelAll cancels every open order and trigger order of the account, and of its isolated margin subaccounts with
@@ -111,10 +105,7 @@ func (g GlobalDerivativesAPI) cancelAll(ctx context.Context, overWebsocket bool,
 		return nil, err
 	}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all", req, &resp)
 }
 
 // CancelAllByCurrency cancels the open orders of a currency's instruments, by instrument kind and order type, and
@@ -138,10 +129,7 @@ func (g GlobalDerivativesAPI) cancelAllByCurrency(ctx context.Context, overWebso
 	}
 	params := &DerivativesCancelAllByCurrencyWireRequest{DerivativesCancelAllByCurrencyRequest: req, Currency: req.Currency.Upper().String()}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency", params, &resp)
 }
 
 // CancelAllByCurrencyPair cancels the open orders of a currency pair's instruments, by instrument kind and order type,
@@ -164,10 +152,7 @@ func (g GlobalDerivativesAPI) cancelAllByCurrencyPair(ctx context.Context, overW
 		return nil, err
 	}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency_pair", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency_pair", req, &resp)
 }
 
 // CancelAllByInstrument cancels the open orders of an instrument, by order type, and returns the number cancelled, or
@@ -187,10 +172,7 @@ func (g GlobalDerivativesAPI) cancelAllByInstrument(ctx context.Context, overWeb
 		return nil, err
 	}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_instrument", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_instrument", req, &resp)
 }
 
 // CancelAllByKindOrType cancels the open orders of one or more currencies, by instrument kind and order type, and
@@ -215,10 +197,7 @@ func (g GlobalDerivativesAPI) cancelAllByKindOrType(ctx context.Context, overWeb
 	}
 	params := &DerivativesCancelAllByKindOrTypeWireRequest{DerivativesCancelAllByKindOrTypeRequest: req, Currency: currencies}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_kind_or_type", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_kind_or_type", params, &resp)
 }
 
 // CancelByLabel cancels the open orders and trigger orders with a label, in every currency or one, and returns the
@@ -239,10 +218,7 @@ func (g GlobalDerivativesAPI) cancelByLabel(ctx context.Context, overWebsocket b
 		params.Currency = req.Currency.Upper().String()
 	}
 	var resp *DerivativesCancelAllResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_by_label", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_by_label", params, &resp)
 }
 
 // ClosePosition closes a position with a reduce only limit or market order and returns the order with the trades it
@@ -262,10 +238,7 @@ func (g GlobalDerivativesAPI) closePosition(ctx context.Context, overWebsocket b
 		return nil, fmt.Errorf("%w: %q, want limit or market", errDerivativesInvalidOrderType, req.Type)
 	}
 	var resp *DerivativesOrderTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/close_position", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/close_position", req, &resp)
 }
 
 // EditOrder edits an open order's size, price and flags and returns it with the trades it made at once; an isolated
@@ -291,10 +264,7 @@ func (g GlobalDerivativesAPI) editOrder(ctx context.Context, overWebsocket bool,
 	}
 	params.ValidUntil = validUntil
 	var resp *DerivativesOrderTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit", params, &resp)
 }
 
 // EditOrderByLabel edits the only open order of an instrument with a label, as EditOrder does; labels are not unique,
@@ -320,10 +290,7 @@ func (g GlobalDerivativesAPI) editOrderByLabel(ctx context.Context, overWebsocke
 	}
 	params.ValidUntil = validUntil
 	var resp *DerivativesOrderTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit_by_label", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit_by_label", params, &resp)
 }
 
 // GetMargins returns the margins and fees a hypothetical order would need, and the prices orders are clamped to; with
@@ -343,10 +310,7 @@ func (g GlobalDerivativesAPI) getMargins(ctx context.Context, overWebsocket bool
 		return nil, fmt.Errorf("%w: %v", errInvalidAmount, req.Amount)
 	}
 	var resp *DerivativesMarginsResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_margins", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_margins", req, &resp)
 }
 
 // GetMaxOrderSize returns the largest buy, sell and reduce only orders a future can take given the account's funds,
@@ -373,10 +337,7 @@ func (g GlobalDerivativesAPI) getMaxOrderSize(ctx context.Context, overWebsocket
 		return nil, fmt.Errorf("%w: %v", errInvalidPrice, req.Price)
 	}
 	var resp *DerivativesMaxOrderSizeResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_max_order_size", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_max_order_size", req, &resp)
 }
 
 // GetOpenOrders returns the account's open orders in every currency, by instrument kind and order type; the hidden
@@ -482,10 +443,7 @@ func (g GlobalDerivativesAPI) getOrderHistoryByCurrency(ctx context.Context, ove
 	}
 	params := &DerivativesOrderHistoryByCurrencyWireRequest{DerivativesOrderHistoryByCurrencyRequest: req, Currency: req.Currency.Upper().String()}
 	var resp *DerivativesOrderHistoryResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_currency", params, &resp)
 }
 
 // GetOrderHistoryByInstrument returns a page of an instrument's order history; recent orders are kept for 30 minutes,
@@ -505,10 +463,7 @@ func (g GlobalDerivativesAPI) getOrderHistoryByInstrument(ctx context.Context, o
 		return nil, err
 	}
 	var resp *DerivativesOrderHistoryResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_instrument", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_instrument", req, &resp)
 }
 
 // GetOrderMarginByIDs returns the initial margin each order holds
@@ -547,10 +502,7 @@ func (g GlobalDerivativesAPI) getOrderState(ctx context.Context, overWebsocket b
 		return nil, errDerivativesOrderIDRequired
 	}
 	var resp *DerivativesOrderResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_state", req, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_state", req, &resp)
 }
 
 // GetOrderStateByLabel returns the orders with a label in a currency's instruments that are open or closed within the
@@ -601,10 +553,7 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByCurrency(ctx context.Context
 	}
 	params.SearchStartTimestamp = searchStart
 	var resp *DerivativesSettlementsResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp)
 }
 
 // GetSettlementHistoryByInstrument returns a page of the settlement, delivery and bankruptcy events that affected the
@@ -633,10 +582,7 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByInstrument(ctx context.Conte
 	}
 	params.SearchStartTimestamp = searchStart
 	var resp *DerivativesSettlementsResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_instrument", params, &resp)
 }
 
 // GetTriggerOrderHistory returns a page of the account's trigger order log in a currency, recording each trigger
@@ -657,10 +603,7 @@ func (g GlobalDerivativesAPI) getTriggerOrderHistory(ctx context.Context, overWe
 	}
 	params := &DerivativesTriggerOrderHistoryWireRequest{DerivativesTriggerOrderHistoryRequest: req, Currency: req.Currency.Upper().String()}
 	var resp *DerivativesTriggerOrderHistoryResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trigger_order_history", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trigger_order_history", params, &resp)
 }
 
 // GetUserTradesByCurrency returns the account's latest trades in a currency's instruments; recent trades are kept for
@@ -691,10 +634,7 @@ func (g GlobalDerivativesAPI) getUserTradesByCurrency(ctx context.Context, overW
 	}
 	params := &DerivativesUserTradesByCurrencyWireRequest{DerivativesUserTradesByCurrencyRequest: req, Currency: req.Currency.Upper().String(), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *DerivativesUserTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency", params, &resp)
 }
 
 // GetUserTradesByCurrencyAndTime returns the account's trades in a currency's instruments within a time range, which
@@ -728,10 +668,7 @@ func (g GlobalDerivativesAPI) getUserTradesByCurrencyAndTime(ctx context.Context
 	}
 	params := &DerivativesUserTradesByCurrencyAndTimeWireRequest{DerivativesUserTradesByCurrencyAndTimeRequest: req, Currency: req.Currency.Upper().String(), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *DerivativesUserTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency_and_time", params, &resp)
 }
 
 // GetUserTradesByInstrument returns the account's latest trades in an instrument; recent trades are kept for 24 hours,
@@ -759,10 +696,7 @@ func (g GlobalDerivativesAPI) getUserTradesByInstrument(ctx context.Context, ove
 	}
 	params := &DerivativesUserTradesByInstrumentWireRequest{DerivativesUserTradesByInstrumentRequest: req, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *DerivativesUserTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument", params, &resp)
 }
 
 // GetUserTradesByInstrumentAndTime returns the account's trades in an instrument within a time range, which needs a
@@ -793,10 +727,7 @@ func (g GlobalDerivativesAPI) getUserTradesByInstrumentAndTime(ctx context.Conte
 	}
 	params := &DerivativesUserTradesByInstrumentAndTimeWireRequest{DerivativesUserTradesByInstrumentAndTimeRequest: req, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *DerivativesUserTradesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument_and_time", params, &resp)
 }
 
 // GetUserTradesByOrder returns the trades an order made; recent trades are kept for 24 hours, and Historical returns

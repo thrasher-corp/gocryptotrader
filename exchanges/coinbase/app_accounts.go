@@ -30,10 +30,7 @@ func (a AppAPI) GetCurrentUser(ctx context.Context) (*AppUserResponse, error) {
 // scopes for it, so whether a CDP API key may call it is unverified; its documented response has no data envelope
 func (a AppAPI) GetPersonalDetails(ctx context.Context) (*AppPersonalDetailsResponse, error) {
 	var resp *AppPersonalDetailsResponse
-	if err := a.e.SendAuthenticatedHTTPRequest(ctx, appEPL, http.MethodGet, appPath+"user/personal-details", nil, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, a.e.SendAuthenticatedHTTPRequest(ctx, appEPL, http.MethodGet, appPath+"user/personal-details", nil, nil, &resp)
 }
 
 // ListAccounts returns a page of the accounts the credentials can access: wallets, fiat accounts, vaults and loan

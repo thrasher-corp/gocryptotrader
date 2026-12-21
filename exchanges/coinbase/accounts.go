@@ -31,10 +31,7 @@ func (e *Exchange) ListAccounts(ctx context.Context, req *ListAccountsRequest) (
 		return nil, err
 	}
 	var resp *AccountsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"accounts", req.params(), nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"accounts", req.params(), nil, &resp)
 }
 
 // params returns an account list request's query

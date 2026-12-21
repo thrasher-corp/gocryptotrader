@@ -32,6 +32,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -54,49 +55,60 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestRecordingSkipsMockOnlySubtests checks that, with canManipulateRealOrders unset, tests whose cases change the
-// account send no request while the exchange they send through records: one they make with newTestExchange, or e. It
-// runs serially, as recording changes e, which every test shares, and every exchange newTestExchange makes
+// TestRecordingSkipsMockOnlySubtests checks that tests whose cases cancel, edit or look up the mock's orders, or change
+// the account, send no request while the exchange they send through records: one they make with newTestExchange, or e.
+// Those acting on the mock's orders send none at all, and those changing the account none unless canManipulateRealOrders
+// is set. It runs serially, as recording changes e, which every test shares, and every exchange newTestExchange makes
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
-	if canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders lets these tests send their requests while recording")
+	ownExchanges := map[string]func(*testing.T){
+		"TestCancelBatchOrders": TestCancelBatchOrders,
+		"TestCancelOrder":       TestCancelOrder,
+		"TestGetOrderInfo":      TestGetOrderInfo,
+		"TestModifyOrder":       TestModifyOrder,
+	}
+	sharedExchange := map[string]func(*testing.T){
+		"TestCancelOrders":     TestCancelOrders,
+		"TestEditOrder":        TestEditOrder,
+		"TestEditOrderPreview": TestEditOrderPreview,
+	}
+	// canManipulateRealOrders lets a recording send the account changes of these
+	if !canManipulateRealOrders {
+		maps.Copy(ownExchanges, map[string]func(*testing.T){
+			"TestCancelAllOrders":                      TestCancelAllOrders,
+			"TestGetDepositAddress":                    TestGetDepositAddress,
+			"TestSubmitOrder":                          TestSubmitOrder,
+			"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
+			"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
+			"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
+			// TestGetDepositAddress and TestLeverage skip before these while recording, so each runs alone too
+			"testCreateDepositAddress": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				testCreateDepositAddress(t, newWrapperTestExchange(t))
+			},
+			"testSetLeverage": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				testSetLeverage(t, newWrapperTestExchange(t))
+			},
+		})
+		maps.Copy(sharedExchange, map[string]func(*testing.T){
+			"TestAppCommitDeposit":                                  TestAppCommitDeposit,
+			"TestAppCommitWithdrawal":                               TestAppCommitWithdrawal,
+			"TestAppDepositFunds":                                   TestAppDepositFunds,
+			"TestAppSendMoney":                                      TestAppSendMoney,
+			"TestAppWithdrawFunds":                                  TestAppWithdrawFunds,
+			"TestClosePosition":                                     TestClosePosition,
+			"TestGlobalDerivativesCancelAll":                        TestGlobalDerivativesCancelAll,
+			"TestGlobalDerivativesCancelAllByCurrency":              TestGlobalDerivativesCancelAllByCurrency,
+			"TestGlobalDerivativesCancelAllByCurrencyPair":          TestGlobalDerivativesCancelAllByCurrencyPair,
+			"TestGlobalDerivativesCancelAllByInstrument":            TestGlobalDerivativesCancelAllByInstrument,
+			"TestGlobalDerivativesCancelAllByKindOrType":            TestGlobalDerivativesCancelAllByKindOrType,
+			"TestGlobalDerivativesClosePosition":                    TestGlobalDerivativesClosePosition,
+			"TestGlobalDerivativesSubmitTransferBetweenSubaccounts": TestGlobalDerivativesSubmitTransferBetweenSubaccounts,
+		})
 	}
 	// Their own exchanges record first, as RequestsWhileRecording leaves e recording until t ends, and a case checking e
 	// rather than the exchange it sends through would then skip too
-	sent := requestsWhileTestExchangesRecord(t, map[string]func(*testing.T){
-		"TestCancelAllOrders":                      TestCancelAllOrders,
-		"TestCancelBatchOrders":                    TestCancelBatchOrders,
-		"TestCancelOrder":                          TestCancelOrder,
-		"TestGetDepositAddress":                    TestGetDepositAddress,
-		"TestModifyOrder":                          TestModifyOrder,
-		"TestSubmitOrder":                          TestSubmitOrder,
-		"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
-		"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
-		"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
-		// TestGetDepositAddress and TestLeverage skip before these while recording, so each runs alone too
-		"testCreateDepositAddress": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-			testCreateDepositAddress(t, newWrapperTestExchange(t))
-		},
-		"testSetLeverage": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-			testSetLeverage(t, newWrapperTestExchange(t))
-		},
-	})
+	sent := requestsWhileTestExchangesRecord(t, ownExchanges)
 	assert.Empty(t, sent, "These tests should send no request through their own exchanges while they record")
-	sent = testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
-		"TestAppCommitDeposit":                                  TestAppCommitDeposit,
-		"TestAppCommitWithdrawal":                               TestAppCommitWithdrawal,
-		"TestAppDepositFunds":                                   TestAppDepositFunds,
-		"TestAppSendMoney":                                      TestAppSendMoney,
-		"TestAppWithdrawFunds":                                  TestAppWithdrawFunds,
-		"TestClosePosition":                                     TestClosePosition,
-		"TestGlobalDerivativesCancelAll":                        TestGlobalDerivativesCancelAll,
-		"TestGlobalDerivativesCancelAllByCurrency":              TestGlobalDerivativesCancelAllByCurrency,
-		"TestGlobalDerivativesCancelAllByCurrencyPair":          TestGlobalDerivativesCancelAllByCurrencyPair,
-		"TestGlobalDerivativesCancelAllByInstrument":            TestGlobalDerivativesCancelAllByInstrument,
-		"TestGlobalDerivativesCancelAllByKindOrType":            TestGlobalDerivativesCancelAllByKindOrType,
-		"TestGlobalDerivativesClosePosition":                    TestGlobalDerivativesClosePosition,
-		"TestGlobalDerivativesSubmitTransferBetweenSubaccounts": TestGlobalDerivativesSubmitTransferBetweenSubaccounts,
-	})
+	sent = testexch.RequestsWhileRecording(t, e, sharedExchange)
 	assert.Empty(t, sent, "These tests should send no request through e while it records")
 }
 
@@ -235,6 +247,70 @@ func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return nil, errors.Join(refused, req.Body.Close())
 }
 
+// captureServer is the URL of a server answering with testdata/http.json's responses, as the one every mock exchange
+// shares does, and the client for it, whose transport captureTestRequests wraps
+type captureServer struct {
+	url    string
+	client *http.Client
+}
+
+// startCaptureServer starts the captureServer on first use. The exchanges whose requests a test captures need a server
+// of their own, as the client for the shared one is installed in each exchange, where a test cannot wrap it
+var startCaptureServer = sync.OnceValues(func() (*captureServer, error) {
+	serverURL, client, err := mock.NewVCRServer("testdata/http.json")
+	return &captureServer{url: serverURL, client: client}, err
+})
+
+// captureTransport keeps each request it sends on to next as "METHOD /path?query", so a case can check it sent the
+// requests it tests alone, which the fixtures cannot, as they answer a request whatever came before it
+type captureTransport struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	sent []string
+}
+
+// RoundTrip keeps the request's method and URI before sending it on, so a request next refuses is kept too
+func (r *captureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, req.Method+" "+req.URL.RequestURI())
+	r.mu.Unlock()
+	return r.next.RoundTrip(req)
+}
+
+// requests returns a copy of the requests kept so far, in the order kept, so requests kept later do not change what a
+// case checks
+func (r *captureTransport) requests() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
+// newCapturingTestExchange returns a mock exchange named after the test, whose REST requests captureTestRequests
+// captures, so the requests of the tests running beside it stay out of its list
+func newCapturingTestExchange(t *testing.T) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	ex = newTestExchange(t)
+	return ex, captureTestRequests(t, ex)
+}
+
+// captureTestRequests has a mock exchange's REST requests answered with testdata/http.json's responses, and returns a
+// function giving them as "METHOD /path?query", so a case on the recorded responses can check it sent no request but
+// those it tests. While requestsWhileTestExchangesRecord runs, the requests are refused as newTestExchange's are
+func captureTestRequests(t *testing.T, ex *Exchange) func() []string {
+	t.Helper()
+	server, err := startCaptureServer()
+	require.NoError(t, err, "the capture server must start")
+	transport := &captureTransport{next: server.client.Transport}
+	if refuse := recordingTestExchanges.Load(); refuse != nil {
+		transport.next = refuse
+	}
+	require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport}), "SetHTTPClient must not error")
+	for ep := range ex.API.Endpoints.GetURLMap() {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep, server.url), "SetRunningURL must not error for %s", ep)
+	}
+	return transport.requests
+}
+
 // setupMockExchange serves an exchange from testdata/http.json, whose public endpoint responses are trimmed from live
 // recordings and whose authenticated endpoint responses come from Coinbase's sandbox or documented examples, with
 // placeholder credentials and gateway access token, so the authenticated endpoints run against their recorded
@@ -243,7 +319,7 @@ func setupMockExchange(ex *Exchange, creds *accounts.Credentials) error {
 	if err := setupTestExchange(ex); err != nil {
 		return err
 	}
-	setTestCredentials(ex, creds)
+	sharedtestvalues.SetTestCredentials(ex, creds)
 	ex.derivativesToken.set(creds.Key, testDerivativesAccessToken, time.Now().Add(24*time.Hour))
 	return testexch.MockHTTPInstance(ex)
 }
@@ -426,9 +502,10 @@ func (v *derivativesVenue) override(method string, body json.RawMessage) {
 
 // derivativesVenueRequest is a JSON-RPC request the mock received
 type derivativesVenueRequest struct {
-	ID     uint64          `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      uint64          `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
 }
 
 // requestsFor returns the requests the mock received for a method
@@ -436,6 +513,21 @@ func (v *derivativesVenue) requestsFor(method string) []derivativesVenueRequest 
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(v.requests), func(r derivativesVenueRequest) bool { return r.Method != method })
+}
+
+// derivativesVenueSessionMethods are the methods a connection sends to open and keep its session. Those closing it are
+// left out, as a test's checks of its requests come before the connection closes when the test ends
+var derivativesVenueSessionMethods = []string{derivativesAuthMethod, "public/set_heartbeat", "public/test"}
+
+// testRequests returns the requests the mock received, in the order it received them, but for those whose methods
+// derivativesVenueSessionMethods lists, which the connection can send of its own accord, so a test can check the others
+// it sent. A test's own request for one of those methods is left out too
+func (v *derivativesVenue) testRequests() []derivativesVenueRequest {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(v.requests), func(r derivativesVenueRequest) bool {
+		return slices.Contains(derivativesVenueSessionMethods, r.Method)
+	})
 }
 
 // derivativesVenueRequestLimit is how many requests a mock of the gateway's websocket answers before refusing any but a

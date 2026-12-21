@@ -42,11 +42,23 @@ import (
 )
 
 const (
-	// canManipulateRealOrders lets live tests with credentials change the account they act for: place, edit and
-	// cancel orders priced away from the market, move funds and change settings, restoring them afterwards. The cases
-	// that cancel every order in a scope or close a position go ahead only once the account holds no other order or
-	// position there, so one it opens between that check and the request, or a retry the gateway asks for, is
-	// cancelled or closed with them
+	// canManipulateRealOrders lets live tests with credentials change the account they act for: place orders priced to
+	// rest away from the market and try to cancel them, move funds and change settings, which they may leave changed, as
+	// TestLeverage asks for an isolated leverage of 50 on the SOL perpetual and does not restore the previous one. The
+	// cancel-all cases go ahead only once a listing finds none of the account's open orders in their scope, and those
+	// closing a position once a position read shows it holds none, a US future's read also letting the close go ahead on a
+	// missing position or NOT_FOUND, so an order or position opened between that check and the request or its retry, or
+	// one a spot listing leaves out that the cancel's own listing finds, could be cancelled or closed too. The cases
+	// editing and cancelling orders by ID or label name orders assumed not to be the account's: Advanced Trade orders
+	// 00000000-0000-0000-0000-000000000000 and 00000000-0000-0000-0000-000000000001, neither of which is a version 4 UUID
+	// like the IDs Coinbase assigned the orders in the recorded responses, and gateway order 1 and the label
+	// gct-no-orders, so an order of the account's with one of those IDs, or the orders with that label, could be edited or
+	// cancelled. The gateway edits they send are post only, which the gateway's docs allow on non-market, non-advanced
+	// orders good till cancelled or for the day: for those derivatives orders, the docs say an edit that would take
+	// liquidity is repriced, or, when it sets reject_post_only, can be refused and the order cancelled. The direct edits
+	// set reject_post_only, as the wrapper's edit does when it makes an order post only, keeping an already post-only
+	// order's setting otherwise. They expect the refusals the sandbox recordings and the gateway's error table give, and
+	// no order cancelled for the label, none of which has been checked against Coinbase itself
 	canManipulateRealOrders = false
 	// testAPIKey is a placeholder CDP API key name, which the mock responses and the test servers accept
 	testAPIKey = "organizations/mock-organisation/apiKeys/mock-key"
@@ -166,13 +178,6 @@ func stopWebsocketTestExchange(t *testing.T, ex *Exchange) {
 	}
 }
 
-// setTestCredentials enables authenticated support with the given credentials
-func setTestCredentials(ex *Exchange, creds *accounts.Credentials) {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(creds)
-}
-
 // newTestServerExchange returns an exchange, with placeholder credentials and gateway access token, whose REST
 // requests to every API the handler serves, for responses the mock recording cannot express, such as malformed
 // payloads and errors
@@ -182,7 +187,7 @@ func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, testCredentials(t))
+	sharedtestvalues.SetTestCredentials(ex, testCredentials(t))
 	ex.SkipAuthCheck = true
 	ex.derivativesToken.set(testAPIKey, testDerivativesAccessToken, time.Now().Add(time.Hour))
 	// A pager that stops advancing asks forever, so the server refuses requests past what any test sends, failing the
@@ -803,6 +808,36 @@ func TestResultError(t *testing.T) {
 	}
 }
 
+func TestZeroResult(t *testing.T) {
+	t.Parallel()
+	var unset *DerivativesOrderResponse
+	for _, tc := range []struct {
+		name   string
+		result any
+	}{
+		{"no result", nil},
+		{"a nil pointer", unset},
+		{"a response passed by value", DerivativesOrderResponse{OrderID: "partial"}},
+	} {
+		t.Run("leaves alone "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.NotPanics(t, func() { zeroResult(tc.result) }, "zeroResult should leave alone a result it cannot zero")
+		})
+	}
+	t.Run("zeroes what a result points to", func(t *testing.T) {
+		t.Parallel()
+		resp := &DerivativesOrderResponse{OrderID: "partial"}
+		zeroResult(&resp)
+		assert.Nil(t, resp, "zeroResult should zero a response pointer")
+		value := DerivativesCancelAllResponse{CancelledCount: 4}
+		zeroResult(&value)
+		assert.Zero(t, value, "zeroResult should zero a response value")
+		list := []DerivativesOrderResponse{{OrderID: "partial"}}
+		zeroResult(&list)
+		assert.Nil(t, list, "zeroResult should zero a list")
+	})
+}
+
 func TestErrorStrings(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "NOT_FOUND (5): Product NOPE-USD not supported", (&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "Product NOPE-USD not supported", ErrorDetails: "Product NOPE-USD not supported"}).Error(), "APIError should not repeat details matching the message")
@@ -827,7 +862,7 @@ func TestGetJWT(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
-	setTestCredentials(ex, testCredentials(t))
+	sharedtestvalues.SetTestCredentials(ex, testCredentials(t))
 	before := time.Now().Truncate(time.Second)
 	token, expires, err := ex.GetJWT(t.Context(), "GET api.coinbase.com/api/v3/brokerage/accounts")
 	require.NoError(t, err, "GetJWT must not error")

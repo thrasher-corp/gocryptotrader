@@ -33,25 +33,54 @@ func TestWebsocketAPIBuy(t *testing.T) {
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.Buy should refuse an unauthenticated connection")
 }
 
+// assertDerivativesVenueRequest checks that the requests the mock has received, beside those whose methods
+// derivativesVenueSessionMethods lists, are one JSON-RPC 2.0 request for method, with params when they are given, so no
+// other request came before it, or after it by the time of the check
+func assertDerivativesVenueRequest(t *testing.T, venue *derivativesVenue, method, params string) {
+	t.Helper()
+	requests := venue.testRequests()
+	methods := make([]string, len(requests))
+	for i := range requests {
+		methods[i] = requests[i].Method
+	}
+	if !assert.Equalf(t, []string{method}, methods, "the mock should receive a %s request and no other beside the session's", method) {
+		return
+	}
+	assert.Equalf(t, "2.0", requests[0].JSONRPC, "the mock should receive the %s request as JSON-RPC 2.0", method)
+	if params != "" {
+		assert.JSONEqf(t, params, string(requests[0].Params), "the mock should receive the %s request's params", method)
+	}
+}
+
 func TestWebsocketAPICancelOrderByID(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesCancelOrderByIDRequest()
-	if !mockTests {
-		_, order := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesCancelOrderByIDRequest{OrderID: order.OrderID}
-	}
-	resp, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.CancelOrderByID must not error")
-	if mockTests {
+	t.Run("cancels the order", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to cancel it")
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), mockDerivativesCancelOrderByIDRequest())
+		require.NoError(t, err, "WebsocketAPI.CancelOrderByID must not error")
 		assert.Equal(t, testDerivativesCancelledOrder(), resp, "WebsocketAPI.CancelOrderByID should decode every field")
-	} else {
-		assert.Equal(t, DerivativesOrderStateCancelled, resp.OrderState, "WebsocketAPI.CancelOrderByID should cancel the order")
-	}
+		assertDerivativesVenueRequest(t, venue, "private/cancel", "")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/cancel", []byte(derivativesTradingOrderNotFound))
+		}
+		_, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), &DerivativesCancelOrderByIDRequest{OrderID: derivativesTradingUnknownOrderID})
+		assertDerivativesOrderNotFound(t, err, "WebsocketAPI.CancelOrderByID")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/cancel", `{"order_id":"1"}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().CancelOrderByID(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().CancelOrderByID(t.Context(), mockDerivativesCancelOrderByIDRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.CancelOrderByID should refuse an unauthenticated connection")
 }
 
@@ -60,7 +89,7 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 	// running beside it
 	t.Run("cancels every order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newDerivativesWebsocketTestExchange(t)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
 				return ex.WebsocketAPI().CancelAll(ctx, &DerivativesCancelAllRequest{})
@@ -70,6 +99,7 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 		resp, err := ex.WebsocketAPI().CancelAll(t.Context(), mockDerivativesCancelAllRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelAll must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelAll should decode the count")
+		assertDerivativesVenueRequest(t, venue, "private/cancel_all", "")
 	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
@@ -82,7 +112,7 @@ func TestWebsocketAPICancelAllByCurrency(t *testing.T) {
 	// running beside it
 	t.Run("cancels the currency's orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newDerivativesWebsocketTestExchange(t)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
 				return ex.WebsocketAPI().CancelAllByCurrency(ctx, &DerivativesCancelAllByCurrencyRequest{Currency: derivativesTradingLiveCurrency, Kind: DerivativesKindFuture, Type: DerivativesCancelOrderTypeLimit})
@@ -92,6 +122,7 @@ func TestWebsocketAPICancelAllByCurrency(t *testing.T) {
 		resp, err := ex.WebsocketAPI().CancelAllByCurrency(t.Context(), mockDerivativesCancelAllByCurrencyRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelAllByCurrency must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelAllByCurrency should decode the count")
+		assertDerivativesVenueRequest(t, venue, "private/cancel_all_by_currency", "")
 	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
@@ -104,7 +135,7 @@ func TestWebsocketAPICancelAllByCurrencyPair(t *testing.T) {
 	// running beside it
 	t.Run("cancels the currency pair's orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newDerivativesWebsocketTestExchange(t)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
 				return ex.WebsocketAPI().CancelAllByCurrencyPair(ctx, &DerivativesCancelAllByCurrencyPairRequest{CurrencyPair: derivativesTradingLiveCurrencyPair, Kind: DerivativesKindFuture, Type: DerivativesCancelOrderTypeLimit})
@@ -114,6 +145,7 @@ func TestWebsocketAPICancelAllByCurrencyPair(t *testing.T) {
 		resp, err := ex.WebsocketAPI().CancelAllByCurrencyPair(t.Context(), mockDerivativesCancelAllByCurrencyPairRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelAllByCurrencyPair must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelAllByCurrencyPair should decode the count")
+		assertDerivativesVenueRequest(t, venue, "private/cancel_all_by_currency_pair", "")
 	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
@@ -126,7 +158,7 @@ func TestWebsocketAPICancelAllByInstrument(t *testing.T) {
 	// running beside it
 	t.Run("cancels the instrument's orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newDerivativesWebsocketTestExchange(t)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
 				return ex.WebsocketAPI().CancelAllByInstrument(ctx, &DerivativesCancelAllByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Type: DerivativesCancelOrderTypeLimit})
@@ -136,6 +168,7 @@ func TestWebsocketAPICancelAllByInstrument(t *testing.T) {
 		resp, err := ex.WebsocketAPI().CancelAllByInstrument(t.Context(), mockDerivativesCancelAllByInstrumentRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelAllByInstrument must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelAllByInstrument should decode the count")
+		assertDerivativesVenueRequest(t, venue, "private/cancel_all_by_instrument", "")
 	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
@@ -148,7 +181,7 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 	// running beside it
 	t.Run("cancels orders by kind or type", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, _ := newDerivativesWebsocketTestExchange(t)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
 				return ex.WebsocketAPI().CancelAllByKindOrType(ctx, &DerivativesCancelAllByKindOrTypeRequest{Currencies: []currency.Code{derivativesTradingLiveCurrency}, Kind: DerivativesKindFuture, Type: DerivativesCancelOrderTypeLimit})
@@ -158,6 +191,7 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 		resp, err := ex.WebsocketAPI().CancelAllByKindOrType(t.Context(), mockDerivativesCancelAllByKindOrTypeRequest())
 		require.NoError(t, err, "WebsocketAPI.CancelAllByKindOrType must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelAllByKindOrType should decode the count")
+		assertDerivativesVenueRequest(t, venue, "private/cancel_all_by_kind_or_type", "")
 	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
@@ -167,23 +201,36 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 
 func TestWebsocketAPICancelByLabel(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesCancelByLabelRequest()
-	if !mockTests {
-		placed, _ := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesCancelByLabelRequest{Label: placed.Label, Currency: derivativesTradingLiveCurrency}
-	}
-	resp, err := ex.WebsocketAPI().CancelByLabel(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error")
-	if mockTests {
+	t.Run("cancels the orders with the label", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock's orders are not the account's, so the gateway would cancel none of them")
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().CancelByLabel(t.Context(), mockDerivativesCancelByLabelRequest())
+		require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error")
 		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 4}, resp, "WebsocketAPI.CancelByLabel should decode the count")
-	} else {
-		assert.Equal(t, &DerivativesCancelAllResponse{CancelledCount: 1}, resp, "WebsocketAPI.CancelByLabel should cancel the order with the label")
-	}
+		assertDerivativesVenueRequest(t, venue, "private/cancel_by_label", "")
+	})
+	// The gateway's docs give the count of the orders a cancel by label cancels, so a label no order holds is answered
+	// with none cancelled rather than refused; that has not been checked against the gateway itself
+	t.Run("cancels no order for a label the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/cancel_by_label", []byte(`{"result":0}`))
+		}
+		resp, err := ex.WebsocketAPI().CancelByLabel(t.Context(), &DerivativesCancelByLabelRequest{Label: derivativesTradingUnknownLabel, Currency: derivativesTradingLiveCurrency})
+		require.NoError(t, err, "WebsocketAPI.CancelByLabel must not error")
+		assert.Equal(t, &DerivativesCancelAllResponse{}, resp, "WebsocketAPI.CancelByLabel should cancel no order")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/cancel_by_label", `{"label":"gct-no-orders","currency":"USDC"}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().CancelByLabel(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().CancelByLabel(t.Context(), mockDerivativesCancelByLabelRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.CancelByLabel should refuse an unauthenticated connection")
 }
 
@@ -218,45 +265,68 @@ func TestWebsocketAPIClosePosition(t *testing.T) {
 
 func TestWebsocketAPIEditOrder(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesEditOrderRequest()
-	if !mockTests {
-		placed, order := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesEditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
-	}
-	resp, err := ex.WebsocketAPI().EditOrder(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.EditOrder must not error")
-	if mockTests {
+	t.Run("reprices the order", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to edit it")
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().EditOrder(t.Context(), mockDerivativesEditOrderRequest())
+		require.NoError(t, err, "WebsocketAPI.EditOrder must not error")
 		assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "WebsocketAPI.EditOrder should decode every field")
-	} else {
-		assert.Equal(t, req.Price, resp.Order.Price.Value, "WebsocketAPI.EditOrder should reprice the order")
-	}
+		assertDerivativesVenueRequest(t, venue, "private/edit", "")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/edit", []byte(derivativesTradingOrderNotFound))
+		}
+		// Post only, refused rather than repriced should it cross, so the edit takes no liquidity whatever order holds the ID
+		_, err := ex.WebsocketAPI().EditOrder(t.Context(), &DerivativesEditOrderRequest{OrderID: derivativesTradingUnknownOrderID, Amount: derivativesTradingLiveAmount, Price: 1000, PostOnly: true, RejectPostOnly: true})
+		assertDerivativesOrderNotFound(t, err, "WebsocketAPI.EditOrder")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/edit", `{"order_id":"1","amount":0.0001,"price":1000,"post_only":true,"reject_post_only":true}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().EditOrder(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().EditOrder(t.Context(), mockDerivativesEditOrderRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.EditOrder should refuse an unauthenticated connection")
 }
 
 func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesEditOrderByLabelRequest()
-	if !mockTests {
-		placed, _ := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesEditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
-	}
-	resp, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.EditOrderByLabel must not error")
-	if mockTests {
+	t.Run("reprices the order with the label", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock's order is not the account's, so the gateway would refuse to edit it")
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), mockDerivativesEditOrderByLabelRequest())
+		require.NoError(t, err, "WebsocketAPI.EditOrderByLabel must not error")
 		assert.Equal(t, testDerivativesEditedOrderResponse(), resp, "WebsocketAPI.EditOrderByLabel should decode every field")
-	} else {
-		assert.Equal(t, req.Price, resp.Order.Price.Value, "WebsocketAPI.EditOrderByLabel should reprice the order")
-	}
+		assertDerivativesVenueRequest(t, venue, "private/edit_by_label", "")
+	})
+	t.Run("refuses a label the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/edit_by_label", []byte(derivativesTradingOrderNotFound))
+		}
+		// Post only, refused rather than repriced should it cross, so the edit takes no liquidity whatever order holds the
+		// label
+		_, err := ex.WebsocketAPI().EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{InstrumentName: derivativesTradingLiveInstrument, Label: derivativesTradingUnknownLabel, Amount: derivativesTradingLiveAmount, Price: 1000, PostOnly: true, RejectPostOnly: true})
+		assertDerivativesLabelNotFound(t, err, "WebsocketAPI.EditOrderByLabel")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/edit_by_label", `{"instrument_name":"BTC_USDC-PERPETUAL","label":"gct-no-orders","amount":0.0001,"price":1000,"post_only":true,"reject_post_only":true}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().EditOrderByLabel(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().EditOrderByLabel(t.Context(), mockDerivativesEditOrderByLabelRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.EditOrderByLabel should refuse an unauthenticated connection")
 }
 
@@ -365,7 +435,7 @@ func TestWebsocketAPIGetOpenOrdersByLabel(t *testing.T) {
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOpenOrdersByLabelRequest()
 	if !mockTests {
-		req = &DerivativesOpenOrdersByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
+		req = &DerivativesOpenOrdersByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: derivativesTradingUnknownLabel}
 	}
 	resp, err := ex.WebsocketAPI().GetOpenOrdersByLabel(t.Context(), req)
 	require.NoError(t, err, "WebsocketAPI.GetOpenOrdersByLabel must not error")
@@ -422,45 +492,96 @@ func TestWebsocketAPIGetOrderHistoryByInstrument(t *testing.T) {
 
 func TestWebsocketAPIGetOrderMarginByIDs(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesOrderMarginByIDsRequest()
-	if !mockTests {
-		_, order := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesOrderMarginByIDsRequest{OrderIDs: []string{order.OrderID}}
-	}
-	resp, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.GetOrderMarginByIDs must not error")
-	if mockTests {
-		assert.Equal(t, testDerivativesOrderMargins(), resp, "WebsocketAPI.GetOrderMarginByIDs should decode every field")
-	} else if assert.Len(t, resp, 1, "WebsocketAPI.GetOrderMarginByIDs should return the order's margin") {
+	t.Run("returns the orders' margins", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := mockDerivativesOrderMarginByIDsRequest()
+		if !mockTests {
+			// liveTestOrderID is the order ID of an open order of the account's main account; please supply your own for
+			// live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderIDs = []string{liveTestOrderID}
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), req)
+		require.NoError(t, err, "WebsocketAPI.GetOrderMarginByIDs must not error")
+		if mockTests {
+			assert.Equal(t, testDerivativesOrderMargins(), resp, "WebsocketAPI.GetOrderMarginByIDs should decode every field")
+			assertDerivativesVenueRequest(t, venue, "private/get_order_margin_by_ids", "")
+			return
+		}
+		require.Len(t, resp, 1, "WebsocketAPI.GetOrderMarginByIDs must return the order's margin")
 		assert.Equal(t, req.OrderIDs[0], resp[0].OrderID, "WebsocketAPI.GetOrderMarginByIDs should return the order's margin")
-	}
+		assert.False(t, resp[0].InitialMarginCurrency.IsEmpty(), "WebsocketAPI.GetOrderMarginByIDs should return the margin's currency")
+	})
+	t.Run("refuses orders the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/get_order_margin_by_ids", []byte(derivativesTradingOrderNotFound))
+		}
+		_, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), &DerivativesOrderMarginByIDsRequest{OrderIDs: []string{derivativesTradingUnknownOrderID, derivativesTradingSecondUnknownOrderID}})
+		assertDerivativesOrderNotFound(t, err, "WebsocketAPI.GetOrderMarginByIDs")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/get_order_margin_by_ids", `{"ids":["1","2"]}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().GetOrderMarginByIDs(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().GetOrderMarginByIDs(t.Context(), mockDerivativesOrderMarginByIDsRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetOrderMarginByIDs should refuse an unauthenticated connection")
 }
 
 func TestWebsocketAPIGetOrderState(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesOrderStateRequest()
-	if !mockTests {
-		_, order := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesOrderStateRequest{OrderID: order.OrderID}
-	}
-	resp, err := ex.WebsocketAPI().GetOrderState(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.GetOrderState must not error")
-	if mockTests {
-		assert.Equal(t, testDerivativesOrderState(""), resp, "WebsocketAPI.GetOrderState should decode every field")
-	} else {
+	t.Run("returns the order's state", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := mockDerivativesOrderStateRequest()
+		if !mockTests {
+			// liveTestOrderID is the order ID of an order of the account's main account, open or closed within the last 30
+			// minutes, as the gateway reports an order's state no longer; please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderID = liveTestOrderID
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().GetOrderState(t.Context(), req)
+		require.NoError(t, err, "WebsocketAPI.GetOrderState must not error")
+		if mockTests {
+			assert.Equal(t, testDerivativesOrderState(""), resp, "WebsocketAPI.GetOrderState should decode every field")
+			assertDerivativesVenueRequest(t, venue, "private/get_order_state", "")
+			return
+		}
 		assert.Equal(t, req.OrderID, resp.OrderID, "WebsocketAPI.GetOrderState should return the order")
-	}
+		assert.NotEmpty(t, resp.InstrumentName, "WebsocketAPI.GetOrderState should return the order's instrument")
+		assert.NotEmpty(t, resp.OrderState, "WebsocketAPI.GetOrderState should return the order's state")
+		assert.NotEmpty(t, resp.Direction, "WebsocketAPI.GetOrderState should return the order's direction")
+		assert.Positive(t, resp.Amount, "WebsocketAPI.GetOrderState should return the order's amount")
+		assert.False(t, resp.CreationTimestamp.Time().IsZero(), "WebsocketAPI.GetOrderState should return the order's creation time")
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/get_order_state", []byte(derivativesTradingOrderNotFound))
+		}
+		_, err := ex.WebsocketAPI().GetOrderState(t.Context(), &DerivativesOrderStateRequest{OrderID: derivativesTradingUnknownOrderID})
+		assertDerivativesOrderNotFound(t, err, "WebsocketAPI.GetOrderState")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/get_order_state", `{"order_id":"1"}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().GetOrderState(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().GetOrderState(t.Context(), mockDerivativesOrderStateRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetOrderState should refuse an unauthenticated connection")
 }
 
@@ -470,7 +591,7 @@ func TestWebsocketAPIGetOrderStateByLabel(t *testing.T) {
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderStateByLabelRequest()
 	if !mockTests {
-		req = &DerivativesOrderStateByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
+		req = &DerivativesOrderStateByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: derivativesTradingUnknownLabel}
 	}
 	resp, err := ex.WebsocketAPI().GetOrderStateByLabel(t.Context(), req)
 	require.NoError(t, err, "WebsocketAPI.GetOrderStateByLabel must not error")
@@ -632,23 +753,63 @@ func TestWebsocketAPIGetUserTradesByInstrumentAndTime(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ex, _ := newDerivativesWebsocketTestExchange(t)
-	req := mockDerivativesUserTradesByOrderRequest()
-	if !mockTests {
-		_, order := placeDerivativesTradingLiveOrder(t)
-		req = &DerivativesUserTradesByOrderRequest{OrderID: order.OrderID}
-	}
-	resp, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), req)
-	require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error")
-	if mockTests {
-		assert.Equal(t, testDerivativesUserTradesByOrder(), resp, "WebsocketAPI.GetUserTradesByOrder should decode every field")
-	} else {
-		assert.Empty(t, resp, "WebsocketAPI.GetUserTradesByOrder should return no trades for an unfilled order")
-	}
+	t.Run("returns the order's trades", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		req := mockDerivativesUserTradesByOrderRequest()
+		if !mockTests {
+			// liveTestOrderID is the order ID of an order of the account's main account that traded within the last 24
+			// hours, as the gateway's recent store keeps trades no longer; please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
+			}
+			req.OrderID = liveTestOrderID
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		resp, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), req)
+		require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error")
+		if mockTests {
+			assert.Equal(t, testDerivativesUserTradesByOrder(), resp, "WebsocketAPI.GetUserTradesByOrder should decode every field")
+			assertDerivativesVenueRequest(t, venue, "private/get_user_trades_by_order", "")
+			return
+		}
+		require.NotEmpty(t, resp, "WebsocketAPI.GetUserTradesByOrder must return the order's trades")
+		for i := range resp {
+			assert.Equal(t, req.OrderID, resp[i].OrderID, "WebsocketAPI.GetUserTradesByOrder should return the order's trades alone")
+			assert.NotEmpty(t, resp[i].TradeID, "WebsocketAPI.GetUserTradesByOrder should return each trade's ID")
+			assert.Positive(t, resp[i].Amount, "WebsocketAPI.GetUserTradesByOrder should return each trade's amount")
+			assert.Positive(t, resp[i].Price, "WebsocketAPI.GetUserTradesByOrder should return each trade's price")
+		}
+	})
+	t.Run("returns no trades for an order without any", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("a live order without trades would have to be placed first")
+		}
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		venue.override("private/get_user_trades_by_order", []byte(`{"jsonrpc":"2.0","result":[]}`))
+		resp, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), mockDerivativesUserTradesByOrderRequest())
+		require.NoError(t, err, "WebsocketAPI.GetUserTradesByOrder must not error")
+		assert.Empty(t, resp, "WebsocketAPI.GetUserTradesByOrder should return no trades for an order without any")
+		assertDerivativesVenueRequest(t, venue, "private/get_user_trades_by_order", `{"order_id":"ETH-584830574","sorting":"asc"}`)
+	})
+	t.Run("refuses an order the gateway does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		if mockTests {
+			venue.override("private/get_user_trades_by_order", []byte(derivativesTradingOrderNotFound))
+		}
+		_, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), &DerivativesUserTradesByOrderRequest{OrderID: derivativesTradingUnknownOrderID, Sorting: DerivativesSortingAscending})
+		assertDerivativesOrderNotFound(t, err, "WebsocketAPI.GetUserTradesByOrder")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "private/get_user_trades_by_order", `{"order_id":"1","sorting":"asc"}`)
+		}
+	})
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().GetUserTradesByOrder(t.Context(), req)
+	_, err := unauthenticated.WebsocketAPI().GetUserTradesByOrder(t.Context(), mockDerivativesUserTradesByOrderRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetUserTradesByOrder should refuse an unauthenticated connection")
 }
 

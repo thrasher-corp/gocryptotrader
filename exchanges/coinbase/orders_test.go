@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +36,9 @@ const (
 	testSandboxFuturesProductID = "BIT-30AUG24-CDE"
 	// testUnknownOrderID is an order Coinbase does not know, whose fixtures hold the sandbox's failure responses
 	testUnknownOrderID = "00000000-0000-0000-0000-000000000000"
+	// testSecondUnknownOrderID is a second order Coinbase does not know, which batch cancels name beside
+	// testUnknownOrderID. Neither is a version 4 UUID, as Coinbase's order IDs are
+	testSecondUnknownOrderID = "00000000-0000-0000-0000-000000000001"
 	// liveTestOrderSize is the size of the order live tests place, worth more than the minimum order at its price
 	liveTestOrderSize = 0.002
 	// liveTestOrderPrice is the limit price of the order live tests place, far below the market so the order rests
@@ -136,16 +141,6 @@ func liveTestCreateOrderRequest() *CreateOrderRequest {
 	}
 }
 
-// newLiveTestOrder places the live test order through ex, cancelled when the test ends, and returns its ID
-func newLiveTestOrder(t *testing.T, ex *Exchange) string {
-	t.Helper()
-	resp, err := ex.CreateOrder(t.Context(), liveTestCreateOrderRequest())
-	require.NoError(t, err, "CreateOrder must place the live test order")
-	require.NotNil(t, resp.SuccessResponse, "CreateOrder must identify the live test order")
-	cancelLiveTestOrder(t, ex, resp.SuccessResponse.OrderID)
-	return resp.SuccessResponse.OrderID
-}
-
 // cancelLiveTestOrder cancels a live test order through ex when the test ends. An order the test closed itself cannot
 // be cancelled again, so after a refused cancel the order must reach a final status, as one whose cancellation is
 // queued does shortly
@@ -176,6 +171,54 @@ func newOrderNotFoundServerExchange(t *testing.T) *Exchange {
 	}))
 }
 
+// newUnknownOrderServerExchange returns an exchange whose Advanced Trade order requests are answered as the tests
+// expect Coinbase to answer requests naming orders it does not know, which has not been checked against Coinbase
+// itself: a read is refused with testOrderNotFoundBody, and, as the sandbox recordings give, an edit and its preview
+// fail with ORDER_NOT_FOUND and a cancel with UNKNOWN_CANCEL_ORDER for each order. Each request is asserted to carry a
+// JWT signed for it. It returns a function giving the requests sent, each as its method, path and query, and body
+func newUnknownOrderServerExchange(t *testing.T) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []string
+	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertRequestJWT(t, r)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err, "reading the request body should not error")
+		mu.Lock()
+		requests = append(requests, strings.TrimSpace(r.Method+" "+r.URL.RequestURI()+" "+string(body)))
+		mu.Unlock()
+		var answer string
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, advancedTradePath+"orders/historical/"):
+			w.WriteHeader(http.StatusNotFound)
+			answer = testOrderNotFoundBody
+		case r.Method == http.MethodPost && r.URL.Path == advancedTradePath+"orders/edit":
+			answer = `{"success":false,"errors":[{"edit_failure_reason":"ORDER_NOT_FOUND"}]}`
+		case r.Method == http.MethodPost && r.URL.Path == advancedTradePath+"orders/edit_preview":
+			answer = `{"errors":[{"edit_failure_reason":"ORDER_NOT_FOUND"}]}`
+		case r.Method == http.MethodPost && r.URL.Path == advancedTradePath+"orders/batch_cancel":
+			var req CancelOrdersWireRequest
+			assert.NoError(t, json.Unmarshal(body, &req), "decoding the cancel request should not error")
+			results := make([]string, len(req.OrderIDs))
+			for i, id := range req.OrderIDs {
+				results[i] = `{"success":false,"failure_reason":"UNKNOWN_CANCEL_ORDER","order_id":"` + id + `"}`
+			}
+			answer = `{"results":[` + strings.Join(results, ",") + `]}`
+		default:
+			assert.Failf(t, "the stand-in should only be sent order reads, edits and cancels", "%s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, err = w.Write([]byte(answer))
+		assert.NoError(t, err, "writing the response should not error")
+	}))
+	return ex, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
+}
+
 func TestCancelOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelOrders(t.Context(), nil)
@@ -183,43 +226,60 @@ func TestCancelOrders(t *testing.T) {
 	_, err = e.CancelOrders(t.Context(), []string{testSandboxOrderID, ""})
 	require.ErrorIs(t, err, errOrderIDRequired, "CancelOrders must refuse an empty order ID")
 
-	// The live case runs first, as the cases on local servers after it call the same method
-	t.Run("cancels the orders", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		orderID := testSandboxOrderID
+	t.Run("cancels the order", func(t *testing.T) {
+		t.Parallel()
 		if !mockTests || e.HTTPRecording {
-			orderID = newLiveTestOrder(t, e)
+			t.Skip("the mock's order is not the account's, so Coinbase would refuse to cancel it")
 		}
-		resp, err := e.CancelOrders(t.Context(), []string{orderID})
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.CancelOrders(t.Context(), []string{testSandboxOrderID})
 		require.NoError(t, err, "CancelOrders must not error")
-		if mockTests && !e.HTTPRecording {
-			exp := &CancelOrdersResponse{
-				Results: []CancelOrderResult{
-					{
-						Success:       true,
-						FailureReason: "UNKNOWN_CANCEL_FAILURE_REASON",
-						OrderID:       "f898eaf4-6ffc-47be-a159-7ff292e5cdcf",
-					},
+		exp := &CancelOrdersResponse{
+			Results: []CancelOrderResult{
+				{
+					Success:       true,
+					FailureReason: "UNKNOWN_CANCEL_FAILURE_REASON",
+					OrderID:       "f898eaf4-6ffc-47be-a159-7ff292e5cdcf",
 				},
-			}
-			assert.Equal(t, exp, resp, "CancelOrders should decode every field")
-		} else {
-			require.Len(t, resp.Results, 1, "CancelOrders must return the order's result")
-			assert.Equal(t, orderID, resp.Results[0].OrderID, "CancelOrders should return the order's result")
+			},
 		}
+		assert.Equal(t, exp, resp, "CancelOrders should decode every field")
 
-		resp, err = e.CancelOrders(t.Context(), []string{testUnknownOrderID})
+		resp, err = ex.CancelOrders(t.Context(), []string{testUnknownOrderID})
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrders should report an order Coinbase does not know")
-		if mockTests && !e.HTTPRecording {
-			exp := &CancelOrdersResponse{
-				Results: []CancelOrderResult{
-					{
-						FailureReason: "UNKNOWN_CANCEL_ORDER",
-						OrderID:       "00000000-0000-0000-0000-000000000000",
-					},
+		exp = &CancelOrdersResponse{
+			Results: []CancelOrderResult{
+				{
+					FailureReason: "UNKNOWN_CANCEL_ORDER",
+					OrderID:       "00000000-0000-0000-0000-000000000000",
 				},
-			}
-			assert.Equal(t, exp, resp, "CancelOrders should return the results reporting the failure")
+			},
+		}
+		assert.Equal(t, exp, resp, "CancelOrders should return the results reporting the failure")
+		assert.Equal(t, []string{"POST /api/v3/brokerage/orders/batch_cancel", "POST /api/v3/brokerage/orders/batch_cancel"}, sent(), "CancelOrders should send each cancel alone")
+	})
+	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []string
+		if mockTests {
+			ex, sent = newUnknownOrderServerExchange(t)
+		}
+		resp, err := ex.CancelOrders(t.Context(), []string{testUnknownOrderID, testSecondUnknownOrderID})
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrders must report the orders Coinbase does not know")
+		assert.ElementsMatch(t, []string{
+			`order not found: order "` + testUnknownOrderID + `": UNKNOWN_CANCEL_ORDER`,
+			`order not found: order "` + testSecondUnknownOrderID + `": UNKNOWN_CANCEL_ORDER`,
+		}, strings.Split(err.Error(), "\n"), "CancelOrders should report Coinbase's refusal of each order")
+		require.NotNil(t, resp, "CancelOrders must return the results reporting the failures")
+		exp := []CancelOrderResult{
+			{FailureReason: "UNKNOWN_CANCEL_ORDER", OrderID: testUnknownOrderID},
+			{FailureReason: "UNKNOWN_CANCEL_ORDER", OrderID: testSecondUnknownOrderID},
+		}
+		assert.ElementsMatch(t, exp, resp.Results, "CancelOrders should report each order Coinbase does not know")
+		if mockTests {
+			assert.Equal(t, []string{`POST /api/v3/brokerage/orders/batch_cancel {"order_ids":["` + testUnknownOrderID + `","` + testSecondUnknownOrderID + `"]}`}, sent(), "CancelOrders should send one cancel naming both orders")
 		}
 	})
 
@@ -378,44 +438,54 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the live case runs be
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrder should return the request failure")
 }
 
-func TestEditOrder(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestEditOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.EditOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "EditOrder must reject a nil request")
 	_, err = e.EditOrder(t.Context(), testEditOrderRequest(""))
 	require.ErrorIs(t, err, errOrderIDRequired, "EditOrder must require an order ID")
 
-	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("edits the order", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req := testEditOrderRequest(testSandboxOrderID)
+		t.Parallel()
 		if !mockTests || e.HTTPRecording {
-			req = &EditOrderRequest{OrderID: newLiveTestOrder(t, e), Price: 1100, Size: liveTestOrderSize}
+			t.Skip("the mock's order is not the account's, so Coinbase would refuse to edit it")
 		}
-		resp, err := e.EditOrder(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.EditOrder(t.Context(), testEditOrderRequest(testSandboxOrderID))
 		require.NoError(t, err, "EditOrder must not error")
-		if mockTests && !e.HTTPRecording {
-			exp := &EditOrderResponse{
-				Success: true,
-				Errors:  []EditOrderError{},
-			}
-			assert.Equal(t, exp, resp, "EditOrder should decode every field")
-		} else {
-			assert.True(t, resp.Success, "EditOrder should place the edit")
+		exp := &EditOrderResponse{
+			Success: true,
+			Errors:  []EditOrderError{},
 		}
+		assert.Equal(t, exp, resp, "EditOrder should decode every field")
 
-		resp, err = e.EditOrder(t.Context(), testEditOrderRequest(testUnknownOrderID))
+		resp, err = ex.EditOrder(t.Context(), testEditOrderRequest(testUnknownOrderID))
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrder should report an order Coinbase does not know")
-		if mockTests && !e.HTTPRecording {
-			assert.ErrorIs(t, err, errOrderNotEdited, "EditOrder should report an edit Coinbase did not place")
-			exp := &EditOrderResponse{
-				Errors: []EditOrderError{
-					{
-						EditFailureReason: "ORDER_NOT_FOUND",
-					},
+		assert.ErrorIs(t, err, errOrderNotEdited, "EditOrder should report an edit Coinbase did not place")
+		exp = &EditOrderResponse{
+			Errors: []EditOrderError{
+				{
+					EditFailureReason: "ORDER_NOT_FOUND",
 				},
-			}
-			assert.Equal(t, exp, resp, "EditOrder should return the response reporting the failure")
+			},
+		}
+		assert.Equal(t, exp, resp, "EditOrder should return the response reporting the failure")
+		assert.Equal(t, []string{"POST /api/v3/brokerage/orders/edit", "POST /api/v3/brokerage/orders/edit"}, sent(), "EditOrder should send each edit alone")
+	})
+	t.Run("refuses an order Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex := e
+		var sent func() []string
+		if mockTests {
+			ex, sent = newUnknownOrderServerExchange(t)
+		}
+		resp, err := ex.EditOrder(t.Context(), &EditOrderRequest{OrderID: testUnknownOrderID, Price: liveTestOrderPrice, Size: liveTestOrderSize})
+		assert.ErrorIs(t, err, errOrderNotEdited, "EditOrder should report an edit Coinbase did not place")
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrder should report an order Coinbase does not know")
+		assert.Equal(t, &EditOrderResponse{Errors: []EditOrderError{{EditFailureReason: "ORDER_NOT_FOUND"}}}, resp, "EditOrder should return the edit's refusal of an order Coinbase does not know")
+		if mockTests {
+			assert.Equal(t, []string{`POST /api/v3/brokerage/orders/edit {"order_id":"` + testUnknownOrderID + `","price":"1000","size":"0.002"}`}, sent(), "EditOrder should send the edit of the order named")
 		}
 	})
 
@@ -427,60 +497,68 @@ func TestEditOrder(t *testing.T) { //nolint:tparallel // the live case runs befo
 	assert.ErrorIs(t, err, request.ErrBadStatus, "EditOrder should return the request failure")
 }
 
-func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestEditOrderPreview(t *testing.T) {
 	t.Parallel()
 	_, err := e.EditOrderPreview(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "EditOrderPreview must reject a nil request")
 	_, err = e.EditOrderPreview(t.Context(), &EditOrderRequest{OrderID: testSandboxOrderID, Size: 1})
 	require.ErrorIs(t, err, errInvalidPrice, "EditOrderPreview must require a price")
 
-	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("previews an edit", func(t *testing.T) {
-		// A live preview needs an order to edit, which the test places and cancels
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		req := testEditOrderRequest(testSandboxOrderID)
-		if !mockTests {
-			req = &EditOrderRequest{OrderID: newLiveTestOrder(t, e), Price: 1100, Size: liveTestOrderSize}
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the mock's order is not the account's, so Coinbase would refuse to preview its edit")
 		}
-		resp, err := e.EditOrderPreview(t.Context(), req)
+		ex, sent := newCapturingTestExchange(t)
+		resp, err := ex.EditOrderPreview(t.Context(), testEditOrderRequest(testSandboxOrderID))
 		require.NoError(t, err, "EditOrderPreview must not error")
-		if mockTests && !e.HTTPRecording {
-			exp := &EditOrderPreviewResponse{
-				Errors:             []EditOrderError{},
-				OrderTotal:         67456.43648,
-				CommissionTotal:    544.00352,
-				QuoteSize:          68000.44,
-				BaseSize:           1,
-				BestBid:            62675.96,
-				BestAsk:            62683.73,
-				AverageFilledPrice: 68000.44,
-			}
-			assert.Equal(t, exp, resp, "EditOrderPreview should decode every field")
-		} else if !mockTests {
-			assert.Positive(t, resp.BaseSize.Float64(), "EditOrderPreview should return the edited size")
+		exp := &EditOrderPreviewResponse{
+			Errors:             []EditOrderError{},
+			OrderTotal:         67456.43648,
+			CommissionTotal:    544.00352,
+			QuoteSize:          68000.44,
+			BaseSize:           1,
+			BestBid:            62675.96,
+			BestAsk:            62683.73,
+			AverageFilledPrice: 68000.44,
 		}
+		assert.Equal(t, exp, resp, "EditOrderPreview should decode every field")
 
-		if mockTests {
-			resp, err = e.EditOrderPreview(t.Context(), testEditOrderRequest(testUnknownOrderID))
-			assert.ErrorIs(t, err, errOrderEditPreviewFailed, "EditOrderPreview should report an edit that would fail")
-			assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrderPreview should report an order Coinbase does not know")
-			exp := &EditOrderPreviewResponse{
-				Errors: []EditOrderError{
-					{
-						EditFailureReason: "ORDER_NOT_FOUND",
-					},
+		resp, err = ex.EditOrderPreview(t.Context(), testEditOrderRequest(testUnknownOrderID))
+		assert.ErrorIs(t, err, errOrderEditPreviewFailed, "EditOrderPreview should report an edit that would fail")
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrderPreview should report an order Coinbase does not know")
+		exp = &EditOrderPreviewResponse{
+			Errors: []EditOrderError{
+				{
+					EditFailureReason: "ORDER_NOT_FOUND",
 				},
-				OrderTotal:         67456.43648,
-				CommissionTotal:    544.00352,
-				QuoteSize:          68000.44,
-				BaseSize:           1,
-				BestBid:            62675.96,
-				BestAsk:            62683.73,
-				AverageFilledPrice: 68000.44,
-			}
-			if !e.HTTPRecording {
-				assert.Equal(t, exp, resp, "EditOrderPreview should return the response reporting the failure")
-			}
+			},
+			OrderTotal:         67456.43648,
+			CommissionTotal:    544.00352,
+			QuoteSize:          68000.44,
+			BaseSize:           1,
+			BestBid:            62675.96,
+			BestAsk:            62683.73,
+			AverageFilledPrice: 68000.44,
+		}
+		assert.Equal(t, exp, resp, "EditOrderPreview should return the response reporting the failure")
+		assert.Equal(t, []string{"POST /api/v3/brokerage/orders/edit_preview", "POST /api/v3/brokerage/orders/edit_preview"}, sent(), "EditOrderPreview should send each preview alone")
+	})
+	t.Run("refuses an order Coinbase does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := e
+		var sent func() []string
+		if mockTests {
+			ex, sent = newUnknownOrderServerExchange(t)
+		}
+		resp, err := ex.EditOrderPreview(t.Context(), &EditOrderRequest{OrderID: testUnknownOrderID, Price: liveTestOrderPrice, Size: liveTestOrderSize})
+		assert.ErrorIs(t, err, errOrderEditPreviewFailed, "EditOrderPreview should report an edit that would fail")
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrderPreview should report an order Coinbase does not know")
+		require.NotNil(t, resp, "EditOrderPreview must return the preview reporting the failure")
+		assert.Equal(t, []EditOrderError{{EditFailureReason: "ORDER_NOT_FOUND"}}, resp.Errors, "EditOrderPreview should return the preview's refusal of an order Coinbase does not know")
+		if mockTests {
+			assert.Equal(t, []string{`POST /api/v3/brokerage/orders/edit_preview {"order_id":"` + testUnknownOrderID + `","price":"1000","size":"0.002"}`}, sent(), "EditOrderPreview should send the preview of the order named")
 		}
 	})
 

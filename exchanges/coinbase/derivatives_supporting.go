@@ -39,10 +39,7 @@ func (g GlobalDerivativesAPI) GetStatus(ctx context.Context) (*DerivativesStatus
 
 func (g GlobalDerivativesAPI) getStatus(ctx context.Context, overWebsocket bool) (*DerivativesStatusResponse, error) {
 	var resp *DerivativesStatusResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/status", nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/status", nil, &resp)
 }
 
 // TestConnection checks the gateway is reachable and returns its API version; an expectedResult of
@@ -62,8 +59,5 @@ func (g GlobalDerivativesAPI) testConnection(ctx context.Context, overWebsocket 
 		params = &DerivativesTestWireRequest{ExpectedResult: expectedResult}
 	}
 	var resp *DerivativesTestConnectionResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/test", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/test", params, &resp)
 }

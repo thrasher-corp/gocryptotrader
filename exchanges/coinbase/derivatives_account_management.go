@@ -113,10 +113,7 @@ func (g GlobalDerivativesAPI) getAccessLog(ctx context.Context, overWebsocket bo
 		return nil, err
 	}
 	var resp *DerivativesAccessLogResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_access_log", &DerivativesAccessLogWireRequest{Offset: req.Offset, Count: req.Count}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_access_log", &DerivativesAccessLogWireRequest{Offset: req.Offset, Count: req.Count}, &resp)
 }
 
 // GetAccountSummaries returns the account's or a subaccount's summary in every currency it holds, and the active
@@ -131,10 +128,7 @@ func (g GlobalDerivativesAPI) getAccountSummaries(ctx context.Context, overWebso
 	}
 	params := &DerivativesAccountSummariesWireRequest{SubaccountID: req.SubaccountID, Extended: req.Extended, IncludeIsolated: req.IncludeIsolated}
 	var resp *DerivativesAccountSummariesResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summaries", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summaries", params, &resp)
 }
 
 // GetAccountSummary returns the account's or a subaccount's summary in one currency: its cash balance, equity,
@@ -154,10 +148,7 @@ func (g GlobalDerivativesAPI) getAccountSummary(ctx context.Context, overWebsock
 	}
 	params := &DerivativesAccountSummaryWireRequest{Currency: ccy, SubaccountID: req.SubaccountID, Extended: req.Extended}
 	var resp *DerivativesAccountSummaryResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summary", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summary", params, &resp)
 }
 
 // GetLeverage returns a future's custom and maximum leverage or, without an instrument, those of every future with a
@@ -188,10 +179,7 @@ func (g GlobalDerivativesAPI) getPortfolioMarginParams(ctx context.Context, over
 		return nil, err
 	}
 	var resp *DerivativesPortfolioMarginParamsResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_pme_params", &DerivativesCurrencyWireRequest{Currency: code}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_pme_params", &DerivativesCurrencyWireRequest{Currency: code}, &resp)
 }
 
 // GetPosition returns the account's position in an instrument, which has a zero size when there is none. With
@@ -209,10 +197,7 @@ func (g GlobalDerivativesAPI) getPosition(ctx context.Context, overWebsocket boo
 		return nil, errInstrumentNameRequired
 	}
 	var resp *DerivativesPositionResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_position", &DerivativesPositionWireRequest{InstrumentName: req.InstrumentName, IncludeIsolated: req.IncludeIsolated}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_position", &DerivativesPositionWireRequest{InstrumentName: req.InstrumentName, IncludeIsolated: req.IncludeIsolated}, &resp)
 }
 
 // GetPositions returns the open positions of the account or a subaccount, optionally in one settlement currency and of
@@ -255,10 +240,7 @@ func (g GlobalDerivativesAPI) GetRiskProfile(ctx context.Context) (*DerivativesR
 
 func (g GlobalDerivativesAPI) getRiskProfile(ctx context.Context, overWebsocket bool) (*DerivativesRiskProfileResponse, error) {
 	var resp *DerivativesRiskProfileResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_risk_profile", nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_risk_profile", nil, &resp)
 }
 
 // GetSubaccounts returns the main account's and its subaccounts' details, with their portfolios when asked for; a
@@ -307,10 +289,7 @@ func (g GlobalDerivativesAPI) getTradingLimits(ctx context.Context, overWebsocke
 		return nil, err
 	}
 	var resp *DerivativesTradingLimitsResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trading_limits", &DerivativesCurrencyWireRequest{Currency: code}, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trading_limits", &DerivativesCurrencyWireRequest{Currency: code}, &resp)
 }
 
 // GetTransactionLog returns a page of the account's transaction log in a currency, newest first, back to the
@@ -346,10 +325,7 @@ func (g GlobalDerivativesAPI) getTransactionLog(ctx context.Context, overWebsock
 		Continuation:   req.Continuation,
 	}
 	var resp *DerivativesTransactionLogResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesTransactionLogEPL, "private/get_transaction_log", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesTransactionLogEPL, "private/get_transaction_log", params, &resp)
 }
 
 // GetUserLocks returns whether the account is locked in each currency, and why; a lock may stop trading, withdrawals
@@ -376,10 +352,7 @@ func (g GlobalDerivativesAPI) portfolioMarginSimulate(ctx context.Context, overW
 		return nil, err
 	}
 	var resp *DerivativesPortfolioMarginSimulateResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/pme/simulate", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/pme/simulate", params, &resp)
 }
 
 // SimulatePortfolio calculates the margins of the account's portfolio in BTC, ETH, USDC, USDT or EURR, optionally with
@@ -395,10 +368,7 @@ func (g GlobalDerivativesAPI) simulatePortfolio(ctx context.Context, overWebsock
 		return nil, err
 	}
 	var resp *DerivativesSimulatePortfolioResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/simulate_portfolio", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/simulate_portfolio", params, &resp)
 }
 
 // derivativesSimulatePortfolio validates a portfolio simulation request against the currencies its method documents

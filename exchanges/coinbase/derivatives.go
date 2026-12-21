@@ -280,22 +280,26 @@ func (g GlobalDerivativesAPI) accessToken(ctx context.Context) (apiKey, token st
 	return creds.Key, resp.AccessToken, nil
 }
 
-// SendHTTPRequest sends a JSON-RPC request for a public gateway method over HTTP and decodes its result, returning what
-// resultError finds in it once the gateway stops asking for the request to be retried, so a failure the result reports
-// is never taken for the gateway's own error
+// SendHTTPRequest sends a JSON-RPC request for a public gateway method over HTTP and decodes its result. Only once the
+// request succeeds does it return what resultError finds in the result, so a failure the result reports is never taken
+// for the gateway's own error, which the sender could retry. An attempt can decode its response into result and still
+// fail, so once a request's last attempt fails, what result points to is zeroed, and a caller passing the address of a
+// fresh pointer or slice gets it back nil with the error. Nothing zeroes it between attempts, as a caller's own result
+// type may hold what its failure check reads, though an attempt's decoding can still change it
 func (g GlobalDerivativesAPI) SendHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
 	if err := derivativesRetry(ctx, func() error {
 		return g.e.sendDerivativesHTTPRequest(ctx, epl, method, params, result, "")
 	}); err != nil {
+		zeroResult(result)
 		return err
 	}
 	return resultError(result)
 }
 
 // SendAuthenticatedHTTPRequest sends a JSON-RPC request for a private gateway method over HTTP, with an access token
-// for the configured credentials, and decodes its result, checking it as SendHTTPRequest does. An access token the
-// gateway no longer accepts is replaced once, even under request.WithRetryNotAllowed, as the gateway refuses a request
-// with such a token before acting on it
+// for the configured credentials, and decodes its result, zeroing and checking it as SendHTTPRequest does. An access
+// token the gateway no longer accepts is replaced once, even under request.WithRetryNotAllowed, as the gateway refuses
+// a request with such a token before acting on it
 func (g GlobalDerivativesAPI) SendAuthenticatedHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
 	if err := derivativesRetry(ctx, func() error {
 		for attempt := 0; ; attempt++ {
@@ -311,6 +315,7 @@ func (g GlobalDerivativesAPI) SendAuthenticatedHTTPRequest(ctx context.Context, 
 			return err
 		}
 	}); err != nil {
+		zeroResult(result)
 		return err
 	}
 	return resultError(result)
@@ -512,8 +517,8 @@ func (w WebsocketAPI) connection(ctx context.Context, method string) (websocket.
 	return conn, nil
 }
 
-// sendRequestOnConnection sends a JSON-RPC request on a gateway websocket connection and decodes its result, checking it
-// as GlobalDerivativesAPI.SendHTTPRequest does
+// sendRequestOnConnection sends a JSON-RPC request on a gateway websocket connection and decodes its result, zeroing
+// and checking it as GlobalDerivativesAPI.SendHTTPRequest does
 func (w WebsocketAPI) sendRequestOnConnection(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, method string, params, result any) error {
 	limits := derivativesAttemptRateLimits(epl)
 	if err := derivativesRetry(ctx, func() error {
@@ -538,6 +543,7 @@ func (w WebsocketAPI) sendRequestOnConnection(ctx context.Context, conn websocke
 		}
 		return nil
 	}); err != nil {
+		zeroResult(result)
 		return err
 	}
 	return resultError(result)

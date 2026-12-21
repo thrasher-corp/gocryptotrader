@@ -35,10 +35,7 @@ func (e *Exchange) GetPublicMarketTrades(ctx context.Context, req *MarketTradesR
 		return nil, err
 	}
 	var resp *MarketTradesResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+req.ProductID+"/ticker", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+req.ProductID+"/ticker", params, &resp)
 }
 
 // GetPublicProduct returns a product
@@ -47,10 +44,7 @@ func (e *Exchange) GetPublicProduct(ctx context.Context, productID string) (*Pro
 		return nil, errProductIDRequired
 	}
 	var resp *ProductResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+productID, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+productID, nil, &resp)
 }
 
 // GetPublicProductBook returns a product's book, 1000 levels a side by default and at most
@@ -60,10 +54,7 @@ func (e *Exchange) GetPublicProductBook(ctx context.Context, req *ProductBookReq
 		return nil, err
 	}
 	var resp *ProductBookResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/product_book", params, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/product_book", params, &resp)
 }
 
 // GetPublicProductCandles returns a product's candles over a window spanning at most 350 of them, newest first
@@ -82,10 +73,7 @@ func (e *Exchange) GetPublicProductCandles(ctx context.Context, req *ProductCand
 // GetPublicServerTime returns the Advanced Trade API's time
 func (e *Exchange) GetPublicServerTime(ctx context.Context) (*ServerTimeResponse, error) {
 	var resp *ServerTimeResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"time", nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"time", nil, &resp)
 }
 
 // ListPublicProducts returns a page of the products Coinbase lists, spot by default
@@ -94,10 +82,7 @@ func (e *Exchange) ListPublicProducts(ctx context.Context, req *ListProductsRequ
 		return nil, err
 	}
 	var resp *ProductsResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products", productsParams(req, false), &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products", productsParams(req, false), &resp)
 }
 
 // productsParams returns a product list request's query; only the authenticated list takes the tradability flag

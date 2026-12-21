@@ -221,13 +221,19 @@ func decodeResponse(body json.RawMessage, requestErr error, parse errorParser, r
 	}
 	if len(bytes.TrimSpace(body)) != 0 {
 		if err := json.Unmarshal(body, result); err != nil {
-			if v := reflect.ValueOf(result); v.Kind() == reflect.Pointer && !v.IsNil() {
-				v.Elem().SetZero()
-			}
+			zeroResult(result)
 			return err
 		}
 	}
 	return resultError(result)
+}
+
+// zeroResult zeroes what result points to, so a response that fails to decode or reports an error leaves no partly
+// decoded result behind
+func zeroResult(result any) {
+	if v := reflect.ValueOf(result); v.Kind() == reflect.Pointer && !v.IsNil() {
+		v.Elem().SetZero()
+	}
 }
 
 // failureReporter is a response reporting a failure Coinbase answers with a success status, such as an order it did

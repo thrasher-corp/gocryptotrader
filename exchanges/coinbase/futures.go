@@ -44,10 +44,7 @@ func (e *Exchange) GetCurrentMarginWindow(ctx context.Context, marginProfileType
 		return nil, fmt.Errorf("%w: %q", errInvalidMarginProfileType, marginProfileType)
 	}
 	var resp *CurrentMarginWindowResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/intraday/current_margin_window", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/intraday/current_margin_window", params, nil, &resp)
 }
 
 // GetFuturesBalanceSummary returns the US derivatives account's balances and margin, with its margin health in the

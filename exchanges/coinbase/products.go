@@ -30,10 +30,7 @@ func (e *Exchange) GetMarketTrades(ctx context.Context, req *MarketTradesRequest
 		return nil, err
 	}
 	var resp *MarketTradesResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID+"/ticker", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID+"/ticker", params, nil, &resp)
 }
 
 // GetProduct returns a product, with Watched set when it is on the user's watchlist and, when GetTradabilityStatus is
@@ -50,10 +47,7 @@ func (e *Exchange) GetProduct(ctx context.Context, req *ProductRequest) (*Produc
 		params.Set("get_tradability_status", "true")
 	}
 	var resp *ProductResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID, params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID, params, nil, &resp)
 }
 
 // GetProductBook returns a product's book, with its last trade price, midpoint and spread; it is GetPublicProductBook
@@ -64,10 +58,7 @@ func (e *Exchange) GetProductBook(ctx context.Context, req *ProductBookRequest) 
 		return nil, err
 	}
 	var resp *ProductBookResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"product_book", params, nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"product_book", params, nil, &resp)
 }
 
 // GetProductCandles returns a product's candles over a window spanning at most 350 of them, newest first; it is
@@ -92,8 +83,5 @@ func (e *Exchange) ListProducts(ctx context.Context, req *ListProductsRequest) (
 		return nil, err
 	}
 	var resp *ProductsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products", productsParams(req, true), nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products", productsParams(req, true), nil, &resp)
 }
