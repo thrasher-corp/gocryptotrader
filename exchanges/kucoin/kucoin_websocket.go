@@ -1073,7 +1073,7 @@ func collapseSubscriptionList(subs subscription.List) map[*subscription.List]*su
 // one at a time so the mixed configuration keeps working.
 func (e *Exchange) expandConfiguredSubscriptions() (subscription.List, error) {
 	configured := e.Features.Subscriptions
-	if _, err := configured.IsExpanded(); err == nil {
+	if isExpanded, err := configured.IsExpanded(); err == nil && isExpanded {
 		return configured.ExpandTemplates(e)
 	}
 	var out subscription.List
