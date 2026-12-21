@@ -3,6 +3,7 @@ package top2bottom2
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -215,8 +216,8 @@ func (s *Strategy) SetCustomSettings(customSettings map[string]any) error {
 			s.mfiLow = decimal.MustFromFloat(mfiLow)
 		case mfiPeriodKey:
 			mfiPeriod, ok := v.(float64)
-			if !ok || mfiPeriod <= 0 {
-				return fmt.Errorf("%w provided mfi-period value could not be parsed: %v", base.ErrInvalidCustomSettings, v)
+			if !ok || math.IsNaN(mfiPeriod) || mfiPeriod < 2 || mfiPeriod > 100_000 {
+				return fmt.Errorf("%w provided mfi-period value must be a number from 2 to 100,000: %v", base.ErrInvalidCustomSettings, v)
 			}
 			s.mfiPeriod = decimal.MustFromFloat(mfiPeriod)
 		default:

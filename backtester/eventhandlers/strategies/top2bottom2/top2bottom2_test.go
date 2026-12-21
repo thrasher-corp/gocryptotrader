@@ -1,6 +1,8 @@
 package top2bottom2
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +81,24 @@ func TestSetCustomSettings(t *testing.T) {
 	mappalopalous["lol"] = float14
 	err = s.SetCustomSettings(mappalopalous)
 	assert.ErrorIs(t, err, base.ErrInvalidCustomSettings)
+
+	t.Run("period bounds", func(t *testing.T) {
+		t.Parallel()
+		for _, period := range []float64{0, 1, 1.9, 100_000.5, 100_001, math.Inf(1), math.NaN()} {
+			t.Run("rejects "+strconv.FormatFloat(period, 'g', -1, 64), func(t *testing.T) {
+				t.Parallel()
+				err := (&Strategy{}).SetCustomSettings(map[string]any{mfiPeriodKey: period})
+				assert.ErrorIs(t, err, base.ErrInvalidCustomSettings, "SetCustomSettings should reject the mfi-period")
+			})
+		}
+		for _, period := range []float64{2, 2.5, 100_000} {
+			t.Run("accepts "+strconv.FormatFloat(period, 'g', -1, 64), func(t *testing.T) {
+				t.Parallel()
+				err := (&Strategy{}).SetCustomSettings(map[string]any{mfiPeriodKey: period})
+				assert.NoError(t, err, "SetCustomSettings should accept the mfi-period")
+			})
+		}
+	})
 }
 
 func TestOnSignal(t *testing.T) {

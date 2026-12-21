@@ -15,11 +15,12 @@ var (
 	ErrNotEnoughData = errors.New("not enough data to derive signal")
 	// ErrInvalidMovingAverageType is returned when an indicator does not support the moving average type
 	ErrInvalidMovingAverageType = errors.New("invalid moving average type")
+	// ErrInvalidDeviationMultiplier is returned when a Bollinger Bands deviation multiplier is out of range
+	ErrInvalidDeviationMultiplier = errors.New("invalid deviation multiplier")
 
-	errNoData                     = errors.New("no data")
-	errInvalidDeviationMultiplier = errors.New("invalid deviation multiplier")
-	errNilOHLC                    = errors.New("nil OHLC data")
-	errInvalidDataSetLengths      = errors.New("invalid data set lengths")
+	errNoData                = errors.New("no data")
+	errNilOHLC               = errors.New("nil OHLC data")
+	errInvalidDataSetLengths = errors.New("invalid data set lengths")
 )
 
 // ta keeps TA-Lib's default settings and is never reconfigured, which is what
@@ -135,10 +136,10 @@ func (o *OHLC) GetBollingerBands(period int64, nbDevUp, nbDevDown float64, m tal
 		return nil, fmt.Errorf("get bollinger bands %w cannot be equal or below 1", ErrInvalidPeriod)
 	}
 	if math.IsNaN(nbDevUp) || nbDevUp <= 0 || nbDevUp > talib.RealMax {
-		return nil, fmt.Errorf("get bollinger bands %w upper limit", errInvalidDeviationMultiplier)
+		return nil, fmt.Errorf("get bollinger bands %w upper limit", ErrInvalidDeviationMultiplier)
 	}
 	if math.IsNaN(nbDevDown) || nbDevDown <= 0 || nbDevDown > talib.RealMax {
-		return nil, fmt.Errorf("get bollinger bands %w lower limit", errInvalidDeviationMultiplier)
+		return nil, fmt.Errorf("get bollinger bands %w lower limit", ErrInvalidDeviationMultiplier)
 	}
 	if len(o.Close) == 0 {
 		return nil, fmt.Errorf("get bollinger bands close %w", errNoData)
@@ -314,7 +315,7 @@ func (o *OHLC) GetMovingAverageConvergenceDivergence(option []float64, fast, slo
 		return nil, fmt.Errorf("get macd %w", errNoData)
 	}
 
-	if slow > int64(len(option)) || signal > int64(len(option)) || int64(len(option)) < slow+signal-2 {
+	if slow > int64(len(option)) || signal > int64(len(option)) || int64(len(option)) < slow+signal-1 {
 		return nil, fmt.Errorf("get macd %w %v data points are fewer than the slow period %v and signal period %v need, increase end date or scale down granularity",
 			ErrNotEnoughData,
 			len(option),

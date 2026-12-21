@@ -2,6 +2,7 @@ package rsi
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
@@ -154,8 +155,8 @@ func (s *Strategy) SetCustomSettings(customSettings map[string]any) error {
 			s.rsiLow = decimal.MustFromFloat(rsiLow)
 		case rsiPeriodKey:
 			rsiPeriod, ok := v.(float64)
-			if !ok || rsiPeriod <= 0 {
-				return fmt.Errorf("%w provided rsi-period value could not be parsed: %v", base.ErrInvalidCustomSettings, v)
+			if !ok || math.IsNaN(rsiPeriod) || rsiPeriod < 2 || rsiPeriod > 100_000 {
+				return fmt.Errorf("%w provided rsi-period value must be a number from 2 to 100,000: %v", base.ErrInvalidCustomSettings, v)
 			}
 			s.rsiPeriod = decimal.MustFromFloat(rsiPeriod)
 		default:

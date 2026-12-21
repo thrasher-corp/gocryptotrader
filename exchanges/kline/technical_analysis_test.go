@@ -25,6 +25,44 @@ func TestGetOHLC(t *testing.T) {
 	}
 }
 
+func TestAlignToCandles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no values", func(t *testing.T) {
+		t.Parallel()
+		out := []float64{1, 2, 3}
+		alignToCandles(talib.OutRange{BegIdx: 2}, out)
+		assert.Equal(t, []float64{1, 2, 3}, out, "alignToCandles should leave an output without values unchanged")
+	})
+
+	t.Run("values from a later candle", func(t *testing.T) {
+		t.Parallel()
+		first, second := []float64{1, 2, 3, 0}, []float64{4, 5, 6, 0}
+		alignToCandles(talib.OutRange{BegIdx: 1, NBElement: 3}, first, second)
+		assert.Equal(t, []float64{0, 1, 2, 3}, first, "alignToCandles should move the first output's values onto their candles")
+		assert.Equal(t, []float64{0, 4, 5, 6}, second, "alignToCandles should move every output's values onto their candles")
+	})
+}
+
+func TestErrTALibPeriod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		indicator string
+		want      string
+	}{
+		{"money flow index", "get money flow index invalid period: TA_BAD_PARAM"},
+		{"relative strength index", "get relative strength index invalid period: TA_BAD_PARAM"},
+	} {
+		t.Run(tc.indicator, func(t *testing.T) {
+			t.Parallel()
+			err := errTALibPeriod(tc.indicator, talib.BadParam)
+			assert.ErrorIs(t, err, ErrInvalidPeriod, "errTALibPeriod should wrap ErrInvalidPeriod")
+			assert.ErrorIs(t, err, talib.BadParam, "errTALibPeriod should keep TA-Lib's error")
+			assert.EqualError(t, err, tc.want, "errTALibPeriod should name the indicator, then the invalid period and TA-Lib's error")
+		})
+	}
+}
+
 func TestGetAverageTrueRange(t *testing.T) {
 	t.Parallel()
 
@@ -94,6 +132,28 @@ func TestGetAverageTrueRange(t *testing.T) {
 		require.NoError(t, err, "GetAverageTrueRange must not error")
 		assert.InDeltaSlice(t, []float64{0, 0, 2, 2}, got, 1e-12, "GetAverageTrueRange should average the true ranges of two from the candle after the first full period")
 	})
+
+	t.Run("gaps between candles", func(t *testing.T) {
+		t.Parallel()
+		// True ranges of 8, 7 and 4 come from a gap up, a gap down and the last candle's own range
+		ohlc := &OHLC{High: []float64{3, 10, 3, 4}, Low: []float64{1, 8, 1, 0}, Close: []float64{2, 8, 2, 2}}
+		for _, tc := range []struct {
+			name   string
+			period int64
+			want   []float64
+		}{
+			{"period of one", 1, []float64{0, 8, 7, 4}},
+			{"period of two", 2, []float64{0, 0, 7.5, 5.75}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := ohlc.GetAverageTrueRange(tc.period)
+				require.NoError(t, err, "GetAverageTrueRange must not error")
+				require.Len(t, got, 4, "GetAverageTrueRange must return a value for each candle")
+				assert.InDeltaSlice(t, tc.want, got, 1e-12, "GetAverageTrueRange should measure gaps from the previous close")
+			})
+		}
+	})
 }
 
 func TestGetBollingerBands(t *testing.T) {
@@ -108,10 +168,10 @@ func TestGetBollingerBands(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPeriod)
 
 	_, err = ohlc.GetBollingerBands(9, 0, 0, 5)
-	require.ErrorIs(t, err, errInvalidDeviationMultiplier)
+	require.ErrorIs(t, err, ErrInvalidDeviationMultiplier)
 
 	_, err = ohlc.GetBollingerBands(9, 1, 0, 5)
-	require.ErrorIs(t, err, errInvalidDeviationMultiplier)
+	require.ErrorIs(t, err, ErrInvalidDeviationMultiplier)
 
 	_, err = ohlc.GetBollingerBands(9, 1, 1, 5)
 	require.ErrorIs(t, err, errNoData)
@@ -126,12 +186,16 @@ func TestGetBollingerBands(t *testing.T) {
 	_, err = ohlc.GetBollingerBands(9, 1, 1, talib.MATypeSMA)
 	require.NoError(t, err)
 
-	_, err = ohlc.GetBollingerBands(1, 1, 1, talib.MATypeSMA)
-	require.ErrorIs(t, err, ErrInvalidPeriod, "GetBollingerBands must reject a period of one")
-
 	wrap := Item{Candles: []Candle{{Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}, {Close: 1337}}}
 	_, err = wrap.GetBollingerBands(9, 1, 1, talib.MATypeEMA)
 	require.NoError(t, err)
+
+	t.Run("period of one", func(t *testing.T) {
+		t.Parallel()
+		ohlc := &OHLC{Close: []float64{1337, 1337, 1337, 1337, 1337, 1337, 1337, 1337, 1337}}
+		_, err := ohlc.GetBollingerBands(1, 1, 1, talib.MATypeSMA)
+		require.ErrorIs(t, err, ErrInvalidPeriod, "GetBollingerBands must reject a period of one")
+	})
 
 	t.Run("largest period TA-Lib computes", func(t *testing.T) {
 		t.Parallel()
@@ -142,14 +206,43 @@ func TestGetBollingerBands(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidPeriod, "GetBollingerBands should reject a period above 10,000")
 	})
 
+	t.Run("values", func(t *testing.T) {
+		t.Parallel()
+		// Every window of two closes has a standard deviation of 1
+		for _, tc := range []struct {
+			name                 string
+			m                    talib.MAType
+			upper, middle, lower []float64
+		}{
+			{"simple moving average", talib.MATypeSMA, []float64{0, 2.5, 2.5, 2.5}, []float64{0, 2, 2, 2}, []float64{0, 0.5, 0.5, 0.5}},
+			{"exponential moving average", talib.MATypeEMA, []float64{0, 2.5, 11.0 / 6, 53.0 / 18}, []float64{0, 2, 4.0 / 3, 22.0 / 9}, []float64{0, 0.5, -1.0 / 6, 17.0 / 18}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := (&OHLC{Close: []float64{1, 3, 1, 3}}).GetBollingerBands(2, 0.5, 1.5, tc.m)
+				require.NoError(t, err, "GetBollingerBands must not error")
+				require.Equal(t, []int{4, 4, 4}, []int{len(got.Upper), len(got.Middle), len(got.Lower)}, "GetBollingerBands must return a value for each close in every band")
+				assert.InDeltaSlice(t, tc.upper, got.Upper, 1e-12, "GetBollingerBands upper band should sit half a deviation above the moving average")
+				assert.InDeltaSlice(t, tc.middle, got.Middle, 1e-12, "GetBollingerBands middle band should be the moving average")
+				assert.InDeltaSlice(t, tc.lower, got.Lower, 1e-12, "GetBollingerBands lower band should sit one and a half deviations below the moving average")
+			})
+		}
+	})
+
 	t.Run("deviation multipliers TA-Lib has no band for", func(t *testing.T) {
 		t.Parallel()
 		ohlc := &OHLC{Close: []float64{1, 2, 3}}
-		for _, dev := range []float64{math.NaN(), math.Inf(1), math.MaxFloat64} {
-			_, err := ohlc.GetBollingerBands(2, dev, 2, talib.MATypeSMA)
-			assert.ErrorIsf(t, err, errInvalidDeviationMultiplier, "GetBollingerBands should reject an upper deviation multiplier of %v", dev)
-			_, err = ohlc.GetBollingerBands(2, 2, dev, talib.MATypeSMA)
-			assert.ErrorIsf(t, err, errInvalidDeviationMultiplier, "GetBollingerBands should reject a lower deviation multiplier of %v", dev)
+		for _, tc := range []struct {
+			name string
+			dev  float64
+		}{{"NaN", math.NaN()}, {"positive infinity", math.Inf(1)}, {"largest float64", math.MaxFloat64}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := ohlc.GetBollingerBands(2, tc.dev, 2, talib.MATypeSMA)
+				assert.ErrorIsf(t, err, ErrInvalidDeviationMultiplier, "GetBollingerBands should reject an upper deviation multiplier of %v", tc.dev)
+				_, err = ohlc.GetBollingerBands(2, 2, tc.dev, talib.MATypeSMA)
+				assert.ErrorIsf(t, err, ErrInvalidDeviationMultiplier, "GetBollingerBands should reject a lower deviation multiplier of %v", tc.dev)
+			})
 		}
 	})
 
@@ -167,11 +260,17 @@ func TestGetBollingerBands(t *testing.T) {
 	t.Run("equal closes", func(t *testing.T) {
 		t.Parallel()
 		ohlc := &OHLC{Close: []float64{0.3, 0.3, 0.3, 0.3}}
-		for _, m := range []talib.MAType{talib.MATypeSMA, talib.MATypeEMA} {
-			got, err := ohlc.GetBollingerBands(3, 2, 2, m)
-			require.NoErrorf(t, err, "GetBollingerBands must not error for moving average type %d", m)
-			assert.InDeltaf(t, 0.3, got.Upper[3], 1e-15, "GetBollingerBands upper band should meet the mean for moving average type %d", m)
-			assert.InDeltaf(t, 0.3, got.Lower[3], 1e-15, "GetBollingerBands lower band should meet the mean for moving average type %d", m)
+		for _, tc := range []struct {
+			name string
+			m    talib.MAType
+		}{{"simple moving average", talib.MATypeSMA}, {"exponential moving average", talib.MATypeEMA}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := ohlc.GetBollingerBands(3, 2, 2, tc.m)
+				require.NoErrorf(t, err, "GetBollingerBands must not error for moving average type %d", tc.m)
+				assert.InDeltaf(t, 0.3, got.Upper[3], 1e-15, "GetBollingerBands upper band should meet the mean for moving average type %d", tc.m)
+				assert.InDeltaf(t, 0.3, got.Lower[3], 1e-15, "GetBollingerBands lower band should meet the mean for moving average type %d", tc.m)
+			})
 		}
 	})
 }
@@ -299,6 +398,24 @@ func TestGetSimpleMovingAverage(t *testing.T) {
 		require.NoError(t, err, "GetSimpleMovingAverage must not error")
 		assert.InDeltaSlice(t, []float64{0, 1.5, 2.5, 3.5}, got, 1e-12, "GetSimpleMovingAverage should average each pair from the first full period")
 	})
+
+	for _, tc := range []struct {
+		name   string
+		period int64
+		want   []float64
+	}{
+		{"period of one", 1, []float64{1, 2, 3, 6}},
+		{"uneven steps", 2, []float64{0, 1.5, 2.5, 4.5}},
+		{"one full period", 4, []float64{0, 0, 0, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := (&OHLC{}).GetSimpleMovingAverage([]float64{1, 2, 3, 6}, tc.period)
+			require.NoError(t, err, "GetSimpleMovingAverage must not error")
+			require.Len(t, got, 4, "GetSimpleMovingAverage must return a value for each price")
+			assert.InDeltaSlice(t, tc.want, got, 1e-12, "GetSimpleMovingAverage should weight every price in the period equally")
+		})
+	}
 }
 
 func TestGetExponentialMovingAverage(t *testing.T) {
@@ -340,6 +457,14 @@ func TestGetExponentialMovingAverage(t *testing.T) {
 		require.NoError(t, err, "GetExponentialMovingAverage must not error")
 		assert.InDeltaSlice(t, []float64{0, 1.5, 2.5, 29.0 / 6}, got, 1e-12, "GetExponentialMovingAverage should start from the first period's mean and weight each later price by two thirds")
 	})
+
+	t.Run("period of one", func(t *testing.T) {
+		t.Parallel()
+		got, err := (&OHLC{}).GetExponentialMovingAverage([]float64{1, 2, 3, 6}, 1)
+		require.NoError(t, err, "GetExponentialMovingAverage must not error")
+		require.Len(t, got, 4, "GetExponentialMovingAverage must return a value for each price")
+		assert.InDeltaSlice(t, []float64{1, 2, 3, 6}, got, 1e-12, "GetExponentialMovingAverage should give each price in full over a period of one")
+	})
 }
 
 func TestGetMovingAverageConvergenceDivergence(t *testing.T) {
@@ -351,9 +476,6 @@ func TestGetMovingAverageConvergenceDivergence(t *testing.T) {
 
 	ohlc = &OHLC{}
 	_, err = ohlc.GetMovingAverageConvergenceDivergence(nil, 0, 0, 0)
-	require.ErrorIs(t, err, ErrInvalidPeriod)
-
-	_, err = ohlc.GetMovingAverageConvergenceDivergence(nil, 1, 2, 1)
 	require.ErrorIs(t, err, ErrInvalidPeriod)
 
 	_, err = ohlc.GetMovingAverageConvergenceDivergence(nil, 2, 0, 0)
@@ -378,10 +500,41 @@ func TestGetMovingAverageConvergenceDivergence(t *testing.T) {
 	_, err = wrap.GetMovingAverageConvergenceDivergenceOnClose(2, 3, 1)
 	require.NoError(t, err)
 
+	t.Run("fast period of one", func(t *testing.T) {
+		t.Parallel()
+		_, err := (&OHLC{}).GetMovingAverageConvergenceDivergence(nil, 1, 2, 1)
+		require.ErrorIs(t, err, ErrInvalidPeriod, "GetMovingAverageConvergenceDivergence must reject a fast period of one")
+	})
+
 	t.Run("periods too large to add", func(t *testing.T) {
 		t.Parallel()
 		_, err := (&OHLC{}).GetMovingAverageConvergenceDivergence([]float64{1337, 1337, 1337}, 2, 3, math.MaxInt64)
 		assert.ErrorIs(t, err, ErrNotEnoughData, "GetMovingAverageConvergenceDivergence should reject periods whose sum overflows")
+	})
+
+	t.Run("one close fewer than the first value needs", func(t *testing.T) {
+		t.Parallel()
+		// On prices rising by one, MACD is half the gap between the periods from its first value
+		for _, tc := range []struct {
+			name               string
+			fast, slow, signal int64
+			want               float64
+		}{
+			{"12, 26, 9", 12, 26, 9, 7},
+			{"signal period of one", 12, 26, 1, 7},
+			{"signal period of two", 2, 3, 2, 0.5},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				prices := risingPrices(int(tc.slow + tc.signal - 1))
+				_, err := (&OHLC{}).GetMovingAverageConvergenceDivergence(prices[:len(prices)-1], tc.fast, tc.slow, tc.signal)
+				require.ErrorIs(t, err, ErrNotEnoughData, "GetMovingAverageConvergenceDivergence must reject closes one short of a value")
+				got, err := (&OHLC{}).GetMovingAverageConvergenceDivergence(prices, tc.fast, tc.slow, tc.signal)
+				require.NoError(t, err, "GetMovingAverageConvergenceDivergence must not error")
+				require.Len(t, got.Results, len(prices), "GetMovingAverageConvergenceDivergence must return a value for each close")
+				assert.InDelta(t, tc.want, got.Results[len(prices)-1], 1e-9, "GetMovingAverageConvergenceDivergence should give a value on the last close")
+			})
+		}
 	})
 
 	t.Run("largest period TA-Lib computes", func(t *testing.T) {
@@ -401,6 +554,29 @@ func TestGetMovingAverageConvergenceDivergence(t *testing.T) {
 		assert.InDeltaSlice(t, []float64{0, 0, 0, 0, 1, 1, 1, 1}, got.Results, 1e-12, "GetMovingAverageConvergenceDivergence should give the gap between the averages from the candle the signal is ready")
 		assert.InDeltaSlice(t, []float64{0, 0, 0, 0, 1, 1, 1, 1}, got.SignalVals, 1e-12, "GetMovingAverageConvergenceDivergence signal should follow a constant MACD")
 		assert.InDeltaSlice(t, []float64{0, 0, 0, 0, 0, 0, 0, 0}, got.Histogram, 1e-12, "GetMovingAverageConvergenceDivergence histogram should be zero where MACD equals its signal")
+	})
+
+	t.Run("doubling closes", func(t *testing.T) {
+		t.Parallel()
+		// Both averages start on the fifth close, each from the mean of its period, and a signal period of three starts on the seventh, from the mean of the first three MACD values
+		for _, tc := range []struct {
+			name                           string
+			signal                         int64
+			results, signalVals, histogram []float64
+		}{
+			{"signal period of three", 3, []float64{0, 0, 0, 0, 0, 0, 239.0 / 50, 6991.0 / 750}, []float64{0, 0, 0, 0, 0, 0, 143.0 / 50, 2284.0 / 375}, []float64{0, 0, 0, 0, 0, 0, 48.0 / 25, 2423.0 / 750}},
+			{"signal period of one", 1, []float64{0, 0, 0, 0, 1.3, 2.5, 239.0 / 50, 6991.0 / 750}, []float64{0, 0, 0, 0, 1.3, 2.5, 239.0 / 50, 6991.0 / 750}, []float64{0, 0, 0, 0, 0, 0, 0, 0}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := (&OHLC{}).GetMovingAverageConvergenceDivergence([]float64{1, 2, 4, 8, 16, 32, 64, 128}, 4, 5, tc.signal)
+				require.NoError(t, err, "GetMovingAverageConvergenceDivergence must not error")
+				require.Equal(t, []int{8, 8, 8}, []int{len(got.Results), len(got.SignalVals), len(got.Histogram)}, "GetMovingAverageConvergenceDivergence must return a value for each close in every output")
+				assert.InDeltaSlice(t, tc.results, got.Results, 1e-12, "GetMovingAverageConvergenceDivergence should give the fast average less the slow one")
+				assert.InDeltaSlice(t, tc.signalVals, got.SignalVals, 1e-12, "GetMovingAverageConvergenceDivergence signal should be the exponential moving average of MACD")
+				assert.InDeltaSlice(t, tc.histogram, got.Histogram, 1e-12, "GetMovingAverageConvergenceDivergence histogram should be MACD less its signal")
+			})
+		}
 	})
 }
 
@@ -449,8 +625,16 @@ func TestGetMoneyFlowIndex(t *testing.T) {
 	_, err = wrap.GetMoneyFlowIndex(2)
 	require.NoError(t, err)
 
-	_, err = wrap.GetMoneyFlowIndex(1)
-	require.ErrorIs(t, err, ErrInvalidPeriod, "GetMoneyFlowIndex must reject a period of one")
+	t.Run("period of one", func(t *testing.T) {
+		t.Parallel()
+		wrap := Item{Candles: []Candle{
+			{Close: 1337, High: 1337, Low: 1337, Volume: 1337},
+			{Close: 1337, High: 1337, Low: 1337, Volume: 1337},
+			{Close: 1337, High: 1337, Low: 1337, Volume: 1337},
+		}}
+		_, err := wrap.GetMoneyFlowIndex(1)
+		require.ErrorIs(t, err, ErrInvalidPeriod, "GetMoneyFlowIndex must reject a period of one")
+	})
 
 	t.Run("largest period TA-Lib computes", func(t *testing.T) {
 		t.Parallel()
@@ -480,6 +664,16 @@ func TestGetMoneyFlowIndex(t *testing.T) {
 		require.NoError(t, err, "GetMoneyFlowIndex must not error")
 		assert.InDeltaSlice(t, []float64{0, 0, 100, 60}, got, 1e-9, "GetMoneyFlowIndex should weigh a rising flow of 0.015 against a falling flow of 0.01 on the last candle")
 	})
+
+	t.Run("typical prices", func(t *testing.T) {
+		t.Parallel()
+		// Typical prices of 2, 5, 3 and 6, each differing from its candle's close, give flows of +10, -3 and +12 from the second candle
+		ohlc := &OHLC{High: []float64{4, 6, 5, 12}, Low: []float64{1, 3, 2, 3}, Close: []float64{1, 6, 2, 3}, Volume: []float64{1, 2, 1, 2}}
+		got, err := ohlc.GetMoneyFlowIndex(2)
+		require.NoError(t, err, "GetMoneyFlowIndex must not error")
+		require.Len(t, got, 4, "GetMoneyFlowIndex must return a value for each candle")
+		assert.InDeltaSlice(t, []float64{0, 0, 1000.0 / 13, 80}, got, 1e-9, "GetMoneyFlowIndex should weigh each volume by the mean of the high, low and close")
+	})
 }
 
 func TestGetOnBalanceVolume(t *testing.T) {
@@ -501,13 +695,16 @@ func TestGetOnBalanceVolume(t *testing.T) {
 	_, err = ohlc.GetOnBalanceVolume()
 	require.ErrorIs(t, err, errInvalidDataSetLengths, "GetOnBalanceVolume must reject volumes shorter than closes")
 
-	ohlc.Volume = append(ohlc.Volume, 1337, 1337, 1337, 1337, 1337)
-	_, err = ohlc.GetOnBalanceVolume()
-	require.NoError(t, err)
-
 	wrap := Item{Candles: []Candle{{Close: 1337, Volume: 1337}}}
 	_, err = wrap.GetOnBalanceVolume()
 	require.NoError(t, err)
+
+	t.Run("as many volumes as closes", func(t *testing.T) {
+		t.Parallel()
+		ohlc := &OHLC{Close: []float64{1337, 1337, 1337, 1337, 1337, 1337}, Volume: []float64{0.00000001, 1337, 1337, 1337, 1337, 1337}}
+		_, err := ohlc.GetOnBalanceVolume()
+		require.NoError(t, err, "GetOnBalanceVolume must accept as many volumes as closes")
+	})
 
 	t.Run("values", func(t *testing.T) {
 		t.Parallel()
