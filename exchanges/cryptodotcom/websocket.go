@@ -166,22 +166,38 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,
 		InvalidateOrderbooksOnShutdown:         true,
+		OrderbookChannels: map[string]asset.Items{
+			subscription.OrderbookChannel: {asset.Spot, asset.Margin},
+		},
 	}); err != nil {
 		return err
 	}
-	marketDataURL, err := e.API.Endpoints.GetURL(exchange.WebsocketSpot)
+	setups, err := e.websocketConnectionSetups(exch)
 	if err != nil {
 		return err
+	}
+	for _, setup := range setups {
+		if err := e.Websocket.SetupNewConnection(setup); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Exchange) websocketConnectionSetups(exch *config.Exchange) ([]*websocket.ConnectionSetup, error) {
+	marketDataURL, err := e.API.Endpoints.GetURL(exchange.WebsocketSpot)
+	if err != nil {
+		return nil, err
 	}
 	userURL, err := e.API.Endpoints.GetURL(exchange.WebsocketPrivate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tradeURL, err := e.API.Endpoints.GetURL(exchange.WebsocketTrade)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, setup := range []*websocket.ConnectionSetup{
+	setups := []*websocket.ConnectionSetup{
 		{
 			URL:                   marketDataURL,
 			Connector:             e.wsConnect,
@@ -219,14 +235,14 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 				return request.NewRateLimitWithWeight(time.Second, websocketUserRate, 1)
 			},
 		},
-	} {
+	}
+	for _, setup := range setups {
+		// Crypto.com sends public/heartbeat on both market and authenticated connections.
+		setup.PeerHeartbeatInterval = 30 * time.Second
 		setup.ResponseCheckTimeout = exch.WebsocketResponseCheckTimeout
 		setup.ResponseMaxLimit = exch.WebsocketResponseMaxLimit
-		if err := e.Websocket.SetupNewConnection(setup); err != nil {
-			return err
-		}
 	}
-	return nil
+	return setups, nil
 }
 
 // wsConnect dials a connection and waits the connect delay before anything is sent on it

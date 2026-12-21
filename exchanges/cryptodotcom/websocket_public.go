@@ -313,15 +313,8 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 			return
 		}
 		err := e.Websocket.SubscribeToChannels(ctx, conn, subscription.List{s})
-		switch {
-		case err == nil:
-			// The manager stores a subscription against its connection only when it subscribes it itself, and a later
-			// delta finds its book channel there
-			if err := conn.Subscriptions().Add(s); err != nil {
-				log.Errorf(log.WebsocketMgr, "%s websocket: storing %s against its connection: %v", e.Name, s.QualifiedChannel, err)
-			}
-			return
-		case errors.Is(err, subscription.ErrDuplicate):
+		// The acknowledgement records ownership. Adding it here could undo a concurrent retirement.
+		if err == nil || errors.Is(err, subscription.ErrDuplicate) {
 			return
 		}
 		log.Errorf(log.WebsocketMgr, "%s websocket: subscribing %s again for a new book snapshot, attempt %d of %d: %v", e.Name, s.QualifiedChannel, attempt, bookResubscribeAttempts, err)

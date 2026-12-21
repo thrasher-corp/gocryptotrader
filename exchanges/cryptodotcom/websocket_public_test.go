@@ -522,6 +522,11 @@ func TestWebsocketBookResubscription(t *testing.T) {
 				venue.loseAnswers(websocketMethodUnsubscribe, 1)
 				require.ErrorIs(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), websocket.ErrSignatureTimeout, "UnsubscribeChannels must return the unanswered request's timeout")
 			}, invalidated: []asset.Item{asset.Spot, asset.Margin}},
+			{name: "market socket retired", stop: func(t *testing.T, _ *Exchange, conn websocket.Connection, venue *websocketVenue) {
+				t.Helper()
+				venue.rejectSubscriptions(recordedBookChannel, &APIError{Code: 42901, Message: "TOO_MANY_REQUESTS"})
+				require.NoError(t, conn.Shutdown(), "Shutdown must close only the market socket")
+			}, invalidated: []asset.Item{asset.Spot, asset.Margin}},
 			{name: "shut down", stop: func(t *testing.T, ex *Exchange, _ websocket.Connection, _ *websocketVenue) {
 				t.Helper()
 				// Disabled first, so the connection monitor cannot reconnect and reload the books before the REST refresh
@@ -934,7 +939,7 @@ func TestRetryBookSubscription(t *testing.T) {
 		// A resubscription refused once its unsubscription is answered leaves the channel so: unsubscribed, and off its
 		// connection
 		require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "UnsubscribeChannels must not error")
-		require.NoError(t, conn.Subscriptions().Remove(s), "Remove must not error")
+		require.Nil(t, conn.Subscriptions().Get(key), "the unsubscribe acknowledgement must release the channel on its connection")
 
 		ex.retryBookSubscription(t.Context(), conn, s)
 		assert.Same(t, s, ex.Websocket.GetSubscription(key), "retryBookSubscription should subscribe the book channel again")
@@ -995,9 +1000,16 @@ func TestRetryBookSubscription(t *testing.T) {
 				conn := &bookRetryConnection{connected: tc.connected, subscriptions: subscription.NewStore()}
 				start := time.Now()
 				var subscribed []time.Duration
-				ex.Websocket.Subscriber = func(subscription.List) error {
+				ex.Websocket.Subscriber = func(subs subscription.List) error {
 					subscribed = append(subscribed, time.Since(start))
-					return tc.answer(ex, conn)
+					if err := tc.answer(ex, conn); err != nil {
+						return err
+					}
+					// Simulate the managed acknowledgement on this stand-in connection.
+					if conn.subscriptions.Get(subs[0]) == nil {
+						return conn.subscriptions.Add(subs[0])
+					}
+					return nil
 				}
 				s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
 				require.True(t, ex.isConfiguredMarketDataChannel(t.Context(), s.QualifiedChannel), "the book channel must be configured, so that only the stop under test can end the retry")
@@ -1041,7 +1053,7 @@ func TestRetryBookSubscription(t *testing.T) {
 			s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
 			ex.retryBookSubscription(t.Context(), conn, s)
 			assert.Equal(t, []time.Duration{delay}, subscribed, "retryBookSubscription should subscribe the book channel over a connection that cannot say whether it is connected")
-			assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
+			assert.Nil(t, conn.subscriptions.Get(s), "a retry should not reclaim a subscription the manager no longer holds")
 		})
 	})
 

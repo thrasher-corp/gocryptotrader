@@ -1,7 +1,10 @@
 package gate
 
 import (
+	"context"
+	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -128,4 +131,64 @@ func TestOBManagerProcessOrderbookUpdateHTTPMocked(t *testing.T) {
 	id, err := e.Websocket.Orderbook.LastUpdateID(currency.NewBTCUSDT(), asset.Spot)
 	require.NoError(t, err, "LastUpdateID must not error")
 	assert.Equal(t, int64(27596272449), id, "LastUpdateID should be updated to orderbook.Update.UpdateID")
+}
+
+func TestOrderbookRecoveryAfterSocketRetirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		asset   asset.Item
+		pair    currency.Pair
+		process func(*Exchange, context.Context, []byte, asset.Item, time.Time) error
+	}{
+		{
+			asset:   asset.CoinMarginedFutures,
+			pair:    currency.NewBTCUSD().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter}),
+			process: (*Exchange).processFuturesOrderbookUpdate,
+		},
+		{
+			asset:   asset.Options,
+			pair:    currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-C", currency.UnderscoreDelimiter),
+			process: (*Exchange).processOptionsOrderbookUpdate,
+		},
+	} {
+		t.Run(tc.asset.String(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+				ex.Name = t.Name()
+				var fetches int
+				ex.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+					FetchDelay:    orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
+					FetchDeadline: orderbookmanager.DefaultWSOrderbookUpdateDeadline,
+					FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
+						fetches++
+						return &orderbook.Book{
+							Exchange: ex.Name, Pair: p, Asset: a, LastUpdateID: 101, LastUpdated: time.Now(),
+							Bids: orderbook.Levels{{Price: 5, Amount: 1}},
+							Asks: orderbook.Levels{{Price: 7, Amount: 1}},
+						}, nil
+					},
+					CheckPendingUpdate: checkPendingUpdate,
+					Orderbook:          &ex.Websocket.Orderbook,
+				})
+				update := func(first, last int64) []byte {
+					return fmt.Appendf(nil, `{"t":%d,"s":"%s","U":%d,"u":%d,"b":[{"p":"6","s":2}]}`, time.Now().UnixMilli(), tc.pair, first, last)
+				}
+				ctx, retire := context.WithCancel(t.Context())
+				require.NoError(t, tc.process(ex, ctx, update(100, 101), tc.asset, time.Now()), "the first socket must start a sync")
+				time.Sleep(orderbookmanager.DefaultWSOrderbookUpdateTimeDelay / 2)
+				retire()
+				synctest.Wait()
+
+				require.NoError(t, tc.process(ex, t.Context(), update(102, 103), tc.asset, time.Now()), "the replacement socket's update must be accepted")
+				time.Sleep(orderbookmanager.DefaultWSOrderbookUpdateTimeDelay)
+				synctest.Wait()
+				id, err := ex.Websocket.Orderbook.LastUpdateID(tc.pair, tc.asset)
+				require.NoError(t, err, "the replacement socket must sync the book")
+				assert.Equal(t, int64(103), id, "the book should include the replacement socket's update")
+				assert.Equal(t, 1, fetches, "only the replacement socket should fetch a snapshot")
+			})
+		})
+	}
 }

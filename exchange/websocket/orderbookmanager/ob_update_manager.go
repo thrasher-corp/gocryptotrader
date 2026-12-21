@@ -47,10 +47,11 @@ type UpdateManager struct {
 }
 
 type updateCache struct {
-	updates []pendingUpdate
-	ch      chan int64
-	m       sync.Mutex
-	state   cacheState
+	updates    []pendingUpdate
+	ch         chan int64
+	m          sync.Mutex
+	state      cacheState
+	cancelSync context.CancelFunc
 }
 
 type cacheState uint32
@@ -132,6 +133,32 @@ func (m *UpdateManager) ProcessOrderbookUpdate(ctx context.Context, firstUpdateI
 	return nil
 }
 
+// LoadFallbackSnapshot publishes a shallower book while the incremental feed is unavailable.
+// Once that feed ends, its pending REST snapshot must not overwrite the replacement.
+func (m *UpdateManager) LoadFallbackSnapshot(ctx context.Context, book *orderbook.Book, incrementalActive bool) error {
+	if err := common.NilGuard(book); err != nil {
+		return err
+	}
+	cache, err := m.loadCache(book.Pair, book.Asset)
+	if err != nil {
+		return err
+	}
+	cache.m.Lock()
+	defer cache.m.Unlock()
+	if incrementalActive && cache.state == cacheStateSynced {
+		return nil
+	}
+	if !incrementalActive {
+		if cache.cancelSync != nil {
+			cache.cancelSync()
+		}
+		if cache.state == cacheStateSynced {
+			cache.resetStateNoLock()
+		}
+	}
+	return m.ob.LoadSnapshot(ctx, book)
+}
+
 // loadCache loads the cache for the given pair and asset. If the cache does not exist, it creates a new one.
 func (m *UpdateManager) loadCache(p currency.Pair, a asset.Item) (*updateCache, error) {
 	if p.IsEmpty() {
@@ -140,13 +167,16 @@ func (m *UpdateManager) loadCache(p currency.Pair, a asset.Item) (*updateCache, 
 	if !a.IsValid() {
 		return nil, fmt.Errorf("%w: %q", asset.ErrInvalidAsset, a)
 	}
+	k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
 	m.lookupMu.RLock()
-	cache, ok := m.lookup[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
+	cache, ok := m.lookup[k]
 	m.lookupMu.RUnlock()
 	if !ok {
-		cache = &updateCache{ch: make(chan int64, 1), state: cacheStateInitialised}
 		m.lookupMu.Lock()
-		m.lookup[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}] = cache
+		if cache, ok = m.lookup[k]; !ok {
+			cache = &updateCache{ch: make(chan int64, 1), state: cacheStateInitialised}
+			m.lookup[k] = cache
+		}
 		m.lookupMu.Unlock()
 	}
 	return cache, nil
@@ -179,8 +209,11 @@ func (m *UpdateManager) applyUpdate(ctx context.Context, cache *updateCache, fir
 // assumes lock already active on cache
 func (m *UpdateManager) initialiseOrderbookCache(ctx context.Context, firstUpdateID int64, update *orderbook.Update, cache *updateCache) {
 	cache.state = cacheStateQueuing
+	ctx, cancel := context.WithCancel(ctx)
+	cache.cancelSync = cancel
 	cache.updates = append(cache.updates, pendingUpdate{update: update, firstUpdateID: firstUpdateID, ctx: common.FreezeContext(ctx)})
 	go func() {
+		defer cancel()
 		if err := m.syncOrderbook(ctx, cache, update.Pair, update.Asset); err != nil {
 			log.Errorf(log.ExchangeSys, "%s websocket orderbook manager: failed to sync orderbook for %v %v: %v", m.ob.exchangeName, update.Pair, update.Asset, err)
 		}
@@ -201,7 +234,8 @@ func (m *UpdateManager) syncOrderbook(ctx context.Context, cache *updateCache, p
 	// updates before we fetch the orderbook snapshot.
 	select {
 	case <-ctx.Done():
-		cache.clearPendingUpdatesWithLock()
+		// The socket can retire during the delay. Its replacement must be able to start a new sync.
+		cache.clearWithLock()
 		return ctx.Err()
 	case <-time.After(m.delay):
 	}
@@ -222,17 +256,22 @@ func (m *UpdateManager) syncOrderbook(ctx context.Context, cache *updateCache, p
 		return err
 	}
 
-	if err := m.ob.LoadSnapshot(ctx, book); err != nil {
-		cache.clearWithLock()
-		return err
-	}
-
-	cache.m.Lock() // Lock here to prevent ws handle data interference with REST request above.
+	// Serialise publication with fallback snapshots. A fetch can finish after
+	// cancellation with enough queued updates to satisfy waitForUpdate.
+	cache.m.Lock()
 	defer func() {
 		cache.clearNoLock()
 		cache.m.Unlock()
 	}()
 
+	if err := ctx.Err(); err != nil {
+		cache.resetStateNoLock()
+		return err
+	}
+	if err := m.ob.LoadSnapshot(ctx, book); err != nil {
+		cache.resetStateNoLock()
+		return err
+	}
 	if err := m.applyPendingUpdates(cache); err != nil {
 		cache.resetStateNoLock()
 		return common.AppendError(err, m.ob.InvalidateOrderbook(pair, a))
@@ -329,14 +368,9 @@ func (c *updateCache) clearWithLock() {
 	c.clearNoLock()
 }
 
-func (c *updateCache) clearPendingUpdatesWithLock() {
-	c.m.Lock()
-	defer c.m.Unlock()
-	c.clearNoLock()
-}
-
 func (c *updateCache) clearNoLock() {
 	c.updates = nil
+	c.cancelSync = nil
 }
 
 func (c *updateCache) resetStateNoLock() {

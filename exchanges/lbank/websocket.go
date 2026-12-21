@@ -100,6 +100,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		ExchangeConfig:                         exch,
 		Features:                               &e.Features.Supports.WebsocketCapabilities,
 		UseMultiConnectionManagement:           true,
+		OrderbookChannels:                      map[string]asset.Items{wsDepthChannel: nil},
 		MaxWebsocketSubscriptionsPerConnection: wsMaxSubscriptionsPerConnection,
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,
@@ -146,9 +147,10 @@ func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) err
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		MessageType: gws.TextMessage,
-		Message:     ping,
-		Delay:       wsPingDelay,
+		ExpectsResponse: true,
+		MessageType:     gws.TextMessage,
+		Message:         ping,
+		Delay:           wsPingDelay,
 	})
 	return nil
 }

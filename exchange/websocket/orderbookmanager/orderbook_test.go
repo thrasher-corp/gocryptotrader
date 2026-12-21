@@ -421,9 +421,105 @@ func TestRunSnapshotWithNoData(t *testing.T) {
 	require.NoError(t, obl.LoadSnapshot(t.Context(), &snapShot1))
 }
 
+func TestTrackConnection(t *testing.T) {
+	t.Parallel()
+	o := new(Orderbook)
+	require.NoError(t, o.Setup(t.Name(), stream.NewRelay(8), false), "Setup must initialise the store")
+	first, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	second, stop := context.WithCancel(t.Context())
+	defer stop()
+	retire := o.TrackConnection(first)
+	retireSecond := o.TrackConnection(second)
+	lost, sibling, moved, replaced := currency.NewBTCUSDT(), currency.NewBTCUSD(), currency.NewPair(currency.ETH, currency.USD), currency.NewPair(currency.ETH, currency.USDT)
+	snapshot := func(pair currency.Pair) *orderbook.Book {
+		return &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), Bids: orderbook.Levels{{Price: 1, Amount: 1}}}
+	}
+	for _, pair := range []currency.Pair{lost, moved, replaced} {
+		require.NoError(t, o.LoadSnapshot(first, snapshot(pair)), "the first socket must load its books")
+	}
+	require.NoError(t, o.LoadSnapshot(second, snapshot(sibling)), "the second socket must load its book")
+	require.NoError(t, o.LoadSnapshot(second, snapshot(moved)), "the second socket must take over the book")
+	require.NoError(t, snapshot(replaced).Process(), "REST must replace a websocket snapshot")
+	cancel()
+	retire()
+	_, err := o.GetOrderbook(lost, asset.Spot)
+	assert.ErrorIs(t, err, errWebsocketShutdown, "retirement should invalidate the lost book")
+	for _, pair := range []currency.Pair{sibling, moved, replaced} {
+		book, err := o.GetOrderbook(pair, asset.Spot)
+		require.NoErrorf(t, err, "%s must survive retirement of the first socket", pair)
+		assert.Equal(t, pair == replaced, book.RestSnapshot, "each book should retain its current source")
+	}
+	stop()
+	retireSecond()
+	_, err = o.GetOrderbook(moved, asset.Spot)
+	assert.ErrorIs(t, err, errWebsocketShutdown, "the current owner's retirement should invalidate the transferred book")
+}
+
 // TestLoadSnapshot logic test
 func TestLoadSnapshot(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rest bool
+	}{
+		{name: "retired reader cannot create a book"},
+		{name: "retired reader cannot change a REST book", rest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := new(Orderbook)
+			require.NoError(t, o.Setup(t.Name(), stream.NewRelay(1), false), "Setup must initialise the store")
+			pair := currency.NewBTCUSDT()
+			var before *orderbook.Book
+			if tc.rest {
+				rest := &orderbook.Book{
+					Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastPushed: time.Now(),
+					Bids: orderbook.Levels{{Price: 7, Amount: 2}}, Asks: orderbook.Levels{{Price: 8, Amount: 2}},
+				}
+				require.NoError(t, rest.Process(), "the REST snapshot must load")
+				var err error
+				before, err = orderbook.Get(t.Name(), pair, asset.Spot)
+				require.NoError(t, err, "the REST snapshot must be readable")
+				require.True(t, before.RestSnapshot, "the initial book must be marked as REST")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			retire := o.TrackConnection(ctx)
+			cancel()
+			retire()
+			book := &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 11, Bids: orderbook.Levels{{Price: 1, Amount: 1}}}
+			require.ErrorIs(t, o.LoadSnapshot(ctx, book), context.Canceled, "the first snapshot from a retired reader must be rejected")
+			_, err := o.GetOrderbook(pair, asset.Spot)
+			assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "a rejected snapshot should not register a websocket depth")
+			after, err := orderbook.Get(t.Name(), pair, asset.Spot)
+			if !tc.rest {
+				assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "a rejected snapshot should not create a global book")
+				return
+			}
+			require.NoError(t, err, "the REST snapshot must remain readable")
+			assert.Equal(t, before, after, "the REST levels, source and timestamps should remain unchanged")
+		})
+	}
+
+	t.Run("retired reader cannot overwrite a replacement", func(t *testing.T) {
+		t.Parallel()
+		o := new(Orderbook)
+		require.NoError(t, o.Setup(t.Name(), stream.NewRelay(2), false), "Setup must initialise the store")
+		ctx, cancel := context.WithCancel(t.Context())
+		retire := o.TrackConnection(ctx)
+		cancel()
+		retire()
+		pair := currency.NewBTCUSDT()
+		book := &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 42}
+		require.NoError(t, o.LoadSnapshot(t.Context(), book), "the replacement must load a snapshot")
+		book.LastUpdateID = 1
+		assert.ErrorIs(t, o.LoadSnapshot(ctx, book), context.Canceled, "a late snapshot should be rejected")
+		assert.ErrorIs(t, o.Update(ctx, &orderbook.Update{Pair: pair, Asset: asset.Spot, UpdateID: 2, AllowEmpty: true}), context.Canceled, "a late delta should be rejected")
+		id, err := o.LastUpdateID(pair, asset.Spot)
+		require.NoError(t, err, "the replacement must remain valid")
+		assert.Equal(t, int64(42), id, "the replacement should retain its sequence")
+	})
+
 	cp, err := getExclusivePair()
 	require.NoError(t, err)
 

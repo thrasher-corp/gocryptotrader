@@ -26,6 +26,7 @@ const (
 	wsEndpoint       = "wss://pubwss.bithumb.com/pub/ws"
 	tickerTimeLayout = "20060102150405"
 	tradeTimeLayout  = time.DateTime + ".000000"
+	wsPingInterval   = 10 * time.Second
 )
 
 var defaultSubscriptions = subscription.List{
@@ -46,10 +47,8 @@ func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection)
 	if err := conn.Dial(ctx, &dialer, http.Header{}, nil); err != nil {
 		return fmt.Errorf("%v - Unable to connect to Websocket. Error: %w", e.Name, err)
 	}
+	conn.SetupPingHandler(request.Unset, websocket.PingHandler{MessageType: gws.PingMessage, Delay: wsPingInterval})
 
-	// TODO: Move order book state reset and worker startup to the manager lifecycle
-	// before allowing this setup to dial multiple sockets.
-	e.setupOrderbookManager(ctx)
 	return nil
 }
 

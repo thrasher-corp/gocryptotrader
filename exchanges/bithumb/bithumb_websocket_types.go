@@ -77,13 +77,17 @@ type WsSubscribe struct {
 	TickTypes []string        `json:"tickTypes,omitempty"`
 }
 
-// orderbookManager defines a way of managing and maintaining synchronisation
-// across connections and assets.
+// The manager gives each depth reader its own buffers and workers. The lock
+// also serialises publication of snapshots with socket replacement.
 type orderbookManager struct {
-	state map[currency.Code]map[currency.Code]map[asset.Item]*update
 	sync.Mutex
+	feeds map[<-chan struct{}]*depthFeed
+}
 
-	jobs chan job
+type depthFeed struct {
+	retire sync.Once
+	state  map[currency.Code]map[currency.Code]map[asset.Item]*update
+	jobs   chan job
 }
 
 type update struct {

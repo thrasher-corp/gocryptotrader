@@ -5,18 +5,23 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
@@ -29,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -574,36 +580,189 @@ func TestCancelAllOrders(t *testing.T) {
 	_, err = e.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Options})
 	require.ErrorIs(t, err, asset.ErrNotSupported)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		testexch.SetupWebsocket(t, e)
+	routes := []string{connSpotPublic, connSpotPrivate, connFuturesPublic, connFuturesPrivate}
+	endpoints := map[exchange.URL]string{
+		exchange.WebsocketSpot:           connSpotPublic,
+		exchange.WebsocketPrivate:        connSpotPrivate,
+		exchange.WebsocketFutures:        connFuturesPublic,
+		exchange.WebsocketFuturesPrivate: connFuturesPrivate,
 	}
-	arg := &order.Cancel{
-		OrderID:   "1",
-		AccountID: "1",
-		Pair:      spotTradablePair,
-		AssetType: asset.Spot,
+	for mask := range 1 << len(routes) {
+		var down []string
+		for i, route := range routes {
+			if mask&(1<<i) != 0 {
+				down = append(down, route)
+			}
+		}
+		state := "every route up"
+		if len(down) > 0 {
+			state = strings.Join(down, " and ") + " down"
+		}
+		for _, authenticated := range []bool{true, false} {
+			// A spot cancel goes over the websocket only while the spot private route is up and authenticated use is enabled
+			useWebsocket := authenticated && !slices.Contains(down, connSpotPrivate)
+			use, via := "disabled", "REST"
+			if authenticated {
+				use = "enabled"
+			}
+			if useWebsocket {
+				via = "the spot private route"
+			}
+			for _, pair := range []currency.Pair{currency.NewBTCUSDT(), currency.EMPTYPAIR} {
+				scope, symbols := "every pair", []string(nil)
+				if !pair.IsEmpty() {
+					scope, symbols = "one pair", []string{"BTC_USDT"}
+				}
+				t.Run(state+" with authenticated websocket use "+use+" cancels "+scope+" over "+via, func(t *testing.T) {
+					t.Parallel()
+					// The member is read by its exact name, as decoding into a struct also takes a differently cased key
+					symbolsIn := func(params map[string]json.RawMessage) []string {
+						var sent []string
+						if raw, ok := params["symbols"]; ok {
+							assert.NoError(t, json.Unmarshal(raw, &sent), "Unmarshal should not error")
+						}
+						return sent
+					}
+					var restCancels, spotPrivateCancels, otherRouteCancels atomic.Int64
+					var handlers sync.WaitGroup
+					mux := http.NewServeMux()
+					mux.HandleFunc("DELETE /orders", func(w http.ResponseWriter, r *http.Request) {
+						restCancels.Add(1)
+						var params map[string]json.RawMessage
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&params), "Decode should not error")
+						assert.ElementsMatch(t, symbols, symbolsIn(params), "the REST cancel should name the requested pair or none")
+						_, err := w.Write([]byte(`[{"orderId":"7124","state":"PENDING_CANCEL","code":200}]`))
+						assert.NoError(t, err, "Write should not error")
+					})
+					mux.HandleFunc("/ws/", func(w http.ResponseWriter, r *http.Request) {
+						handlers.Add(1)
+						defer handlers.Done()
+						route := strings.TrimPrefix(r.URL.Path, "/ws/")
+						if slices.Contains(down, route) {
+							http.Error(w, "route unavailable", http.StatusServiceUnavailable)
+							return
+						}
+						mockws.WsMockUpgrader(t, w, r, func(_ testing.TB, raw []byte, c *gws.Conn) error {
+							var frame struct {
+								ID, Event string
+								Params    map[string]json.RawMessage
+							}
+							if err := json.Unmarshal(raw, &frame); err != nil {
+								return err
+							}
+							switch frame.Event {
+							case "subscribe":
+								return c.WriteJSON(map[string]any{"channel": channelAuth, "data": map[string]bool{"success": true}})
+							case "cancelAllOrders":
+								if route == connSpotPrivate {
+									spotPrivateCancels.Add(1)
+								} else {
+									otherRouteCancels.Add(1)
+								}
+								assert.ElementsMatch(t, symbols, symbolsIn(frame.Params), "the websocket cancel should name the requested pair or none")
+								return c.WriteJSON(map[string]any{"id": frame.ID, "data": []map[string]any{{"orderId": 7123, "state": "CANCELED", "code": 200}}})
+							case "ping":
+								return c.WriteJSON(map[string]string{"event": "pong"})
+							}
+							return nil
+						})
+					})
+					server := httptest.NewTestServer(t, mux)
+					server.Start()
+					t.Cleanup(func() {
+						done := make(chan struct{})
+						go func() { handlers.Wait(); close(done) }()
+						select {
+						case <-done:
+						case <-time.After(5 * time.Second):
+							assert.Fail(t, "the websocket handlers should finish")
+						}
+					})
+					prefix := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/"
+					ex := new(Exchange)
+					require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+						cfg.API.Endpoints = map[string]string{exchange.RestSpot.String(): server.URL}
+						for endpoint, route := range endpoints {
+							cfg.API.Endpoints[endpoint.String()] = prefix + route
+						}
+					}), "SetupWithConfig must not error")
+					t.Cleanup(func() {
+						assert.NoError(t, ex.Shutdown(), "Shutdown should not error")
+					})
+					for _, route := range routes {
+						conn, err := ex.Websocket.CreateTestConnection(route)
+						require.NoErrorf(t, err, "CreateTestConnection must not error for %s", route)
+						require.Equalf(t, prefix+route, conn.GetURL(), "route %s must dial the test server", route)
+					}
+					ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+					ex.SkipAuthCheck = true
+					ex.Websocket.SetSubscriptionsNotRequired()
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+					err := ex.Websocket.Connect(t.Context())
+					if len(down) > 0 {
+						assert.ErrorIs(t, err, gws.ErrBadHandshake, "Connect should report the refused route's handshake")
+					} else {
+						require.NoError(t, err, "Connect must not error")
+					}
+					for _, route := range routes {
+						_, err := ex.Websocket.GetConnection(route)
+						if slices.Contains(down, route) {
+							require.ErrorIsf(t, err, websocket.ErrNotConnected, "route %s must be down", route)
+							continue
+						}
+						require.NoErrorf(t, err, "route %s must be up", route)
+					}
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+					result, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Pair: pair, AssetType: asset.Spot, Type: order.Limit})
+					require.NoError(t, err, "CancelAllOrders must not error")
+					assert.Zero(t, otherRouteCancels.Load(), "no cancel should be sent over another route")
+					if useWebsocket {
+						assert.Zero(t, restCancels.Load(), "no cancel should be sent over REST")
+						assert.EqualValues(t, 1, spotPrivateCancels.Load(), "one cancel should be sent over the spot private route")
+						assert.Equal(t, map[string]string{"7123": "CANCELED"}, result.Status, "the websocket cancel's result should be returned")
+						return
+					}
+					assert.EqualValues(t, 1, restCancels.Load(), "one cancel should be sent over REST")
+					assert.Zero(t, spotPrivateCancels.Load(), "no cancel should be sent over the websocket")
+					assert.Equal(t, map[string]string{"7124": "PENDING_CANCEL"}, result.Status, "the REST cancel's result should be returned")
+				})
+			}
+		}
 	}
-	arg.Type = order.Stop
-	result, err := e.CancelAllOrders(generateContext(t), arg)
-	require.NoError(t, err)
-	assert.NotNil(t, result)
 
-	arg.Type = order.Limit
-	result, err = e.CancelAllOrders(generateContext(t), arg)
-	require.NoError(t, err)
-	assert.NotNil(t, result)
+	t.Run("mock or live API", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+			testexch.SetupWebsocket(t, e)
+		}
+		arg := &order.Cancel{
+			OrderID:   "1",
+			AccountID: "1",
+			Pair:      spotTradablePair,
+			AssetType: asset.Spot,
+		}
+		arg.Type = order.Stop
+		result, err := e.CancelAllOrders(generateContext(t), arg)
+		require.NoError(t, err)
+		assert.NotNil(t, result)
 
-	arg.AssetType = asset.Futures
-	arg.Pair = futuresTradablePair
-	result, err = e.CancelAllOrders(generateContext(t), arg)
-	require.NoError(t, err)
-	assert.NotNil(t, result)
+		arg.Type = order.Limit
+		result, err = e.CancelAllOrders(generateContext(t), arg)
+		require.NoError(t, err)
+		assert.NotNil(t, result)
 
-	arg.Type = order.StopLimit
-	result, err = e.CancelAllOrders(generateContext(t), arg)
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
+		arg.AssetType = asset.Futures
+		arg.Pair = futuresTradablePair
+		result, err = e.CancelAllOrders(generateContext(t), arg)
+		require.NoError(t, err)
+		assert.NotNil(t, result)
+
+		arg.Type = order.StopLimit
+		result, err = e.CancelAllOrders(generateContext(t), arg)
+		assert.NoError(t, err)
+		assert.NotNil(t, result)
+	})
 }
 
 func TestModifyOrder(t *testing.T) {

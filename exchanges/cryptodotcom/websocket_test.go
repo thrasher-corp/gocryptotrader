@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -1724,6 +1725,20 @@ func TestWebsocketResponseErr(t *testing.T) {
 	}
 }
 
+func TestWebsocketConnectionSetups(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	setups, err := ex.websocketConnectionSetups(ex.Config)
+	require.NoError(t, err, "websocketConnectionSetups must resolve the endpoints")
+	require.Len(t, setups, 3, "every route must have a setup")
+	for _, setup := range setups {
+		t.Run(fmt.Sprint(setup.MessageFilter), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, 30*time.Second, setup.PeerHeartbeatInterval, "the manager should detect a silent socket from missed server heartbeats")
+		})
+	}
+}
+
 func TestSetupWebsocket(t *testing.T) {
 	t.Parallel()
 	// setUpAgain returns a function setting an exchange's websocket up afresh, its connections pointed at venue in mock
@@ -1738,6 +1753,29 @@ func TestSetupWebsocket(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("shared spot and margin book", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock enables BTC_USD for both spot and margin")
+		}
+		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				venue := newMarketDataVenue(t)
+				subs := recordedBookChannelSubscription()
+				subs[0].Asset = a
+				ex, err := newMarketDataTestExchange(t, venue, subs)
+				require.NoError(t, err, "Connect must subscribe to the shared book")
+				requireBooksAt(t, ex, spotBTCUSD, recordedBookUpdateID)
+				for _, covered := range []asset.Item{asset.Spot, asset.Margin} {
+					assert.Truef(t, ex.Websocket.IsOrderbookConnected(spotBTCUSD, covered), "the shared feed should cover %s", covered)
+				}
+				assert.False(t, ex.Websocket.IsOrderbookConnected(spotBTCUSD, asset.Futures), "the shared feed should exclude derivatives")
+				assert.False(t, ex.Websocket.IsOrderbookConnected(spotBTCUSDT, a), "the shared feed should exclude other pairs")
+			})
+		}
+	})
 
 	t.Run("market data connections", func(t *testing.T) {
 		t.Parallel()
@@ -1895,9 +1933,9 @@ func TestSetupWebsocket(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			// The manager sets up no connection without a channel to alert it to traffic on its connections
-			ex.Websocket.TrafficAlert = nil
-			assert.ErrorContains(t, ex.setupWebsocket(ex.Config), "traffic alert is nil", "setupWebsocket should report a connection the manager refuses")
+			// The manager needs a shared channel for reader errors even when traffic is monitored per socket.
+			ex.Websocket.ReadMessageErrors = nil
+			assert.ErrorContains(t, ex.setupWebsocket(ex.Config), "read message errors is nil", "setupWebsocket should report a connection the manager refuses")
 			urls, err := ex.Websocket.GetConfiguredWebsocketURLs()
 			require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 			assert.Empty(t, urls, "setupWebsocket should stop at the first connection the manager refuses")
