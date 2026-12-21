@@ -903,14 +903,14 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			ws.SetCanUseAuthenticatedEndpoints(false)
 			ws.trafficTimeout = time.Minute
 			// Subscriptions of its own, as subscribing changes their state
-			publicSubs := subscription.List{{Channel: "public"}}
+			publicSubs := subscription.List{{Channel: "public", QualifiedChannel: "public"}}
 			ws.connectionManager = []*websocket{
 				{setup: &ConnectionSetup{
 					URL:               mockURL,
 					MessageFilter:     "authenticated",
 					AuthenticatedOnly: true,
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+						return subscription.List{{Channel: "authenticated", QualifiedChannel: "authenticated", Authenticated: true}}, nil
 					},
 					Connector: func(ctx context.Context, conn Connection) error {
 						authenticatedDials.Add(1)
@@ -934,7 +934,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			}
 			require.NoError(t, ws.Connect(t.Context()), "Connect must skip an authenticated only connection without authentication")
 			assert.Equal(t, int32(1), publicSubscribes.Load(), "Connect should subscribe the public connection registered after an authenticated only one")
-			publicSubs = subscription.List{publicSubs[0], {Channel: "another"}}
+			publicSubs = subscription.List{publicSubs[0], {Channel: "another", QualifiedChannel: "another"}}
 			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error without authentication")
 			assert.Equal(t, int32(2), publicSubscribes.Load(), "FlushChannels should subscribe the public connection registered after an authenticated only one")
 			assert.Zero(t, authenticatedDials.Load(), "the authenticated only connection should not be dialled")
@@ -962,7 +962,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 					MessageFilter:     "authenticated",
 					AuthenticatedOnly: true,
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+						return subscription.List{{Channel: "authenticated", QualifiedChannel: "authenticated", Authenticated: true}}, nil
 					},
 					Connector: func(ctx context.Context, conn Connection) error {
 						authenticatedDials.Add(1)
@@ -1369,9 +1369,11 @@ func TestConnectReleasesConnectionWhenConnectorFails(t *testing.T) {
 		loaded := make(chan struct{})
 		markLoaded := sync.OnceFunc(func() { close(loaded) })
 		require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
-			URL:                   wsURL,
-			Connector:             func(ctx context.Context, c Connection) error { return c.Dial(ctx, dialer, nil, nil) },
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "book"}}, nil },
+			URL:       wsURL,
+			Connector: func(ctx context.Context, c Connection) error { return c.Dial(ctx, dialer, nil, nil) },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "book", QualifiedChannel: "book"}}, nil
+			},
 			Subscriber: func(ctx context.Context, c Connection, subs subscription.List) error {
 				// The echo reaches the reader, whose handler loads a book before the next connection fails
 				if err := c.SendJSONMessage(ctx, request.Unset, map[string]string{"load": "book"}); err != nil {
