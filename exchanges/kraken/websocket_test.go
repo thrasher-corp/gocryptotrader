@@ -70,9 +70,7 @@ func fixtureLines(tb testing.TB, path string) [][]byte {
 
 // useTestCredentials gives an exchange placeholder credentials, for tests that need credentials without sending them
 func useTestCredentials(ex *Exchange) {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: testSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: testSecret})
 }
 
 // newMockWebsocketURL starts an in-memory websocket server answering each message with mock, returning its URL. The
@@ -614,6 +612,117 @@ func TestGenerateSubscriptions(t *testing.T) {
 	})
 }
 
+func TestGeneratePublicSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("public spot subscriptions alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllOrdersChannel, Levels: 10},
+			{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel},
+		}
+		subs, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		testsubs.EqualLists(t, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}}}, subs)
+		for _, s := range subs {
+			assert.Truef(t, s.Enabled, "generatePublicSubscriptions should keep %s enabled", s)
+		}
+	})
+	t.Run("candles and an order book at any interval and depth", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.FiveMin},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 25},
+		}
+		subs, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		testsubs.EqualLists(t, subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Interval: kline.FiveMin, Pairs: currency.Pairs{wsTestPair}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Levels: 25, Pairs: currency.Pairs{wsTestPair}},
+		}, subs)
+		for _, s := range subs {
+			assert.Truef(t, s.Enabled, "generatePublicSubscriptions should keep %s enabled", s)
+		}
+	})
+	t.Run("candles at each interval over an hour", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{}
+		intervals := []kline.Interval{kline.FourHour, kline.OneDay, kline.OneWeek, kline.FifteenDay}
+		exp := make(subscription.List, 0, len(intervals))
+		for _, i := range intervals {
+			ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: i})
+			exp = append(exp, &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Interval: i, Pairs: currency.Pairs{wsTestPair}})
+		}
+		subs, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		testsubs.EqualLists(t, exp, subs)
+	})
+	t.Run("a public feed of no asset beside a ticker of two pairs", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Channel: wsChannelInstrument},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{wsTestPair, wsTestDOGEPair}},
+		}
+		subs, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		testsubs.EqualLists(t, subscription.List{
+			{Enabled: true, Channel: wsChannelInstrument, QualifiedChannel: wsChannelInstrument},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestDOGEPair}},
+		}, subs)
+	})
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+	}{
+		{"a level 3 order book", &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.AllOrdersChannel, Levels: 10}},
+		{"a level 3 order book named by its channel", &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: wsChannelLevel3, Levels: 10}},
+		{"a futures feed without products", &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.HeartbeatChannel}},
+		{"a futures feed qualified when configured, without products", &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.HeartbeatChannel, QualifiedChannel: wsFuturesFeedHeartbeat}},
+		{"a futures feed of products", &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel}},
+		{"an account feed", &subscription.Subscription{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true}},
+		{"a balances feed", &subscription.Subscription{Enabled: true, Channel: subscription.MyWalletChannel, Authenticated: true}},
+	} {
+		t.Run(tc.name+" left to another connection", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			useTestCredentials(ex)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, tc.sub}
+			subs, err := ex.generatePublicSubscriptions(t.Context())
+			require.NoError(t, err, "generatePublicSubscriptions must not error")
+			testsubs.EqualLists(t, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}}}, subs)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		subs subscription.List
+		err  error
+	}{
+		{"an order book 7 deep", subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 7}}, errInvalidDepth},
+		{"ten minute candles", subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TenMin}}, kline.ErrUnsupportedInterval},
+		{"order books of a pair at two depths", subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 10}, {Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 25}}, subscription.ErrExclusiveSubscription},
+		{"futures candles", subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel}}, errFuturesUnsupportedFeed},
+		{"a futures order book 10 deep", subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 10}}, errFuturesOrderbookLevels},
+	} {
+		t.Run(tc.name+" failing validation", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Features.Subscriptions = tc.subs
+			subs, err := ex.generatePublicSubscriptions(t.Context())
+			assert.ErrorIs(t, err, tc.err, "generatePublicSubscriptions should return the error generating the subscriptions")
+			assert.Nil(t, subs, "generatePublicSubscriptions should return no subscriptions with an error")
+		})
+	}
+}
+
 func TestDefaultSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
@@ -821,7 +930,7 @@ func TestGroupSubscriptions(t *testing.T) {
 	assert.Equal(t, exp, got, "groupSubscriptions should group only subscriptions that differ by pair, keeping their order")
 }
 
-func TestSubscribe(t *testing.T) {
+func TestSubscribeForConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("a rejected subscription", func(t *testing.T) {
 		t.Parallel()
@@ -835,6 +944,7 @@ func TestSubscribe(t *testing.T) {
 		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD","DOGE/USD"],"depth":10}}`}, server.takeRequests())
 		assert.NotNil(t, ex.Websocket.GetSubscription(accepted), "the accepted subscription should be stored")
 		assert.Nil(t, ex.Websocket.GetSubscription(rejected), "the rejected subscription should not be stored")
+		assert.NotEqual(t, subscription.SubscribedState, rejected.State(), "the rejected subscription should not be marked subscribed")
 		_, ok := ex.bookDepth(wsTestPair)
 		assert.True(t, ok, "the accepted subscription's order book depth should be recorded")
 		_, ok = ex.bookDepth(wsTestDOGEPair)
@@ -862,23 +972,41 @@ func TestSubscribe(t *testing.T) {
 	})
 	t.Run("a failed token request", func(t *testing.T) {
 		t.Parallel()
-		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, err := w.Write([]byte(`{"error":["EAPI:Invalid key"]}`))
-			assert.NoError(t, err, "Write should not error")
-		})
-		seedTestAssetNames(ex)
 		server := new(mockSubscriptionServer)
-		ex.Features.Subscriptions = subscription.List{}
-		useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPrivateConnection)
-		ex.Websocket.SetSubscriptionsNotRequired()
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		conn, err := ex.Websocket.GetConnection(wsPrivateConnection)
-		require.NoError(t, err, "GetConnection must not error")
+		ex, conn := newTokenlessPrivateSubscriptionTestExchange(t, server)
 		s := &subscription.Subscription{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}
-		err = ex.subscribeForConnection(t.Context(), conn, subscription.List{s})
+		err := ex.subscribeForConnection(t.Context(), conn, subscription.List{s})
 		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a token request failing should fail the subscription")
 		assert.Empty(t, server.takeRequests(), "no subscription should be sent without a token")
 	})
+	t.Run("a cancelled request", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+		assert.ErrorIs(t, newTestExchange(t).subscribeForConnection(ctx, new(immediateSubscriptionConnection), subscription.List{s}), context.Canceled, "subscribeForConnection should return the request's cancellation")
+	})
+	for _, tc := range []struct {
+		name    string
+		conn    websocket.Connection
+		expired bool
+		err     error
+	}{
+		{"a request Kraken does not answer in time", new(timedOutConnection), false, websocket.ErrSignatureTimeout},
+		{"a request whose deadline has passed", new(immediateSubscriptionConnection), true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if tc.expired {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+			assert.ErrorIsf(t, newTestExchange(t).subscribeForConnection(ctx, tc.conn, subscription.List{s}), tc.err, "subscribeForConnection should return the error of %s", tc.name)
+		})
+	}
 	t.Run("a level 3 order book", func(t *testing.T) {
 		t.Parallel()
 		server := new(mockSubscriptionServer)
@@ -927,6 +1055,124 @@ func TestSubscribe(t *testing.T) {
 		ex.level3BooksMu.Lock()
 		assert.Empty(t, ex.level3Books, "unsubscribing should forget the level 3 order book")
 		ex.level3BooksMu.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name          string
+		rejectedFirst bool
+	}{
+		{"a rejection kept beside a later request's success", true},
+		{"a rejection kept after an earlier request's success", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &mockSubscriptionServer{rejected: map[string]string{"DOGE/USD": "Currency pair not supported DOGE/USD"}}
+			ex, conn := newSubscriptionTestExchange(t, server)
+			rejected := &subscription.Subscription{Channel: subscription.AllTradesChannel, QualifiedChannel: wsChannelTrade, Asset: asset.Spot, Pairs: currency.Pairs{wsTestDOGEPair}}
+			accepted := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+			subs := subscription.List{rejected, accepted}
+			if !tc.rejectedFirst {
+				subs = subscription.List{accepted, rejected}
+			}
+			err := ex.subscribeForConnection(t.Context(), conn, subs)
+			require.ErrorIs(t, err, errAPIResponse, "a rejection must error whatever another request's reply")
+			assert.ErrorContains(t, err, "Currency pair not supported DOGE/USD", "the error should carry Kraken's reason")
+			assertRequests(t, []string{
+				`{"method":"subscribe","params":{"channel":"trade","symbol":["DOGE/USD"]}}`,
+				`{"method":"subscribe","params":{"channel":"ticker","symbol":["BTC/USD"]}}`,
+			}, server.takeRequests())
+			assert.Nil(t, ex.Websocket.GetSubscription(rejected), "the rejected subscription should not be stored")
+			assert.NotNil(t, ex.Websocket.GetSubscription(accepted), "the accepted subscription should be stored")
+		})
+	}
+	t.Run("five minute candles", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Asset: asset.Spot, Interval: kline.FiveMin, Pairs: currency.Pairs{wsTestPair}}
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{s}), "subscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":5}}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "the subscription should be stored")
+	})
+	t.Run("the balances channel", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newPrivateSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: subscription.MyWalletChannel, QualifiedChannel: wsChannelBalances, Authenticated: true}
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{s}), "subscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"balances","token":"` + wsTestToken + `"}}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "the subscription should be stored")
+	})
+	t.Run("the executions channel for trades alone", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newPrivateSubscriptionTestExchange(t, server)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.MyTradesChannel, Authenticated: true}}
+		subs, err := ex.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		require.Len(t, subs, 1, "generatePrivateSubscriptions must generate the executions subscription")
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subs), "subscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"executions","snap_orders":false,"snap_trades":true,"token":"` + wsTestToken + `"}}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(subs[0]), "the subscription should be stored")
+	})
+	t.Run("the instrument channel", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: wsChannelInstrument, QualifiedChannel: wsChannelInstrument}
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{s}), "subscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"instrument"}}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "the subscription should be stored")
+	})
+	t.Run("candles at each interval over an hour", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		intervals := []kline.Interval{kline.FourHour, kline.OneDay, kline.OneWeek, kline.FifteenDay}
+		subs := make(subscription.List, 0, len(intervals))
+		for _, i := range intervals {
+			subs = append(subs, &subscription.Subscription{Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Asset: asset.Spot, Interval: i, Pairs: currency.Pairs{wsTestPair}})
+		}
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subs), "subscribeForConnection must not error")
+		assertRequests(t, []string{
+			`{"method":"subscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":240}}`,
+			`{"method":"subscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":1440}}`,
+			`{"method":"subscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":10080}}`,
+			`{"method":"subscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":21600}}`,
+		}, server.takeRequests())
+		for _, s := range subs {
+			assert.NotNilf(t, ex.Websocket.GetSubscription(s), "the subscription to %s candles should be stored", s.Interval)
+		}
+	})
+	t.Run("more tickers than a request holds", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		pairs, err := ex.GetAvailablePairs(asset.Spot)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		require.Greater(t, len(pairs), wsSubscriptionRequestLimit, "the test exchange must hold more spot pairs than a request holds")
+		subs := make(subscription.List, wsSubscriptionRequestLimit+1)
+		symbols := make([]string, len(subs))
+		for i := range subs {
+			subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{pairs[i]}}
+			symbols[i] = ex.displaySymbol(pairs[i])
+		}
+		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subs), "subscribeForConnection must not error")
+		requests := server.takeRequests()
+		requested := make([][]string, 0, len(requests))
+		for _, r := range requests {
+			var req struct {
+				Method string               `json:"method"`
+				Params wsSubscriptionParams `json:"params"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
+			assert.Equal(t, wsMethodSubscribe, req.Method, "subscribeForConnection should send subscribe requests")
+			requested = append(requested, req.Params.Symbols)
+		}
+		assert.Equal(t, [][]string{symbols[:wsSubscriptionRequestLimit], symbols[wsSubscriptionRequestLimit:]}, requested, "subscribeForConnection should request the tickers a request cannot hold in another")
+		for _, s := range subs {
+			assert.NotNilf(t, ex.Websocket.GetSubscription(s), "the %s ticker subscription should be stored", s.Pairs)
+		}
 	})
 
 	// Live tests connect to Kraken from here, so the subtests above, served locally, are registered first to run even
@@ -1006,7 +1252,40 @@ func newSubscriptionTestExchange(t *testing.T, server *mockSubscriptionServer) (
 	return ex, conn
 }
 
-func TestUnsubscribe(t *testing.T) {
+// newPrivateSubscriptionTestExchange returns an exchange whose private connection, connected without subscriptions, is
+// served by server, with websocket tokens served over REST
+func newPrivateSubscriptionTestExchange(t *testing.T, server *mockSubscriptionServer) (*Exchange, websocket.Connection) {
+	t.Helper()
+	ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+	seedTestAssetNames(ex)
+	ex.Features.Subscriptions = subscription.List{}
+	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPrivateConnection)
+	ex.Websocket.SetSubscriptionsNotRequired()
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(wsPrivateConnection)
+	require.NoError(t, err, "GetConnection must not error")
+	return ex, conn
+}
+
+// newTokenlessPrivateSubscriptionTestExchange returns an exchange whose private connection, connected without
+// subscriptions, is served by server, with every websocket token request refused over REST
+func newTokenlessPrivateSubscriptionTestExchange(t *testing.T, server *mockSubscriptionServer) (*Exchange, websocket.Connection) {
+	t.Helper()
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte(`{"error":["EAPI:Invalid key"]}`))
+		assert.NoError(t, err, "Write should not error")
+	})
+	seedTestAssetNames(ex)
+	ex.Features.Subscriptions = subscription.List{}
+	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPrivateConnection)
+	ex.Websocket.SetSubscriptionsNotRequired()
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(wsPrivateConnection)
+	require.NoError(t, err, "GetConnection must not error")
+	return ex, conn
+}
+
+func TestUnsubscribeForConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("a rejected unsubscription", func(t *testing.T) {
 		t.Parallel()
@@ -1018,6 +1297,266 @@ func TestUnsubscribe(t *testing.T) {
 		err := ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s})
 		assert.ErrorIs(t, err, errAPIResponse, "a rejected unsubscription should error")
 		assert.NotNil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken did not unsubscribe should be kept")
+		assert.Equal(t, subscription.SubscribedState, s.State(), "a subscription Kraken did not unsubscribe should stay subscribed")
+	})
+	t.Run("an unsubscription without a reply", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newSubscriptionTestExchange(t, &mockSubscriptionServer{repeated: true})
+		first := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+		second := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestDOGEPair}}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, first, second), "AddSuccessfulSubscriptions must not error")
+		err := ex.unsubscribeForConnection(t.Context(), conn, subscription.List{first, second})
+		assert.ErrorIs(t, err, errSubscriptionResponseMissing, "an unsubscription without a reply should error")
+		assert.Nil(t, ex.Websocket.GetSubscription(first), "the acknowledged unsubscription should be removed")
+		assert.NotNil(t, ex.Websocket.GetSubscription(second), "a subscription no reply confirmed should be kept")
+	})
+	t.Run("an order book Kraken unsubscribes", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		ex.setBookDepth(wsTestPair, 10)
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`}, server.takeRequests())
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken unsubscribed should be removed")
+		_, ok := ex.bookDepth(wsTestPair)
+		assert.False(t, ok, "unsubscribing an order book should forget its depth")
+	})
+	for _, tc := range []struct {
+		name      string
+		heldFirst bool
+	}{
+		{"a refusal among confirmed unsubscriptions", true},
+		{"a refusal after a confirmed unsubscription", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &mockSubscriptionServer{rejected: map[string]string{"DOGE/USD": "Subscription Not Found"}}
+			ex, conn := newSubscriptionTestExchange(t, server)
+			held := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestDOGEPair}}
+			gone := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+			subs := subscription.List{held, gone}
+			if !tc.heldFirst {
+				subs = subscription.List{gone, held}
+			}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+			ex.setBookDepth(wsTestDOGEPair, 10)
+			err := ex.unsubscribeForConnection(t.Context(), conn, subs)
+			require.ErrorIs(t, err, errAPIResponse, "a refused unsubscription must error whatever another request's reply")
+			assert.ErrorContains(t, err, "Subscription Not Found", "the error should carry Kraken's reason")
+			assertRequests(t, []string{
+				`{"method":"unsubscribe","params":{"channel":"book","symbol":["DOGE/USD"],"depth":10}}`,
+				`{"method":"unsubscribe","params":{"channel":"ticker","symbol":["BTC/USD"]}}`,
+			}, server.takeRequests())
+			assert.NotNil(t, ex.Websocket.GetSubscription(held), "a subscription Kraken did not unsubscribe should be kept")
+			assert.Nil(t, ex.Websocket.GetSubscription(gone), "a subscription Kraken unsubscribed should be removed")
+			depth, ok := ex.bookDepth(wsTestDOGEPair)
+			assert.True(t, ok, "the depth of an order book Kraken did not unsubscribe should be kept")
+			assert.Equal(t, 10, depth, "the depth kept should be the one subscribed")
+		})
+	}
+	t.Run("tickers of two pairs Kraken unsubscribes", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		subs := subscription.List{
+			{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}},
+			{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestDOGEPair}},
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subs), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"ticker","symbol":["BTC/USD","DOGE/USD"]}}`}, server.takeRequests())
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "unsubscribeForConnection should remove every subscription Kraken unsubscribed")
+	})
+	t.Run("a reply for a symbol not requested", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newSubscriptionTestExchange(t, &mockSubscriptionServer{unexpected: true})
+		s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), errUnexpectedSubscriptionReply, "a reply for a symbol not requested should error")
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "a subscription no reply confirmed should be kept")
+	})
+	t.Run("a failed token request", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newTokenlessPrivateSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), request.ErrAuthRequestFailed, "a token request failing should fail the unsubscription")
+		assert.Empty(t, server.takeRequests(), "no unsubscription should be sent without a token")
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "a subscription whose unsubscription was not sent should be kept")
+	})
+	t.Run("a cancelled request", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+		assert.ErrorIs(t, newTestExchange(t).unsubscribeForConnection(ctx, new(immediateSubscriptionConnection), subscription.List{s}), context.Canceled, "unsubscribeForConnection should return the request's cancellation")
+	})
+	for _, tc := range []struct {
+		name    string
+		conn    websocket.Connection
+		expired bool
+		err     error
+	}{
+		{"a request Kraken does not answer in time", new(timedOutConnection), false, websocket.ErrSignatureTimeout},
+		{"a request whose deadline has passed", new(immediateSubscriptionConnection), true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if tc.expired {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+			assert.ErrorIsf(t, newTestExchange(t).unsubscribeForConnection(ctx, tc.conn, subscription.List{s}), tc.err, "unsubscribeForConnection should return the error of %s", tc.name)
+		})
+	}
+	t.Run("five minute candles", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Asset: asset.Spot, Interval: kline.FiveMin, Pairs: currency.Pairs{wsTestPair}}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":5}}`}, server.takeRequests())
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken unsubscribed should be removed")
+	})
+	t.Run("candles at each interval over an hour", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		intervals := []kline.Interval{kline.FourHour, kline.OneDay, kline.OneWeek, kline.FifteenDay}
+		subs := make(subscription.List, 0, len(intervals))
+		for _, i := range intervals {
+			subs = append(subs, &subscription.Subscription{Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Asset: asset.Spot, Interval: i, Pairs: currency.Pairs{wsTestPair}})
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subs), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{
+			`{"method":"unsubscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":240}}`,
+			`{"method":"unsubscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":1440}}`,
+			`{"method":"unsubscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":10080}}`,
+			`{"method":"unsubscribe","params":{"channel":"ohlc","symbol":["BTC/USD"],"interval":21600}}`,
+		}, server.takeRequests())
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "unsubscribeForConnection should remove every subscription Kraken unsubscribed")
+	})
+	t.Run("the instrument channel", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		s := &subscription.Subscription{Channel: wsChannelInstrument, QualifiedChannel: wsChannelInstrument}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"instrument"}}`}, server.takeRequests())
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken unsubscribed should be removed")
+	})
+	t.Run("more tickers than a request holds", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockSubscriptionServer)
+		ex, conn := newSubscriptionTestExchange(t, server)
+		pairs, err := ex.GetAvailablePairs(asset.Spot)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		require.Greater(t, len(pairs), wsSubscriptionRequestLimit, "the test exchange must hold more spot pairs than a request holds")
+		subs := make(subscription.List, wsSubscriptionRequestLimit+1)
+		symbols := make([]string, len(subs))
+		for i := range subs {
+			subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{pairs[i]}}
+			symbols[i] = ex.displaySymbol(pairs[i])
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subs), "unsubscribeForConnection must not error")
+		requests := server.takeRequests()
+		requested := make([][]string, 0, len(requests))
+		for _, r := range requests {
+			var req struct {
+				Method string               `json:"method"`
+				Params wsSubscriptionParams `json:"params"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
+			assert.Equal(t, wsMethodUnsubscribe, req.Method, "unsubscribeForConnection should send unsubscribe requests")
+			requested = append(requested, req.Params.Symbols)
+		}
+		assert.Equal(t, [][]string{symbols[:wsSubscriptionRequestLimit], symbols[wsSubscriptionRequestLimit:]}, requested, "unsubscribeForConnection should request the tickers a request cannot hold in another")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "unsubscribeForConnection should remove every subscription Kraken unsubscribed")
+	})
+	for _, s := range []*subscription.Subscription{
+		{Channel: subscription.MyWalletChannel, QualifiedChannel: wsChannelBalances, Authenticated: true},
+		{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true},
+	} {
+		t.Run("the "+s.QualifiedChannel+" channel", func(t *testing.T) {
+			t.Parallel()
+			server := new(mockSubscriptionServer)
+			ex, conn := newPrivateSubscriptionTestExchange(t, server)
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+			require.NoErrorf(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), "unsubscribeForConnection must not error for the %s channel", s.QualifiedChannel)
+			assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"` + s.QualifiedChannel + `","token":"` + wsTestToken + `"}}`}, server.takeRequests())
+			assert.Nilf(t, ex.Websocket.GetSubscription(s), "the %s subscription Kraken unsubscribed should be removed", s.QualifiedChannel)
+		})
+	}
+	t.Run("a level 3 order book on its own connection beside the private connection", func(t *testing.T) {
+		t.Parallel()
+		level3Server, privateServer := new(mockSubscriptionServer), new(mockSubscriptionServer)
+		ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+		seedTestAssetNames(ex)
+		for u, server := range map[exchange.URL]*mockSubscriptionServer{exchange.WebsocketPrivate: level3Server, exchange.WebsocketSpotSupplementary: privateServer} {
+			require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), newMockWebsocketURL(t, server.handle)), "SetRunningURL must not error for %s", u)
+		}
+		ex.Features.Subscriptions = subscription.List{}
+		useTestWebsocket(t, ex, "", wsPrivateConnection, wsLevel3Connection)
+		ex.Websocket.SetSubscriptionsNotRequired()
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		conn, err := ex.Websocket.GetConnection(wsLevel3Connection)
+		require.NoError(t, err, "GetConnection must not error for the level 3 connection")
+		_, err = ex.Websocket.GetConnection(wsPrivateConnection)
+		require.NoError(t, err, "GetConnection must not error for the private connection")
+		s := &subscription.Subscription{Channel: subscription.AllOrdersChannel, QualifiedChannel: wsChannelLevel3, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		ex.setBookDepth(wsTestPair, 10)
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subscription.List{s}), "unsubscribeForConnection must not error")
+		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"level3","symbol":["BTC/USD"],"depth":10,"token":"` + wsTestToken + `"}}`}, level3Server.takeRequests())
+		assert.Empty(t, privateServer.takeRequests(), "unsubscribeForConnection should send nothing on the private connection")
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken unsubscribed should be removed")
+		_, ok := ex.bookDepth(wsTestPair)
+		assert.False(t, ok, "unsubscribing a level 3 order book should forget its depth")
+	})
+	t.Run("subscriptions made on connecting", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		seedTestAssetNames(ex)
+		server := new(mockSubscriptionServer)
+		var url string
+		if mockTests {
+			url = newMockWebsocketURL(t, server.handle)
+		}
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 10},
+		}
+		useTestWebsocket(t, ex, url, wsPublicConnection)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must subscribe without error")
+		conn, err := ex.Websocket.GetConnection(wsPublicConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		subs := ex.Websocket.GetSubscriptions()
+		testsubs.EqualLists(t, subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Levels: 10, Pairs: currency.Pairs{wsTestPair}},
+		}, subs.Clone())
+		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subs), "unsubscribeForConnection must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "unsubscribeForConnection should remove every subscription Kraken unsubscribed")
+		_, ok := ex.bookDepth(wsTestPair)
+		assert.False(t, ok, "unsubscribeForConnection should forget the order book's depth")
+		if mockTests {
+			assertRequests(t, []string{
+				`{"method":"subscribe","params":{"channel":"ticker","symbol":["BTC/USD"]}}`,
+				`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
+				`{"method":"unsubscribe","params":{"channel":"ticker","symbol":["BTC/USD"]}}`,
+				`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
+			}, server.takeRequests())
+		}
 	})
 }
 
@@ -1347,6 +1886,44 @@ func relayed(ex *Exchange) []any {
 
 func bookLevel(price float64, strPrice string, amount float64, strAmount string) orderbook.Level {
 	return orderbook.Level{Price: price, StrPrice: strPrice, Amount: amount, StrAmount: strAmount}
+}
+
+func TestWebsocketBookLevels(t *testing.T) {
+	t.Parallel()
+	deepLevels, deepExp := make([][2]string, 1000), make(orderbook.Levels, 1000)
+	for i := range deepLevels {
+		price := strconv.Itoa(2000-i) + ".0"
+		deepLevels[i] = [2]string{price, "0.5"}
+		deepExp[i] = bookLevel(float64(2000-i), price, 0.5, "0.5")
+	}
+	for _, tc := range []struct {
+		name string
+		// levels holds each level's price and quantity as Kraken sends them
+		levels [][2]string
+		exp    orderbook.Levels
+	}{
+		{name: "no levels", exp: orderbook.Levels{}},
+		{name: "the digits Kraken sent kept", levels: [][2]string{{"43000.50000", "0.05000000"}}, exp: orderbook.Levels{bookLevel(43000.5, "43000.50000", 0.05, "0.05000000")}},
+		{name: "a level priced 0 left out", levels: [][2]string{{"101.0", "1"}, {"0.00000", "2"}, {"99.5", "3"}}, exp: orderbook.Levels{bookLevel(101, "101.0", 1, "1"), bookLevel(99.5, "99.5", 3, "3")}},
+		{name: "a level without a quantity kept", levels: [][2]string{{"100.1", "0.00000000"}}, exp: orderbook.Levels{bookLevel(100.1, "100.1", 0, "0.00000000")}},
+		{name: "a level priced 0 left out without a quantity", levels: [][2]string{{"101.0", "1"}, {"0.00000", "0.00000000"}}, exp: orderbook.Levels{bookLevel(101, "101.0", 1, "1")}},
+		{name: "levels at one price kept in order", levels: [][2]string{{"0.2101", "1200"}, {"0.2101", "0"}}, exp: orderbook.Levels{bookLevel(0.2101, "0.2101", 1200, "1200"), bookLevel(0.2101, "0.2101", 0, "0")}},
+		{name: "a price below a cent kept", levels: [][2]string{{"0.00001234", "1500000"}}, exp: orderbook.Levels{bookLevel(0.00001234, "0.00001234", 1500000, "1500000")}},
+		{name: "the 1000 levels of the deepest book kept", levels: deepLevels, exp: deepExp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels := make([]WebsocketBookLevel, len(tc.levels))
+			for i, l := range tc.levels {
+				price, err := types.NewPreciseNumberFromString(l[0])
+				require.NoErrorf(t, err, "NewPreciseNumberFromString must not error for %s", l[0])
+				qty, err := types.NewPreciseNumberFromString(l[1])
+				require.NoErrorf(t, err, "NewPreciseNumberFromString must not error for %s", l[1])
+				levels[i] = WebsocketBookLevel{Price: price, Quantity: qty}
+			}
+			assert.Equal(t, tc.exp, wsBookLevels(levels), "wsBookLevels should convert the levels in order, keeping the digits Kraken sent and leaving out those priced 0")
+		})
+	}
 }
 
 func TestWebsocketHandleData(t *testing.T) {
@@ -2761,6 +3338,92 @@ func TestFailSubGroup(t *testing.T) {
 	assert.ErrorIs(t, err, errSubscriptionResponseMissing, "failSubGroup should return the failure")
 	_, ok = ex.bookDepth(wsTestPair)
 	assert.False(t, ok, "failSubGroup should forget the depth a failed subscription recorded")
+}
+
+func TestSetBookDepth(t *testing.T) {
+	t.Parallel()
+	xbtUSD := key.PairAsset{Base: wsTestPair.Base.Item, Quote: wsTestPair.Quote.Item, Asset: asset.Spot}
+	xdgUSD := key.PairAsset{Base: wsTestDOGEPair.Base.Item, Quote: wsTestDOGEPair.Quote.Item, Asset: asset.Spot}
+	t.Run("the first depth recorded", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 10)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 10}, ex.bookDepths, "setBookDepth should record a depth under the pair's spot key")
+	})
+	t.Run("a pair's depth replaced whatever the pair's format", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 10)
+		ex.setBookDepth(currency.NewPairWithDelimiter("xbt", "usd", "/"), 100)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 100}, ex.bookDepths, "setBookDepth should replace the depth recorded for a pair, whatever its format")
+	})
+	t.Run("each pair's depth kept", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 10)
+		ex.setBookDepth(wsTestDOGEPair, 25)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 10, xdgUSD: 25}, ex.bookDepths, "setBookDepth should keep each pair's depth")
+	})
+	t.Run("each quote currency's depth kept", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 10)
+		ex.setBookDepth(currency.NewPairWithDelimiter("XBT", "EUR", "_"), 100)
+		xbtEUR := key.PairAsset{Base: currency.XBT.Item, Quote: currency.EUR.Item, Asset: asset.Spot}
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 10, xbtEUR: 100}, ex.bookDepths, "setBookDepth should keep the depth of each pair of a base currency")
+	})
+	t.Run("the other pairs' depths kept when a pair's depth changes", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 10)
+		ex.setBookDepth(wsTestDOGEPair, 25)
+		ex.setBookDepth(wsTestPair, 100)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 100, xdgUSD: 25}, ex.bookDepths, "setBookDepth should keep the other pairs' depths when a pair's depth changes")
+	})
+	t.Run("a depth of 500 recorded", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 500)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 500}, ex.bookDepths, "setBookDepth should record a depth of 500 as given")
+	})
+	t.Run("a depth of 0 recorded", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.setBookDepth(wsTestPair, 0)
+		assert.Equal(t, map[key.PairAsset]int{xbtUSD: 0}, ex.bookDepths, "setBookDepth should record a depth of 0, as an order book subscribed through the manager without one has, for its subscription to be found by that depth")
+	})
+}
+
+func TestBookDepth(t *testing.T) {
+	t.Parallel()
+	xbtUSD := key.PairAsset{Base: wsTestPair.Base.Item, Quote: wsTestPair.Quote.Item, Asset: asset.Spot}
+	xbtEUR := key.PairAsset{Base: currency.XBT.Item, Quote: currency.EUR.Item, Asset: asset.Spot}
+	for _, tc := range []struct {
+		name   string
+		depths map[key.PairAsset]int
+		pair   currency.Pair
+		depth  int
+		ok     bool
+	}{
+		{name: "nothing recorded", pair: wsTestPair},
+		{name: "a recorded depth", depths: map[key.PairAsset]int{xbtUSD: 100}, pair: wsTestPair, depth: 100, ok: true},
+		{name: "a recorded depth whatever the pair's format", depths: map[key.PairAsset]int{xbtUSD: 100}, pair: currency.NewPairWithDelimiter("xbt", "usd", "/"), depth: 100, ok: true},
+		{name: "a recorded depth of 0", depths: map[key.PairAsset]int{xbtUSD: 0}, pair: wsTestPair, ok: true},
+		{name: "a recorded depth of 500", depths: map[key.PairAsset]int{xbtUSD: 500}, pair: wsTestPair, depth: 500, ok: true},
+		{name: "the reverse pair's depth", depths: map[key.PairAsset]int{xbtUSD: 100}, pair: currency.NewPairWithDelimiter("USD", "XBT", "_")},
+		{name: "another pair's depth", depths: map[key.PairAsset]int{xbtUSD: 100}, pair: wsTestDOGEPair},
+		{name: "another quote currency's depth", depths: map[key.PairAsset]int{xbtUSD: 100}, pair: currency.NewPairWithDelimiter("XBT", "EUR", "_")},
+		{name: "the depth of the pair's quote currency", depths: map[key.PairAsset]int{xbtUSD: 100, xbtEUR: 25}, pair: currency.NewPairWithDelimiter("XBT", "EUR", "_"), depth: 25, ok: true},
+		{name: "a depth recorded for futures", depths: map[key.PairAsset]int{{Base: xbtUSD.Base, Quote: xbtUSD.Quote, Asset: asset.Futures}: 100}, pair: wsTestPair},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := &Exchange{bookDepths: tc.depths}
+			depth, ok := ex.bookDepth(tc.pair)
+			assert.Equal(t, tc.depth, depth, "bookDepth should return the depth recorded for the pair's spot order book")
+			assert.Equal(t, tc.ok, ok, "bookDepth should report whether a depth is recorded for the pair's spot order book")
+		})
+	}
 }
 
 func TestClearBookDepths(t *testing.T) {

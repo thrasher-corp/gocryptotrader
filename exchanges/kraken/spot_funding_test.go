@@ -3,6 +3,7 @@ package kraken
 import (
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -261,39 +262,172 @@ func TestRecentTransfersBody(t *testing.T) {
 	}
 }
 
-func TestRecentTransfersStatusResponseUnmarshalJSON(t *testing.T) {
+func TestRecentDepositsStatusResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	for name, data := range map[string]string{
-		"deposits array":  `[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}]`,
-		"deposits object": `{"deposit":[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}]}`,
+	const recorded = `{"aclass":"currency","amount":"0.78125000","asset":"XXBT","fee":"0.00001000","info":"2Myd4eaAW96ojk38A2uDK4FbioCayvkEgVq","method":"Bitcoin","refid":"FTRbJ2s-Wc8pQ4rKmzVy56xTGa7Lh","status":"Success","time":1791031122,"txid":"6544b41b607d8b2512baf801755a3a87b6890eacdb451be8a94059fb11f0a8d9"}`
+	deposit := RecentDeposit{
+		Method:        "Bitcoin",
+		AssetClass:    "currency",
+		Asset:         currency.XXBT,
+		ReferenceID:   "FTRbJ2s-Wc8pQ4rKmzVy56xTGa7Lh",
+		TransactionID: "6544b41b607d8b2512baf801755a3a87b6890eacdb451be8a94059fb11f0a8d9",
+		Information:   "2Myd4eaAW96ojk38A2uDK4FbioCayvkEgVq",
+		Amount:        0.78125,
+		Fee:           0.00001,
+		Time:          types.Time(time.Unix(1791031122, 0)),
+		Status:        "Success",
+	}
+	const cursor = "HgAAAAAAAABGVFJiSjJzLVdjOHBRNHJLbXpWeTU2eFRHYTdMaAEBAfYDAQEAAAABAAAAAAAAAAEAAAAAAAAAEAAAAAAAAAA="
+	earlier := map[string]RecentDepositsStatusResponse{
+		"new response":                {},
+		"earlier deposits":            {Deposits: []RecentDeposit{{Method: "Bitcoin"}, {Method: "Ether"}}},
+		"earlier cursor":              {NextCursor: "stale"},
+		"earlier deposits and cursor": {Deposits: []RecentDeposit{{Method: "Bitcoin"}, {Method: "Ether"}}, NextCursor: "stale"},
+		"earlier deposit and cursor":  {Deposits: []RecentDeposit{{Method: "Bitcoin"}}, NextCursor: "stale"},
+	}
+	for _, tc := range []struct {
+		name, data string
+		exp        RecentDepositsStatusResponse
+	}{
+		{name: "deposits array", data: `[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}]`, exp: RecentDepositsStatusResponse{Deposits: []RecentDeposit{{ReferenceID: "FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}}}},
+		{name: "deposits object", data: `{"deposit":[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}]}`, exp: RecentDepositsStatusResponse{Deposits: []RecentDeposit{{ReferenceID: "FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}}}},
+		{name: "recorded deposit unpaginated", data: "[" + recorded + "]", exp: RecentDepositsStatusResponse{Deposits: []RecentDeposit{deposit}}},
+		{name: "recorded first page", data: `{"deposit":[` + recorded + `],"next_cursor":"` + cursor + `"}`, exp: RecentDepositsStatusResponse{Deposits: []RecentDeposit{deposit}, NextCursor: cursor}},
+		{name: "page without deposits", data: `{"next_cursor":"` + cursor + `"}`, exp: RecentDepositsStatusResponse{NextCursor: cursor}},
+		{
+			name: "page of two deposits",
+			data: `{"deposit":[` + recorded + `,{"refid":"FTQpL0z-Ab3cD5eFgHi7JkLmNoPq8"}],"next_cursor":"` + cursor + `"}`,
+			exp:  RecentDepositsStatusResponse{Deposits: []RecentDeposit{deposit, {ReferenceID: "FTQpL0z-Ab3cD5eFgHi7JkLmNoPq8"}}, NextCursor: cursor},
+		},
+		{name: "no deposits unpaginated", data: `[]`, exp: RecentDepositsStatusResponse{Deposits: []RecentDeposit{}}},
+		{name: "null", data: `null`},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			deposits := RecentDepositsStatusResponse{Deposits: []RecentDeposit{{Method: "Bitcoin"}, {Method: "Ether"}}, NextCursor: "stale"}
-			require.NoErrorf(t, deposits.UnmarshalJSON([]byte(data)), "UnmarshalJSON must not error for deposits %s", data)
-			exp := RecentDepositsStatusResponse{Deposits: []RecentDeposit{{ReferenceID: "FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}}}
-			assert.Equalf(t, exp, deposits, "UnmarshalJSON should replace the whole response with deposits %s", data)
+			for name, response := range earlier {
+				t.Run("into "+name, func(t *testing.T) {
+					t.Parallel()
+					deposits := response
+					deposits.Deposits = slices.Clone(response.Deposits)
+					require.NoErrorf(t, deposits.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error for deposits %s", tc.data)
+					assert.Equalf(t, tc.exp, deposits, "UnmarshalJSON should replace the whole response with deposits %s", tc.data)
+				})
+			}
 		})
 	}
-	for name, data := range map[string]string{
-		"withdrawals array":  `[{"refid":"BSNFZU2-MEFN4G-J3NEZV"}]`,
-		"withdrawals object": `{"withdrawals":[{"refid":"BSNFZU2-MEFN4G-J3NEZV"}]}`,
+	for _, data := range []string{
+		`[1]`,
+		`{"deposit":{},"withdrawals":{}}`,
+		`true`,
+		`[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"},1]`,
+		`{"deposit":[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"},1]}`,
+		`{"deposit":[{"refid":"FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}],"next_cursor":1}`,
+		`{"next_cursor":1}`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			withdrawals := RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{{Method: "Bitcoin"}, {Method: "Ether"}}, NextCursor: "stale"}
-			require.NoErrorf(t, withdrawals.UnmarshalJSON([]byte(data)), "UnmarshalJSON must not error for withdrawals %s", data)
-			exp := RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{{ReferenceID: "BSNFZU2-MEFN4G-J3NEZV"}}}
-			assert.Equalf(t, exp, withdrawals, "UnmarshalJSON should replace the whole response with withdrawals %s", data)
-		})
-	}
-	for _, data := range []string{`[1]`, `{"deposit":{},"withdrawals":{}}`, `true`} {
 		t.Run(data, func(t *testing.T) {
 			t.Parallel()
 			var deposits RecentDepositsStatusResponse
 			assert.Errorf(t, deposits.UnmarshalJSON([]byte(data)), "UnmarshalJSON should reject deposits %s", data)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "amount that is not finite", data: `[{"amount":"NaN"}]`, err: types.ErrNonFiniteNumber},
+		{name: "time that is not a number", data: `{"deposit":[{"time":"soon"}]}`, err: strconv.ErrSyntax},
+		{name: "time of three digits", data: `{"deposit":[{"time":123}]}`, err: types.ErrInvalidTimestampFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var deposits RecentDepositsStatusResponse
+			assert.ErrorIsf(t, deposits.UnmarshalJSON([]byte(tc.data)), tc.err, "UnmarshalJSON should reject deposits with %s", tc.name)
+		})
+	}
+}
+
+func TestRecentWithdrawalsStatusResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const recorded = `{"aclass":"currency","amount":"1996.50000000","asset":"USDT","fee":"2.50000000","info":"TQmdxSuC16EhFg8FZWtYgrfFRosoRF7bCp","key":"poloniex","method":"Tether USD (TRC20)","network":"Tron","refid":"BSNFZU2-MEFN4G-J3NEZV","status":"Success","time":1791421057,"txid":"1c7a642fb7387bbc2c6a2c509fd1ae146937f4cf793b4079a4f0715e3a02615a"}`
+	withdrawal := RecentWithdrawal{
+		Method:        "Tether USD (TRC20)",
+		Network:       "Tron",
+		AssetClass:    "currency",
+		Asset:         currency.USDT,
+		ReferenceID:   "BSNFZU2-MEFN4G-J3NEZV",
+		TransactionID: "1c7a642fb7387bbc2c6a2c509fd1ae146937f4cf793b4079a4f0715e3a02615a",
+		Information:   "TQmdxSuC16EhFg8FZWtYgrfFRosoRF7bCp",
+		Amount:        1996.5,
+		Fee:           2.5,
+		Time:          types.Time(time.Unix(1791421057, 0)),
+		Status:        "Success",
+		Key:           "poloniex",
+	}
+	const cursor = "HgAAAAAAAABGVFRSd3k1LVF4Y0JQY05Gd0xRY0NxenFndHpybkwBAQH2AwEBAAAAAQAAAAAAAAABAAAAAAAZAAAAAAAAAA=="
+	earlier := map[string]RecentWithdrawalsStatusResponse{
+		"new response":                   {},
+		"earlier withdrawals":            {Withdrawals: []RecentWithdrawal{{Method: "Bitcoin"}, {Method: "Ether"}}},
+		"earlier cursor":                 {NextCursor: "stale"},
+		"earlier withdrawals and cursor": {Withdrawals: []RecentWithdrawal{{Method: "Bitcoin"}, {Method: "Ether"}}, NextCursor: "stale"},
+		"earlier withdrawal and cursor":  {Withdrawals: []RecentWithdrawal{{Method: "Bitcoin"}}, NextCursor: "stale"},
+	}
+	for _, tc := range []struct {
+		name, data string
+		exp        RecentWithdrawalsStatusResponse
+	}{
+		{name: "withdrawals array", data: `[{"refid":"BSNFZU2-MEFN4G-J3NEZV"}]`, exp: RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{{ReferenceID: "BSNFZU2-MEFN4G-J3NEZV"}}}},
+		{name: "withdrawals object", data: `{"withdrawals":[{"refid":"BSNFZU2-MEFN4G-J3NEZV"}]}`, exp: RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{{ReferenceID: "BSNFZU2-MEFN4G-J3NEZV"}}}},
+		{name: "recorded withdrawal unpaginated", data: "[" + recorded + "]", exp: RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{withdrawal}}},
+		{name: "recorded first page", data: `{"next_cursor":"` + cursor + `","withdrawals":[` + recorded + `]}`, exp: RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{withdrawal}, NextCursor: cursor}},
+		{name: "page without withdrawals", data: `{"next_cursor":"` + cursor + `"}`, exp: RecentWithdrawalsStatusResponse{NextCursor: cursor}},
+		{
+			name: "page of two withdrawals",
+			data: `{"next_cursor":"` + cursor + `","withdrawals":[` + recorded + `,{"refid":"A2BF34S-O7LBNQ-UE4Y4O"}]}`,
+			exp:  RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{withdrawal, {ReferenceID: "A2BF34S-O7LBNQ-UE4Y4O"}}, NextCursor: cursor},
+		},
+		{name: "no withdrawals unpaginated", data: `[]`, exp: RecentWithdrawalsStatusResponse{Withdrawals: []RecentWithdrawal{}}},
+		{name: "null", data: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for name, response := range earlier {
+				t.Run("into "+name, func(t *testing.T) {
+					t.Parallel()
+					withdrawals := response
+					withdrawals.Withdrawals = slices.Clone(response.Withdrawals)
+					require.NoErrorf(t, withdrawals.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error for withdrawals %s", tc.data)
+					assert.Equalf(t, tc.exp, withdrawals, "UnmarshalJSON should replace the whole response with withdrawals %s", tc.data)
+				})
+			}
+		})
+	}
+	for _, data := range []string{
+		`[1]`,
+		`{"deposit":{},"withdrawals":{}}`,
+		`true`,
+		`[{"refid":"BSNFZU2-MEFN4G-J3NEZV"},1]`,
+		`{"withdrawals":[{"refid":"BSNFZU2-MEFN4G-J3NEZV"},1]}`,
+		`{"next_cursor":1,"withdrawals":[{"refid":"BSNFZU2-MEFN4G-J3NEZV"}]}`,
+		`{"next_cursor":1}`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			t.Parallel()
 			var withdrawals RecentWithdrawalsStatusResponse
 			assert.Errorf(t, withdrawals.UnmarshalJSON([]byte(data)), "UnmarshalJSON should reject withdrawals %s", data)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "amount that is not finite", data: `[{"amount":"NaN"}]`, err: types.ErrNonFiniteNumber},
+		{name: "time that is not a number", data: `[{"time":"soon"}]`, err: strconv.ErrSyntax},
+		{name: "time of three digits", data: `{"withdrawals":[{"time":123}]}`, err: types.ErrInvalidTimestampFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var withdrawals RecentWithdrawalsStatusResponse
+			assert.ErrorIsf(t, withdrawals.UnmarshalJSON([]byte(tc.data)), tc.err, "UnmarshalJSON should reject withdrawals with %s", tc.name)
 		})
 	}
 }

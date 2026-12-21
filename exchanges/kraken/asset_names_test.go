@@ -50,24 +50,202 @@ func TestSeedAssets(t *testing.T) { //nolint:tparallel // the cases share ex's s
 	}
 }
 
-func TestAssetNames(t *testing.T) {
+func TestAssetNamesSeed(t *testing.T) {
 	t.Parallel()
-	var a assetNames
-	assert.False(t, a.seeded(), "seeded should be false before seeding")
-	_, ok := a.alternativeName("BTC")
-	assert.False(t, ok, "alternativeName should not know a name before seeding")
-	assert.Equal(t, "XBT", a.displayName("XBT"), "displayName should return the alternative name before seeding")
+	t.Run("internal and display names", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(
+			map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
+			map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
+		)
+		assert.Equal(t, map[string]string{"XXBT": "XBT", "ZUSD": "USD", "BTC": "XBT", "USD": "USD"}, a.alternative, "seed should map internal and display names to alternative names")
+		assert.Equal(t, map[string]string{"XBT": "BTC"}, a.display, "seed should map only the alternative names whose display names differ")
+	})
+	t.Run("seeding again replaces the names", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		seedTestAssetNames(ex)
+		ex.assetNames.seed(
+			map[string]AssetInfoResponse{"XETH": {AlternativeName: "ETH"}},
+			map[string]AssetInfoResponse{"ETH": {AlternativeName: "ETH"}},
+		)
+		assert.Equal(t, map[string]string{"XETH": "ETH", "ETH": "ETH"}, ex.assetNames.alternative, "seed should replace the alternative names seeded before")
+		assert.Empty(t, ex.assetNames.display, "seed should replace the display names seeded before")
+	})
+	t.Run("seeding again as many names replaces them", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(
+			map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
+			map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
+		)
+		a.seed(
+			map[string]AssetInfoResponse{"XETH": {AlternativeName: "ETH"}, "XXRP": {AlternativeName: "XRP"}},
+			map[string]AssetInfoResponse{"ETH": {AlternativeName: "ETH"}, "XRP": {AlternativeName: "XRP"}},
+		)
+		assert.Equal(t, map[string]string{"XETH": "ETH", "XXRP": "XRP", "ETH": "ETH", "XRP": "XRP"}, a.alternative, "seed should replace the alternative names seeded before")
+		assert.Empty(t, a.display, "seed should replace the display names seeded before")
+	})
+	for _, tc := range []struct {
+		name              string
+		internal, display map[string]AssetInfoResponse
+	}{
+		{name: "no names"},
+		{name: "empty names", internal: map[string]AssetInfoResponse{}, display: map[string]AssetInfoResponse{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			seedTestAssetNames(ex)
+			a := &ex.assetNames
+			a.seed(tc.internal, tc.display)
+			assert.Empty(t, a.alternative, "seed should hold no alternative names when given none")
+			assert.Empty(t, a.display, "seed should hold no display names when given none")
+		})
+	}
+	t.Run("internal names alone", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "AAPLx": {AlternativeName: "AAPLx"}}, nil)
+		assert.Equal(t, map[string]string{"XXBT": "XBT", "AAPLx": "AAPLx"}, a.alternative, "seed should map internal names to their alternative names as given without display names")
+		assert.Empty(t, a.display, "seed should map no display names without them")
+	})
+	t.Run("display names alone", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(nil, map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}})
+		assert.Equal(t, map[string]string{"BTC": "XBT", "USD": "USD"}, a.alternative, "seed should map display names to alternative names without internal names")
+		assert.Equal(t, map[string]string{"XBT": "BTC"}, a.display, "seed should map the alternative names whose display names differ without internal names")
+	})
+	t.Run("tokenised asset names", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}}, map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}})
+		assert.Equal(t, map[string]string{"AAPLx": "AAPLx"}, a.alternative, "seed should keep the case of each name")
+		assert.Empty(t, a.display, "seed should map no display name equal to its alternative name")
+	})
+}
 
-	a.seed(
-		map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
-		map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
-	)
-	assert.True(t, a.seeded(), "seeded should be true after seeding")
-	assert.Equal(t, map[string]string{"XXBT": "XBT", "ZUSD": "USD", "BTC": "XBT", "USD": "USD"}, a.alternative, "seed should map internal and display names to alternative names")
-	assert.Equal(t, map[string]string{"XBT": "BTC"}, a.display, "seed should map only the alternative names whose display names differ")
-	_, ok = a.alternativeName("ETH")
-	assert.False(t, ok, "alternativeName should not know an unseeded name")
-	assert.Equal(t, "ETH", a.displayName("ETH"), "displayName should return an unseeded alternative name as it is")
+func TestAssetNamesSeeded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		internal, display map[string]AssetInfoResponse
+		exp               bool
+	}{
+		{
+			name:     "internal and display names",
+			internal: map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
+			display:  map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
+			exp:      true,
+		},
+		{name: "names whose display names differ", internal: map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}}, display: map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}}, exp: true},
+		{name: "names whose display names are the same", internal: map[string]AssetInfoResponse{"ZUSD": {AlternativeName: "USD"}}, display: map[string]AssetInfoResponse{"USD": {AlternativeName: "USD"}}, exp: true},
+		{name: "internal names alone", internal: map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}}, exp: true},
+		{name: "display names alone", display: map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}}, exp: true},
+		{name: "no names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var a assetNames
+			require.False(t, a.seeded(), "seeded must be false before seeding")
+			a.seed(tc.internal, tc.display)
+			assert.Equal(t, tc.exp, a.seeded(), "seeded should report whether seed loaded any names")
+		})
+	}
+}
+
+func TestAssetNamesAlternativeName(t *testing.T) {
+	t.Parallel()
+	t.Run("before seeding", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		alt, ok := a.alternativeName("BTC")
+		assert.False(t, ok, "alternativeName should not know a name before seeding")
+		assert.Empty(t, alt, "alternativeName should return no name before seeding")
+	})
+	ex := new(Exchange)
+	seedTestAssetNames(ex)
+	for _, tc := range []struct {
+		name, exp string
+		known     bool
+	}{
+		{name: "XXBT", exp: "XBT", known: true},
+		{name: "BTC", exp: "XBT", known: true},
+		{name: "ZUSD", exp: "USD", known: true},
+		{name: "USD", exp: "USD", known: true},
+		{name: "XBT"},
+		{name: "ETH"},
+		{name: "BTC.M"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			alt, ok := ex.assetNames.alternativeName(tc.name)
+			assert.Equalf(t, tc.known, ok, "alternativeName should report whether %s is a seeded internal or display name", tc.name)
+			assert.Equalf(t, tc.exp, alt, "alternativeName should return the alternative name of %s", tc.name)
+		})
+	}
+	t.Run("unseeded name after seeding XBT and USD", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(
+			map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
+			map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
+		)
+		alt, ok := a.alternativeName("ETH")
+		assert.False(t, ok, "alternativeName should not know an unseeded name")
+		assert.Empty(t, alt, "alternativeName should return no name for an unseeded name")
+	})
+	t.Run("tokenised asset", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}}, map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}})
+		alt, ok := a.alternativeName("AAPLx")
+		assert.True(t, ok, "alternativeName should know a seeded name in its own case")
+		assert.Equal(t, "AAPLx", alt, "alternativeName should return the alternative name in its own case")
+		_, ok = a.alternativeName("AAPLX")
+		assert.False(t, ok, "alternativeName should not know a seeded name in another case")
+	})
+}
+
+func TestAssetNamesDisplayName(t *testing.T) {
+	t.Parallel()
+	t.Run("before seeding", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		assert.Equal(t, "XBT", a.displayName("XBT"), "displayName should return the alternative name before seeding")
+	})
+	ex := new(Exchange)
+	seedTestAssetNames(ex)
+	for altName, exp := range map[string]string{
+		"XBT":  "BTC",
+		"XDG":  "DOGE",
+		"USD":  "USD",
+		"ETH":  "ETH",
+		"XXBT": "XXBT",
+		"xbt":  "xbt",
+	} {
+		t.Run(altName, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, ex.assetNames.displayName(altName), "displayName should return the display name of %s", altName)
+		})
+	}
+	t.Run("unseeded name after seeding XBT and USD", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(
+			map[string]AssetInfoResponse{"XXBT": {AlternativeName: "XBT"}, "ZUSD": {AlternativeName: "USD"}},
+			map[string]AssetInfoResponse{"BTC": {AlternativeName: "XBT"}, "USD": {AlternativeName: "USD"}},
+		)
+		assert.Equal(t, "ETH", a.displayName("ETH"), "displayName should return an unseeded alternative name as it is")
+	})
+	t.Run("tokenised asset", func(t *testing.T) {
+		t.Parallel()
+		var a assetNames
+		a.seed(map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}}, map[string]AssetInfoResponse{"AAPLx": {AlternativeName: "AAPLx"}})
+		assert.Equal(t, "AAPLx", a.displayName("AAPLx"), "displayName should return an alternative name that is its own display name in its own case")
+	})
 }
 
 func TestDisplaySymbol(t *testing.T) {

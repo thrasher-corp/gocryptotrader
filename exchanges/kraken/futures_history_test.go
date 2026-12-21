@@ -1,6 +1,7 @@
 package kraken
 
 import (
+	"math"
 	"net/http"
 	"net/url"
 	"testing"
@@ -1088,6 +1089,44 @@ func TestFuturesHistoryPagingParams(t *testing.T) {
 	require.NoError(t, err, "futuresHistoryPagingParams must not error")
 	exp := url.Values{"since": {"1791504000123"}, "before": {"1791590400456"}, "sort": {"asc"}, "continuation_token": {"MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk="}, "count": {"100"}}
 	assert.Equal(t, exp, params, "futuresHistoryPagingParams should set every paging parameter in milliseconds")
+
+	for _, tc := range []struct {
+		name          string
+		since, before time.Time
+		err           error
+	}{
+		{name: "since earlier than the Unix epoch", since: time.Unix(-1, 0), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "before earlier than the Unix epoch", before: time.Unix(-1, 0), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "since a nanosecond before the Unix epoch", since: time.Unix(0, -1), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "before a nanosecond before the Unix epoch", before: time.Unix(0, -1), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "since a nanosecond after before, within one millisecond", since: since.Add(time.Nanosecond), before: since, err: common.ErrStartAfterEnd},
+		{name: "since later than the last millisecond a request can hold", since: time.UnixMilli(math.MaxInt64).Add(time.Millisecond), err: common.ErrTimeTooLate},
+		{name: "before later than the last millisecond a request can hold", before: time.UnixMilli(math.MaxInt64).Add(time.Millisecond), err: common.ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := futuresHistoryPagingParams(tc.since, tc.before, false, "", 0)
+			assert.ErrorIs(t, err, tc.err, "futuresHistoryPagingParams should refuse a window it cannot send in milliseconds")
+			assert.Nil(t, params, "futuresHistoryPagingParams should return no parameters with an error")
+		})
+	}
+	epoch, lastMillisecond := time.Unix(0, 0), time.UnixMilli(math.MaxInt64)
+	for _, tc := range []struct {
+		name          string
+		since, before time.Time
+		exp           url.Values
+	}{
+		{name: "since and before at the Unix epoch", since: epoch, before: epoch, exp: url.Values{"since": {"0"}, "before": {"0"}}},
+		{name: "since and before part way through a millisecond", since: epoch.Add(999999), before: epoch.Add(1999999), exp: url.Values{"since": {"0"}, "before": {"1"}}},
+		{name: "since and before at the last nanosecond a request can hold in milliseconds", since: lastMillisecond.Add(time.Millisecond - time.Nanosecond), before: lastMillisecond.Add(time.Millisecond - time.Nanosecond), exp: url.Values{"since": {"9223372036854775807"}, "before": {"9223372036854775807"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := futuresHistoryPagingParams(tc.since, tc.before, false, "", 0)
+			require.NoError(t, err, "futuresHistoryPagingParams must not error")
+			assert.Equal(t, tc.exp, params, "futuresHistoryPagingParams should send each time in whole milliseconds since the Unix epoch")
+		})
+	}
 }
 
 func TestFuturesHistoryAccountParams(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method

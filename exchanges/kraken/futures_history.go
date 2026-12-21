@@ -215,10 +215,18 @@ func futuresHistoryPagingParams(since, before time.Time, ascending bool, continu
 	}
 	params := url.Values{}
 	if !since.IsZero() {
-		params.Set("since", strconv.FormatInt(since.UnixMilli(), 10))
+		sinceMillis, err := common.UnixMilliParam(since)
+		if err != nil {
+			return nil, err
+		}
+		params.Set("since", strconv.FormatUint(sinceMillis, 10))
 	}
 	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
+		beforeMillis, err := common.UnixMilliParam(before)
+		if err != nil {
+			return nil, err
+		}
+		params.Set("before", strconv.FormatUint(beforeMillis, 10))
 	}
 	if ascending {
 		params.Set("sort", "asc")

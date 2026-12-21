@@ -243,7 +243,7 @@ func (e *Exchange) SendHeaderAuthenticatedHTTPRequest(ctx context.Context, metho
 	if result == nil {
 		return nil
 	}
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(raw, result)
@@ -427,7 +427,7 @@ func (e *Exchange) decodeSpotResponse(raw json.RawMessage, sendErr error, result
 		return sendErr
 	case result == nil:
 		return nil
-	case len(resp.Result) == 0 || string(resp.Result) == "null":
+	case len(resp.Result) == 0 || string(resp.Result) == json.Null:
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(resp.Result, result)
@@ -560,7 +560,7 @@ func decodeFuturesResponse(raw json.RawMessage, sendErr error, result any) error
 	if result == nil {
 		return nil
 	}
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(raw, result)

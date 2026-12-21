@@ -1,10 +1,13 @@
 package kraken
 
 import (
+	"cmp"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -644,6 +648,49 @@ func TestGetTrades(t *testing.T) {
 	_, err = e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Count: 1001})
 	require.ErrorIs(t, err, errInvalidCount, "GetTrades must reject a count above 1000")
 
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+		err   error
+	}{
+		{name: "since before the Unix epoch", since: time.Unix(-1, 0), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "since after the last nanosecond a request can hold", since: time.Unix(0, math.MaxInt64).Add(time.Nanosecond), err: common.ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("GetTrades should not send a request for a since time it refuses")
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			_, err := ex.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Since: tc.since})
+			assert.ErrorIs(t, err, tc.err, "GetTrades should refuse a since time a request cannot hold in nanoseconds")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		since    time.Time
+		count    uint64
+		expQuery string
+	}{
+		{name: "since the Unix epoch", since: time.Unix(0, 0), expQuery: "pair=XBTUSD&since=0"},
+		{name: "since a nanosecond after the Unix epoch", since: time.Unix(0, 1), expQuery: "pair=XBTUSD&since=1"},
+		{name: "since the last nanosecond a request can hold", since: time.Unix(0, math.MaxInt64), expQuery: "pair=XBTUSD&since=9223372036854775807"},
+		{name: "count of 1000, the most Kraken returns", count: 1000, expQuery: "count=1000&pair=XBTUSD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			queries := make(chan string, 1)
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				queries <- r.URL.RawQuery
+				_, _ = w.Write([]byte(`{"error":[],"result":{"XXBTZUSD":[],"last":"1791504605893529482"}}`))
+			})
+			_, err := ex.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Since: tc.since, Count: tc.count})
+			require.NoError(t, err, "GetTrades must not error")
+			require.Len(t, queries, 1, "GetTrades must send one request")
+			assert.Equal(t, tc.expQuery, <-queries, "GetTrades should send the since time in nanoseconds and the count")
+		})
+	}
+
 	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
@@ -759,31 +806,282 @@ func TestUnmarshalFixedArray(t *testing.T) {
 	assert.Error(t, unmarshalFixedArray([]byte(`[{}]`), fields[:1]), "unmarshalFixedArray should reject an element its field cannot hold")
 }
 
-func TestFixedArrayUnmarshalJSON(t *testing.T) {
+// unmarshalReceivers are the values a decoder test decodes into: a new value, and one an earlier, accepted payload
+// filled, as a decoder that checks or keeps its receiver's earlier state can pass the first and fail the second
+var unmarshalReceivers = []struct {
+	name    string
+	decoded bool
+}{
+	{name: "new value"},
+	{name: "decoded value", decoded: true},
+}
+
+// checkUnmarshalRejects asserts UnmarshalJSON rejects data into each of unmarshalReceivers, accepted filling the
+// decoded value, matching target unless it is nil
+func checkUnmarshalRejects[T any, P interface {
+	*T
+	UnmarshalJSON([]byte) error
+}](t *testing.T, accepted, data string, target error) {
+	t.Helper()
+	for _, receiver := range unmarshalReceivers {
+		t.Run(receiver.name, func(t *testing.T) {
+			t.Parallel()
+			v := P(new(T))
+			if receiver.decoded {
+				require.NoError(t, v.UnmarshalJSON([]byte(accepted)), "UnmarshalJSON must not error for the accepted value")
+			}
+			err := v.UnmarshalJSON([]byte(data))
+			if target == nil {
+				assert.Errorf(t, err, "UnmarshalJSON should reject %s", data)
+				return
+			}
+			assert.ErrorIsf(t, err, target, "UnmarshalJSON should reject %s", data)
+		})
+	}
+}
+
+// checkUnmarshalDecodes asserts UnmarshalJSON decodes data as exp into each of unmarshalReceivers, earlier filling
+// the decoded value. Between them, a test's calls should give each field an exp that differs from earlier, so that a
+// field kept from it is caught
+func checkUnmarshalDecodes[T any, P interface {
+	*T
+	UnmarshalJSON([]byte) error
+}](t *testing.T, earlier, data string, exp T) {
+	t.Helper()
+	for _, receiver := range unmarshalReceivers {
+		t.Run(receiver.name, func(t *testing.T) {
+			t.Parallel()
+			v := P(new(T))
+			if receiver.decoded {
+				require.NoError(t, v.UnmarshalJSON([]byte(earlier)), "UnmarshalJSON must not error for the earlier value")
+			}
+			require.NoError(t, v.UnmarshalJSON([]byte(data)), "UnmarshalJSON must not error")
+			assert.Equal(t, exp, *v, "UnmarshalJSON should decode each element into its field")
+		})
+	}
+}
+
+// objectAt returns array, a JSON array, with its element at index i replaced by an object, which no element of the
+// fixed-array decoders takes
+func objectAt(t *testing.T, array string, i int) string {
+	t.Helper()
+	var elements []json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(array), &elements), "Unmarshal must not error for the array")
+	require.Less(t, i, len(elements), "the element replaced must be in the array")
+	elements[i] = json.RawMessage(`{}`)
+	data, err := json.Marshal(elements)
+	require.NoError(t, err, "Marshal must not error for the array")
+	return string(data)
+}
+
+func TestTickerLevelUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var level TickerLevel
-	require.NoError(t, level.UnmarshalJSON([]byte(`["81720.10000","1","1.000"]`)), "TickerLevel.UnmarshalJSON must not error")
-	assert.Equal(t, TickerLevel{Price: 81720.1, WholeLotVolume: 1, LotVolume: 1}, level, "TickerLevel.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, level.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "TickerLevel.UnmarshalJSON should reject an empty array")
+	const (
+		recorded = `["81720.10000","1","1.000"]`
+		earlier  = `["81694.10000","3","3.250"]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        TickerLevel
+	}{
+		{name: "recorded ask", data: recorded, exp: TickerLevel{Price: 81720.1, WholeLotVolume: 1, LotVolume: 1}},
+		{name: "part of a lot", data: `["81720.10000","1","1.500"]`, exp: TickerLevel{Price: 81720.1, WholeLotVolume: 1, LotVolume: 1.5}},
+		{name: "whole lot volume as sent", data: `["81720.10000","2","1.500"]`, exp: TickerLevel{Price: 81720.1, WholeLotVolume: 2, LotVolume: 1.5}},
+		{name: "bare numbers", data: `[81720.1,1,1.5]`, exp: TickerLevel{Price: 81720.1, WholeLotVolume: 1, LotVolume: 1.5}},
+		{name: "zero values", data: `["0","0","0.000"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[TickerLevel](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `["81720.10000"]`, err: errUnexpectedLength},
+		{name: "short array", data: `["81720.10000","1"]`, err: errUnexpectedLength},
+		{name: "long array", data: `["81720.10000","1","1.000","1"]`, err: errUnexpectedLength},
+		{name: "object", data: `{"price":"81720.10000"}`},
+		{name: "price that is not finite", data: `["NaN","1","1.000"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerLevel](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []string{"price", "whole lot volume", "lot volume"} {
+		t.Run(field+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerLevel](t, recorded, objectAt(t, recorded, i), nil)
+		})
+	}
+}
 
-	var lastTrade TickerLastTrade
-	require.NoError(t, lastTrade.UnmarshalJSON([]byte(`["81720.10000","0.00029992"]`)), "TickerLastTrade.UnmarshalJSON must not error")
-	assert.Equal(t, TickerLastTrade{Price: 81720.1, LotVolume: 0.00029992}, lastTrade, "TickerLastTrade.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, lastTrade.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "TickerLastTrade.UnmarshalJSON should reject an empty array")
+func TestTickerLastTradeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const (
+		recorded = `["81720.10000","0.00029992"]`
+		earlier  = `["81694.10000","0.50000000"]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        TickerLastTrade
+	}{
+		{name: "recorded last trade", data: recorded, exp: TickerLastTrade{Price: 81720.1, LotVolume: 0.00029992}},
+		{name: "bare numbers", data: `[81720.1,0.00029992]`, exp: TickerLastTrade{Price: 81720.1, LotVolume: 0.00029992}},
+		{name: "zero values", data: `["0","0"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[TickerLastTrade](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `["81720.10000"]`, err: errUnexpectedLength},
+		{name: "long array", data: `["81720.10000","0.00029992","1"]`, err: errUnexpectedLength},
+		{name: "object", data: `{"price":"81720.10000"}`},
+		{name: "price that is not finite", data: `["NaN","0.00029992"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerLastTrade](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []string{"price", "lot volume"} {
+		t.Run(field+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerLastTrade](t, recorded, objectAt(t, recorded, i), nil)
+		})
+	}
+}
 
-	var values TickerValues
-	require.NoError(t, values.UnmarshalJSON([]byte(`["3.55247230","4011.48934847"]`)), "TickerValues.UnmarshalJSON must not error")
-	assert.Equal(t, TickerValues{Today: 3.5524723, Last24Hours: 4011.48934847}, values, "TickerValues.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, values.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "TickerValues.UnmarshalJSON should reject an empty array")
+func TestTickerValuesUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const (
+		recorded = `["3.55247230","4011.48934847"]`
+		earlier  = `["1.25000000","3998.12500000"]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        TickerValues
+	}{
+		{name: "recorded volumes", data: recorded, exp: TickerValues{Today: 3.5524723, Last24Hours: 4011.48934847}},
+		{name: "recorded volume weighted average prices of nine decimal places", data: `["0.019616459","0.020175461"]`, exp: TickerValues{Today: 0.019616459, Last24Hours: 0.020175461}},
+		{name: "bare numbers", data: `[3.5524723,4011.48934847]`, exp: TickerValues{Today: 3.5524723, Last24Hours: 4011.48934847}},
+		{name: "zero values", data: `["0.00000000","0.00000000"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[TickerValues](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `["3.55247230"]`, err: errUnexpectedLength},
+		{name: "long array", data: `["3.55247230","4011.48934847","1"]`, err: errUnexpectedLength},
+		{name: "object", data: `{"today":"3.55247230"}`},
+		{name: "value that is not finite", data: `["NaN","4011.48934847"]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerValues](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []string{"today", "last 24 hours"} {
+		t.Run(field+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerValues](t, recorded, objectAt(t, recorded, i), nil)
+		})
+	}
+}
 
-	var counts TickerTradeCounts
-	require.NoError(t, counts.UnmarshalJSON([]byte(`[1115,196973]`)), "TickerTradeCounts.UnmarshalJSON must not error")
-	assert.Equal(t, TickerTradeCounts{Today: 1115, Last24Hours: 196973}, counts, "TickerTradeCounts.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, counts.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "TickerTradeCounts.UnmarshalJSON should reject an empty array")
+func TestTickerTradeCountsUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const (
+		recorded = `[1115,196973]`
+		earlier  = `[2048,200000]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        TickerTradeCounts
+	}{
+		{name: "recorded counts", data: recorded, exp: TickerTradeCounts{Today: 1115, Last24Hours: 196973}},
+		{name: "count today above 65535", data: `[65536,196973]`, exp: TickerTradeCounts{Today: 65536, Last24Hours: 196973}},
+		{name: "zero counts", data: `[0,0]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[TickerTradeCounts](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `[1115]`, err: errUnexpectedLength},
+		{name: "long array", data: `[1115,196973,1]`, err: errUnexpectedLength},
+		{name: "object", data: `{"today":1115}`},
+		{name: "quoted count", data: `[1115,"196973"]`},
+		{name: "negative count", data: `[-1,196973]`},
+		{name: "negative count over the last 24 hours", data: `[1115,-1]`},
+		{name: "fractional count", data: `[1115,196973.5]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerTradeCounts](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []string{"today", "last 24 hours"} {
+		t.Run(field+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[TickerTradeCounts](t, recorded, objectAt(t, recorded, i), nil)
+		})
+	}
+}
 
-	var candle Candle
-	require.NoError(t, candle.UnmarshalJSON([]byte(`[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`)), "Candle.UnmarshalJSON must not error")
-	exp := Candle{
+// checkUnmarshalRejectsInTurn asserts UnmarshalJSON, after decoding accepted, rejects an array, a last that is not a
+// number and a pair of another type into the same value in turn, as each refusal leaves the value in a state the next
+// decode must not take for a reply it has already decoded
+func checkUnmarshalRejectsInTurn[T any, P interface {
+	*T
+	UnmarshalJSON([]byte) error
+}](t *testing.T, accepted string) {
+	t.Helper()
+	v := P(new(T))
+	require.NoError(t, v.UnmarshalJSON([]byte(accepted)), "UnmarshalJSON must not error for the accepted reply")
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "array", data: `[]`},
+		{name: "last that is not a number", data: `{"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "pair of another type", data: `{"XXBTZUSD":{}}`},
+	} {
+		// Not parallel: each case decodes into the value the cases before it left
+		t.Run(tc.name, func(t *testing.T) {
+			err := v.UnmarshalJSON([]byte(tc.data))
+			if tc.err == nil {
+				assert.Errorf(t, err, "UnmarshalJSON should reject %s after the replies before it", tc.data)
+				return
+			}
+			assert.ErrorIsf(t, err, tc.err, "UnmarshalJSON should reject %s after the replies before it", tc.data)
+		})
+	}
+}
+
+func TestOHLCDataResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	committed := Candle{
 		Time:                       types.Time(time.Unix(1791417600, 0)),
 		Open:                       83276.1,
 		High:                       83467.7,
@@ -793,68 +1091,518 @@ func TestFixedArrayUnmarshalJSON(t *testing.T) {
 		Volume:                     4015.12325849,
 		TradeCount:                 196775,
 	}
-	assert.Equal(t, exp, candle, "Candle.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, candle.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "Candle.UnmarshalJSON should reject an empty array")
-
-	var bookLevel OrderBookLevel
-	require.NoError(t, bookLevel.UnmarshalJSON([]byte(`["81720.10000","0.021",1791504605]`)), "OrderBookLevel.UnmarshalJSON must not error")
-	assert.Equal(t, OrderBookLevel{Price: 81720.1, Volume: 0.021, Timestamp: types.Time(time.Unix(1791504605, 0))}, bookLevel, "OrderBookLevel.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, bookLevel.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "OrderBookLevel.UnmarshalJSON should reject an empty array")
-
-	var trade RecentTrade
-	require.NoError(t, trade.UnmarshalJSON([]byte(`["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685]`)), "RecentTrade.UnmarshalJSON must not error")
-	assert.Equal(t, RecentTrade{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", TradeID: 110760685}, trade, "RecentTrade.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, trade.UnmarshalJSON([]byte(`[]`)), errUnexpectedLength, "RecentTrade.UnmarshalJSON should reject an empty array")
-
-	var spread Spread
-	require.NoError(t, spread.UnmarshalJSON([]byte(`[1791504435,"81694.10000","81697.20000"]`)), "Spread.UnmarshalJSON must not error for a whole spread")
-	assert.Equal(t, Spread{Time: types.Time(time.Unix(1791504435, 0)), Bid: 81694.1, Ask: 81697.2}, spread, "Spread.UnmarshalJSON should decode each element")
-	assert.ErrorIs(t, spread.UnmarshalJSON([]byte(`[1791504435,"81694.10000"]`)), errUnexpectedLength, "Spread.UnmarshalJSON should reject a short array")
-	assert.ErrorIs(t, spread.UnmarshalJSON([]byte(`[1791504435,"81694.10000","81697.20000","1"]`)), errUnexpectedLength, "Spread.UnmarshalJSON should reject a long array")
+	current := Candle{
+		Time:                       types.Time(time.Unix(1791504000, 0)),
+		Open:                       81683.8,
+		High:                       81771.5,
+		Low:                        81656.4,
+		Close:                      81723.4,
+		VolumeWeightedAveragePrice: 81717.5,
+		Volume:                     3.55298125,
+		TradeCount:                 1117,
+	}
+	xStock := Candle{
+		Time:                       types.Time(time.Unix(1796860800, 0)),
+		Open:                       349.69,
+		High:                       351.39,
+		Low:                        341.17,
+		Close:                      341.17,
+		VolumeWeightedAveragePrice: 345.36,
+		Volume:                     3769.723272,
+		TradeCount:                 1203,
+	}
+	last := types.Time(time.Unix(1791417600, 0))
+	const (
+		committedRow = `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`
+		currentRow   = `[1791504000,"81683.8","81771.5","81656.4","81723.4","81717.5","3.55298125",1117]`
+		recorded     = `{"XXBTZUSD":[` + committedRow + `,` + currentRow + `],"last":1791417600}`
+		oneCandle    = `{"XXBTZUSD":[` + committedRow + `],"last":1791417600}`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        OHLCDataResponse
+	}{
+		{name: "one candle", data: oneCandle, exp: OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {committed}}, Last: last}},
+		{name: "recorded reply", data: recorded, exp: OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {committed, current}}, Last: last}},
+		{name: "no candles and a quoted last", data: `{"XXBTZUSD":[],"last":"1791417600"}`, exp: OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {}}, Last: last}},
+		{name: "two pairs", data: `{"XXBTZUSD":[` + committedRow + `],"AAPLxUSD":[[1796860800,"349.69","351.39","341.17","341.17","345.36","3769.723272",1203]],"last":1791417600}`, exp: OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {committed}, "AAPLxUSD": {xStock}}, Last: last}},
+		{name: "recorded candle keyed by the display name", data: `{"BTC/USD":[[1791072000,"84740.1","86778.1","84706.5","86510.4","85615.2","993.86683545",70155]],"last":1791417600}`, exp: OHLCDataResponse{Candles: map[string][]Candle{"BTC/USD": {{Time: types.Time(time.Unix(1791072000, 0)), Open: 84740.1, High: 86778.1, Low: 84706.5, Close: 86510.4, VolumeWeightedAveragePrice: 85615.2, Volume: 993.86683545, TradeCount: 70155}}}, Last: last}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ohlc OHLCDataResponse
+			require.NoError(t, ohlc.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, ohlc, "UnmarshalJSON should key the candles by pair beside the last time")
+		})
+	}
+	for _, tc := range []struct {
+		name, first, second string
+		exp                 OHLCDataResponse
+	}{
+		{
+			name:   "decoding another pair replaces the candles",
+			second: `{"AAPLxUSD":[[1796860800,"349.69","351.39","341.17","341.17","345.36","3769.723272",1203]],"last":1796860800}`,
+			exp:    OHLCDataResponse{Candles: map[string][]Candle{"AAPLxUSD": {xStock}}, Last: types.Time(time.Unix(1796860800, 0))},
+		},
+		{
+			name:   "decoding the same pair again replaces its candles",
+			second: oneCandle,
+			exp:    OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {committed}}, Last: last},
+		},
+		{
+			name:   "decoding fewer later candles of the same pair replaces its candles and last",
+			second: `{"XXBTZUSD":[` + currentRow + `],"last":1791504000}`,
+			exp:    OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {current}}, Last: types.Time(time.Unix(1791504000, 0))},
+		},
+		{
+			name:   "decoding as many later candles of the same pair replaces its candles and last",
+			first:  oneCandle,
+			second: `{"XXBTZUSD":[` + currentRow + `],"last":1791504000}`,
+			exp:    OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {current}}, Last: types.Time(time.Unix(1791504000, 0))},
+		},
+		{
+			name:   "decoding earlier candles of the same pair replaces its candles and last",
+			first:  `{"XXBTZUSD":[` + currentRow + `],"last":1791504000}`,
+			second: oneCandle,
+			exp:    OHLCDataResponse{Candles: map[string][]Candle{"XXBTZUSD": {committed}}, Last: last},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ohlc OHLCDataResponse
+			require.NoError(t, ohlc.UnmarshalJSON([]byte(cmp.Or(tc.first, recorded))), "UnmarshalJSON must not error for the first reply")
+			require.NoError(t, ohlc.UnmarshalJSON([]byte(tc.second)), "UnmarshalJSON must not error for the second reply")
+			assert.Equal(t, tc.exp, ohlc, "UnmarshalJSON should keep no candles from the first reply")
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "array", data: `[]`},
+		{name: "last that is not a number", data: `{"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "last of three digits", data: `{"last":123}`, err: types.ErrInvalidTimestampFormat},
+		{name: "candles beside a last that is not a number", data: `{"XXBTZUSD":[` + committedRow + `],"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "candles of another type", data: `{"XXBTZUSD":{}}`},
+		{name: "candles of another type beside another pair's", data: `{"XXBTZUSD":[` + committedRow + `],"AAPLxUSD":{},"last":1791417600}`},
+		{name: "short candle", data: `{"XXBTZUSD":[[1791417600,"83276.1"]],"last":1791417600}`, err: errUnexpectedLength},
+		{name: "short candle after a whole one", data: `{"XXBTZUSD":[` + committedRow + `,[1791504000,"81683.8"]],"last":1791417600}`, err: errUnexpectedLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[OHLCDataResponse](t, recorded, tc.data, tc.err)
+		})
+	}
+	t.Run("rejections in turn after one candle", func(t *testing.T) {
+		t.Parallel()
+		checkUnmarshalRejectsInTurn[OHLCDataResponse](t, oneCandle)
+	})
 }
 
-func TestPairKeyedResponseUnmarshalJSON(t *testing.T) { //nolint:tparallel // the cases decode into the responses above in order
+func TestCandleUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	var ohlc OHLCDataResponse
-	require.NoError(t, ohlc.UnmarshalJSON([]byte(`{"XXBTZUSD":[[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]],"last":1791417600}`)), "OHLCDataResponse.UnmarshalJSON must not error")
-	expOHLC := OHLCDataResponse{
-		Candles: map[string][]Candle{"XXBTZUSD": {{
-			Time:                       types.Time(time.Unix(1791417600, 0)),
-			Open:                       83276.1,
-			High:                       83467.7,
-			Low:                        80328.6,
-			Close:                      81683.8,
-			VolumeWeightedAveragePrice: 81878.5,
-			Volume:                     4015.12325849,
-			TradeCount:                 196775,
-		}}},
-		Last: types.Time(time.Unix(1791417600, 0)),
+	committed := Candle{
+		Time:                       types.Time(time.Unix(1791417600, 0)),
+		Open:                       83276.1,
+		High:                       83467.7,
+		Low:                        80328.6,
+		Close:                      81683.8,
+		VolumeWeightedAveragePrice: 81878.5,
+		Volume:                     4015.12325849,
+		TradeCount:                 196775,
 	}
-	assert.Equal(t, expOHLC, ohlc, "OHLCDataResponse.UnmarshalJSON should key the candles by pair beside the last time")
-
-	var trades RecentTradesResponse
-	require.NoError(t, trades.UnmarshalJSON([]byte(`{"XXBTZUSD":[["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685]],"last":"1791504605893529482"}`)), "RecentTradesResponse.UnmarshalJSON must not error")
-	expTrades := RecentTradesResponse{
-		Trades: map[string][]RecentTrade{"XXBTZUSD": {{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", TradeID: 110760685}}},
-		Last:   types.Time(time.Unix(0, 1791504605893529482)),
+	const (
+		recorded = `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`
+		earlier  = `[1791504000,"81683.8","81771.5","81656.4","81723.4","81717.5","3.55298125",1117]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        Candle
+	}{
+		{name: "recorded candle", data: recorded, exp: committed},
+		{name: "quoted time and bare prices", data: `["1791417600",83276.1,83467.7,80328.6,81683.8,81878.5,4015.12325849,196775]`, exp: committed},
+		{name: "zero values", data: `[1791417600,"0","0","0","0","0","0",0]`, exp: Candle{Time: types.Time(time.Unix(1791417600, 0))}},
+		{name: "prices below a cent", data: `[1791417600,"0.084840600","0.084856400","0.084834600","0.084856400","0.084840600","2984.51301529",6]`, exp: Candle{Time: types.Time(time.Unix(1791417600, 0)), Open: 0.0848406, High: 0.0848564, Low: 0.0848346, Close: 0.0848564, VolumeWeightedAveragePrice: 0.0848406, Volume: 2984.51301529, TradeCount: 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[Candle](t, earlier, tc.data, tc.exp)
+		})
 	}
-	assert.Equal(t, expTrades, trades, "RecentTradesResponse.UnmarshalJSON should key the trades by pair beside the last time")
-
-	var spreads RecentSpreadsResponse
-	require.NoError(t, spreads.UnmarshalJSON([]byte(`{"XXBTZUSD":[[1791504435,"81694.10000","81697.20000"]],"last":1791504446}`)), "RecentSpreadsResponse.UnmarshalJSON must not error")
-	expSpreads := RecentSpreadsResponse{
-		Spreads: map[string][]Spread{"XXBTZUSD": {{Time: types.Time(time.Unix(1791504435, 0)), Bid: 81694.1, Ask: 81697.2}}},
-		Last:    types.Time(time.Unix(1791504446, 0)),
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `[1791417600]`, err: errUnexpectedLength},
+		{name: "short array", data: `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849"]`, err: errUnexpectedLength},
+		{name: "long array", data: `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775,1]`, err: errUnexpectedLength},
+		{name: "object", data: `{"open":"83276.1"}`},
+		{name: "quoted count", data: `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849","196775"]`},
+		{name: "negative count", data: `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",-1]`},
+		{name: "fractional count", data: `[1791417600,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775.5]`},
+		{name: "time that is not a number", data: `["soon","83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`, err: strconv.ErrSyntax},
+		{name: "time of three digits", data: `[123,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`, err: types.ErrInvalidTimestampFormat},
+		{name: "time beyond what an int64 holds", data: `[9223372036854775808,"83276.1","83467.7","80328.6","81683.8","81878.5","4015.12325849",196775]`, err: strconv.ErrRange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[Candle](t, recorded, tc.data, tc.err)
+		})
 	}
-	assert.Equal(t, expSpreads, spreads, "RecentSpreadsResponse.UnmarshalJSON should key the spreads by pair beside the last time")
+	for i, field := range []struct {
+		name string
+		err  error
+	}{
+		{name: "time", err: strconv.ErrSyntax},
+		{name: "open"},
+		{name: "high"},
+		{name: "low"},
+		{name: "close"},
+		{name: "volume weighted average price"},
+		{name: "volume"},
+		{name: "count"},
+	} {
+		t.Run(field.name+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[Candle](t, recorded, objectAt(t, recorded, i), field.err)
+		})
+	}
+}
 
-	// The cases decode into the ohlc, trades and spreads decoded above, in order, so each also checks that a call keeps
-	// nothing from the last
-	for _, data := range []string{`[]`, `{"last":"soon"}`, `{"XXBTZUSD":{}}`} {
-		t.Run(data, func(t *testing.T) {
-			assert.Errorf(t, ohlc.UnmarshalJSON([]byte(data)), "OHLCDataResponse.UnmarshalJSON should reject %s", data)
-			assert.Errorf(t, trades.UnmarshalJSON([]byte(data)), "RecentTradesResponse.UnmarshalJSON should reject %s", data)
-			assert.Errorf(t, spreads.UnmarshalJSON([]byte(data)), "RecentSpreadsResponse.UnmarshalJSON should reject %s", data)
+func TestOrderBookLevelUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	ask := OrderBookLevel{Price: 81720.1, Volume: 0.021, Timestamp: types.Time(time.Unix(1791504605, 0))}
+	const (
+		recorded = `["81720.10000","0.021",1791504605]`
+		earlier  = `["81694.10000","1.500",1791504435]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        OrderBookLevel
+	}{
+		{name: "recorded ask", data: recorded, exp: ask},
+		{name: "bare numbers and a quoted timestamp", data: `[81720.1,0.021,"1791504605"]`, exp: ask},
+		{name: "zero values", data: `["0","0",1791504605]`, exp: OrderBookLevel{Timestamp: types.Time(time.Unix(1791504605, 0))}},
+		{name: "price below a cent", data: `["0.084840600","13040.000",1791504605]`, exp: OrderBookLevel{Price: 0.0848406, Volume: 13040, Timestamp: types.Time(time.Unix(1791504605, 0))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[OrderBookLevel](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `["81720.10000"]`, err: errUnexpectedLength},
+		{name: "short array", data: `["81720.10000","0.021"]`, err: errUnexpectedLength},
+		{name: "long array", data: `["81720.10000","0.021",1791504605,1]`, err: errUnexpectedLength},
+		{name: "object", data: `{"price":"81720.10000"}`},
+		{name: "timestamp that is not a number", data: `["81720.10000","0.021","soon"]`, err: strconv.ErrSyntax},
+		{name: "timestamp of three digits", data: `["81720.10000","0.021",123]`, err: types.ErrInvalidTimestampFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[OrderBookLevel](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []struct {
+		name string
+		err  error
+	}{
+		{name: "price"},
+		{name: "volume"},
+		{name: "timestamp", err: strconv.ErrSyntax},
+	} {
+		t.Run(field.name+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[OrderBookLevel](t, recorded, objectAt(t, recorded, i), field.err)
+		})
+	}
+}
+
+func TestRecentTradesResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	buy := RecentTrade{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", TradeID: 110760685}
+	sell := RecentTrade{Price: 81723.4, Volume: 0.00005006, Time: types.Time(time.Unix(1791504605, 893529400)), Side: "s", OrderType: "m", TradeID: 110760687}
+	later := RecentTrade{Price: 81725, Volume: 0.0001, Time: types.Time(time.Unix(1791504610, 123456700)), Side: "b", OrderType: "m", TradeID: 110760690}
+	xStock := RecentTrade{Price: 341.3, Volume: 0.141795, Time: types.Time(time.Unix(1796935808, 583278000)), Side: "s", OrderType: "l", TradeID: 114217}
+	last := types.Time(time.Unix(0, 1791504605893529482))
+	const (
+		buyRow    = `["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685]`
+		sellRow   = `["81723.40000","0.00005006",1791504605.8935294,"s","m","",110760687]`
+		recorded  = `{"XXBTZUSD":[` + buyRow + `,` + sellRow + `],"last":"1791504605893529482"}`
+		oneTrade  = `{"XXBTZUSD":[` + buyRow + `],"last":"1791504605893529482"}`
+		laterRow  = `["81725.00000","0.00010000",1791504610.1234567,"b","m","",110760690]`
+		xStockRow = `["341.30","0.141795",1796935808.583278,"s","l","",114217]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        RecentTradesResponse
+	}{
+		{name: "one trade", data: oneTrade, exp: RecentTradesResponse{Trades: map[string][]RecentTrade{"XXBTZUSD": {buy}}, Last: last}},
+		{name: "recorded reply", data: recorded, exp: RecentTradesResponse{Trades: map[string][]RecentTrade{"XXBTZUSD": {buy, sell}}, Last: last}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var trades RecentTradesResponse
+			require.NoError(t, trades.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, trades, "UnmarshalJSON should key the trades by pair beside the last time")
+		})
+	}
+	for _, tc := range []struct {
+		name, second string
+		exp          RecentTradesResponse
+	}{
+		{
+			name:   "decoding another pair replaces the trades",
+			second: `{"AAPLxUSD":[` + xStockRow + `],"last":"1796935808583278000"}`,
+			exp:    RecentTradesResponse{Trades: map[string][]RecentTrade{"AAPLxUSD": {xStock}}, Last: types.Time(time.Unix(0, 1796935808583278000))},
+		},
+		{
+			name:   "decoding fewer later trades of the same pair replaces its trades and last",
+			second: `{"XXBTZUSD":[` + laterRow + `],"last":"1791504610123456789"}`,
+			exp:    RecentTradesResponse{Trades: map[string][]RecentTrade{"XXBTZUSD": {later}}, Last: types.Time(time.Unix(0, 1791504610123456789))},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var trades RecentTradesResponse
+			require.NoError(t, trades.UnmarshalJSON([]byte(recorded)), "UnmarshalJSON must not error for the first reply")
+			require.NoError(t, trades.UnmarshalJSON([]byte(tc.second)), "UnmarshalJSON must not error for the second reply")
+			assert.Equal(t, tc.exp, trades, "UnmarshalJSON should keep no trades from the first reply")
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "array", data: `[]`},
+		{name: "last that is not a number", data: `{"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "trades beside a last that is not a number", data: `{"XXBTZUSD":[` + buyRow + `],"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "trades of another type", data: `{"XXBTZUSD":{}}`},
+		{name: "trades of another type beside another pair's", data: `{"XXBTZUSD":[` + buyRow + `],"AAPLxUSD":{},"last":"1791504605893529482"}`},
+		{name: "short trade", data: `{"XXBTZUSD":[["81720.10000","0.00029992"]],"last":"1791504605893529482"}`, err: errUnexpectedLength},
+		{name: "short trade after a whole one", data: `{"XXBTZUSD":[` + buyRow + `,["81723.40000","0.00005006"]],"last":"1791504605893529482"}`, err: errUnexpectedLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[RecentTradesResponse](t, oneTrade, tc.data, tc.err)
+		})
+	}
+	t.Run("rejections in turn after one trade", func(t *testing.T) {
+		t.Parallel()
+		checkUnmarshalRejectsInTurn[RecentTradesResponse](t, oneTrade)
+	})
+}
+
+func TestRecentTradeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	buy := RecentTrade{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", TradeID: 110760685}
+	const (
+		recorded = `["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685]`
+		earlier  = `["81694.10000","0.12500000",1791504435.1234567,"s","m","closing",110760600]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        RecentTrade
+	}{
+		{name: "recorded limit buy", data: recorded, exp: buy},
+		{name: "recorded market sell", data: `["81723.40000","0.00005006",1791504605.8935294,"s","m","",110760687]`, exp: RecentTrade{Price: 81723.4, Volume: 0.00005006, Time: types.Time(time.Unix(1791504605, 893529400)), Side: "s", OrderType: "m", TradeID: 110760687}},
+		{name: "bare numbers and a quoted time", data: `[81720.1,0.00029992,"1791504601.0920634","b","l","",110760685]`, exp: buy},
+		{name: "miscellaneous info", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","closing",110760685]`, exp: RecentTrade{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", Miscellaneous: "closing", TradeID: 110760685}},
+		{name: "largest trade ID", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","",18446744073709551615]`, exp: RecentTrade{Price: 81720.1, Volume: 0.00029992, Time: types.Time(time.Unix(1791504601, 92063400)), Side: "b", OrderType: "l", TradeID: math.MaxUint64}},
+		{name: "zero values", data: `["0","0",1791504601.0920634,"","","",0]`, exp: RecentTrade{Time: types.Time(time.Unix(1791504601, 92063400))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[RecentTrade](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `["81720.10000"]`, err: errUnexpectedLength},
+		{name: "short array", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l",""]`, err: errUnexpectedLength},
+		{name: "long array", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685,1]`, err: errUnexpectedLength},
+		{name: "object", data: `{"price":"81720.10000"}`},
+		{name: "side of another type", data: `["81720.10000","0.00029992",1791504601.0920634,1,"l","",110760685]`},
+		{name: "time that is not a number", data: `["81720.10000","0.00029992","soon","b","l","",110760685]`, err: strconv.ErrSyntax},
+		{name: "time of three digits", data: `["81720.10000","0.00029992",123,"b","l","",110760685]`, err: types.ErrInvalidTimestampFormat},
+		{name: "quoted trade ID", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","","110760685"]`},
+		{name: "negative trade ID", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","",-1]`},
+		{name: "fractional trade ID", data: `["81720.10000","0.00029992",1791504601.0920634,"b","l","",110760685.5]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[RecentTrade](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []struct {
+		name string
+		err  error
+	}{
+		{name: "price"},
+		{name: "volume"},
+		{name: "time", err: strconv.ErrSyntax},
+		{name: "side"},
+		{name: "order type"},
+		{name: "miscellaneous info"},
+		{name: "trade ID"},
+	} {
+		t.Run(field.name+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[RecentTrade](t, recorded, objectAt(t, recorded, i), field.err)
+		})
+	}
+}
+
+func TestRecentSpreadsResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	first := Spread{Time: types.Time(time.Unix(1791504435, 0)), Bid: 81694.1, Ask: 81697.2}
+	second := Spread{Time: types.Time(time.Unix(1791504446, 0)), Bid: 81688.7, Ask: 81691}
+	xStock := Spread{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.42, Ask: 341.45}
+	last := types.Time(time.Unix(1791504446, 0))
+	const (
+		firstRow  = `[1791504435,"81694.10000","81697.20000"]`
+		secondRow = `[1791504446,"81688.70000","81691.00000"]`
+		recorded  = `{"XXBTZUSD":[` + firstRow + `,` + secondRow + `],"last":1791504446}`
+		oneSpread = `{"XXBTZUSD":[` + firstRow + `],"last":1791504446}`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        RecentSpreadsResponse
+	}{
+		{name: "one spread", data: oneSpread, exp: RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {first}}, Last: last}},
+		{name: "recorded reply", data: recorded, exp: RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {first, second}}, Last: last}},
+		{name: "no spreads and a quoted last", data: `{"XXBTZUSD":[],"last":"1791504446"}`, exp: RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {}}, Last: last}},
+		{name: "two pairs", data: `{"XXBTZUSD":[` + firstRow + `],"AAPLxUSD":[[1796935836,"341.42","341.45"]],"last":1791504446}`, exp: RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {first}, "AAPLxUSD": {xStock}}, Last: last}},
+		{name: "spread keyed by the display name", data: `{"BTC/USD":[` + firstRow + `],"last":1791504446}`, exp: RecentSpreadsResponse{Spreads: map[string][]Spread{"BTC/USD": {first}}, Last: last}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var spreads RecentSpreadsResponse
+			require.NoError(t, spreads.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, spreads, "UnmarshalJSON should key the spreads by pair beside the last time")
+		})
+	}
+	for _, tc := range []struct {
+		name, first, second string
+		exp                 RecentSpreadsResponse
+	}{
+		{
+			name:   "decoding another pair replaces the spreads",
+			second: `{"AAPLxUSD":[[1796935836,"341.42","341.45"]],"last":1796935836}`,
+			exp:    RecentSpreadsResponse{Spreads: map[string][]Spread{"AAPLxUSD": {xStock}}, Last: types.Time(time.Unix(1796935836, 0))},
+		},
+		{
+			name:   "decoding the same pair again replaces its spreads",
+			second: oneSpread,
+			exp:    RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {first}}, Last: last},
+		},
+		{
+			name:   "decoding fewer later spreads of the same pair replaces its spreads and last",
+			second: `{"XXBTZUSD":[[1791504457,"81690.00000","81692.50000"]],"last":1791504457}`,
+			exp:    RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {{Time: types.Time(time.Unix(1791504457, 0)), Bid: 81690, Ask: 81692.5}}}, Last: types.Time(time.Unix(1791504457, 0))},
+		},
+		{
+			name:   "decoding as many later spreads of the same pair replaces its spreads",
+			first:  oneSpread,
+			second: `{"XXBTZUSD":[` + secondRow + `],"last":1791504446}`,
+			exp:    RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {second}}, Last: last},
+		},
+		{
+			name:   "decoding earlier spreads of the same pair replaces its spreads and last",
+			first:  `{"XXBTZUSD":[` + secondRow + `],"last":1791504446}`,
+			second: `{"XXBTZUSD":[` + firstRow + `],"last":1791504435}`,
+			exp:    RecentSpreadsResponse{Spreads: map[string][]Spread{"XXBTZUSD": {first}}, Last: types.Time(time.Unix(1791504435, 0))},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var spreads RecentSpreadsResponse
+			require.NoError(t, spreads.UnmarshalJSON([]byte(cmp.Or(tc.first, recorded))), "UnmarshalJSON must not error for the first reply")
+			require.NoError(t, spreads.UnmarshalJSON([]byte(tc.second)), "UnmarshalJSON must not error for the second reply")
+			assert.Equal(t, tc.exp, spreads, "UnmarshalJSON should keep no spreads from the first reply")
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "array", data: `[]`},
+		{name: "last that is not a number", data: `{"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "last of three digits", data: `{"last":123}`, err: types.ErrInvalidTimestampFormat},
+		{name: "spreads beside a last that is not a number", data: `{"XXBTZUSD":[` + firstRow + `],"last":"soon"}`, err: strconv.ErrSyntax},
+		{name: "spreads of another type", data: `{"XXBTZUSD":{}}`},
+		{name: "spreads of another type beside another pair's", data: `{"XXBTZUSD":[` + firstRow + `],"AAPLxUSD":{},"last":1791504446}`},
+		{name: "short spread", data: `{"XXBTZUSD":[[1791504435,"81694.10000"]],"last":1791504446}`, err: errUnexpectedLength},
+		{name: "short spread after a whole one", data: `{"XXBTZUSD":[` + firstRow + `,[1791504446,"81688.70000"]],"last":1791504446}`, err: errUnexpectedLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[RecentSpreadsResponse](t, recorded, tc.data, tc.err)
+		})
+	}
+	t.Run("rejections in turn after one spread", func(t *testing.T) {
+		t.Parallel()
+		checkUnmarshalRejectsInTurn[RecentSpreadsResponse](t, oneSpread)
+	})
+}
+
+func TestSpreadUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	spread := Spread{Time: types.Time(time.Unix(1791504435, 0)), Bid: 81694.1, Ask: 81697.2}
+	const (
+		recorded = `[1791504435,"81694.10000","81697.20000"]`
+		earlier  = `[1791504446,"81688.70000","81691.00000"]`
+	)
+	for _, tc := range []struct {
+		name, data string
+		exp        Spread
+	}{
+		{name: "recorded spread", data: recorded, exp: spread},
+		{name: "quoted time and bare prices", data: `["1791504435",81694.1,81697.2]`, exp: spread},
+		{name: "zero values", data: `[1791504435,"0","0"]`, exp: Spread{Time: types.Time(time.Unix(1791504435, 0))}},
+		{name: "prices below a cent", data: `[1791504435,"0.084834600","0.084840600"]`, exp: Spread{Time: types.Time(time.Unix(1791504435, 0)), Bid: 0.0848346, Ask: 0.0848406}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalDecodes[Spread](t, earlier, tc.data, tc.exp)
+		})
+	}
+	for _, tc := range []struct {
+		name, data string
+		err        error
+	}{
+		{name: "empty array", data: `[]`, err: errUnexpectedLength},
+		{name: "single element", data: `[1791504435]`, err: errUnexpectedLength},
+		{name: "short array", data: `[1791504435,"81694.10000"]`, err: errUnexpectedLength},
+		{name: "long array", data: `[1791504435,"81694.10000","81697.20000","1"]`, err: errUnexpectedLength},
+		{name: "object", data: `{"bid":"81694.10000"}`},
+		{name: "time that is not a number", data: `["soon","81694.10000","81697.20000"]`, err: strconv.ErrSyntax},
+		{name: "time of three digits", data: `[123,"81694.10000","81697.20000"]`, err: types.ErrInvalidTimestampFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[Spread](t, recorded, tc.data, tc.err)
+		})
+	}
+	for i, field := range []struct {
+		name string
+		err  error
+	}{
+		{name: "time", err: strconv.ErrSyntax},
+		{name: "bid"},
+		{name: "ask"},
+	} {
+		t.Run(field.name+" of another type", func(t *testing.T) {
+			t.Parallel()
+			checkUnmarshalRejects[Spread](t, recorded, objectAt(t, recorded, i), field.err)
 		})
 	}
 }

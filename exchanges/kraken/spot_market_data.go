@@ -245,7 +245,11 @@ func (e *Exchange) GetTrades(ctx context.Context, req *RecentTradesRequest) (*Re
 	}
 	if !req.Since.IsZero() {
 		// Last is a nanosecond timestamp, which Since takes as well as seconds
-		params.Set("since", strconv.FormatInt(req.Since.UnixNano(), 10))
+		since, err := common.UnixNanoParam(req.Since)
+		if err != nil {
+			return nil, err
+		}
+		params.Set("since", strconv.FormatUint(since, 10))
 	}
 	if req.Count != 0 {
 		params.Set("count", strconv.FormatUint(req.Count, 10))

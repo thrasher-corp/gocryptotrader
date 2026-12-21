@@ -1107,6 +1107,69 @@ func TestFlushChannels(t *testing.T) {
 		}
 	})
 
+	t.Run("due authenticated only optional setup connected only with authentication", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var accountUp atomic.Bool
+		var dials, logins atomic.Int32
+		var m *Manager
+		account := lifecycleTestSetup(&m, wsURL, "account", func(ctx context.Context, conn Connection) error {
+			dials.Add(1)
+			if !accountUp.Load() {
+				return errDastardlyReason
+			}
+			return dial(ctx, conn)
+		}, func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "account"}}, nil })
+		account.Optional, account.AuthenticatedOnly = true, true
+		account.Authenticate = func(context.Context, Connection) error {
+			logins.Add(1)
+			return nil
+		}
+		m = newLifecycleTestManager(t, account)
+		m.SetCanUseAuthenticatedEndpoints(true)
+		optional := m.connectionManager[0]
+		err, ok := lifecycleWithin(t, func() error { return m.Connect(t.Context()) })
+		require.True(t, ok, "Connect must return within five seconds")
+		require.NoError(t, err, "Connect must not error for an optional setup's failure")
+		require.Equal(t, 1, optional.retryFailures, "Connect must count the optional setup's failure")
+		accountUp.Store(true)
+		dueAt := time.Now().Add(-time.Second)
+		_, ok = lifecycleWithin(t, func() struct{} {
+			m.m.Lock()
+			optional.retryAt = dueAt
+			m.m.Unlock()
+			return struct{}{}
+		})
+		require.True(t, ok, "the manager's lock must be free within five seconds of Connect returning")
+
+		m.SetCanUseAuthenticatedEndpoints(false)
+		err, ok = lifecycleWithin(t, func() error { return m.FlushChannels(t.Context()) })
+		require.True(t, ok, "FlushChannels must return within five seconds")
+		require.NoError(t, err, "FlushChannels must not error without authentication")
+		assert.Equal(t, int32(1), dials.Load(), "FlushChannels should not dial an authenticated only setup without authentication")
+		assert.Zero(t, logins.Load(), "FlushChannels should not log in for an authenticated only setup without authentication")
+		assert.Empty(t, m.snapshotManagedConnections(optional), "FlushChannels should not connect an authenticated only setup without authentication")
+		_, err = lifecycleAccountConnection(t, m)
+		assert.ErrorIs(t, err, ErrNotConnected, "GetConnection should not return a connection for an authenticated only setup without authentication")
+		assert.Zero(t, optional.subscriptions.Len(), "FlushChannels should not subscribe an authenticated only setup without authentication")
+		assert.Equal(t, 1, optional.retryFailures, "FlushChannels should keep an authenticated only setup's failures without authentication")
+		assert.Equal(t, dueAt, optional.retryAt, "FlushChannels should keep an authenticated only setup's retry time without authentication")
+
+		m.SetCanUseAuthenticatedEndpoints(true)
+		err, ok = lifecycleWithin(t, func() error { return m.FlushChannels(t.Context()) })
+		require.True(t, ok, "FlushChannels must return within five seconds")
+		require.NoError(t, err, "FlushChannels must not error with authentication")
+		assert.Equal(t, int32(2), dials.Load(), "FlushChannels should dial an authenticated only setup with authentication")
+		assert.Equal(t, int32(1), logins.Load(), "FlushChannels should log in on the connection of an authenticated only setup")
+		conns := m.snapshotManagedConnections(optional)
+		require.Len(t, conns, 1, "FlushChannels must connect an authenticated only setup with authentication")
+		conn, err := lifecycleAccountConnection(t, m)
+		require.NoError(t, err, "GetConnection must not error for an authenticated only setup connected with authentication")
+		assert.Same(t, conns[0], conn, "GetConnection should return the authenticated only setup's connection")
+		assert.Equal(t, 1, optional.subscriptions.Len(), "FlushChannels should subscribe an authenticated only setup with authentication")
+		assert.Zero(t, optional.retryFailures, "FlushChannels should clear the failures of a setup it connected")
+	})
+
 	// An optional setup whose retry is due and whose subscriptions need two connections, the second failing to dial: the
 	// setup is retired whole and retried later, as Connect leaves it, rather than kept on its first connection
 	t.Run("due optional setup partly connected", func(t *testing.T) {
@@ -1482,6 +1545,26 @@ func TestFlushChannels(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("optional setup connected at its retry time", func(t *testing.T) {
+		t.Parallel()
+		// The clock stands still in the bubble, so FlushChannels runs at the very time the setup's retry is due
+		synctest.Test(t, func(t *testing.T) {
+			var m *Manager
+			var dials atomic.Int32
+			optional := lifecycleTestSetup(&m, "ws://localhost/unreachable", "account", func(context.Context, Connection) error {
+				dials.Add(1)
+				return errDastardlyReason
+			}, func(context.Context) (subscription.List, error) { return channelSubscriptions("account"), nil })
+			optional.Optional = true
+			m = newLifecycleTestManager(t, optional)
+			m.setState(connectedState)
+			ws := m.connectionManager[0]
+			ws.retryFailures, ws.retryAt = 1, time.Now()
+			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error for an optional setup's failure")
+			assert.Equal(t, int32(1), dials.Load(), "FlushChannels should dial an optional setup at its retry time")
+		})
 	})
 }
 

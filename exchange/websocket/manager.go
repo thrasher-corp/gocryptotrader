@@ -600,7 +600,7 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
-		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+		if !m.setupEligible(ws) {
 			continue
 		}
 		if ws.setup.Optional && time.Now().Before(ws.retryAt) {
@@ -885,11 +885,18 @@ func (m *Manager) retryOptionalSetup(ctx context.Context, i int, ws *websocket) 
 	}
 }
 
+// setupEligible reports whether a setup may be connected and subscribed: one marked AuthenticatedOnly only while
+// authenticated endpoints can be used
+func (m *Manager) setupEligible(ws *websocket) bool {
+	return !ws.setup.AuthenticatedOnly || m.CanUseAuthenticatedEndpoints()
+}
+
 // optionalRetryDue reports whether an optional setup that failed to connect is due to be retried: the manager is
-// enabled and connected, the setup's retry time has passed and nothing has connected it since. The caller must hold m.m
+// enabled and connected, the setup is eligible, its retry time has passed and nothing has connected it since. The caller
+// must hold m.m
 func (m *Manager) optionalRetryDue(ws *websocket) bool {
-	return m.IsEnabled() && m.IsConnected() && ws.setup.Optional && ws.retryFailures != 0 && !time.Now().Before(ws.retryAt) &&
-		len(m.snapshotManagedConnections(ws)) == 0
+	return m.IsEnabled() && m.IsConnected() && ws.setup.Optional && m.setupEligible(ws) && ws.retryFailures != 0 &&
+		!time.Now().Before(ws.retryAt) && len(m.snapshotManagedConnections(ws)) == 0
 }
 
 // dialledConnection is a connection whose setup's connector ran without the manager's lock, and the error it returned

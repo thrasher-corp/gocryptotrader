@@ -66,7 +66,7 @@ func (p *OrderPrice) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*p = OrderPrice{}
-	if s == "" || s == "null" {
+	if s == "" || s == json.Null {
 		return nil
 	}
 	if strings.ContainsAny(s[:1], "+-#") {

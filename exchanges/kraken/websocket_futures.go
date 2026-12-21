@@ -517,7 +517,7 @@ func (e *Exchange) wsFuturesProcessOpenOrders(ctx context.Context, conn websocke
 		var errs error
 		for i := range snapshot.Orders {
 			state := e.futuresOrders.get(snapshot.Orders[i].OrderID)
-			d, err := e.futuresWsOrderDetail(&snapshot.Orders[i], state.reportStatus("", false))
+			d, err := e.futuresWebsocketOrderDetail(&snapshot.Orders[i], state.reportStatus("", false))
 			if err != nil {
 				errs = common.AppendError(errs, err)
 				continue
@@ -547,7 +547,7 @@ func (e *Exchange) wsFuturesProcessOpenOrders(ctx context.Context, conn websocke
 	if u.IsCancel {
 		state = e.futuresOrders.finish(conn, u.Order.OrderID, u.Reason)
 	}
-	d, err := e.futuresWsOrderDetail(u.Order, state.reportStatus(u.Reason, u.IsCancel))
+	d, err := e.futuresWebsocketOrderDetail(u.Order, state.reportStatus(u.Reason, u.IsCancel))
 	if err != nil {
 		return err
 	}
@@ -567,8 +567,8 @@ func (e *Exchange) relayFuturesOrder(ctx context.Context, d *order.Detail) error
 	return nil
 }
 
-// futuresWsOrderDetail converts an open futures order
-func (e *Exchange) futuresWsOrderDetail(o *WebsocketFuturesOpenOrder, status order.Status) (*order.Detail, error) {
+// futuresWebsocketOrderDetail converts an open futures order
+func (e *Exchange) futuresWebsocketOrderDetail(o *WebsocketFuturesOpenOrder, status order.Status) (*order.Detail, error) {
 	pair, err := e.futuresPair(o.Instrument)
 	if err != nil {
 		return nil, err

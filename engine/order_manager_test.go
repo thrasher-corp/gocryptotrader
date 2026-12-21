@@ -292,6 +292,16 @@ func newOrderStoreTestManager(t *testing.T) *OrderManager {
 	return m
 }
 
+// positionTrackerTimeUnset returns the error the futures position tracker wraps for an order without a time, which its
+// package does not export
+func positionTrackerTimeUnset(t *testing.T) error {
+	t.Helper()
+	controller := futures.SetupPositionController()
+	timeUnset := errors.Unwrap(controller.TrackNewOrder(&order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy}))
+	require.EqualError(t, timeUnset, "time unset", "the position tracker must wrap its error for an order without a time")
+	return timeUnset
+}
+
 func TestOrdersGet(t *testing.T) {
 	m := OrdersSetup(t)
 	if m.orderStore.get() == nil {
@@ -823,6 +833,7 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 
 func TestProcessSubmittedOrder(t *testing.T) {
 	t.Parallel()
+	timeUnset := positionTrackerTimeUnset(t)
 	m := newOrderStoreTestManager(t)
 	_, err := m.processSubmittedOrder(nil)
 	assert.ErrorIs(t, err, order.ErrOrderDetailIsNil, "processSubmittedOrder should error for a nil response")
@@ -844,7 +855,7 @@ func TestProcessSubmittedOrder(t *testing.T) {
 	assert.Equal(t, order.New, resp.Status, "processSubmittedOrder should return the reply's status for an exchange that is not loaded")
 
 	streamed := &order.Detail{Exchange: testExchange, OrderID: "o-3", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Open}
-	assert.Error(t, m.orderStore.add(streamed), "add should error for a futures order the position tracker refuses for want of a time")
+	assert.ErrorIs(t, m.orderStore.add(streamed), timeUnset, "add should error for a futures order the position tracker refuses for want of a time")
 	resp, err = m.processSubmittedOrder(&order.SubmitResponse{Exchange: testExchange, OrderID: "o-3", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.New, Amount: 3})
 	require.NoError(t, err, "processSubmittedOrder must not error for a merged order the position tracker refuses")
 	assert.Equal(t, order.Open, resp.Status, "processSubmittedOrder should return the merged status when the position tracker refuses the order")
@@ -979,11 +990,328 @@ func TestProcessSubmittedOrder(t *testing.T) {
 		assert.Same(t, det, got, "mergeStreamed should return the submission's details for an order not stored")
 
 		refused := &order.Detail{Exchange: testExchange, OrderID: "o-4", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Open}
-		assert.Error(t, m.orderStore.add(refused), "add should error for a futures order the position tracker refuses for want of a time")
+		assert.ErrorIs(t, m.orderStore.add(refused), timeUnset, "add should error for a futures order the position tracker refuses for want of a time")
 		got, err = m.orderStore.mergeStreamed(&order.Detail{Exchange: testExchange, OrderID: "o-4", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Amount: 3})
-		assert.ErrorContains(t, err, "time unset", "mergeStreamed should return the position tracker's error")
+		assert.ErrorIs(t, err, timeUnset, "mergeStreamed should return the position tracker's error")
+		assert.ErrorContains(t, err, "time unset", "mergeStreamed should return the position tracker's error message")
+		require.NotNil(t, got, "mergeStreamed must return the merged details with the position tracker's error")
 		assert.Equal(t, 3.0, got.Amount, "mergeStreamed should return the merged details with the position tracker's error")
 	})
+}
+
+func TestStoreMergeStreamed(t *testing.T) {
+	t.Parallel()
+	placed := time.Date(2026, 10, 31, 1, 2, 3, 0, time.UTC)
+	reported := time.Date(2026, 10, 31, 1, 2, 2, 0, time.UTC)
+	updated := time.Date(2026, 10, 31, 1, 2, 4, 0, time.UTC)
+	storedID := uuid.MustParse("0198a0b4-5b1e-7a3c-9d2e-0123456789ab")
+	submittedID := uuid.MustParse("0198a0b4-5b1e-7a3c-9d2e-ba9876543210")
+	ethusdPair := currency.NewPair(currency.ETH, currency.USD)
+	trade := order.TradeHistory{TID: "fill-1", Price: 100, Amount: 1}
+	reportedTrade := order.TradeHistory{TID: "fill-1", Price: 100, Amount: 1, Fee: 0.01, IsMaker: true}
+	laterTrade := order.TradeHistory{TID: "fill-2", Price: 101, Amount: 0.5}
+	feeTrade := order.TradeHistory{TID: "fill-1", Price: 100, Amount: 1, Fee: 0.4, FeeAsset: "USD"}
+	correctedTrade := order.TradeHistory{TID: "fill-1", Price: 101, Amount: 1.5}
+	enrichedTrade := order.TradeHistory{TID: "fill-1", Price: 100, Amount: 1, Type: order.Limit, Side: order.Buy, Fee: 0.1, FeeAsset: "USD", Total: 100, Timestamp: reported}
+	makerTrade := order.TradeHistory{TID: "fill-1", Price: 100, Amount: 1, IsMaker: true}
+	timeUnset := positionTrackerTimeUnset(t)
+	for _, tc := range []struct {
+		name               string
+		report, submission *order.Detail
+		// exp is nil for a submission whose order is not stored
+		exp        *order.Detail
+		errIs      error
+		inPosition bool
+		// updatedNow is whether the merged order is dated at the merge, for a change reported without an update time
+		updatedNow bool
+	}{
+		{
+			name:       "report supersedes the submission",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Amount: 2.5, ExecutedAmount: 2, RemainingAmount: 0.5, ClientOrderID: "streamed", Trades: []order.TradeHistory{reportedTrade}, Fee: -0.4, CostAsset: currency.USDT, SettlementCurrency: currency.USDC, MarginType: margin.Isolated, Date: reported, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, QuoteAmount: 100, ClientOrderID: "submitted", Trades: []order.TradeHistory{trade}, ReduceOnly: true, Fee: 0.7, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 2.5, Price: 1, QuoteAmount: 100, ExecutedAmount: 2, RemainingAmount: 0.5, ClientOrderID: "streamed", Trades: []order.TradeHistory{reportedTrade}, ReduceOnly: true, Fee: -0.4, CostAsset: currency.USDT, SettlementCurrency: currency.USDC, MarginType: margin.Isolated, Date: reported, LastUpdated: updated},
+		},
+		{
+			name:       "fill alone takes the submission's status, quantities and time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Trades: []order.TradeHistory{trade}, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Fee: 0.7, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Trades: []order.TradeHistory{trade}, Fee: 0.7, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report of an order that only reduces",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open, ReduceOnly: true, Fee: 0.2, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Fee: 0.7, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, ReduceOnly: true, Fee: 0.2, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report giving an amount alone",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open, Amount: 2.5, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, ClientOrderID: "submitted", Trades: []order.TradeHistory{trade}, Fee: -0.3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 2.5, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, ClientOrderID: "submitted", Trades: []order.TradeHistory{trade}, Fee: -0.3, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "fills, rebates and reduce-only from both",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Trades: []order.TradeHistory{laterTrade}, ReduceOnly: true, Fee: -0.4, Date: updated, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, ReduceOnly: true, Fee: -0.3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade, laterTrade}, ReduceOnly: true, Fee: -0.4, Date: updated, LastUpdated: updated},
+		},
+		{
+			name:       "report's values supersede each the submission gives",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.ImmediateOrCancel, HiddenOrder: true, Status: order.Open, Price: 2, AverageExecutedPrice: 60, QuoteAmount: 120, Cost: 12, FeeAsset: currency.USDT, TriggerPrice: 4, Leverage: 3, ClientID: "reported-client", AccountID: "reported-account", ContractAmount: 6, LimitPriceUpper: 8, LimitPriceLower: 0.6, CloseTime: updated, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: ethusdPair, AssetType: asset.Margin, Side: order.Sell, Type: order.Market, TimeInForce: order.GoodTillCancel, Status: order.New, Price: 1, AverageExecutedPrice: 50, QuoteAmount: 100, Cost: 10, FeeAsset: currency.BTC, TriggerPrice: 3, Leverage: 2, ClientID: "submitted-client", AccountID: "submitted-account", ContractAmount: 5, LimitPriceUpper: 7, LimitPriceLower: 0.5, CloseTime: placed, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.ImmediateOrCancel, HiddenOrder: true, Status: order.Open, Price: 2, AverageExecutedPrice: 60, QuoteAmount: 120, Cost: 12, FeeAsset: currency.USDT, TriggerPrice: 4, Leverage: 3, ClientID: "reported-client", AccountID: "reported-account", ContractAmount: 6, LimitPriceUpper: 8, LimitPriceLower: 0.6, CloseTime: updated, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report leaving out what the submission gives",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.ImmediateOrCancel, Status: order.New, Price: 1, Amount: 3, ContractAmount: 3, QuoteAmount: 100, TriggerPrice: 7, LimitPriceUpper: 8, LimitPriceLower: 0.6, AverageExecutedPrice: 50, ExecutedAmount: 1, RemainingAmount: 2, Cost: 5, Fee: 0.7, FeeAsset: currency.USDT, Leverage: 2, ClientID: "submitted-client", ClientOrderID: "submitted", AccountID: "submitted-account", Trades: []order.TradeHistory{trade}, ReduceOnly: true, Date: placed, CloseTime: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.ImmediateOrCancel, Status: order.Open, Price: 1, Amount: 3, ContractAmount: 3, QuoteAmount: 100, TriggerPrice: 7, LimitPriceUpper: 8, LimitPriceLower: 0.6, AverageExecutedPrice: 50, ExecutedAmount: 1, RemainingAmount: 2, Cost: 5, Fee: 0.7, FeeAsset: currency.USDT, Leverage: 2, ClientID: "submitted-client", ClientOrderID: "submitted", AccountID: "submitted-account", Trades: []order.TradeHistory{trade}, ReduceOnly: true, Date: placed, CloseTime: placed, LastUpdated: updated},
+		},
+		{
+			name:       "filled report stating what executed and what remains",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Filled, ExecutedAmount: 2.25, RemainingAmount: 0.75, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Filled, Amount: 3, Price: 1, ExecutedAmount: 2.25, RemainingAmount: 0.75, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report giving what executed alone",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, ExecutedAmount: 1.5, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, ExecutedAmount: 1.5, RemainingAmount: 2, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report giving what remains alone",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, RemainingAmount: 1.5, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 1.5, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report correcting a fill the submission gave with its fee",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Trades: []order.TradeHistory{correctedTrade}, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{feeTrade}, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, Trades: []order.TradeHistory{{TID: "fill-1", Price: 101, Amount: 1.5, Fee: 0.4, FeeAsset: "USD"}}, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "status change reported with an earlier update time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open, LastUpdated: reported},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, Date: placed, LastUpdated: reported},
+		},
+		{
+			name:       "sparse submission of a stored spot order",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, Date: reported, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, Date: reported, LastUpdated: updated},
+		},
+		{
+			name:       "report changing nothing keeps the submission's update time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+		},
+		{
+			name:       "report changing nothing with a later update time keeps the submission's update time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+		},
+		{
+			name:       "status change reported without an update time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Date: placed},
+			updatedNow: true,
+		},
+		{
+			name:       "report of two fills",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Trades: []order.TradeHistory{trade, laterTrade}, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade, laterTrade}, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report enriching a fill the submission gave",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Trades: []order.TradeHistory{enrichedTrade}, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, Trades: []order.TradeHistory{enrichedTrade}, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "report clearing the maker flag of a fill the submission gave",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled, Trades: []order.TradeHistory{trade}, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{makerTrade}, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "submission naming the exchange in another case",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: strings.ToUpper(testExchange), OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: strings.ToUpper(testExchange), OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Date: placed, LastUpdated: updated},
+		},
+		{
+			name:       "futures order tracked as a position",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "perpetual swap order tracked as a position",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "coin-margined futures order tracked as a position",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.CoinMarginedFutures, Side: order.Buy, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.CoinMarginedFutures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.CoinMarginedFutures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Trades: []order.TradeHistory{trade}, Date: reported, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "filled futures report giving no quantities",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Filled, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, Amount: 3, Price: 1, ExecutedAmount: 1, RemainingAmount: 2, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Filled, Amount: 3, Price: 1, ExecutedAmount: 3, Date: placed, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "futures report of an order submitted as spot",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, Date: placed, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "report leaving out the asset of a futures submission",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, Side: order.Buy, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Open, Amount: 3, Price: 1, Date: placed, LastUpdated: updated},
+			inPosition: true,
+		},
+		{
+			name:       "futures order with no update time tracked as a position",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Price: 1, Date: placed},
+			inPosition: true,
+		},
+		{
+			name:       "futures order the position tracker refuses for want of a time",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Amount: 3, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Side: order.Buy, Status: order.Open, Amount: 3, LastUpdated: updated},
+			errIs:      timeUnset,
+		},
+		{
+			name:       "futures order the position tracker refuses for want of a side",
+			report:     &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Status: order.Open, LastUpdated: updated},
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Futures, Amount: 3, Date: placed, LastUpdated: placed},
+			exp:        &order.Detail{Exchange: testExchange, OrderID: "o-1", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Futures, Status: order.Open, Amount: 3, Date: placed, LastUpdated: updated},
+			errIs:      order.ErrSideIsInvalid,
+		},
+		{
+			name:       "order not stored",
+			submission: &order.Detail{Exchange: testExchange, OrderID: "o-1", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Amount: 3, Date: placed},
+		},
+		{
+			name:       "exchange with no orders stored",
+			submission: &order.Detail{Exchange: "Kraken", OrderID: "o-2", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Amount: 3, Date: placed},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			name := strings.ToLower(testExchange)
+			other := &order.Detail{Exchange: testExchange, OrderID: "o-2", InternalOrderID: uuid.MustParse("0198a0b4-5b1e-7a3c-9d2e-000000000002"), Pair: btcusdPair, AssetType: asset.Spot, Side: order.Sell, Status: order.Open, Amount: 9, Date: placed}
+			otherWas := other.Copy()
+			s := &store{Orders: map[string][]*order.Detail{name: {other}}, futuresPositionController: futures.SetupPositionController()}
+			var reportWas order.Detail
+			if tc.report != nil {
+				s.Orders[name] = append(s.Orders[name], tc.report)
+				reportWas = tc.report.Copy()
+			}
+			submissionWas := tc.submission.Copy()
+
+			before := time.Now()
+			got, err := s.mergeStreamed(tc.submission)
+			after := time.Now()
+			require.True(t, s.m.TryLock(), "mergeStreamed must release the store's lock")
+			s.m.Unlock()
+			assert.Equal(t, otherWas, *other, "mergeStreamed should leave another order as it was")
+			if tc.exp == nil {
+				assert.ErrorIs(t, err, ErrOrderNotFound, "mergeStreamed should error for an order not stored")
+				assert.Same(t, tc.submission, got, "mergeStreamed should return the submission's details for an order not stored")
+				assert.Equal(t, submissionWas, *tc.submission, "mergeStreamed should leave the submission's details as they were")
+				assert.Equal(t, map[string][]*order.Detail{name: {other}}, s.Orders, "mergeStreamed should leave the store as it was")
+				return
+			}
+			if tc.errIs != nil {
+				assert.ErrorIs(t, err, tc.errIs, "mergeStreamed should return the position tracker's error")
+			} else {
+				assert.NoError(t, err, "mergeStreamed should not error")
+			}
+			require.NotNil(t, got, "mergeStreamed must return the merged order")
+			want := tc.exp
+			if tc.updatedNow {
+				assert.WithinRange(t, got.LastUpdated, before, after, "mergeStreamed should date a change reported without an update time at the merge")
+				dated := tc.exp.Copy()
+				dated.LastUpdated = got.LastUpdated
+				want = &dated
+			}
+			assert.Equal(t, want, got, "mergeStreamed should return the merged order")
+			// The store's path gives futures orders to the position tracker, which refuses one without a time or side, so
+			// only other merges are compared with it
+			if !tc.report.AssetType.IsFutures() && !tc.submission.AssetType.IsFutures() {
+				m := newOrderStoreTestManager(t)
+				submission := tc.submission.Copy()
+				require.NoError(t, m.orderStore.add(&submission), "add must not error")
+				follows, err := m.orderStore.upsert(tc.report.CopyToPointer())
+				require.NoError(t, err, "upsert must not error")
+				// When the report follows the submission, the store keeps the ID it stored the submission under, and
+				// UpdateOrderFromDetail takes from the report its fee only above zero, its date only for an order without
+				// one and no reduce-only flag, cost asset, margin type or settlement currency; mergeStreamed takes the
+				// report's cost asset, margin type and settlement currency, its fee and date when it gives them, and the
+				// reduce-only flag when either gives it
+				exp := follows.OrderDetails
+				exp.InternalOrderID, exp.Date, exp.Fee, exp.ReduceOnly = got.InternalOrderID, got.Date, got.Fee, got.ReduceOnly
+				exp.CostAsset, exp.MarginType, exp.SettlementCurrency = got.CostAsset, got.MarginType, got.SettlementCurrency
+				if tc.updatedNow {
+					exp.LastUpdated = got.LastUpdated
+				}
+				assert.Equal(t, exp, *got, "mergeStreamed should otherwise merge as the store does when the report follows the submission")
+			}
+			assert.Equal(t, submissionWas, *tc.submission, "mergeStreamed should leave the submission's details as they were")
+			orders := s.Orders[name]
+			require.Len(t, orders, 2, "the store must hold both orders")
+			assert.Same(t, other, orders[0], "the store should keep the other order")
+			assert.NotSame(t, tc.report, orders[1], "the merged order should replace the stored report")
+			assert.Equal(t, reportWas, *tc.report, "mergeStreamed should not write over the stored report, which the websocket routine can still be reading")
+			assert.Equal(t, want, orders[1], "the store should hold the merged order")
+			require.NotSame(t, orders[1], got, "mergeStreamed must return a copy of the order stored")
+			got.Amount = 99
+			for i := range got.Trades {
+				got.Trades[i].Amount = 99
+			}
+			assert.Equal(t, want, orders[1], "the order stored should not change with the copy returned")
+
+			if !want.AssetType.IsFutures() {
+				return
+			}
+			positions, err := s.futuresPositionController.GetPositionsForExchange(testExchange, want.AssetType, btcusdPair)
+			if !tc.inPosition {
+				var held []order.Detail
+				for i := range positions {
+					held = append(held, positions[i].Orders...)
+				}
+				assert.Empty(t, held, "no position should hold the order")
+				return
+			}
+			require.NoError(t, err, "GetPositionsForExchange must not error")
+			require.Len(t, positions, 1, "the order must open one position")
+			tracked := want.Copy()
+			tracked.Exchange = name
+			assert.Equal(t, []order.Detail{tracked}, positions[0].Orders, "the position should hold the merged order")
+		})
+	}
 }
 
 // modifyRecordingExchange records the modification the order manager sends it

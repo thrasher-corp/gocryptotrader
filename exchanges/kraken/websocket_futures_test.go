@@ -27,6 +27,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
@@ -169,6 +171,15 @@ func futuresSubscription(channel, feed string, pairs ...currency.Pair) *subscrip
 	return &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: channel, QualifiedChannel: feed, Pairs: pairs, Authenticated: slices.Contains(futuresAccountFeeds, feed)}
 }
 
+type timedOutConnection struct {
+	websocket.Connection
+}
+
+// SendMessageReturnResponses returns websocket.ErrSignatureTimeout, as a connection waiting in vain for replies does
+func (*timedOutConnection) SendMessageReturnResponses(context.Context, request.EndpointLimit, any, any, int) ([][]byte, error) {
+	return nil, websocket.ErrSignatureTimeout
+}
+
 func TestFuturesChallengeSignature(t *testing.T) {
 	t.Parallel()
 	// Kraken's documented example
@@ -264,7 +275,7 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 	}
 }
 
-func TestValidateFuturesSubscriptions(t *testing.T) {
+func TestValidateFuturesSubscription(t *testing.T) {
 	t.Parallel()
 	valid := subscription.List{
 		futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair),
@@ -277,27 +288,50 @@ func TestValidateFuturesSubscriptions(t *testing.T) {
 		futuresSubscription(wsFuturesFeedNotifications, wsFuturesFeedNotifications),
 		futuresSubscription(subscription.HeartbeatChannel, wsFuturesFeedHeartbeat),
 	}
-	assert.NoError(t, e.ValidateSubscriptions(valid), "ValidateSubscriptions should accept every feed Kraken streams")
+	assert.NoError(t, e.ValidateSubscriptions(valid), "ValidateSubscriptions should accept every feed the futures connection handles")
 	for _, s := range valid {
 		t.Run("valid "+s.QualifiedChannel, func(t *testing.T) {
 			t.Parallel()
 			assert.NoErrorf(t, validateFuturesSubscription(s), "validateFuturesSubscription should accept %s", s)
 		})
 	}
+	t.Run("a feed other than book at a depth", func(t *testing.T) {
+		t.Parallel()
+		s := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
+		s.Levels = 10
+		assert.NoError(t, validateFuturesSubscription(s), "validateFuturesSubscription should check the depth of the book feed alone")
+	})
 	for _, tc := range []struct {
 		name string
 		s    *subscription.Subscription
 		err  error
+		// detail is what the error gives after the subscription
+		detail string
 	}{
-		{"unsupported candles feed", futuresSubscription(subscription.CandlesChannel, subscription.CandlesChannel, futuresTestPair), errFuturesUnsupportedFeed},
-		{"unsupported allOrders feed", futuresSubscription(subscription.AllOrdersChannel, subscription.AllOrdersChannel, futuresTestPair), errFuturesUnsupportedFeed},
-		{"unsupported ticker_lite feed", futuresSubscription("ticker_lite", "ticker_lite", futuresTestPair), errFuturesUnsupportedFeed},
-		{"book levels", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: 10, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels},
+		{"unsupported candles feed", futuresSubscription(subscription.CandlesChannel, subscription.CandlesChannel, futuresTestPair), errFuturesUnsupportedFeed, ""},
+		{"unsupported allOrders feed", futuresSubscription(subscription.AllOrdersChannel, subscription.AllOrdersChannel, futuresTestPair), errFuturesUnsupportedFeed, ""},
+		{"unsupported ticker_lite feed", futuresSubscription("ticker_lite", "ticker_lite", futuresTestPair), errFuturesUnsupportedFeed, ""},
+		{"unsupported book_snapshot feed", futuresSubscription(wsFuturesFeedBookSnapshot, wsFuturesFeedBookSnapshot, futuresTestPair), errFuturesUnsupportedFeed, ""},
+		{"no feed", futuresSubscription("", "", futuresTestPair), errFuturesUnsupportedFeed, ""},
+		{"book levels", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: 10, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth 10"},
+		{"book depth 1", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: 1, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth 1"},
+		{"book depth 7", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: 7, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth 7"},
+		{"book depth -1", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: -1, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth -1"},
+		{"book named by its feed at depth 10", &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedBook, QualifiedChannel: wsFuturesFeedBook, Levels: 10, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth 10"},
+		{"book depth 1000", &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Levels: 1000, Pairs: currency.Pairs{futuresTestPair}}, errFuturesOrderbookLevels, " depth 1000"},
+		{"unsupported BOOK feed", &subscription.Subscription{Asset: asset.Futures, Channel: "BOOK", QualifiedChannel: "BOOK", Pairs: currency.Pairs{futuresTestPair}}, errFuturesUnsupportedFeed, ""},
+		{"unsupported heartbeats feed", futuresSubscription("heartbeats", "heartbeats"), errFuturesUnsupportedFeed, ""},
+		{"unsupported authenticated account_log feed", &subscription.Subscription{Asset: asset.Futures, Channel: "account_log", QualifiedChannel: "account_log", Authenticated: true}, errFuturesUnsupportedFeed, ""},
+		{"unsupported authenticated open_orders_snapshot feed", &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedOpenOrdersSnapshot, QualifiedChannel: wsFuturesFeedOpenOrdersSnapshot, Authenticated: true}, errFuturesUnsupportedFeed, ""},
+		{"unsupported authenticated fills_snapshot feed", &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedFillsSnapshot, QualifiedChannel: wsFuturesFeedFillsSnapshot, Authenticated: true}, errFuturesUnsupportedFeed, ""},
+		{"unsupported authenticated balances_snapshot feed", &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedBalancesSnapshot, QualifiedChannel: wsFuturesFeedBalancesSnapshot, Authenticated: true}, errFuturesUnsupportedFeed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIsf(t, e.ValidateSubscriptions(subscription.List{tc.s}), tc.err, "ValidateSubscriptions should reject %s", tc.s)
-			assert.ErrorIsf(t, validateFuturesSubscription(tc.s), tc.err, "validateFuturesSubscription should reject %s", tc.s)
+			err := validateFuturesSubscription(tc.s)
+			assert.ErrorIsf(t, err, tc.err, "validateFuturesSubscription should reject %s", tc.s)
+			assert.EqualErrorf(t, err, tc.err.Error()+": "+tc.s.String()+tc.detail, "validateFuturesSubscription should name %s in its error", tc.s)
 		})
 	}
 }
@@ -463,6 +497,210 @@ func TestFuturesSubscribe(t *testing.T) {
 			`{"event":"unsubscribe","feed":"balances","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + signed + `"}`,
 		}, server.takeRequests())
 	}
+}
+
+func TestFuturesUnsubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("products Kraken unsubscribes or alerts", func(t *testing.T) {
+		t.Parallel()
+		server := &mockFuturesServer{alerts: map[string]string{"PI_XBTUSD": "Unsubscribe failed"}}
+		ex, conn := newFuturesTestExchange(t, server)
+		acknowledged := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
+		alerted := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, piXBTUSDPair)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, acknowledged, alerted), "AddSuccessfulSubscriptions must not error")
+		err := ex.futuresUnsubscribe(t.Context(), conn, subscription.List{acknowledged, alerted})
+		require.ErrorIs(t, err, errFuturesSubscriptionFailed, "an unsubscription Kraken alerts must error")
+		assert.ErrorContains(t, err, "unsubscribe "+alerted.String()+": "+errFuturesSubscriptionFailed.Error()+": alert Unsubscribe failed", "the error should name the subscription and carry Kraken's alert")
+		assertRequests(t, []string{`{"event":"unsubscribe","feed":"ticker","product_ids":["PF_XBTUSD","PI_XBTUSD"]}`}, server.takeRequests())
+		assert.Nil(t, ex.Websocket.GetSubscription(acknowledged), "a subscription Kraken unsubscribed should be removed")
+		assert.NotNil(t, ex.Websocket.GetSubscription(alerted), "a subscription Kraken did not unsubscribe should be kept")
+		assert.Equal(t, subscription.SubscribedState, alerted.State(), "a subscription Kraken did not unsubscribe should stay subscribed")
+	})
+	t.Run("a product Kraken does not hold", func(t *testing.T) {
+		t.Parallel()
+		server := &mockFuturesServer{alerts: map[string]string{"PF_XBTUSD": wsFuturesNotSubscribed}}
+		ex, conn := newFuturesTestExchange(t, server)
+		s := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.futuresUnsubscribe(t.Context(), conn, subscription.List{s}), "futuresUnsubscribe must not error for a subscription Kraken does not hold")
+		assertRequests(t, []string{`{"event":"unsubscribe","feed":"ticker","product_ids":["PF_XBTUSD"]}`}, server.takeRequests())
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken does not hold should be removed")
+	})
+	t.Run("account feeds signed with the connection's challenge", func(t *testing.T) {
+		t.Parallel()
+		server := new(mockFuturesServer)
+		ex, conn := newFuturesTestExchange(t, server)
+		fills := futuresSubscription(subscription.MyTradesChannel, wsFuturesFeedFills)
+		balances := futuresSubscription(subscription.MyWalletChannel, wsFuturesFeedBalances)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, fills, balances), "AddSuccessfulSubscriptions must not error")
+		ex.futuresOrders.fillsSnapshot(conn)
+		require.NoError(t, ex.futuresUnsubscribe(t.Context(), conn, subscription.List{fills, balances}), "futuresUnsubscribe must not error")
+		signed := futuresTestSignedChallenge(t)
+		assertRequests(t, []string{
+			`{"event":"challenge","api_key":"test-key"}`,
+			`{"event":"unsubscribe","feed":"fills","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + signed + `"}`,
+			`{"event":"unsubscribe","feed":"balances","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + signed + `"}`,
+		}, server.takeRequests())
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "futuresUnsubscribe should remove the account feeds Kraken unsubscribed")
+		ex.futuresOrders.mu.Lock()
+		coverage := trackerCoverage(&ex.futuresOrders)
+		ex.futuresOrders.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{conn: conn}, coverage, "unsubscribing the fills feed should end the coverage its snapshot gave")
+	})
+	t.Run("an account feed Kraken alerts", func(t *testing.T) {
+		t.Parallel()
+		server := &mockFuturesServer{alerts: map[string]string{wsFuturesFeedFills: "Unsubscribe failed"}}
+		ex, conn := newFuturesTestExchange(t, server)
+		fills := futuresSubscription(subscription.MyTradesChannel, wsFuturesFeedFills)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, fills), "AddSuccessfulSubscriptions must not error")
+		ex.futuresOrders.fillsSnapshot(conn)
+		err := ex.futuresUnsubscribe(t.Context(), conn, subscription.List{fills})
+		assert.ErrorIs(t, err, errFuturesSubscriptionFailed, "an unsubscription Kraken alerts should error")
+		assert.NotNil(t, ex.Websocket.GetSubscription(fills), "a feed Kraken did not unsubscribe should be kept")
+		ex.futuresOrders.mu.Lock()
+		coverage := trackerCoverage(&ex.futuresOrders)
+		ex.futuresOrders.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{conn: conn, fillsSnapshotSeen: true}, coverage, "a fills feed Kraken did not unsubscribe should keep the coverage its snapshot gave")
+	})
+	t.Run("a reply naming another product", func(t *testing.T) {
+		t.Parallel()
+		server := &mockFuturesServer{reply: `{"event":"unsubscribed","feed":"ticker","product_ids":["PI_XBTUSD"]}`}
+		ex, conn := newFuturesTestExchange(t, server)
+		s := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		err := ex.futuresUnsubscribe(t.Context(), conn, subscription.List{s})
+		assert.ErrorIs(t, err, errFuturesUnexpectedReply, "a reply naming another product should error")
+		assertRequests(t, []string{`{"event":"unsubscribe","feed":"ticker","product_ids":["PF_XBTUSD"]}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(s), "a subscription no reply confirmed should be kept")
+	})
+	for _, tc := range []struct {
+		name         string
+		alertedFirst bool
+	}{
+		{"an alert on one feed beside another feed Kraken unsubscribes", true},
+		{"an alert on one feed after another feed Kraken unsubscribes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &mockFuturesServer{alerts: map[string]string{"PI_XBTUSD": "Unsubscribe failed"}}
+			ex, conn := newFuturesTestExchange(t, server)
+			alerted := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, piXBTUSDPair)
+			acknowledged := futuresSubscription(subscription.AllTradesChannel, wsFuturesFeedTrade, futuresTestPair)
+			subs := subscription.List{alerted, acknowledged}
+			if !tc.alertedFirst {
+				subs = subscription.List{acknowledged, alerted}
+			}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+			err := ex.futuresUnsubscribe(t.Context(), conn, subs)
+			require.ErrorIs(t, err, errFuturesSubscriptionFailed, "an alert must error whatever another feed's reply")
+			assert.ErrorContains(t, err, "Unsubscribe failed", "the error should carry Kraken's alert")
+			assertRequests(t, []string{
+				`{"event":"unsubscribe","feed":"ticker","product_ids":["PI_XBTUSD"]}`,
+				`{"event":"unsubscribe","feed":"trade","product_ids":["PF_XBTUSD"]}`,
+			}, server.takeRequests())
+			assert.NotNil(t, ex.Websocket.GetSubscription(alerted), "a subscription Kraken did not unsubscribe should be kept")
+			assert.Nil(t, ex.Websocket.GetSubscription(acknowledged), "a subscription Kraken unsubscribed should be removed")
+		})
+	}
+	t.Run("an account feed on a connection whose challenge is empty", func(t *testing.T) {
+		t.Parallel()
+		server := &mockFuturesServer{challengeReply: `{"event":"challenge","message":""}`}
+		ex, conn := newFuturesTestExchange(t, server)
+		fills := futuresSubscription(subscription.MyTradesChannel, wsFuturesFeedFills)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, fills), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.futuresUnsubscribe(t.Context(), conn, subscription.List{fills}), errFuturesChallengeEmpty, "an empty challenge should fail the unsubscription")
+		assertRequests(t, []string{`{"event":"challenge","api_key":"test-key"}`}, server.takeRequests())
+		assert.NotNil(t, ex.Websocket.GetSubscription(fills), "a feed whose unsubscription was not sent should be kept")
+	})
+	for _, tc := range []struct {
+		name      string
+		conn      websocket.Connection
+		cancelled bool
+		pair      currency.Pair
+		err       error
+	}{
+		{"a cancelled request", new(immediateSubscriptionConnection), true, futuresTestPair, context.Canceled},
+		{"a request Kraken does not answer in time", new(timedOutConnection), false, futuresTestPair, websocket.ErrSignatureTimeout},
+		{"a subscription to an empty pair", new(immediateSubscriptionConnection), false, currency.EMPTYPAIR, currency.ErrCurrencyPairEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.cancelled {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			s := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, tc.pair)
+			assert.ErrorIsf(t, newTestExchange(t).futuresUnsubscribe(ctx, tc.conn, subscription.List{s}), tc.err, "futuresUnsubscribe should return %s's error", tc.name)
+		})
+	}
+	t.Run("a request whose deadline has passed", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		s := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
+		assert.ErrorIs(t, newTestExchange(t).futuresUnsubscribe(ctx, new(immediateSubscriptionConnection), subscription.List{s}), context.DeadlineExceeded, "futuresUnsubscribe should return the request's deadline error")
+	})
+	t.Run("an account feed without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.SkipAuthCheck = false
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{})
+		s := futuresSubscription(subscription.MyTradesChannel, wsFuturesFeedFills)
+		assert.ErrorIs(t, ex.futuresUnsubscribe(t.Context(), new(timedOutConnection), subscription.List{s}), exchange.ErrCredentialsAreEmpty, "futuresUnsubscribe should not unsubscribe from an account feed it cannot sign")
+	})
+	for _, tc := range []struct {
+		channel, feed string
+		signed        bool
+	}{
+		{subscription.HeartbeatChannel, wsFuturesFeedHeartbeat, false},
+		{wsFuturesFeedOpenPositions, wsFuturesFeedOpenPositions, true},
+		{wsFuturesFeedNotifications, wsFuturesFeedNotifications, true},
+	} {
+		t.Run("the "+tc.feed+" feed, which takes no products", func(t *testing.T) {
+			t.Parallel()
+			server := new(mockFuturesServer)
+			ex, conn := newFuturesTestExchange(t, server)
+			s := futuresSubscription(tc.channel, tc.feed)
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+			require.NoErrorf(t, ex.futuresUnsubscribe(t.Context(), conn, subscription.List{s}), "futuresUnsubscribe must not error for the %s feed", tc.feed)
+			exp := []string{`{"event":"unsubscribe","feed":"` + tc.feed + `"}`}
+			if tc.signed {
+				exp = []string{
+					`{"event":"challenge","api_key":"test-key"}`,
+					`{"event":"unsubscribe","feed":"` + tc.feed + `","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + futuresTestSignedChallenge(t) + `"}`,
+				}
+			}
+			assertRequests(t, exp, server.takeRequests())
+			assert.Nilf(t, ex.Websocket.GetSubscription(s), "futuresUnsubscribe should remove the %s feed Kraken unsubscribed", tc.feed)
+		})
+	}
+	t.Run("subscriptions made on connecting", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		seedTestAssetNames(ex)
+		server := new(mockFuturesServer)
+		var url string
+		if mockTests {
+			url = newMockWebsocketURL(t, server.handle)
+		}
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}}
+		useTestWebsocket(t, ex, url, wsFuturesConnection)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must subscribe without error")
+		conn, err := ex.Websocket.GetConnection(wsFuturesConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		subs := ex.Websocket.GetSubscriptions()
+		testsubs.EqualLists(t, subscription.List{futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)}, subs.Clone())
+		require.NoError(t, ex.futuresUnsubscribe(t.Context(), conn, subs), "futuresUnsubscribe must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "futuresUnsubscribe should remove every subscription Kraken unsubscribed")
+		if mockTests {
+			assertRequests(t, []string{
+				`{"event":"subscribe","feed":"ticker","product_ids":["PF_XBTUSD"]}`,
+				`{"event":"unsubscribe","feed":"ticker","product_ids":["PF_XBTUSD"]}`,
+			}, server.takeRequests())
+		}
+	})
 }
 
 func TestWebsocketFuturesHandleData(t *testing.T) {
@@ -1303,8 +1541,7 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	err = noCreds.manageFuturesSubGroup(t.Context(), conn, wsFuturesEventSubscribe, subscription.List{futuresSubscription(subscription.MyTradesChannel, wsFuturesFeedFills)})
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "manageFuturesSubGroup should not request an account feed it cannot sign")
 }
@@ -1360,8 +1597,7 @@ func TestSignFuturesRequest(t *testing.T) { //nolint:tparallel // its cases run 
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	assert.ErrorIs(t, noCreds.signFuturesRequest(t.Context(), conn, &wsFuturesRequest{}), exchange.ErrCredentialsAreEmpty, "signFuturesRequest should not sign without credentials")
 }
 
@@ -1760,7 +1996,7 @@ func TestWebsocketFuturesProcessOpenOrders(t *testing.T) {
 	})
 }
 
-func TestFuturesWebsocketOrderDetail(t *testing.T) { //nolint:tparallel // its cases share ex in order with the later statements
+func TestFuturesWebsocketOrderDetail(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	placed, updated := time.UnixMilli(1612275024153), time.UnixMilli(1612275178153)
@@ -1778,8 +2014,8 @@ func TestFuturesWebsocketOrderDetail(t *testing.T) { //nolint:tparallel // its c
 		Direction:      1,
 		ReduceOnly:     true,
 	}
-	d, err := ex.futuresWsOrderDetail(stop, order.PartiallyFilled)
-	require.NoError(t, err, "futuresWsOrderDetail must not error")
+	d, err := ex.futuresWebsocketOrderDetail(stop, order.PartiallyFilled)
+	require.NoError(t, err, "futuresWebsocketOrderDetail must not error")
 	assert.Equal(t, &order.Detail{
 		Exchange:        t.Name(),
 		AssetType:       asset.Futures,
@@ -1797,38 +2033,73 @@ func TestFuturesWebsocketOrderDetail(t *testing.T) { //nolint:tparallel // its c
 		RemainingAmount: 750,
 		Date:            placed,
 		LastUpdated:     updated,
-	}, d, "futuresWsOrderDetail should convert a sell stop with a limit price to a stop limit order")
-	// The cases look up pairs on ex, which they share in order with the statements after them
+	}, d, "futuresWebsocketOrderDetail should convert a sell stop with a limit price to a stop limit order")
 	for _, tc := range []struct {
-		orderType  string
-		limitPrice float64
-		expType    order.Type
-		expTIF     order.TimeInForce
+		orderType             string
+		limitPrice, stopPrice float64
+		expType               order.Type
+		expTIF                order.TimeInForce
 	}{
-		{"stop", 0, order.Stop, order.UnknownTIF},
-		{"take_profit", 35000, order.TakeProfit | order.Limit, order.UnknownTIF},
-		{"take_profit", 0, order.TakeProfit, order.UnknownTIF},
-		{"trailing_stop", 0, order.TrailingStop, order.UnknownTIF},
-		{"limit", 34900, order.Limit, order.UnknownTIF},
-		{"post", 34900, order.Limit, order.PostOnly},
+		{"stop", 0, 0, order.Stop, order.UnknownTIF},
+		{"stop", 0, 13789, order.Stop, order.UnknownTIF},
+		{"stp", 34900, 13789, order.StopLimit, order.UnknownTIF},
+		{"stop", 34900, 35000, order.StopLimit, order.UnknownTIF},
+		{"stop", 0.6, 0.59, order.StopLimit, order.UnknownTIF},
+		{"take_profit", 35000, 0, order.TakeProfit | order.Limit, order.UnknownTIF},
+		{"take_profit", 34000, 35000, order.TakeProfit | order.Limit, order.UnknownTIF},
+		{"take_profit", 0, 0, order.TakeProfit, order.UnknownTIF},
+		{"take_profit", 0, 36000, order.TakeProfit, order.UnknownTIF},
+		{"trailing_stop", 0, 0, order.TrailingStop, order.UnknownTIF},
+		{"trailing_stop", 0, 3200.1, order.TrailingStop, order.UnknownTIF},
+		{"limit", 34900, 0, order.Limit, order.UnknownTIF},
+		{"post", 34900, 0, order.Limit, order.PostOnly},
 	} {
-		t.Run(tc.orderType+" with a limit price of "+strconv.FormatFloat(tc.limitPrice, 'f', -1, 64), func(t *testing.T) {
-			d, err := ex.futuresWsOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: tc.orderType, LimitPrice: tc.limitPrice}, order.Open)
-			require.NoErrorf(t, err, "futuresWsOrderDetail must not error for a %s order", tc.orderType)
-			assert.Equalf(t, tc.expType, d.Type, "futuresWsOrderDetail should convert the type of a %s order with a limit price of %v", tc.orderType, tc.limitPrice)
-			assert.Equalf(t, tc.expTIF, d.TimeInForce, "futuresWsOrderDetail should convert the time in force of a %s order", tc.orderType)
-			assert.Equalf(t, order.Buy, d.Side, "futuresWsOrderDetail should convert a %s order in direction 0 to a buy", tc.orderType)
+		name := tc.orderType + " with a limit price of " + strconv.FormatFloat(tc.limitPrice, 'f', -1, 64)
+		if tc.stopPrice != 0 {
+			name += " and a trigger price of " + strconv.FormatFloat(tc.stopPrice, 'f', -1, 64)
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, err := ex.futuresWebsocketOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: tc.orderType, LimitPrice: tc.limitPrice, StopPrice: tc.stopPrice}, order.Open)
+			require.NoErrorf(t, err, "futuresWebsocketOrderDetail must not error for a %s order", tc.orderType)
+			assert.Equalf(t, tc.expType, d.Type, "futuresWebsocketOrderDetail should convert the type of a %s order with a limit price of %v and a trigger price of %v", tc.orderType, tc.limitPrice, tc.stopPrice)
+			assert.Equalf(t, tc.expTIF, d.TimeInForce, "futuresWebsocketOrderDetail should convert the time in force of a %s order", tc.orderType)
+			assert.Equalf(t, order.Buy, d.Side, "futuresWebsocketOrderDetail should convert a %s order in direction 0 to a buy", tc.orderType)
+			assert.Equalf(t, tc.limitPrice, d.Price, "futuresWebsocketOrderDetail should give a %s order its limit price", tc.orderType)
+			assert.Equalf(t, tc.stopPrice, d.TriggerPrice, "futuresWebsocketOrderDetail should give a %s order its trigger price", tc.orderType)
 		})
 	}
-	_, err = ex.futuresWsOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_MOONUSD", Type: "limit"}, order.Open)
-	assert.ErrorIs(t, err, currency.ErrPairNotFound, "futuresWsOrderDetail should reject an unknown instrument")
-	_, err = ex.futuresWsOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: "moon"}, order.Open)
-	assert.ErrorIs(t, err, errUnknownOrderType, "futuresWsOrderDetail should reject an unknown order type")
+	for _, tc := range []struct {
+		name, instrument string
+		pair             currency.Pair
+		direction        uint8
+		side             order.Side
+	}{
+		{"a reduce-only buy of a linear contract", "PF_XBTUSD", futuresTestPair, 0, order.Buy},
+		{"a reduce-only buy of an inverse contract", "PI_XBTUSD", piXBTUSDPair, 0, order.Buy},
+		{"a reduce-only sell of an inverse contract", "PI_XBTUSD", piXBTUSDPair, 1, order.Sell},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, err := ex.futuresWebsocketOrderDetail(&WebsocketFuturesOpenOrder{Instrument: tc.instrument, Type: "limit", LimitPrice: 34900, Quantity: 10, Direction: tc.direction, ReduceOnly: true}, order.Open)
+			require.NoErrorf(t, err, "futuresWebsocketOrderDetail must not error for %s", tc.name)
+			assert.Equalf(t, tc.pair, d.Pair, "futuresWebsocketOrderDetail should convert the instrument of %s", tc.name)
+			assert.Equalf(t, tc.side, d.Side, "futuresWebsocketOrderDetail should convert the direction of %s", tc.name)
+			assert.Truef(t, d.ReduceOnly, "futuresWebsocketOrderDetail should keep %s reduce-only", tc.name)
+		})
+	}
+	_, err = ex.futuresWebsocketOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_MOONUSD", Type: "limit"}, order.Open)
+	assert.ErrorIs(t, err, currency.ErrPairNotFound, "futuresWebsocketOrderDetail should reject an unknown instrument")
+	_, err = ex.futuresWebsocketOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: "moon"}, order.Open)
+	assert.ErrorIs(t, err, errUnknownOrderType, "futuresWebsocketOrderDetail should reject an unknown order type")
 	for _, tc := range remainingAmountCases {
 		t.Run(tc.name, func(t *testing.T) {
-			d, err := ex.futuresWsOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: "limit", LimitPrice: 34900, Quantity: tc.quantity, Filled: tc.filled}, order.PartiallyFilled)
-			require.NoErrorf(t, err, "futuresWsOrderDetail must not error for %s", tc.name)
-			assert.Equalf(t, tc.expected, d.RemainingAmount, "futuresWsOrderDetail should report exactly what remains with %s", tc.name)
+			t.Parallel()
+			d, err := ex.futuresWebsocketOrderDetail(&WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Type: "limit", LimitPrice: 34900, Quantity: tc.quantity, Filled: tc.filled}, order.PartiallyFilled)
+			require.NoErrorf(t, err, "futuresWebsocketOrderDetail must not error for %s", tc.name)
+			assert.Equalf(t, tc.quantity, d.Amount, "futuresWebsocketOrderDetail should report exactly what was ordered with %s", tc.name)
+			assert.Equalf(t, tc.filled, d.ExecutedAmount, "futuresWebsocketOrderDetail should report exactly what filled with %s", tc.name)
+			assert.Equalf(t, tc.expected, d.RemainingAmount, "futuresWebsocketOrderDetail should report exactly what remains with %s", tc.name)
 		})
 	}
 }
@@ -2087,8 +2358,7 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	assert.ErrorIs(t, noCreds.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalances, []byte(`{"feed":"balances","holding":{"usd":1}}`)), exchange.ErrCredentialsAreEmpty, "wsFuturesProcessBalances should return the error storing the balances")
 	assert.Empty(t, relayed(noCreds), "wsFuturesProcessBalances should relay nothing of balances it could not store")
 
@@ -2373,8 +2643,7 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 
 		noCreds := newTestExchange(t)
 		noCreds.SkipAuthCheck = false
-		noCreds.API.AuthenticatedSupport = true
-		noCreds.SetCredentials(&accounts.Credentials{})
+		sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 		// The cases share noCreds and run in turn, as each reads what its own message relayed
 		for _, tc := range []struct{ name, msg string }{
 			{name: "an update carrying an empty multi-collateral wallet", msg: `{"feed":"balances","account":"DemoUser","flex_futures":{}}`},

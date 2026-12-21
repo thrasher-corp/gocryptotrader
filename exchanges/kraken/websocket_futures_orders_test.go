@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -2248,6 +2250,724 @@ func TestFuturesOrderTrackerState(t *testing.T) {
 	assert.Equal(t, futuresTrackerCoverage{second, false, false, 0}, trackerCoverage(tracker), "a report on a new connection should start its coverage, forgetting the open orders' quantities")
 }
 
+type heldFuturesOrderState struct {
+	name  string
+	state futuresOrderState
+}
+
+func heldFuturesOrderStates() []heldFuturesOrderState {
+	reported, stale := time.Now().Add(-time.Minute), time.Now().Add(-futuresOrderRetention-time.Minute)
+	return []heldFuturesOrderState{
+		{"an open order", futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, updated: reported}},
+		{"a partly filled open order", futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{10, 4}}, reportedAhead: true, updated: reported}},
+		{"an open order not reported for longer than futuresOrderRetention", futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, updated: stale}},
+		{"a removed order kept for its late fills", futuresOrderState{quantity: 6, filled: 6, fillIDs: map[string]struct{}{}, quantitiesRelayed: true, fillsCoverage: 1, reason: "full_fill", updated: reported}},
+		{"an order known by its fills alone", futuresOrderState{fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, liveOnly: true, fillsCoverage: 1, filledInFull: true, updated: reported}},
+		{"an open order its fills show more of filled than open_orders reported", futuresOrderState{quantity: 10, filled: 1, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(3), fillQuantity: 3, fillsCoverage: 1, updated: reported}},
+		{"an order known by some of its fills alone", futuresOrderState{fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(3), fillQuantity: 3, liveOnly: true, fillsCoverage: 1, updated: reported}},
+		{"a cancelled order kept for its late fills", futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "cancelled_by_user", updated: reported}},
+	}
+}
+
+func clonedFuturesOrderState(s *futuresOrderState) futuresOrderState {
+	c := *s
+	c.fillIDs, c.reports = maps.Clone(s.fillIDs), slices.Clone(s.reports)
+	return c
+}
+
+func heldFuturesOrders(tracker *futuresOrderTracker) map[string]futuresOrderState {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	held := make(map[string]futuresOrderState, len(tracker.orders))
+	for id, s := range tracker.orders {
+		held[id] = clonedFuturesOrderState(s)
+	}
+	return held
+}
+
+// heldFuturesOrderTracker returns a tracker both feeds' snapshots covered on conn, holding o-1, an open order of 10,
+// and a copy of held as o-2. It is built directly, so the snapshot methods' own cases cannot change what it holds
+func heldFuturesOrderTracker(conn websocket.Connection, held *futuresOrderState) *futuresOrderTracker {
+	o2 := clonedFuturesOrderState(held)
+	return &futuresOrderTracker{
+		orders: map[string]*futuresOrderState{
+			"o-1": {quantity: 10, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, updated: time.Now()},
+			"o-2": &o2,
+		},
+		conn:               conn,
+		ordersSnapshotSeen: true,
+		fillsSnapshotSeen:  true,
+		fillsCoverage:      1,
+	}
+}
+
+func TestFuturesOrderTrackerGet(t *testing.T) {
+	t.Parallel()
+	conn := &futuresTestConn{name: "conn"}
+	for _, tc := range heldFuturesOrderStates() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := heldFuturesOrderTracker(conn, &tc.state)
+			assert.Equal(t, tc.state, tracker.get("o-2"), "get should return what the feeds have reported of the order, as the tracker holds it")
+			assert.Equal(t, tc.state, tracker.get("o-2"), "get should leave the order as the tracker holds it for later reads")
+		})
+	}
+
+	t.Run("an order the tracker does not hold", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(conn)
+		assert.Equal(t, futuresOrderState{}, tracker.get("o-2"), "get should return nothing reported of an order the tracker does not hold")
+		tracker.mu.Lock()
+		_, recorded := tracker.orders["o-2"]
+		coverage := trackerCoverage(tracker)
+		tracker.mu.Unlock()
+		assert.False(t, recorded, "get should record nothing of an order the tracker does not hold")
+		assert.Equal(t, futuresTrackerCoverage{conn, true, true, 10}, coverage, "get should leave the feeds' coverage and the open orders' quantities as they were")
+	})
+}
+
+func TestFuturesOrderTrackerSnapshot(t *testing.T) {
+	t.Parallel()
+	conn := &futuresTestConn{name: "conn"}
+	reported := time.Now().Add(-time.Minute)
+	stale := time.Now().Add(-futuresOrderRetention - time.Minute)
+	for _, tc := range []struct {
+		name  string
+		prior *futuresOrderState
+		// listed is the order the snapshot holds, if any; exp is nil for an order forgotten
+		listed     *WebsocketFuturesOpenOrder
+		exp        *futuresOrderState
+		updatedNow bool
+	}{
+		{
+			name:       "an order it lists that the tracker does not hold",
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order it lists with new quantities",
+			prior:      &futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{10, 2}}, reportedAhead: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, Filled: 6, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 12, filled: 6, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order it lists that a fill left nothing of",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, liveOnly: true, fillsCoverage: 1, filledInFull: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 10, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 10, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, liveOnly: true, fillsCoverage: 1, filledInFull: true},
+			updatedNow: true,
+		},
+		{
+			name:       "a removed order it lists open again",
+			prior:      &futuresOrderState{open: false, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "stop_order_triggered", updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 5, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 5, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, updated: reported},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:  "an open order a fill left nothing of, which it leaves out",
+			prior: &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, updated: reported},
+			exp:   &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, updated: reported},
+		},
+		{
+			name:  "a removed order it leaves out",
+			prior: &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "cancelled_by_user", updated: reported},
+			exp:   &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "cancelled_by_user", updated: reported},
+		},
+		{
+			name:  "a removed order not reported for longer than futuresOrderRetention",
+			prior: &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "cancelled_by_user", updated: stale},
+		},
+		{
+			name:       "an open order with fills it lists with a new filled quantity",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 5, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 5, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order a fill left nothing of, its fills not all reported as they happened, which it lists",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 10, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 10, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order a fill left nothing of, which it lists as an earlier report gave it",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, liveOnly: true, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 2, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, liveOnly: true, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 2},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order with fills, which it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, updated: reported},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:  "an open order a fill left nothing of, its fills adding up to less than its quantity, which it leaves out",
+			prior: &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, fillsCoverage: 1, filledInFull: true, updated: reported},
+			exp:   &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, fillsCoverage: 1, filledInFull: true, updated: reported},
+		},
+		{
+			name:  "an open order a fill left nothing of, not reported for longer than futuresOrderRetention, which it leaves out",
+			prior: &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, updated: stale},
+		},
+		{
+			name:  "an order known by its fills alone, not reported for longer than futuresOrderRetention",
+			prior: &futuresOrderState{fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, updated: stale},
+		},
+		{
+			name:       "an open order not reported for longer than futuresOrderRetention, which it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, updated: stale},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{}, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order it lists with a smaller quantity",
+			prior:      &futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reportedAhead: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 8, Filled: 2, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 8, filled: 2, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order with fills, which it lists as unfilled",
+			prior:      &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order with fills all reported as they happened, which it lists as they left it",
+			prior:      &futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, liveOnly: true, fillsCoverage: 1, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 2, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an unfilled open order first reported live, which it lists",
+			prior:      &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order reported ahead of its fills, which it lists as filled as far as they add up to",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, fillsCoverage: 1, reportedAhead: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order with fills all reported as they happened, which it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, liveOnly: true, fillsCoverage: 1, updated: reported},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, liveOnly: true, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order whose quantities were relayed, which it leaves out",
+			prior:      &futuresOrderState{quantity: 12, open: true, fillIDs: map[string]struct{}{}, quantitiesRelayed: true, fillsCoverage: 1, updated: reported},
+			exp:        &futuresOrderState{fillIDs: map[string]struct{}{}, quantitiesRelayed: true, fillsCoverage: 1},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order whose quantities were relayed, first reported before the fills snapshot, which it lists",
+			prior:      &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, quantitiesRelayed: true, updated: reported},
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}, quantitiesRelayed: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an order it lists that the tracker does not hold, filled for a fraction of a contract",
+			listed:     &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 1.5, Filled: 0.25, OrderID: "o-2"},
+			exp:        &futuresOrderState{quantity: 1.5, filled: 0.25, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:  "an open order a fill left nothing of, its fills all reported as they happened, which it leaves out",
+			prior: &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(7), fillQuantity: 7, liveOnly: true, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 4, updated: reported},
+			exp:   &futuresOrderState{quantity: 10, filled: 4, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(7), fillQuantity: 7, liveOnly: true, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 4, updated: reported},
+		},
+		{
+			name:       "an open order reported ahead of its fills, all reported as they happened, which it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{10, 4}}, reportedAhead: true, updated: reported},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{10, 4}}, reportedAhead: true},
+			updatedNow: true,
+		},
+		{
+			name:       "an open order first reported before the fills snapshot, which it leaves out",
+			prior:      &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, updated: reported},
+			exp:        &futuresOrderState{filled: 4, fillIDs: map[string]struct{}{}},
+			updatedNow: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := new(futuresOrderTracker)
+			tracker.fillsSnapshot(conn)
+			if tc.prior != nil {
+				tracker.orders = map[string]*futuresOrderState{"o-2": tc.prior}
+			}
+			var listed []WebsocketFuturesOpenOrder
+			if tc.listed != nil {
+				listed = append(listed, *tc.listed)
+			}
+			taking := time.Now()
+			tracker.snapshot(conn, listed)
+			taken := time.Now()
+			tracker.mu.Lock()
+			s, kept := tracker.orders["o-2"]
+			var got futuresOrderState
+			if kept {
+				got = *s
+			}
+			coverage, fillsCoverage := trackerCoverage(tracker), tracker.fillsCoverage
+			tracker.mu.Unlock()
+			assert.Equalf(t, futuresTrackerCoverage{conn: conn, ordersSnapshotSeen: true, fillsSnapshotSeen: true}, coverage, "snapshot should record that %s came on a connection both feeds' snapshots now cover", tc.name)
+			assert.Equalf(t, uint64(1), fillsCoverage, "snapshot should leave the fills feed's coverage as the fills snapshot started it, with %s", tc.name)
+			if tc.exp == nil {
+				assert.Falsef(t, kept, "snapshot should forget %s", tc.name)
+				return
+			}
+			require.Truef(t, kept, "snapshot must keep %s", tc.name)
+			exp := *tc.exp
+			if tc.updatedNow {
+				assert.WithinRangef(t, got.updated, taking, taken, "snapshot should record %s as reported now", tc.name)
+				exp.updated = got.updated
+			}
+			assert.Equalf(t, exp, got, "snapshot should record what it holds of %s", tc.name)
+		})
+	}
+
+	t.Run("on another connection", func(t *testing.T) {
+		t.Parallel()
+		first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+		tracker := coveredFuturesOrderTracker(first)
+		tracker.update(first, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 4, OrderID: "o-2"})
+		tracker.snapshot(second, []WebsocketFuturesOpenOrder{{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-1"}})
+		tracker.mu.Lock()
+		coverage := trackerCoverage(tracker)
+		s, kept := tracker.orders["o-2"]
+		var other futuresOrderState
+		if kept {
+			other = *s
+		}
+		tracker.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{second, true, false, 10}, coverage, "a snapshot on another connection should start its coverage with the open_orders snapshot alone, recording the orders it holds")
+		require.True(t, kept, "a snapshot on another connection must keep an open order it leaves out")
+		assert.Zero(t, other.quantity, "a snapshot on another connection should forget the quantity of an open order it leaves out")
+		assert.False(t, other.open, "a snapshot on another connection should take an open order it leaves out as finished")
+	})
+
+	t.Run("on another connection, holding no orders", func(t *testing.T) {
+		t.Parallel()
+		first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+		tracker := coveredFuturesOrderTracker(first)
+		tracker.snapshot(second, nil)
+		tracker.mu.Lock()
+		coverage := trackerCoverage(tracker)
+		s, kept := tracker.orders["o-1"]
+		open := kept && s.open
+		tracker.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{conn: second, ordersSnapshotSeen: true}, coverage, "an empty snapshot on another connection should start its coverage with the open_orders snapshot alone, forgetting the open orders' quantities")
+		require.True(t, kept, "an empty snapshot on another connection must keep the open orders it leaves out")
+		assert.False(t, open, "an empty snapshot on another connection should take the open orders as finished")
+	})
+
+	t.Run("every order it lists", func(t *testing.T) {
+		t.Parallel()
+		tracker := new(futuresOrderTracker)
+		tracker.fillsSnapshot(conn)
+		tracker.snapshot(conn, []WebsocketFuturesOpenOrder{
+			{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-1"},
+			{Instrument: "PF_ETHUSD", Quantity: 2, Filled: 1, OrderID: "o-2"},
+		})
+		got := make(map[string]futuresOrderReport)
+		tracker.mu.Lock()
+		for id, s := range tracker.orders {
+			assert.Truef(t, s.open, "snapshot should record %s as open", id)
+			got[id] = futuresOrderReport{s.quantity, s.filled}
+		}
+		tracker.mu.Unlock()
+		assert.Equal(t, map[string]futuresOrderReport{"o-1": {10, 0}, "o-2": {2, 1}}, got, "snapshot should record the quantities of every order it holds")
+	})
+
+	t.Run("every order it lists, a later one holding a report a fill could match", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(conn)
+		tracker.update(conn, &WebsocketFuturesOpenOrder{Instrument: "PF_ETHUSD", Quantity: 2, Filled: 1, OrderID: "o-2"})
+		require.Equal(t, []futuresOrderReport{{2, 1}}, tracker.get("o-2").reports, "o-2 must hold the report a later fill could match")
+		tracker.snapshot(conn, []WebsocketFuturesOpenOrder{
+			{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-1"},
+			{Instrument: "PF_ETHUSD", Quantity: 2, Filled: 1, OrderID: "o-2"},
+		})
+		for id, s := range heldFuturesOrders(tracker) {
+			assert.Falsef(t, s.liveOnly, "snapshot should no longer take the fills of %s, which it lists, as all reported as they happened", id)
+			assert.Emptyf(t, s.reports, "snapshot should forget the reports of %s, which it lists", id)
+		}
+	})
+}
+
+func TestFuturesOrderTrackerFillsSnapshot(t *testing.T) {
+	t.Parallel()
+	first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+
+	t.Run("on the connection the feeds last reported on", func(t *testing.T) {
+		t.Parallel()
+		tracker := new(futuresOrderTracker)
+		tracker.snapshot(first, []WebsocketFuturesOpenOrder{
+			{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-1"},
+			{Instrument: "PF_XBTUSD", Quantity: 4, Filled: 2, OrderID: "o-2"},
+		})
+		tracker.fill(first, &WebsocketFuturesFill{Instrument: "PF_XBTUSD", OrderID: "o-2", FillID: "f-1", Quantity: 1, RemainingOrderQuantity: 2}, true)
+		held := heldFuturesOrders(tracker)
+		for _, exp := range []uint64{1, 2} {
+			tracker.fillsSnapshot(first)
+			orders := heldFuturesOrders(tracker)
+			tracker.mu.Lock()
+			coverage, fillsCoverage := trackerCoverage(tracker), tracker.fillsCoverage
+			tracker.mu.Unlock()
+			assert.Equal(t, futuresTrackerCoverage{first, true, true, 10}, coverage, "a fills snapshot should record that the fills feed covers the connection, keeping the open orders' quantities")
+			assert.Equal(t, held, orders, "a fills snapshot should leave each order the tracker holds as it was, including the fills counted")
+			assert.Equal(t, exp, fillsCoverage, "each fills snapshot should start the fills feed's coverage anew")
+		}
+	})
+
+	t.Run("before an open_orders snapshot", func(t *testing.T) {
+		t.Parallel()
+		tracker := new(futuresOrderTracker)
+		for _, exp := range []uint64{1, 2} {
+			tracker.fillsSnapshot(first)
+			tracker.mu.Lock()
+			coverage, fillsCoverage, covered := trackerCoverage(tracker), tracker.fillsCoverage, tracker.fillsCovered(first)
+			tracker.mu.Unlock()
+			assert.Equal(t, futuresTrackerCoverage{conn: first, fillsSnapshotSeen: true}, coverage, "a fills snapshot should record that the fills feed covers the connection before any open_orders snapshot")
+			assert.True(t, covered, "a fills snapshot should cover the fills reported after it on its connection")
+			assert.Equal(t, exp, fillsCoverage, "each fills snapshot should start the fills feed's coverage anew")
+		}
+		tracker.fillsSnapshot(second)
+		tracker.mu.Lock()
+		coverage, firstCovered, secondCovered := trackerCoverage(tracker), tracker.fillsCovered(first), tracker.fillsCovered(second)
+		fillsCoverage := tracker.fillsCoverage
+		tracker.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{conn: second, fillsSnapshotSeen: true}, coverage, "a fills snapshot on another connection should move the fills feed's coverage to it")
+		assert.Equal(t, uint64(3), fillsCoverage, "a fills snapshot on another connection should go on counting the fills snapshots, so no coverage repeats an earlier one")
+		assert.False(t, firstCovered, "a fills snapshot on another connection should end the coverage of the connection before")
+		assert.True(t, secondCovered, "a fills snapshot on another connection should cover the fills reported on it")
+	})
+
+	t.Run("on another connection", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(first)
+		tracker.fillsSnapshot(second)
+		tracker.mu.Lock()
+		coverage, fillsCoverage := trackerCoverage(tracker), tracker.fillsCoverage
+		tracker.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{second, false, true, 0}, coverage, "a fills snapshot on another connection should start its coverage with the fills feed alone, forgetting the open orders' quantities")
+		assert.Equal(t, uint64(2), fillsCoverage, "a fills snapshot on another connection should start the fills feed's coverage anew")
+	})
+
+	t.Run("on the connection the feeds last reported on, an order holding a report a later fill can match", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(first)
+		tracker.update(first, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"})
+		held := heldFuturesOrders(tracker)
+		require.Equal(t, []futuresOrderReport{{10, 4}}, held["o-2"].reports, "o-2 must hold the report a later fill can match")
+		tracker.fillsSnapshot(first)
+		assert.Equal(t, held, heldFuturesOrders(tracker), "a fills snapshot should leave each order the tracker holds as it was, including the reports a later fill can match")
+	})
+}
+
+func TestFuturesOrderTrackerUpdate(t *testing.T) {
+	t.Parallel()
+	conn := &futuresTestConn{name: "conn"}
+
+	t.Run("an order first reported on a covered connection", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(conn)
+		updating := time.Now()
+		got := tracker.update(conn, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"})
+		assert.WithinRange(t, got.updated, updating, time.Now(), "update should record the order as reported now")
+		assert.Equal(t, tracker.get("o-2"), got, "update should return what the tracker now holds of the order")
+		got.updated = time.Time{}
+		exp := futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{10, 4}}, reportedAhead: true}
+		assert.Equal(t, exp, got, "update should record the order's quantities, open and as reported live")
+	})
+
+	t.Run("an open order's amendment", func(t *testing.T) {
+		t.Parallel()
+		tracker := heldFuturesOrderTracker(conn, &futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, updated: time.Now().Add(-time.Minute)})
+		updating := time.Now()
+		got := tracker.update(conn, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, Filled: 6, OrderID: "o-2"})
+		assert.WithinRange(t, got.updated, updating, time.Now(), "update should record the order as reported now")
+		assert.Equal(t, tracker.get("o-2"), got, "update should return what the tracker now holds of the order")
+		got.updated = time.Time{}
+		exp := futuresOrderState{quantity: 12, filled: 6, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1, reportedAhead: true}
+		assert.Equal(t, exp, got, "update should record the order's new quantities, keeping the fills counted")
+	})
+
+	t.Run("an order reported on another connection", func(t *testing.T) {
+		t.Parallel()
+		second := &futuresTestConn{name: "second"}
+		tracker := coveredFuturesOrderTracker(conn)
+		got := tracker.update(second, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 5, OrderID: "o-2"})
+		tracker.mu.Lock()
+		coverage := trackerCoverage(tracker)
+		tracker.mu.Unlock()
+		assert.Equal(t, futuresTrackerCoverage{conn: second}, coverage, "an update on another connection should record that no snapshot covers it yet, forgetting the open orders' quantities")
+		got.updated = time.Time{}
+		assert.Equal(t, futuresOrderState{quantity: 5, open: true, fillIDs: map[string]struct{}{}, fillsCoverage: 1}, got, "update should record the order's quantity and open, not as reported live, as no snapshot covers the connection")
+	})
+
+	for _, tc := range []struct {
+		name   string
+		prior  futuresOrderState
+		report WebsocketFuturesOpenOrder
+		exp    futuresOrderState
+	}{
+		{
+			name:   "an open order's amendment down, its quantities relayed",
+			prior:  futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{}, quantitiesRelayed: true, fillsCoverage: 1, reportedAhead: true},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 8, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 8, filled: 2, open: true, fillIDs: map[string]struct{}{}, quantitiesRelayed: true, fillsCoverage: 1, reportedAhead: true},
+		},
+		{
+			name:   "an open order's amendment up",
+			prior:  futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 12, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+		},
+		{
+			name:   "a fill reported behind the fills feed",
+			prior:  futuresOrderState{quantity: 10, filled: 1, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(3), fillQuantity: 3, fillsCoverage: 1},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(3), fillQuantity: 3, fillsCoverage: 1},
+		},
+		{
+			name:   "an open order reported again unchanged",
+			prior:  futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, fillsCoverage: 1},
+		},
+		{
+			name:   "a late report of an order a fill left nothing of",
+			prior:  futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 4},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 4, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(10), fillQuantity: 10, fillsCoverage: 1, filledInFull: true, fillsBeforeLast: 4},
+		},
+		{
+			name:   "an amendment of an order reported ahead of fills that have since caught up",
+			prior:  futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, liveOnly: true, fillsCoverage: 1, reportedAhead: true},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, Filled: 4, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 12, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}}, fillTotal: decimal.NewFromInt(4), fillQuantity: 4, liveOnly: true, fillsCoverage: 1, reportedAhead: true},
+		},
+		{
+			name:   "a triggered stop reported open after fills of the order it placed",
+			prior:  futuresOrderState{fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, quantitiesRelayed: true, fillsCoverage: 1, reason: "stop_order_triggered"},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 12, filled: 2, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(2), fillQuantity: 2, quantitiesRelayed: true, fillsCoverage: 1},
+		},
+		{
+			name:   "an order first reported before the fills snapshot, reported partly filled",
+			prior:  futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{}},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 2, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 10, filled: 2, open: true, fillIDs: map[string]struct{}{}, reportedAhead: true},
+		},
+		{
+			name:   "a report behind fills that passed an earlier report without matching it",
+			prior:  futuresOrderState{quantity: 10, filled: 4, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}, "f-3": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, liveOnly: true, fillsCoverage: 1, reportedAhead: true},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, Filled: 5, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 10, filled: 5, open: true, fillIDs: map[string]struct{}{"f-1": {}, "f-2": {}, "f-3": {}}, fillTotal: decimal.NewFromInt(6), fillQuantity: 6, liveOnly: true, fillsCoverage: 1, reportedAhead: true},
+		},
+		{
+			name:   "an open order reported filled for a fraction of a contract",
+			prior:  futuresOrderState{quantity: 1.5, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1},
+			report: WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 1.5, Filled: 0.25, OrderID: "o-2"},
+			exp:    futuresOrderState{quantity: 1.5, filled: 0.25, open: true, fillIDs: map[string]struct{}{}, liveOnly: true, fillsCoverage: 1, reports: []futuresOrderReport{{1.5, 0.25}}, reportedAhead: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prior := tc.prior
+			prior.updated = time.Now().Add(-time.Minute)
+			tracker := heldFuturesOrderTracker(conn, &prior)
+			updating := time.Now()
+			got := tracker.update(conn, &tc.report)
+			assert.WithinRange(t, got.updated, updating, time.Now(), "update should record the order as reported now")
+			assert.Equal(t, tracker.get("o-2"), got, "update should return what the tracker now holds of the order")
+			got.updated = time.Time{}
+			assert.Equal(t, tc.exp, got, "update should record the order's quantities, keeping what the feeds reported of it before")
+		})
+	}
+
+	t.Run("a removed order reported open again", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(conn)
+		tracker.finish(conn, "o-1", "stop_order_triggered")
+		got := tracker.update(conn, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 12, OrderID: "o-1"})
+		assert.Equal(t, tracker.get("o-1"), got, "update should return what the tracker now holds of the order")
+		assert.Equal(t, 12.0, got.quantity, "update should record the order's new quantity")
+		assert.True(t, got.open, "update should record a removed order it reports as open again")
+		assert.Empty(t, got.reason, "update should forget why open_orders removed an order it reports again")
+	})
+
+	t.Run("a late report of an order a fill left nothing of, after the fills feed was unsubscribed", func(t *testing.T) {
+		t.Parallel()
+		prior := futuresOrderState{quantity: 10, open: true, fillIDs: map[string]struct{}{"f-1": {}}, fillTotal: decimal.NewFromInt(7), fillQuantity: 7, liveOnly: true, fillsCoverage: 1, filledInFull: true}
+		held := prior
+		held.updated = time.Now().Add(-time.Minute)
+		tracker := heldFuturesOrderTracker(conn, &held)
+		tracker.unsubscribed(conn, wsFuturesFeedFills)
+		got := tracker.update(conn, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "o-2"})
+		got.updated = time.Time{}
+		assert.Equal(t, prior, got, "update should keep taking the fills of an order they left nothing of as all reported as they happened")
+		var d order.Detail
+		got.addTo(&d)
+		assert.Equal(t, 7.0, d.Amount, "update should leave the order's amount to the fills that left nothing of it")
+	})
+}
+
+func TestFuturesOrderTrackerRelayedQuantities(t *testing.T) {
+	t.Parallel()
+	conn := &futuresTestConn{name: "conn"}
+	for _, tc := range heldFuturesOrderStates() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := heldFuturesOrderTracker(conn, &tc.state)
+			other := clonedFuturesOrderState(tracker.orders["o-1"])
+			tracker.relayedQuantities("o-2")
+			exp := tc.state
+			exp.quantitiesRelayed = true
+			assert.Equal(t, exp, tracker.get("o-2"), "relayedQuantities should record that the order's quantities were relayed, changing nothing else")
+			assert.Equal(t, other, tracker.get("o-1"), "relayedQuantities should leave the tracker's other orders as they were")
+		})
+	}
+
+	t.Run("an order the tracker does not hold", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(conn)
+		tracker.relayedQuantities("o-2")
+		tracker.mu.Lock()
+		_, recorded := tracker.orders["o-2"]
+		tracker.mu.Unlock()
+		assert.False(t, recorded, "relayedQuantities should record nothing of an order the tracker does not hold")
+	})
+
+	t.Run("an order open_orders removed as filled, its quantities not yet relayed", func(t *testing.T) {
+		t.Parallel()
+		state := futuresOrderState{quantity: 6, filled: 6, fillIDs: map[string]struct{}{}, fillsCoverage: 1, reason: "full_fill", updated: time.Now().Add(-time.Minute)}
+		tracker := heldFuturesOrderTracker(conn, &state)
+		tracker.relayedQuantities("o-2")
+		exp := state
+		exp.quantitiesRelayed = true
+		assert.Equal(t, exp, tracker.get("o-2"), "relayedQuantities should record that the quantities of an order removed as filled were relayed")
+	})
+}
+
+func TestFuturesOrderTrackerCovered(t *testing.T) {
+	t.Parallel()
+	first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+	for _, tc := range []struct {
+		name                  string
+		conn                  websocket.Connection
+		ordersSeen, fillsSeen bool
+		fillsCoverage         uint64
+		holding               bool
+		exp                   bool
+	}{
+		{name: "both snapshots on the connection", conn: first, ordersSeen: true, fillsSeen: true, exp: true},
+		{name: "the open_orders snapshot alone", conn: first, ordersSeen: true},
+		{name: "the fills snapshot alone", conn: first, fillsSeen: true},
+		{name: "neither snapshot", conn: first},
+		{name: "both snapshots on another connection", conn: second, ordersSeen: true, fillsSeen: true},
+		{name: "neither snapshot, on another connection", conn: second},
+		{name: "the open_orders snapshot alone, on another connection", conn: second, ordersSeen: true},
+		{name: "the open_orders snapshot alone, after the fills feed was unsubscribed", conn: first, ordersSeen: true, fillsCoverage: 1},
+		{name: "the fills snapshot alone, holding orders reported before it", conn: first, fillsSeen: true, fillsCoverage: 1, holding: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := &futuresOrderTracker{conn: first, ordersSnapshotSeen: tc.ordersSeen, fillsSnapshotSeen: tc.fillsSeen, fillsCoverage: tc.fillsCoverage}
+			if tc.holding {
+				tracker.orders = map[string]*futuresOrderState{"o-1": {quantity: 10, open: true, fillIDs: map[string]struct{}{}}}
+			}
+			assert.Equalf(t, tc.exp, tracker.covered(tc.conn), "covered should report whether %s covers a report", tc.name)
+		})
+	}
+}
+
+func TestFuturesOrderTrackerFillsCovered(t *testing.T) {
+	t.Parallel()
+	first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+	for _, tc := range []struct {
+		name                  string
+		conn                  websocket.Connection
+		ordersSeen, fillsSeen bool
+		fillsCoverage         uint64
+		exp                   bool
+	}{
+		{name: "a fills snapshot on the connection", conn: first, ordersSeen: true, fillsSeen: true, exp: true},
+		{name: "a fills snapshot without an open_orders snapshot on the connection", conn: first, fillsSeen: true, exp: true},
+		{name: "no fills snapshot on the connection", conn: first, ordersSeen: true},
+		{name: "a fills snapshot on another connection", conn: second, ordersSeen: true, fillsSeen: true},
+		{name: "no fills snapshot, on another connection", conn: second},
+		{name: "neither snapshot on the connection", conn: first},
+		{name: "no fills snapshot since the fills feed was unsubscribed", conn: first, ordersSeen: true, fillsCoverage: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := &futuresOrderTracker{conn: first, ordersSnapshotSeen: tc.ordersSeen, fillsSnapshotSeen: tc.fillsSeen, fillsCoverage: tc.fillsCoverage}
+			assert.Equalf(t, tc.exp, tracker.fillsCovered(tc.conn), "fillsCovered should report whether %s covers a fill", tc.name)
+		})
+	}
+}
+
+func TestFuturesOrderTrackerPrune(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	justLonger := now.Add(-futuresOrderRetention - 2*time.Second)
+	tracker := &futuresOrderTracker{orders: map[string]*futuresOrderState{
+		"open, not reported for longer":                    {open: true, updated: now.Add(-futuresOrderRetention - time.Minute)},
+		"removed, not reported for longer":                 {reason: "cancelled_by_user", updated: now.Add(-futuresOrderRetention - time.Minute)},
+		"removed, not reported for just longer":            {reason: "cancelled_by_user", updated: justLonger},
+		"removed as filled, not reported for just longer":  {quantity: 6, reason: "full_fill", filledInFull: true, updated: justLonger},
+		"relayed, not reported for just longer":            {quantity: 6, quantitiesRelayed: true, reason: "cancelled_by_user", updated: justLonger},
+		"known by its fills, not reported for just longer": {fillQuantity: 2, updated: justLonger},
+		"removed, reported within":                         {reason: "cancelled_by_user", updated: now.Add(-futuresOrderRetention + time.Minute)},
+		"removed, reported now":                            {reason: "cancelled_by_user", updated: now},
+		"removed, not reported for just under":             {reason: "cancelled_by_user", updated: now.Add(-futuresOrderRetention + 20*time.Second)},
+		"removed as filled, reported now":                  {quantity: 6, reason: "full_fill", filledInFull: true, updated: now},
+		"left out, not reported for just longer":           {filled: 4, updated: justLonger},
+		"filled live, not reported for just longer":        {fillQuantity: 6, liveOnly: true, filledInFull: true, updated: justLonger},
+		"triggered, not reported for just longer":          {reason: "stop_order_triggered", updated: justLonger},
+		"open, filled in full, not reported for longer":    {quantity: 10, open: true, fillQuantity: 10, filledInFull: true, updated: now.Add(-futuresOrderRetention - time.Minute)},
+	}}
+	tracker.prune()
+	assert.Equal(t, []string{"open, filled in full, not reported for longer", "open, not reported for longer", "removed as filled, reported now", "removed, not reported for just under", "removed, reported now", "removed, reported within"}, slices.Sorted(maps.Keys(tracker.orders)), "prune should forget only the orders no longer open that the feeds have not reported for futuresOrderRetention")
+
+	t.Run("removed, not reported for a fraction of a second either side of futuresOrderRetention", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			// The bubble's clock starts on a whole second and stands still, so these ages are exact to the millisecond
+			tracker := &futuresOrderTracker{orders: map[string]*futuresOrderState{
+				"just under": {reason: "cancelled_by_user", updated: time.Now().Add(-futuresOrderRetention + 100*time.Millisecond)},
+				"just over":  {reason: "cancelled_by_user", updated: time.Now().Add(-futuresOrderRetention - 100*time.Millisecond)},
+			}}
+			tracker.prune()
+			assert.Equal(t, []string{"just under"}, slices.Sorted(maps.Keys(tracker.orders)), "prune should forget a removed order once futuresOrderRetention has passed, to the fraction of a second")
+		})
+	})
+}
+
 func TestFuturesOrderStateKnownFilled(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2326,6 +3046,47 @@ func TestFuturesOrderStateFillStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, tc.exp, tc.state.fillStatus(), "fillStatus should return the status a fill relays of %s", tc.name)
+		})
+	}
+}
+
+func TestFuturesOrderStateExecuted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state futuresOrderState
+		exp   float64
+	}{
+		{name: "an order nothing has filled", state: futuresOrderState{quantity: 10}},
+		{name: "an order open_orders reports more of filled than its fills add up to", state: futuresOrderState{quantity: 10, filled: 4, fillQuantity: 2}, exp: 4},
+		{name: "an order whose fills add up to more than open_orders reports filled", state: futuresOrderState{quantity: 10, filled: 2, fillQuantity: 4}, exp: 4},
+		{name: "an order open_orders removed as filled", state: futuresOrderState{quantity: 10, filled: 4, fillQuantity: 2, reason: "full_fill"}, exp: 10},
+		{name: "an order a fill left nothing of", state: futuresOrderState{quantity: 10, filled: 4, fillQuantity: 6, filledInFull: true}, exp: 10},
+		{name: "an order a fill left nothing of, its quantity forgotten", state: futuresOrderState{filled: 4, fillQuantity: 6, filledInFull: true}, exp: 6},
+		{name: "an order open_orders removed as cancelled", state: futuresOrderState{quantity: 10, filled: 4, fillQuantity: 2, reason: "cancelled_by_user"}, exp: 4},
+		// A fill's remaining quantity is of the quantity when it filled, which an amendment can have changed since
+		{name: "an order a fill left some of", state: futuresOrderState{quantity: 10, filled: 4, fillQuantity: 6}, exp: 6},
+		{name: "an order only open_orders reports filled", state: futuresOrderState{quantity: 10, filled: 3}, exp: 3},
+		{name: "an order only its fills show filled", state: futuresOrderState{quantity: 10, fillQuantity: 3}, exp: 3},
+		{name: "an order whose fills add up to more than its quantity", state: futuresOrderState{quantity: 10, fillQuantity: 12}, exp: 12},
+		{name: "an order open_orders removed as filled, its quantity forgotten", state: futuresOrderState{filled: 4, fillQuantity: 6, reason: "full_fill"}, exp: 6},
+		{name: "an order a fill left nothing of, its quantity forgotten, open_orders reporting more filled", state: futuresOrderState{filled: 9, fillQuantity: 2, filledInFull: true}, exp: 9},
+		{name: "an order open_orders removed as cancelled after more fills than it reported", state: futuresOrderState{quantity: 10, filled: 2, fillQuantity: 5, reason: "cancelled_by_user"}, exp: 5},
+		{name: "a stop open_orders removed as triggered", state: futuresOrderState{quantity: 10, reason: "stop_order_triggered"}},
+		{name: "an order a fill left nothing of, its fills adding up to more than its quantity", state: futuresOrderState{quantity: 10, fillQuantity: 12, filledInFull: true}, exp: 12},
+		{name: "an order open_orders removed as filled, which a fill left nothing of", state: futuresOrderState{quantity: 10, fillQuantity: 3, reason: "full_fill", filledInFull: true}, exp: 10},
+		{name: "an order open_orders removed as filled, its quantity forgotten, open_orders reporting more filled than its fills", state: futuresOrderState{filled: 8, fillQuantity: 3, reason: "full_fill"}, exp: 8},
+		{name: "an order a fill left nothing of, open_orders reporting none of it filled", state: futuresOrderState{quantity: 10, fillQuantity: 3, filledInFull: true}, exp: 10},
+		{name: "an order its fills show filled for a fraction of a contract", state: futuresOrderState{quantity: 10, fillQuantity: 0.25}, exp: 0.25},
+		{name: "an open order its fills show more of filled than open_orders reported", state: futuresOrderState{quantity: 10, filled: 1, fillQuantity: 3, open: true}, exp: 3},
+		{name: "an order open_orders removed as filled before any of its fills", state: futuresOrderState{quantity: 10, reason: "full_fill"}, exp: 10},
+		{name: "a stop open_orders removed as triggered, whose order its fills show partly filled", state: futuresOrderState{quantity: 10, fillQuantity: 3, reason: "stop_order_triggered"}, exp: 3},
+		{name: "an order of unknown quantity its fills show partly filled", state: futuresOrderState{fillQuantity: 2}, exp: 2},
+		{name: "an order only open_orders reports filled, for a fraction of a contract", state: futuresOrderState{quantity: 1.5, filled: 0.25}, exp: 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, tc.state.executed(), "executed should return the most of %s known to have been filled", tc.name)
 		})
 	}
 }
@@ -2794,8 +3555,7 @@ func TestStoreUnifiedFlexWallet(t *testing.T) {
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	noCreds.futuresBalancesMu.Lock()
 	_, err := noCreds.storeUnifiedFlexWallet(t.Context(), &other)
 	noCreds.futuresBalancesMu.Unlock()
@@ -2834,8 +3594,7 @@ func TestFuturesMarginAccountName(t *testing.T) { //nolint:tparallel // its case
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	_, ok = noCreds.futuresMarginAccountName(t.Context(), &WebsocketFuturesMarginAccount{Name: "F-XBT:USD", Pair: "XBT/USD", Unit: "XBT"})
 	assert.False(t, ok, "futuresMarginAccountName should match no account without credentials")
 }
@@ -2847,8 +3606,7 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 	})
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	subAccts, err := noCreds.saveFuturesFeedBalances(t.Context(), 1, true, nil, nil)
 	require.NoError(t, err, "saveFuturesFeedBalances must not error without wallets to store")
 	assert.Nil(t, subAccts, "saveFuturesFeedBalances should store nothing without wallets")
@@ -3021,8 +3779,7 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 
 		noCreds := newTestExchange(t)
 		noCreds.SkipAuthCheck = false
-		noCreds.API.AuthenticatedSupport = true
-		noCreds.SetCredentials(&accounts.Credentials{})
+		sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 		_, err = noCreds.saveFuturesFeedBalances(t.Context(), 6, false, &unified, nil)
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "saveFuturesFeedBalances should reject missing credentials for a message reporting the wallet's kind")
 		onceCtx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "once-key", Secret: testSecret})

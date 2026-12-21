@@ -4,17 +4,21 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -101,19 +106,15 @@ func setupTestExchange(ex *Exchange) error {
 func configureTestExchange(ex *Exchange) error {
 	if !mockTests {
 		if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-			ex.API.AuthenticatedSupport = true
-			ex.API.AuthenticatedWebsocketSupport = true
-			ex.SetCredentials(apiCredentials)
+			sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 			if ex != e {
 				return ex.SetRequester(e.Requester)
 			}
 		}
 		return nil
 	}
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
 	// Kraken secrets are base64 encoded
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "bW9jay1hcGktc2VjcmV0"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "bW9jay1hcGktc2VjcmV0"})
 	// Recordings keep the fixture's longest lists whole, such as the 16 daily candles recorded for the spot weeks case
 	ex.HTTPMockDataSliceLimit = 16
 	if err := testexch.MockHTTPInstance(ex); err != nil {
@@ -280,17 +281,17 @@ func TestConfigureTestExchange(t *testing.T) {
 const testSecret = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
 
 // newHTTPTestExchange returns an exchange named after the test whose every REST endpoint handler serves, signing with
-// testSecret. The futures URL keeps Kraken's /derivatives prefix and the supplementary one its trailing slash, as the
-// defaults do
+// testSecret, and whose requests time out after testWaitTimeout. The futures URL keeps Kraken's /derivatives prefix and
+// the supplementary one its trailing slash, as the defaults do
 func newHTTPTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	server := httptest.NewTestServer(t, handler)
 	client := server.Client()
+	client.Timeout = testWaitTimeout
 	ex := new(Exchange)
 	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
 	ex.Name = t.Name()
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: testSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: testSecret})
 	require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
 	for u, suffix := range map[exchange.URL]string{
 		exchange.RestSpot:                 "",
@@ -308,6 +309,12 @@ func decodedTestSecret(t *testing.T) string {
 	secret, err := base64.StdEncoding.DecodeString(testSecret)
 	assert.NoError(t, err, "DecodeString should not error")
 	return string(secret)
+}
+
+// errorAsTypeOf reports whether err wraps an error of the same type as want, for errors whose type depends on the JSON
+// build
+func errorAsTypeOf(err, want error) bool {
+	return errors.As(err, reflect.New(reflect.TypeOf(want)).Interface())
 }
 
 func TestCheckPairFilter(t *testing.T) {
@@ -459,8 +466,6 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 		case "/0/private/Status":
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte(`{"error":["EService:Unavailable"]}`))
-		case "/0/private/Raw":
-			_, _ = w.Write([]byte("PK\x03\x04zip"))
 		}
 	})
 
@@ -487,10 +492,258 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	err = ex.SendAuthenticatedHTTPRequest(t.Context(), "/0/private/Status", nil, nil, &result)
 	assert.ErrorIs(t, err, errAPIResponse, "SendAuthenticatedHTTPRequest should return the API error of an error status")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendAuthenticatedHTTPRequest should keep the status error")
+}
 
-	var raw []byte
-	require.NoError(t, ex.sendSpotPrivateRequest(t.Context(), "/0/private/Raw", nil, nil, &raw), "sendSpotPrivateRequest must not error for a file")
-	assert.Equal(t, "PK\x03\x04zip", string(raw), "sendSpotPrivateRequest should return the file as sent")
+func TestSendSpotPrivateRequest(t *testing.T) {
+	t.Parallel()
+	type echo struct {
+		Query string          `json:"query"`
+		Body  json.RawMessage `json:"body"`
+	}
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method, "Method should be POST")
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "Content-Type should be JSON")
+		body := checkSpotSignedRequest(t, r, func(body []byte) string {
+			var payload map[string]json.RawMessage
+			assert.NoError(t, json.Unmarshal(body, &payload), "Unmarshal should not error")
+			n, err := strconv.ParseInt(string(payload["nonce"]), 10, 64)
+			assert.NoError(t, err, "the body should carry the nonce under nonce as a JSON integer")
+			assert.WithinDuration(t, time.Now(), time.Unix(0, n), time.Hour, "the nonce should count nanoseconds")
+			return string(payload["nonce"])
+		})
+		switch r.URL.Path {
+		case "/0/private/Echo":
+			reply, err := json.Marshal(echo{Query: r.URL.RawQuery, Body: body})
+			assert.NoError(t, err, "Marshal should not error")
+			_, _ = w.Write(reply)
+		case "/0/private/Envelope":
+			_, _ = w.Write([]byte(`{"error":["EOrder:Unknown order"]}`))
+		case "/0/private/Status":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":["EService:Unavailable"]}`))
+		case "/0/private/Raw":
+			_, _ = w.Write([]byte("PK\x03\x04zip"))
+		case "/0/private/AddOrder":
+			assert.Fail(t, "a body that cannot be encoded should not be sent")
+		}
+	})
+
+	t.Run("signed body and query", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+			exp  map[string]string
+		}{
+			{name: "one parameter", body: map[string]any{"pair": "XBTUSD"}, exp: map[string]string{"pair": `"XBTUSD"`}},
+			{name: "several parameters", body: map[string]any{"pair": "XBTUSD", "type": "buy", "volume": "1.25"}, exp: map[string]string{"pair": `"XBTUSD"`, "type": `"buy"`, "volume": `"1.25"`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				body := maps.Clone(tc.body)
+				var raw json.RawMessage
+				err := ex.sendSpotPrivateRequest(t.Context(), "/0/private/Echo", url.Values{"account_id": {"WX6V-JUKW-KKPB-QE36"}}, body, &raw)
+				require.NoError(t, err, "sendSpotPrivateRequest must not error")
+				var sent echo
+				require.NoError(t, json.Unmarshal(raw, &sent), "the echoed request must decode")
+				assert.Equal(t, "account_id=WX6V-JUKW-KKPB-QE36", sent.Query, "the query should be sent as given")
+				var fields map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(sent.Body, &fields), "the body sent must be a JSON object")
+				assert.Len(t, fields, len(tc.exp)+1, "the body should carry the parameters and the nonce alone")
+				for name, exp := range tc.exp {
+					assert.JSONEqf(t, exp, string(fields[name]), "the body should carry the parameter %s", name)
+				}
+				assert.Equal(t, tc.body, body, "sendSpotPrivateRequest should leave the caller's body unchanged")
+			})
+		}
+	})
+
+	t.Run("query without a body", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, accountID, expQuery string
+		}{
+			{name: "account ID", accountID: "WX6V-JUKW-KKPB-QE36", expQuery: "account_id=WX6V-JUKW-KKPB-QE36"},
+			{name: "account ID that needs escaping", accountID: "AA24 N84G HSBB 7ZDO", expQuery: "account_id=AA24+N84G+HSBB+7ZDO"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var raw json.RawMessage
+				require.NoError(t, ex.sendSpotPrivateRequest(t.Context(), "/0/private/Echo", url.Values{"account_id": {tc.accountID}}, nil, &raw), "sendSpotPrivateRequest must not error")
+				var sent echo
+				require.NoError(t, json.Unmarshal(raw, &sent), "the echoed request must decode")
+				assert.Equal(t, tc.expQuery, sent.Query, "the query should be sent encoded, as signed")
+				var fields map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(sent.Body, &fields), "the body sent must be a JSON object")
+				assert.Len(t, fields, 1, "the body should carry the nonce alone")
+			})
+		}
+	})
+
+	t.Run("nonces increase and replace the caller's", func(t *testing.T) {
+		t.Parallel()
+		withNonce := map[string]any{"nonce": 1}
+		var nonces [2]uint64
+		for i, body := range []map[string]any{nil, withNonce} {
+			var raw json.RawMessage
+			require.NoError(t, ex.sendSpotPrivateRequest(t.Context(), "/0/private/Echo", nil, body, &raw), "sendSpotPrivateRequest must not error")
+			var sent echo
+			require.NoError(t, json.Unmarshal(raw, &sent), "the echoed request must decode")
+			var fields map[string]uint64
+			require.NoError(t, json.Unmarshal(sent.Body, &fields), "the body sent must hold the nonce")
+			nonces[i] = fields["nonce"]
+		}
+		assert.Greater(t, nonces[1], nonces[0], "each request should carry a greater nonce than the last, whatever nonce the caller sets")
+		assert.Equal(t, map[string]any{"nonce": 1}, withNonce, "sendSpotPrivateRequest should leave the caller's body unchanged")
+	})
+
+	t.Run("reply stored undecoded", func(t *testing.T) {
+		t.Parallel()
+		var raw json.RawMessage
+		require.NoError(t, ex.sendSpotPrivateRequest(t.Context(), "/0/private/Envelope", nil, nil, &raw), "sendSpotPrivateRequest must not error for an error envelope, which its callers decode")
+		assert.JSONEq(t, `{"error":["EOrder:Unknown order"]}`, string(raw), "sendSpotPrivateRequest should store the reply as sent")
+	})
+
+	t.Run("error status", func(t *testing.T) {
+		t.Parallel()
+		var raw json.RawMessage
+		err := ex.sendSpotPrivateRequest(t.Context(), "/0/private/Status", nil, nil, &raw)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "sendSpotPrivateRequest should return the status error")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendSpotPrivateRequest should report the failure of a signed request")
+		assert.JSONEq(t, `{"error":["EService:Unavailable"]}`, string(raw), "sendSpotPrivateRequest should store the error body for its callers to decode")
+	})
+
+	t.Run("error status for a file", func(t *testing.T) {
+		t.Parallel()
+		var raw []byte
+		err := ex.sendSpotPrivateRequest(t.Context(), "/0/private/Status", nil, nil, &raw)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "sendSpotPrivateRequest should return the status error")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendSpotPrivateRequest should report the failure of a signed request for a file")
+	})
+
+	t.Run("file", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{name: "without parameters"},
+			{name: "with an export ID", body: map[string]any{"id": "TCJA"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var raw []byte
+				require.NoError(t, ex.sendSpotPrivateRequest(t.Context(), "/0/private/Raw", nil, tc.body, &raw), "sendSpotPrivateRequest must not error for a file")
+				assert.Equal(t, "PK\x03\x04zip", string(raw), "sendSpotPrivateRequest should return the file as sent")
+			})
+		}
+	})
+
+	t.Run("body that cannot be encoded", func(t *testing.T) {
+		t.Parallel()
+		body := map[string]any{"price": math.NaN()}
+		var raw json.RawMessage
+		err := ex.sendSpotPrivateRequest(t.Context(), "/0/private/AddOrder", nil, body, &raw)
+		assert.ErrorContains(t, err, "unsupported value: NaN", "sendSpotPrivateRequest should return the encoding error")
+		_, encodeErr := json.Marshal(body)
+		require.Error(t, encodeErr, "Marshal must refuse NaN")
+		assert.Truef(t, errorAsTypeOf(err, encodeErr), "sendSpotPrivateRequest should wrap the encoding error, a %T", encodeErr)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendSpotPrivateRequest should report the failure of a signed request")
+	})
+
+	t.Run("credentials unset", func(t *testing.T) {
+		t.Parallel()
+		noCreds := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without credentials should not be sent")
+		})
+		noCreds.SkipAuthCheck = false
+		noCreds.SetCredentials(&accounts.Credentials{})
+		var raw json.RawMessage
+		assert.ErrorIs(t, noCreds.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), exchange.ErrCredentialsAreEmpty, "sendSpotPrivateRequest should not send a request it cannot sign")
+	})
+
+	t.Run("spot endpoint unset", func(t *testing.T) {
+		t.Parallel()
+		noURL := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without a spot endpoint should not be sent")
+		})
+		noURL.API.Endpoints = noURL.NewEndpoints()
+		var raw json.RawMessage
+		assert.ErrorIs(t, noURL.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), exchange.ErrEndpointPathNotFound, "sendSpotPrivateRequest should not send a request without a spot endpoint")
+	})
+
+	t.Run("credentials from the caller's context", func(t *testing.T) {
+		t.Parallel()
+		keys := make(chan string, 1)
+		ctxCreds := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			keys <- r.Header.Get("API-Key")
+			_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
+		})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testSecret})
+		var raw json.RawMessage
+		require.NoError(t, ctxCreds.sendSpotPrivateRequest(ctx, "/0/private/Balance", nil, nil, &raw), "sendSpotPrivateRequest must not error")
+		require.Len(t, keys, 1, "sendSpotPrivateRequest must send one request")
+		assert.Equal(t, "context-key", <-keys, "sendSpotPrivateRequest should sign with the credentials in the caller's context")
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		t.Parallel()
+		unsent := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request whose context is cancelled should not be sent")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var raw json.RawMessage
+		assert.ErrorIs(t, unsent.sendSpotPrivateRequest(ctx, "/0/private/Balance", nil, nil, &raw), context.Canceled, "sendSpotPrivateRequest should return the cancellation of the caller's context")
+	})
+
+	t.Run("authentication support disabled", func(t *testing.T) {
+		t.Parallel()
+		disabled := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without authentication support should not be sent")
+		})
+		disabled.SkipAuthCheck = false
+		disabled.LoadedByConfig = true
+		disabled.API.AuthenticatedSupport = false
+		disabled.API.AuthenticatedWebsocketSupport = false
+		var raw json.RawMessage
+		assert.ErrorIs(t, disabled.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), exchange.ErrAuthenticationSupportNotEnabled, "sendSpotPrivateRequest should not send a request while authentication support is disabled")
+	})
+
+	t.Run("the requester's next nonce, ahead of the clock", func(t *testing.T) {
+		t.Parallel()
+		nonces := make(chan string, 1)
+		sequenced := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "ReadAll should not error")
+			var payload map[string]json.RawMessage
+			assert.NoError(t, json.Unmarshal(body, &payload), "Unmarshal should not error")
+			nonces <- string(payload["nonce"])
+			_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
+		})
+		ahead := sequenced.Requester.GetNonce(func() int64 { return time.Now().Add(10 * time.Second).UnixNano() })
+		var raw json.RawMessage
+		require.NoError(t, sequenced.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), "sendSpotPrivateRequest must not error")
+		require.Len(t, nonces, 1, "sendSpotPrivateRequest must send one request")
+		assert.Equal(t, strconv.FormatInt(int64(ahead)+1, 10), <-nonces, "sendSpotPrivateRequest should send the requester's next nonce")
+	})
+
+	t.Run("account balance", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		var raw json.RawMessage
+		require.NoError(t, e.sendSpotPrivateRequest(boundedContext(t), "/0/private/Balance", nil, map[string]any{"rebase_multiplier": "base"}, &raw), "sendSpotPrivateRequest must not error")
+		if mockTests && !e.HTTPRecording {
+			assert.JSONEq(t, `{"error":[],"result":{"ETH2.S":"198.3970800000","USD.M":"1213029.2780","XXBT":"1011.1908877900","ZUSD":"171288.6158"}}`, string(raw), "sendSpotPrivateRequest should store the reply as sent")
+			return
+		}
+		var resp spotResponse
+		require.NoError(t, json.Unmarshal(raw, &resp), "the reply must be a Spot REST envelope")
+		assert.Empty(t, resp.Error, "the reply should hold no errors")
+		var balances map[string]types.Number
+		require.NoError(t, json.Unmarshal(resp.Result, &balances), "the reply's result must decode as balances")
+		assert.NotNil(t, balances, "the reply should hold a balances object")
+	})
 }
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -554,6 +807,7 @@ func TestSendHeaderAuthenticatedHTTPRequest(t *testing.T) {
 
 func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
+	const sendOrderReply = `{"result":"success","serverTime":"2026-10-09T00:07:39.15Z","sendStatus":{"status":"placed"}}`
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "test-key", r.Header.Get("APIKey"), "APIKey should be the key")
 		nonce := r.Header.Get("Nonce")
@@ -567,7 +821,7 @@ func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 			const expQuery = "cliOrdId=my%20order&symbol=PF_XBTUSD"
 			assert.Equal(t, expQuery, r.URL.RawQuery, "a space should be percent-encoded rather than sent as a plus sign")
 			assert.Equal(t, "algo-1", r.Header.Get("algoId"), "the optional headers should be sent")
-			_, _ = w.Write([]byte(`{"result":"success","serverTime":"2026-10-09T00:07:39.15Z","sendStatus":{"status":"placed"}}`))
+			_, _ = w.Write([]byte(sendOrderReply))
 		case "/derivatives/api/v3/accounts":
 			_, _ = w.Write([]byte(`{"result":"error","error":"authenticationError","serverTime":"2026-10-09T00:07:39.15Z"}`))
 		case "/derivatives/api/v3/codes":
@@ -576,8 +830,6 @@ func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 		case "/api/history/v3/executions":
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"status":"unauthorized","reason":"You are not authorized to access this endpoint."}`))
-		case "/api/history/v3/accountlogcsv":
-			_, _ = w.Write([]byte("date,uid\n"))
 		}
 	})
 
@@ -603,10 +855,407 @@ func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 	assert.Equal(t, []string{"You are not authorized to access this endpoint."}, apiErr.Errors, "APIError should hold the history API's reason")
 	assert.Equal(t, "unauthorized", apiErr.Type, "APIError should hold the history API's status as its type")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "an unauthorized history request should be an authentication failure")
+}
 
-	body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, "/history/v3/accountlogcsv", nil, nil, nil, true)
-	require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error for a file")
-	assert.Equal(t, "date,uid\n", string(body), "sendFuturesAuthenticatedRequest should return the file as sent")
+func TestSendFuturesAuthenticatedRequest(t *testing.T) {
+	t.Parallel()
+	const sendOrderReply = `{"result":"success","serverTime":"2026-10-09T00:07:39.15Z","sendStatus":{"status":"placed"}}`
+	type echo struct {
+		Path        string `json:"path"`
+		Method      string `json:"method"`
+		Query       string `json:"query"`
+		Body        string `json:"body"`
+		AlgorithmID string `json:"algoId"`
+		RequestID   string `json:"requestId"`
+	}
+	const jsonFile = `{"logs": [{"id": 1, "amount": "0.10000000"}]}`
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "test-key", r.Header.Get("APIKey"), "APIKey should be the key")
+		nonce := r.Header.Get("Nonce")
+		n, err := strconv.ParseInt(nonce, 10, 64)
+		assert.NoError(t, err, "Nonce should be a decimal integer")
+		assert.WithinDuration(t, time.Now(), time.Unix(0, n), time.Hour, "Nonce should count nanoseconds")
+		expected, err := futuresSignature(decodedTestSecret(t), r.URL.RawQuery, nonce, strings.TrimPrefix(r.URL.Path, "/derivatives"))
+		assert.NoError(t, err, "futuresSignature should not error")
+		assert.Equal(t, expected, r.Header.Get("Authent"), "Authent should sign the query string, nonce and endpoint path")
+		switch r.URL.Path {
+		case "/derivatives/api/v3/sendorder":
+			assert.Equal(t, http.MethodPost, r.Method, "Method should be POST")
+			const expQuery = "cliOrdId=my%20order&symbol=PF_XBTUSD"
+			assert.Equal(t, expQuery, r.URL.RawQuery, "a space should be percent-encoded rather than sent as a plus sign")
+			assert.Equal(t, "algo-1", r.Header.Get("algoId"), "the optional headers should be sent")
+			_, _ = w.Write([]byte(sendOrderReply))
+		case "/derivatives/api/v3/accounts":
+			_, _ = w.Write([]byte(`{"result":"error","error":"authenticationError","serverTime":"2026-10-09T00:07:39.15Z"}`))
+		case "/derivatives/api/v3/nocontent":
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/history/v3/accountlogcsv":
+			_, _ = w.Write([]byte("date,uid\n"))
+		case "/api/history/v3/jsonfile":
+			_, _ = w.Write([]byte(jsonFile))
+		case "/api/history/v3/refused":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"unauthorized","reason":"You are not authorized to access this endpoint."}`))
+		case "/api/history/v3/forbidden":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"result":"error","serverTime":"2026-10-09T00:07:39.15Z","errors":[{"code":95,"message":"Account is not permitted"}]}`))
+		case "/api/history/v3/unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("<html>unavailable</html>"))
+		case "/api/history/v3/empty":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "ReadAll should not error")
+			reply, err := json.Marshal(echo{Path: r.URL.Path, Method: r.Method, Query: r.URL.RawQuery, Body: string(body), AlgorithmID: r.Header.Get("algoId"), RequestID: r.Header.Get("X-Request-ID")})
+			assert.NoError(t, err, "Marshal should not error")
+			_, _ = w.Write(reply)
+		}
+	})
+
+	t.Run("decoded reply", func(t *testing.T) {
+		t.Parallel()
+		headers := map[string]string{"algoId": "algo-1"}
+		var result json.RawMessage
+		body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodPost, "/api/v3/sendorder", url.Values{"symbol": {"PF_XBTUSD"}, "cliOrdId": {"my order"}}, headers, &result, false)
+		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
+		assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body when it decodes the reply")
+		assert.JSONEq(t, sendOrderReply, string(result), "sendFuturesAuthenticatedRequest should decode the reply")
+		assert.Equal(t, map[string]string{"algoId": "algo-1"}, headers, "sendFuturesAuthenticatedRequest should leave the caller's headers unchanged")
+	})
+
+	t.Run("signed requests", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			ep      exchange.URL
+			method  string
+			path    string
+			params  url.Values
+			headers map[string]string
+			raw     bool
+			exp     echo
+		}{
+			{
+				name:   "history page after a continuation token",
+				ep:     exchange.RestFuturesSupplementary,
+				method: http.MethodGet,
+				path:   "/history/v3/executions",
+				params: url.Values{"since": {"1791504000000"}, "sort": {"asc"}, "continuation_token": {"MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE="}},
+				exp:    echo{Path: "/api/history/v3/executions", Method: http.MethodGet, Query: "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE%3D&since=1791504000000&sort=asc"},
+			},
+			{
+				name:   "client order ID with spaces and a plus sign",
+				ep:     exchange.RestFutures,
+				method: http.MethodPost,
+				path:   "/api/v3/cancelorder",
+				params: url.Values{"cliOrdId": {"my grid order+1"}},
+				exp:    echo{Path: "/derivatives/api/v3/cancelorder", Method: http.MethodPost, Query: "cliOrdId=my%20grid%20order%2B1"},
+			},
+			{
+				name:   "PUT",
+				ep:     exchange.RestFutures,
+				method: http.MethodPut,
+				path:   "/api/v3/pnlpreferences",
+				params: url.Values{"symbol": {"PF_XBTUSD"}, "pnlPreference": {"USD"}},
+				exp:    echo{Path: "/derivatives/api/v3/pnlpreferences", Method: http.MethodPut, Query: "pnlPreference=USD&symbol=PF_XBTUSD"},
+			},
+			{
+				name:   "DELETE",
+				ep:     exchange.RestFutures,
+				method: http.MethodDelete,
+				path:   "/api/v3/pnlpreferences",
+				params: url.Values{"symbol": {"PF_XBTUSD"}},
+				exp:    echo{Path: "/derivatives/api/v3/pnlpreferences", Method: http.MethodDelete, Query: "symbol=PF_XBTUSD"},
+			},
+			{
+				name:    "optional headers without parameters",
+				ep:      exchange.RestFutures,
+				method:  http.MethodGet,
+				path:    "/api/v3/openorders",
+				headers: map[string]string{"algoId": "algo-1", "X-Request-ID": "request-1"},
+				exp:     echo{Path: "/derivatives/api/v3/openorders", Method: http.MethodGet, AlgorithmID: "algo-1", RequestID: "request-1"},
+			},
+			{
+				name:    "headers named as the signature's",
+				ep:      exchange.RestFutures,
+				method:  http.MethodPost,
+				path:    "/api/v3/cancelallorders",
+				params:  url.Values{"symbol": {"PF_XBTUSD"}},
+				headers: map[string]string{"APIKey": "caller-key", "Authent": "caller-signature", "Nonce": "1"},
+				exp:     echo{Path: "/derivatives/api/v3/cancelallorders", Method: http.MethodPost, Query: "symbol=PF_XBTUSD"},
+			},
+			{
+				name:   "repeated parameter",
+				ep:     exchange.RestFutures,
+				method: http.MethodPost,
+				path:   "/api/v3/orders/status",
+				params: url.Values{"orderIds": {"c8a35168-8d52-4609-944f-4f9a5e3ffb5c", "d58d3c5f-5b4f-4f6b-9d77-47bf9f2bba21"}},
+				exp:    echo{Path: "/derivatives/api/v3/orders/status", Method: http.MethodPost, Query: "orderIds=c8a35168-8d52-4609-944f-4f9a5e3ffb5c&orderIds=d58d3c5f-5b4f-4f6b-9d77-47bf9f2bba21"},
+			},
+			{
+				name:   "batch order JSON",
+				ep:     exchange.RestFutures,
+				method: http.MethodPost,
+				path:   "/api/v3/batchorder",
+				params: url.Values{"json": {`{"batchOrder":[{"order":"cancel","order_id":"c8a35168-8d52-4609-944f-4f9a5e3ffb5c"}]}`}},
+				exp:    echo{Path: "/derivatives/api/v3/batchorder", Method: http.MethodPost, Query: "json=%7B%22batchOrder%22%3A%5B%7B%22order%22%3A%22cancel%22%2C%22order_id%22%3A%22c8a35168-8d52-4609-944f-4f9a5e3ffb5c%22%7D%5D%7D"},
+			},
+			{
+				name:   "continuation token with a slash and a plus sign",
+				ep:     exchange.RestFuturesSupplementary,
+				method: http.MethodGet,
+				path:   "/history/v3/executions",
+				params: url.Values{"continuation_token": {"MTc5MTUw/NDAwMDQ1+NS82MTcy"}},
+				exp:    echo{Path: "/api/history/v3/executions", Method: http.MethodGet, Query: "continuation_token=MTc5MTUw%2FNDAwMDQ1%2BNS82MTcy"},
+			},
+			{
+				name:    "file with parameters and optional headers",
+				ep:      exchange.RestFuturesSupplementary,
+				method:  http.MethodGet,
+				path:    "/history/v3/export",
+				params:  url.Values{"since": {"1791504000000"}},
+				headers: map[string]string{"algoId": "algo-1", "X-Request-ID": "request-1"},
+				raw:     true,
+				exp:     echo{Path: "/api/history/v3/export", Method: http.MethodGet, Query: "since=1791504000000", AlgorithmID: "algo-1", RequestID: "request-1"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var sent echo
+				body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), tc.ep, tc.method, tc.path, tc.params, tc.headers, &sent, tc.raw)
+				require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
+				if tc.raw {
+					require.NoError(t, json.Unmarshal(body, &sent), "the file returned must hold the echoed request")
+				}
+				assert.Equal(t, tc.exp, sent, "sendFuturesAuthenticatedRequest should send the request as signed, with the caller's headers and no body")
+			})
+		}
+	})
+
+	t.Run("reply of another shape", func(t *testing.T) {
+		t.Parallel()
+		var result []string
+		_, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/openorders", nil, nil, &result, false)
+		decodeErr := json.Unmarshal([]byte(`{}`), new([]string))
+		require.Error(t, decodeErr, "Unmarshal must refuse an object for a slice")
+		assert.Truef(t, errorAsTypeOf(err, decodeErr), "sendFuturesAuthenticatedRequest should return the error decoding the reply, a %T", decodeErr)
+	})
+
+	t.Run("reply without content", func(t *testing.T) {
+		t.Parallel()
+		var result FuturesAccountsResponse
+		body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/nocontent", nil, nil, &result, false)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "sendFuturesAuthenticatedRequest should report a reply without content for a destination")
+		assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body when it decodes the reply")
+	})
+
+	t.Run("error result", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			result any
+		}{
+			{name: "into a destination", result: new(FuturesAccountsResponse)},
+			{name: "without a destination"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, tc.result, false)
+				assert.ErrorIs(t, err, errAPIResponse, "sendFuturesAuthenticatedRequest should report an error result sent with a success status")
+				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendFuturesAuthenticatedRequest should match the error result's mapped error")
+				assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body for an error result")
+			})
+		}
+	})
+
+	t.Run("file", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, path, exp string
+			params          url.Values
+		}{
+			{name: "without parameters", path: "/history/v3/accountlogcsv", exp: "date,uid\n"},
+			{name: "with conversion details", path: "/history/v3/accountlogcsv", params: url.Values{"conversion_details": {"true"}}, exp: "date,uid\n"},
+			{name: "holding JSON", path: "/history/v3/jsonfile", exp: jsonFile},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, tc.path, tc.params, nil, nil, true)
+				require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error for a file")
+				assert.Equal(t, tc.exp, string(body), "sendFuturesAuthenticatedRequest should return the file as sent")
+			})
+		}
+	})
+
+	t.Run("file with a result destination", func(t *testing.T) {
+		t.Parallel()
+		var result json.RawMessage
+		body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, "/history/v3/accountlogcsv", nil, nil, &result, true)
+		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error for a file")
+		assert.Equal(t, "date,uid\n", string(body), "sendFuturesAuthenticatedRequest should return the file as sent")
+		assert.Nil(t, result, "sendFuturesAuthenticatedRequest should not decode a file into result")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		historyRefusal := &APIError{Errors: []string{"You are not authorized to access this endpoint."}, Type: "unauthorized"}
+		resultRefusal := &APIError{Errors: []string{"code 95: Account is not permitted"}}
+		for _, tc := range []struct {
+			name, path string
+			raw        bool
+			exp        *APIError
+		}{
+			{name: "request", path: "/history/v3/refused", exp: historyRefusal},
+			{name: "file", path: "/history/v3/refused", raw: true, exp: historyRefusal},
+			{name: "request with an error result", path: "/history/v3/forbidden", exp: resultRefusal},
+			{name: "file with an error result", path: "/history/v3/forbidden", raw: true, exp: resultRefusal},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, tc.path, nil, nil, nil, tc.raw)
+				var apiErr *APIError
+				require.ErrorAs(t, err, &apiErr, "sendFuturesAuthenticatedRequest must return the error a refusal's body describes")
+				assert.Equal(t, tc.exp, apiErr, "APIError should hold the errors and status the refusal's body describes")
+				assert.ErrorIs(t, err, errAPIResponse, "sendFuturesAuthenticatedRequest should match errAPIResponse")
+				assert.ErrorIs(t, err, request.ErrBadStatus, "sendFuturesAuthenticatedRequest should keep the status error")
+				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendFuturesAuthenticatedRequest should report the failure of a signed request")
+				assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body when refused")
+			})
+		}
+	})
+
+	t.Run("refused file without an error body", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, path string
+		}{
+			{name: "page", path: "/history/v3/unavailable"},
+			{name: "empty body", path: "/history/v3/empty"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				body, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, tc.path, nil, nil, nil, true)
+				assert.ErrorIs(t, err, request.ErrBadStatus, "sendFuturesAuthenticatedRequest should return the status error")
+				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendFuturesAuthenticatedRequest should report the failure of a signed request")
+				assert.NotErrorIs(t, err, errAPIResponse, "sendFuturesAuthenticatedRequest should not report an API error for a body describing none")
+				assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no file when refused")
+			})
+		}
+	})
+
+	t.Run("path that does not parse", func(t *testing.T) {
+		t.Parallel()
+		_, err := ex.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/%zz", nil, nil, nil, false)
+		var urlErr *url.Error
+		assert.ErrorAs(t, err, &urlErr, "sendFuturesAuthenticatedRequest should not send a request whose URL does not parse")
+	})
+
+	t.Run("credentials unset", func(t *testing.T) {
+		t.Parallel()
+		noCreds := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without credentials should not be sent")
+		})
+		noCreds.SkipAuthCheck = false
+		noCreds.SetCredentials(&accounts.Credentials{})
+		_, err := noCreds.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "sendFuturesAuthenticatedRequest should not send a request it cannot sign")
+	})
+
+	t.Run("endpoint unset", func(t *testing.T) {
+		t.Parallel()
+		noURL := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without its endpoint should not be sent")
+		})
+		futuresURL, err := noURL.API.Endpoints.GetURL(exchange.RestFutures)
+		require.NoError(t, err, "GetURL must not error")
+		noURL.API.Endpoints = noURL.NewEndpoints()
+		require.NoError(t, noURL.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), futuresURL), "SetRunningURL must not error")
+		_, err = noURL.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, http.MethodGet, "/history/v3/executions", nil, nil, nil, false)
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "sendFuturesAuthenticatedRequest should not send a request without its endpoint")
+	})
+
+	t.Run("credentials from the caller's context", func(t *testing.T) {
+		t.Parallel()
+		keys := make(chan string, 1)
+		ctxCreds := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			keys <- r.Header.Get("APIKey")
+			_, _ = w.Write([]byte(`{"result":"success"}`))
+		})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testSecret})
+		_, err := ctxCreds.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
+		require.Len(t, keys, 1, "sendFuturesAuthenticatedRequest must send one request")
+		assert.Equal(t, "context-key", <-keys, "sendFuturesAuthenticatedRequest should sign with the credentials in the caller's context")
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		t.Parallel()
+		unsent := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request whose context is cancelled should not be sent")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := unsent.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+		assert.ErrorIs(t, err, context.Canceled, "sendFuturesAuthenticatedRequest should return the cancellation of the caller's context")
+	})
+
+	t.Run("authentication support disabled", func(t *testing.T) {
+		t.Parallel()
+		disabled := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without authentication support should not be sent")
+		})
+		disabled.SkipAuthCheck = false
+		disabled.LoadedByConfig = true
+		disabled.API.AuthenticatedSupport = false
+		disabled.API.AuthenticatedWebsocketSupport = false
+		_, err := disabled.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "sendFuturesAuthenticatedRequest should not send a request while authentication support is disabled")
+	})
+
+	t.Run("nonce of the request's time", func(t *testing.T) {
+		t.Parallel()
+		var nonces []string
+		clocked := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "the stand-in transport should answer the request")
+		})
+		require.NoError(t, clocked.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+			nonces = append(nonces, r.Header.Get("Nonce"))
+			return standin.Reply{Status: http.StatusOK, Body: `{"result":"success"}`}, nil
+		})), "SetHTTPClient must not error")
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(1500 * time.Millisecond)
+			sent := time.Now()
+			_, err := clocked.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+			require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
+			assert.Equal(t, []string{strconv.FormatInt(sent.UnixNano(), 10)}, nonces, "sendFuturesAuthenticatedRequest should send the request's time in nanoseconds as its nonce")
+		})
+	})
+
+	t.Run("futures accounts", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		var result *FuturesAccountsResponse
+		ctx := boundedContext(t)
+		body, err := e.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, &result, false)
+		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
+		assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body when it decodes the reply")
+		require.NotNil(t, result, "sendFuturesAuthenticatedRequest must decode the reply")
+		raw, err := e.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, true)
+		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error for the reply as sent")
+		if mockTests && !e.HTTPRecording {
+			exp := FuturesCashAccount{Type: "cashAccount", Balances: map[string]types.Number{"xbt": 141.31756797, "xrp": 52465.1254}}
+			assert.Equal(t, exp, result.Accounts.Cash, "sendFuturesAuthenticatedRequest should decode the recorded reply")
+			assert.JSONEq(t, string(recordedResponse(t, "/derivatives/api/v3/accounts", "")), string(raw), "sendFuturesAuthenticatedRequest should return the recorded reply as sent")
+			return
+		}
+		assert.Equal(t, "cashAccount", result.Accounts.Cash.Type, "sendFuturesAuthenticatedRequest should decode the cash account")
+		var sent struct {
+			Result string `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &sent), "the reply as sent must decode")
+		assert.Equal(t, "success", sent.Result, "sendFuturesAuthenticatedRequest should return a successful reply as sent")
+	})
 }
 
 func TestSendFuturesHTTPRequest(t *testing.T) {
@@ -702,24 +1351,25 @@ func TestFuturesError(t *testing.T) {
 	}
 }
 
-func TestAPIError(t *testing.T) {
+func TestAPIErrorError(t *testing.T) {
 	t.Parallel()
-	err := &APIError{Errors: []string{"EAPI:Invalid nonce", "EGeneral:Internal error"}}
-	assert.Equal(t, "API error response: EAPI:Invalid nonce, EGeneral:Internal error", err.Error(), "Error should list every error")
-	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "APIError should match a mapped error")
-	assert.ErrorIs(t, err, errAPIResponse, "APIError should match errAPIResponse")
-	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "APIError should not match an unmapped error")
-
-	err = &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}
-	assert.Equal(t, "API error response: API: Invalid key (tag:kraken.com,2025:InvalidKey)", err.Error(), "Error should name the problem type")
-	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "APIError should match the problem type's mapped error")
-
-	t.Run("refused RFQ offer side", func(t *testing.T) {
-		t.Parallel()
-		err := &APIError{Errors: []string{"priceTooFarFromMarket"}, Side: "bid"}
-		assert.Equal(t, "API error response: priceTooFarFromMarket (bid side)", err.Error(), "Error should name the side whose validation refused the offer")
-		assert.ErrorIs(t, err, errAPIResponse, "APIError should match errAPIResponse")
-	})
+	for _, tc := range []struct {
+		name string
+		err  *APIError
+		exp  string
+	}{
+		{name: "every error", err: &APIError{Errors: []string{"EAPI:Invalid nonce", "EGeneral:Internal error"}}, exp: "API error response: EAPI:Invalid nonce, EGeneral:Internal error"},
+		{name: "problem type", err: &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}, exp: "API error response: API: Invalid key (tag:kraken.com,2025:InvalidKey)"},
+		{name: "refused RFQ offer side", err: &APIError{Errors: []string{"priceTooFarFromMarket"}, Side: "bid"}, exp: "API error response: priceTooFarFromMarket (bid side)"},
+		{name: "refused RFQ offer ask side", err: &APIError{Errors: []string{"priceTooFarFromMarket"}, Side: "ask"}, exp: "API error response: priceTooFarFromMarket (ask side)"},
+		{name: "three errors", err: &APIError{Errors: []string{"EOrder:Insufficient funds", "EOrder:Rate limit exceeded", "EGeneral:Internal error"}}, exp: "API error response: EOrder:Insufficient funds, EOrder:Rate limit exceeded, EGeneral:Internal error"},
+		{name: "history error with several errors", err: &APIError{Errors: []string{"api_key_not_found", "API key not found"}, Type: "unauthorized"}, exp: "API error response: api_key_not_found, API key not found (unauthorized)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.err.Error(), "Error should list the errors, then name the type or the side")
+		})
+	}
 }
 
 func TestDecodeErrorBody(t *testing.T) { //nolint:tparallel // the cases decode into one resp in order
@@ -766,4 +1416,25 @@ func TestAPIErrorUnwrap(t *testing.T) {
 	exp := []error{errAPIResponse, request.ErrAuthRequestFailed, order.ErrOrderNotFound, currency.ErrPairNotFound}
 	got := (&APIError{Type: "tag:kraken.com,2025:InvalidKey", Errors: []string{"EOrder:Unknown order", "EGeneral:Too many requests", "contractNotFound"}}).Unwrap()
 	assert.Equal(t, exp, got, "Unwrap should return the errors the type and each message map to")
+
+	for _, tc := range []struct {
+		name    string
+		err     *APIError
+		matches []error
+		misses  []error
+	}{
+		{name: "mapped error", err: &APIError{Errors: []string{"EAPI:Invalid nonce", "EGeneral:Internal error"}}, matches: []error{request.ErrAuthRequestFailed, errAPIResponse}, misses: []error{order.ErrOrderNotFound}},
+		{name: "problem type", err: &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}, matches: []error{request.ErrAuthRequestFailed, errAPIResponse}},
+		{name: "refused RFQ offer side", err: &APIError{Errors: []string{"priceTooFarFromMarket"}, Side: "bid"}, matches: []error{errAPIResponse}},
+	} {
+		t.Run(tc.name+" matched by errors.Is", func(t *testing.T) {
+			t.Parallel()
+			for _, target := range tc.matches {
+				assert.ErrorIsf(t, tc.err, target, "APIError should match %q", target)
+			}
+			for _, target := range tc.misses {
+				assert.NotErrorIsf(t, tc.err, target, "APIError should not match %q", target)
+			}
+		})
+	}
 }

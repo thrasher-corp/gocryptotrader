@@ -2,6 +2,8 @@ package kraken
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -17,9 +20,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // spotBalancesServer serves Get Extended Balance's reply to the refreshes the balances channel starts, counting them
@@ -285,6 +290,650 @@ func TestWebsocketRefresher(t *testing.T) {
 	})
 }
 
+type refreshTestKey struct{}
+
+// refreshRecorder records the refreshes a refresher makes: the keys and context of each, and when each was made. Each
+// refresh waits for gate when it is set, and returns as unsettled the keys unsettle returns for the refresh's number,
+// counting from 1, settling every key when unsettle is nil
+type refreshRecorder struct {
+	mu       sync.Mutex
+	keys     [][]string
+	contexts []context.Context
+	times    []time.Time
+	gate     chan struct{}
+	unsettle func(n int, keys []string) []string
+}
+
+func (rec *refreshRecorder) refresh(ctx context.Context, keys []string) []string {
+	if rec.gate != nil {
+		<-rec.gate
+	}
+	rec.mu.Lock()
+	rec.keys = append(rec.keys, keys)
+	rec.contexts = append(rec.contexts, ctx)
+	rec.times = append(rec.times, time.Now())
+	n := len(rec.keys)
+	rec.mu.Unlock()
+	if rec.unsettle == nil {
+		return nil
+	}
+	return rec.unsettle(n, keys)
+}
+
+func (rec *refreshRecorder) made() (keys [][]string, times []time.Time) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return slices.Clone(rec.keys), slices.Clone(rec.times)
+}
+
+// lockFree reports whether nothing holds a refresher's lock, without waiting for it
+func lockFree(r *wsRefresher) bool {
+	if !r.mu.TryLock() {
+		return false
+	}
+	r.mu.Unlock()
+	return true
+}
+
+// refresherState copies a refresher's maps under its lock, as a run goes on changing them once the lock is released.
+// It is called with no run started or after synctest.Wait, when nothing should hold the lock, and takes it without
+// waiting, as a mutex wait is not durable, so a lock left held would hang the bubble
+func refresherState(t *testing.T, r *wsRefresher) (running bool, pending map[string]int, settled map[string]time.Time) {
+	t.Helper()
+	if !assert.True(t, r.mu.TryLock(), "nothing should hold the refresher's lock between its refreshes") {
+		return false, nil, nil
+	}
+	defer r.mu.Unlock()
+	return r.running, maps.Clone(r.pending), maps.Clone(r.settled)
+}
+
+// askAgain asks for keys while a run refreshes them, as a refresh call made then does. It takes the lock without
+// waiting, as a mutex wait is not durable, so a run holding the lock while it refreshes would hang the bubble
+func askAgain(t *testing.T, r *wsRefresher, keys ...string) {
+	t.Helper()
+	if !assert.True(t, r.mu.TryLock(), "run should release the refresher's lock while it refreshes") {
+		return
+	}
+	defer r.mu.Unlock()
+	for _, k := range keys {
+		r.pending[k] = 0
+	}
+}
+
+func TestWebsocketRefresherRefresh(t *testing.T) {
+	t.Parallel()
+	// Not parallel, so that it fails the test before the bubbles below start: a mutex wait is not durable, so a lock left
+	// held would hang them until the binary's timeout
+	if !t.Run("the refresher's lock released by every call and for its run, on the real clock", func(t *testing.T) {
+		r := &wsRefresher{interval: time.Millisecond}
+		refreshed, release := make(chan bool, 1), make(chan struct{})
+		releaseRefresh := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseRefresh)
+		var once sync.Once
+		refresh := func(context.Context, []string) []string {
+			free := lockFree(r)
+			once.Do(func() {
+				refreshed <- free
+				select {
+				case <-release:
+				case <-time.After(testWaitTimeout):
+				}
+			})
+			return nil
+		}
+		r.refresh(t.Context(), refresh)
+		require.True(t, lockFree(r), "refresh must release the refresher's lock without a key to refresh")
+		r.refresh(t.Context(), refresh, "a")
+		select {
+		case free := <-refreshed:
+			require.True(t, free, "run must release the refresher's lock while it refreshes")
+		case <-time.After(testWaitTimeout):
+			require.FailNow(t, "refresh must release the refresher's lock for its run to refresh")
+		}
+		r.refresh(t.Context(), refresh, "b")
+		free := lockFree(r)
+		releaseRefresh()
+		require.True(t, free, "refresh must release the refresher's lock while a run refreshes")
+		require.Eventually(t, func() bool {
+			if !r.mu.TryLock() {
+				return false
+			}
+			defer r.mu.Unlock()
+			return !r.running
+		}, testWaitTimeout, time.Millisecond, "the run must stop once nothing is pending")
+	}) {
+		t.FailNow()
+	}
+	t.Run("a refresh started for the keys asked for", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := &wsRefresher{interval: time.Second}
+			start := time.Now()
+			r.refresh(t.Context(), rec.refresh, "b", "a")
+			synctest.Wait()
+			keys, times := rec.made()
+			assert.Equal(t, [][]string{{"a", "b"}}, keys, "refresh should start a refresh of the keys asked for")
+			assert.Equal(t, []time.Time{start}, times, "refresh should start the refresh at once")
+			running, pending, _ := refresherState(t, r)
+			assert.True(t, running, "refresh should record the refresh it started as running until it ends")
+			assert.Empty(t, pending, "the refresh started should take the keys asked for")
+			// A bubble cannot end while the run sleeps
+			time.Sleep(time.Hour)
+		})
+	})
+	t.Run("keys asked for at once refreshed together without an interval", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := new(wsRefresher)
+			r.refresh(t.Context(), rec.refresh, "b", "a")
+			time.Sleep(time.Hour)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a", "b"}}, keys, "refresh should refresh the keys asked for at once in one refresh")
+		})
+	})
+	t.Run("keys asked for during a refresh left to it", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := &wsRefresher{interval: time.Second, running: true}
+			r.refresh(t.Context(), rec.refresh, "b", "a", "b")
+			synctest.Wait()
+			keys, _ := rec.made()
+			assert.Empty(t, keys, "refresh should start no refresh while another runs")
+			_, pending, _ := refresherState(t, r)
+			assert.Equal(t, map[string]int{"a": 0, "b": 0}, pending, "refresh should leave each key asked for pending once, for the refresh running")
+			// Lets a run started in error stop, as a bubble cannot end while it sleeps
+			time.Sleep(time.Hour)
+		})
+	})
+	t.Run("a key asked for after a settled key while a run waits its interval left to that run", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := &wsRefresher{interval: time.Second, settledRetention: time.Minute}
+			start := time.Now()
+			r.refresh(t.Context(), rec.refresh, "a")
+			synctest.Wait()
+			r.refresh(t.Context(), rec.refresh, "a")
+			running, _, _ := refresherState(t, r)
+			assert.True(t, running, "refresh should leave the run waiting its interval recorded as running when asked for a settled key")
+			r.refresh(t.Context(), rec.refresh, "b")
+			time.Sleep(time.Hour)
+			keys, times := rec.made()
+			assert.Equal(t, [][]string{{"a"}, {"b"}}, keys, "refresh should leave the key asked for after a settled key to the run waiting its interval")
+			assert.Equal(t, []time.Time{start, start.Add(time.Second)}, times, "the run waiting its interval should refresh the key asked for after a settled key an interval after its last refresh")
+		})
+	})
+	for _, tc := range []struct {
+		name      string
+		retention time.Duration
+	}{
+		{"a key asked for again has its attempts afresh", 0},
+		{"a key asked for again has its attempts afresh within a retention", time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := &wsRefresher{interval: time.Second, running: true, settledRetention: tc.retention, pending: map[string]int{"a": 3, "b": 2, "c": wsRefreshAttempts - 1}}
+				r.refresh(t.Context(), new(refreshRecorder).refresh, "a", "c")
+				synctest.Wait()
+				_, pending, _ := refresherState(t, r)
+				assert.Equal(t, map[string]int{"a": 0, "b": 2, "c": 0}, pending, "refresh should start the attempts of a key asked for again afresh, even before its last, leaving the others'")
+				// Lets a run started in error stop, as a bubble cannot end while it sleeps
+				time.Sleep(time.Hour)
+			})
+		})
+	}
+	t.Run("settled keys passed over within the retention", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			r := &wsRefresher{interval: time.Second, running: true, settledRetention: time.Hour, settled: map[string]time.Time{
+				"a": now.Add(-time.Hour),
+				"b": now.Add(-time.Hour - time.Nanosecond),
+				"c": now.Add(-2 * time.Hour),
+			}}
+			r.refresh(t.Context(), new(refreshRecorder).refresh, "a", "b", "d")
+			synctest.Wait()
+			_, pending, settled := refresherState(t, r)
+			assert.Equal(t, map[string]int{"b": 0, "d": 0}, pending, "refresh should pass over a key settled within the retention, and ask for a key settled before it")
+			assert.Equal(t, map[string]time.Time{"a": now.Add(-time.Hour)}, settled, "refresh should forget the keys settled before the retention")
+			// Lets a run started in error stop, as a bubble cannot end while it sleeps
+			time.Sleep(time.Hour)
+		})
+	})
+	t.Run("a key settled before a retention shorter than the interval asked for", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := &wsRefresher{interval: time.Second, running: true, settledRetention: 500 * time.Millisecond, settled: map[string]time.Time{"a": time.Now().Add(-750 * time.Millisecond)}}
+			r.refresh(t.Context(), new(refreshRecorder).refresh, "a")
+			synctest.Wait()
+			_, pending, settled := refresherState(t, r)
+			assert.Equal(t, map[string]int{"a": 0}, pending, "refresh should ask for a key settled before the retention, though within the interval")
+			assert.Empty(t, settled, "refresh should forget a key settled before the retention")
+			// Lets a run started in error stop, as a bubble cannot end while it sleeps
+			time.Sleep(time.Hour)
+		})
+	})
+	for _, tc := range []struct {
+		name string
+		keys []string
+	}{
+		{"a key not settled refreshed while others are kept settled", []string{"new"}},
+		{"a key not settled refreshed beside a key asked for again while kept settled", []string{"old", "new"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				rec := new(refreshRecorder)
+				r := &wsRefresher{interval: time.Second, settledRetention: time.Minute, settled: map[string]time.Time{"old": now, "stale": now.Add(-2 * time.Minute)}}
+				r.refresh(t.Context(), rec.refresh, tc.keys...)
+				synctest.Wait()
+				keys, _ := rec.made()
+				assert.Equal(t, [][]string{{"new"}}, keys, "refresh should start a refresh of the key not settled alone, whatever else is settled or asked for")
+				_, _, settled := refresherState(t, r)
+				assert.Equal(t, map[string]time.Time{"old": now, "new": now}, settled, "refresh should forget every key settled before the retention, asked for or not, and keep those settled within it")
+				// A bubble cannot end while the run sleeps
+				time.Sleep(time.Hour)
+			})
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		keys []string
+	}{
+		{"no refresh started without a key", nil},
+		{"no refresh started for a key settled within the retention", []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				rec := new(refreshRecorder)
+				r := &wsRefresher{interval: time.Second, settledRetention: time.Hour, settled: map[string]time.Time{"a": time.Now()}}
+				r.refresh(t.Context(), rec.refresh, tc.keys...)
+				// Read at once, as a run started without a key would stop before synctest.Wait returned
+				running, pending, _ := refresherState(t, r)
+				assert.False(t, running, "refresh should start no run without a key to refresh")
+				assert.Empty(t, pending, "refresh should hold no key pending without a key to refresh")
+				synctest.Wait()
+				keys, _ := rec.made()
+				assert.Empty(t, keys, "refresh should start no refresh without a key to refresh")
+				// Lets a run started in error stop, as a bubble cannot end while it sleeps
+				time.Sleep(time.Hour)
+			})
+		})
+	}
+	t.Run("the refresh outlives the context of the message that started it", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{gate: make(chan struct{})}
+			r := &wsRefresher{interval: time.Second}
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), refreshTestKey{}, "message"))
+			r.refresh(ctx, rec.refresh, "a")
+			cancel()
+			close(rec.gate)
+			// A bubble cannot end while the run sleeps
+			time.Sleep(time.Hour)
+			rec.mu.Lock()
+			contexts := rec.contexts
+			rec.mu.Unlock()
+			require.Len(t, contexts, 1, "refresh must start a refresh")
+			assert.NoError(t, contexts[0].Err(), "the refresh should run on once the context of the message that started it has ended")
+			assert.Equal(t, "message", contexts[0].Value(refreshTestKey{}), "the refresh should keep the values of the context of the message that started it")
+		})
+	})
+	for _, tc := range []struct {
+		name          string
+		interval, exp time.Duration
+	}{
+		{"refreshes the interval apart", time.Second, time.Second},
+		{"refreshes an interval longer than wsRefreshInterval apart", 2 * wsRefreshInterval, 2 * wsRefreshInterval},
+		{"refreshes wsRefreshInterval apart without an interval", 0, wsRefreshInterval},
+		{"refreshes an interval shorter than a millisecond apart", 500 * time.Microsecond, 500 * time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+					if n == 1 {
+						return keys
+					}
+					return nil
+				}}
+				r := &wsRefresher{interval: tc.interval}
+				start := time.Now()
+				r.refresh(t.Context(), rec.refresh, "a")
+				time.Sleep(time.Hour)
+				_, times := rec.made()
+				assert.Equal(t, []time.Time{start, start.Add(tc.exp)}, times, "refresh should start a run that refreshes the refresher's interval apart")
+			})
+		})
+	}
+}
+
+func TestWebsocketRefresherRun(t *testing.T) {
+	t.Parallel()
+	// Not parallel, so that it fails the test before the bubbles below start: a mutex wait is not durable, so a run left
+	// waiting on the refresher's lock would hang them until the binary's timeout
+	if !t.Run("a key refreshed twice, on the real clock", func(t *testing.T) {
+		r := &wsRefresher{running: true, pending: map[string]int{"a": 0}}
+		rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+			if n == 1 {
+				return keys
+			}
+			return nil
+		}}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.run(t.Context(), rec.refresh, time.Millisecond)
+		}()
+		select {
+		case <-done:
+		case <-time.After(testWaitTimeout):
+			require.FailNow(t, "run must stop once nothing is pending")
+		}
+		keys, _ := rec.made()
+		assert.Equal(t, [][]string{{"a"}, {"a"}}, keys, "run should refresh again a key a refresh left unsettled")
+	}) {
+		t.FailNow()
+	}
+	t.Run("nothing pending", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := &wsRefresher{running: true, pending: map[string]int{}}
+			start := time.Now()
+			r.run(t.Context(), rec.refresh, time.Hour)
+			keys, _ := rec.made()
+			assert.Empty(t, keys, "run should refresh nothing with nothing pending")
+			assert.Zero(t, time.Since(start), "run should return at once with nothing pending")
+			assert.False(t, r.running, "run should record that it has stopped")
+		})
+	})
+	t.Run("the pending keys refreshed once each, in order", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := new(refreshRecorder)
+			r := &wsRefresher{running: true, pending: map[string]int{"f": 0, "c": 0, "a": 0, "e": 0, "b": 0, "d": 0}}
+			start := time.Now()
+			r.run(context.WithValue(t.Context(), refreshTestKey{}, "run"), rec.refresh, time.Second)
+			keys, times := rec.made()
+			assert.Equal(t, [][]string{{"a", "b", "c", "d", "e", "f"}}, keys, "run should refresh each pending key once, in order")
+			assert.Equal(t, []time.Time{start}, times, "run should refresh at once")
+			require.Len(t, rec.contexts, 1, "run must refresh once")
+			assert.Equal(t, "run", rec.contexts[0].Value(refreshTestKey{}), "run should refresh with its context")
+			assert.Equal(t, time.Second, time.Since(start), "run should wait an interval after a refresh before stopping with nothing pending")
+			assert.False(t, r.running, "run should record that it has stopped")
+			assert.Empty(t, r.pending, "run should leave nothing pending")
+			assert.Nil(t, r.settled, "run should record no settled key without a retention")
+		})
+	})
+	for _, tc := range []struct {
+		name      string
+		refreshes int
+	}{
+		{"the refresher's lock released while refreshing", 1},
+		{"the refresher's lock released while refreshing again", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := &wsRefresher{running: true, pending: map[string]int{"a": 0}}
+				var free []bool
+				r.run(t.Context(), func(_ context.Context, keys []string) []string {
+					free = append(free, lockFree(r))
+					if len(free) < tc.refreshes {
+						return keys
+					}
+					return nil
+				}, time.Second)
+				assert.Equal(t, slices.Repeat([]bool{true}, tc.refreshes), free, "run should release the refresher's lock while it refreshes, as a refresh call made meanwhile takes it")
+			})
+		})
+	}
+	t.Run("the interval run is given waited", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := &wsRefresher{interval: time.Minute, running: true, settledRetention: time.Second, pending: map[string]int{"a": 0}}
+			start := time.Now()
+			r.run(t.Context(), new(refreshRecorder).refresh, time.Second)
+			assert.Equal(t, time.Second, time.Since(start), "run should wait the interval it is given")
+			assert.Equal(t, map[string]time.Time{"a": start}, r.settled, "run should record a key settled for a retention no longer than the interval")
+		})
+	})
+	t.Run("a slow refresh", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := &wsRefresher{running: true, settledRetention: time.Minute, pending: map[string]int{"a": 0}}
+			start := time.Now()
+			r.run(t.Context(), func(context.Context, []string) []string {
+				time.Sleep(2 * time.Second)
+				return nil
+			}, time.Second)
+			assert.Equal(t, map[string]time.Time{"a": start.Add(2 * time.Second)}, r.settled, "run should record a key settled when its refresh returns")
+			assert.Equal(t, 3*time.Second, time.Since(start), "run should wait a whole interval after a refresh returns")
+		})
+	})
+	for _, tc := range []struct {
+		name      string
+		attempts  int
+		active    func() bool
+		retention time.Duration
+		exp       int
+	}{
+		{name: "an unsettled key refreshed wsRefreshAttempts times", exp: wsRefreshAttempts},
+		{name: "an unsettled key's earlier refreshes counted", attempts: 3, exp: wsRefreshAttempts - 3},
+		{name: "an unsettled key refreshed while the websocket is active", active: func() bool { return true }, exp: wsRefreshAttempts},
+		{name: "an unsettled key refreshed once after the websocket has disconnected", active: func() bool { return false }, exp: 1},
+		{name: "an unsettled key refreshed once after the websocket has disconnected, with a retention", active: func() bool { return false }, retention: time.Minute, exp: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Settles nothing, as REST lagging the websocket would, until a run has refreshed twice as often as it may,
+				// so that a run that would never stop ends
+				rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+					if n < 2*wsRefreshAttempts {
+						return keys
+					}
+					return nil
+				}}
+				r := &wsRefresher{running: true, pending: map[string]int{"a": tc.attempts}, active: tc.active, settledRetention: tc.retention}
+				start := time.Now()
+				r.run(context.WithValue(t.Context(), refreshTestKey{}, "run"), rec.refresh, time.Second)
+				expTimes := make([]time.Time, tc.exp)
+				for i := range expTimes {
+					expTimes[i] = start.Add(time.Duration(i) * time.Second)
+				}
+				keys, times := rec.made()
+				assert.Equal(t, slices.Repeat([][]string{{"a"}}, tc.exp), keys, "run should refresh an unsettled key until it has had its attempts, or the websocket has disconnected")
+				assert.Equal(t, expTimes, times, "run should refresh an interval apart")
+				for i, ctx := range rec.contexts {
+					assert.Equalf(t, "run", ctx.Value(refreshTestKey{}), "run should make refresh %d with its context", i+1)
+				}
+				assert.Equal(t, time.Duration(tc.exp)*time.Second, time.Since(start), "run should stop an interval after its last refresh")
+				assert.False(t, r.running, "run should record that it has stopped")
+				assert.Empty(t, r.pending, "run should leave nothing pending once it stops")
+			})
+		})
+	}
+	t.Run("the websocket disconnecting during a refresh", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			connected := true
+			r := &wsRefresher{running: true, pending: map[string]int{"a": 0}, active: func() bool { return connected }}
+			rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+				connected = false
+				if n < 2*wsRefreshAttempts {
+					return keys
+				}
+				return nil
+			}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a"}}, keys, "run should stop refreshing once the websocket disconnects during a refresh")
+		})
+	})
+	t.Run("the websocket disconnecting between refreshes", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			r := &wsRefresher{running: true, pending: map[string]int{"a": 0}, active: func() bool { return time.Since(start) < time.Second/2 }}
+			rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+				if n < 2*wsRefreshAttempts {
+					return keys
+				}
+				return nil
+			}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a"}}, keys, "run should stop refreshing once the websocket disconnects while it waits to refresh again")
+		})
+	})
+	t.Run("the keys settled within the retention kept when the websocket disconnects with a key unsettled", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			settledAt := time.Now().Add(-time.Second)
+			r := &wsRefresher{running: true, settledRetention: time.Minute, pending: map[string]int{"a": 0}, settled: map[string]time.Time{"b": settledAt}, active: func() bool { return false }}
+			rec := &refreshRecorder{unsettle: func(_ int, keys []string) []string { return keys }}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a"}}, keys, "run should stop refreshing once the websocket has disconnected")
+			assert.Empty(t, r.pending, "run should leave nothing pending once it stops")
+			assert.Equal(t, map[string]time.Time{"b": settledAt}, r.settled, "run should keep the keys settled within the retention when the websocket disconnects with a key unsettled")
+		})
+	})
+	t.Run("every key a refresh leaves unsettled refreshed again", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+				if n == 1 {
+					return keys
+				}
+				return nil
+			}}
+			r := &wsRefresher{running: true, settledRetention: time.Hour, pending: map[string]int{"a": 0, "b": 0}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a", "b"}, {"a", "b"}}, keys, "run should refresh again every key a refresh left unsettled")
+		})
+	})
+	t.Run("each key refreshed for its own attempts", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+				if n < 2*wsRefreshAttempts {
+					return keys
+				}
+				return nil
+			}}
+			r := &wsRefresher{running: true, pending: map[string]int{"new": 0, "old": wsRefreshAttempts - 1, "other": 0}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, append([][]string{{"new", "old", "other"}}, slices.Repeat([][]string{{"new", "other"}}, wsRefreshAttempts-1)...), keys, "run should refresh each unsettled key until it has had its own attempts")
+		})
+	})
+	t.Run("settled keys recorded for the retention", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{unsettle: func(n int, _ []string) []string {
+				if n == 1 {
+					return []string{"b"}
+				}
+				return nil
+			}}
+			r := &wsRefresher{running: true, settledRetention: time.Hour, pending: map[string]int{"a": 0, "b": 0}}
+			start := time.Now()
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a", "b"}, {"b"}}, keys, "run should refresh again the key a refresh left unsettled alone")
+			assert.Equal(t, map[string]time.Time{"a": start, "b": start.Add(time.Second)}, r.settled, "run should record when each key was settled")
+		})
+	})
+	t.Run("the keys a refresh leaves unsettled refreshed again wherever they fall in it", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{unsettle: func(n int, _ []string) []string {
+				if n == 1 {
+					return []string{"a", "c"}
+				}
+				return nil
+			}}
+			r := &wsRefresher{running: true, pending: map[string]int{"a": 0, "b": 0, "c": 0}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a", "b", "c"}, {"a", "c"}}, keys, "run should refresh again the keys a refresh left unsettled, and no other")
+		})
+	})
+	t.Run("a key whose attempts ran out not recorded settled", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			rec := &refreshRecorder{unsettle: func(_ int, keys []string) []string { return keys }}
+			r := &wsRefresher{running: true, settledRetention: time.Hour, pending: map[string]int{"a": wsRefreshAttempts - 1}}
+			r.run(t.Context(), rec.refresh, time.Second)
+			keys, _ := rec.made()
+			assert.Equal(t, [][]string{{"a"}}, keys, "run should refresh a key on its last attempt once")
+			assert.Empty(t, r.settled, "run should not record as settled a key whose attempts ran out unsettled, so a later report reads it again")
+		})
+	})
+	for _, tc := range []struct {
+		name      string
+		retention time.Duration
+		exp       [][]string
+	}{
+		{"a key asked for again while being settled has its answer within a retention", time.Hour, [][]string{{"a"}}},
+		{"a key asked for again while being settled has its answer within a retention shorter than the interval", time.Millisecond, [][]string{{"a"}}},
+		{"a key asked for again while being settled refreshed again without a retention", 0, [][]string{{"a"}, {"a"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := &wsRefresher{running: true, settledRetention: tc.retention, pending: map[string]int{"a": 0}}
+				rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+					if n == 1 {
+						askAgain(t, r, keys...)
+					}
+					return nil
+				}}
+				r.run(t.Context(), rec.refresh, time.Second)
+				keys, _ := rec.made()
+				assert.Equal(t, tc.exp, keys, "run should refresh a key asked for again while it was being settled only without a retention")
+				assert.Empty(t, r.pending, "run should leave nothing pending")
+			})
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{
+		{"a key asked for again while left unsettled keeps its fresh attempts", 3},
+		{"a key asked for again while left unsettled on its last attempt keeps its fresh attempts", wsRefreshAttempts - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := &wsRefresher{running: true, pending: map[string]int{"a": tc.attempts}}
+				rec := &refreshRecorder{unsettle: func(n int, keys []string) []string {
+					if n == 1 {
+						askAgain(t, r, keys...)
+					}
+					if n < 2*wsRefreshAttempts {
+						return keys
+					}
+					return nil
+				}}
+				r.run(t.Context(), rec.refresh, time.Second)
+				keys, _ := rec.made()
+				assert.Equal(t, slices.Repeat([][]string{{"a"}}, 1+wsRefreshAttempts), keys, "run should give a key asked for again while it was being refreshed its attempts afresh")
+			})
+		})
+	}
+}
+
 func TestRefresherWiring(t *testing.T) { //nolint:tparallel // the cases call into ex, which the checks after them read too
 	t.Parallel()
 	ex := newTestExchange(t)
@@ -331,8 +980,7 @@ func TestSaveSpotBalances(t *testing.T) {
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	assert.ErrorIs(t, noCreds.saveSpotBalances(t.Context(), 1, balances(100)), exchange.ErrCredentialsAreEmpty, "saveSpotBalances should reject missing credentials")
 }
 
@@ -551,15 +1199,61 @@ func (s *finishedSpotOrdersServer) readOrders() [][]string {
 const finishedSpotOrderID = "OK4GJX-KSTLS-7DZZO5"
 
 // queryOrdersReply returns Query Orders Info's reply for finishedSpotOrderID, an order of 10 XBT/USD bought at 26599.9,
-// with its status, executed volume and fee
+// with its status, executed volume and fee. Kraken gives a close time only for an order that has finished, and an
+// average price of 0 for an order of which nothing executed
 func queryOrdersReply(t *testing.T, status string, executed, fee float64) string {
 	t.Helper()
-	b, err := json.Marshal(map[string]any{"error": []string{}, "result": map[string]any{finishedSpotOrderID: map[string]any{
-		"status": status, "opentm": 1695378785.7, "closetm": 1695378786.7, "vol": "10", "vol_exec": executed, "cost": executed * 26599.9,
-		"fee": fee, "price": "26599.9", "descr": map[string]any{"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "price": "26599.9"},
-	}}})
+	averagePrice := "26599.9"
+	if executed == 0 {
+		averagePrice = "0"
+	}
+	info := map[string]any{
+		"status": status, "opentm": 1695378785.7, "vol": "10", "vol_exec": executed, "cost": executed * 26599.9,
+		"fee": fee, "price": averagePrice, "descr": map[string]any{"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "price": "26599.9"},
+	}
+	if status == "closed" || status == "canceled" || status == "expired" {
+		info["closetm"] = 1695378786.7
+	}
+	b, err := json.Marshal(map[string]any{"error": []string{}, "result": map[string]any{finishedSpotOrderID: info}})
 	require.NoError(t, err, "Marshal must not error")
 	return string(b)
+}
+
+// finishedOrdersReply returns Query Orders Info's reply holding orders, each given as its ID and Kraken's JSON for it
+func finishedOrdersReply(orders ...[2]string) string {
+	entries := make([]string, len(orders))
+	for i, o := range orders {
+		entries[i] = fmt.Sprintf("%q:%s", o[0], o[1])
+	}
+	return `{"error":[],"result":{` + strings.Join(entries, ",") + `}}`
+}
+
+// recordedSpotOrders returns the spot orders testdata/http.json records in Query Orders Info and Get Closed Orders
+// replies, by order ID, each as Kraken sent it
+func recordedSpotOrders(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	m, err := recordings()
+	require.NoError(t, err, "testdata/http.json must load")
+	orders := make(map[string]json.RawMessage)
+	for _, path := range []string{"/0/private/QueryOrders", "/0/private/ClosedOrders"} {
+		for _, r := range m.Routes[path][http.MethodPost] {
+			var reply struct {
+				Result map[string]json.RawMessage `json:"result"`
+			}
+			require.NoErrorf(t, json.Unmarshal(r.Data, &reply), "the reply recorded for %s must decode", path)
+			result := reply.Result
+			if closed, ok := result["closed"]; ok {
+				result = nil
+				require.NoErrorf(t, json.Unmarshal(closed, &result), "the closed orders recorded for %s must decode", path)
+			}
+			for id, info := range result {
+				if _, ok := orders[id]; !ok {
+					orders[id] = info
+				}
+			}
+		}
+	}
+	return orders
 }
 
 func TestFinishSpotOrder(t *testing.T) {
@@ -806,6 +1500,465 @@ func TestFinishSpotOrder(t *testing.T) {
 		release()
 		require.Eventually(t, func() bool { return len(server.readOrders()) >= 2 }, testWaitTimeout, time.Millisecond, "the orders finished during a read must be read")
 		assert.Equal(t, []string{"OAIYAU-LGI3M-PFM5VW", "OZJW0T-MIQ3C-5NATAU"}, server.readOrders()[1], "the orders finished during a read should be read in one request, in order")
+	})
+}
+
+func TestReadFinishedSpotOrders(t *testing.T) {
+	t.Parallel()
+	const (
+		closedBuy  = `{"status":"closed","opentm":1695378785.7,"closetm":1695378786.7,"vol":"10","vol_exec":"10","cost":"265999","fee":"0.6916","price":"26599.9","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`
+		closedSell = `{"status":"closed","opentm":1695378790.1,"closetm":1695378791.3,"vol":"2","vol_exec":"2","cost":"53220","fee":"0.1384","price":"26610.0","descr":{"pair":"XBTUSD","type":"sell","ordertype":"limit","price":"26610.0"}}`
+		openBuy    = `{"status":"open","opentm":1695378785.7,"vol":"10","vol_exec":"0","cost":"0","fee":"0","price":"0","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`
+	)
+	t.Run("a finished order relayed with its totals", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should settle an order REST reports closed")
+		assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.readOrders(), "readFinishedSpotOrders should read the order once")
+		closed := time.UnixMilli(1695378786700)
+		assert.Equal(t, []any{&order.Detail{
+			Exchange:             ex.Name,
+			AssetType:            asset.Spot,
+			OrderID:              finishedSpotOrderID,
+			Pair:                 wsTestPair,
+			Side:                 order.Buy,
+			Type:                 order.Limit,
+			Status:               order.Filled,
+			Price:                26599.9,
+			AverageExecutedPrice: 26599.9,
+			Amount:               10,
+			ExecutedAmount:       10,
+			Cost:                 265999,
+			CostAsset:            currency.USD,
+			Fee:                  0.6916,
+			FeeAsset:             currency.USD,
+			Date:                 time.UnixMilli(1695378785700),
+			CloseTime:            closed,
+			LastUpdated:          closed,
+		}}, relayed(ex), "readFinishedSpotOrders should relay the order with the totals REST reports")
+	})
+	t.Run("a partly filled sell of another quote currency relayed with its totals", func(t *testing.T) {
+		t.Parallel()
+		const orderID = "OQCLML-BW3P3-BUCMWZ"
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{orderID, `{"cl_ord_id":"my-order","status":"canceled","opentm":1695378785.7,"closetm":1695378786.7,"vol":"10","vol_exec":"4","cost":"96042","fee":"0.25","price":"24010.5","oflags":"fciq","descr":{"pair":"XBTEUR","type":"sell","ordertype":"limit","price":"24000.0"}}`})}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{orderID}), "readFinishedSpotOrders should settle an order REST reports cancelled")
+		closed := time.UnixMilli(1695378786700)
+		assert.Equal(t, []any{&order.Detail{
+			Exchange:             ex.Name,
+			AssetType:            asset.Spot,
+			OrderID:              orderID,
+			ClientOrderID:        "my-order",
+			Pair:                 currency.NewPairWithDelimiter("XBT", "EUR", "_"),
+			Side:                 order.Sell,
+			Type:                 order.Limit,
+			Status:               order.PartiallyFilledCancelled,
+			Price:                24000,
+			AverageExecutedPrice: 24010.5,
+			Amount:               10,
+			ExecutedAmount:       4,
+			RemainingAmount:      6,
+			Cost:                 96042,
+			CostAsset:            currency.EUR,
+			Fee:                  0.25,
+			FeeAsset:             currency.EUR,
+			Date:                 time.UnixMilli(1695378785700),
+			CloseTime:            closed,
+			LastUpdated:          closed,
+		}}, relayed(ex), "readFinishedSpotOrders should relay a partly filled order with the totals REST reports, under its own order ID")
+	})
+	for _, tc := range []struct {
+		status        string
+		executed, fee float64
+		settled       bool
+		expStatus     order.Status
+	}{
+		{"pending", 0, 0, false, order.UnknownStatus},
+		{"open", 4, 0.2766, false, order.UnknownStatus},
+		{"closed", 10, 0.2766, true, order.Filled},
+		{"closed", 10, 0, true, order.Filled},
+		{"canceled", 4, 0.2766, true, order.PartiallyFilledCancelled},
+		{"canceled", 0, 0, true, order.Cancelled},
+		{"expired", 4, 0.2766, true, order.Expired},
+		{"expired", 0, 0, true, order.Expired},
+	} {
+		t.Run(fmt.Sprintf("an order REST reports %s with %v of 10 filled for a fee of %v", tc.status, tc.executed, tc.fee), func(t *testing.T) {
+			t.Parallel()
+			server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, tc.status, tc.executed, tc.fee)}}
+			ex := newHTTPTestExchange(t, server.handle(t))
+			unsettled := ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID})
+			payloads := relayed(ex)
+			if !tc.settled {
+				assert.Equalf(t, []string{finishedSpotOrderID}, unsettled, "readFinishedSpotOrders should read again an order REST reports %s", tc.status)
+				assert.Emptyf(t, payloads, "readFinishedSpotOrders should relay nothing of an order REST reports %s", tc.status)
+				return
+			}
+			assert.Emptyf(t, unsettled, "readFinishedSpotOrders should settle an order REST reports %s", tc.status)
+			require.Lenf(t, payloads, 1, "readFinishedSpotOrders must relay an order REST reports %s", tc.status)
+			d, ok := payloads[0].(*order.Detail)
+			require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+			assert.Equalf(t, tc.expStatus, d.Status, "readFinishedSpotOrders should relay the status of an order REST reports %s", tc.status)
+			assert.Equalf(t, tc.executed, d.ExecutedAmount, "readFinishedSpotOrders should relay what filled of an order REST reports %s", tc.status)
+			assert.Equalf(t, tc.fee, d.Fee, "readFinishedSpotOrders should relay the fee of an order REST reports %s", tc.status)
+		})
+	}
+	t.Run("an order REST reports without a status read again", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{finishedSpotOrderID, `{"opentm":1695378785.7,"vol":"10","vol_exec":"0","cost":"0","fee":"0","price":"0","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`})}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Equal(t, []string{finishedSpotOrderID}, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should read again an order REST reports without a status, as one it reports unfinished")
+		assert.Empty(t, relayed(ex), "readFinishedSpotOrders should relay nothing of an order REST reports without a status")
+	})
+	t.Run("a finished order without a close time relayed as last updated when it opened", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{finishedSpotOrderID, `{"status":"closed","opentm":1695378785.7,"vol":"10","vol_exec":"10","cost":"265999","fee":"0.6916","price":"26599.9","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`})}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should settle an order REST reports closed")
+		payloads := relayed(ex)
+		require.Len(t, payloads, 1, "readFinishedSpotOrders must relay the order REST reports closed")
+		d, ok := payloads[0].(*order.Detail)
+		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+		assert.Zero(t, d.CloseTime, "readFinishedSpotOrders should relay no close time for an order REST gives none")
+		assert.Equal(t, time.UnixMilli(1695378785700), d.LastUpdated, "readFinishedSpotOrders should relay an order REST gives no close time as last updated when it opened")
+	})
+	t.Run("recorded finished orders relayed with their totals", func(t *testing.T) {
+		t.Parallel()
+		recorded := recordedSpotOrders(t)
+		// A market sell charged in the base currency, an expiry with nothing filled, a margin take profit limit cancelled
+		// after a fill, and a post-only iceberg charged in the base currency
+		ids := []string{"OONG6B-IWSS3-9K3G5D", "OYGVH6-M8JNT-0PI3GN", "O37652-RJWRT-IMO74O", "OMMDB2-FSB6Z-7W3HPO"}
+		orders := make([][2]string, len(ids))
+		for i, id := range ids {
+			info, ok := recorded[id]
+			require.Truef(t, ok, "testdata/http.json must record order %s", id)
+			orders[i] = [2]string{id, string(info)}
+		}
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply(orders...)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), ids), "readFinishedSpotOrders should settle every recorded finished order")
+		assert.Equal(t, [][]string{ids}, server.readOrders(), "readFinishedSpotOrders should read the recorded orders in one request")
+		xbtGBP, ethUSD := currency.NewPairWithDelimiter("XBT", "GBP", "_"), currency.NewPairWithDelimiter("ETH", "USD", "_")
+		assert.Equal(t, []any{
+			&order.Detail{
+				Exchange:             ex.Name,
+				AssetType:            asset.Spot,
+				OrderID:              "OONG6B-IWSS3-9K3G5D",
+				Pair:                 wsTestPair,
+				Side:                 order.Sell,
+				Type:                 order.Market,
+				Status:               order.Filled,
+				TimeInForce:          order.ImmediateOrCancel,
+				AverageExecutedPrice: 81330,
+				Amount:               0.015,
+				ExecutedAmount:       0.015,
+				Cost:                 1219.95,
+				CostAsset:            currency.USD,
+				Fee:                  3.17187,
+				FeeAsset:             currency.USD,
+				Date:                 time.UnixMicro(1791505810660300),
+				CloseTime:            time.UnixMicro(1791505810663100),
+				LastUpdated:          time.UnixMicro(1791505810663100),
+			},
+			&order.Detail{
+				Exchange:        ex.Name,
+				AssetType:       asset.Spot,
+				OrderID:         "OYGVH6-M8JNT-0PI3GN",
+				Pair:            ethUSD,
+				Side:            order.Sell,
+				Type:            order.Limit,
+				Status:          order.Expired,
+				TimeInForce:     order.GoodTillTime,
+				Price:           2900,
+				Amount:          1.5,
+				RemainingAmount: 1.5,
+				CostAsset:       currency.USD,
+				FeeAsset:        currency.USD,
+				Date:            time.UnixMilli(1791490000250),
+				CloseTime:       time.UnixMicro(1791504000000400),
+				LastUpdated:     time.UnixMicro(1791504000000400),
+			},
+			&order.Detail{
+				Exchange:             ex.Name,
+				AssetType:            asset.Spot,
+				OrderID:              "O37652-RJWRT-IMO74O",
+				Pair:                 xbtGBP,
+				Side:                 order.Sell,
+				Type:                 order.TakeProfit | order.Limit,
+				Status:               order.PartiallyFilledCancelled,
+				TimeInForce:          order.GoodTillTime,
+				ReduceOnly:           true,
+				Price:                27740,
+				TriggerPrice:         27743,
+				AverageExecutedPrice: 27742.5,
+				Amount:               0.001,
+				ExecutedAmount:       0.0004,
+				RemainingAmount:      0.0006,
+				Cost:                 11.097,
+				CostAsset:            currency.GBP,
+				Fee:                  0.02885,
+				FeeAsset:             currency.GBP,
+				Date:                 time.UnixMicro(1688148493770800),
+				CloseTime:            time.UnixMicro(1688148610048200),
+				LastUpdated:          time.UnixMicro(1688148610048200),
+			},
+			&order.Detail{
+				Exchange:             ex.Name,
+				AssetType:            asset.Spot,
+				OrderID:              "OMMDB2-FSB6Z-7W3HPO",
+				ClientOrderID:        "arb-20240509-00010",
+				Pair:                 wsTestPair,
+				Side:                 order.Buy,
+				Type:                 order.Limit,
+				Status:               order.Filled,
+				TimeInForce:          order.GoodTillCancel | order.PostOnly,
+				Price:                30000,
+				AverageExecutedPrice: 29998,
+				Amount:               0.25,
+				ExecutedAmount:       0.25,
+				Cost:                 7499.5,
+				CostAsset:            currency.USD,
+				Fee:                  7.4995,
+				FeeAsset:             currency.USD,
+				Date:                 time.UnixMicro(1688592012231700),
+				CloseTime:            time.UnixMicro(1688592012233500),
+				LastUpdated:          time.UnixMicro(1688592012233500),
+			},
+		}, relayed(ex), "readFinishedSpotOrders should relay each recorded order under its own order ID with the totals Kraken reports, in the quote currency")
+	})
+	t.Run("a recorded take profit limit order relayed with its trigger and limit prices", func(t *testing.T) {
+		t.Parallel()
+		const orderID = "OXVZKC-2J609-ZTQOBP"
+		info, ok := recordedSpotOrders(t)[orderID]
+		require.Truef(t, ok, "testdata/http.json must record order %s", orderID)
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{orderID, string(info)})}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{orderID}), "readFinishedSpotOrders should settle an order REST reports cancelled")
+		closed := time.UnixMicro(1791463950771800)
+		assert.Equal(t, []any{&order.Detail{
+			Exchange:             ex.Name,
+			AssetType:            asset.Spot,
+			OrderID:              orderID,
+			Pair:                 currency.NewPairWithDelimiter("XBT", "GBP", "_"),
+			Side:                 order.Sell,
+			Type:                 order.TakeProfit | order.Limit,
+			Status:               order.PartiallyFilledCancelled,
+			TimeInForce:          order.GoodTillCancel,
+			Price:                61900,
+			TriggerPrice:         62000,
+			AverageExecutedPrice: 61900,
+			Amount:               0.5,
+			ExecutedAmount:       0.25,
+			RemainingAmount:      0.25,
+			Cost:                 15475,
+			CostAsset:            currency.GBP,
+			Fee:                  40.235,
+			FeeAsset:             currency.GBP,
+			Date:                 time.UnixMicro(1791450011002100),
+			CloseTime:            closed,
+			LastUpdated:          closed,
+		}}, relayed(ex), "readFinishedSpotOrders should relay the trigger and limit prices the order's description gives")
+	})
+	t.Run("a margin order reducing no position relayed with the cost Kraken reports", func(t *testing.T) {
+		t.Parallel()
+		// Fills of 0.001 at 60000.1 and 0.002 at 60000 cost 180.0001, an average price of 60000.0 at the pair's precision
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{finishedSpotOrderID, `{"status":"closed","opentm":1695378785.7,"closetm":1695378786.7,"vol":"0.003","vol_exec":"0.003","cost":"180.00010","fee":"0.36","price":"60000.0","margin":true,"reduce_only":false,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"60000.1","leverage":"2:1"}}`})}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should settle an order REST reports closed")
+		closed := time.UnixMilli(1695378786700)
+		assert.Equal(t, []any{&order.Detail{
+			Exchange:             ex.Name,
+			AssetType:            asset.Spot,
+			OrderID:              finishedSpotOrderID,
+			Pair:                 wsTestPair,
+			Side:                 order.Buy,
+			Type:                 order.Limit,
+			Status:               order.Filled,
+			Price:                60000.1,
+			AverageExecutedPrice: 60000,
+			Amount:               0.003,
+			ExecutedAmount:       0.003,
+			Cost:                 180.0001,
+			CostAsset:            currency.USD,
+			Fee:                  0.36,
+			FeeAsset:             currency.USD,
+			Date:                 time.UnixMilli(1695378785700),
+			CloseTime:            closed,
+			LastUpdated:          closed,
+		}}, relayed(ex), "readFinishedSpotOrders should relay a margin order reducing no position as not reduce-only, with the cost Kraken reports")
+	})
+	t.Run("orders settled and unsettled by one read", func(t *testing.T) {
+		t.Parallel()
+		reply := `{"error":[],"result":{` +
+			`"OZJW0T-MIQ3C-5NATAU":{"status":"open","vol":"10","vol_exec":"0","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}},` +
+			`"` + finishedSpotOrderID + `":{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}}}`
+		server := &finishedSpotOrdersServer{replies: []string{reply}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		unsettled := ex.readFinishedSpotOrders(t.Context(), []string{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID, "OAIYAU-LGI3M-PFM5VW"})
+		assert.Equal(t, []string{"OZJW0T-MIQ3C-5NATAU", "OAIYAU-LGI3M-PFM5VW"}, unsettled, "readFinishedSpotOrders should read again the orders REST reports open or leaves out, in order")
+		assert.Equal(t, [][]string{{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID, "OAIYAU-LGI3M-PFM5VW"}}, server.readOrders(), "readFinishedSpotOrders should read the orders in one request")
+		payloads := relayed(ex)
+		require.Len(t, payloads, 1, "readFinishedSpotOrders must relay the order REST reports closed alone")
+		d, ok := payloads[0].(*order.Detail)
+		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+		assert.Equal(t, finishedSpotOrderID, d.OrderID, "readFinishedSpotOrders should relay the order REST reports closed")
+	})
+	t.Run("every finished order of a read relayed", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply(
+			[2]string{"OZJW0T-MIQ3C-5NATAU", closedSell},
+			[2]string{"OCHUNK-00001-AAAAAA", openBuy},
+			[2]string{finishedSpotOrderID, closedBuy},
+		)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		unsettled := ex.readFinishedSpotOrders(t.Context(), []string{"OZJW0T-MIQ3C-5NATAU", "OCHUNK-00001-AAAAAA", finishedSpotOrderID})
+		assert.Equal(t, []string{"OCHUNK-00001-AAAAAA"}, unsettled, "readFinishedSpotOrders should read again the order REST reports open alone")
+		payloads := relayed(ex)
+		ids, sides := make([]string, 0, len(payloads)), make([]order.Side, 0, len(payloads))
+		for _, p := range payloads {
+			d, ok := p.(*order.Detail)
+			require.Truef(t, ok, "readFinishedSpotOrders must relay order details, not %T", p)
+			ids, sides = append(ids, d.OrderID), append(sides, d.Side)
+		}
+		assert.Equal(t, []string{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}, ids, "readFinishedSpotOrders should relay every finished order of a read, in the order asked for")
+		assert.Equal(t, []order.Side{order.Sell, order.Buy}, sides, "readFinishedSpotOrders should relay each finished order's side")
+	})
+	for _, tc := range []struct {
+		name, info string
+	}{
+		{"an order of a type it cannot convert", `{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"moon","price":"26599.9"}}`},
+		{"an order on a pair missing from the available pairs", strings.ReplaceAll(closedBuy, "XBTUSD", "XYZUSD")},
+	} {
+		t.Run(tc.name+" dropped beside the orders after it", func(t *testing.T) {
+			t.Parallel()
+			server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{"OZJW0T-MIQ3C-5NATAU", tc.info}, [2]string{finishedSpotOrderID, closedBuy})}}
+			ex := newHTTPTestExchange(t, server.handle(t))
+			assert.Emptyf(t, ex.readFinishedSpotOrders(t.Context(), []string{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}), "readFinishedSpotOrders should not read again %s", tc.name)
+			assert.Equalf(t, [][]string{{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}}, server.readOrders(), "readFinishedSpotOrders should read the orders once beside %s", tc.name)
+			payloads := relayed(ex)
+			require.Lenf(t, payloads, 1, "readFinishedSpotOrders must relay the order after %s alone", tc.name)
+			d, ok := payloads[0].(*order.Detail)
+			require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+			assert.Equalf(t, finishedSpotOrderID, d.OrderID, "readFinishedSpotOrders should relay the order after %s", tc.name)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		n    int
+		// failFirst fails the first read and answers the second with its order closed, where the second read otherwise
+		// fails and the first leaves out every order
+		failFirst bool
+		// found has each read answer with the orders at these positions closed, leaving out the others
+		found []int
+	}{
+		{name: "no orders"},
+		{name: "49 orders", n: 49},
+		{name: "50 orders", n: 50},
+		{name: "51 orders, the second read failing", n: 51},
+		{name: "51 orders, the first read failing", n: 51, failFirst: true},
+		{name: "51 orders, each read finding one", n: 51, found: []int{0, 50}},
+		{name: "2 orders, the first left out", n: 2, found: []int{1}},
+	} {
+		t.Run(tc.name+" read 50 at a time", func(t *testing.T) {
+			t.Parallel()
+			ids := make([]string, tc.n)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("OCHUNK-%05d-AAAAAA", i)
+			}
+			exp := slices.Clone(ids)
+			var expReads [][]string
+			for chunk := range slices.Chunk(exp, 50) {
+				expReads = append(expReads, chunk)
+			}
+			replies, expUnsettled, expRelayed := []string{`{"error":[],"result":{}}`}, exp, []string(nil)
+			switch {
+			case tc.failFirst:
+				replies = []string{`{"error":["EService:Unavailable"]}`, strings.ReplaceAll(queryOrdersReply(t, "closed", 10, 0.6916), finishedSpotOrderID, exp[50])}
+				expUnsettled, expRelayed = exp[:50], exp[50:]
+			case tc.found != nil:
+				replies, expUnsettled = make([]string, 0, len(expReads)), nil
+				for i, chunk := range expReads {
+					var orders [][2]string
+					for j, id := range chunk {
+						if slices.Contains(tc.found, 50*i+j) {
+							orders, expRelayed = append(orders, [2]string{id, closedBuy}), append(expRelayed, id)
+							continue
+						}
+						expUnsettled = append(expUnsettled, id)
+					}
+					replies = append(replies, finishedOrdersReply(orders...))
+				}
+			}
+			server := &finishedSpotOrdersServer{replies: replies}
+			ex := newHTTPTestExchange(t, server.handle(t))
+			unsettled := ex.readFinishedSpotOrders(t.Context(), ids)
+			assert.Equal(t, expReads, server.readOrders(), "readFinishedSpotOrders should read up to 50 orders a request, in order")
+			if len(expUnsettled) == 0 {
+				assert.Empty(t, unsettled, "readFinishedSpotOrders should have nothing to read again without orders")
+			} else {
+				assert.Equal(t, expUnsettled, unsettled, "readFinishedSpotOrders should read again, in order, the orders a read leaves out and those of a failed read")
+			}
+			var relayedIDs []string
+			for _, p := range relayed(ex) {
+				d, ok := p.(*order.Detail)
+				require.Truef(t, ok, "readFinishedSpotOrders must relay order details, not %T", p)
+				relayedIDs = append(relayedIDs, d.OrderID)
+			}
+			assert.Equal(t, expRelayed, relayedIDs, "readFinishedSpotOrders should relay the finished orders of the reads that succeed")
+		})
+	}
+	t.Run("an order whose relay fails read again", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "filler"), "Send must not error")
+		assert.Equal(t, []string{finishedSpotOrderID}, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should read again an order it could not relay")
+		assert.Equal(t, []any{"filler"}, relayed(ex), "readFinishedSpotOrders should relay nothing to a full relay")
+	})
+	t.Run("the orders after a failed relay read again", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply(
+			[2]string{finishedSpotOrderID, closedBuy},
+			[2]string{"OZJW0T-MIQ3C-5NATAU", closedSell},
+			[2]string{"OAIYAU-LGI3M-PFM5VW", closedBuy},
+		)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		unsettled := ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID, "OZJW0T-MIQ3C-5NATAU", "OAIYAU-LGI3M-PFM5VW"})
+		assert.Equal(t, []string{"OZJW0T-MIQ3C-5NATAU", "OAIYAU-LGI3M-PFM5VW"}, unsettled, "readFinishedSpotOrders should read again, in order, each order it could not relay, and none it relayed")
+		payloads := relayed(ex)
+		require.Len(t, payloads, 1, "readFinishedSpotOrders must relay the order the relay had room for")
+		d, ok := payloads[0].(*order.Detail)
+		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+		assert.Equal(t, finishedSpotOrderID, d.OrderID, "readFinishedSpotOrders should relay the first order")
+	})
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("The recorded responses hold no orders read by ID alone, so local servers answer readFinishedSpotOrders in mock tests")
+		}
+		ex := newTestExchange(t)
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
+		closed, err := ex.GetClosedOrders(t.Context(), nil)
+		require.NoError(t, err, "GetClosedOrders must not error")
+		var orderID string
+		for id, info := range closed.Closed {
+			if _, err := ex.MatchSymbolWithAvailablePairs(info.Description.Pair, asset.Spot, false); err == nil {
+				orderID = id
+				break
+			}
+		}
+		if orderID == "" {
+			t.Skip("The account holds no closed spot order of an available pair to read")
+		}
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{orderID}), "readFinishedSpotOrders should settle a closed order")
+		payloads := relayed(ex)
+		require.Len(t, payloads, 1, "readFinishedSpotOrders must relay the closed order")
+		d, ok := payloads[0].(*order.Detail)
+		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
+		assert.Equal(t, orderID, d.OrderID, "readFinishedSpotOrders should relay the order read")
+		assert.Truef(t, d.Status.IsInactive(), "readFinishedSpotOrders should relay the order as finished, not %s", d.Status)
 	})
 }
 

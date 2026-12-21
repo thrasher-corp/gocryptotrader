@@ -866,7 +866,15 @@ func TestWebsocketPrivateRequests(t *testing.T) {
 
 func TestWebsocketTokenParamsSetToken(t *testing.T) {
 	t.Parallel()
-	p := &wsTokenParams{}
-	p.setToken(wsTradingTestToken)
-	assert.Equal(t, wsTradingTestToken, p.Token, "setToken should set the token")
+	for name, p := range map[string]*wsTokenParams{
+		"unset token":                      {},
+		"earlier token":                    {Token: "earlier-token"},
+		"earlier token of the same length": {Token: "tTCO6Tox2I0uhyI5ezQkh9NNbAicAOUUgSjV43tC2uo"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p.setToken(wsTradingTestToken)
+			assert.Equal(t, wsTradingTestToken, p.Token, "setToken should set the token")
+		})
+	}
 }

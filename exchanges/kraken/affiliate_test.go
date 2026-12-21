@@ -355,6 +355,23 @@ func TestAffiliateDateUnmarshalJSON(t *testing.T) {
 	assert.Error(t, date.UnmarshalJSON([]byte(`20260916`)), "UnmarshalJSON should reject a number")
 }
 
+func TestAffiliateDateTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		date AffiliateDate
+		exp  time.Time
+	}{
+		{name: "zero date", exp: time.Time{}},
+		{name: "day", date: AffiliateDate(time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)), exp: time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.date.Time(), "Time should return the date's day")
+		})
+	}
+}
+
 func TestValidateAffiliateIIBAN(t *testing.T) {
 	t.Parallel()
 	assert.ErrorIs(t, validateAffiliateIIBAN(""), errAffiliateIIBANEmpty, "validateAffiliateIIBAN should reject an empty IIBAN")

@@ -1387,10 +1387,9 @@ func TestFundingAssetValidate(t *testing.T) {
 		asset        FundingAsset
 		nameRequired bool
 		err          error
-		empty        bool
 	}{
-		{name: "no asset filter", empty: true},
-		{name: "no asset where one is required", nameRequired: true, err: errFundingAssetClassEmpty, empty: true},
+		{name: "no asset filter"},
+		{name: "no asset where one is required", nameRequired: true, err: errFundingAssetClassEmpty},
 		{name: "class filter", asset: FundingAsset{Class: "currency"}},
 		{name: "class without the required name", asset: FundingAsset{Class: "currency"}, nameRequired: true, err: currency.ErrCurrencyCodeEmpty},
 		{name: "name without a class", asset: FundingAsset{Name: currency.BTC}, err: errFundingAssetClassEmpty},
@@ -1399,7 +1398,6 @@ func TestFundingAssetValidate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIs(t, tc.asset.validate(tc.nameRequired), tc.err, "validate should return the expected error")
-			assert.Equal(t, tc.empty, tc.asset.isEmpty(), "isEmpty should report whether the asset sets neither class nor name")
 		})
 	}
 }
@@ -1411,10 +1409,9 @@ func TestFundingScopeValidate(t *testing.T) {
 		scope                   FundingScope
 		required, networkGroups bool
 		err                     error
-		empty                   bool
 	}{
-		{name: "no optional scope", empty: true},
-		{name: "no required scope", required: true, err: errFundingScopeEmpty, empty: true},
+		{name: "no optional scope"},
+		{name: "no required scope", required: true, err: errFundingScopeEmpty},
 		{name: "method", scope: FundingScope{MethodID: "method"}, required: true},
 		{name: "network", scope: FundingScope{NetworkID: "network"}, required: true},
 		{name: "network group", scope: FundingScope{NetworkGroupID: "group"}, required: true, networkGroups: true},
@@ -1425,7 +1422,51 @@ func TestFundingScopeValidate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIs(t, tc.scope.validate(tc.required, tc.networkGroups), tc.err, "validate should return the expected error")
-			assert.Equal(t, tc.empty, tc.scope.isEmpty(), "isEmpty should report whether the scope sets no ID")
+		})
+	}
+}
+
+func TestFundingAssetIsEmpty(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		asset FundingAsset
+		exp   bool
+	}{
+		{name: "no class or name", exp: true},
+		{name: "class", asset: FundingAsset{Class: "currency"}},
+		{name: "tokenised asset class", asset: FundingAsset{Class: "tokenized_asset"}},
+		{name: "name", asset: FundingAsset{Name: currency.BTC}},
+		{name: "class and name", asset: FundingAsset{Class: "currency", Name: currency.BTC}},
+		{name: "blank class", asset: FundingAsset{Class: " "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.asset.isEmpty(), "isEmpty should report whether the asset sets neither class nor name")
+		})
+	}
+}
+
+func TestFundingScopeIsEmpty(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		scope FundingScope
+		exp   bool
+	}{
+		{name: "no ID", exp: true},
+		{name: "method", scope: FundingScope{MethodID: "method"}},
+		{name: "network", scope: FundingScope{NetworkID: "network"}},
+		{name: "network group", scope: FundingScope{NetworkGroupID: "group"}},
+		{name: "method and network", scope: FundingScope{MethodID: "method", NetworkID: "network"}},
+		{name: "network and network group", scope: FundingScope{NetworkID: "network", NetworkGroupID: "group"}},
+		{name: "blank method", scope: FundingScope{MethodID: " "}},
+		{name: "blank network", scope: FundingScope{NetworkID: " "}},
+		{name: "blank network group", scope: FundingScope{NetworkGroupID: " "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.scope.isEmpty(), "isEmpty should report whether the scope sets no ID")
 		})
 	}
 }

@@ -2,6 +2,8 @@ package websocket
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -114,4 +117,61 @@ func TestDialHandshakeTimeout(t *testing.T) {
 		assert.Nil(t, dialer.Proxy, "Dial should not set a proxy on the caller's dialer")
 		assert.Equal(t, []string{"proxy.invalid:80"}, dialled, "Dial should connect through the configured proxy")
 	})
+}
+
+func TestConnectionFaultErrorError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		exp  string
+	}{
+		{name: "fault alone", err: errConnectionFault, exp: "connection fault"},
+		{name: "read error", err: fmt.Errorf("%w: %w (%q)", io.ErrUnexpectedEOF, errConnectionFault, "wss://example.com/ws"), exp: `unexpected EOF: connection fault ("wss://example.com/ws")`},
+		{name: "read timeout", err: fmt.Errorf("%w: %w (%q)", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, errConnectionFault, "wss://example.com/ws"), exp: `read tcp: i/o timeout: connection fault ("wss://example.com/ws")`},
+		{name: "read on a closed connection", err: fmt.Errorf("%w: %w (%q)", &net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}, errConnectionFault, "wss://example.com/ws"), exp: `read tcp: use of closed network connection: connection fault ("wss://example.com/ws")`},
+		{name: "peer closed normally", err: fmt.Errorf("%w: %w (%q)", &gws.CloseError{Code: gws.CloseNormalClosure, Text: "bye"}, errConnectionFault, "wss://example.com/ws"), exp: `websocket: close 1000 (normal): bye: connection fault ("wss://example.com/ws")`},
+		{name: "peer closed normally without a reason", err: fmt.Errorf("%w: %w (%q)", &gws.CloseError{Code: gws.CloseNormalClosure}, errConnectionFault, "wss://example.com/ws"), exp: `websocket: close 1000 (normal): connection fault ("wss://example.com/ws")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fault := &connectionFaultError{connection: &connection{URL: "wss://example.com/ws"}, err: tc.err}
+			assert.Equal(t, tc.exp, fault.Error(), "Error should return the text of the error it holds alone")
+		})
+	}
+}
+
+func TestConnectionFaultErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	closed := &net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}
+	normalClose := &gws.CloseError{Code: gws.CloseNormalClosure, Text: "bye"}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		chain []error
+		op    *net.OpError
+	}{
+		{name: "fault alone", err: errConnectionFault, chain: []error{errConnectionFault}},
+		{name: "read error", err: fmt.Errorf("%w: %w (%q)", io.ErrUnexpectedEOF, errConnectionFault, "wss://example.com/ws"), chain: []error{io.ErrUnexpectedEOF, errConnectionFault}},
+		{name: "read timeout", err: fmt.Errorf("%w: %w (%q)", timeout, errConnectionFault, "wss://example.com/ws"), chain: []error{os.ErrDeadlineExceeded, errConnectionFault}, op: timeout},
+		{name: "read on a closed connection", err: fmt.Errorf("%w: %w (%q)", closed, errConnectionFault, "wss://example.com/ws"), chain: []error{net.ErrClosed, errConnectionFault}, op: closed},
+		{name: "peer closed normally", err: fmt.Errorf("%w: %w (%q)", normalClose, errConnectionFault, "wss://example.com/ws"), chain: []error{normalClose, errConnectionFault}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fault := &connectionFaultError{connection: &connection{URL: "wss://example.com/ws"}, err: tc.err}
+			assert.Same(t, tc.err, fault.Unwrap(), "Unwrap should return the error it holds")
+			for _, target := range tc.chain {
+				assert.ErrorIsf(t, fault, target, "the fault should match %v through Unwrap", target)
+			}
+			var op *net.OpError
+			if tc.op == nil {
+				assert.NotErrorAs(t, fault, &op, "the fault should hold no network operation error")
+				return
+			}
+			require.ErrorAs(t, fault, &op, "the fault must hold the network operation error through Unwrap")
+			assert.Same(t, tc.op, op, "the fault should hold the network operation error it was given")
+		})
+	}
 }

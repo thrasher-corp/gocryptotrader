@@ -2202,8 +2202,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
 		ex.SkipAuthCheck = false
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{})
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{})
 		_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "UpdateAccountBalances should not read the futures wallets without credentials")
 	})
@@ -2508,8 +2507,7 @@ func TestSaveFuturesBalances(t *testing.T) {
 	})
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
-	noCreds.API.AuthenticatedSupport = true
-	noCreds.SetCredentials(&accounts.Credentials{})
+	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})
 	assert.ErrorIs(t, noCreds.saveFuturesBalances(t.Context(), 1, nil), exchange.ErrCredentialsAreEmpty, "saveFuturesBalances should reject missing credentials")
 
 	creds := ex.GetDefaultCredentials()
@@ -8320,6 +8318,443 @@ func TestFuturesOrderInfo(t *testing.T) {
 	}
 }
 
+func TestFuturesOrderFinalState(t *testing.T) {
+	t.Parallel()
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("no order events are recorded at the search's count")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		got, err := e.futuresOrderFinalState(t.Context(), "00000000-0000-4000-8000-000000000000", futuresTestPair, time.Now().Add(-time.Hour))
+		require.NoError(t, err, "futuresOrderFinalState must not error")
+		assert.Nil(t, got, "futuresOrderFinalState should find no event closing an order ID assumed unused")
+	})
+
+	// Order events give an order's quantity as what remains of it: this order of 2 has filled 0.5 at its last fill
+	placed, lastFill, closed := time.UnixMilli(1791535200050), time.UnixMilli(1791535267335), time.UnixMilli(1791535290000)
+	const otherOrderID = "d6e7f8a9-b0c1-4d2e-9f3a-4b5c6d7e8f90"
+	partlyFilled := futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "1.5", "0.5", placed, lastFill)
+	openEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000001", lastFill, "OrderUpdated",
+		`{"oldOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "2", "0", placed, placed)+`,"newOrder":`+partlyFilled+`,"reason":"partial_fill","reducedQuantity":"0"}`)
+	cancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000002", closed, "OrderCancelled", `{"order":`+partlyFilled+`,"reason":"cancelled_by_user"}`)
+	fullFillEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000003", closed, "OrderUpdated",
+		`{"oldOrder":`+partlyFilled+`,"newOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "0", "2", placed, closed)+`,"reason":"full_fill","reducedQuantity":"0"}`)
+	rejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000004", closed, "OrderRejected",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Post", "2", "0", lastFill, lastFill)+`,"orderError":"post_would_execute","reason":"new_user_order"}`)
+	notFoundEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000005", lastFill, "OrderNotFound", `{"accountUid":"`+futuresHistoryTestAccount+`","orderId":"Uuid(uuid=`+ordersFillsOrderID+`)"}`)
+	otherCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000006", lastFill.Add(time.Second), "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(otherOrderID, "", "Sell", "Post", "0.5", "0", placed, lastFill)+`,"reason":"cancelled_by_user"}`)
+	otherUndecodedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000007", lastFill.Add(time.Second), "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(otherOrderID, "", "Sell", "Moon", "0.5", "0", placed, lastFill)+`,"reason":"cancelled_by_user"}`)
+	undecodedCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000008", closed, "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Moon", "1.5", "0.5", placed, lastFill)+`,"reason":"cancelled_by_user"}`)
+	otherLaterCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000009", closed.Add(time.Second), "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(otherOrderID, "", "Sell", "Post", "0.5", "0", placed, lastFill)+`,"reason":"cancelled_by_user"}`)
+	unfilledCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000a", closed, "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "2", "0", placed, placed)+`,"reason":"cancelled_by_user"}`)
+	fullFillAtLastFillEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000b", lastFill, "OrderUpdated",
+		`{"oldOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "2", "0", placed, placed)+`,"newOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "0", "2", placed, lastFill)+`,"reason":"full_fill","reducedQuantity":"0"}`)
+	quickPlaced := lastFill.Add(-500 * time.Millisecond)
+	quickPlacedOrder := futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "2", "0", quickPlaced, quickPlaced)
+	quickPartlyFilled := futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "1.5", "0.5", quickPlaced, lastFill)
+	quickPlacedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000c", quickPlaced, "OrderPlaced", `{"order":`+quickPlacedOrder+`,"reason":"new_user_order","reducedQuantity":""}`)
+	quickFillEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000d", lastFill, "OrderUpdated",
+		`{"oldOrder":`+quickPlacedOrder+`,"newOrder":`+quickPartlyFilled+`,"reason":"partial_fill","reducedQuantity":"0"}`)
+	quickCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000e", closed, "OrderCancelled", `{"order":`+quickPartlyFilled+`,"reason":"cancelled_by_user"}`)
+	immediateRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000f", lastFill, "OrderRejected",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "IoC", "1.5", "0.5", quickPlaced, lastFill)+`,"reason":"new_user_order"}`)
+	delistedCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000010", closed, "OrderCancelled",
+		`{"order":`+strings.Replace(partlyFilled, `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1)+`,"reason":"cancelled_by_user"}`)
+	editRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000011", lastFill.Add(time.Second), "OrderEditRejected",
+		`{"oldOrder":`+partlyFilled+`,"attemptedOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "4.5", "0.5", placed, lastFill.Add(time.Second))+`,"orderError":"insufficient_available_funds"}`)
+	undecodedRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000012", closed, "OrderRejected",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Moon", "2", "0", lastFill, lastFill)+`,"orderError":"post_would_execute","reason":"new_user_order"}`)
+	mostlyFilledCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000013", closed, "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "0.5", "1.5", placed, lastFill)+`,"reason":"cancelled_by_user"}`)
+	cancelAtLastFillEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000014", lastFill, "OrderCancelled", `{"order":`+partlyFilled+`,"reason":"cancelled_by_user"}`)
+	sellCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000015", closed, "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "", "Sell", "Limit", "1.5", "0.5", time.UnixMilli(0), lastFill)+`,"reason":"cancelled_by_user"}`)
+	undecodedSideCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000016", closed, "OrderCancelled",
+		`{"order":`+strings.Replace(partlyFilled, `"direction":"Buy"`, `"direction":"Sideways"`, 1)+`,"reason":"cancelled_by_user"}`)
+	reduceOnlyMarket := func(quantity, filled string) string {
+		return strings.NewReplacer(`"limitPrice":"81450",`, "", `"reduceOnly":false`, `"reduceOnly":true`).
+			Replace(futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Sell", "Market", quantity, filled, lastFill, lastFill))
+	}
+	reduceOnlyMarketFillEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000017", lastFill, "OrderUpdated",
+		`{"oldOrder":`+reduceOnlyMarket("2", "0")+`,"newOrder":`+reduceOnlyMarket("0", "2")+`,"reason":"full_fill","reducedQuantity":"0"}`)
+	// Continuation tokens are base64, whose order is not that of what they encode, so a later page's can sort first
+	const earlierToken, laterToken = "MTc5MTUwNDEzOTAwMC82MTcyNzE4NzcxNDg=", "MTc5MTUwNDE0MDAwMC82MTcyNzE4NzcxNDk="
+	detail := func(exchangeName string, status order.Status, executed float64, date, lastUpdated time.Time) *order.Detail {
+		return &order.Detail{
+			Exchange:        exchangeName,
+			AssetType:       asset.Futures,
+			OrderID:         ordersFillsOrderID,
+			ClientOrderID:   "gct-final-1",
+			Pair:            futuresTestPair,
+			Side:            order.Buy,
+			Type:            order.Limit,
+			Status:          status,
+			Price:           81450,
+			Amount:          2,
+			ExecutedAmount:  executed,
+			RemainingAmount: 2 - executed,
+			Date:            date,
+			LastUpdated:     lastUpdated,
+		}
+	}
+	// The order's final event cannot come before its last fill, a second before which the search starts
+	query := "count=1000&since=1791535266335&sort=asc&tradeable=PF_XBTUSD"
+	page := func(n int) string { return "continuation_token=page" + strconv.Itoa(n) + "&" + query }
+	unclosedPages := make([][]string, futuresOrderSearchPages+1)
+	closedOnLastPages := make([][]string, futuresOrderSearchPages+1)
+	unclosedQueries := []string{query}
+	for i := range unclosedPages {
+		unclosedPages[i], closedOnLastPages[i] = []string{openEvent}, []string{openEvent}
+		if i > 0 && i < futuresOrderSearchPages {
+			unclosedQueries = append(unclosedQueries, page(i+1))
+		}
+	}
+	closedOnLastPages[futuresOrderSearchPages-1] = []string{cancelEvent}
+	for _, tc := range []struct {
+		name    string
+		listing *historyListing
+		exp     func(exchangeName string) *order.Detail
+		errs    []error
+		queries []string
+	}{
+		{
+			name:    "cancelled after other events",
+			listing: newHistoryListing([]string{openEvent, notFoundEvent, otherCancelEvent, cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on a later page",
+			listing: newHistoryListing([]string{openEvent}, []string{cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "filled",
+			listing: newHistoryListing([]string{openEvent, fullFillEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.Filled, 2, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "rejected",
+			listing: newHistoryListing([]string{rejectedEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				d := detail(exchangeName, order.Rejected, 0, lastFill, lastFill)
+				d.TimeInForce = order.PostOnly
+				return d
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "not closed by the events listed",
+			listing: newHistoryListing([]string{openEvent, otherCancelEvent}),
+			queries: []string{query},
+		},
+		{
+			name:    "not closed within the pages searched",
+			listing: newHistoryListing(unclosedPages...),
+			queries: unclosedQueries,
+		},
+		{
+			name:    "not closed by a page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", openEvent), "page2": futuresHistoryPage("page2", openEvent)}},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "cancelled after another order's event that cannot be converted",
+			listing: newHistoryListing([]string{otherUndecodedEvent, cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "closed by an event that cannot be converted",
+			listing: newHistoryListing([]string{openEvent, undecodedCancelEvent}),
+			errs:    []error{errUnknownOrderType},
+			queries: []string{query},
+		},
+		{
+			name:    "filled in full at its last fill",
+			listing: newHistoryListing([]string{fullFillAtLastFillEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.Filled, 2, placed, lastFill)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on a page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", openEvent), "page2": futuresHistoryPage("page2", cancelEvent)}},
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "cancelled before another order's event",
+			listing: newHistoryListing([]string{openEvent, cancelEvent, otherLaterCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on a page after one holding only another order's event",
+			listing: newHistoryListing([]string{otherCancelEvent}, []string{cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "cancelled on a page continued by another",
+			listing: newHistoryListing([]string{openEvent, cancelEvent}, []string{otherLaterCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on the last page searched, which is continued by another",
+			listing: newHistoryListing(closedOnLastPages...),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: unclosedQueries,
+		},
+		{
+			name:    "placed within the second before its last fill, then cancelled",
+			listing: newHistoryListing([]string{quickPlacedEvent, quickFillEvent, quickCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, quickPlaced, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "an immediate or cancel order whose remainder was rejected after its fill",
+			listing: newHistoryListing([]string{immediateRejectedEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				d := detail(exchangeName, order.PartiallyFilledCancelled, 0.5, quickPlaced, lastFill)
+				d.TimeInForce = order.ImmediateOrCancel
+				return d
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled before it filled",
+			listing: newHistoryListing([]string{unfilledCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.Cancelled, 0, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "closed by an event that cannot be converted, on a later page",
+			listing: newHistoryListing([]string{openEvent}, []string{undecodedCancelEvent}),
+			errs:    []error{errUnknownOrderType},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "closed by an event on a contract no longer listed",
+			listing: newHistoryListing([]string{openEvent, delistedCancelEvent}),
+			errs:    []error{currency.ErrPairNotFound},
+			queries: []string{query},
+		},
+		{
+			name:    "a later page that cannot be read",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", openEvent)}},
+			errs:    []error{request.ErrAuthRequestFailed, errAPIResponse},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "no events",
+			listing: newHistoryListing([]string{}),
+			queries: []string{query},
+		},
+		{
+			name:    "a first page that cannot be read",
+			listing: &historyListing{pages: map[string]string{}},
+			errs:    []error{request.ErrAuthRequestFailed, errAPIResponse},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on a page after one ending with an event naming no order",
+			listing: newHistoryListing([]string{openEvent, notFoundEvent}, []string{cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, page(2)},
+		},
+		{
+			name:    "cancelled on a page after an empty page",
+			listing: newHistoryListing([]string{openEvent}, []string{}, []string{cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, page(2), page(3)},
+		},
+		{
+			name:    "cancelled after an edit was rejected",
+			listing: newHistoryListing([]string{openEvent, editRejectedEvent, cancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "rejected by an event that cannot be converted",
+			listing: newHistoryListing([]string{undecodedRejectedEvent}),
+			errs:    []error{errUnknownOrderType},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled after most of it filled",
+			listing: newHistoryListing([]string{openEvent, mostlyFilledCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 1.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled in the millisecond of its last fill",
+			listing: newHistoryListing([]string{openEvent, cancelAtLastFillEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, lastFill)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "a sell order cancelled, its event carrying no client order ID or placement time",
+			listing: newHistoryListing([]string{sellCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				d := detail(exchangeName, order.PartiallyFilledCancelled, 0.5, time.Time{}, closed)
+				d.ClientOrderID, d.Side = "", order.Sell
+				return d
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "closed by an event whose direction cannot be converted",
+			listing: newHistoryListing([]string{openEvent, undecodedSideCancelEvent}),
+			errs:    []error{order.ErrSideIsInvalid},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled on a page continued by a token a query escapes",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("cGFn+ZTI/w==", openEvent), "cGFn+ZTI/w==": futuresHistoryPage("", cancelEvent)}},
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, "continuation_token=cGFn%2BZTI%2Fw%3D%3D&" + query},
+		},
+		{
+			name: "cancelled on a page reached by a continuation token sorting before the previous one",
+			listing: &historyListing{pages: map[string]string{
+				"":           futuresHistoryPage(earlierToken, openEvent),
+				earlierToken: futuresHistoryPage(laterToken, otherCancelEvent),
+				laterToken:   futuresHistoryPage("", cancelEvent),
+			}},
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query, "continuation_token=" + url.QueryEscape(earlierToken) + "&" + query, "continuation_token=" + url.QueryEscape(laterToken) + "&" + query},
+		},
+		{
+			name:    "a reduce-only market order filled in full",
+			listing: newHistoryListing([]string{reduceOnlyMarketFillEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				d := detail(exchangeName, order.Filled, 2, lastFill, lastFill)
+				d.Side, d.Type, d.ReduceOnly, d.Price = order.Sell, order.Market, true, 0
+				return d
+			},
+			queries: []string{query},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesHistoryExchange(t, tc.listing, newHistoryListing([]string{}))
+			got, err := ex.futuresOrderFinalState(boundedContext(t), ordersFillsOrderID, futuresTestPair, lastFill)
+			assert.Equal(t, tc.queries, tc.listing.queries(), "futuresOrderFinalState should search the order's market from a second before its last fill, page by page")
+			if len(tc.errs) == 0 {
+				require.NoError(t, err, "futuresOrderFinalState must not error")
+			}
+			for _, want := range tc.errs {
+				require.ErrorIs(t, err, want, "futuresOrderFinalState must return the expected error")
+			}
+			if tc.exp == nil {
+				assert.Nil(t, got, "futuresOrderFinalState should return no order when none of the events searched closes it")
+			} else {
+				assert.Equal(t, tc.exp(ex.Name), got, "futuresOrderFinalState should return the order as the event closing it left it")
+			}
+		})
+	}
+
+	t.Run("order events that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/history/v3/orders", r.URL.Path, "futuresOrderFinalState should read order events")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"unauthorized","reason":"You are not authorized to access this endpoint."}`))
+		})
+		got, err := ex.futuresOrderFinalState(boundedContext(t), ordersFillsOrderID, futuresTestPair, lastFill)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "futuresOrderFinalState should return Get order events' error")
+		assert.ErrorIs(t, err, errAPIResponse, "futuresOrderFinalState should return the error Kraken replied with")
+		assert.Nil(t, got, "futuresOrderFinalState should return no order when the order events cannot be read")
+	})
+
+	t.Run("a cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesHistoryExchange(t, newHistoryListing([]string{cancelEvent}), newHistoryListing([]string{}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		got, err := ex.futuresOrderFinalState(ctx, ordersFillsOrderID, futuresTestPair, lastFill)
+		assert.ErrorIs(t, err, context.Canceled, "futuresOrderFinalState should return the context's error")
+		assert.Nil(t, got, "futuresOrderFinalState should return no order when its context is cancelled")
+	})
+
+	for _, tc := range []struct {
+		name  string
+		pair  currency.Pair
+		pages int
+	}{
+		{"an order on an inverse contract", piXBTUSDPair, 1},
+		{"an order on an inverse contract, across pages", piXBTUSDPair, 2},
+		{"an order on another underlying's contract, across pages", currency.NewPairWithDelimiter("PF", "ETHUSD", currency.UnderscoreDelimiter), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pages := make([][]string, tc.pages)
+			marketQuery := "count=1000&since=1791535266335&sort=asc&tradeable=" + tc.pair.String()
+			queries := []string{marketQuery}
+			for i := range pages {
+				pages[i] = []string{}
+				if i > 0 {
+					queries = append(queries, "continuation_token=page"+strconv.Itoa(i+1)+"&"+marketQuery)
+				}
+			}
+			listing := newHistoryListing(pages...)
+			ex := newFuturesHistoryExchange(t, listing, newHistoryListing([]string{}))
+			got, err := ex.futuresOrderFinalState(boundedContext(t), ordersFillsOrderID, tc.pair, lastFill)
+			require.NoError(t, err, "futuresOrderFinalState must not error")
+			assert.Nil(t, got, "futuresOrderFinalState should return no order when no event closes it")
+			assert.Equal(t, queries, listing.queries(), "futuresOrderFinalState should search the order's own market on every page")
+		})
+	}
+}
+
 func TestFuturesOpenOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e's pair matcher in order
 	t.Parallel()
 	received, updated := time.Date(2026, 10, 9, 8, 24, 59, 122000000, time.UTC), time.Date(2026, 10, 9, 8, 26, 15, 4000000, time.UTC)
@@ -9866,6 +10301,1174 @@ func futuresHistoryTriggerJSON(id, tradeable, clientID, quantity string, placed,
 		`","reduceOnly":true,"lastUpdateTimestamp":` + strconv.FormatInt(updated.UnixMilli(), 10) +
 		`,"triggerOptions":{"triggerPrice":"80500","triggerSignal":"MarkPrice","triggerSide":"Below","trailingStopOptions":{"maxDeviation":"0","unit":"Percent"},` +
 		`"limitPriceOffset":{"priceOffset":"0","unit":"QuoteCurrency"}}}`
+}
+
+// futuresHistoryEntries returns a history's entries in the order its IDs list them, as its callers read them. It leaves
+// out entries held under IDs the history does not list, which each test checks apart
+func futuresHistoryEntries(orders *futuresHistoryOrders) []futuresHistoryEntry {
+	entries := make([]futuresHistoryEntry, len(orders.ids))
+	for i, id := range orders.ids {
+		entries[i] = orders.byID[id]
+	}
+	return entries
+}
+
+type futuresHistoryWindow struct {
+	start, end time.Time
+}
+
+func futuresHistoryWindowQuery(start, end time.Time, token string) string {
+	v := url.Values{"sort": {"asc"}}
+	if !start.IsZero() {
+		v.Set("since", strconv.FormatInt(start.UnixMilli(), 10))
+	}
+	if !end.IsZero() {
+		v.Set("before", strconv.FormatInt(end.UnixMilli(), 10))
+	}
+	if token != "" {
+		v.Set("continuation_token", token)
+	}
+	return v.Encode()
+}
+
+func TestFuturesOrderEventsHistory(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recorded window", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		recordedStart, recordedEnd := time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC)
+		// A request the recordings do not hold ends the test binary, so the requests, a later page's included, are checked
+		// against a local server first
+		local := newHistoryListing([]string{}, []string{})
+		_, err := newFuturesHistoryExchange(t, local, newHistoryListing([]string{})).futuresOrderEventsHistory(boundedContext(t), recordedStart, recordedEnd)
+		require.NoError(t, err, "futuresOrderEventsHistory must not error listing a local window")
+		require.Equal(t, []string{futuresHistoryWindowQuery(recordedStart, recordedEnd, ""), futuresHistoryWindowQuery(recordedStart, recordedEnd, "page2")}, local.queries(), "futuresOrderEventsHistory must list each page of the window's order events oldest first, as the recorded window was requested")
+		got, err := e.futuresOrderEventsHistory(boundedContext(t), recordedStart, recordedEnd)
+		require.NoError(t, err, "futuresOrderEventsHistory must not error")
+		require.NotNil(t, got, "futuresOrderEventsHistory must return the window's orders")
+		if !mockTests || e.HTTPRecording {
+			assert.Len(t, got.byID, len(got.ids), "futuresOrderEventsHistory should list each order it holds once")
+			for _, entry := range futuresHistoryEntries(got) {
+				assert.NotNil(t, entry.detail, "futuresOrderEventsHistory should hold each order it lists")
+			}
+			return
+		}
+		// The recorded events also hold an order Kraken could not find, a rejected edit and an order on a contract no
+		// longer listed, none of which is listed
+		exp := []futuresHistoryEntry{
+			{
+				detail: &order.Detail{
+					Exchange:        e.Name,
+					AssetType:       asset.Futures,
+					OrderID:         "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d",
+					ClientOrderID:   "gct-order-1",
+					Pair:            futuresTestPair,
+					Side:            order.Buy,
+					Type:            order.Limit,
+					TimeInForce:     order.PostOnly,
+					Status:          order.Open,
+					Price:           81050,
+					Amount:          0.4,
+					RemainingAmount: 0.4,
+					Date:            time.UnixMilli(1791504010000),
+					LastUpdated:     time.UnixMilli(1791504020000),
+				},
+				eventTime: time.UnixMilli(1791504020000),
+			},
+			{
+				detail: &order.Detail{
+					Exchange:        e.Name,
+					AssetType:       asset.Futures,
+					OrderID:         "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e",
+					ClientOrderID:   "gct-history-3",
+					Pair:            futuresTestPair,
+					Side:            order.Sell,
+					Type:            order.Limit,
+					TimeInForce:     order.PostOnly,
+					Status:          order.Rejected,
+					ReduceOnly:      true,
+					Price:           81700,
+					Amount:          0.75,
+					RemainingAmount: 0.75,
+					Date:            time.UnixMilli(1791504090000),
+					LastUpdated:     time.UnixMilli(1791504090001),
+				},
+				eventTime: time.UnixMilli(1791504090001),
+			},
+			{
+				detail: &order.Detail{
+					Exchange:        e.Name,
+					AssetType:       asset.Futures,
+					OrderID:         "44e6100d-b5b9-4b44-9b1b-adf08794d53f",
+					ClientOrderID:   "gct-history-2",
+					Pair:            futuresTestPair,
+					Side:            order.Sell,
+					Type:            order.Limit,
+					Status:          order.PartiallyFilled,
+					ReduceOnly:      true,
+					Price:           81950,
+					Amount:          1.5,
+					ExecutedAmount:  0.25,
+					RemainingAmount: 1.25,
+					Date:            time.UnixMilli(1791504100000),
+					LastUpdated:     time.UnixMilli(1791504160000),
+				},
+				eventTime: time.UnixMilli(1791504160000),
+			},
+		}
+		assert.Equal(t, []string{"7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e", "44e6100d-b5b9-4b44-9b1b-adf08794d53f"}, got.ids, "futuresOrderEventsHistory should list the window's orders across both pages in the order they first appear")
+		assert.Equal(t, exp, futuresHistoryEntries(got), "futuresOrderEventsHistory should hold each order as its last event left it")
+		assert.Len(t, got.byID, len(got.ids), "futuresOrderEventsHistory should hold only the orders it lists")
+	})
+
+	start := time.UnixMilli(1791518400123)
+	at := start.Add
+	end := at(40 * time.Minute)
+	const (
+		firstID    = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+		secondID   = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+		delistedID = "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f"
+	)
+	placedEvent := func(o string, when time.Time) string {
+		return futuresHistoryElement("ev-"+strconv.FormatInt(when.UnixMilli(), 10), when, "OrderPlaced", `{"order":`+o+`,"reason":"new_user_order","reducedQuantity":""}`)
+	}
+	firstPlaced := futuresHistoryOrderJSON(firstID, "gct-events-1", "Buy", "Limit", "0.5", "0", at(time.Minute), at(time.Minute))
+	firstFilled := futuresHistoryOrderJSON(firstID, "gct-events-1", "Buy", "Limit", "0.25", "0.25", at(time.Minute), at(3*time.Minute))
+	secondPlaced := futuresHistoryOrderJSON(secondID, "gct-events-2", "Buy", "Limit", "1.5", "0", at(2*time.Minute), at(2*time.Minute))
+	firstFillEvent := futuresHistoryElement("ev-fill", at(3*time.Minute), "OrderUpdated", `{"oldOrder":`+firstPlaced+`,"newOrder":`+firstFilled+`,"reason":"partial_fill","reducedQuantity":"0"}`)
+	secondCancelEvent := futuresHistoryElement("ev-cancel", at(4*time.Minute), "OrderCancelled", `{"order":`+secondPlaced+`,"reason":"cancelled_by_user"}`)
+	notFoundEvent := futuresHistoryElement("ev-not-found", at(150*time.Second), "OrderNotFound", `{"accountUid":"`+futuresHistoryTestAccount+`","orderId":"Uuid(uuid=`+secondID+`)"}`)
+	delistedEvent := placedEvent(strings.Replace(futuresHistoryOrderJSON(delistedID, "gct-events-3", "Buy", "Limit", "2500", "0", at(165*time.Second), at(165*time.Second)), `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1), at(165*time.Second))
+	undatedFillEvent := futuresHistoryElement("ev-undated", at(3*time.Minute), "OrderUpdated",
+		`{"oldOrder":`+firstPlaced+`,"newOrder":`+futuresHistoryOrderJSON(firstID, "gct-events-1", "Buy", "Limit", "0.25", "0.25", time.UnixMilli(0), at(3*time.Minute))+`,"reason":"partial_fill","reducedQuantity":"0"}`)
+	updatedEvent := func(id string, when time.Time, oldOrder, newOrder, reason string) string {
+		return futuresHistoryElement("ev-"+strconv.FormatInt(when.UnixMilli(), 10)+"-"+id[:2], when, "OrderUpdated", `{"oldOrder":`+oldOrder+`,"newOrder":`+newOrder+`,"reason":"`+reason+`","reducedQuantity":"0"}`)
+	}
+	cancelledEvent := func(id string, when time.Time, o string) string {
+		return futuresHistoryElement("ev-"+strconv.FormatInt(when.UnixMilli(), 10)+"-"+id[:2], when, "OrderCancelled", `{"order":`+o+`,"reason":"cancelled_by_user"}`)
+	}
+	// These orders' IDs sort apart from the order they first appear in, from when they were placed and from when their
+	// last events happened
+	const (
+		placedFillsLaterID = "f0a1b2c3-d4e5-4f60-8172-a3b4c5d6e7f8"
+		placedOnlyID       = "e1b2c3d4-e5f6-4a71-9283-b4c5d6e7f809"
+		filledAtPlacingID  = "d2c3d4e5-f6a7-4b82-a394-c5d6e7f8091a"
+		filledFromBeforeID = "c3d4e5f6-a7b8-4c93-b4a5-d6e7f8091a2b"
+		cancelledOnlyID    = "b4e5f6a7-b8c9-4da4-85b6-e7f8091a2b3c"
+		undatedFirstID     = "a5f6a7b8-c9da-4eb5-96c7-f8091a2b3c4d"
+		listedTwiceID      = "96a7b8c9-daeb-4fc6-a7d8-091a2b3c4d5e"
+	)
+	placedFillsLater := futuresHistoryOrderJSON(placedFillsLaterID, "gct-events-a", "Buy", "Limit", "0.5", "0", at(time.Minute), at(time.Minute+time.Millisecond))
+	placedOnly := futuresHistoryOrderJSON(placedOnlyID, "gct-events-b", "Buy", "Limit", "1", "0", at(90*time.Second), at(90*time.Second+time.Millisecond))
+	filledAtPlacing := futuresHistoryOrderJSON(filledAtPlacingID, "gct-events-c", "Buy", "Limit", "2", "0", at(2*time.Minute), at(2*time.Minute))
+	filledFromBefore := futuresHistoryOrderJSON(filledFromBeforeID, "gct-events-d", "Buy", "Limit", "0.75", "0", at(-30*time.Minute), at(-30*time.Minute))
+	undatedFirst := futuresHistoryOrderJSON(undatedFirstID, "gct-events-f", "Buy", "Limit", "1", "0", at(-15*time.Minute), at(-15*time.Minute))
+	listedTwice := placedEvent(futuresHistoryOrderJSON(listedTwiceID, "gct-events-g", "Buy", "Limit", "0.3", "0", at(450*time.Second), at(450*time.Second)), at(450*time.Second))
+	sixPages := [][]string{
+		{
+			futuresHistoryElement("ev-not-found-early", at(30*time.Second), "OrderNotFound", `{"accountUid":"`+futuresHistoryTestAccount+`","orderId":"Uuid(uuid=`+secondID+`)"}`),
+			placedEvent(strings.Replace(futuresHistoryOrderJSON(delistedID, "gct-events-3", "Buy", "Limit", "2500", "0", at(45*time.Second), at(45*time.Second)), `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1), at(45*time.Second)),
+		},
+		{placedEvent(placedFillsLater, at(time.Minute+time.Millisecond)), placedEvent(placedOnly, at(90*time.Second+time.Millisecond)), placedEvent(filledAtPlacing, at(2*time.Minute))},
+		{},
+		{
+			updatedEvent(filledAtPlacingID, at(2*time.Minute), filledAtPlacing, futuresHistoryOrderJSON(filledAtPlacingID, "gct-events-c", "Buy", "Limit", "1.5", "0.5", at(2*time.Minute), at(2*time.Minute)), "partial_fill"),
+			updatedEvent(filledFromBeforeID, at(5*time.Minute), filledFromBefore, futuresHistoryOrderJSON(filledFromBeforeID, "gct-events-d", "Buy", "Limit", "0", "0.75", at(-30*time.Minute), at(5*time.Minute)), "full_fill"),
+			cancelledEvent(cancelledOnlyID, at(6*time.Minute), futuresHistoryOrderJSON(cancelledOnlyID, "gct-events-e", "Buy", "Limit", "1", "0.5", at(-20*time.Minute), at(-10*time.Minute))),
+			updatedEvent(undatedFirstID, at(7*time.Minute), undatedFirst, futuresHistoryOrderJSON(undatedFirstID, "gct-events-f", "Buy", "Limit", "1", "0", time.UnixMilli(0), at(7*time.Minute)), "edited_by_user"),
+			listedTwice,
+		},
+		{listedTwice, cancelledEvent(undatedFirstID, at(8*time.Minute), futuresHistoryOrderJSON(undatedFirstID, "gct-events-f", "Buy", "Limit", "1", "0", at(-15*time.Minute), at(7*time.Minute)))},
+		{updatedEvent(placedFillsLaterID, at(9*time.Minute), placedFillsLater, futuresHistoryOrderJSON(placedFillsLaterID, "gct-events-a", "Buy", "Limit", "0.25", "0.25", at(time.Minute), at(9*time.Minute)), "partial_fill")},
+	}
+	detail := func(exchangeName, id, clientID string, status order.Status, amount, executed float64, placed, updated time.Time) *order.Detail {
+		return &order.Detail{
+			Exchange:        exchangeName,
+			AssetType:       asset.Futures,
+			OrderID:         id,
+			ClientOrderID:   clientID,
+			Pair:            futuresTestPair,
+			Side:            order.Buy,
+			Type:            order.Limit,
+			Status:          status,
+			Price:           81450,
+			Amount:          amount,
+			ExecutedAmount:  executed,
+			RemainingAmount: amount - executed,
+			Date:            placed,
+			LastUpdated:     updated,
+		}
+	}
+	const (
+		iocID          = "87b8c9da-ebfc-4ad7-b8e9-1a2b3c4d5e6f"
+		sellID         = "78c9daeb-fc0d-4be8-89fa-2b3c4d5e6f70"
+		marketID       = "69daebfc-0d1e-4cf9-9a0b-3c4d5e6f7081"
+		mostlyFilledID = "5aebfc0d-1e2f-4d0a-ab1c-4d5e6f708192"
+	)
+	iocPlaced := futuresHistoryOrderJSON(iocID, "gct-events-h", "Buy", "IoC", "2", "0", at(5*time.Minute), at(5*time.Minute))
+	iocFilled := futuresHistoryOrderJSON(iocID, "gct-events-h", "Buy", "IoC", "1.5", "0.5", at(5*time.Minute), at(5*time.Minute))
+	iocEvents := []string{
+		futuresHistoryElement("ev-ioc-placed", at(5*time.Minute), "OrderPlaced", `{"order":`+iocPlaced+`,"reason":"new_user_order","reducedQuantity":""}`),
+		futuresHistoryElement("ev-ioc-fill", at(5*time.Minute), "OrderUpdated", `{"oldOrder":`+iocPlaced+`,"newOrder":`+iocFilled+`,"reason":"partial_fill","reducedQuantity":"0"}`),
+		futuresHistoryElement("ev-ioc-rejected", at(5*time.Minute), "OrderRejected", `{"order":`+iocFilled+`,"orderError":"ioc_would_enter_book","reason":"new_user_order"}`),
+	}
+	undatedLateFillEvent := futuresHistoryElement("ev-undated-late", at(3*time.Minute+time.Second), "OrderUpdated",
+		`{"oldOrder":`+firstPlaced+`,"newOrder":`+futuresHistoryOrderJSON(firstID, "gct-events-1", "Buy", "Limit", "0.25", "0.25", time.UnixMilli(0), at(3*time.Minute))+`,"reason":"partial_fill","reducedQuantity":"0"}`)
+	undatedCancelEvent := futuresHistoryElement("ev-undated-cancel", at(4*time.Minute), "OrderCancelled",
+		`{"order":`+futuresHistoryOrderJSON(secondID, "gct-events-2", "Buy", "Limit", "1.5", "0", time.UnixMilli(0), at(2*time.Minute))+`,"reason":"cancelled_by_user"}`)
+	sellPlacedEvent := placedEvent(futuresHistoryOrderJSON(sellID, "gct-events-i", "Sell", "Limit", "0.5", "0", at(time.Minute), at(time.Minute)), at(time.Minute))
+	marketRejectedEvent := futuresHistoryElement("ev-market-rejected", at(2*time.Minute), "OrderRejected",
+		`{"order":{"uid":"`+marketID+`","accountUid":"`+futuresHistoryTestAccount+`","tradeable":"PF_ETHUSD","direction":"Buy","quantity":"3","filled":"0","timestamp":`+
+			strconv.FormatInt(at(2*time.Minute).UnixMilli(), 10)+`,"orderType":"Market","reduceOnly":false,"lastUpdateTimestamp":`+strconv.FormatInt(at(2*time.Minute).UnixMilli(), 10)+
+			`},"orderError":"insufficient_available_funds","reason":"new_user_order"}`)
+	mostlyFilledPlaced := futuresHistoryOrderJSON(mostlyFilledID, "gct-events-j", "Buy", "Limit", "2", "0", at(time.Minute), at(time.Minute))
+	mostlyFilledEvents := []string{
+		placedEvent(mostlyFilledPlaced, at(time.Minute)),
+		updatedEvent(mostlyFilledID, at(3*time.Minute), mostlyFilledPlaced, futuresHistoryOrderJSON(mostlyFilledID, "gct-events-j", "Buy", "Limit", "0.5", "1.5", at(time.Minute), at(3*time.Minute)), "partial_fill"),
+	}
+	firstPlacedOnly := func(exchangeName string) []futuresHistoryEntry {
+		return []futuresHistoryEntry{
+			{detail: detail(exchangeName, firstID, "gct-events-1", order.Open, 0.5, 0, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+		}
+	}
+	firstFilledSecondPlaced := func(exchangeName string) []futuresHistoryEntry {
+		return []futuresHistoryEntry{
+			{detail: detail(exchangeName, firstID, "gct-events-1", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(3*time.Minute)), eventTime: at(3 * time.Minute)},
+			{detail: detail(exchangeName, secondID, "gct-events-2", order.Open, 1.5, 0, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
+		}
+	}
+	// Continuation tokens are base64, whose order is not that of what they encode, so a later page's can sort first
+	const earlierToken, laterToken = "MTc5MTUwNDEzOTAwMC82MTcyNzE4NzcxNDg=", "MTc5MTUwNDE0MDAwMC82MTcyNzE4NzcxNDk="
+	for _, tc := range []struct {
+		name    string
+		listing *historyListing
+		window  futuresHistoryWindow
+		ids     []string
+		exp     func(exchangeName string) []futuresHistoryEntry
+		errs    []error
+		tokens  []string
+	}{
+		{
+			name:    "orders across pages, each as its last event left it",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), placedEvent(secondPlaced, at(2*time.Minute)), notFoundEvent, delistedEvent}, []string{firstFillEvent, secondCancelEvent}),
+			ids:     []string{firstID, secondID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-events-1", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(3*time.Minute)), eventTime: at(3 * time.Minute)},
+					{detail: detail(exchangeName, secondID, "gct-events-2", order.Cancelled, 1.5, 0, at(2*time.Minute), at(4*time.Minute)), eventTime: at(4 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "an order whose event was logged after its last update",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute+time.Second))}),
+			ids:     []string{firstID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-events-1", order.Open, 0.5, 0, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute + time.Second)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "an order whose last event carries no placement time",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), undatedFillEvent}),
+			ids:     []string{firstID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-events-1", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(3*time.Minute)), eventTime: at(3 * time.Minute)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "a page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute))), "page2": futuresHistoryPage("page2", placedEvent(secondPlaced, at(2*time.Minute)))}},
+			ids:     []string{firstID, secondID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-events-1", order.Open, 0.5, 0, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+					{detail: detail(exchangeName, secondID, "gct-events-2", order.Open, 1.5, 0, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "an event that cannot be converted",
+			listing: newHistoryListing([]string{placedEvent(strings.Replace(firstPlaced, `"orderType":"Limit"`, `"orderType":"Moon"`, 1), at(time.Minute))}),
+			errs:    []error{errUnknownOrderType},
+			tokens:  []string{""},
+		},
+		{
+			name:    "orders across six pages, from a page holding none past an empty page, with an event on two pages",
+			listing: newHistoryListing(sixPages...),
+			ids:     []string{placedFillsLaterID, placedOnlyID, filledAtPlacingID, filledFromBeforeID, cancelledOnlyID, undatedFirstID, listedTwiceID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, placedFillsLaterID, "gct-events-a", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(9*time.Minute)), eventTime: at(9 * time.Minute)},
+					{detail: detail(exchangeName, placedOnlyID, "gct-events-b", order.Open, 1, 0, at(90*time.Second), at(90*time.Second+time.Millisecond)), eventTime: at(90*time.Second + time.Millisecond)},
+					{detail: detail(exchangeName, filledAtPlacingID, "gct-events-c", order.PartiallyFilled, 2, 0.5, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
+					{detail: detail(exchangeName, filledFromBeforeID, "gct-events-d", order.Filled, 0.75, 0.75, at(-30*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+					{detail: detail(exchangeName, cancelledOnlyID, "gct-events-e", order.PartiallyFilledCancelled, 1.5, 0.5, at(-20*time.Minute), at(6*time.Minute)), eventTime: at(6 * time.Minute)},
+					{detail: detail(exchangeName, undatedFirstID, "gct-events-f", order.Cancelled, 1, 0, at(-15*time.Minute), at(8*time.Minute)), eventTime: at(8 * time.Minute)},
+					{detail: detail(exchangeName, listedTwiceID, "gct-events-g", order.Open, 0.3, 0, at(450*time.Second), at(450*time.Second)), eventTime: at(450 * time.Second)},
+				}
+			},
+			tokens: []string{"", "page2", "page3", "page4", "page5", "page6"},
+		},
+		{
+			name:    "a later page that cannot be read",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute)))}},
+			errs:    []error{request.ErrAuthRequestFailed, errAPIResponse},
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "an event that cannot be converted after one that can",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), placedEvent(strings.Replace(secondPlaced, `"direction":"Buy"`, `"direction":"Sideways"`, 1), at(2*time.Minute))}),
+			errs:    []error{order.ErrSideIsInvalid},
+			tokens:  []string{""},
+		},
+		{
+			name:    "no order events",
+			listing: newHistoryListing([]string{}),
+			exp:     func(string) []futuresHistoryEntry { return []futuresHistoryEntry{} },
+			tokens:  []string{""},
+		},
+		{
+			name:    "a window with no end",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}),
+			window:  futuresHistoryWindow{start: start},
+			ids:     []string{firstID},
+			exp:     firstPlacedOnly,
+			tokens:  []string{""},
+		},
+		{
+			name:    "a window with no end, across pages",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(secondPlaced, at(2*time.Minute)), firstFillEvent}),
+			window:  futuresHistoryWindow{start: start},
+			ids:     []string{firstID, secondID},
+			exp:     firstFilledSecondPlaced,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "a window with no start, across pages",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(secondPlaced, at(2*time.Minute)), firstFillEvent}),
+			window:  futuresHistoryWindow{end: end},
+			ids:     []string{firstID, secondID},
+			exp:     firstFilledSecondPlaced,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "a window starting after it ends",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}),
+			window:  futuresHistoryWindow{start: end, end: start},
+			errs:    []error{common.ErrStartAfterEnd},
+		},
+		{
+			name:    "an immediate or cancel order filled in part as it was placed, its rest rejected in the same millisecond",
+			listing: newHistoryListing(iocEvents),
+			ids:     []string{iocID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				d := detail(exchangeName, iocID, "gct-events-h", order.PartiallyFilledCancelled, 2, 0.5, at(5*time.Minute), at(5*time.Minute))
+				d.TimeInForce = order.ImmediateOrCancel
+				return []futuresHistoryEntry{{detail: d, eventTime: at(5 * time.Minute)}}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "orders across pages of one event each",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(secondPlaced, at(2*time.Minute))}, []string{firstFillEvent}),
+			ids:     []string{firstID, secondID},
+			exp:     firstFilledSecondPlaced,
+			tokens:  []string{"", "page2", "page3"},
+		},
+		{
+			name:    "an event that cannot be converted on a later page",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(strings.Replace(secondPlaced, `"direction":"Buy"`, `"direction":"Sideways"`, 1), at(2*time.Minute))}),
+			errs:    []error{order.ErrSideIsInvalid},
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "events carrying no placement time on a later page, one logged after its order's last update",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), placedEvent(secondPlaced, at(2*time.Minute))}, []string{undatedLateFillEvent, undatedCancelEvent}),
+			ids:     []string{firstID, secondID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-events-1", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(3*time.Minute)), eventTime: at(3*time.Minute + time.Second)},
+					{detail: detail(exchangeName, secondID, "gct-events-2", order.Cancelled, 1.5, 0, at(2*time.Minute), at(4*time.Minute)), eventTime: at(4 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "orders on two markets and both sides, one a rejected market order with no client order ID or limit price",
+			listing: newHistoryListing([]string{sellPlacedEvent, marketRejectedEvent}),
+			ids:     []string{sellID, marketID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				sell := detail(exchangeName, sellID, "gct-events-i", order.Open, 0.5, 0, at(time.Minute), at(time.Minute))
+				sell.Side = order.Sell
+				market := detail(exchangeName, marketID, "", order.Rejected, 3, 0, at(2*time.Minute), at(2*time.Minute))
+				market.Pair, market.Type, market.Price = currency.NewPairWithDelimiter("PF", "ETHUSD", currency.UnderscoreDelimiter), order.Market, 0
+				return []futuresHistoryEntry{{detail: sell, eventTime: at(time.Minute)}, {detail: market, eventTime: at(2 * time.Minute)}}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "an empty page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute))), "page2": futuresHistoryPage("page2")}},
+			ids:     []string{firstID},
+			exp:     firstPlacedOnly,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "a page of several events repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute))), "page2": futuresHistoryPage("page2", placedEvent(secondPlaced, at(2*time.Minute)), firstFillEvent)}},
+			ids:     []string{firstID, secondID},
+			exp:     firstFilledSecondPlaced,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "pages continued by a token a query escapes",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("cGFn+ZTI/w==", placedEvent(firstPlaced, at(time.Minute))), "cGFn+ZTI/w==": futuresHistoryPage("", placedEvent(secondPlaced, at(2*time.Minute)), firstFillEvent)}},
+			ids:     []string{firstID, secondID},
+			exp:     firstFilledSecondPlaced,
+			tokens:  []string{"", "cGFn+ZTI/w=="},
+		},
+		{
+			name:    "an order filled for the most part",
+			listing: newHistoryListing(mostlyFilledEvents),
+			ids:     []string{mostlyFilledID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, mostlyFilledID, "gct-events-j", order.PartiallyFilled, 2, 1.5, at(time.Minute), at(3*time.Minute)), eventTime: at(3 * time.Minute)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name: "orders across pages reached by a continuation token sorting before the previous one",
+			listing: &historyListing{pages: map[string]string{
+				"":           futuresHistoryPage(earlierToken, placedEvent(firstPlaced, at(time.Minute))),
+				earlierToken: futuresHistoryPage(laterToken, placedEvent(secondPlaced, at(2*time.Minute))),
+				laterToken:   futuresHistoryPage("", firstFillEvent),
+			}},
+			ids:    []string{firstID, secondID},
+			exp:    firstFilledSecondPlaced,
+			tokens: []string{"", earlierToken, laterToken},
+		},
+		{
+			name: "orders with no client order ID",
+			listing: newHistoryListing([]string{
+				placedEvent(futuresHistoryOrderJSON(firstID, "", "Buy", "Limit", "0.5", "0", at(time.Minute), at(time.Minute)), at(time.Minute)),
+				placedEvent(futuresHistoryOrderJSON(secondID, "", "Buy", "Limit", "1.5", "0", at(2*time.Minute), at(2*time.Minute)), at(2*time.Minute)),
+			}),
+			ids: []string{firstID, secondID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "", order.Open, 0.5, 0, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+					{detail: detail(exchangeName, secondID, "", order.Open, 1.5, 0, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
+				}
+			},
+			tokens: []string{""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			window := cmp.Or(tc.window, futuresHistoryWindow{start, end})
+			ex := newFuturesHistoryExchange(t, tc.listing, newHistoryListing([]string{}))
+			got, err := ex.futuresOrderEventsHistory(boundedContext(t), window.start, window.end)
+			queries := make([]string, len(tc.tokens))
+			for i, token := range tc.tokens {
+				queries[i] = futuresHistoryWindowQuery(window.start, window.end, token)
+			}
+			assert.Equal(t, queries, tc.listing.queries(), "futuresOrderEventsHistory should list the window's order events oldest first, page by page")
+			if len(tc.errs) != 0 {
+				for _, want := range tc.errs {
+					assert.ErrorIs(t, err, want, "futuresOrderEventsHistory should return the expected error")
+				}
+				assert.Nil(t, got, "futuresOrderEventsHistory should return no orders with an error")
+				return
+			}
+			require.NoError(t, err, "futuresOrderEventsHistory must not error")
+			require.NotNil(t, got, "futuresOrderEventsHistory must return the window's orders")
+			assert.Equal(t, tc.ids, got.ids, "futuresOrderEventsHistory should list each order once, in the order it first appears")
+			assert.Equal(t, tc.exp(ex.Name), futuresHistoryEntries(got), "futuresOrderEventsHistory should hold each order as its last event left it")
+			assert.Len(t, got.byID, len(got.ids), "futuresOrderEventsHistory should hold only the orders it lists")
+		})
+	}
+
+	t.Run("order events that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/history/v3/orders", r.URL.Path, "futuresOrderEventsHistory should list order events")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"unauthorized","reason":"You are not authorized to access this endpoint."}`))
+		})
+		got, err := ex.futuresOrderEventsHistory(boundedContext(t), start, end)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "futuresOrderEventsHistory should return Get order events' error")
+		assert.ErrorIs(t, err, errAPIResponse, "futuresOrderEventsHistory should return the error Kraken replied with")
+		assert.Nil(t, got, "futuresOrderEventsHistory should return no orders when the order events cannot be read")
+	})
+
+	t.Run("a cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesHistoryExchange(t, newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}), newHistoryListing([]string{}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		got, err := ex.futuresOrderEventsHistory(ctx, start, end)
+		assert.ErrorIs(t, err, context.Canceled, "futuresOrderEventsHistory should return the context's error")
+		assert.Nil(t, got, "futuresOrderEventsHistory should return no orders when its context is cancelled")
+	})
+}
+
+func TestFuturesTriggerEventsHistory(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recorded window", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		recordedStart, recordedEnd := time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC)
+		// A request the recordings do not hold ends the test binary, so the requests, a later page's included, are checked
+		// against a local server first
+		local := newHistoryListing([]string{}, []string{})
+		_, err := newFuturesHistoryExchange(t, newHistoryListing([]string{}), local).futuresTriggerEventsHistory(boundedContext(t), recordedStart, recordedEnd)
+		require.NoError(t, err, "futuresTriggerEventsHistory must not error listing a local window")
+		require.Equal(t, []string{futuresHistoryWindowQuery(recordedStart, recordedEnd, ""), futuresHistoryWindowQuery(recordedStart, recordedEnd, "page2")}, local.queries(), "futuresTriggerEventsHistory must list each page of the window's trigger events oldest first, as the recorded window was requested")
+		got, err := e.futuresTriggerEventsHistory(boundedContext(t), recordedStart, recordedEnd)
+		require.NoError(t, err, "futuresTriggerEventsHistory must not error")
+		require.NotNil(t, got, "futuresTriggerEventsHistory must return the window's trigger orders")
+		for _, entry := range futuresHistoryEntries(got) {
+			assert.NotNil(t, entry.detail, "futuresTriggerEventsHistory should hold each trigger order it lists")
+		}
+		if mockTests && !e.HTTPRecording {
+			assert.Empty(t, got.ids, "futuresTriggerEventsHistory should list no trigger orders for a window with no trigger events")
+			assert.Empty(t, got.byID, "futuresTriggerEventsHistory should hold no trigger orders for a window with no trigger events")
+		}
+	})
+
+	start := time.UnixMilli(1791518400123)
+	at := start.Add
+	end := at(40 * time.Minute)
+	const (
+		firstID     = "3d4e5f6a-7b8c-4d9e-bfa0-2b3c4d5e6f70"
+		triggeredID = "4e5f6a7b-8c9d-4eaf-80b1-3c4d5e6f7081"
+		cancelledID = "5f6a7b8c-9dae-4fb0-91c2-4d5e6f708192"
+		delistedID  = "6a7b8c9d-aebf-40c1-a2d3-5e6f708192a3"
+	)
+	event := func(kind string, when time.Time, body string) string {
+		return futuresHistoryElement("ev-"+strconv.FormatInt(when.UnixMilli(), 10)+"-"+kind, when, kind, body)
+	}
+	placedEvent := func(trigger string, when time.Time) string {
+		return event("OrderTriggerPlaced", when, `{"order":`+trigger+`,"reason":"new_user_order"}`)
+	}
+	firstPlaced := futuresHistoryTriggerJSON(firstID, "PF_XBTUSD", "gct-trigger-1", "0.5", at(time.Minute), at(time.Minute))
+	firstEdited := futuresHistoryTriggerJSON(firstID, "PF_XBTUSD", "gct-trigger-1", "0.25", at(time.Minute), at(4*time.Minute))
+	triggeredPlaced := futuresHistoryTriggerJSON(triggeredID, "PF_XBTUSD", "gct-trigger-2", "0.5", at(2*time.Minute), at(2*time.Minute))
+	cancelledPlaced := futuresHistoryTriggerJSON(cancelledID, "PF_XBTUSD", "gct-trigger-3", "0.75", at(5*time.Minute), at(5*time.Minute))
+	pages := [][]string{
+		{
+			placedEvent(firstPlaced, at(time.Minute)),
+			placedEvent(triggeredPlaced, at(2*time.Minute)),
+			placedEvent(futuresHistoryTriggerJSON(delistedID, "PF_ZORAUSD", "gct-trigger-4", "2500", at(150*time.Second), at(150*time.Second)), at(150*time.Second)),
+			event("OrderTriggerActivated", at(3*time.Minute), `{"order":`+triggeredPlaced+`}`),
+		},
+		{
+			event("OrderTriggerUpdated", at(4*time.Minute), `{"oldOrderTrigger":`+firstPlaced+`,"newOrderTrigger":`+firstEdited+`,"reason":"edited_by_user"}`),
+			event("OrderTriggerEditRejected", at(270*time.Second), `{"oldOrderTrigger":`+firstEdited+`,"attemptedOrderTrigger":`+firstPlaced+`,"reason":"edited_by_user","orderError":"invalid_price"}`),
+			placedEvent(cancelledPlaced, at(5*time.Minute)),
+			event("OrderTriggerCancelled", at(6*time.Minute), `{"order":`+cancelledPlaced+`,"reason":"cancelled_by_user"}`),
+		},
+	}
+	// These trigger orders' IDs sort apart from the order they first appear in, from when they were placed and from when
+	// their last events happened
+	const (
+		triggersLaterID    = "f1a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f9"
+		cancelledLaterID   = "e2b3c4d5-e6f7-4a81-92a3-b4c5d6e7f80a"
+		editedLaterID      = "d3c4d5e6-f7a8-4b92-a3b4-c5d6e7f8091b"
+		editedFromBeforeID = "c4d5e6f7-a8b9-4ca3-b4c5-d6e7f8091a2c"
+		cancelledOnlyID    = "b5e6f7a8-b9ca-4db4-85c6-e7f8091a2b3d"
+		listedTwiceID      = "a6f7a8b9-cadb-4ec5-96d7-f8091a2b3c4e"
+		lastPageID         = "97a8b9ca-dbec-4fd6-a7e8-091a2b3c4d5f"
+	)
+	triggersLater := futuresHistoryTriggerJSON(triggersLaterID, "PF_XBTUSD", "gct-trigger-a", "0.5", at(time.Minute), at(time.Minute))
+	cancelledLater := futuresHistoryTriggerJSON(cancelledLaterID, "PF_XBTUSD", "gct-trigger-b", "1", at(90*time.Second), at(90*time.Second))
+	editedLater := futuresHistoryTriggerJSON(editedLaterID, "PF_XBTUSD", "gct-trigger-c", "0.5", at(2*time.Minute), at(2*time.Minute))
+	edited := strings.NewReplacer(`"clientId":"gct-trigger-c"`, `"clientId":"gct-trigger-c-edited"`, `"limitPrice":"80000"`, `"limitPrice":"79800"`, `"triggerPrice":"80500"`, `"triggerPrice":"79900"`).
+		Replace(futuresHistoryTriggerJSON(editedLaterID, "PF_XBTUSD", "gct-trigger-c", "0.4", at(2*time.Minute), at(3*time.Minute)))
+	editedFromBefore := futuresHistoryTriggerJSON(editedFromBeforeID, "PF_XBTUSD", "gct-trigger-d", "1", at(-30*time.Minute), at(-30*time.Minute))
+	listedTwice := placedEvent(futuresHistoryTriggerJSON(listedTwiceID, "PF_XBTUSD", "gct-trigger-f", "0.3", at(7*time.Minute), at(7*time.Minute)), at(7*time.Minute))
+	sixPages := [][]string{
+		{
+			event("OrderTriggerEditRejected", at(30*time.Second), `{"oldOrderTrigger":`+editedFromBefore+`,"attemptedOrderTrigger":`+editedFromBefore+`,"reason":"edited_by_user","orderError":"invalid_price"}`),
+			placedEvent(futuresHistoryTriggerJSON(delistedID, "PF_ZORAUSD", "gct-trigger-4", "2500", at(45*time.Second), at(45*time.Second)), at(45*time.Second)),
+		},
+		{placedEvent(triggersLater, at(time.Minute)), placedEvent(cancelledLater, at(90*time.Second)), placedEvent(editedLater, at(2*time.Minute))},
+		{},
+		{
+			event("OrderTriggerUpdated", at(3*time.Minute), `{"oldOrderTrigger":`+editedLater+`,"newOrderTrigger":`+edited+`,"reason":"edited_by_user"}`),
+			event("OrderTriggerActivated", at(4*time.Minute), `{"order":`+triggersLater+`}`),
+			event("OrderTriggerUpdated", at(5*time.Minute), `{"oldOrderTrigger":`+editedFromBefore+`,"newOrderTrigger":`+
+				futuresHistoryTriggerJSON(editedFromBeforeID, "PF_XBTUSD", "gct-trigger-d", "0.75", at(-30*time.Minute), at(5*time.Minute))+`,"reason":"edited_by_user"}`),
+			event("OrderTriggerCancelled", at(6*time.Minute), `{"order":`+futuresHistoryTriggerJSON(cancelledOnlyID, "PF_XBTUSD", "gct-trigger-e", "0.6", at(-20*time.Minute), at(-20*time.Minute))+`,"reason":"cancelled_by_user"}`),
+			listedTwice,
+		},
+		{listedTwice, event("OrderTriggerCancelled", at(8*time.Minute), `{"order":`+cancelledLater+`,"reason":"cancelled_by_user"}`)},
+		{placedEvent(futuresHistoryTriggerJSON(lastPageID, "PF_XBTUSD", "gct-trigger-g", "0.2", at(8*time.Minute), at(8*time.Minute)), at(8*time.Minute))},
+	}
+	detail := func(exchangeName, id, clientID string, status order.Status, amount float64, placed, updated time.Time) *order.Detail {
+		return &order.Detail{
+			Exchange:        exchangeName,
+			AssetType:       asset.Futures,
+			OrderID:         id,
+			ClientOrderID:   clientID,
+			Pair:            futuresTestPair,
+			Side:            order.Sell,
+			Status:          status,
+			ReduceOnly:      true,
+			Price:           80000,
+			TriggerPrice:    80500,
+			Amount:          amount,
+			RemainingAmount: amount,
+			Date:            placed,
+			LastUpdated:     updated,
+		}
+	}
+	const (
+		buyStopID = "b8c9daeb-fc0d-4e1f-a2b3-c4d5e6f70819"
+		ethStopID = "c9daebfc-0d1e-4f2a-b3c4-d5e6f708192a"
+	)
+	buyStop := strings.NewReplacer(`"direction":"Sell"`, `"direction":"Buy"`, `"triggerSide":"Below"`, `"triggerSide":"Above"`).
+		Replace(futuresHistoryTriggerJSON(buyStopID, "PF_XBTUSD", "gct-trigger-h", "0.4", at(2*time.Minute), at(2*time.Minute)))
+	ethStop := `{"uid":"` + ethStopID + `","accountId":4815162342,"accountUid":"` + futuresHistoryTestAccount + `","tradeable":"PF_ETHUSD","direction":"Buy","quantity":"0.5",` +
+		`"orderType":"Market","reduceOnly":false,"lastUpdateTimestamp":` + strconv.FormatInt(at(2*time.Minute).UnixMilli(), 10) +
+		`,"triggerOptions":{"triggerPrice":"2600","triggerSignal":"MarkPrice","triggerSide":"Above","trailingStopOptions":{"maxDeviation":"0","unit":"Percent"},` +
+		`"limitPriceOffset":{"priceOffset":"0","unit":"QuoteCurrency"}}}`
+	ethStopEdited := strings.NewReplacer(`"quantity":"0.5"`, `"quantity":"1"`, `"lastUpdateTimestamp":`+strconv.FormatInt(at(2*time.Minute).UnixMilli(), 10),
+		`"lastUpdateTimestamp":`+strconv.FormatInt(at(3*time.Minute).UnixMilli(), 10)).Replace(ethStop)
+	ethStopDetail := func(exchangeName string, status order.Status, amount float64, updated time.Time) *order.Detail {
+		return &order.Detail{
+			Exchange:        exchangeName,
+			AssetType:       asset.Futures,
+			OrderID:         ethStopID,
+			Pair:            currency.NewPairWithDelimiter("PF", "ETHUSD", currency.UnderscoreDelimiter),
+			Side:            order.Buy,
+			Status:          status,
+			TriggerPrice:    2600,
+			Amount:          amount,
+			RemainingAmount: amount,
+			LastUpdated:     updated,
+		}
+	}
+	// No edit changes the side or the reduce-only flag, but each is taken from the trigger order as the update left it
+	firstEditedEverywhere := strings.NewReplacer(`"direction":"Sell"`, `"direction":"Buy"`, `"reduceOnly":true`, `"reduceOnly":false`).Replace(firstEdited)
+	firstPlacedOnly := func(exchangeName string) []futuresHistoryEntry {
+		return []futuresHistoryEntry{
+			{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+		}
+	}
+	firstAndCancelledPlaced := func(exchangeName string) []futuresHistoryEntry {
+		return []futuresHistoryEntry{
+			{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+			{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Open, 0.75, at(5*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+		}
+	}
+	threePlaced := func(exchangeName string) []futuresHistoryEntry {
+		return []futuresHistoryEntry{
+			{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+			{detail: detail(exchangeName, triggeredID, "gct-trigger-2", order.Open, 0.5, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
+			{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Open, 0.75, at(5*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+		}
+	}
+	// Continuation tokens are base64, whose order is not that of what they encode, so a later page's can sort first
+	const earlierToken, laterToken = "MTc5MTUwNDEzOTAwMC82MTcyNzE4NzcxNDg=", "MTc5MTUwNDE0MDAwMC82MTcyNzE4NzcxNDk="
+	for _, tc := range []struct {
+		name    string
+		listing *historyListing
+		window  futuresHistoryWindow
+		ids     []string
+		// activated holds the trigger orders seen to trigger, which may be held but must not be listed
+		activated []string
+		exp       func(exchangeName string) []futuresHistoryEntry
+		errs      []error
+		tokens    []string
+	}{
+		{
+			name:      "trigger orders across pages, each as its last event left it, leaving out one that triggered",
+			listing:   newHistoryListing(pages...),
+			ids:       []string{firstID, cancelledID},
+			activated: []string{triggeredID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.25, at(time.Minute), at(4*time.Minute)), eventTime: at(4 * time.Minute)},
+					{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Cancelled, 0.75, at(5*time.Minute), at(6*time.Minute)), eventTime: at(6 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "a trigger order whose event was logged after its last update",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute+time.Second))}),
+			ids:     []string{firstID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute + time.Second)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "a page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", pages[0][0]), "page2": futuresHistoryPage("page2", pages[1][2])}},
+			ids:     []string{firstID, cancelledID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+					{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Open, 0.75, at(5*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "an event that cannot be converted",
+			listing: newHistoryListing([]string{placedEvent(strings.Replace(firstPlaced, `"direction":"Sell"`, `"direction":"Sideways"`, 1), at(time.Minute))}),
+			errs:    []error{order.ErrSideIsInvalid},
+			tokens:  []string{""},
+		},
+		{
+			name:      "trigger orders across six pages, from a page holding none past an empty page, with an event on two pages",
+			listing:   newHistoryListing(sixPages...),
+			ids:       []string{cancelledLaterID, editedLaterID, editedFromBeforeID, cancelledOnlyID, listedTwiceID, lastPageID},
+			activated: []string{triggersLaterID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				editedDetail := detail(exchangeName, editedLaterID, "gct-trigger-c-edited", order.Open, 0.4, at(2*time.Minute), at(3*time.Minute))
+				editedDetail.Price, editedDetail.TriggerPrice = 79800, 79900
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, cancelledLaterID, "gct-trigger-b", order.Cancelled, 1, at(90*time.Second), at(8*time.Minute)), eventTime: at(8 * time.Minute)},
+					{detail: editedDetail, eventTime: at(3 * time.Minute)},
+					{detail: detail(exchangeName, editedFromBeforeID, "gct-trigger-d", order.Open, 0.75, at(-30*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+					{detail: detail(exchangeName, cancelledOnlyID, "gct-trigger-e", order.Cancelled, 0.6, at(-20*time.Minute), at(6*time.Minute)), eventTime: at(6 * time.Minute)},
+					{detail: detail(exchangeName, listedTwiceID, "gct-trigger-f", order.Open, 0.3, at(7*time.Minute), at(7*time.Minute)), eventTime: at(7 * time.Minute)},
+					{detail: detail(exchangeName, lastPageID, "gct-trigger-g", order.Open, 0.2, at(8*time.Minute), at(8*time.Minute)), eventTime: at(8 * time.Minute)},
+				}
+			},
+			tokens: []string{"", "page2", "page3", "page4", "page5", "page6"},
+		},
+		{
+			name:    "a later page that cannot be read",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", pages[0][0])}},
+			errs:    []error{request.ErrAuthRequestFailed, errAPIResponse},
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "an event naming no contract after one that can be converted",
+			listing: newHistoryListing([]string{pages[0][0], placedEvent(strings.Replace(cancelledPlaced, `"tradeable":"PF_XBTUSD"`, `"tradeable":""`, 1), at(5*time.Minute))}),
+			errs:    []error{currency.ErrSymbolStringEmpty},
+			tokens:  []string{""},
+		},
+		{
+			name:    "a window with no end",
+			listing: newHistoryListing([]string{pages[0][0]}),
+			window:  futuresHistoryWindow{start: start},
+			ids:     []string{firstID},
+			exp:     firstPlacedOnly,
+			tokens:  []string{""},
+		},
+		{
+			name:    "a window with no end, across pages",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(cancelledPlaced, at(5*time.Minute))}),
+			window:  futuresHistoryWindow{start: start},
+			ids:     []string{firstID, cancelledID},
+			exp:     firstAndCancelledPlaced,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "a window with no start, across pages",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(cancelledPlaced, at(5*time.Minute))}),
+			window:  futuresHistoryWindow{end: end},
+			ids:     []string{firstID, cancelledID},
+			exp:     firstAndCancelledPlaced,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name:    "a window starting after it ends",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}),
+			window:  futuresHistoryWindow{start: end, end: start},
+			errs:    []error{common.ErrStartAfterEnd},
+		},
+		{
+			name: "trigger orders activated after an edit or as buy stops, leaving one listed",
+			listing: newHistoryListing([]string{
+				placedEvent(firstPlaced, at(time.Minute)),
+				placedEvent(buyStop, at(2*time.Minute)),
+				event("OrderTriggerUpdated", at(4*time.Minute), `{"oldOrderTrigger":`+firstPlaced+`,"newOrderTrigger":`+firstEdited+`,"reason":"edited_by_user"}`),
+				event("OrderTriggerActivated", at(270*time.Second), `{"order":`+firstEdited+`}`),
+				placedEvent(cancelledPlaced, at(5*time.Minute)),
+				event("OrderTriggerActivated", at(6*time.Minute), `{"order":`+buyStop+`}`),
+			}),
+			ids:       []string{cancelledID},
+			activated: []string{firstID, buyStopID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Open, 0.75, at(5*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:      "a trigger order activated on a page before an empty last page",
+			listing:   newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), event("OrderTriggerActivated", at(3*time.Minute), `{"order":`+firstPlaced+`}`)}, []string{}),
+			ids:       []string{},
+			activated: []string{firstID},
+			exp:       func(string) []futuresHistoryEntry { return []futuresHistoryEntry{} },
+			tokens:    []string{"", "page2"},
+		},
+		{
+			name:    "trigger orders across pages of one event each",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{placedEvent(triggeredPlaced, at(2*time.Minute))}, []string{placedEvent(cancelledPlaced, at(5*time.Minute))}),
+			ids:     []string{firstID, triggeredID, cancelledID},
+			exp:     threePlaced,
+			tokens:  []string{"", "page2", "page3"},
+		},
+		{
+			name: "an edit that cannot be converted on a later page",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}, []string{
+				event("OrderTriggerUpdated", at(4*time.Minute), `{"oldOrderTrigger":`+firstPlaced+`,"newOrderTrigger":`+strings.Replace(firstEdited, `"direction":"Sell"`, `"direction":"Sideways"`, 1)+`,"reason":"edited_by_user"}`),
+			}),
+			errs:   []error{order.ErrSideIsInvalid},
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "a trigger order placed and cancelled in the same millisecond",
+			listing: newHistoryListing([]string{placedEvent(cancelledPlaced, at(5*time.Minute)), event("OrderTriggerCancelled", at(5*time.Minute), `{"order":`+cancelledPlaced+`,"reason":"cancelled_by_user"}`)}),
+			ids:     []string{cancelledID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Cancelled, 0.75, at(5*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "trigger orders on two markets and both sides, one a buy stop that is not reduce-only, with no client order ID, limit price or placement time",
+			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), placedEvent(ethStop, at(2*time.Minute))}),
+			ids:     []string{firstID, ethStopID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{
+					{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.5, at(time.Minute), at(time.Minute)), eventTime: at(time.Minute)},
+					{
+						detail: &order.Detail{
+							Exchange:        exchangeName,
+							AssetType:       asset.Futures,
+							OrderID:         ethStopID,
+							Pair:            currency.NewPairWithDelimiter("PF", "ETHUSD", currency.UnderscoreDelimiter),
+							Side:            order.Buy,
+							Status:          order.Open,
+							TriggerPrice:    2600,
+							Amount:          0.5,
+							RemainingAmount: 0.5,
+							LastUpdated:     at(2 * time.Minute),
+						},
+						eventTime: at(2 * time.Minute),
+					},
+				}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "an empty page repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute))), "page2": futuresHistoryPage("page2")}},
+			ids:     []string{firstID},
+			exp:     firstPlacedOnly,
+			tokens:  []string{"", "page2"},
+		},
+		{
+			name: "a page of several events repeating its continuation token",
+			listing: &historyListing{pages: map[string]string{
+				"":      futuresHistoryPage("page2", placedEvent(firstPlaced, at(time.Minute))),
+				"page2": futuresHistoryPage("page2", placedEvent(triggeredPlaced, at(2*time.Minute)), placedEvent(cancelledPlaced, at(5*time.Minute))),
+			}},
+			ids:    []string{firstID, triggeredID, cancelledID},
+			exp:    threePlaced,
+			tokens: []string{"", "page2"},
+		},
+		{
+			name:    "pages continued by a token a query escapes",
+			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("cGFn+ZTI/w==", placedEvent(firstPlaced, at(time.Minute))), "cGFn+ZTI/w==": futuresHistoryPage("", placedEvent(cancelledPlaced, at(5*time.Minute)))}},
+			ids:     []string{firstID, cancelledID},
+			exp:     firstAndCancelledPlaced,
+			tokens:  []string{"", "cGFn+ZTI/w=="},
+		},
+		{
+			name: "a trigger order edited in its side, quantity and reduce-only flag, its edit logged after the update",
+			listing: newHistoryListing([]string{
+				placedEvent(firstPlaced, at(time.Minute)),
+				event("OrderTriggerUpdated", at(4*time.Minute+time.Second), `{"oldOrderTrigger":`+firstPlaced+`,"newOrderTrigger":`+firstEditedEverywhere+`,"reason":"edited_by_user"}`),
+			}),
+			ids: []string{firstID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				d := detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.25, at(time.Minute), at(4*time.Minute))
+				d.Side, d.ReduceOnly = order.Buy, false
+				return []futuresHistoryEntry{{detail: d, eventTime: at(4*time.Minute + time.Second)}}
+			},
+			tokens: []string{""},
+		},
+		{
+			name: "trigger orders across pages reached by a continuation token sorting before the previous one",
+			listing: &historyListing{pages: map[string]string{
+				"":           futuresHistoryPage(earlierToken, placedEvent(firstPlaced, at(time.Minute))),
+				earlierToken: futuresHistoryPage(laterToken, placedEvent(triggeredPlaced, at(2*time.Minute))),
+				laterToken:   futuresHistoryPage("", placedEvent(cancelledPlaced, at(5*time.Minute))),
+			}},
+			ids:    []string{firstID, triggeredID, cancelledID},
+			exp:    threePlaced,
+			tokens: []string{"", earlierToken, laterToken},
+		},
+		{
+			name:      "a buy stop that is not reduce-only, with no client order ID or limit price, triggered",
+			listing:   newHistoryListing([]string{placedEvent(ethStop, at(2*time.Minute)), event("OrderTriggerActivated", at(3*time.Minute), `{"order":`+ethStop+`}`)}),
+			ids:       []string{},
+			activated: []string{ethStopID},
+			exp:       func(string) []futuresHistoryEntry { return []futuresHistoryEntry{} },
+			tokens:    []string{""},
+		},
+		{
+			name: "a buy stop that is not reduce-only, with no client order ID or limit price, edited",
+			listing: newHistoryListing([]string{
+				placedEvent(ethStop, at(2*time.Minute)),
+				event("OrderTriggerUpdated", at(3*time.Minute), `{"oldOrderTrigger":`+ethStop+`,"newOrderTrigger":`+ethStopEdited+`,"reason":"edited_by_user"}`),
+			}),
+			ids: []string{ethStopID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{{detail: ethStopDetail(exchangeName, order.Open, 1, at(3*time.Minute)), eventTime: at(3 * time.Minute)}}
+			},
+			tokens: []string{""},
+		},
+		{
+			name:    "a buy stop that is not reduce-only, with no client order ID or limit price, cancelled",
+			listing: newHistoryListing([]string{placedEvent(ethStop, at(2*time.Minute)), event("OrderTriggerCancelled", at(3*time.Minute), `{"order":`+ethStop+`,"reason":"cancelled_by_user"}`)}),
+			ids:     []string{ethStopID},
+			exp: func(exchangeName string) []futuresHistoryEntry {
+				return []futuresHistoryEntry{{detail: ethStopDetail(exchangeName, order.Cancelled, 0.5, at(3*time.Minute)), eventTime: at(3 * time.Minute)}}
+			},
+			tokens: []string{""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			window := cmp.Or(tc.window, futuresHistoryWindow{start, end})
+			ex := newFuturesHistoryExchange(t, newHistoryListing([]string{}), tc.listing)
+			got, err := ex.futuresTriggerEventsHistory(boundedContext(t), window.start, window.end)
+			queries := make([]string, len(tc.tokens))
+			for i, token := range tc.tokens {
+				queries[i] = futuresHistoryWindowQuery(window.start, window.end, token)
+			}
+			assert.Equal(t, queries, tc.listing.queries(), "futuresTriggerEventsHistory should list the window's trigger events oldest first, page by page")
+			if len(tc.errs) != 0 {
+				for _, want := range tc.errs {
+					assert.ErrorIs(t, err, want, "futuresTriggerEventsHistory should return the expected error")
+				}
+				assert.Nil(t, got, "futuresTriggerEventsHistory should return no trigger orders with an error")
+				return
+			}
+			require.NoError(t, err, "futuresTriggerEventsHistory must not error")
+			require.NotNil(t, got, "futuresTriggerEventsHistory must return the window's trigger orders")
+			assert.Equal(t, tc.ids, got.ids, "futuresTriggerEventsHistory should list each trigger order that did not trigger once, in the order it first appears")
+			assert.Equal(t, tc.exp(ex.Name), futuresHistoryEntries(got), "futuresTriggerEventsHistory should hold each trigger order as its last event left it")
+			for id := range got.byID {
+				assert.Truef(t, slices.Contains(tc.ids, id) || slices.Contains(tc.activated, id), "futuresTriggerEventsHistory should hold no trigger order %s that it neither lists nor saw trigger", id)
+			}
+		})
+	}
+
+	t.Run("trigger events that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/history/v3/triggers", r.URL.Path, "futuresTriggerEventsHistory should list trigger events")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"unauthorized","reason":"You are not authorized to access this endpoint."}`))
+		})
+		got, err := ex.futuresTriggerEventsHistory(boundedContext(t), start, end)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "futuresTriggerEventsHistory should return Get trigger events' error")
+		assert.ErrorIs(t, err, errAPIResponse, "futuresTriggerEventsHistory should return the error Kraken replied with")
+		assert.Nil(t, got, "futuresTriggerEventsHistory should return no trigger orders when the trigger events cannot be read")
+	})
+
+	t.Run("a cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesHistoryExchange(t, newHistoryListing([]string{}), newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute))}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		got, err := ex.futuresTriggerEventsHistory(ctx, start, end)
+		assert.ErrorIs(t, err, context.Canceled, "futuresTriggerEventsHistory should return the context's error")
+		assert.Nil(t, got, "futuresTriggerEventsHistory should return no trigger orders when its context is cancelled")
+	})
+}
+
+func TestFuturesHistoryEventOrder(t *testing.T) {
+	t.Parallel()
+	placed, updated := time.UnixMilli(1791504100000), time.UnixMilli(1791504160000)
+	unfilled := FuturesHistoryOrder{
+		UID:            "44e6100d-b5b9-4b44-9b1b-adf08794d53f",
+		AccountUID:     futuresHistoryTestAccount,
+		Tradeable:      "PF_XBTUSD",
+		Direction:      "Sell",
+		Quantity:       1.5,
+		Timestamp:      types.Time(placed),
+		LimitPrice:     81950,
+		OrderType:      "Limit",
+		ClientOrderID:  "gct-history-2",
+		ReduceOnly:     true,
+		LastUpdateTime: types.Time(placed),
+	}
+	partlyFilled := unfilled
+	partlyFilled.Quantity, partlyFilled.FilledQuantity, partlyFilled.LastUpdateTime = 1.25, 0.25, types.Time(updated)
+	filled := unfilled
+	filled.Quantity, filled.FilledQuantity, filled.LastUpdateTime = 0, 1.5, types.Time(updated)
+	placedPartlyFilled := partlyFilled
+	placedPartlyFilled.ClientOrderID = ""
+	// No edit changes all of these, but each is taken from the order as the update left it
+	changed := FuturesHistoryOrder{
+		UID:            "44e6100d-b5b9-4b44-9b1b-adf08794d53f",
+		AccountUID:     futuresHistoryTestAccount,
+		Tradeable:      "PF_XBTUSD",
+		Direction:      "Buy",
+		Quantity:       0.75,
+		FilledQuantity: 0.5,
+		Timestamp:      types.Time(placed.Add(time.Second)),
+		LimitPrice:     81900,
+		OrderType:      "Post",
+		ClientOrderID:  "gct-history-2-edited",
+		LastUpdateTime: types.Time(updated),
+	}
+	market := unfilled
+	market.OrderType, market.LimitPrice, market.ClientOrderID = "Market", 0, ""
+	marketFilled := market
+	marketFilled.Quantity, marketFilled.FilledQuantity, marketFilled.LastUpdateTime = 0, 1.5, types.Time(updated)
+	for _, tc := range []struct {
+		name   string
+		event  FuturesHistoryOrderEvent
+		exp    *FuturesHistoryOrder
+		status order.Status
+	}{
+		{"placed", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: unfilled}}, &unfilled, order.Open},
+		{"updated by a fill, open as the update left it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: partlyFilled}}, &partlyFilled, order.Open},
+		{"updated by a fill filling it in full, open as the update left it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: partlyFilled, NewOrder: filled}}, &filled, order.Open},
+		{"updated in every field but its order and account IDs and contract, as the update left it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: changed}}, &changed, order.Open},
+		{"updated the other way in every field but its order and account IDs and contract, as the update left it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: changed, NewOrder: unfilled}}, &unfilled, order.Open},
+		{"placed without a client order ID, part filled as it was placed", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: placedPartlyFilled}}, &placedPartlyFilled, order.Open},
+		{"cancelled", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: partlyFilled}}, &partlyFilled, order.Cancelled},
+		{"rejected", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: unfilled}}, &unfilled, order.Rejected},
+		{"rejected after part filled", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: partlyFilled}}, &partlyFilled, order.Rejected},
+		{"not found", FuturesHistoryOrderEvent{OrderNotFound: &FuturesHistoryOrderNotFound{OrderID: "Uuid(uuid=44e6100d-b5b9-4b44-9b1b-adf08794d53f)"}}, nil, order.UnknownStatus},
+		{"edit rejected", FuturesHistoryOrderEvent{OrderEditRejected: &FuturesHistoryOrderEditRejected{OldOrder: unfilled, AttemptedOrder: changed}}, nil, order.UnknownStatus},
+		{"of a kind added since", FuturesHistoryOrderEvent{}, nil, order.UnknownStatus},
+		{"a market order placed, with no client order ID or limit price", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: market}}, &market, order.Open},
+		{"a market order with no client order ID or limit price, updated by a fill filling it in full", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: market, NewOrder: marketFilled}}, &marketFilled, order.Open},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, status := futuresHistoryEventOrder(&tc.event)
+			assert.Equal(t, tc.exp, got, "futuresHistoryEventOrder should return the order the event carries")
+			assert.Equal(t, tc.status, status, "futuresHistoryEventOrder should return the status the event gives the order")
+		})
+	}
+}
+
+func TestFuturesHistoryEventDetail(t *testing.T) {
+	t.Parallel()
+	placed, updated, eventTime := time.UnixMilli(1791504100000), time.UnixMilli(1791504160000), time.UnixMilli(1791504220000)
+	partlyFilled := FuturesHistoryOrder{
+		UID:            "44e6100d-b5b9-4b44-9b1b-adf08794d53f",
+		AccountUID:     futuresHistoryTestAccount,
+		Tradeable:      "PF_XBTUSD",
+		Direction:      "Sell",
+		Quantity:       1.25,
+		FilledQuantity: 0.25,
+		Timestamp:      types.Time(placed),
+		LimitPrice:     81950,
+		OrderType:      "Limit",
+		ClientOrderID:  "gct-history-2",
+		ReduceOnly:     true,
+		LastUpdateTime: types.Time(updated),
+	}
+	unfilled := partlyFilled
+	unfilled.Quantity, unfilled.FilledQuantity, unfilled.LastUpdateTime = 1.5, 0, types.Time(placed)
+	delisted := unfilled
+	delisted.Tradeable = "PF_ZORAUSD"
+	undecodedSide := partlyFilled
+	undecodedSide.Direction = "Sideways"
+	noContract := unfilled
+	noContract.Tradeable = ""
+	filled := partlyFilled
+	filled.Quantity, filled.FilledQuantity = 0, 1.5
+	mostlyFilled := partlyFilled
+	mostlyFilled.Quantity, mostlyFilled.FilledQuantity = 0.25, 1.25
+	undecodedType := unfilled
+	undecodedType.OrderType = "Moon"
+	repriced := unfilled
+	repriced.LimitPrice, repriced.LastUpdateTime = 82000, types.Time(updated)
+	undecoded := unfilled
+	undecoded.Direction, undecoded.OrderType = "Unknown", "Unknown"
+	detail := func(status order.Status, executed float64, lastUpdated time.Time) *order.Detail {
+		return &order.Detail{
+			Exchange:        e.Name,
+			AssetType:       asset.Futures,
+			OrderID:         "44e6100d-b5b9-4b44-9b1b-adf08794d53f",
+			ClientOrderID:   "gct-history-2",
+			Pair:            futuresTestPair,
+			Side:            order.Sell,
+			Type:            order.Limit,
+			Status:          status,
+			ReduceOnly:      true,
+			Price:           81950,
+			Amount:          1.5,
+			ExecutedAmount:  executed,
+			RemainingAmount: 1.5 - executed,
+			Date:            placed,
+			LastUpdated:     lastUpdated,
+		}
+	}
+	repricedDetail := detail(order.Open, 0, updated)
+	repricedDetail.Price = 82000
+	undecodedDetail := detail(order.Open, 0, placed)
+	undecodedDetail.Side, undecodedDetail.Type = order.UnknownSide, order.UnknownType
+	immediate, immediateFilled := unfilled, filled
+	immediate.OrderType, immediateFilled.OrderType = "IoC", "IoC"
+	immediateFilledDetail := detail(order.Filled, 1.5, updated)
+	immediateFilledDetail.TimeInForce = order.ImmediateOrCancel
+	for _, tc := range []struct {
+		name  string
+		event FuturesHistoryOrderEvent
+		exp   *order.Detail
+		err   error
+	}{
+		{"placed", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: unfilled}}, detail(order.Open, 0, placed), nil},
+		{"updated, as the update left it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: partlyFilled}}, detail(order.PartiallyFilled, 0.25, updated), nil},
+		{"cancelled, last updated when it was cancelled", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: partlyFilled}}, detail(order.PartiallyFilledCancelled, 0.25, eventTime), nil},
+		{"rejected, last updated as the order says", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: unfilled}}, detail(order.Rejected, 0, placed), nil},
+		{"rejected after part filled, last updated as the order says", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: partlyFilled}}, detail(order.PartiallyFilledCancelled, 0.25, updated), nil},
+		{"updated with a direction that cannot be decoded", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: undecodedSide}}, nil, order.ErrSideIsInvalid},
+		{"carrying no order", FuturesHistoryOrderEvent{OrderNotFound: &FuturesHistoryOrderNotFound{OrderID: "Uuid(uuid=44e6100d-b5b9-4b44-9b1b-adf08794d53f)"}}, nil, nil},
+		{"carrying an order on a contract no longer listed", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: delisted}}, nil, currency.ErrPairNotFound},
+		{"cancelled with a direction that cannot be decoded", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: undecodedSide}}, nil, order.ErrSideIsInvalid},
+		{"carrying an order naming no contract", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: noContract}}, nil, currency.ErrSymbolStringEmpty},
+		{"updated by a fill filling it in full, last updated as the order says", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: partlyFilled, NewOrder: filled, Reason: "full_fill"}}, detail(order.Filled, 1.5, updated), nil},
+		{"updated by a fill filling most of it", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: partlyFilled, NewOrder: mostlyFilled, Reason: "partial_fill"}}, detail(order.PartiallyFilled, 1.25, updated), nil},
+		{"cancelled after most of it filled", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: mostlyFilled}}, detail(order.PartiallyFilledCancelled, 1.25, eventTime), nil},
+		{"rejected with an order type that cannot be decoded", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: undecodedType}}, nil, errUnknownOrderType},
+		{"updated by an edit, last updated as the order says", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: repriced, Reason: "edited_by_user"}}, repricedDetail, nil},
+		{"placed with a direction and an order type Kraken could not decode", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: undecoded}}, undecodedDetail, nil},
+		{"an immediate or cancel order updated by a fill filling it in full", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: immediate, NewOrder: immediateFilled, Reason: "full_fill"}}, immediateFilledDetail, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := e.futuresHistoryEventDetail(&FuturesHistoryOrderElement{UID: "e2b3c4d5-0002-4000-8000-000000000001", Timestamp: types.Time(eventTime), Event: tc.event})
+			require.ErrorIs(t, err, tc.err, "futuresHistoryEventDetail must return the expected error")
+			assert.Equal(t, tc.exp, got, "futuresHistoryEventDetail should convert the order the event carries as the event left it")
+		})
+	}
 }
 
 func TestFuturesHistoryTriggerDetail(t *testing.T) { //nolint:tparallel // the cases share e's pair matcher in order
