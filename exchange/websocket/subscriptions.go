@@ -343,7 +343,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.GenerateSubscriptions == nil {
+		if ws.setup.GenerateSubscriptions == nil || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
 			continue
 		}
 		unconnected := len(m.snapshotManagedConnections(ws)) == 0
