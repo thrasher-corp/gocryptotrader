@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -32,6 +33,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -66,13 +68,16 @@ var testWebsocketPairs = map[asset.Item]currency.Pairs{
 	asset.CoinMarginedFutures: {testCoinPerpetual},
 }
 
-// newWebsocketTestExchange returns an exchange named after the test, with credentials, the trade feed on and the
-// websocket test pairs available and enabled, so its handlers store and relay what the fixtures stream
+var websocketTestExchanges atomic.Uint64
+
+// newWebsocketTestExchange returns an exchange with credentials, the trade feed on and the websocket test pairs
+// available and enabled, so its handlers store and relay what the fixtures stream. Its name is its own, as the ticker
+// store is global and keeps what an earlier run of the test stored under the same one
 func newWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
 	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
-	ex.Name = t.Name()
+	ex.Name = t.Name() + "-" + strconv.FormatUint(websocketTestExchanges.Add(1), 10)
 	sharedtestvalues.SetTestCredentials(ex, testCredentials(t))
 	ex.Features.Enabled.TradeFeed = true
 	for a, pairs := range testWebsocketPairs {
@@ -158,7 +163,16 @@ func mustParseTime(tb testing.TB, value string) time.Time {
 	return parsed
 }
 
-func TestWebsocketHandleTickers(t *testing.T) {
+// fillDataHandler fills an exchange's data handler, so relaying anything more errors
+func fillDataHandler(t *testing.T, ex *Exchange) {
+	t.Helper()
+	relay := ex.Websocket.DataHandler
+	for range cap(relay.C) - len(relay.C) {
+		require.NoError(t, relay.Send(t.Context(), nil), "Send must not error until the data handler is full")
+	}
+}
+
+func TestWebsocketHandleTicker(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
@@ -204,6 +218,8 @@ func TestWebsocketHandleTickers(t *testing.T) {
 	t.Run("handles a batch without a stored ticker", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
+		_, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
+		require.ErrorIs(t, err, ticker.ErrTickerNotFound, "the store must hold no ticker yet")
 		envelope := &WebsocketEnvelope{
 			Channel:   ChannelTickerBatch,
 			Timestamp: mustParseTime(t, "2026-10-19T01:25:15.786603825Z"),
@@ -242,6 +258,99 @@ func TestWebsocketHandleTickers(t *testing.T) {
 		assert.Equal(t, 82410.0, tick.Last, "wsHandleTicker should store the websocket's last price")
 		assert.Equal(t, 82409.0, tick.Bid, "wsHandleTicker should store the websocket's best bid")
 		assert.Equal(t, 12345.0, tick.QuoteVolume, "wsHandleTicker should keep the stored quote volume the websocket's ticker leaves out")
+	})
+
+	t.Run("clears a best bid and ask a ticker leaves out", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		envelope := &WebsocketEnvelope{
+			Channel:   wsChannelTicker,
+			Timestamp: time.Now(),
+			Events:    json.RawMessage(`[{"tickers":[{"product_id":"BTC-USD","price":"82410","best_bid":"82409","best_ask":"82411"}]}]`),
+		}
+		require.NoError(t, ex.wsHandleTicker(t.Context(), envelope), "wsHandleTicker must not error")
+		envelope.Timestamp = envelope.Timestamp.Add(time.Second)
+		envelope.Events = json.RawMessage(`[{"tickers":[{"product_id":"BTC-USD","price":"82412"}]}]`)
+		require.NoError(t, ex.wsHandleTicker(t.Context(), envelope), "wsHandleTicker must not error for a ticker without a best bid or ask")
+		tick, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
+		require.NoError(t, err, "GetTicker must not error")
+		assert.Equal(t, 82412.0, tick.Last, "wsHandleTicker should store the later ticker")
+		assert.Zero(t, tick.Bid, "wsHandleTicker should keep no best bid a ticker outside a batch leaves out")
+		assert.Zero(t, tick.Ask, "wsHandleTicker should keep no best ask a ticker outside a batch leaves out")
+	})
+
+	const refusedTicker = `{"product_id":"BTC-USD","best_bid":"1","best_ask":"1"}`
+	for name, tc := range map[string]struct {
+		events  string
+		stored  []string
+		errs    []error
+		unknown []string
+	}{
+		"every ticker but an unknown product's": {
+			events: `[{"tickers":[{"product_id":"BTC-USD","price":"82410"},{"product_id":"NOPE-USD","price":"1"},{"product_id":"BIP-20DEC30-CDE","price":"82400"}]},{"tickers":[{"product_id":"ETH-USD","price":"2420"}]}]`,
+			// ETH-USD's ticker is ETH-USDC's too
+			stored:  []string{"BTC-USD", "BIP-20DEC30-CDE", "ETH-USD", "ETH-USDC"},
+			errs:    []error{errWebsocketUnknownProduct},
+			unknown: []string{"NOPE-USD"},
+		},
+		"the ticker beside an unknown product and one the store refuses": {
+			events:  `[{"tickers":[{"product_id":"NOPE-USD","price":"1"},` + refusedTicker + `,{"product_id":"BIP-20DEC30-CDE","price":"82401"}]}]`,
+			stored:  []string{"BIP-20DEC30-CDE"},
+			errs:    []error{errWebsocketUnknownProduct, ticker.ErrBidEqualsAsk},
+			unknown: []string{"NOPE-USD"},
+		},
+		"nothing for a ticker the store refuses": {
+			events: `[{"tickers":[` + refusedTicker + `]}]`,
+			errs:   []error{ticker.ErrBidEqualsAsk},
+		},
+		"nothing for an unknown product and a ticker the store refuses": {
+			events:  `[{"tickers":[{"product_id":"NOPE-USD","price":"1"},` + refusedTicker + `]}]`,
+			errs:    []error{errWebsocketUnknownProduct, ticker.ErrBidEqualsAsk},
+			unknown: []string{"NOPE-USD"},
+		},
+		"nothing for two unknown products": {
+			events:  `[{"tickers":[{"product_id":"NOPE-USD","price":"1"},{"product_id":"NADA-USD","price":"1"}]}]`,
+			errs:    []error{errWebsocketUnknownProduct},
+			unknown: []string{"NOPE-USD", "NADA-USD"},
+		},
+	} {
+		t.Run("relays "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			err := ex.wsHandleTicker(t.Context(), &WebsocketEnvelope{Channel: wsChannelTicker, Timestamp: time.Now(), Events: json.RawMessage(tc.events)})
+			for _, exp := range tc.errs {
+				assert.ErrorIs(t, err, exp, "wsHandleTicker should report every ticker it cannot store")
+			}
+			for _, productID := range tc.unknown {
+				assert.ErrorContains(t, err, productID, "wsHandleTicker should name every unknown product")
+			}
+			got := relayed[any](ex)
+			if len(tc.stored) == 0 {
+				assert.Empty(t, got, "wsHandleTicker should relay no empty batch")
+				return
+			}
+			require.Len(t, got, 1, "wsHandleTicker must relay a message's tickers together")
+			tickers, ok := got[0].([]ticker.Price)
+			require.True(t, ok, "wsHandleTicker must relay tickers")
+			products := make([]string, len(tickers))
+			for i := range tickers {
+				products[i] = tickers[i].Pair.Format(productIDFormat).String()
+			}
+			assert.ElementsMatch(t, tc.stored, products, "wsHandleTicker should relay every event's tickers but those it cannot store")
+		})
+	}
+
+	t.Run("reports tickers it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		fillDataHandler(t, ex)
+		err := ex.wsHandleTicker(t.Context(), &WebsocketEnvelope{
+			Channel:   wsChannelTicker,
+			Timestamp: time.Now(),
+			Events:    json.RawMessage(`[{"tickers":[{"product_id":"NOPE-USD","price":"1"},{"product_id":"BTC-USD","price":"82411"}]}]`),
+		})
+		assert.ErrorContains(t, err, "channel buffer is full", "wsHandleTicker should report tickers it cannot relay")
+		assert.ErrorIs(t, err, errWebsocketUnknownProduct, "wsHandleTicker should report an unknown product beside tickers it cannot relay")
 	})
 }
 
@@ -505,13 +614,10 @@ func TestWebsocketHandleLevel2(t *testing.T) {
 		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error")
 		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventUpdate, orderbook.Levels{{Price: 100}})), "wsHandleLevel2 must not error for an update the alias misses")
 		require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Spot, testETHUSDC), "EnablePair must not error")
-		relay := ex.Websocket.DataHandler
-		for range cap(relay.C) - len(relay.C) {
-			require.NoError(t, relay.Send(t.Context(), nil), "Send must not error until the data handler is full")
-		}
+		fillDataHandler(t, ex)
 		require.Error(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventSnapshot, orderbook.Levels{{Price: 99, Amount: 1}, {Price: 98, Amount: 1}})), "wsHandleLevel2 must report a snapshot it cannot relay")
 		require.Equal(t, []float64{99, 98}, bidPrices(t, ex, testETHUSDC), "the alias's book must hold the snapshot it could not relay")
-		for len(relay.C) != 0 {
+		for relay := ex.Websocket.DataHandler; len(relay.C) != 0; {
 			<-relay.C
 		}
 		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error")
@@ -1836,10 +1942,22 @@ func TestWebsocketRelayUserCloses(t *testing.T) {
 		assert.Equal(t, order.Filled, got[0][1].Status, "wsRelayUserCloses should relay the fill's status")
 	})
 
+	t.Run("reports every close it cannot read", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		err := ex.wsRelayUserCloses(t.Context(), envelope(`[{"type":"update","orders":[`+report("first unreadable", "UNKNOWN_PRODUCT_TYPE", OrderStatusCancelled, "0", "0")+`,`+
+			report("last unreadable", "UNKNOWN_PRODUCT_TYPE", OrderStatusFilled, "1", "0")+`]}]`))
+		for _, orderID := range []string{"first unreadable", "last unreadable"} {
+			assert.ErrorContainsf(t, err, orderID, "wsRelayUserCloses should report the %s close", orderID)
+		}
+		assert.Empty(t, relayed[any](ex), "wsRelayUserCloses should relay no close it cannot read")
+	})
+
 	t.Run("relays each close as the channel's handler relays it", func(t *testing.T) {
 		t.Parallel()
 		events := `[{"type":"update","orders":[` + report("cancelled", ProductTypeSpot, OrderStatusCancelled, "0.1", "0.4") + `,` + report("filled", ProductTypeSpot, OrderStatusFilled, "1", "0") + `]}]`
 		stale, current := newWebsocketTestExchange(t), newWebsocketTestExchange(t)
+		stale.Name = current.Name
 		for _, ex := range []*Exchange{stale, current} {
 			ex.orderSizes.set("cancelled", 0.5, 0)
 		}
@@ -2126,23 +2244,140 @@ func TestNoteClosedOrder(t *testing.T) {
 	}
 }
 
-func TestOrderStatusLiveness(t *testing.T) {
+// testOrderStatuses gives whether an order of each status can still trade, and whether it has closed
+var testOrderStatuses = map[order.Status]struct{ live, closed bool }{
+	order.Open:                     {live: true},
+	order.Pending:                  {live: true},
+	order.PendingCancel:            {live: true},
+	order.PartiallyFilled:          {live: true},
+	order.Filled:                   {closed: true},
+	order.Cancelled:                {closed: true},
+	order.PartiallyFilledCancelled: {closed: true},
+	order.Expired:                  {closed: true},
+	order.Rejected:                 {closed: true},
+	order.UnknownStatus:            {},
+}
+
+func TestIsLiveOrderStatus(t *testing.T) {
 	t.Parallel()
-	for status, exp := range map[order.Status][2]bool{
-		order.Open:          {true, false},
-		order.Pending:       {true, false},
-		order.PendingCancel: {true, false},
-		order.Filled:        {false, true},
-		order.Cancelled:     {false, true},
-		order.Rejected:      {false, true},
-		order.UnknownStatus: {false, false},
-	} {
+	for status, exp := range testOrderStatuses {
 		t.Run(status.String(), func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, exp[0], isLiveOrderStatus(status), "isLiveOrderStatus should report whether a %s order is live", status)
-			assert.Equalf(t, exp[1], isClosedOrderStatus(status), "isClosedOrderStatus should report whether a %s order is closed", status)
+			assert.Equalf(t, exp.live, isLiveOrderStatus(status), "isLiveOrderStatus should report whether a %s order is live", status)
 		})
 	}
+}
+
+func TestIsClosedOrderStatus(t *testing.T) {
+	t.Parallel()
+	for status, exp := range testOrderStatuses {
+		t.Run(status.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp.closed, isClosedOrderStatus(status), "isClosedOrderStatus should report whether a %s order is closed", status)
+		})
+	}
+}
+
+func TestLatestLive(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ reported, exp []order.Detail }{
+		"no reports": {},
+		"several orders": {
+			reported: []order.Detail{
+				{OrderID: "since filled", Status: order.Open},
+				{OrderID: "changed", Status: order.Open},
+				{OrderID: "reported once", Status: order.Open},
+				{OrderID: "since filled", Status: order.Filled},
+				{OrderID: "changed", Status: order.PartiallyFilled, ExecutedAmount: 0.25},
+				{OrderID: "unknown", Status: order.UnknownStatus},
+			},
+			exp: []order.Detail{{OrderID: "reported once", Status: order.Open}, {OrderID: "changed", Status: order.PartiallyFilled, ExecutedAmount: 0.25}},
+		},
+		"an order being cancelled": {
+			reported: []order.Detail{{OrderID: "a", Status: order.PendingCancel}},
+			exp:      []order.Detail{{OrderID: "a", Status: order.PendingCancel}},
+		},
+		"a pending order": {
+			reported: []order.Detail{{OrderID: "a", Status: order.Pending}},
+			exp:      []order.Detail{{OrderID: "a", Status: order.Pending}},
+		},
+		"an order whose status is no longer known": {
+			reported: []order.Detail{{OrderID: "a", Status: order.Open}, {OrderID: "a", Status: order.UnknownStatus}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, latestLive(tc.reported), "latestLive should return the latest report of each order still live, in the order reported")
+		})
+	}
+}
+
+func TestResizableOrderType(t *testing.T) {
+	t.Parallel()
+	for orderType, exp := range map[string]bool{
+		OrderTypeLimit:              true,
+		OrderTypeStopLimit:          true,
+		OrderTypeBracket:            true,
+		OrderTypeTakeProfitStopLoss: true,
+		OrderTypeMarket:             false,
+		OrderTypeStop:               false,
+		OrderTypeTWAP:               false,
+		OrderTypeScaled:             false,
+		OrderTypeRollOpen:           false,
+		OrderTypeRollClose:          false,
+		OrderTypeLiquidation:        false,
+		"":                          false,
+	} {
+		t.Run(subtestName(orderType), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, resizableOrderType(orderType), "resizableOrderType should report whether an edit can resize an order of type %q", orderType)
+		})
+	}
+}
+
+func TestWebsocketHandleFuturesBalanceSummary(t *testing.T) {
+	t.Parallel()
+	const events = `[{"type":"snapshot","fcm_balance_summary":{"futures_buying_power":"1500.25","unrealized_pnl":"-4.25"}},` +
+		`{"type":"update","fcm_balance_summary":{"futures_buying_power":"1400"}},` +
+		`{"type":"update","fcm_balance_summary":{"futures_buying_power":"0","unrealized_pnl":"-5"}}]`
+	t.Run("relays each event's balances", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		envelope := &WebsocketEnvelope{Channel: ChannelFuturesBalanceSummary, Events: json.RawMessage(events)}
+		require.NoError(t, ex.wsHandleFuturesBalanceSummary(t.Context(), envelope), "wsHandleFuturesBalanceSummary must not error")
+		assert.Equal(t, []any{
+			&WebsocketFuturesBalanceSummary{FuturesBuyingPower: 1500.25, UnrealisedPNL: -4.25},
+			&WebsocketFuturesBalanceSummary{FuturesBuyingPower: 1400},
+			&WebsocketFuturesBalanceSummary{UnrealisedPNL: -5},
+		}, relayed[any](ex), "wsHandleFuturesBalanceSummary should relay each event's balances")
+	})
+	for name, tc := range map[string]struct {
+		events string
+		err    error
+	}{
+		"events that are no list":        {events: `{}`},
+		"a balance that is not a number": {events: `[{"fcm_balance_summary":{"futures_buying_power":"NaN"}}]`, err: types.ErrNonFiniteNumber},
+	} {
+		t.Run("errors for "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			err := ex.wsHandleFuturesBalanceSummary(t.Context(), &WebsocketEnvelope{Channel: ChannelFuturesBalanceSummary, Events: json.RawMessage(tc.events)})
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "wsHandleFuturesBalanceSummary should return the decoding error")
+			} else {
+				assert.Error(t, err, "wsHandleFuturesBalanceSummary should error for malformed events")
+			}
+			assert.Empty(t, relayed[any](ex), "wsHandleFuturesBalanceSummary should relay nothing for malformed events")
+		})
+	}
+	t.Run("reports each event's balances it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		fillDataHandler(t, ex)
+		err := ex.wsHandleFuturesBalanceSummary(t.Context(), &WebsocketEnvelope{Channel: ChannelFuturesBalanceSummary, Events: json.RawMessage(events)})
+		require.Error(t, err, "wsHandleFuturesBalanceSummary must report balances it cannot relay")
+		assert.Equal(t, 3, strings.Count(err.Error(), "channel buffer is full"), "wsHandleFuturesBalanceSummary should report each event's balances it cannot relay")
+	})
 }
 
 func TestSameOrderSize(t *testing.T) {
@@ -2165,6 +2400,16 @@ func TestSameOrderSize(t *testing.T) {
 			assert.Equalf(t, tc.same, sameOrderSize(size, tc.other), "sameOrderSize should report whether %v is the same size as %v", size, tc.other)
 			assert.Equalf(t, tc.same, sameOrderSize(tc.other, size), "sameOrderSize should report whether %v is the same size as %v", tc.other, size)
 		})
+	}
+}
+
+// recordExpiredOrderSizes records as many sizes as have a record pruned, each recorded too long ago to be kept
+func recordExpiredOrderSizes(sizes *advancedTradeOrderSizes) {
+	if sizes.sizes == nil {
+		sizes.sizes = make(map[string]advancedTradeOrderSize, orderSizesPruneThreshold)
+	}
+	for i := range orderSizesPruneThreshold {
+		sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: time.Now().Add(-2 * orderSizeLifetime)}
 	}
 }
 
@@ -2208,23 +2453,9 @@ func TestAdvancedTradeOrderSizes(t *testing.T) {
 	sizes.remove("a", 1)
 	_, ok = sizes.get("a")
 	assert.False(t, ok, "remove should forget an order's size")
-	for i := range orderSizesPruneThreshold {
-		sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: time.Now().Add(-2 * orderSizeLifetime)}
-	}
+	recordExpiredOrderSizes(&sizes)
 	sizes.set("fresh", 1, 0)
 	assert.Len(t, sizes.sizes, 1, "set should forget sizes recorded long ago once the record is large")
-
-	t.Run("records the later of the sizes one list gives an order", func(t *testing.T) {
-		t.Parallel()
-		// A list's pages share the stamp it began at, and a later page read the order after an edit
-		var sizes advancedTradeOrderSizes
-		listed := sizes.stamp()
-		sizes.setListed("relisted", 1, 0, listed)
-		sizes.setListed("relisted", 2, 0, listed)
-		size, ok := sizes.get("relisted")
-		require.True(t, ok, "get must return a listed order's size")
-		assert.Equal(t, 2.0, size.base, "setListed should record the size a list gave an order last")
-	})
 
 	for _, tc := range []struct {
 		name      string
@@ -2247,6 +2478,390 @@ func TestAdvancedTradeOrderSizes(t *testing.T) {
 			assert.Lenf(t, sizes.closed, tc.remaining, "set should keep the sizes orders closed with recently among %d", tc.closed)
 		})
 	}
+}
+
+func TestAdvancedTradeOrderSizesStamp(t *testing.T) {
+	t.Parallel()
+	var sizes advancedTradeOrderSizes
+	recordExpiredOrderSizes(&sizes)
+	before := time.Now()
+	first := sizes.stamp()
+	assert.WithinRange(t, first.begun, before, time.Now(), "stamp should give the time the list began")
+	assert.Empty(t, sizes.sizes, "stamp should forget sizes recorded long ago once the record is large")
+	sizes.set("a", 1, 0)
+	second := sizes.stamp()
+	size, ok := sizes.get("a")
+	require.True(t, ok, "get must return the size recorded between the lists")
+	assert.Greater(t, size.stamp, first.order, "stamp should order a list before the sizes recorded once it began")
+	assert.Greater(t, second.order, size.stamp, "stamp should order a list after the sizes recorded before it began")
+}
+
+func TestAdvancedTradeOrderSizesSet(t *testing.T) {
+	t.Parallel()
+	var sizes advancedTradeOrderSizes
+	before := time.Now()
+	sizes.set("a", 1, 0)
+	placed, ok := sizes.get("a")
+	require.True(t, ok, "set must record an order's size")
+	assert.Equal(t, 1.0, placed.base, "set should record an order's base size")
+	assert.WithinRange(t, placed.recorded, before, time.Now(), "set should record when it recorded a size")
+	assert.Equal(t, sizes.stamps, placed.stamp, "set should give a size the record's latest stamp")
+	sizes.dispute("a")
+	sizes.set("a", 0, 100)
+	edited, ok := sizes.get("a")
+	require.True(t, ok, "set must keep an order recorded")
+	assert.Zero(t, edited.base, "set should replace an order's base size")
+	assert.Equal(t, 100.0, edited.quote, "set should record an order's quote size")
+	assert.False(t, edited.disputed, "set should end the dispute of the size it replaces")
+	assert.Greater(t, edited.stamp, placed.stamp, "set should stamp a size after those recorded before it")
+	sizes.set("a", 2, 0)
+	resized, ok := sizes.get("a")
+	require.True(t, ok, "set must keep an order recorded")
+	assert.Equal(t, 2.0, resized.base, "set should record an order's base size")
+	assert.Zero(t, resized.quote, "set should replace an order's quote size")
+	recordExpiredOrderSizes(&sizes)
+	sizes.set("fresh", 1, 0)
+	assert.Len(t, sizes.sizes, 2, "set should forget sizes recorded long ago once the record is large")
+
+	t.Run("keeps an old order's size once edited", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var sizes advancedTradeOrderSizes
+			sizes.set("a", 1, 0)
+			time.Sleep(orderSizeLifetime + time.Second)
+			sizes.set("a", 2, 0)
+			recordExpiredOrderSizes(&sizes)
+			sizes.set("fresh", 1, 0)
+			size, ok := sizes.get("a")
+			require.True(t, ok, "set must keep a size it has just recorded, however old the one it replaced")
+			assert.Equal(t, 2.0, size.base, "set should keep the size an edit gave the order")
+		})
+	})
+}
+
+func TestAdvancedTradeOrderSizesPrune(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// sizes and closed are how many sizes of live and of closed orders are recorded, one of each past its lifetime
+		sizes, closed         int
+		keptSizes, keptClosed int
+	}{
+		{name: "keeps every size below the threshold", sizes: orderSizesPruneThreshold - 1, closed: orderSizesPruneThreshold - 1, keptSizes: orderSizesPruneThreshold - 1, keptClosed: orderSizesPruneThreshold - 1},
+		{name: "forgets live orders' sizes at the threshold", sizes: orderSizesPruneThreshold, closed: orderSizesPruneThreshold - 1, keptSizes: orderSizesPruneThreshold - 1, keptClosed: orderSizesPruneThreshold - 1},
+		{name: "forgets closed orders' sizes at the threshold", sizes: orderSizesPruneThreshold - 1, closed: orderSizesPruneThreshold, keptSizes: orderSizesPruneThreshold - 1, keptClosed: orderSizesPruneThreshold - 1},
+		{name: "forgets both above the threshold", sizes: orderSizesPruneThreshold + 1, closed: orderSizesPruneThreshold + 1, keptSizes: orderSizesPruneThreshold, keptClosed: orderSizesPruneThreshold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The bubble's clock stands still, so a size is exactly as old as it is recorded
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				sizes := advancedTradeOrderSizes{
+					sizes: map[string]advancedTradeOrderSize{
+						"expired":  {base: 1, recorded: now.Add(-orderSizeLifetime - time.Nanosecond)},
+						"expiring": {base: 1, recorded: now.Add(-orderSizeLifetime)},
+					},
+					closed: map[string]closedOrderSize{
+						"expired":  {base: 1, closed: now.Add(-closedOrderSizeLifetime - time.Nanosecond)},
+						"expiring": {base: 1, closed: now.Add(-closedOrderSizeLifetime)},
+					},
+				}
+				for i := range tc.sizes - 2 {
+					sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: now}
+				}
+				for i := range tc.closed - 2 {
+					sizes.closed[strconv.Itoa(i)] = closedOrderSize{base: 1, closed: now}
+				}
+				sizes.m.Lock()
+				sizes.prune()
+				sizes.m.Unlock()
+				_, ok := sizes.sizes["expired"]
+				assert.Equal(t, tc.keptSizes == tc.sizes, ok, "prune should forget a live order's size past its lifetime only once many are kept")
+				_, ok = sizes.closed["expired"]
+				assert.Equal(t, tc.keptClosed == tc.closed, ok, "prune should forget a closed order's size past its lifetime only once many are kept")
+				_, ok = sizes.sizes["expiring"]
+				assert.True(t, ok, "prune should keep a live order's size for its whole lifetime")
+				_, ok = sizes.closed["expiring"]
+				assert.True(t, ok, "prune should keep a closed order's size for its whole lifetime")
+				assert.Len(t, sizes.sizes, tc.keptSizes, "prune should keep every other live order's size")
+				assert.Len(t, sizes.closed, tc.keptClosed, "prune should keep every other closed order's size")
+			})
+		})
+	}
+	t.Run("forgets every size past its lifetime", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		recordExpiredOrderSizes(&sizes)
+		sizes.closed = make(map[string]closedOrderSize, orderSizesPruneThreshold)
+		for i := range orderSizesPruneThreshold {
+			sizes.closed[strconv.Itoa(i)] = closedOrderSize{base: 1, closed: time.Now().Add(-2 * closedOrderSizeLifetime)}
+		}
+		sizes.m.Lock()
+		sizes.prune()
+		sizes.m.Unlock()
+		assert.Empty(t, sizes.sizes, "prune should forget every live order's size past its lifetime")
+		assert.Empty(t, sizes.closed, "prune should forget every closed order's size past its lifetime")
+	})
+}
+
+func TestAdvancedTradeOrderSizesSetListed(t *testing.T) {
+	t.Parallel()
+	t.Run("records a size as the list reported it", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		listed := sizes.stamp()
+		// Another list begins before this one's response is read
+		sizes.stamp()
+		sizes.setListed("a", 1, 2, listed)
+		size, ok := sizes.get("a")
+		require.True(t, ok, "get must return a listed order's size")
+		assert.Equal(t, advancedTradeOrderSize{base: 1, quote: 2, recorded: listed.begun, stamp: listed.order}, size, "setListed should record the size as of when the list began")
+	})
+	t.Run("replaces both of a size's currencies", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		sizes.set("a", 0, 100)
+		sizes.setListed("a", 2, 0, sizes.stamp())
+		size, ok := sizes.get("a")
+		require.True(t, ok, "get must return a listed order's size")
+		assert.Equal(t, 2.0, size.base, "setListed should record the base size a list gives an order")
+		assert.Zero(t, size.quote, "setListed should replace the quote size recorded before the list began")
+	})
+	t.Run("keeps a size recorded since the list began", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		sizes.set("a", 1, 0)
+		sizes.set("b", 1, 0)
+		listed := sizes.stamp()
+		sizes.set("a", 2, 0)
+		for id, base := range map[string]float64{"a": 1, "b": 3, "c": 4} {
+			sizes.setListed(id, base, 0, listed)
+		}
+		// a was edited once the list began, b before it, and c was not recorded
+		for id, exp := range map[string]float64{"a": 2, "b": 3, "c": 4} {
+			size, ok := sizes.get(id)
+			require.Truef(t, ok, "get must return the size of order %s", id)
+			assert.Equalf(t, exp, size.base, "setListed should leave order %s the size recorded since the list began, or else the size it lists", id)
+		}
+	})
+	t.Run("keeps a size recorded at the time the list began, but after it", func(t *testing.T) {
+		t.Parallel()
+		// The bubble's clock stands still, so only their stamps put the edit after the list
+		synctest.Test(t, func(t *testing.T) {
+			var sizes advancedTradeOrderSizes
+			listed := sizes.stamp()
+			sizes.set("a", 2, 0)
+			sizes.setListed("a", 1, 0, listed)
+			size, ok := sizes.get("a")
+			require.True(t, ok, "get must return an edited order's size")
+			assert.Equal(t, 2.0, size.base, "setListed should keep a size recorded once the list began")
+		})
+	})
+	t.Run("leaves a dispute standing", func(t *testing.T) {
+		t.Parallel()
+		// The list began before a report disputed the size
+		var sizes advancedTradeOrderSizes
+		sizes.set("listed", 1, 0)
+		listed := sizes.stamp()
+		sizes.dispute("listed")
+		sizes.setListed("listed", 3, 0, listed)
+		size, ok := sizes.get("listed")
+		require.True(t, ok, "get must return a listed order's size")
+		assert.Equal(t, 3.0, size.base, "setListed should record the size a list gives an order whose size is disputed")
+		claimed, _ := sizes.claim([]order.Detail{{OrderID: "listed", Status: order.Open}})
+		assert.Equal(t, []string{"listed"}, claimed, "claim should claim an order a list recorded after a report disputed its size")
+	})
+	t.Run("records the later of the sizes one list gives an order", func(t *testing.T) {
+		t.Parallel()
+		// A list's pages share the stamp it began at, and a later page read the order after an edit
+		var sizes advancedTradeOrderSizes
+		listed := sizes.stamp()
+		sizes.setListed("relisted", 1, 0, listed)
+		sizes.setListed("relisted", 2, 0, listed)
+		size, ok := sizes.get("relisted")
+		require.True(t, ok, "get must return a listed order's size")
+		assert.Equal(t, 2.0, size.base, "setListed should record the size a list gave an order last")
+	})
+}
+
+func TestAdvancedTradeOrderSizesGet(t *testing.T) {
+	t.Parallel()
+	var sizes advancedTradeOrderSizes
+	_, ok := sizes.get("a")
+	assert.False(t, ok, "get should report no size for an order never recorded")
+	sizes.set("a", 1, 0)
+	sizes.set("b", 2, 0)
+	size, ok := sizes.get("a")
+	require.True(t, ok, "get must return a recorded order's size")
+	assert.Equal(t, 1.0, size.base, "get should return the recorded size")
+	sizes.remove("a", 1)
+	_, ok = sizes.get("a")
+	assert.False(t, ok, "remove should forget an order's size")
+
+	t.Run("a disputed quote size", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		sizes.set("a", 0, 100)
+		sizes.dispute("a")
+		size, ok := sizes.get("a")
+		require.True(t, ok, "get must return the size of an order sized in the quote currency whose size is disputed")
+		assert.Equal(t, sizes.sizes["a"], size, "get should return an order's size whole")
+	})
+	t.Run("a size past its lifetime", func(t *testing.T) {
+		t.Parallel()
+		sizes := advancedTradeOrderSizes{sizes: map[string]advancedTradeOrderSize{"a": {base: 2, recorded: time.Now().Add(-2 * orderSizeLifetime)}}}
+		size, ok := sizes.get("a")
+		require.True(t, ok, "get must return a size past its lifetime until it is pruned")
+		assert.Equal(t, 2.0, size.base, "get should return a size past its lifetime until it is pruned")
+	})
+	t.Run("a size recorded while the order is being looked up", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, _ := sizes.claim([]order.Detail{{OrderID: "a", Status: order.Open}})
+		require.Equal(t, []string{"a"}, claimed, "claim must claim an order without a size")
+		sizes.set("a", 3, 0)
+		size, ok := sizes.get("a")
+		require.True(t, ok, "get must return a size recorded while the order is being looked up")
+		assert.Equal(t, 3.0, size.base, "get should return the size recorded while the order is being looked up")
+	})
+}
+
+func TestAdvancedTradeOrderSizesClosedSize(t *testing.T) {
+	t.Parallel()
+	var sizes advancedTradeOrderSizes
+	sizes.set("a", 1, 0)
+	assert.Zero(t, sizes.closedSize("a"), "closedSize should report no size for an order that has not closed")
+	sizes.remove("a", 2)
+	assert.Equal(t, 2.0, sizes.closedSize("a"), "closedSize should return the base size an order closed with")
+	assert.Zero(t, sizes.closedSize("b"), "closedSize should report no size for an order never recorded")
+
+	t.Run("a size past its lifetime", func(t *testing.T) {
+		t.Parallel()
+		sizes := advancedTradeOrderSizes{closed: map[string]closedOrderSize{"a": {base: 3, closed: time.Now().Add(-2 * closedOrderSizeLifetime)}}}
+		assert.Equal(t, 3.0, sizes.closedSize("a"), "closedSize should return a size past its lifetime until it is pruned")
+	})
+}
+
+func TestAdvancedTradeOrderSizesClaim(t *testing.T) {
+	t.Parallel()
+	open := func(id string) order.Detail { return order.Detail{OrderID: id, Status: order.Open} }
+	var sizes advancedTradeOrderSizes
+	claimed, started := sizes.claim([]order.Detail{open("a"), open("b")})
+	assert.Equal(t, []string{"a", "b"}, claimed, "claim should claim orders neither recorded nor being looked up")
+	assert.Equal(t, map[string]*orderSizeLookup{"a": {started: started, latest: open("a")}, "b": {started: started, latest: open("b")}}, sizes.pending, "claim should begin each order's lookup with the order as reported")
+	claimed, _ = sizes.claim([]order.Detail{open("a")})
+	assert.Empty(t, claimed, "claim should leave an order being looked up to its lookup")
+	sizes.release([]string{"a", "b"}, started)
+	claimed, later := sizes.claim([]order.Detail{open("b")})
+	assert.Equal(t, []string{"b"}, claimed, "claim should claim an order again once its lookup ends")
+	assert.Greater(t, later, started, "claim should stamp a lookup after those begun before it")
+	sizes.release([]string{"b"}, later)
+	sizes.set("a", 1, 0)
+	claimed, _ = sizes.claim([]order.Detail{open("a"), open("b")})
+	assert.Equal(t, []string{"b"}, claimed, "claim should leave out a recorded order")
+	// A report disputing a recorded size has the order looked up
+	sizes.dispute("a")
+	claimed, _ = sizes.claim([]order.Detail{open("a")})
+	assert.Equal(t, []string{"a"}, claimed, "claim should claim an order whose recorded size is disputed")
+	claimed, _ = sizes.claim([]order.Detail{open("a")})
+	assert.Empty(t, claimed, "claim should leave an order whose size is disputed to the lookup it has")
+
+	t.Run("an order part filled", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		filled := order.Detail{OrderID: "a", Status: order.PartiallyFilled, ExecutedAmount: 0.25}
+		claimed, started := sizes.claim([]order.Detail{filled})
+		assert.Equal(t, []string{"a"}, claimed, "claim should claim an order part filled")
+		assert.Equal(t, map[string]*orderSizeLookup{"a": {started: started, latest: filled}}, sizes.pending, "claim should begin an order's lookup with its whole report")
+	})
+	t.Run("an order recorded with a quote size alone", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		sizes.set("a", 0, 100)
+		claimed, _ := sizes.claim([]order.Detail{open("a")})
+		assert.Empty(t, claimed, "claim should leave out an order recorded with a quote size alone")
+	})
+}
+
+func TestAdvancedTradeOrderSizesDispute(t *testing.T) {
+	t.Parallel()
+	var sizes advancedTradeOrderSizes
+	sizes.set("a", 1, 0)
+	sizes.set("b", 1, 0)
+	exp, ok := sizes.get("a")
+	require.True(t, ok, "get must return a recorded order's size")
+	exp.disputed = true
+	// A second report disputing the size leaves it disputed
+	for range 2 {
+		sizes.dispute("a")
+		size, held := sizes.get("a")
+		require.True(t, held, "dispute must keep the order recorded")
+		assert.Equal(t, exp, size, "dispute should mark the order's size disputed and keep the rest of it")
+	}
+	size, ok := sizes.get("b")
+	require.True(t, ok, "dispute must keep other orders recorded")
+	assert.False(t, size.disputed, "dispute should leave another order's size")
+	sizes.dispute("unrecorded")
+	_, ok = sizes.get("unrecorded")
+	assert.False(t, ok, "dispute should record nothing for an order without a size")
+
+	// An edit can record the size of an order still being looked up
+	t.Run("an order being looked up", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, _ := sizes.claim([]order.Detail{{OrderID: "a", Status: order.Open}})
+		require.Equal(t, []string{"a"}, claimed, "claim must claim an order without a size")
+		sizes.set("a", 1, 0)
+		sizes.dispute("a")
+		size, ok := sizes.get("a")
+		require.True(t, ok, "dispute must keep an order being looked up recorded")
+		assert.True(t, size.disputed, "dispute should mark the size of an order being looked up disputed")
+	})
+}
+
+func TestAdvancedTradeOrderSizesRelease(t *testing.T) {
+	t.Parallel()
+	reported := []order.Detail{{OrderID: "a", Status: order.Open}, {OrderID: "b", Status: order.Open}}
+	var sizes advancedTradeOrderSizes
+	claimed, started := sizes.claim(reported)
+	require.Equal(t, []string{"a", "b"}, claimed, "claim must claim both orders")
+	assert.NotPanics(t, func() { sizes.release([]string{"never claimed"}, started) }, "release should do nothing for an order not being looked up")
+	// A lookup begun since is left by the release of an earlier one
+	sizes.release([]string{"a"}, started-1)
+	claimed, _ = sizes.claim(reported)
+	assert.Empty(t, claimed, "release should leave a lookup begun after the one it ends")
+	sizes.release([]string{"a"}, started)
+	claimed, later := sizes.claim(reported)
+	assert.Equal(t, []string{"a"}, claimed, "release should end the lookup of the orders it names alone")
+	sizes.release([]string{"b"}, started)
+	sizes.release([]string{"a"}, later)
+	claimed, started = sizes.claim(reported)
+	require.Equal(t, []string{"a", "b"}, claimed, "claim must claim both orders again")
+	sizes.release(claimed, started)
+	assert.Empty(t, sizes.pending, "release should end the lookup of every order it names")
+
+	t.Run("an order whose lookup has completed", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, started := sizes.claim(reported)
+		require.Equal(t, []string{"a", "b"}, claimed, "claim must claim both orders")
+		_, outcome := sizes.complete("a", 1, 0)
+		require.Equal(t, lookupRelay, outcome, "complete must relay the order looked up")
+		sizes.release(claimed, started)
+		assert.Empty(t, sizes.pending, "release should go on past an order whose lookup has completed")
+	})
+	t.Run("an order closed while being looked up", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, started := sizes.claim(reported)
+		require.Equal(t, []string{"a", "b"}, claimed, "claim must claim both orders")
+		sizes.observe(&order.Detail{OrderID: "a", Status: order.Cancelled}, 0)
+		_, outcome := sizes.complete("a", 1, 0)
+		require.Equal(t, lookupDrop, outcome, "complete must drop the lookup of an order since closed")
+		sizes.release(claimed, started)
+		assert.Empty(t, sizes.pending, "release should end the lookup of an order since closed")
+	})
 }
 
 func TestAdvancedTradeOrderSizesRemove(t *testing.T) {
@@ -2278,10 +2893,7 @@ func TestAdvancedTradeOrderSizesRemove(t *testing.T) {
 		var sizes advancedTradeOrderSizes
 		claimed, started := sizes.claim([]order.Detail{{OrderID: "looked up", Status: order.Open}})
 		require.Equal(t, []string{"looked up"}, claimed, "claim must claim an order without a size")
-		sizes.sizes = make(map[string]advancedTradeOrderSize, orderSizesPruneThreshold)
-		for i := range orderSizesPruneThreshold {
-			sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: time.Now().Add(-2 * orderSizeLifetime)}
-		}
+		recordExpiredOrderSizes(&sizes)
 		sizes.remove("looked up", 0.499999)
 		assert.Equal(t, 0.499999, sizes.closedSize("looked up"), "remove should keep the base size of an order being looked up")
 		assert.Empty(t, sizes.sizes, "remove should forget sizes recorded long ago once the record is large, when it keeps the size of an order being looked up")
@@ -2293,10 +2905,34 @@ func TestAdvancedTradeOrderSizesRemove(t *testing.T) {
 	})
 }
 
-func TestAdvancedTradeOrderSizesLiveReports(t *testing.T) {
+func TestAdvancedTradeOrderSizesObserve(t *testing.T) {
 	t.Parallel()
+	t.Run("keeps the latest report of an order being looked up", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, started := sizes.claim([]order.Detail{{OrderID: "a", Status: order.Open}})
+		require.Equal(t, []string{"a"}, claimed, "claim must claim the order")
+		sizes.observe(&order.Detail{OrderID: "a", Status: order.Open}, 2)
+		sizes.observe(&order.Detail{OrderID: "a", Status: order.Open}, 0.5)
+		sizes.observe(&order.Detail{OrderID: "a", Status: order.PartiallyFilled, ExecutedAmount: 0.25}, 0.75)
+		// A report that gives no size leaves the size the last one gave
+		latest := order.Detail{OrderID: "a", Status: order.PendingCancel, ExecutedAmount: 0.375}
+		sizes.observe(&latest, 0)
+		sizes.observe(&order.Detail{OrderID: "b", Status: order.Open}, 1)
+		assert.Equal(t, map[string]*orderSizeLookup{"a": {started: started, latest: latest, reported: 0.75}}, sizes.pending, "observe should keep the latest report of an order being looked up alone, and the size reported last")
+	})
+	t.Run("keeps the close of an order being looked up", func(t *testing.T) {
+		t.Parallel()
+		var sizes advancedTradeOrderSizes
+		claimed, _ := sizes.claim([]order.Detail{{OrderID: "a", Status: order.Open}})
+		require.Equal(t, []string{"a"}, claimed, "claim must claim the order")
+		sizes.observe(&order.Detail{OrderID: "a", Status: order.Cancelled}, 0)
+		_, outcome := sizes.complete("a", 1, 0)
+		assert.Equal(t, lookupDrop, outcome, "observe should have the lookup of an order since closed relay nothing")
+	})
+
 	var sizes advancedTradeOrderSizes
-	for _, id := range []string{"reported", "unreported"} {
+	for _, id := range []string{"reported", "part filled", "pending", "being cancelled", "unreported"} {
 		sizes.set(id, 1, 0)
 		size := sizes.sizes[id]
 		size.recorded = time.Now().Add(-2 * orderSizeLifetime)
@@ -2304,38 +2940,40 @@ func TestAdvancedTradeOrderSizesLiveReports(t *testing.T) {
 	}
 	// A live report keeps an order's size from being pruned as one whose close went unreported
 	sizes.observe(&order.Detail{OrderID: "reported", Status: order.Open}, 0)
+	sizes.observe(&order.Detail{OrderID: "part filled", Status: order.PartiallyFilled}, 0)
+	sizes.observe(&order.Detail{OrderID: "pending", Status: order.Pending}, 0)
+	sizes.observe(&order.Detail{OrderID: "being cancelled", Status: order.PendingCancel}, 0)
 	sizes.observe(&order.Detail{OrderID: "unreported", Status: order.Cancelled}, 0)
-	for i := range orderSizesPruneThreshold {
-		sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: time.Now().Add(-2 * orderSizeLifetime)}
-	}
+	recordExpiredOrderSizes(&sizes)
 	sizes.set("fresh", 1, 0)
 	_, ok := sizes.get("reported")
 	assert.True(t, ok, "set should keep the size of an order reported live since it was recorded")
+	_, ok = sizes.get("part filled")
+	assert.True(t, ok, "set should keep the size of an order reported part filled since it was recorded")
+	_, ok = sizes.get("pending")
+	assert.True(t, ok, "set should keep the size of an order reported pending since it was recorded")
+	_, ok = sizes.get("being cancelled")
+	assert.True(t, ok, "set should keep the size of an order reported being cancelled since it was recorded")
 	_, ok = sizes.get("unreported")
 	assert.False(t, ok, "set should forget the size of an order not reported live since it was recorded long ago")
 }
 
 func TestAdvancedTradeOrderSizesPrunedByListsAndLookups(t *testing.T) {
 	t.Parallel()
-	expire := func(sizes *advancedTradeOrderSizes) {
-		for i := range orderSizesPruneThreshold {
-			sizes.sizes[strconv.Itoa(i)] = advancedTradeOrderSize{base: 1, recorded: time.Now().Add(-2 * orderSizeLifetime)}
-		}
-	}
 	// An account whose orders are placed elsewhere records sizes only from lists and lookups, which prune the record too
 	var sizes advancedTradeOrderSizes
 	sizes.setListed("listed", 1, 0, sizes.stamp())
-	expire(&sizes)
+	recordExpiredOrderSizes(&sizes)
 	sizes.setListed("listed again", 1, 0, sizes.stamp())
 	assert.Len(t, sizes.sizes, 2, "setListed should forget sizes recorded long ago once the record is large")
-	expire(&sizes)
+	recordExpiredOrderSizes(&sizes)
 	claimed, started := sizes.claim([]order.Detail{{OrderID: "looked up", Status: order.Open}})
 	require.Equal(t, []string{"looked up"}, claimed, "claim must claim an order without a size")
 	_, outcome := sizes.complete("looked up", 1, 0)
 	require.Equal(t, lookupRelay, outcome, "complete must relay the order looked up")
 	sizes.release(claimed, started)
 	assert.Len(t, sizes.sizes, 3, "complete should forget sizes recorded long ago once the record is large")
-	expire(&sizes)
+	recordExpiredOrderSizes(&sizes)
 	sizes.remove("listed", 1)
 	assert.Len(t, sizes.sizes, 2, "remove should forget sizes recorded long ago once the record is large")
 }
@@ -2747,7 +3385,6 @@ func TestWebsocketOrderDetailErrors(t *testing.T) { //nolint:tparallel // the ca
 	assert.ErrorIs(t, handleUser(t, ex, envelope), errUnknownProductType, "wsHandleUser should report an order it cannot convert")
 	envelope.Events = json.RawMessage(`{}`)
 	assert.Error(t, handleUser(t, ex, envelope), "wsHandleUser should error for malformed events")
-	assert.Error(t, ex.wsHandleFuturesBalanceSummary(t.Context(), envelope), "wsHandleFuturesBalanceSummary should error for malformed events")
 }
 
 func TestProductTypeAsset(t *testing.T) {
@@ -3000,16 +3637,112 @@ func TestWebsocketConnectionStateSequence(t *testing.T) { //nolint:tparallel // 
 	}
 }
 
-func TestWebsocketConnections(t *testing.T) {
+func TestWebsocketConnectionsGet(t *testing.T) {
 	t.Parallel()
 	var connections websocketConnections
-	open, closed := &stateConnection{connected: true}, &stateConnection{}
-	state := connections.get(open)
-	assert.Same(t, state, connections.get(open), "get should return a connection's state each time")
-	connections.get(closed)
-	connections.pruneClosed()
-	assert.Same(t, state, connections.get(open), "pruneClosed should keep an open connection's state")
-	assert.Len(t, connections.states, 1, "pruneClosed should forget a closed connection's state")
+	first, second := &stateConnection{connected: true}, &stateConnection{connected: true}
+	state := connections.get(first)
+	require.NotNil(t, state, "get must start a new connection's state")
+	assert.Same(t, state, connections.get(first), "get should return a connection's state each time")
+	other := connections.get(second)
+	require.NotNil(t, other, "get must start another connection's state")
+	assert.NotSame(t, state, other, "get should start each connection's own state")
+	assert.Same(t, state, connections.get(first), "get should keep a connection's state when another's starts")
+	_, stale := state.sequence(0)
+	assert.False(t, stale, "get should start a connected connection's state before any message")
+	assert.False(t, state.heartbeats, "get should start a connected connection's state before its heartbeats are subscribed")
+}
+
+func TestWebsocketConnectionsPruneClosed(t *testing.T) {
+	t.Parallel()
+	for name, closed := range map[string]int{"one closed connection": 1, "two closed connections": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var connections websocketConnections
+			open := &stateConnection{connected: true}
+			state := connections.get(open)
+			assert.Same(t, state, connections.get(open), "get should return a connection's state each time")
+			for range closed {
+				connections.get(new(stateConnection))
+			}
+			require.Len(t, connections.states, closed+1, "get must start each connection's state")
+			connections.pruneClosed()
+			assert.Same(t, state, connections.get(open), "pruneClosed should keep an open connection's state")
+			assert.Len(t, connections.states, 1, "pruneClosed should forget every closed connection's state")
+		})
+	}
+}
+
+// testBookSubscription returns the subscription to a spot pair's book, as the market data connection carries it
+func testBookSubscription(p currency.Pair) *subscription.Subscription {
+	return testGenerateSubscription(subscription.OrderbookChannel, wsChannelLevel2, asset.Spot, currency.Pairs{p.Format(productIDFormat)}, false)
+}
+
+func TestWebsocketConnectionStateClaimResubscription(t *testing.T) {
+	t.Parallel()
+	var state websocketConnectionState
+	first, second, third := &subscription.Subscription{Channel: subscription.OrderbookChannel}, &subscription.Subscription{Channel: subscription.MyAccountChannel}, &subscription.Subscription{Channel: subscription.TickerChannel}
+	assert.Equal(t, subscription.List{first}, state.claimResubscription(subscription.List{first}), "claimResubscription should claim a subscription no resubscription holds")
+	claimed := state.claimResubscription(subscription.List{second, first, third})
+	require.Len(t, claimed, 2, "claimResubscription must leave a subscription to the resubscription holding it")
+	assert.Same(t, second, claimed[0], "claimResubscription should return the subscriptions it claims themselves, in the order given")
+	assert.Same(t, third, claimed[1], "claimResubscription should claim every subscription no resubscription holds")
+	assert.Empty(t, state.claimResubscription(subscription.List{first, second, third}), "claimResubscription should claim nothing once every subscription is held")
+
+	t.Run("the books of two pairs", func(t *testing.T) {
+		t.Parallel()
+		var state websocketConnectionState
+		btc, eth := testBookSubscription(currency.NewBTCUSD()), testBookSubscription(testETHUSD)
+		require.NoError(t, btc.SetState(subscription.SubscribedState), "SetState must not error")
+		assert.Equal(t, subscription.List{btc}, state.claimResubscription(subscription.List{btc}), "claimResubscription should claim a subscribed pair's book")
+		claimed := state.claimResubscription(subscription.List{btc, eth})
+		require.Len(t, claimed, 1, "claimResubscription must claim a pair's book while another's is held")
+		assert.Same(t, eth, claimed[0], "claimResubscription should claim the book no resubscription holds")
+	})
+}
+
+func TestWebsocketConnectionStateReleaseResubscription(t *testing.T) {
+	t.Parallel()
+	var state websocketConnectionState
+	first, second := &subscription.Subscription{Channel: subscription.OrderbookChannel}, &subscription.Subscription{Channel: subscription.MyAccountChannel}
+	subs := subscription.List{first, second}
+	state.releaseResubscription(subs)
+	require.Equal(t, subs, state.claimResubscription(subs), "claimResubscription must claim subscriptions released before any was held")
+	state.releaseResubscription(subscription.List{first})
+	assert.Equal(t, subscription.List{first}, state.claimResubscription(subs), "releaseResubscription should release the subscriptions it is given alone")
+	state.releaseResubscription(subs)
+	assert.Equal(t, subs, state.claimResubscription(subs), "releaseResubscription should release every subscription it is given")
+
+	t.Run("the books of two pairs", func(t *testing.T) {
+		t.Parallel()
+		var state websocketConnectionState
+		btc, eth := testBookSubscription(currency.NewBTCUSD()), testBookSubscription(testETHUSD)
+		require.Len(t, state.claimResubscription(subscription.List{btc, eth}), 2, "claimResubscription must claim both pairs' books")
+		state.releaseResubscription(subscription.List{btc})
+		assert.False(t, state.isResubscribing(btc), "releaseResubscription should release the book it is given")
+		assert.True(t, state.isResubscribing(eth), "releaseResubscription should leave another pair's book held")
+	})
+}
+
+func TestWebsocketConnectionStateIsResubscribing(t *testing.T) {
+	t.Parallel()
+	var state websocketConnectionState
+	held, other := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot}, &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Futures}
+	assert.False(t, state.isResubscribing(held), "isResubscribing should not report a subscription before any is claimed")
+	claimed := state.claimResubscription(subscription.List{held})
+	assert.True(t, state.isResubscribing(held), "isResubscribing should report a claimed subscription")
+	assert.False(t, state.isResubscribing(other), "isResubscribing should not report a subscription no resubscription holds, though it holds another to the channel")
+	state.releaseResubscription(claimed)
+	assert.False(t, state.isResubscribing(held), "isResubscribing should not report a released subscription")
+
+	t.Run("the books of two pairs", func(t *testing.T) {
+		t.Parallel()
+		var state websocketConnectionState
+		btc, eth := testBookSubscription(currency.NewBTCUSD()), testBookSubscription(testETHUSD)
+		state.claimResubscription(subscription.List{btc})
+		assert.True(t, state.isResubscribing(btc), "isResubscribing should report a claimed book")
+		assert.False(t, state.isResubscribing(eth), "isResubscribing should not report another pair's book")
+	})
 }
 
 // stateConnection is a connection reporting whether it is connected
@@ -3044,6 +3777,36 @@ func TestWebsocketStreamProduct(t *testing.T) { //nolint:tparallel // the cases 
 	})
 	assert.Equal(t, "ETH-USD", ex.websocketStreamProduct(asset.Spot, usdc(currency.ETH)), "a USDC alias should stream as the product data's USD pair")
 	assert.Equal(t, "TGBP-USDC", ex.websocketStreamProduct(asset.Spot, usdc(tgbp)), "a USDC pair the product data does not alias should stream as itself")
+}
+
+func TestWebsocketProduct(t *testing.T) {
+	t.Parallel()
+	ex := newWebsocketTestExchange(t)
+	require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSD), "DisablePair must not error")
+	for _, tc := range []struct {
+		name, productID string
+		a               asset.Item
+		pair            currency.Pair
+		err             error
+	}{
+		{name: "a spot product", productID: "BTC-USD", a: asset.Spot, pair: currency.NewBTCUSD()},
+		{name: "a product that is not enabled", productID: "ETH-USD", a: asset.Spot, pair: testETHUSD},
+		{name: "a future", productID: "BIP-20DEC30-CDE", a: asset.Futures, pair: testFuturesPair},
+		{name: "an unknown product", productID: "NOPE-USD", err: errWebsocketUnknownProduct},
+		{name: "a gateway perpetual, which Advanced Trade does not stream", productID: "BTC-PERPETUAL", err: errWebsocketUnknownProduct},
+		{name: "a USDC margined perpetual, which Advanced Trade does not stream", productID: "BTC_USDC-PERPETUAL", err: errWebsocketUnknownProduct},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, pair, err := ex.websocketProduct(tc.productID)
+			require.ErrorIsf(t, err, tc.err, "websocketProduct must refuse only a product Advanced Trade does not stream, given %s", tc.productID)
+			if tc.err != nil {
+				assert.ErrorContains(t, err, tc.productID, "websocketProduct should name the product it refuses")
+			}
+			assert.Equalf(t, tc.a, a, "websocketProduct should return the asset of %s", tc.productID)
+			assert.Equalf(t, tc.pair, pair, "websocketProduct should return the pair of %s as it is configured", tc.productID)
+		})
+	}
 }
 
 func TestWebsocketProductPairs(t *testing.T) {
@@ -3197,6 +3960,319 @@ func TestWebsocketMissedBooksSet(t *testing.T) {
 // testGenerateSubscription returns the subscription a generator expands from a configured one, for comparison
 func testGenerateSubscription(channel, qualified string, a asset.Item, pairs currency.Pairs, authenticated bool) *subscription.Subscription {
 	return &subscription.Subscription{Enabled: true, Channel: channel, QualifiedChannel: qualified, Asset: a, Pairs: pairs, Authenticated: authenticated}
+}
+
+func TestSetupWebsocket(t *testing.T) {
+	t.Parallel()
+	t.Run("sets up each connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Websocket = sharedtestvalues.NewTestWebsocket()
+		require.NoError(t, ex.setupWebsocket(newTestExchangeConfig(t)), "setupWebsocket must not error")
+		for filter, exp := range map[string]string{
+			websocketMarketDataConnection: marketDataWebsocketURL,
+			websocketUserConnection:       userWebsocketURL,
+			derivativesStreamsConnection:  derivativesStreamsWebsocketURL,
+			derivativesPrivateConnection:  derivativesWebsocketURL,
+		} {
+			t.Run(subtestName(filter), func(t *testing.T) {
+				t.Parallel()
+				conn, err := ex.Websocket.CreateTestConnection(filter)
+				require.NoErrorf(t, err, "setupWebsocket must set up the %s connection", filter)
+				assert.Equalf(t, exp, conn.GetURL(), "setupWebsocket should give the %s connection its URL", filter)
+			})
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		// spoil has the exchange or its configuration fail one of the steps
+		spoil func(*Exchange, *config.Exchange)
+		err   error
+		text  string
+	}{
+		{name: "returns the manager's setup error", spoil: func(_ *Exchange, exchCfg *config.Exchange) { exchCfg.Features = nil }, err: common.ErrNilPointer, text: "ManagerSetup.ExchangeConfig.Features"},
+		{name: "returns an endpoint's error", spoil: func(ex *Exchange, _ *config.Exchange) { ex.API.Endpoints = ex.NewEndpoints() }, err: exchange.ErrEndpointPathNotFound, text: exchange.WebsocketSpot.String()},
+		{name: "returns a connection's setup error", spoil: func(ex *Exchange, _ *config.Exchange) { ex.Websocket.TrafficAlert = nil }, text: "traffic alert is nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			ex.Websocket = sharedtestvalues.NewTestWebsocket()
+			exchCfg := newTestExchangeConfig(t)
+			tc.spoil(ex, exchCfg)
+			err := ex.setupWebsocket(exchCfg)
+			require.Error(t, err, "setupWebsocket must return the error of the step that failed")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "setupWebsocket should return the error of the step that failed")
+			}
+			assert.ErrorContains(t, err, tc.text, "setupWebsocket should return the error of the step that failed")
+		})
+	}
+}
+
+func TestWebsocketManagerSetup(t *testing.T) {
+	t.Parallel()
+	for _, feeds := range []struct{ trades, fills bool }{{}, {trades: true}, {fills: true}, {trades: true, fills: true}} {
+		t.Run("trades "+strconv.FormatBool(feeds.trades)+" and fills "+strconv.FormatBool(feeds.fills), func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			ex.Features.Enabled.TradeFeed, ex.Features.Enabled.FillsFeed = feeds.trades, feeds.fills
+			setup := ex.websocketManagerSetup(newTestExchangeConfig(t))
+			assert.Equal(t, feeds.trades, setup.TradeFeed, "websocketManagerSetup should leave the trade feed as it is enabled")
+			assert.Equal(t, feeds.fills, setup.FillsFeed, "websocketManagerSetup should leave the fills feed as it is enabled")
+		})
+	}
+	ex := newWebsocketTestExchange(t)
+	exchCfg := newTestExchangeConfig(t)
+	setup := ex.websocketManagerSetup(exchCfg)
+	assert.Same(t, exchCfg, setup.ExchangeConfig, "websocketManagerSetup should give the manager the exchange's configuration")
+	assert.Same(t, &ex.Features.Supports.WebsocketCapabilities, setup.Features, "websocketManagerSetup should give the manager the exchange's websocket capabilities")
+	assert.True(t, setup.UseMultiConnectionManagement, "websocketManagerSetup should have the manager run each connection apart")
+	assert.Equal(t, 30, setup.MaxWebsocketSubscriptionsPerConnection, "websocketManagerSetup should limit a connection to the products its level2 channel takes")
+	require.Len(t, setup.RateLimitDefinitions, len(ex.rateLimits), "websocketManagerSetup must give the manager every endpoint limit")
+	for epl, limit := range setup.RateLimitDefinitions {
+		assert.Samef(t, ex.rateLimits[epl], limit, "websocketManagerSetup should share endpoint limit %v with the exchange's requests", epl)
+	}
+}
+
+// payloadConnection is a connection refusing each request, keeping its payload
+type payloadConnection struct {
+	websocket.Connection
+	payloads []any
+	// sent, when set, runs as each request waits for its reply, so a test can check what its sender holds meanwhile
+	sent func()
+}
+
+func (c *payloadConnection) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+	if c.sent != nil {
+		c.sent()
+	}
+	c.payloads = append(c.payloads, payload)
+	return nil, errors.New("refused")
+}
+
+func (c *payloadConnection) channels() []string {
+	channels := make([]string, 0, len(c.payloads))
+	for _, payload := range c.payloads {
+		if req, ok := payload.(*WebsocketWireRequest); ok {
+			channels = append(channels, req.Channel)
+		}
+	}
+	return channels
+}
+
+func assertRefusals(t *testing.T, err error, channels ...string) {
+	t.Helper()
+	require.Error(t, err, "refused requests must be reported")
+	assert.Equal(t, len(channels), strings.Count(err.Error(), "refused"), "each refused request should be reported once")
+	for _, channel := range channels {
+		assert.ErrorContainsf(t, err, channel, "the refusal of the %s channel should be named", channel)
+	}
+}
+
+// checkRequestLocks has a connection check that a sender holds its request lock as each request waits for its reply, as
+// Coinbase's replies do not name their request
+func checkRequestLocks(t *testing.T, ex *Exchange, conn *payloadConnection) {
+	t.Helper()
+	conn.sent = func() {
+		mu := &ex.wsConnections.get(conn).requestMu
+		if mu.TryLock() {
+			mu.Unlock()
+			assert.Fail(t, "the connection's request lock should be held while a request waits for its reply")
+		}
+	}
+}
+
+func TestWebsocketConnectionSetups(t *testing.T) {
+	t.Parallel()
+	ex := newSubscriptionsTestExchange(t)
+	exchCfg := newTestExchangeConfig(t)
+	exchCfg.WebsocketResponseCheckTimeout, exchCfg.WebsocketResponseMaxLimit = 2*time.Second, 3*time.Second
+	for _, ep := range []exchange.URL{exchange.WebsocketSpot, exchange.WebsocketPrivate, exchange.WebsocketFutures, exchange.WebsocketFuturesPrivate} {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), "wss://"+ep.String()), "SetRunningURL must not error for %s", ep)
+	}
+	setups, err := ex.websocketConnectionSetups(exchCfg)
+	require.NoError(t, err, "websocketConnectionSetups must not error")
+	exps := []struct {
+		filter string
+		url    exchange.URL
+		// generate returns the subscriptions the connection carries, and subscribe and unsubscribe are the requests it
+		// makes for them
+		generate               func(context.Context) (subscription.List, error)
+		subscribe, unsubscribe string
+		// malformed is its handler's error for a malformed message, and gateway is set for the gateway's connections,
+		// which ask for heartbeats once connected
+		malformed string
+		gateway   bool
+		// authenticates is set for the connection that authenticates before it subscribes
+		authenticates bool
+	}{
+		{filter: websocketMarketDataConnection, url: exchange.WebsocketSpot, generate: ex.generateMarketDataSubscriptions, subscribe: "subscribe", unsubscribe: "unsubscribe", malformed: "could not parse websocket data"},
+		{filter: websocketUserConnection, url: exchange.WebsocketPrivate, generate: ex.generateUserSubscriptions, subscribe: "subscribe", unsubscribe: "unsubscribe", malformed: "could not parse websocket data"},
+		{filter: derivativesStreamsConnection, url: exchange.WebsocketFutures, generate: ex.generateDerivativesStreamsSubscriptions, subscribe: "public/subscribe", unsubscribe: "public/unsubscribe", malformed: "could not parse gateway websocket data", gateway: true},
+		{filter: derivativesPrivateConnection, url: exchange.WebsocketFuturesPrivate, generate: ex.generateDerivativesPrivateSubscriptions, subscribe: "private/subscribe", unsubscribe: "private/unsubscribe", malformed: "could not parse gateway websocket data", gateway: true, authenticates: true},
+	}
+	require.Len(t, setups, len(exps), "websocketConnectionSetups must set up every connection")
+	for i, exp := range exps {
+		setup := setups[i]
+		t.Run(subtestName(exp.filter), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp.filter, setup.MessageFilter, "each connection should have its own filter")
+			assert.Equal(t, "wss://"+exp.url.String(), setup.URL, "each connection should have its configured URL")
+			assert.Equal(t, 2*time.Second, setup.ResponseCheckTimeout, "each connection should have the configured response check timeout")
+			assert.Equal(t, 3*time.Second, setup.ResponseMaxLimit, "each connection should have the configured response limit")
+			require.Equal(t, exp.authenticates, setup.Authenticate != nil, "only the gateway's private connection must authenticate")
+			if exp.authenticates {
+				conn := new(payloadConnection)
+				assert.NoError(t, setup.Authenticate(t.Context(), conn), "the gateway refusing an account should not fail the connection")
+				require.Len(t, conn.payloads, 1, "the gateway's private connection must send one request to authenticate")
+				req, ok := conn.payloads[0].(*JSONRPCRequest)
+				require.True(t, ok, "the gateway's private connection must authenticate with a JSON-RPC request")
+				assert.Equal(t, "public/auth", req.Method, "the gateway's private connection should authenticate with its method")
+			}
+
+			subs, err := setup.GenerateSubscriptions(t.Context())
+			require.NoError(t, err, "generating the connection's subscriptions must not error")
+			require.NotEmpty(t, subs, "the connection must have subscriptions")
+			carried, err := exp.generate(t.Context())
+			require.NoError(t, err, "generating the subscriptions the connection carries must not error")
+			assert.ElementsMatch(t, carried, subs, "each connection should generate the subscriptions it carries alone")
+			for name, run := range map[string]func(context.Context, websocket.Connection, subscription.List) error{exp.subscribe: setup.Subscriber, exp.unsubscribe: setup.Unsubscriber} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					generated, err := setup.GenerateSubscriptions(t.Context())
+					require.NoError(t, err, "generating the connection's subscriptions must not error")
+					conn := new(payloadConnection)
+					require.Error(t, run(t.Context(), conn, generated), "a refused request must be reported")
+					require.NotEmpty(t, conn.payloads, "the connection must send its request")
+					if exp.gateway {
+						req, ok := conn.payloads[0].(*JSONRPCRequest)
+						require.True(t, ok, "a gateway connection must send its request as JSON-RPC")
+						assert.Equal(t, name, req.Method, "a gateway connection should send its request's method")
+						return
+					}
+					req, ok := conn.payloads[0].(*WebsocketWireRequest)
+					require.True(t, ok, "an Advanced Trade connection must send its request as Coinbase takes it")
+					assert.Equal(t, name, req.Type, "an Advanced Trade connection should send its request's type")
+				})
+			}
+			assert.ErrorContains(t, setup.Handler(t.Context(), new(stateConnection), []byte(`[`)), exp.malformed, "each connection should have its venue's handler")
+			synctest.Test(t, func(t *testing.T) {
+				conn := &dialConnection{result: json.RawMessage(`"ok"`)}
+				require.NoError(t, setup.Connector(t.Context(), conn), "connecting must not error")
+				synctest.Wait()
+				assert.Equal(t, 1, conn.dials, "each connection should be dialled once")
+				if exp.gateway {
+					assert.Equal(t, []string{"public/set_heartbeat"}, conn.methods(), "a gateway connection should ask for heartbeats alone once connected")
+				} else {
+					assert.Zero(t, conn.sent(), "an Advanced Trade connection should send nothing before it subscribes")
+				}
+			})
+		})
+	}
+
+	t.Run("an endpoint without a URL", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.API.Endpoints = ex.NewEndpoints()
+		setups, err := ex.websocketConnectionSetups(newTestExchangeConfig(t))
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "websocketConnectionSetups should error for an endpoint without a URL")
+		assert.Nil(t, setups, "websocketConnectionSetups should return no setups with an error")
+	})
+}
+
+// newSubscriptionsTestExchange returns an exchange configured with subscriptions to channels each of the websocket's
+// connections carries, so a test can check a connection's generator returns that connection's alone. Those to trades are
+// authenticated and the one to balances is not, as the channel decides its connection and not the subscription's setting
+func newSubscriptionsTestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	ex := newWebsocketTestExchange(t)
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Features.Subscriptions = subscription.List{
+		{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel},
+		{Enabled: true, Asset: asset.All, Channel: subscription.MyAccountChannel, Authenticated: true},
+		{Enabled: true, Asset: asset.All, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Authenticated: true},
+		{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: subscription.AllTradesChannel, Authenticated: true},
+		{Enabled: true, Asset: asset.Futures, Channel: ChannelFuturesBalanceSummary},
+	}
+	return ex
+}
+
+// testUnsupportedSubscription returns a subscription to candles of an interval neither of the venues streams
+func testUnsupportedSubscription() *subscription.Subscription {
+	return &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.CandlesChannel, Interval: kline.OneWeek}
+}
+
+func TestGenerateMarketDataSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("returns Advanced Trade's market data alone", func(t *testing.T) {
+		t.Parallel()
+		subs, err := newSubscriptionsTestExchange(t).generateMarketDataSubscriptions(t.Context())
+		require.NoError(t, err, "generateMarketDataSubscriptions must not error")
+		assert.ElementsMatch(t, subscription.List{
+			// ETH-USDC streams as ETH-USD, which carries both
+			testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Spot, currency.Pairs{currency.NewBTCUSD().Format(productIDFormat)}, false),
+			testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Spot, currency.Pairs{testETHUSD.Format(productIDFormat)}, false),
+			testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Futures, currency.Pairs{testFuturesPair}, false),
+			testGenerateSubscription(subscription.AllTradesChannel, wsChannelMarketTrades, asset.Futures, currency.Pairs{testFuturesPair}, true),
+		}, subs, "generateMarketDataSubscriptions should return the subscriptions to Advanced Trade's market data channels alone")
+	})
+	t.Run("returns batched tickers", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: ChannelTickerBatch, Pairs: currency.Pairs{currency.NewBTCUSD()}}}
+		subs, err := ex.generateMarketDataSubscriptions(t.Context())
+		require.NoError(t, err, "generateMarketDataSubscriptions must not error for batched tickers")
+		assert.Equal(t, subscription.List{testGenerateSubscription(ChannelTickerBatch, ChannelTickerBatch, asset.Spot, currency.Pairs{currency.NewBTCUSD()}, false)}, subs, "generateMarketDataSubscriptions should return a subscription to batched tickers")
+	})
+	t.Run("returns candles", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.FiveMin, Pairs: currency.Pairs{currency.NewBTCUSD()}}}
+		subs, err := ex.generateMarketDataSubscriptions(t.Context())
+		require.NoError(t, err, "generateMarketDataSubscriptions must not error for candles")
+		exp := testGenerateSubscription(subscription.CandlesChannel, wsChannelCandles, asset.Spot, currency.Pairs{currency.NewBTCUSD()}, false)
+		exp.Interval = kline.FiveMin
+		assert.Equal(t, subscription.List{exp}, subs, "generateMarketDataSubscriptions should return a subscription to candles with its interval")
+	})
+	t.Run("reports a subscription it cannot generate", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, testUnsupportedSubscription())
+		subs, err := ex.generateMarketDataSubscriptions(t.Context())
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateMarketDataSubscriptions should report a subscription that cannot be generated")
+		assert.Empty(t, subs, "generateMarketDataSubscriptions should return no subscriptions beside an error")
+	})
+}
+
+func TestGenerateUserSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("returns Advanced Trade's account channels alone", func(t *testing.T) {
+		t.Parallel()
+		subs, err := newSubscriptionsTestExchange(t).generateUserSubscriptions(t.Context())
+		require.NoError(t, err, "generateUserSubscriptions must not error")
+		assert.Equal(t, subscription.List{
+			testGenerateSubscription(subscription.MyAccountChannel, wsChannelUser, asset.Empty, nil, true),
+			testGenerateSubscription(ChannelFuturesBalanceSummary, ChannelFuturesBalanceSummary, asset.Empty, nil, false),
+		}, subs, "generateUserSubscriptions should return the subscriptions to Advanced Trade's account channels alone, once")
+	})
+	t.Run("returns an account subscription without an asset", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.MyAccountChannel, Authenticated: true}}
+		subs, err := ex.generateUserSubscriptions(t.Context())
+		require.NoError(t, err, "generateUserSubscriptions must not error without an asset")
+		assert.Equal(t, subscription.List{testGenerateSubscription(subscription.MyAccountChannel, wsChannelUser, asset.Empty, nil, true)}, subs, "generateUserSubscriptions should return an account subscription without an asset")
+	})
+	t.Run("reports a subscription it cannot generate", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, testUnsupportedSubscription())
+		subs, err := ex.generateUserSubscriptions(t.Context())
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateUserSubscriptions should report a subscription that cannot be generated")
+		assert.Empty(t, subs, "generateUserSubscriptions should return no subscriptions beside an error")
+	})
 }
 
 func TestGenerateSubscriptions(t *testing.T) {
@@ -3376,12 +4452,34 @@ func TestGenerateSubscriptions(t *testing.T) {
 	})
 }
 
-func TestSubscriptionTemplateFunctions(t *testing.T) {
+func TestGetSubscriptionTemplate(t *testing.T) {
+	t.Parallel()
+	tmpl, err := new(Exchange).GetSubscriptionTemplate(nil)
+	require.NoError(t, err, "GetSubscriptionTemplate must not error")
+	require.NotNil(t, tmpl, "GetSubscriptionTemplate must return a template")
+
+	ex := newWebsocketTestExchange(t)
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	xrpPerpetual := currency.NewPairWithDelimiter("XRP", "PERPETUAL", currency.DashDelimiter)
+	expanded, err := subscription.List{
+		{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{testCoinPerpetual, xrpPerpetual}},
+		{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Pairs: currency.Pairs{testFuturesPair}, Authenticated: true},
+		{Enabled: true, Asset: asset.CoinMarginedFutures, Channel: ChannelDerivativesUserPortfolio, Pairs: currency.Pairs{testCoinPerpetual, xrpPerpetual}, Authenticated: true},
+	}.ExpandTemplates(ex)
+	require.NoError(t, err, "expanding subscriptions with the template must not error")
+	assert.ElementsMatch(t, subscription.List{
+		testGenerateSubscription(subscription.TickerChannel, "ticker.BTC-PERPETUAL.100ms", asset.CoinMarginedFutures, currency.Pairs{testCoinPerpetual}, false),
+		testGenerateSubscription(subscription.TickerChannel, "ticker.XRP-PERPETUAL.100ms", asset.CoinMarginedFutures, currency.Pairs{xrpPerpetual}, false),
+		testGenerateSubscription(subscription.MyAccountChannel, wsChannelUser, asset.Futures, currency.Pairs{testFuturesPair}, true),
+		testGenerateSubscription(ChannelDerivativesUserPortfolio, "user.portfolio.any", asset.CoinMarginedFutures, currency.Pairs{testCoinPerpetual, xrpPerpetual}, true),
+	}, expanded, "the template should qualify a channel taking pairs for each pair, and any other once")
+}
+
+func TestSubscriptionPerPair(t *testing.T) { //nolint:tparallel // the cases share the subscriptions in order
 	t.Parallel()
 	tickerSub := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.All}
 	user := &subscription.Subscription{Channel: subscription.MyAccountChannel, Asset: asset.All, Authenticated: true}
 	platform := &subscription.Subscription{Channel: ChannelDerivativesPlatformState, Asset: asset.All}
-	// The cases share tickerSub, user and platform in order, so each also checks that a call keeps nothing from the last
 	for _, tc := range []struct {
 		name string
 		s    *subscription.Subscription
@@ -3394,21 +4492,52 @@ func TestSubscriptionTemplateFunctions(t *testing.T) {
 		{"account on spot", user, asset.Spot, false},
 		{"account on coin margined futures", user, asset.CoinMarginedFutures, false},
 		{"platform state on coin margined futures", platform, asset.CoinMarginedFutures, false},
+		{"account without authentication on spot", &subscription.Subscription{Channel: subscription.MyAccountChannel, Asset: asset.All}, asset.Spot, false},
+		{"status for all assets on spot", &subscription.Subscription{Channel: ChannelStatus, Asset: asset.All}, asset.Spot, true},
+		{"quotes for all assets on coin margined futures", &subscription.Subscription{Channel: ChannelDerivativesQuote, Asset: asset.All}, asset.CoinMarginedFutures, true},
+		{"quotes for all assets on spot", &subscription.Subscription{Channel: ChannelDerivativesQuote, Asset: asset.All}, asset.Spot, false},
+		{"books for all assets on coin margined futures", &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.All}, asset.CoinMarginedFutures, true},
+		{"orders for all assets on coin margined futures", &subscription.Subscription{Channel: subscription.MyOrdersChannel, Asset: asset.All, Authenticated: true}, asset.CoinMarginedFutures, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equalf(t, tc.exp, subscriptionPerPair(tc.s, tc.a), "subscriptionPerPair should report %s on %s correctly", tc.s.Channel, tc.a)
 		})
 	}
+}
 
-	qualified, err := qualifyPairChannel(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.FiveMin}, asset.Spot, currency.NewBTCUSD())
-	require.NoError(t, err, "qualifyPairChannel must not error for five minute candles")
-	assert.Equal(t, wsChannelCandles, qualified, "qualifyPairChannel should name the Advanced Trade channel")
-	_, err = qualifyPairChannel(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin}, asset.Spot, currency.NewBTCUSD())
-	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "qualifyPairChannel should error for candles other than five minutes")
-	qualified, err = qualifyPairChannel(&subscription.Subscription{Channel: subscription.TickerChannel}, asset.USDCMarginedFutures, testUSDCPerpetual)
-	require.NoError(t, err, "qualifyPairChannel must not error for a gateway ticker")
-	assert.Equal(t, "ticker.BTC_USDC-PERPETUAL.100ms", qualified, "qualifyPairChannel should name the gateway channel for the instrument")
+func TestQualifyPairChannel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		s    *subscription.Subscription
+		a    asset.Item
+		pair currency.Pair
+		exp  string
+		err  error
+	}{
+		{name: "five minute candles", s: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.FiveMin}, a: asset.Spot, pair: currency.NewBTCUSD(), exp: wsChannelCandles},
+		{name: "candles without an interval", s: &subscription.Subscription{Channel: subscription.CandlesChannel}, a: asset.Spot, pair: currency.NewBTCUSD(), exp: wsChannelCandles},
+		{name: "one minute candles", s: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin}, a: asset.Spot, pair: currency.NewBTCUSD(), err: kline.ErrUnsupportedInterval},
+		{name: "one hour candles", s: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneHour}, a: asset.Spot, pair: currency.NewBTCUSD(), err: kline.ErrUnsupportedInterval},
+		{name: "trades on futures", s: &subscription.Subscription{Channel: subscription.AllTradesChannel}, a: asset.Futures, pair: testFuturesPair, exp: wsChannelMarketTrades},
+		// Only the gateway's tickers take an interval
+		{name: "a ticker for all assets with an interval on spot", s: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.All, Interval: kline.HundredMilliseconds}, a: asset.Spot, pair: currency.NewBTCUSD(), exp: wsChannelTicker},
+		{name: "a ticker on USDC margined futures", s: &subscription.Subscription{Channel: subscription.TickerChannel}, a: asset.USDCMarginedFutures, pair: testUSDCPerpetual, exp: "ticker.BTC_USDC-PERPETUAL.100ms"},
+		{name: "a ticker on coin margined futures", s: &subscription.Subscription{Channel: subscription.TickerChannel}, a: asset.CoinMarginedFutures, pair: testCoinPerpetual, exp: "ticker.BTC-PERPETUAL.100ms"},
+		{name: "a channel the gateway does not stream", s: &subscription.Subscription{Channel: ChannelStatus}, a: asset.USDCMarginedFutures, pair: testUSDCPerpetual, err: subscription.ErrNotSupported},
+		{name: "a book of a depth the gateway does not stream", s: &subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 5}, a: asset.CoinMarginedFutures, pair: testCoinPerpetual, err: subscription.ErrInvalidLevel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			qualified, err := qualifyPairChannel(tc.s, tc.a, tc.pair)
+			require.ErrorIsf(t, err, tc.err, "qualifyPairChannel must refuse only a channel, interval or depth its venue does not stream, given %s on %s", tc.s.Channel, tc.a)
+			assert.Equalf(t, tc.exp, qualified, "qualifyPairChannel should name the venue's channel for %s on %s, or none with an error", tc.s.Channel, tc.a)
+		})
+	}
+}
 
+func TestQualifyChannel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		s    *subscription.Subscription
@@ -3418,11 +4547,15 @@ func TestSubscriptionTemplateFunctions(t *testing.T) {
 	}{
 		{name: "heartbeat", s: &subscription.Subscription{Channel: subscription.HeartbeatChannel}, a: asset.Empty},
 		{name: "account without an asset", s: &subscription.Subscription{Channel: subscription.MyAccountChannel, Authenticated: true}, a: asset.Empty, exp: wsChannelUser},
+		{name: "account without an asset or authentication", s: &subscription.Subscription{Channel: subscription.MyAccountChannel}, a: asset.Empty, exp: wsChannelUser},
+		{name: "balances without an asset", s: &subscription.Subscription{Channel: ChannelFuturesBalanceSummary, Authenticated: true}, a: asset.Empty, exp: ChannelFuturesBalanceSummary},
 		{name: "status without an asset", s: &subscription.Subscription{Channel: ChannelStatus}, a: asset.Empty, err: errChannelNeedsPairs},
 		{name: "platform state without an asset", s: &subscription.Subscription{Channel: ChannelDerivativesPlatformState}, a: asset.Empty, exp: ChannelDerivativesPlatformState},
 		{name: "unknown channel", s: &subscription.Subscription{Channel: "nonsense"}, a: asset.Empty, err: subscription.ErrNotSupported},
 		{name: "status for all assets on USDC margined futures", s: &subscription.Subscription{Channel: ChannelStatus, Asset: asset.All}, a: asset.USDCMarginedFutures},
 		{name: "status on USDC margined futures", s: &subscription.Subscription{Channel: ChannelStatus, Asset: asset.USDCMarginedFutures}, a: asset.USDCMarginedFutures, err: subscription.ErrNotSupported},
+		{name: "user portfolio on coin margined futures without authentication", s: &subscription.Subscription{Channel: ChannelDerivativesUserPortfolio, Asset: asset.CoinMarginedFutures}, a: asset.CoinMarginedFutures, err: errDerivativesChannelNeedsAuth},
+		{name: "user portfolio for all assets on coin margined futures without authentication", s: &subscription.Subscription{Channel: ChannelDerivativesUserPortfolio, Asset: asset.All}, a: asset.CoinMarginedFutures, err: errDerivativesChannelNeedsAuth},
 		{name: "user portfolio on coin margined futures", s: &subscription.Subscription{Channel: ChannelDerivativesUserPortfolio, Asset: asset.CoinMarginedFutures, Authenticated: true}, a: asset.CoinMarginedFutures, exp: "user.portfolio.any"},
 		{name: "derivatives book for all assets on spot", s: &subscription.Subscription{Channel: ChannelDerivativesBook, Asset: asset.All}, a: asset.Spot},
 		{name: "derivatives book on spot", s: &subscription.Subscription{Channel: ChannelDerivativesBook, Asset: asset.Spot}, a: asset.Spot, err: subscription.ErrNotSupported},
@@ -3433,16 +4566,26 @@ func TestSubscriptionTemplateFunctions(t *testing.T) {
 			qualified, err := qualifyChannel(tc.s, tc.a)
 			if tc.err != nil {
 				assert.ErrorIsf(t, err, tc.err, "qualifyChannel should error for %s on %s", tc.s.Channel, tc.a)
+				assert.Emptyf(t, qualified, "qualifyChannel should return no channel with an error for %s on %s", tc.s.Channel, tc.a)
 				return
 			}
 			require.NoErrorf(t, err, "qualifyChannel must not error for %s on %s", tc.s.Channel, tc.a)
 			assert.Equalf(t, tc.exp, qualified, "qualifyChannel should qualify %s on %s", tc.s.Channel, tc.a)
 		})
 	}
+}
 
-	tmpl, err := new(Exchange).GetSubscriptionTemplate(nil)
-	require.NoError(t, err, "GetSubscriptionTemplate must not error")
-	assert.NotNil(t, tmpl, "GetSubscriptionTemplate should return a template")
+func TestUnstreamedChannel(t *testing.T) {
+	t.Parallel()
+	unstreamed := errors.New("not streamed")
+	for a, exp := range map[asset.Item]error{asset.All: nil, asset.Spot: unstreamed, asset.Empty: unstreamed} {
+		t.Run(subtestName(a.String()), func(t *testing.T) {
+			t.Parallel()
+			channel, err := unstreamedChannel(&subscription.Subscription{Asset: a}, unstreamed)
+			assert.ErrorIs(t, err, exp, "unstreamedChannel should return the error it is given for any subscription but one to all assets")
+			assert.Empty(t, channel, "unstreamedChannel should return no channel")
+		})
+	}
 }
 
 func TestIsDerivativesAsset(t *testing.T) {
@@ -3658,6 +4801,55 @@ func connectAdvancedTradeTestExchange(t *testing.T, venue *advancedTradeVenue, s
 	return ex, err
 }
 
+func TestWebsocketConnect(t *testing.T) {
+	t.Parallel()
+	t.Run("connects to Advanced Trade", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		if mockTests {
+			conn.SetURL("ws" + strings.TrimPrefix(serveAdvancedTradeVenue(t, new(advancedTradeVenue)).URL, "http"))
+		}
+		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must not error")
+		assert.True(t, isConnected(conn), "wsConnect should connect the connection")
+		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
+	})
+	t.Run("waits on the connection limit and forgets closed connections", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		limit, admitted := newCountingRateLimit()
+		ex.rateLimits[websocketConnectEPL] = limit
+		open := &stateConnection{connected: true}
+		ex.wsConnections.get(open)
+		ex.wsConnections.get(new(stateConnection))
+		conn := new(dialConnection)
+		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must not error")
+		assert.Equal(t, 1, admitted(), "wsConnect should wait on the connection limit once")
+		assert.Equal(t, 1, conn.dials, "wsConnect should dial the connection once")
+		assert.Len(t, ex.wsConnections.states, 1, "wsConnect should forget the state of closed connections")
+		assert.Contains(t, ex.wsConnections.states, websocket.Connection(open), "wsConnect should keep the state of an open connection")
+	})
+	t.Run("does not dial past the connection limit", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		limit, _ := newCountingRateLimit()
+		ex.rateLimits[websocketConnectEPL] = limit
+		drainRateLimit(t, limit)
+		conn := new(dialConnection)
+		assert.ErrorIs(t, ex.wsConnect(request.WithDelayNotAllowed(t.Context()), conn), request.ErrDelayNotAllowed, "wsConnect should return the connection limit's refusal")
+		assert.Zero(t, conn.dials, "wsConnect should not dial a connection the limit refuses")
+	})
+	t.Run("returns a failed dial's error", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.wsConnections.get(new(stateConnection))
+		refused := &dialConnection{dialErr: errors.New("refused")}
+		assert.ErrorIs(t, ex.wsConnect(t.Context(), refused), refused.dialErr, "wsConnect should return the dial's error")
+		assert.Empty(t, ex.wsConnections.states, "wsConnect should forget the state of closed connections whether or not it connects")
+	})
+}
+
 func TestWebsocketSubscribe(t *testing.T) {
 	t.Parallel()
 	venue := new(advancedTradeVenue)
@@ -3687,15 +4879,12 @@ func TestWebsocketSubscribe(t *testing.T) {
 	assert.Empty(t, users[0].ProductIDs, "the user channel should be subscribed for all products")
 	verifyTestJWT(t, users[0].JWT)
 
-	// Each connection's first request is its heartbeats
-	var marketDataFirst, userFirst bool
-	for i, r := range requests {
-		if r.Channel == wsChannelHeartbeats && i == 0 {
-			marketDataFirst = r.JWT == ""
-			userFirst = r.JWT != ""
-		}
+	// Only the user connection's requests carry a JWT
+	for connection, authenticated := range map[string]bool{websocketMarketDataConnection: false, websocketUserConnection: true} {
+		first := slices.IndexFunc(requests, func(r WebsocketWireRequest) bool { return (r.JWT != "") == authenticated })
+		require.NotEqualf(t, -1, first, "the %s connection must send requests", connection)
+		assert.Equalf(t, wsChannelHeartbeats, requests[first].Channel, "the %s connection should subscribe to its heartbeats before its channels", connection)
 	}
-	assert.True(t, marketDataFirst || userFirst, "a connection should subscribe to its heartbeats before its channels")
 
 	var bookSubs subscription.List
 	for _, s := range ex.Websocket.GetSubscriptions() {
@@ -3759,6 +4948,237 @@ func TestWebsocketSubscribe(t *testing.T) {
 		assert.Len(t, books[0].ProductIDs, 1, "the level2 request should name the alias's product once")
 		assert.Len(t, ex.Websocket.GetSubscriptions(), websocketMaxSubscriptionsPerConnection, "every subscription should be recorded")
 	})
+
+	t.Run("holds the connection's request lock for each request", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := new(payloadConnection)
+		checkRequestLocks(t, ex, conn)
+		subs := subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}}}
+		err := ex.wsSubscribe(t.Context(), conn, subs)
+		assert.Equal(t, []string{wsChannelHeartbeats, wsChannelTicker}, conn.channels(), "wsSubscribe should request its heartbeats and then the channel")
+		assertRefusals(t, err, wsChannelHeartbeats, subscription.TickerChannel)
+	})
+}
+
+func TestWebsocketUnsubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("unsubscribes from Advanced Trade", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		if mockTests {
+			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(serveAdvancedTradeVenue(t, new(advancedTradeVenue)).URL, "http")), "SetAllConnectionURLs must not error")
+		}
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSD()}}}
+		t.Cleanup(func() { stopWebsocketTestExchange(t, ex) })
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must subscribe to the ticker")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		subs := ex.Websocket.GetSubscriptions()
+		require.Len(t, subs, 1, "the ticker must be subscribed")
+		require.NoError(t, ex.wsUnsubscribe(t.Context(), conn, subs), "wsUnsubscribe must not error")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "wsUnsubscribe should remove the subscription")
+	})
+	t.Run("sends one request for each channel and goes on past a refused one", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel},
+		})
+		require.NoError(t, err, "Connect must subscribe to the mock venue")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		var tickers, books subscription.List
+		for _, s := range ex.Websocket.GetSubscriptions() {
+			if s.QualifiedChannel == wsChannelTicker {
+				tickers = append(tickers, s)
+			} else {
+				books = append(books, s)
+			}
+		}
+		require.Len(t, tickers, 2, "both tickers must be subscribed")
+		require.Len(t, books, 2, "both books must be subscribed")
+		subscribed := len(venue.allRequests())
+		venue.mu.Lock()
+		venue.refuseOnce = map[string]string{wsChannelTicker: "temporary failure"}
+		venue.mu.Unlock()
+		// The channels are mixed, so one request for each must gather its products
+		unknown := &subscription.Subscription{Channel: "nonsense", QualifiedChannel: "nonsense"}
+		err = ex.wsUnsubscribe(t.Context(), conn, subscription.List{tickers[0], books[0], unknown, tickers[1], books[1]})
+		assert.ErrorIs(t, err, errWebsocketRequestRefused, "wsUnsubscribe should report a refused request")
+		assert.ErrorIs(t, err, errWebsocketChannelUnknown, "wsUnsubscribe should report a channel Advanced Trade does not stream beside a refused request")
+		requests := venue.allRequests()[subscribed:]
+		require.Len(t, requests, 2, "wsUnsubscribe must send one request for each channel")
+		for i, channel := range []string{wsChannelTicker, wsChannelLevel2} {
+			assert.Equalf(t, wsRequestUnsubscribe, requests[i].Type, "wsUnsubscribe should unsubscribe from the %s channel", channel)
+			assert.Equal(t, channel, requests[i].Channel, "wsUnsubscribe should request the channels in the order given")
+			assert.ElementsMatchf(t, []string{"BTC-USD", "ETH-USD"}, requests[i].ProductIDs, "wsUnsubscribe should name every product of the %s channel", channel)
+		}
+		assert.ElementsMatch(t, tickers, ex.Websocket.GetSubscriptions(), "wsUnsubscribe should remove the subscriptions confirmed and keep those refused")
+	})
+	t.Run("holds the connection's request lock for each request", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := new(payloadConnection)
+		checkRequestLocks(t, ex, conn)
+		subs := subscription.List{
+			{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}},
+			{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelLevel2, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}},
+		}
+		err := ex.wsUnsubscribe(t.Context(), conn, subs)
+		assert.Equal(t, []string{wsChannelTicker, wsChannelLevel2}, conn.channels(), "wsUnsubscribe should send one request for each channel, in the order given")
+		assertRefusals(t, err, subscription.TickerChannel, subscription.OrderbookChannel)
+	})
+}
+
+func TestWebsocketHandleChannel(t *testing.T) {
+	t.Parallel()
+	const tickers = `[{"type":"update","tickers":[{"product_id":"BTC-USD","price":"82376.78"}]}]`
+	for channel, tc := range map[string]struct {
+		events string
+		exp    any
+	}{
+		wsChannelTicker:              {tickers, []ticker.Price{}},
+		ChannelTickerBatch:           {tickers, []ticker.Price{}},
+		wsChannelCandles:             {`[{"type":"update","candles":[{"product_id":"BTC-USD","start":"1792330500","open":"1","high":"2","low":"1","close":"2","volume":"3"}]}]`, []kline.Item{}},
+		wsChannelMarketTrades:        {`[{"type":"update","trades":[{"product_id":"BTC-USD","trade_id":"1","price":"1","size":"1","time":"2026-10-19T01:25:16Z","side":"SELL"}]}]`, []trade.Data{}},
+		wsChannelLevel2Data:          {`[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"2026-10-19T01:25:16Z","price_level":"1","new_quantity":"1"},{"side":"offer","event_time":"2026-10-19T01:25:16Z","price_level":"2","new_quantity":"1"}]}]`, new(orderbook.Depth)},
+		ChannelStatus:                {`[{"type":"snapshot","products":[{"product_type":"SPOT","id":"BTC-USD"}]}]`, []WebsocketProductStatus{}},
+		wsChannelUser:                {`[{"type":"update","orders":[{"order_id":"1","order_side":"SELL","order_type":"MARKET","status":"FILLED","product_id":"BTC-USD","product_type":"SPOT","time_in_force":"IMMEDIATE_OR_CANCEL"}]}]`, []order.Detail{}},
+		ChannelFuturesBalanceSummary: {`[{"type":"snapshot","fcm_balance_summary":{}}]`, new(WebsocketFuturesBalanceSummary)},
+		"nonsense":                   {`[]`, websocket.UnhandledMessageWarning{}},
+	} {
+		t.Run(subtestName(channel), func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			envelope := &WebsocketEnvelope{Channel: channel, Timestamp: time.Now(), Events: json.RawMessage(tc.events)}
+			message := []byte(`{"channel":"` + channel + `","events":` + tc.events + `}`)
+			require.NoErrorf(t, ex.wsHandleChannel(t.Context(), new(stateConnection), envelope, message), "wsHandleChannel must not error for %s", channel)
+			got := relayed[any](ex)
+			require.Lenf(t, got, 1, "wsHandleChannel must relay the %s message once", channel)
+			assert.IsTypef(t, tc.exp, got[0], "wsHandleChannel should pass the %s message to its channel's handler", channel)
+			if warning, ok := got[0].(websocket.UnhandledMessageWarning); ok {
+				assert.Equal(t, ex.Name+websocket.UnhandledMessage+string(message), warning.Message, "wsHandleChannel should relay an unknown channel's message whole")
+			}
+			fillDataHandler(t, ex)
+			assert.ErrorContainsf(t, ex.wsHandleChannel(t.Context(), new(stateConnection), envelope, message), "channel buffer is full", "wsHandleChannel should return the %s handler's error", channel)
+		})
+	}
+	const unknownTicker = `[{"tickers":[{"product_id":"NOPE-USD","price":"1"}]}]`
+	for channel, tc := range map[string]struct {
+		events string
+		err    error
+	}{
+		wsChannelTicker:              {unknownTicker, errWebsocketUnknownProduct},
+		ChannelTickerBatch:           {unknownTicker, errWebsocketUnknownProduct},
+		wsChannelCandles:             {`[{"candles":[{"product_id":"NOPE-USD","start":"1792330500"}]}]`, errWebsocketUnknownProduct},
+		wsChannelMarketTrades:        {`[{"trades":[{"product_id":"NOPE-USD","trade_id":"1","price":"1","size":"1","side":"SELL"}]}]`, errWebsocketUnknownProduct},
+		wsChannelLevel2Data:          {`[{"type":"snapshot","product_id":"NOPE-USD"}]`, errWebsocketUnknownProduct},
+		wsChannelUser:                {`[{"type":"update","orders":[{"order_id":"1","status":"FILLED","product_type":"UNKNOWN_PRODUCT_TYPE"}]}]`, errUnknownProductType},
+		ChannelFuturesBalanceSummary: {`[{"fcm_balance_summary":{"futures_buying_power":"NaN"}}]`, types.ErrNonFiniteNumber},
+	} {
+		t.Run("returns the cause of a "+channel+" message it cannot read", func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			envelope := &WebsocketEnvelope{Channel: channel, Timestamp: time.Now(), Events: json.RawMessage(tc.events)}
+			assert.ErrorIsf(t, ex.wsHandleChannel(t.Context(), new(stateConnection), envelope, nil), tc.err, "wsHandleChannel should return the %s handler's error whole", channel)
+			assert.Emptyf(t, relayed[any](ex), "wsHandleChannel should relay nothing of a %s message it cannot read", channel)
+		})
+	}
+	t.Run("passes a confirmation to the request awaiting it", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		envelope, confirmation := &WebsocketEnvelope{Channel: wsChannelSubscriptions}, []byte(`{"channel":"subscriptions"}`)
+		require.NoError(t, ex.wsHandleChannel(t.Context(), conn, envelope, confirmation), "wsHandleChannel must accept a confirmation no request awaits")
+		awaited, err := conn.MatchReturnResponses(t.Context(), wsChannelSubscriptions, 1)
+		require.NoError(t, err, "MatchReturnResponses must not error")
+		require.NoError(t, ex.wsHandleChannel(t.Context(), conn, envelope, confirmation), "wsHandleChannel must accept a confirmation a request awaits")
+		select {
+		case matched := <-awaited:
+			require.NoError(t, matched.Err, "the request must receive its confirmation")
+			assert.Equal(t, [][]byte{confirmation}, matched.Responses, "wsHandleChannel should pass the confirmation on whole")
+		case <-time.After(30 * time.Second):
+			require.FailNow(t, "the request must receive its confirmation")
+		}
+		assert.Empty(t, relayed[any](ex), "wsHandleChannel should relay no confirmation")
+	})
+	t.Run("relays an open order whose size is known", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.orderSizes.set("a", 1, 0)
+		require.NoError(t, ex.wsHandleChannel(t.Context(), new(stateConnection), userOrderEnvelope("a", OrderTypeLimit, OrderStatusOpen, "0", "1"), nil), "wsHandleChannel must not error for an open order")
+		got := relayed[[]order.Detail](ex)
+		require.Len(t, got, 1, "wsHandleChannel must relay the user channel's message once")
+		require.Len(t, got[0], 1, "wsHandleChannel must relay the order")
+		assert.Equal(t, order.Open, got[0][0].Status, "wsHandleChannel should relay the order as reported")
+	})
+	t.Run("ignores an update to a book its connection awaits a snapshot of", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		// The manager's own connection awaits nothing, so an update handled as its would be refused
+		ex.Websocket.Conn, err = ex.Websocket.CreateTestConnection(websocketUserConnection)
+		require.NoError(t, err, "CreateTestConnection must not error for another connection")
+		book := testBookSubscription(currency.NewBTCUSD())
+		require.NoError(t, conn.Subscriptions().Add(book), "Add must not error")
+		require.Len(t, ex.wsConnections.get(conn).claimResubscription(subscription.List{book}), 1, "claimResubscription must claim the book")
+		envelope := &WebsocketEnvelope{
+			Channel:   wsChannelLevel2Data,
+			Timestamp: time.Now(),
+			Events:    json.RawMessage(`[{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","price_level":"1","new_quantity":"1"}]}]`),
+		}
+		assert.NoError(t, ex.wsHandleChannel(t.Context(), conn, envelope, nil), "wsHandleChannel should give the level2 handler the connection the message came on")
+	})
+	t.Run("ignores a heartbeat", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsHandleChannel(t.Context(), new(stateConnection), &WebsocketEnvelope{Channel: wsChannelHeartbeats}, nil), "wsHandleChannel must not error for a heartbeat")
+		assert.Empty(t, relayed[any](ex), "wsHandleChannel should relay no heartbeat")
+	})
+}
+
+// rawMessage is a message sent on a connection as it is, with its limit and type
+type rawMessage struct {
+	epl         request.EndpointLimit
+	messageType int
+	message     []byte
+}
+
+// rawMessageConnection is a connection keeping the raw messages it sends, returning err for each
+type rawMessageConnection struct {
+	websocket.Connection
+	err      error
+	messages []rawMessage
+}
+
+func (c *rawMessageConnection) SendRawMessage(_ context.Context, epl request.EndpointLimit, messageType int, message []byte) error {
+	c.messages = append(c.messages, rawMessage{epl: epl, messageType: messageType, message: message})
+	return c.err
+}
+
+func TestWebsocketCloseForReconnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		epl    request.EndpointLimit
+		reason string
+		err    error
+	}{
+		{name: "a frame an Advanced Trade connection sends", epl: websocketMessageEPL, reason: "request unanswered"},
+		{name: "a frame a gateway connection sends", epl: derivativesNonMatchingEPL, reason: "session expired"},
+		{name: "a frame the connection cannot send", epl: websocketMessageEPL, reason: "resubscription failed", err: errors.New("refused")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &rawMessageConnection{err: tc.err}
+			newWebsocketTestExchange(t).wsCloseForReconnection(t.Context(), conn, tc.epl, tc.reason)
+			assert.Equal(t, []rawMessage{{epl: tc.epl, messageType: gws.CloseMessage, message: gws.FormatCloseMessage(gws.CloseNormalClosure, tc.reason)}}, conn.messages, "wsCloseForReconnection should send one close frame on the connection's limit, giving its reason")
+		})
+	}
 }
 
 func TestWebsocketRequestTimeoutReconnects(t *testing.T) { //nolint:tparallel // the cases read the one live ex in order
@@ -3767,13 +5187,10 @@ func TestWebsocketRequestTimeoutReconnects(t *testing.T) { //nolint:tparallel //
 	venue := &advancedTradeVenue{delayOnce: map[string]time.Duration{wsChannelLevel2: 3 * time.Second}}
 	server := serveAdvancedTradeVenue(t, venue)
 	ex := newWebsocketTestExchange(t)
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
-	var exchCfg config.Exchange
-	require.NoError(t, json.Unmarshal(raw, &exchCfg), "the test configuration must decode")
+	exchCfg := newTestExchangeConfig(t)
 	exchCfg.WebsocketResponseMaxLimit = time.Second
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.setupWebsocket(&exchCfg), "setupWebsocket must not error")
+	require.NoError(t, ex.setupWebsocket(exchCfg), "setupWebsocket must not error")
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 	for _, a := range []asset.Item{asset.Futures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
@@ -3783,7 +5200,7 @@ func TestWebsocketRequestTimeoutReconnects(t *testing.T) { //nolint:tparallel //
 		{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel},
 		{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel},
 	}
-	err = ex.Websocket.Connect(t.Context())
+	err := ex.Websocket.Connect(t.Context())
 	t.Cleanup(func() { stopWebsocketTestExchange(t, ex) })
 	assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "Connect should report the request that timed out")
 	// The connection is closed, then dialled and subscribed again

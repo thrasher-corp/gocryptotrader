@@ -505,11 +505,16 @@ func setDefaults(exchange []byte, defaults []defaultSubscription, keep []json.Ra
 	return exchange, nil
 }
 
-// shortInterval returns an interval as the config saves it, such as 5m
+// shortInterval returns a default's interval as the config saves it, such as 5m
 func shortInterval(d time.Duration) string {
 	s := d.String()
-	s = strings.TrimSuffix(s, "0s")
-	return strings.TrimSuffix(s, "0m")
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // matchDefaults reports whether each default is resolved to by a different saved subscription holding only the fields

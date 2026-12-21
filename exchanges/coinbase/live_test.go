@@ -85,9 +85,10 @@ type derivativesVenue struct{}
 
 // derivativesVenueRequest stands in for a request the mock records
 type derivativesVenueRequest struct {
-	JSONRPC string
-	Method  string
-	Params  []byte
+	Connection string
+	JSONRPC    string
+	Method     string
+	Params     []byte
 }
 
 // requestsFor returns nothing, as nothing records the requests sent live

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -181,6 +182,77 @@ func TestUpdateTradablePairs(t *testing.T) {
 				testUpdateTradablePairsGatewayOutage(t, name, gateway)
 			})
 		}
+	})
+}
+
+func TestSetup(t *testing.T) {
+	t.Parallel()
+	newExchange := func(t *testing.T) (*Exchange, *config.Exchange) {
+		t.Helper()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store
+		ex.Accounts = accounts.MustNewAccounts(ex)
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Shutdown(), "Shutdown should not error")
+		})
+		return ex, newTestExchangeConfig(t)
+	}
+	requireConnections := func(t *testing.T, ex *Exchange) {
+		t.Helper()
+		for _, filter := range []string{websocketMarketDataConnection, websocketUserConnection, derivativesStreamsConnection, derivativesPrivateConnection} {
+			_, err := ex.Websocket.CreateTestConnection(filter)
+			require.NoErrorf(t, err, "Setup must set the websocket's %s connection up", filter)
+		}
+	}
+	t.Run("sets the exchange and its websocket up", func(t *testing.T) {
+		t.Parallel()
+		ex, exchCfg := newExchange(t)
+		ex.SetEnabled(false)
+		require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+		assert.True(t, ex.IsEnabled(), "Setup should enable the exchange")
+		assert.True(t, ex.Websocket.IsInitialised(), "Setup should set the websocket up")
+		assert.True(t, ex.Websocket.IsEnabled(), "Setup should enable the websocket")
+		requireConnections(t, ex)
+		assert.ErrorContains(t, ex.Setup(newTestExchangeConfig(t)), "websocket already initialised", "Setup should return the error of a websocket it cannot set up")
+	})
+	t.Run("sets a disabled websocket up without enabling it", func(t *testing.T) {
+		t.Parallel()
+		ex, exchCfg := newExchange(t)
+		exchCfg.Features.Enabled.Websocket = false
+		require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+		assert.True(t, ex.IsEnabled(), "Setup should enable the exchange")
+		assert.True(t, ex.Websocket.IsInitialised(), "Setup should set a disabled websocket up, so it can be enabled later")
+		assert.False(t, ex.Websocket.IsEnabled(), "Setup should leave the websocket disabled")
+		requireConnections(t, ex)
+	})
+	t.Run("sets the websocket up without automatic pair updates", func(t *testing.T) {
+		t.Parallel()
+		ex, exchCfg := newExchange(t)
+		exchCfg.Features.Enabled.AutoPairUpdates = false
+		require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+		assert.True(t, ex.Websocket.IsInitialised(), "Setup should set the websocket up without automatic pair updates")
+		assert.True(t, ex.Websocket.IsEnabled(), "Setup should enable the websocket without automatic pair updates")
+		requireConnections(t, ex)
+	})
+	t.Run("disables an exchange its configuration disables", func(t *testing.T) {
+		t.Parallel()
+		ex, exchCfg := newExchange(t)
+		exchCfg.Enabled, exchCfg.ConnectionMonitorDelay = false, 0
+		require.NoError(t, ex.Setup(exchCfg), "Setup must not error for a disabled exchange")
+		assert.Equal(t, config.DefaultConnectionMonitorDelay, exchCfg.ConnectionMonitorDelay, "Setup should give a disabled exchange's configuration the defaults it lacks")
+		assert.False(t, ex.IsEnabled(), "Setup should disable the exchange")
+		assert.False(t, ex.Websocket.IsInitialised(), "Setup should not set a disabled exchange's websocket up")
+	})
+	t.Run("rejects an invalid proxy address", func(t *testing.T) {
+		t.Parallel()
+		ex, exchCfg := newExchange(t)
+		exchCfg.ProxyAddress = string(rune(0x7f))
+		assert.ErrorIs(t, ex.Setup(exchCfg), exchange.ErrSettingProxyAddress, "Setup should reject an invalid proxy address")
+	})
+	t.Run("rejects a missing configuration", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorContains(t, new(Exchange).Setup(nil), "exchange config is nil", "Setup should reject a missing configuration")
 	})
 }
 

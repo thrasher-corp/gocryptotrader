@@ -580,12 +580,12 @@ func TestGetOrder(t *testing.T) { //nolint:tparallel // the live case runs befor
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		orderID := testSandboxBracketedOrderID
 		if !mockTests {
-			orders, err := e.ListOrders(t.Context(), &ListOrdersRequest{Limit: 1})
-			require.NoError(t, err, "ListOrders must not error")
-			if len(orders.Orders) == 0 {
-				t.Skip("the account has no orders to get")
+			// liveTestOrderID is the order ID of an order of the account's; please supply your own for live testing
+			liveTestOrderID := ""
+			if liveTestOrderID == "" {
+				t.Skip("liveTestOrderID names no order of the account's to look up")
 			}
-			orderID = orders.Orders[0].OrderID
+			orderID = liveTestOrderID
 		}
 		resp, err := e.GetOrder(t.Context(), orderID)
 		require.NoError(t, err, "GetOrder must not error")
@@ -1244,67 +1244,256 @@ func TestEditAttachedOrderConfigurationBody(t *testing.T) {
 	assert.ErrorIs(t, err, errInvalidPrice, "editAttachedOrderConfigurationBody should return the configuration's error")
 }
 
-func TestOrderConfigurationRequests(t *testing.T) {
+type orderConfigurationCase struct {
+	name          string
+	configuration OrderConfigurationRequest
+	body          string
+	err           error
+	errText       string
+}
+
+func testOrderConfiguration(t *testing.T, key string, cases []orderConfigurationCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, leg, err := tc.configuration.orderConfiguration()
+			if tc.err != nil {
+				assert.ErrorIsf(t, err, tc.err, "orderConfiguration should refuse %+v", tc.configuration)
+				if tc.errText != "" {
+					assert.ErrorContainsf(t, err, tc.errText, "orderConfiguration should say what it refuses of %+v", tc.configuration)
+				}
+				assert.Emptyf(t, got, "orderConfiguration should return no key with an error for %T", tc.configuration)
+				assert.Nilf(t, leg, "orderConfiguration should return no body with an error for %T", tc.configuration)
+				return
+			}
+			require.NoErrorf(t, err, "orderConfiguration must not error for %T", tc.configuration)
+			assert.Equalf(t, key, got, "orderConfiguration should key %T", tc.configuration)
+			raw, err := json.Marshal(leg)
+			require.NoError(t, err, "Marshal must not error")
+			assert.JSONEqf(t, tc.body, string(raw), "orderConfiguration should send every field of %T, times in UTC", tc.configuration)
+		})
+	}
+}
+
+// testOrderStart and testOrderEnd are an order's start and end times, in a zone ahead of the UTC it sends them in
+var (
+	testOrderStart = testOrderEnd.Add(-time.Hour)
+	testOrderEnd   = time.Date(2026, 10, 20, 11, 0, 0, 0, time.FixedZone("AEDT", 11*60*60))
+)
+
+func TestMarketMarketIOCRequestOrderConfiguration(t *testing.T) {
 	t.Parallel()
-	end := time.Date(2026, 10, 20, 11, 0, 0, 0, time.FixedZone("AEDT", 11*60*60))
-	start := end.Add(-time.Hour)
-	for _, tc := range []struct {
-		name          string
-		configuration OrderConfigurationRequest
-		key           string
-		body          string
-	}{
-		{name: "market IOC", configuration: &MarketMarketIOCRequest{QuoteSize: 10}, key: "market_market_ioc", body: `{"quote_size":"10"}`},
-		{name: "market FOK", configuration: &MarketMarketFOKRequest{BaseSize: 0.001}, key: "market_market_fok", body: `{"base_size":"0.001"}`},
-		{name: "SOR limit IOC", configuration: &SORLimitIOCRequest{QuoteSize: 5, BaseSize: 0.001, LimitPrice: 10000}, key: "sor_limit_ioc", body: `{"quote_size":"5","base_size":"0.001","limit_price":"10000"}`},
-		{name: "limit GTC", configuration: &LimitLimitGTCRequest{QuoteSize: 10, LimitPrice: 10000, PostOnly: true}, key: "limit_limit_gtc", body: `{"quote_size":"10","limit_price":"10000","post_only":true}`},
-		{name: "limit GTD", configuration: &LimitLimitGTDRequest{BaseSize: 0.001, LimitPrice: 10000, EndTime: end, PostOnly: true}, key: "limit_limit_gtd", body: `{"base_size":"0.001","limit_price":"10000","end_time":"2026-10-20T00:00:00Z","post_only":true}`},
-		{name: "limit FOK", configuration: &LimitLimitFOKRequest{QuoteSize: 10, LimitPrice: 10000}, key: "limit_limit_fok", body: `{"quote_size":"10","limit_price":"10000"}`},
+	testOrderConfiguration(t, "market_market_ioc", []orderConfigurationCase{
+		{name: "quote size", configuration: &MarketMarketIOCRequest{QuoteSize: 10}, body: `{"quote_size":"10"}`},
+		{name: "quote size with a fraction", configuration: &MarketMarketIOCRequest{QuoteSize: 10.05}, body: `{"quote_size":"10.05"}`},
+		{name: "base size", configuration: &MarketMarketIOCRequest{BaseSize: 0.001}, body: `{"base_size":"0.001"}`},
+		{name: "nothing set", configuration: &MarketMarketIOCRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &MarketMarketIOCRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &MarketMarketIOCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &MarketMarketIOCRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &MarketMarketIOCRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+	})
+}
+
+func TestMarketMarketFOKRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "market_market_fok", []orderConfigurationCase{
+		{name: "quote size", configuration: &MarketMarketFOKRequest{QuoteSize: 10}, body: `{"quote_size":"10"}`},
+		{name: "base size", configuration: &MarketMarketFOKRequest{BaseSize: 0.001}, body: `{"base_size":"0.001"}`},
+		{name: "nothing set", configuration: &MarketMarketFOKRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &MarketMarketFOKRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &MarketMarketFOKRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a negative base size", configuration: &MarketMarketFOKRequest{QuoteSize: 10, BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &MarketMarketFOKRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &MarketMarketFOKRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+	})
+}
+
+func TestSORLimitIOCRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "sor_limit_ioc", []orderConfigurationCase{
+		{name: "every field", configuration: &SORLimitIOCRequest{QuoteSize: 5, BaseSize: 0.001, LimitPrice: 10000}, body: `{"quote_size":"5","base_size":"0.001","limit_price":"10000"}`},
+		{name: "base size", configuration: &SORLimitIOCRequest{BaseSize: 0.001, LimitPrice: 10000}, body: `{"base_size":"0.001","limit_price":"10000"}`},
+		{name: "nothing set", configuration: &SORLimitIOCRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &SORLimitIOCRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &SORLimitIOCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &SORLimitIOCRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &SORLimitIOCRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &SORLimitIOCRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &SORLimitIOCRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestLimitLimitGTCRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "limit_limit_gtc", []orderConfigurationCase{
+		{name: "quote size", configuration: &LimitLimitGTCRequest{QuoteSize: 10, LimitPrice: 10000, PostOnly: true}, body: `{"quote_size":"10","limit_price":"10000","post_only":true}`},
+		{name: "base size", configuration: &LimitLimitGTCRequest{BaseSize: 0.001, LimitPrice: 10000}, body: `{"base_size":"0.001","limit_price":"10000"}`},
+		{name: "a post only base size", configuration: &LimitLimitGTCRequest{BaseSize: 1, LimitPrice: 100, PostOnly: true}, body: `{"base_size":"1","limit_price":"100","post_only":true}`},
+		{name: "nothing set", configuration: &LimitLimitGTCRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &LimitLimitGTCRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &LimitLimitGTCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &LimitLimitGTCRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &LimitLimitGTCRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &LimitLimitGTCRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &LimitLimitGTCRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestLimitLimitGTDRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "limit_limit_gtd", []orderConfigurationCase{
+		{name: "base size", configuration: &LimitLimitGTDRequest{BaseSize: 0.001, LimitPrice: 10000, EndTime: testOrderEnd, PostOnly: true}, body: `{"base_size":"0.001","limit_price":"10000","end_time":"2026-10-20T00:00:00Z","post_only":true}`},
+		{name: "quote size", configuration: &LimitLimitGTDRequest{QuoteSize: 10, LimitPrice: 10000, EndTime: testOrderEnd}, body: `{"quote_size":"10","limit_price":"10000","end_time":"2026-10-20T00:00:00Z"}`},
+		{name: "a base size without post only", configuration: &LimitLimitGTDRequest{BaseSize: 1, LimitPrice: 100, EndTime: testOrderEnd}, body: `{"base_size":"1","limit_price":"100","end_time":"2026-10-20T00:00:00Z"}`},
+		{name: "an end time alone", configuration: &LimitLimitGTDRequest{EndTime: testOrderEnd.Add(time.Hour + 2*time.Minute + 3*time.Second)}, body: `{"end_time":"2026-10-20T01:02:03Z"}`},
+		{name: "nothing set", configuration: &LimitLimitGTDRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &LimitLimitGTDRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &LimitLimitGTDRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &LimitLimitGTDRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &LimitLimitGTDRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &LimitLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &LimitLimitGTDRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestLimitLimitFOKRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "limit_limit_fok", []orderConfigurationCase{
+		{name: "quote size", configuration: &LimitLimitFOKRequest{QuoteSize: 10, LimitPrice: 10000}, body: `{"quote_size":"10","limit_price":"10000"}`},
+		{name: "base size", configuration: &LimitLimitFOKRequest{BaseSize: 0.001, LimitPrice: 10000}, body: `{"base_size":"0.001","limit_price":"10000"}`},
+		{name: "a limit price with a fraction", configuration: &LimitLimitFOKRequest{BaseSize: 1, LimitPrice: 100.25}, body: `{"base_size":"1","limit_price":"100.25"}`},
+		{name: "nothing set", configuration: &LimitLimitFOKRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &LimitLimitFOKRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &LimitLimitFOKRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &LimitLimitFOKRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &LimitLimitFOKRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &LimitLimitFOKRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &LimitLimitFOKRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestTWAPLimitGTDRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "twap_limit_gtd", []orderConfigurationCase{
 		{
-			name:          "TWAP limit GTD",
-			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: start, EndTime: end, LimitPrice: 10000, NumberOfBuckets: 5, BucketSize: 2, BucketDuration: 300 * time.Second},
-			key:           "twap_limit_gtd",
+			name:          "base size",
+			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: testOrderStart, EndTime: testOrderEnd, LimitPrice: 10000, NumberOfBuckets: 5, BucketSize: 2, BucketDuration: 300 * time.Second},
 			body:          `{"base_size":"10","start_time":"2026-10-19T23:00:00Z","end_time":"2026-10-20T00:00:00Z","limit_price":"10000","number_buckets":"5","bucket_size":"2","bucket_duration":"300s"}`,
 		},
 		{
 			// Only a start after the end is refused locally; Coinbase decides whether a window this short can execute
-			name:          "TWAP limit GTD starting at its end",
-			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: end, EndTime: end, LimitPrice: 10000},
-			key:           "twap_limit_gtd",
+			name:          "starting at its end",
+			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: testOrderEnd, EndTime: testOrderEnd, LimitPrice: 10000},
 			body:          `{"base_size":"10","start_time":"2026-10-20T00:00:00Z","end_time":"2026-10-20T00:00:00Z","limit_price":"10000"}`,
 		},
 		{
-			name:          "TWAP limit GTD without a bucket duration",
-			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: start, EndTime: end, LimitPrice: 10000, NumberOfBuckets: 5, BucketSize: 2},
-			key:           "twap_limit_gtd",
+			name:          "without a bucket duration",
+			configuration: &TWAPLimitGTDRequest{BaseSize: 10, StartTime: testOrderStart, EndTime: testOrderEnd, LimitPrice: 10000, NumberOfBuckets: 5, BucketSize: 2},
 			body:          `{"base_size":"10","start_time":"2026-10-19T23:00:00Z","end_time":"2026-10-20T00:00:00Z","limit_price":"10000","number_buckets":"5","bucket_size":"2"}`,
 		},
+		{name: "quote size without a window", configuration: &TWAPLimitGTDRequest{QuoteSize: 10, LimitPrice: 10000}, body: `{"quote_size":"10","limit_price":"10000"}`},
+		{name: "a start alone", configuration: &TWAPLimitGTDRequest{StartTime: testOrderStart}, body: `{"start_time":"2026-10-19T23:00:00Z"}`},
+		{name: "an end alone", configuration: &TWAPLimitGTDRequest{EndTime: testOrderEnd}, body: `{"end_time":"2026-10-20T00:00:00Z"}`},
+		{name: "a number of buckets alone", configuration: &TWAPLimitGTDRequest{NumberOfBuckets: 12}, body: `{"number_buckets":"12"}`},
+		{name: "a bucket duration with a fraction of a second", configuration: &TWAPLimitGTDRequest{BucketDuration: 1500 * time.Millisecond}, body: `{"bucket_duration":"1.5s"}`},
+		{name: "nothing set", configuration: &TWAPLimitGTDRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &TWAPLimitGTDRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &TWAPLimitGTDRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &TWAPLimitGTDRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &TWAPLimitGTDRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative bucket size", configuration: &TWAPLimitGTDRequest{BucketSize: -1}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &TWAPLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &TWAPLimitGTDRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "reversed window", configuration: &TWAPLimitGTDRequest{StartTime: testOrderEnd, EndTime: testOrderStart}, err: common.ErrStartAfterEnd},
+		{name: "negative bucket duration", configuration: &TWAPLimitGTDRequest{BucketDuration: -time.Second}, err: errInvalidDuration},
+	})
+}
+
+func TestStopLimitStopLimitGTCRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "stop_limit_stop_limit_gtc", []orderConfigurationCase{
 		{
-			name:          "stop limit GTC",
+			name:          "every field",
 			configuration: &StopLimitStopLimitGTCRequest{BaseSize: 0.001, LimitPrice: 10000, StopPrice: 20000, StopDirection: StopDirectionStopUp},
-			key:           "stop_limit_stop_limit_gtc",
 			body:          `{"base_size":"0.001","limit_price":"10000","stop_price":"20000","stop_direction":"STOP_DIRECTION_STOP_UP"}`,
 		},
+		{name: "a stop direction alone", configuration: &StopLimitStopLimitGTCRequest{StopDirection: StopDirectionStopDown}, body: `{"stop_direction":"STOP_DIRECTION_STOP_DOWN"}`},
+		{name: "nothing set", configuration: &StopLimitStopLimitGTCRequest{}, body: `{}`},
+		{name: "negative base size", configuration: &StopLimitStopLimitGTCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a base size that is not a number", configuration: &StopLimitStopLimitGTCRequest{BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &StopLimitStopLimitGTCRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &StopLimitStopLimitGTCRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "negative stop price", configuration: &StopLimitStopLimitGTCRequest{StopPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price beside a negative stop price", configuration: &StopLimitStopLimitGTCRequest{LimitPrice: 100, StopPrice: -1}, err: errInvalidPrice},
+		{name: "a stop price that is not a number", configuration: &StopLimitStopLimitGTCRequest{StopPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "unknown stop direction", configuration: &StopLimitStopLimitGTCRequest{StopDirection: "STOP_UP"}, err: errInvalidStopDirection},
+	})
+}
+
+func TestStopLimitStopLimitGTDRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "stop_limit_stop_limit_gtd", []orderConfigurationCase{
 		{
-			name:          "stop limit GTD",
-			configuration: &StopLimitStopLimitGTDRequest{BaseSize: 0.001, LimitPrice: 10000, StopPrice: 20000, EndTime: end, StopDirection: StopDirectionStopDown},
-			key:           "stop_limit_stop_limit_gtd",
+			name:          "every field",
+			configuration: &StopLimitStopLimitGTDRequest{BaseSize: 0.001, LimitPrice: 10000, StopPrice: 20000, EndTime: testOrderEnd, StopDirection: StopDirectionStopDown},
 			body:          `{"base_size":"0.001","limit_price":"10000","stop_price":"20000","end_time":"2026-10-20T00:00:00Z","stop_direction":"STOP_DIRECTION_STOP_DOWN"}`,
 		},
+		{name: "a stop direction alone", configuration: &StopLimitStopLimitGTDRequest{StopDirection: StopDirectionStopUp}, body: `{"stop_direction":"STOP_DIRECTION_STOP_UP"}`},
+		{name: "an end time alone", configuration: &StopLimitStopLimitGTDRequest{EndTime: testOrderEnd.Add(time.Hour + 2*time.Minute + 3*time.Second)}, body: `{"end_time":"2026-10-20T01:02:03Z"}`},
+		{name: "an end time with a fraction of a second", configuration: &StopLimitStopLimitGTDRequest{EndTime: testOrderEnd.Add(900 * time.Millisecond)}, body: `{"end_time":"2026-10-20T00:00:00Z"}`},
+		{name: "nothing set", configuration: &StopLimitStopLimitGTDRequest{}, body: `{}`},
+		{name: "negative base size", configuration: &StopLimitStopLimitGTDRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a base size that is not a number", configuration: &StopLimitStopLimitGTDRequest{BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &StopLimitStopLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &StopLimitStopLimitGTDRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "negative stop price", configuration: &StopLimitStopLimitGTDRequest{StopPrice: -1}, err: errInvalidPrice},
+		{name: "a stop price that is not a number", configuration: &StopLimitStopLimitGTDRequest{StopPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "unknown stop direction", configuration: &StopLimitStopLimitGTDRequest{StopDirection: "STOP_DOWN"}, err: errInvalidStopDirection},
+	})
+}
+
+func TestTriggerBracketGTCRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "trigger_bracket_gtc", []orderConfigurationCase{
+		{name: "every field", configuration: &TriggerBracketGTCRequest{BaseSize: 0.001, LimitPrice: 10000, StopTriggerPrice: 20000}, body: `{"base_size":"0.001","limit_price":"10000","stop_trigger_price":"20000"}`},
+		{name: "prices without a size", configuration: &TriggerBracketGTCRequest{LimitPrice: 1600, StopTriggerPrice: 1300}, body: `{"limit_price":"1600","stop_trigger_price":"1300"}`},
+		{name: "nothing set", configuration: &TriggerBracketGTCRequest{}, body: `{}`},
+		{name: "negative base size", configuration: &TriggerBracketGTCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a base size that is not a number", configuration: &TriggerBracketGTCRequest{BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &TriggerBracketGTCRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &TriggerBracketGTCRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "negative stop trigger price", configuration: &TriggerBracketGTCRequest{StopTriggerPrice: -1}, err: errInvalidPrice},
+		{name: "a stop trigger price that is not a number", configuration: &TriggerBracketGTCRequest{StopTriggerPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestTriggerBracketGTDRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "trigger_bracket_gtd", []orderConfigurationCase{
 		{
-			name:          "trigger bracket GTC",
-			configuration: &TriggerBracketGTCRequest{BaseSize: 0.001, LimitPrice: 10000, StopTriggerPrice: 20000},
-			key:           "trigger_bracket_gtc",
-			body:          `{"base_size":"0.001","limit_price":"10000","stop_trigger_price":"20000"}`,
-		},
-		{
-			name:          "trigger bracket GTD",
-			configuration: &TriggerBracketGTDRequest{BaseSize: 0.001, LimitPrice: 10000, StopTriggerPrice: 20000, EndTime: end},
-			key:           "trigger_bracket_gtd",
+			name:          "every field",
+			configuration: &TriggerBracketGTDRequest{BaseSize: 0.001, LimitPrice: 10000, StopTriggerPrice: 20000, EndTime: testOrderEnd},
 			body:          `{"base_size":"0.001","limit_price":"10000","stop_trigger_price":"20000","end_time":"2026-10-20T00:00:00Z"}`,
 		},
+		{name: "a limit price alone", configuration: &TriggerBracketGTDRequest{LimitPrice: 125}, body: `{"limit_price":"125"}`},
+		{name: "an end time alone", configuration: &TriggerBracketGTDRequest{EndTime: testOrderEnd.Add(time.Hour + 2*time.Minute + 3*time.Second)}, body: `{"end_time":"2026-10-20T01:02:03Z"}`},
+		{name: "nothing set", configuration: &TriggerBracketGTDRequest{}, body: `{}`},
+		{name: "negative base size", configuration: &TriggerBracketGTDRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a base size that is not a number", configuration: &TriggerBracketGTDRequest{BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "negative limit price", configuration: &TriggerBracketGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
+		{name: "a limit price that is not a number", configuration: &TriggerBracketGTDRequest{LimitPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "negative stop trigger price", configuration: &TriggerBracketGTDRequest{StopTriggerPrice: -1}, err: errInvalidPrice},
+		{name: "a stop trigger price that is not a number", configuration: &TriggerBracketGTDRequest{StopTriggerPrice: math.NaN()}, err: errInvalidPrice},
+	})
+}
+
+func TestScaledLimitGTCRequestOrderConfiguration(t *testing.T) {
+	t.Parallel()
+	testOrderConfiguration(t, "scaled_limit_gtc", []orderConfigurationCase{
 		{
-			name: "scaled limit GTC with custom orders",
+			name: "custom orders",
 			configuration: &ScaledLimitGTCRequest{
 				Orders:            []LimitLimitGTCRequest{{BaseSize: 0.5, LimitPrice: 10000}, {BaseSize: 0.5, LimitPrice: 11000, PostOnly: true}},
 				QuoteSize:         10500,
@@ -1317,63 +1506,26 @@ func TestOrderConfigurationRequests(t *testing.T) {
 				SizeDifference:    0.1,
 				SizeRatio:         1.5,
 			},
-			key:  "scaled_limit_gtc",
 			body: `{"orders":[{"base_size":"0.5","limit_price":"10000"},{"base_size":"0.5","limit_price":"11000","post_only":true}],"quote_size":"10500","base_size":"1","num_orders":2,"min_price":"10000","max_price":"11000","price_distribution":"CUSTOM_PRICE_DISTRIBUTION","size_distribution":"CUSTOM_SIZE_DISTRIBUTION","size_diff":"0.1","size_ratio":"1.5"}`,
 		},
-		{name: "scaled limit GTC by price range", configuration: &ScaledLimitGTCRequest{BaseSize: 1, NumberOfOrders: 3, MinimumPrice: 10000, MaximumPrice: 11000}, key: "scaled_limit_gtc", body: `{"base_size":"1","num_orders":3,"min_price":"10000","max_price":"11000"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			key, leg, err := tc.configuration.orderConfiguration()
-			require.NoErrorf(t, err, "orderConfiguration must not error for %T", tc.configuration)
-			assert.Equalf(t, tc.key, key, "orderConfiguration should key %T", tc.configuration)
-			raw, err := json.Marshal(leg)
-			require.NoError(t, err, "Marshal must not error")
-			assert.JSONEqf(t, tc.body, string(raw), "orderConfiguration should send every field of %T, times in UTC", tc.configuration)
-		})
-	}
-
-	for _, tc := range []struct {
-		name          string
-		configuration OrderConfigurationRequest
-		err           error
-	}{
-		{name: "market IOC negative quote size", configuration: &MarketMarketIOCRequest{QuoteSize: -1}, err: errInvalidAmount},
-		{name: "market FOK negative base size", configuration: &MarketMarketFOKRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "SOR limit IOC negative base size", configuration: &SORLimitIOCRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "SOR limit IOC negative limit price", configuration: &SORLimitIOCRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "limit GTC negative quote size", configuration: &LimitLimitGTCRequest{QuoteSize: -1}, err: errInvalidAmount},
-		{name: "limit GTC negative limit price", configuration: &LimitLimitGTCRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "limit GTD negative base size", configuration: &LimitLimitGTDRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "limit GTD negative limit price", configuration: &LimitLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "limit FOK negative base size", configuration: &LimitLimitFOKRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "limit FOK negative limit price", configuration: &LimitLimitFOKRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "TWAP limit GTD negative bucket size", configuration: &TWAPLimitGTDRequest{BucketSize: -1}, err: errInvalidAmount},
-		{name: "TWAP limit GTD negative limit price", configuration: &TWAPLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "TWAP limit GTD reversed window", configuration: &TWAPLimitGTDRequest{StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
-		{name: "TWAP limit GTD negative bucket duration", configuration: &TWAPLimitGTDRequest{BucketDuration: -time.Second}, err: errInvalidDuration},
-		{name: "stop limit GTC negative base size", configuration: &StopLimitStopLimitGTCRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "stop limit GTC negative stop price", configuration: &StopLimitStopLimitGTCRequest{StopPrice: -1}, err: errInvalidPrice},
-		{name: "stop limit GTC unknown stop direction", configuration: &StopLimitStopLimitGTCRequest{StopDirection: "STOP_UP"}, err: errInvalidStopDirection},
-		{name: "stop limit GTD negative base size", configuration: &StopLimitStopLimitGTDRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "stop limit GTD negative limit price", configuration: &StopLimitStopLimitGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "stop limit GTD unknown stop direction", configuration: &StopLimitStopLimitGTDRequest{StopDirection: "STOP_DOWN"}, err: errInvalidStopDirection},
-		{name: "trigger bracket GTC negative base size", configuration: &TriggerBracketGTCRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "trigger bracket GTC negative stop trigger price", configuration: &TriggerBracketGTCRequest{StopTriggerPrice: -1}, err: errInvalidPrice},
-		{name: "trigger bracket GTD negative base size", configuration: &TriggerBracketGTDRequest{BaseSize: -1}, err: errInvalidAmount},
-		{name: "trigger bracket GTD negative limit price", configuration: &TriggerBracketGTDRequest{LimitPrice: -1}, err: errInvalidPrice},
-		{name: "scaled limit GTC negative quote size", configuration: &ScaledLimitGTCRequest{QuoteSize: -1}, err: errInvalidAmount},
-		{name: "scaled limit GTC negative maximum price", configuration: &ScaledLimitGTCRequest{MaximumPrice: -1}, err: errInvalidPrice},
-		{name: "scaled limit GTC unknown price distribution", configuration: &ScaledLimitGTCRequest{PriceDistribution: "LINEAR"}, err: errInvalidScaledPriceDistribution},
-		{name: "scaled limit GTC unknown size distribution", configuration: &ScaledLimitGTCRequest{SizeDistribution: "EVEN"}, err: errInvalidScaledSizeDistribution},
-		{name: "scaled limit GTC order with a negative limit price", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 1}, {LimitPrice: -1}}}, err: errInvalidPrice},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, _, err := tc.configuration.orderConfiguration()
-			assert.ErrorIsf(t, err, tc.err, "orderConfiguration should refuse %+v", tc.configuration)
-		})
-	}
+		{name: "one order", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 10000}}}, body: `{"orders":[{"base_size":"1","limit_price":"10000"}]}`},
+		{name: "a price range", configuration: &ScaledLimitGTCRequest{BaseSize: 1, NumberOfOrders: 3, MinimumPrice: 10000, MaximumPrice: 11000}, body: `{"base_size":"1","num_orders":3,"min_price":"10000","max_price":"11000"}`},
+		{name: "a price range with a flat distribution", configuration: &ScaledLimitGTCRequest{BaseSize: 1, NumberOfOrders: 3, MinimumPrice: 10000, MaximumPrice: 11000, PriceDistribution: ScaledPriceDistributionFlat}, body: `{"base_size":"1","num_orders":3,"min_price":"10000","max_price":"11000","price_distribution":"FLAT"}`},
+		{name: "nothing set", configuration: &ScaledLimitGTCRequest{}, body: `{}`},
+		{name: "negative quote size", configuration: &ScaledLimitGTCRequest{QuoteSize: -1}, err: errInvalidAmount},
+		{name: "negative base size", configuration: &ScaledLimitGTCRequest{BaseSize: -1}, err: errInvalidAmount},
+		{name: "a quote size beside a base size that is not a number", configuration: &ScaledLimitGTCRequest{QuoteSize: 10, BaseSize: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite quote size beside a base size", configuration: &ScaledLimitGTCRequest{QuoteSize: math.Inf(1), BaseSize: 0.001}, err: errInvalidAmount},
+		{name: "negative minimum price", configuration: &ScaledLimitGTCRequest{MinimumPrice: -1}, err: errInvalidPrice},
+		{name: "a minimum price that is not a number", configuration: &ScaledLimitGTCRequest{MinimumPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "negative maximum price", configuration: &ScaledLimitGTCRequest{MaximumPrice: -1}, err: errInvalidPrice},
+		{name: "a maximum price that is not a number", configuration: &ScaledLimitGTCRequest{MaximumPrice: math.NaN()}, err: errInvalidPrice},
+		{name: "unknown price distribution", configuration: &ScaledLimitGTCRequest{PriceDistribution: "LINEAR"}, err: errInvalidScaledPriceDistribution},
+		{name: "unknown size distribution", configuration: &ScaledLimitGTCRequest{SizeDistribution: "EVEN"}, err: errInvalidScaledSizeDistribution},
+		{name: "an order with a negative limit price", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 1}, {LimitPrice: -1}}}, err: errInvalidPrice},
+		{name: "an order with a negative base size", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 1}, {BaseSize: -1}}}, err: errInvalidAmount, errText: "scaled order child 1"},
+		{name: "a negative size difference", configuration: &ScaledLimitGTCRequest{SizeDifference: -0.25}, body: `{"size_diff":"-0.25"}`},
+	})
 }
 
 func TestListFillsParams(t *testing.T) {

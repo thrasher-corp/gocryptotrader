@@ -205,20 +205,26 @@ type DerivativesOrderResponse struct {
 	UserID     uint64 `json:"user_id"`
 }
 
-// DerivativesSettlement is a settlement, delivery or bankruptcy event
+// DerivativesSettlement is a settlement, delivery or bankruptcy event, or an exercise, which Deribit's reference lists
+// for an account. In the public last settlements its funding and profit and loss are in the base currency, and its
+// profit and loss totals every position holder's. Coinbase's specification of the gateway says the same of an account's
+// settlement history, where Deribit's reference gives the account's own position, funding and ProfitLoss, the last two
+// in the instrument's settlement currency
 type DerivativesSettlement struct {
-	// Type is settlement, delivery or bankruptcy
+	// Type is settlement, delivery or bankruptcy; Deribit's reference also lists exercise for an account's events
 	Type           string     `json:"type"`
 	Timestamp      types.Time `json:"timestamp"`
 	InstrumentName string     `json:"instrument_name"`
-	// Funding is in the base currency, and only perpetual settlements carry it
+	// Funding is only set for perpetual settlements
 	Funding    float64 `json:"funding"`
 	Funded     float64 `json:"funded"`
 	IndexPrice float64 `json:"index_price"`
 	MarkPrice  float64 `json:"mark_price"`
+	// Position is in the quote currency; by Deribit's reference an account's is in contracts for options, and negative
+	// when short
 	Position   float64 `json:"position"`
-	// ProfitLoss and SessionProfitLoss aggregate every position holder's profit and loss, in the base currency
-	ProfitLoss        float64 `json:"profit_loss"`
+	ProfitLoss float64 `json:"profit_loss"`
+	// SessionProfitLoss is platform wide, in an account's settlement history too
 	SessionProfitLoss float64 `json:"session_profit_loss"`
 	SessionBankruptcy float64 `json:"session_bankruptcy"`
 	SessionTax        float64 `json:"session_tax"`

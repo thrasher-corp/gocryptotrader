@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -456,13 +457,26 @@ func newUnauthenticatedDerivativesWebsocketTestExchange(t *testing.T) (*Exchange
 func connectDerivativesWebsocketTestExchange(t *testing.T, authenticated bool, limits request.RateLimitDefinitions) (*Exchange, *derivativesVenue) {
 	t.Helper()
 	venue := new(derivativesVenue)
-	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, venue.answer))
+	// Each connection dials a path of its own, which tells the mock whose requests it receives
+	connections := map[exchange.URL]string{
+		exchange.WebsocketFutures:        derivativesStreamsConnection,
+		exchange.WebsocketFuturesPrivate: derivativesPrivateConnection,
+	}
+	mux := http.NewServeMux()
+	for ep, connection := range connections {
+		mux.HandleFunc("/"+ep.String(), mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, conn *gws.Conn) error {
+			return venue.answer(connection, msg, conn)
+		}))
+	}
+	server := httptest.NewTestServer(t, mux)
 	// The exchange dials with its own dialer, which reaches a listener but not the in-memory network
 	server.Start()
 	ex := newTestExchange(t)
 	maps.Copy(ex.rateLimits, limits)
+	for ep := range connections {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), "ws"+strings.TrimPrefix(server.URL, "http")+"/"+ep.String()), "SetRunningURL must not error for %s", ep)
+	}
 	require.NoError(t, setupDerivativesWebsocket(ex), "setupDerivativesWebsocket must not error")
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{}
 	ex.Websocket.SetSubscriptionsNotRequired()
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
@@ -502,6 +516,9 @@ func (v *derivativesVenue) override(method string, body json.RawMessage) {
 
 // derivativesVenueRequest is a JSON-RPC request the mock received
 type derivativesVenueRequest struct {
+	// Connection is the message filter of the connection the request came on
+	Connection string `json:"-"`
+
 	JSONRPC string          `json:"jsonrpc"`
 	ID      uint64          `json:"id"`
 	Method  string          `json:"method"`
@@ -534,11 +551,12 @@ func (v *derivativesVenue) testRequests() []derivativesVenueRequest {
 // logout, well above the 23 the busiest test exchange's mock receives in a run of the package
 const derivativesVenueRequestLimit = 100
 
-// answer replies to a request as the gateway does; a request without a recorded response is answered with an error,
-// so it fails at once, and reported. A pager that stops advancing asks forever, so past derivativesVenueRequestLimit a
-// request other than a logout is refused the same way, failing the test rather than hanging it
-func (v *derivativesVenue) answer(_ testing.TB, msg []byte, conn *gws.Conn) error {
-	var req derivativesVenueRequest
+// answer replies to a request on one of the gateway's connections as the gateway does; a request without a recorded
+// response is answered with an error, so it fails at once, and reported. A pager that stops advancing asks forever, so
+// past derivativesVenueRequestLimit a request other than a logout is refused the same way, failing the test rather than
+// hanging it
+func (v *derivativesVenue) answer(connection string, msg []byte, conn *gws.Conn) error {
+	req := derivativesVenueRequest{Connection: connection}
 	if err := json.Unmarshal(msg, &req); err != nil {
 		return fmt.Errorf("%w: %s: %w", errDerivativesVenueRequest, msg, err)
 	}
@@ -738,7 +756,7 @@ func TestDerivativesVenueAnswer(t *testing.T) {
 			handled := make(chan error, 2*derivativesVenueRequestLimit)
 			accepted <- handled
 			mockws.WsMockUpgrader(t, w, r, func(_ testing.TB, msg []byte, conn *gws.Conn) error {
-				handled <- venue.answer(t, msg, conn)
+				handled <- venue.answer(derivativesPrivateConnection, msg, conn)
 				return nil
 			})
 		}))

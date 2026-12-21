@@ -537,7 +537,7 @@ func (s *derivativesWebsocketSessions) authenticated(conn websocket.Connection, 
 	return s.lastAuth
 }
 
-// superseded reports whether a connection authenticated again since an authentication
+// superseded reports whether a connection authenticated again since an authentication, or has since been forgotten
 func (s *derivativesWebsocketSessions) superseded(conn websocket.Connection, authentication uint64) bool {
 	s.m.Lock()
 	defer s.m.Unlock()
@@ -545,7 +545,7 @@ func (s *derivativesWebsocketSessions) superseded(conn websocket.Connection, aut
 }
 
 // clearUnlessSuperseded forgets a connection's API key after its renewal failed, unless a later authentication
-// succeeded meanwhile, and reports whether it did
+// succeeded or the connection was forgotten meanwhile, and reports whether it did
 func (s *derivativesWebsocketSessions) clearUnlessSuperseded(conn websocket.Connection, authentication uint64) bool {
 	s.m.Lock()
 	defer s.m.Unlock()

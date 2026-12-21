@@ -527,8 +527,9 @@ func (g GlobalDerivativesAPI) getOrderStateByLabel(ctx context.Context, overWebs
 }
 
 // GetSettlementHistoryByCurrency returns a page of the settlement, delivery and bankruptcy events that affected the
-// account in a currency; the profit and loss fields are platform wide aggregates, not the account's. An isolated
-// margin subaccount's perpetual settlements need its SubaccountID
+// account in a currency, and by Deribit's reference the exercise events. That reference calls an event's ProfitLoss the
+// account's own, where Coinbase's specification of the gateway calls it a platform wide total; both call its
+// SessionProfitLoss platform wide. An isolated margin subaccount's perpetual settlements need its SubaccountID
 func (g GlobalDerivativesAPI) GetSettlementHistoryByCurrency(ctx context.Context, req *DerivativesSettlementHistoryByCurrencyRequest) (*DerivativesSettlementsResponse, error) {
 	return g.getSettlementHistoryByCurrency(ctx, false, req)
 }
@@ -557,7 +558,9 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByCurrency(ctx context.Context
 }
 
 // GetSettlementHistoryByInstrument returns a page of the settlement, delivery and bankruptcy events that affected the
-// account in an instrument; the profit and loss fields are platform wide aggregates, not the account's
+// account in an instrument, and by Deribit's reference the exercise events. That reference calls an event's ProfitLoss
+// the account's own, where Coinbase's specification of the gateway calls it a platform wide total; both call its
+// SessionProfitLoss platform wide
 func (g GlobalDerivativesAPI) GetSettlementHistoryByInstrument(ctx context.Context, req *DerivativesSettlementHistoryByInstrumentRequest) (*DerivativesSettlementsResponse, error) {
 	return g.getSettlementHistoryByInstrument(ctx, false, req)
 }

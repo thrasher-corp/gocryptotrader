@@ -21,10 +21,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -205,6 +207,12 @@ func skipPrivateDerivativesWhileRecording(t *testing.T, ex *Exchange) {
 	if ex.HTTPRecording {
 		t.Skip("a recording sends none of the gateway's private requests")
 	}
+}
+
+func TestGlobalDerivatives(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	assert.Same(t, ex, ex.GlobalDerivatives().e, "GlobalDerivatives should return methods calling the gateway through the exchange")
 }
 
 func TestGlobalDerivativesAuthenticate(t *testing.T) {
@@ -886,17 +894,93 @@ func TestGlobalDerivativesSendRequest(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v2/public/test":
 			assert.Empty(t, r.Header.Get("Authorization"), "sendRequest should not send an access token for a public method")
-			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"ok"}`)
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"public"}`)
 		case "/api/v2/private/enable_cancel_on_disconnect":
 			assert.Equal(t, "Bearer "+testDerivativesAccessToken, r.Header.Get("Authorization"), "sendRequest should send the access token for a private method")
-			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"not ok"}`)
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"private"}`)
 		}
 	}))
-	assert.NoError(t, ex.GlobalDerivatives().sendOKRequest(t.Context(), false, "public/test", nil), "sendOKRequest should accept an ok result")
+	for method, exp := range map[string]string{"public/test": "public", "private/enable_cancel_on_disconnect": "private"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var result string
+			require.NoError(t, ex.GlobalDerivatives().sendRequest(t.Context(), false, derivativesNonMatchingEPL, method, nil, &result), "sendRequest must not error")
+			assert.Equal(t, exp, result, "sendRequest should decode the method's result")
+		})
+	}
+	var result string
+	err := newTestExchange(t).GlobalDerivatives().sendRequest(t.Context(), true, derivativesNonMatchingEPL, "public/test", nil, &result)
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "sendRequest should send over the websocket when asked")
+
+	for _, method := range []string{"public/set_heartbeat", "private/enable_cancel_on_disconnect"} {
+		t.Run("sends the params of "+method, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newDerivativesTradingRequestsServer(t, `{"jsonrpc":"2.0","result":"ok"}`)
+			var result string
+			require.NoError(t, ex.GlobalDerivatives().sendRequest(t.Context(), false, derivativesNonMatchingEPL, method, &DerivativesHeartbeatWireRequest{Interval: 15}, &result), "sendRequest must not error")
+			got := sent()
+			require.Len(t, got, 1, "sendRequest must send one request")
+			assert.JSONEq(t, `{"interval":15}`, string(got[0].Params), "sendRequest should send the params it is given")
+		})
+	}
+
+	t.Run("returns a public method's result", func(t *testing.T) {
+		t.Parallel()
+		var resp *DerivativesTestConnectionResponse
+		require.NoError(t, e.GlobalDerivatives().sendRequest(t.Context(), false, derivativesNonMatchingEPL, "public/test", nil, &resp), "sendRequest must not error")
+		assert.NotEmpty(t, resp.Version, "sendRequest should decode the gateway's API version")
+	})
+}
+
+func TestGlobalDerivativesSendOKRequest(t *testing.T) {
+	t.Parallel()
+	limits, admitted := newCountingDerivativesRateLimits()
+	ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, r *http.Request) {
+		req, ok := readJSONRPC(t, r)
+		if !ok {
+			return
+		}
+		assertDerivativesHTTPRequest(t, r, req)
+		switch req.Method {
+		case "public/test":
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"ok"}`)
+		case "public/set_heartbeat":
+			assert.JSONEq(t, `{"interval":15}`, string(req.Params), "sendOKRequest should send the params")
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"ok"}`)
+		default:
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"not ok"}`)
+		}
+	})
+	params := &DerivativesHeartbeatWireRequest{Interval: derivativesHeartbeatInterval.Seconds()}
+	assert.NoError(t, ex.GlobalDerivatives().sendOKRequest(t.Context(), false, "public/set_heartbeat", params), "sendOKRequest should accept an ok result")
+	assert.Equal(t, [3]int{1, 0, 0}, admitted(), "sendOKRequest should wait on the non-matching limit alone")
+	assert.NoError(t, ex.GlobalDerivatives().sendOKRequest(t.Context(), false, "public/test", nil), "sendOKRequest should accept an ok result of a method sent no params")
 	err := ex.GlobalDerivatives().sendOKRequest(t.Context(), false, "private/enable_cancel_on_disconnect", nil)
 	assert.ErrorIs(t, err, errDerivativesUnexpectedResult, "sendOKRequest should refuse any other result")
+	assert.ErrorContains(t, err, `private/enable_cancel_on_disconnect returned "not ok"`, "sendOKRequest should name the method and the result it refuses")
+	err = newUnavailableServerExchange(t).GlobalDerivatives().sendOKRequest(t.Context(), false, "public/set_heartbeat", params)
+	assert.ErrorIs(t, err, request.ErrBadStatus, "sendOKRequest should return the request failure")
 	err = newTestExchange(t).GlobalDerivatives().sendOKRequest(t.Context(), true, "private/enable_cancel_on_disconnect", nil)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "sendOKRequest should send over the websocket when asked")
+
+	for name, result := range map[string]string{"a result in another case": "OK", "an empty result": ""} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":"`+result+`"}`)
+			}))
+			assert.ErrorIs(t, ex.GlobalDerivatives().sendOKRequest(t.Context(), false, "public/set_heartbeat", params), errDerivativesUnexpectedResult, "sendOKRequest should accept the documented result alone")
+		})
+	}
+	t.Run("sends over a connected websocket", func(t *testing.T) {
+		t.Parallel()
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		// Every gateway connection asks for this interval once connected, so one the live tests share keeps its setting
+		require.NoError(t, ex.GlobalDerivatives().sendOKRequest(t.Context(), true, "public/set_heartbeat", params), "sendOKRequest must not error over the websocket")
+		if mockTests {
+			assert.Eventually(t, func() bool { return len(venue.requestsFor("public/set_heartbeat")) == 3 }, 30*time.Second, time.Millisecond, "sendOKRequest should send one request beside the one each of the two connections sends")
+		}
+	})
 }
 
 func TestDerivativesRetry(t *testing.T) {
@@ -1132,7 +1216,78 @@ func TestDerivativesQueryParams(t *testing.T) {
 	})
 }
 
-func TestDerivativesAccessToken(t *testing.T) {
+func TestDerivativesAccessTokenLockRenewal(t *testing.T) {
+	t.Parallel()
+	t.Run("waits for the renewal under way to finish", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var tokens derivativesAccessToken
+			release, err := tokens.lockRenewal(t.Context())
+			require.NoError(t, err, "lockRenewal must not error with no renewal under way")
+			locked := make(chan error, 1)
+			go func() {
+				releaseNext, err := tokens.lockRenewal(t.Context())
+				if err == nil {
+					defer releaseNext()
+				}
+				locked <- err
+			}()
+			synctest.Wait()
+			assert.Empty(t, locked, "lockRenewal should wait while another renewal is under way")
+			release()
+			synctest.Wait()
+			require.Len(t, locked, 1, "lockRenewal must stop waiting once the renewal under way is released")
+			assert.NoError(t, <-locked, "lockRenewal should not error once the renewal under way is released")
+		})
+	})
+	t.Run("stops waiting when the context ends", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var tokens derivativesAccessToken
+			release, err := tokens.lockRenewal(t.Context())
+			require.NoError(t, err, "lockRenewal must not error with no renewal under way")
+			defer release()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			releaseNext, err := tokens.lockRenewal(ctx)
+			assert.ErrorIs(t, err, context.DeadlineExceeded, "lockRenewal should return the context's error when it ends before the renewal under way does")
+			assert.Nil(t, releaseNext, "lockRenewal should return no release with an error")
+		})
+	})
+	t.Run("returns the context's error rather than its cause", func(t *testing.T) {
+		t.Parallel()
+		var tokens derivativesAccessToken
+		release, err := tokens.lockRenewal(t.Context())
+		require.NoError(t, err, "lockRenewal must not error with no renewal under way")
+		defer release()
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(errors.New("no longer needed"))
+		releaseNext, err := tokens.lockRenewal(ctx)
+		assert.ErrorIs(t, err, context.Canceled, "lockRenewal should return the context's error whatever cancelled it")
+		assert.Nil(t, releaseNext, "lockRenewal should return no release with an error")
+	})
+	t.Run("takes no renewal for a context that has ended", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var tokens derivativesAccessToken
+			ended, cancel := context.WithCancel(t.Context())
+			cancel()
+			// The renewal is free as well, and either is taken at random, so enough attempts meet both
+			for range 100 {
+				release, err := tokens.lockRenewal(ended)
+				require.ErrorIs(t, err, context.Canceled, "lockRenewal must refuse a context that has ended")
+				require.Nil(t, release, "lockRenewal must return no release with an error")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			release, err := tokens.lockRenewal(ctx)
+			require.NoError(t, err, "lockRenewal must leave the renewal free after refusing it")
+			release()
+		})
+	})
+}
+
+func TestDerivativesAccessTokenGet(t *testing.T) {
 	t.Parallel()
 	var tokens derivativesAccessToken
 	_, ok := tokens.get("key")
@@ -1143,16 +1298,71 @@ func TestDerivativesAccessToken(t *testing.T) {
 	assert.Equal(t, "token", token, "get should return the key's token")
 	_, ok = tokens.get("other")
 	assert.False(t, ok, "get should not return another key's token")
+	tokens.set("Key", "other token", time.Now().Add(time.Hour))
+	token, ok = tokens.get("Key")
+	assert.True(t, ok, "get should return the token of a key with capitals")
+	assert.Equal(t, "other token", token, "get should tell keys differing in case apart")
 	tokens.set("key", "expiring", time.Now().Add(derivativesTokenRefreshMargin/2))
-	_, ok = tokens.get("key")
+	token, ok = tokens.get("key")
 	assert.False(t, ok, "get should not return a token about to expire")
+	assert.Empty(t, token, "get should return nothing in place of a token about to expire")
 	tokens.set("key", "token", time.Now().Add(time.Hour))
+	token, ok = tokens.get("key")
+	assert.True(t, ok, "get should return the token that replaces one about to expire")
+	assert.Equal(t, "token", token, "get should return the token that replaces one about to expire")
+
+	t.Run("returns a token until the refresh margin before it expires", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var tokens derivativesAccessToken
+			tokens.set("key", "token", time.Now().Add(time.Hour))
+			time.Sleep(time.Hour - derivativesTokenRefreshMargin)
+			_, ok := tokens.get("key")
+			assert.True(t, ok, "get should return a token the refresh margin before it expires")
+			time.Sleep(time.Nanosecond)
+			_, ok = tokens.get("key")
+			assert.False(t, ok, "get should not return a token closer to expiring than the refresh margin")
+		})
+	})
+}
+
+func TestDerivativesAccessTokenSet(t *testing.T) {
+	t.Parallel()
+	var tokens derivativesAccessToken
+	expires := time.Now().Add(time.Hour)
+	tokens.set("key", "token", expires)
+	tokens.set("other", "other token", expires.Add(time.Hour))
+	exp := map[string]derivativesToken{"key": {token: "token", expires: expires}, "other": {token: "other token", expires: expires.Add(time.Hour)}}
+	assert.Equal(t, exp, tokens.tokens, "set should cache each key's token until it expires")
+	tokens.set("key", "renewed", expires.Add(time.Minute))
+	exp["key"] = derivativesToken{token: "renewed", expires: expires.Add(time.Minute)}
+	assert.Equal(t, exp, tokens.tokens, "set should replace the key's token alone")
+	tokens.set("key", "renewed", expires.Add(2*time.Minute))
+	exp["key"] = derivativesToken{token: "renewed", expires: expires.Add(2 * time.Minute)}
+	assert.Equal(t, exp, tokens.tokens, "set should cache a token issued again until its later expiry")
+	tokens.set("key", "shorter lived", expires.Add(-time.Minute))
+	exp["key"] = derivativesToken{token: "shorter lived", expires: expires.Add(-time.Minute)}
+	assert.Equal(t, exp, tokens.tokens, "set should replace a token with a later one that expires sooner")
+}
+
+func TestDerivativesAccessTokenClear(t *testing.T) {
+	t.Parallel()
+	var tokens derivativesAccessToken
+	assert.NotPanics(t, func() { tokens.clear("key", "token") }, "clear should do nothing before a token is cached")
+	tokens.set("key", "token", time.Now().Add(time.Hour))
+	tokens.set("other", "token", time.Now().Add(time.Hour))
 	tokens.clear("key", "older")
-	_, ok = tokens.get("key")
+	_, ok := tokens.get("key")
 	assert.True(t, ok, "clear should keep a token another request replaced")
 	tokens.clear("key", "token")
 	_, ok = tokens.get("key")
 	assert.False(t, ok, "clear should drop the given token")
+	assert.NotContains(t, tokens.tokens, "key", "clear should forget the key of the token it drops")
+	_, ok = tokens.get("other")
+	assert.True(t, ok, "clear should keep another key's token")
+	tokens.clear("other", "Token")
+	_, ok = tokens.get("other")
+	assert.True(t, ok, "clear should tell tokens differing in case apart")
 }
 
 func TestDerivativesErrorError(t *testing.T) {
@@ -1172,6 +1382,12 @@ func TestIsDerivativesPrivateMethod(t *testing.T) {
 	t.Parallel()
 	assert.True(t, isDerivativesPrivateMethod("private/buy"), "isDerivativesPrivateMethod should report a private method")
 	assert.False(t, isDerivativesPrivateMethod("public/ticker"), "isDerivativesPrivateMethod should not report a public method")
+}
+
+func TestWebsocketAPI(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	assert.Same(t, ex, ex.WebsocketAPI().e, "WebsocketAPI should return methods calling the gateway through the exchange")
 }
 
 func TestWebsocketAPISendRequest(t *testing.T) {
@@ -1202,6 +1418,69 @@ func TestWebsocketAPISendRequest(t *testing.T) {
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "SendRequest should refuse a private method on an unauthenticated connection")
 	err = newTestExchange(t).WebsocketAPI().SendRequest(t.Context(), derivativesNonMatchingEPL, "public/test", nil, &result)
 	assert.Error(t, err, "SendRequest should error without a connection")
+}
+
+func TestWebsocketAPIConnection(t *testing.T) {
+	t.Parallel()
+	t.Run("errors when the websocket is not connected", func(t *testing.T) {
+		t.Parallel()
+		conn, err := newTestExchange(t).WebsocketAPI().connection(t.Context(), "public/test")
+		assert.ErrorIs(t, err, websocket.ErrNotConnected, "connection should error when the websocket is not connected")
+		assert.Nil(t, conn, "connection should return no connection with an error")
+	})
+	t.Run("returns the private connection for a public method", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newDerivativesWebsocketTestExchange(t)
+		exp, err := ex.Websocket.GetConnection(derivativesPrivateConnection)
+		require.NoError(t, err, "GetConnection must return the gateway's private connection")
+		conn, err := ex.WebsocketAPI().connection(t.Context(), "public/test")
+		require.NoError(t, err, "connection must not error for a public method")
+		assert.Same(t, exp, conn, "connection should return the gateway's private connection")
+	})
+	t.Run("returns the private connection for a private method of its session's API key", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newDerivativesWebsocketTestExchange(t)
+		exp, err := ex.Websocket.GetConnection(derivativesPrivateConnection)
+		require.NoError(t, err, "GetConnection must return the gateway's private connection")
+		conn, err := ex.WebsocketAPI().connection(t.Context(), "private/get_positions")
+		require.NoError(t, err, "connection must not error for a private method of the session's API key")
+		assert.Same(t, exp, conn, "connection should return the gateway's private connection")
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		for name, key := range map[string]string{"another API key": "organizations/other/apiKeys/other", "its API key in another case": strings.ToUpper(creds.Key)} {
+			t.Run("refuses "+name, func(t *testing.T) {
+				t.Parallel()
+				refused, err := ex.WebsocketAPI().connection(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: key, Secret: "other"}), "private/get_positions")
+				assert.ErrorIs(t, err, errDerivativesWebsocketOtherAccount, "connection should refuse a private method of another API key")
+				assert.Nil(t, refused, "connection should return no connection for another API key")
+			})
+		}
+		conn, err = ex.WebsocketAPI().connection(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "unusable"), "private/get_positions")
+		assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "connection should refuse a private method without usable credentials")
+		assert.Nil(t, conn, "connection should return no connection without usable credentials")
+	})
+	t.Run("refuses a private method on an unauthenticated connection", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
+		conn, err := ex.WebsocketAPI().connection(t.Context(), "private/get_positions")
+		assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "connection should refuse a private method on an unauthenticated connection")
+		assert.Nil(t, conn, "connection should return no connection with an error")
+		conn, err = ex.WebsocketAPI().connection(t.Context(), "public/test")
+		require.NoError(t, err, "connection must not error for a public method on an unauthenticated connection")
+		assert.NotNil(t, conn, "connection should return an unauthenticated connection for a public method")
+	})
+	t.Run("returns the connection for a public method without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
+		ex.SetCredentials(nil)
+		ex.SkipAuthCheck = false
+		_, err := ex.GetCredentials(t.Context())
+		require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "the exchange must have no credentials")
+		conn, err := ex.WebsocketAPI().connection(t.Context(), "public/test")
+		require.NoError(t, err, "connection must need no credentials for a public method")
+		assert.NotNil(t, conn, "connection should return the connection for a public method without credentials")
+	})
 }
 
 func TestWebsocketAPISendRequestOnConnection(t *testing.T) {

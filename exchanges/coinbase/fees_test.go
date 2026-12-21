@@ -1,6 +1,7 @@
 package coinbase
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -146,5 +147,14 @@ func TestDecimalValueUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, d.UnmarshalJSON([]byte(`true`)), errInvalidDecimalValue, "UnmarshalJSON should refuse a boolean")
 	assert.ErrorIs(t, d.UnmarshalJSON([]byte(`{"value":true}`)), errInvalidDecimalValue, "UnmarshalJSON should refuse an object holding no decimal")
 	assert.ErrorIs(t, d.UnmarshalJSON([]byte(`{"value":`)), errInvalidDecimalValue, "UnmarshalJSON should refuse a malformed object")
-	assert.Equal(t, 0.5, DecimalValue(0.5).Float64(), "Float64 should return the decimal")
+}
+
+func TestDecimalValueFloat64(t *testing.T) {
+	t.Parallel()
+	for _, v := range []float64{0.5, 123456789.12345678} {
+		t.Run(strconv.FormatFloat(v, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, v, DecimalValue(v).Float64(), "Float64 should return the decimal with every digit")
+		})
+	}
 }

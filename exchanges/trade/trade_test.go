@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -188,6 +189,38 @@ func TestSQLDataToTrade(t *testing.T) {
 		t.Parallel()
 		_, err := SQLDataToTrade(stored("HOLD"))
 		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "SQLDataToTrade should reject a stored side it cannot read")
+	})
+}
+
+func TestStoredSide(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stored string
+		exp    order.Side
+	}{
+		{"", order.UnknownSide},
+		{"UNKNOWN", order.UnknownSide},
+		{"unknown", order.UnknownSide},
+		{"BUY", order.Buy},
+		{"sell", order.Sell},
+		{"BID", order.Bid},
+		{"ASK", order.Ask},
+		{"LONG", order.Long},
+		{"SHORT", order.Short},
+		{"ANY", order.AnySide},
+	} {
+		t.Run(strconv.Quote(tc.stored), func(t *testing.T) {
+			t.Parallel()
+			got, err := storedSide(tc.stored)
+			require.NoError(t, err, "storedSide must not error for a side trades are stored with")
+			assert.Equal(t, tc.exp, got, "storedSide should return the stored side")
+		})
+	}
+	t.Run("a side it cannot read", func(t *testing.T) {
+		t.Parallel()
+		_, err := storedSide("HOLD")
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "storedSide should reject a side it cannot read")
+		assert.ErrorContains(t, err, "HOLD", "storedSide should name the side it cannot read")
 	})
 }
 

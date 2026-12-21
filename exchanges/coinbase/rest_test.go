@@ -113,6 +113,16 @@ var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
 	return json.Marshal(exchCfg)
 })
 
+// newTestExchangeConfig returns a copy of testExchangeConfig for a test to change
+func newTestExchangeConfig(t *testing.T) *config.Exchange {
+	t.Helper()
+	raw, err := testExchangeConfig()
+	require.NoError(t, err, "testExchangeConfig must not error")
+	exchCfg := new(config.Exchange)
+	require.NoError(t, json.Unmarshal(raw, exchCfg), "the test configuration must decode")
+	return exchCfg
+}
+
 // setupTestExchange sets an exchange up as testexch.Setup does, from its own copy of Coinbase's test configuration
 func setupTestExchange(ex *Exchange) error {
 	raw, err := testExchangeConfig()
@@ -838,12 +848,194 @@ func TestZeroResult(t *testing.T) {
 	})
 }
 
-func TestErrorStrings(t *testing.T) {
+func TestAPIErrorError(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, "NOT_FOUND (5): Product NOPE-USD not supported", (&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "Product NOPE-USD not supported", ErrorDetails: "Product NOPE-USD not supported"}).Error(), "APIError should not repeat details matching the message")
-	assert.Equal(t, "INVALID_ARGUMENT: bad: limit", (&APIError{ErrorType: "INVALID_ARGUMENT", Message: "bad", ErrorDetails: "limit"}).Error(), "APIError should add details that differ from the message")
-	assert.Equal(t, "validation_error: a; param_required: b", AppErrors{{ID: "validation_error", Message: "a"}, {ID: "param_required", Message: "b"}}.Error(), "AppErrors should join each error")
+	for name, tc := range map[string]struct {
+		err *APIError
+		exp string
+	}{
+		"details matching the message":         {&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "Product NOPE-USD not supported", ErrorDetails: "Product NOPE-USD not supported"}, "NOT_FOUND (5): Product NOPE-USD not supported"},
+		"details that differ from the message": {&APIError{ErrorType: "INVALID_ARGUMENT", Message: "bad", ErrorDetails: "limit"}, "INVALID_ARGUMENT: bad: limit"},
+		"details without a message":            {&APIError{ErrorType: "INVALID_ARGUMENT", ErrorDetails: "limit"}, "INVALID_ARGUMENT: limit"},
+		"a message without details":            {&APIError{ErrorType: "NOT_FOUND", Message: "missing"}, "NOT_FOUND: missing"},
+		"a code without a message":             {&APIError{ErrorType: "UNAUTHENTICATED", Code: 16}, "UNAUTHENTICATED (16)"},
+		"a type alone":                         {&APIError{ErrorType: "unknown"}, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.err.Error(), "APIError should name its type with the code, message and details it has, without repeating the message")
+		})
+	}
+	t.Run("no type", func(t *testing.T) {
+		t.Parallel()
+		err := &APIError{Code: 5, Message: "missing", ErrorDetails: "no such order"}
+		assert.ErrorContains(t, err, "(5): missing: no such order", "APIError should add its code, message and details without a type")
+		assert.Equal(t, 1, strings.Count(err.Error(), "missing"), "APIError should give its message once")
+	})
+}
+
+func TestAppErrorsError(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		errs AppErrors
+		exp  string
+	}{
+		"one error":                {AppErrors{{ID: "not_found", Message: "missing"}}, "not_found: missing"},
+		"two errors":               {AppErrors{{ID: "validation_error", Message: "a"}, {ID: "param_required", Message: "b"}}, "validation_error: a; param_required: b"},
+		"two errors sharing an ID": {AppErrors{{ID: "validation_error", Message: "bad amount"}, {ID: "validation_error", Message: "bad currency"}}, "validation_error: bad amount; validation_error: bad currency"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.errs.Error(), "AppErrors should join each error, its ID before its message")
+		})
+	}
+}
+
+func TestExchangeAPIErrorError(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "NotFound", (&ExchangeAPIError{Message: "NotFound"}).Error(), "ExchangeAPIError should return its message")
+}
+
+func TestDecodesAs(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body string
+		ok   bool
+		exp  ExchangeAPIError
+	}{
+		"a JSON body":              {`{"message":"NotFound"}`, true, ExchangeAPIError{Message: "NotFound"}},
+		"a field it does not know": {`{"message":"NotFound","reason":"gone"}`, true, ExchangeAPIError{Message: "NotFound"}},
+		"a plain text body":        {"Unauthorized", false, ExchangeAPIError{}},
+		"a body of another shape":  {`["NotFound"]`, false, ExchangeAPIError{}},
+		"no body":                  {"", false, ExchangeAPIError{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got ExchangeAPIError
+			assert.Equal(t, tc.ok, decodesAs([]byte(tc.body), &got), "decodesAs should report whether the body decodes")
+			assert.Equal(t, tc.exp, got, "decodesAs should decode the body into the value it is given")
+		})
+	}
+	t.Run("a body without a message", func(t *testing.T) {
+		t.Parallel()
+		var got APIError
+		assert.True(t, decodesAs([]byte(`{"error":"unknown"}`), &got), "decodesAs should accept a body without a message")
+		assert.Equal(t, APIError{ErrorType: "unknown"}, got, "decodesAs should decode the body into the value it is given")
+	})
+	t.Run("two JSON bodies", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, decodesAs([]byte(`{"message":"NotFound"} {}`), new(ExchangeAPIError)), "decodesAs should refuse a body with more after its value")
+	})
+}
+
+func TestAdvancedTradeError(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body string
+		exp  *APIError
+	}{
+		"an error": {
+			`{"error":"NOT_FOUND","code":5,"message":"not found","error_details":"no such order","details":[{"reason":"unknown_order"}]}`,
+			&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "not found", ErrorDetails: "no such order", Details: []json.RawMessage{[]byte(`{"reason":"unknown_order"}`)}},
+		},
+		"details matching the message": {
+			`{"error":"NOT_FOUND","message":"missing","error_details":"missing"}`,
+			&APIError{ErrorType: "NOT_FOUND", Message: "missing", ErrorDetails: "missing"},
+		},
+		"a type alone":           {`{"error":"unknown"}`, &APIError{ErrorType: "unknown"}},
+		"a message alone":        {`{"message":"not found"}`, &APIError{Message: "not found"}},
+		"neither":                {`{"code":5,"error_details":"no such order"}`, nil},
+		"a null body":            {`null`, nil},
+		"a plain text body":      {"Unauthorized", nil},
+		"another API's errors":   {`{"errors":[{"id":"not_found","message":"Not found"}]}`, nil},
+		"a type that is no text": {`{"error":5,"message":"not found"}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := advancedTradeError([]byte(tc.body))
+			if tc.exp == nil {
+				assert.NoError(t, err, "advancedTradeError should return nil for a body holding no Advanced Trade error")
+				return
+			}
+			assert.Equal(t, tc.exp, err, "advancedTradeError should return the error the body reports")
+		})
+	}
+}
+
+func TestExchangeAPIError(t *testing.T) {
+	t.Parallel()
+	t.Run("an error", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, &ExchangeAPIError{Message: "NotFound"}, exchangeAPIError([]byte(`{"message":"NotFound"}`)), "exchangeAPIError should return the error the body reports")
+	})
+	for name, body := range map[string]string{
+		"no message":        `{"id":"BTC"}`,
+		"a null body":       `null`,
+		"a list":            `[{"id":"BTC"}]`,
+		"a plain text body": "Unauthorized",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.NoError(t, exchangeAPIError([]byte(body)), "exchangeAPIError should return nil for a body holding no Exchange API error")
+		})
+	}
+}
+
+func TestErrorParserForPath(t *testing.T) {
+	t.Parallel()
+	const body = `{"errors":[{"id":"not_found","message":"Not found"}],"message":"fallback"}`
+	for path, exp := range map[string]error{
+		appPath + "accounts":                     AppErrors{{ID: "not_found", Message: "Not found"}},
+		appPath + "accounts/a/addresses":         AppErrors{{ID: "not_found", Message: "Not found"}},
+		appPath + "user":                         AppErrors{{ID: "not_found", Message: "Not found"}},
+		advancedTradePath + "accounts":           &APIError{Message: "fallback"},
+		advancedTradePath + "accounts" + appPath: &APIError{Message: "fallback"},
+		"/accounts":                              &APIError{Message: "fallback"},
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, errorParserForPath(path)([]byte(body)), "errorParserForPath should return the App API's parser for a path starting with the App API's, and Advanced Trade's for any other")
+		})
+	}
+}
+
+func TestEndpointURL(t *testing.T) {
+	t.Parallel()
+	newExchange := func(t *testing.T) *Exchange {
+		t.Helper()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Shutdown(), "Shutdown should not error")
+		})
+		ex.API.Endpoints = ex.NewEndpoints()
+		return ex
+	}
+	t.Run("without an endpoint", func(t *testing.T) {
+		t.Parallel()
+		got, err := newExchange(t).endpointURL(exchange.RestSpot)
+		require.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "endpointURL must error without an endpoint")
+		assert.ErrorContains(t, err, exchange.RestSpot.String(), "endpointURL should name the endpoint it lacks")
+		assert.Empty(t, got, "endpointURL should return no URL with an error")
+	})
+	for endpoint, exp := range map[string]string{
+		"https://api.exchange.coinbase.com/":  "https://api.exchange.coinbase.com",
+		"https://api.exchange.coinbase.com":   "https://api.exchange.coinbase.com",
+		"https://proxy.example.com/coinbase/": "https://proxy.example.com/coinbase",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			t.Parallel()
+			ex := newExchange(t)
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), endpoint), "SetRunningURL must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), derivativesAPIURL), "SetRunningURL must not error")
+			got, err := ex.endpointURL(exchange.RestSpot)
+			require.NoError(t, err, "endpointURL must not error")
+			assert.Equal(t, exp, got, "endpointURL should return the endpoint's URL without a trailing slash")
+			got, err = ex.endpointURL(exchange.RestFutures)
+			require.NoError(t, err, "endpointURL must not error for another endpoint")
+			assert.Equal(t, derivativesAPIURL, got, "endpointURL should return the URL of the endpoint it is given")
+		})
+	}
 }
 
 func TestEndpointHost(t *testing.T) {
@@ -970,11 +1162,37 @@ func TestSignJWT(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "signJWT should reject a value that is not a key")
 }
 
-func TestFormatHelpers(t *testing.T) {
+func TestFormatFloat(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, "0.00000001", formatFloat(1e-8), "formatFloat should not use exponent notation")
-	assert.Equal(t, "150000", formatFloat(1.5e5), "formatFloat should not use exponent notation")
-	assert.Equal(t, "2026-10-19T01:02:03Z", formatTime(time.Date(2026, 10, 19, 12, 2, 3, 0, time.FixedZone("AEDT", 11*60*60))), "formatTime should format in UTC")
+	for exp, v := range map[string]float64{
+		"0.00000001":         1e-8,
+		"150000":             1.5e5,
+		"123456789.12345678": 123456789.12345678,
+		"0.123456789":        0.123456789,
+		"-0.25":              -0.25,
+	} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, formatFloat(v), "formatFloat should keep the sign and every digit, without exponent notation")
+		})
+	}
+}
+
+func TestFormatTime(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		tm  time.Time
+		exp string
+	}{
+		"a time in another zone":           {time.Date(2026, 10, 19, 12, 2, 3, 0, time.FixedZone("AEDT", 11*60*60)), "2026-10-19T01:02:03Z"},
+		"a time with part of a second set": {time.Date(2026, 10, 19, 1, 2, 3, 999_999_999, time.UTC), "2026-10-19T01:02:03Z"},
+		"a time after midday":              {time.Date(2026, 10, 19, 13, 2, 3, 0, time.UTC), "2026-10-19T13:02:03Z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, formatTime(tc.tm), "formatTime should format whole seconds in UTC")
+		})
+	}
 }
 
 func TestAppError(t *testing.T) {

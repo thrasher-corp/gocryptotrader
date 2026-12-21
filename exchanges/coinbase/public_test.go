@@ -652,4 +652,21 @@ func TestDurationUnmarshalJSON(t *testing.T) {
 	assert.Zero(t, d, "UnmarshalJSON should leave an empty string zero")
 	assert.ErrorIs(t, d.UnmarshalJSON([]byte(`"an hour"`)), errInvalidDuration, "UnmarshalJSON should refuse a malformed duration")
 	assert.ErrorIs(t, d.UnmarshalJSON([]byte(`3600`)), errInvalidDuration, "UnmarshalJSON should refuse a number")
+
+	t.Run("part of a second", func(t *testing.T) {
+		t.Parallel()
+		var d Duration
+		require.NoError(t, d.UnmarshalJSON([]byte(`"1.001s"`)), "UnmarshalJSON must not error for part of a second")
+		assert.Equal(t, 1001*time.Millisecond, d.Duration(), "UnmarshalJSON should decode part of a second")
+	})
+}
+
+func TestDurationDuration(t *testing.T) {
+	t.Parallel()
+	for _, d := range []time.Duration{90 * time.Second, 1500 * time.Millisecond, 1001 * time.Millisecond, time.Second + 500*time.Microsecond, -time.Second} {
+		t.Run(d.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, d, Duration(d).Duration(), "Duration should return the duration as a time.Duration")
+		})
+	}
 }

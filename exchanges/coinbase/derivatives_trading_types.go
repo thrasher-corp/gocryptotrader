@@ -736,7 +736,7 @@ type DerivativesOrderStateByLabelWireRequest struct {
 // DerivativesSettlementHistoryByCurrencyRequest asks for the settlement events that affected the account in a currency
 type DerivativesSettlementHistoryByCurrencyRequest struct {
 	Currency currency.Code `json:"-"`
-	// Type is settlement, delivery or bankruptcy; empty selects every type
+	// Type is settlement, delivery or bankruptcy; empty omits the filter. The gateway has none for exercise events
 	Type string `json:"type,omitempty"`
 	// Count is the number of events, 20 by default and at most 1000
 	Count        uint64 `json:"count,omitempty"`
@@ -761,7 +761,7 @@ type DerivativesSettlementHistoryByCurrencyWireRequest struct {
 // instrument
 type DerivativesSettlementHistoryByInstrumentRequest struct {
 	InstrumentName string `json:"instrument_name"`
-	// Type is settlement, delivery or bankruptcy; empty selects every type
+	// Type is settlement, delivery or bankruptcy; empty omits the filter. The gateway has none for exercise events
 	Type string `json:"type,omitempty"`
 	// Count is the number of events, 20 by default and at most 1000
 	Count        uint64 `json:"count,omitempty"`

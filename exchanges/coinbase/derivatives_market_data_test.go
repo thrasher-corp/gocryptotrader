@@ -1685,23 +1685,32 @@ func TestDerivativesUnixMilli(t *testing.T) {
 	assert.Zero(t, milli, "derivativesUnixMilli should return the epoch as zero")
 	_, err = derivativesUnixMilli(time.Unix(0, 0).Add(-time.Millisecond))
 	assert.ErrorIs(t, err, errDerivativesTimeBeforeEpoch, "derivativesUnixMilli should refuse a time before 1970")
+}
 
-	start, end, err := derivativesUnixMilliRange(mockMarketDataTradesWindowStart, mockMarketDataTradesWindowStart.Add(time.Hour))
-	require.NoError(t, err, "derivativesUnixMilliRange must not error")
-	assert.Equal(t, uint64(1792368000000), start, "derivativesUnixMilliRange should return the start in Unix milliseconds")
-	assert.Equal(t, uint64(1792371600000), end, "derivativesUnixMilliRange should return the end in Unix milliseconds")
-	before := time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)
+func TestDerivativesUnixMilliRange(t *testing.T) {
+	t.Parallel()
+	windowEnd, before := mockMarketDataTradesWindowStart.Add(time.Hour), time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name       string
-		start, end time.Time
+		name                 string
+		start, end           time.Time
+		startMilli, endMilli uint64
+		err                  error
 	}{
-		{name: "a start before 1970", start: before, end: mockMarketDataTradesWindowStart},
-		{name: "an end before 1970", start: mockMarketDataTradesWindowStart, end: before},
+		{name: "both ends", start: mockMarketDataTradesWindowStart, end: windowEnd, startMilli: 1792368000000, endMilli: 1792371600000},
+		{name: "ends within a second", start: mockMarketDataTradesWindowStart.Add(123 * time.Millisecond), end: windowEnd.Add(456 * time.Millisecond), startMilli: 1792368000123, endMilli: 1792371600456},
+		{name: "ends within a millisecond", start: mockMarketDataTradesWindowStart.Add(123*time.Millisecond + 900*time.Microsecond), end: windowEnd.Add(456*time.Millisecond + 900*time.Microsecond), startMilli: 1792368000123, endMilli: 1792371600456},
+		{name: "a start alone", start: mockMarketDataTradesWindowStart, startMilli: 1792368000000},
+		{name: "an end alone", end: windowEnd, endMilli: 1792371600000},
+		{name: "neither end"},
+		{name: "a start before 1970", start: before, end: mockMarketDataTradesWindowStart, err: errDerivativesTimeBeforeEpoch},
+		{name: "an end before 1970", start: mockMarketDataTradesWindowStart, end: before, err: errDerivativesTimeBeforeEpoch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, _, err := derivativesUnixMilliRange(tc.start, tc.end)
-			assert.ErrorIsf(t, err, errDerivativesTimeBeforeEpoch, "derivativesUnixMilliRange should refuse %s to %s", tc.start, tc.end)
+			startMilli, endMilli, err := derivativesUnixMilliRange(tc.start, tc.end)
+			require.ErrorIsf(t, err, tc.err, "derivativesUnixMilliRange must refuse only an end before 1970, given %s to %s", tc.start, tc.end)
+			assert.Equal(t, tc.startMilli, startMilli, "derivativesUnixMilliRange should return the start in Unix milliseconds, zero when unset or with an error")
+			assert.Equal(t, tc.endMilli, endMilli, "derivativesUnixMilliRange should return the end in Unix milliseconds, zero when unset or with an error")
 		})
 	}
 }

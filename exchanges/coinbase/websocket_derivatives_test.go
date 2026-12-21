@@ -3,7 +3,10 @@ package coinbase
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,9 +20,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 )
 
@@ -201,6 +206,68 @@ func TestDerivativesChannelCurrency(t *testing.T) {
 	}
 }
 
+func TestValidateDerivativesSubscription(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		s    *subscription.Subscription
+		exp  string
+		err  error
+	}{
+		{name: "a standard channel", s: &subscription.Subscription{Channel: subscription.TickerChannel}, exp: ChannelDerivativesTicker},
+		{name: "a gateway channel", s: &subscription.Subscription{Channel: ChannelDerivativesPlatformState}, exp: ChannelDerivativesPlatformState},
+		{name: "an authenticated private channel", s: &subscription.Subscription{Channel: subscription.MyOrdersChannel, Authenticated: true}, exp: ChannelDerivativesUserOrders},
+		{name: "a private channel without authentication", s: &subscription.Subscription{Channel: subscription.MyOrdersChannel}, err: errDerivativesChannelNeedsAuth},
+		{name: "a private channel without an instrument or authentication", s: &subscription.Subscription{Channel: ChannelDerivativesUserLock}, err: errDerivativesChannelNeedsAuth},
+		{name: "a public channel of an instrument's kind and currency", s: &subscription.Subscription{Channel: subscription.AllTradesChannel}, exp: ChannelDerivativesTrades},
+		{name: "an authenticated public channel", s: &subscription.Subscription{Channel: subscription.AllTradesChannel, Authenticated: true}, exp: ChannelDerivativesTrades},
+		{name: "a channel the gateway does not serve", s: &subscription.Subscription{Channel: ChannelStatus}, err: subscription.ErrNotSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			name, channel, err := validateDerivativesSubscription(tc.s)
+			require.ErrorIsf(t, err, tc.err, "validateDerivativesSubscription must refuse only a channel that cannot be subscribed to, given %s", tc.name)
+			assert.Equalf(t, tc.exp, name, "validateDerivativesSubscription should name the gateway channel of %s", tc.name)
+			assert.Equalf(t, derivativesChannels[tc.exp], channel, "validateDerivativesSubscription should describe %s", tc.name)
+		})
+	}
+}
+
+func TestAppendDerivativesInterval(t *testing.T) {
+	t.Parallel()
+	intervalChannel, resolutionChannel := derivativesChannel{interval: true}, derivativesChannel{resolution: true}
+	for _, tc := range []struct {
+		name     string
+		channel  derivativesChannel
+		interval kline.Interval
+		exp      string
+		err      error
+	}{
+		{name: "an unset interval", channel: intervalChannel, exp: "channel.100ms"},
+		{name: "100 milliseconds", channel: intervalChannel, interval: kline.HundredMilliseconds, exp: "channel.100ms"},
+		{name: "a second", channel: intervalChannel, interval: kline.ThousandMilliseconds, exp: "channel.agg2"},
+		{name: "each event", channel: intervalChannel, interval: kline.Raw, exp: "channel.raw"},
+		{name: "a minute", channel: intervalChannel, interval: kline.OneMin, err: kline.ErrUnsupportedInterval},
+		{name: "one minute candles", channel: resolutionChannel, interval: kline.OneMin, exp: "channel.1"},
+		{name: "two hour candles", channel: resolutionChannel, interval: kline.TwoHour, exp: "channel.120"},
+		{name: "candles without an interval", channel: resolutionChannel, err: kline.ErrUnsupportedInterval},
+		// The gateway aligns these candles to its 08:00 UTC daily settlement
+		{name: "three hour candles", channel: resolutionChannel, interval: kline.ThreeHour, err: kline.ErrUnsupportedInterval},
+		{name: "six hour candles", channel: resolutionChannel, interval: kline.SixHour, err: kline.ErrUnsupportedInterval},
+		{name: "twelve hour candles", channel: resolutionChannel, interval: kline.TwelveHour, err: kline.ErrUnsupportedInterval},
+		{name: "daily candles", channel: resolutionChannel, interval: kline.OneDay, err: kline.ErrUnsupportedInterval},
+		{name: "a channel taking no interval", interval: kline.OneMin, exp: "channel"},
+		{name: "a channel of an instrument's kind and currency", channel: derivativesChannel{kindCurrency: true}, exp: "channel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			qualified, err := appendDerivativesInterval("channel", &subscription.Subscription{Interval: tc.interval}, &tc.channel)
+			require.ErrorIsf(t, err, tc.err, "appendDerivativesInterval must refuse only an interval the channel does not take, or candles that are not aligned to the UTC day, given %s", tc.name)
+			assert.Equalf(t, tc.exp, qualified, "appendDerivativesInterval should qualify a channel for %s", tc.name)
+		})
+	}
+}
+
 func TestDerivativesResolutionInterval(t *testing.T) {
 	t.Parallel()
 	for resolution, exp := range map[string]kline.Interval{"1": kline.OneMin, "60": kline.OneHour, "720": kline.TwelveHour, "1D": kline.OneDay} {
@@ -286,6 +353,88 @@ func TestDerivativesChannelOf(t *testing.T) {
 	}
 }
 
+func TestGenerateDerivativesStreamsSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("returns the gateway's public channels alone", func(t *testing.T) {
+		t.Parallel()
+		subs, err := newSubscriptionsTestExchange(t).generateDerivativesStreamsSubscriptions(t.Context())
+		require.NoError(t, err, "generateDerivativesStreamsSubscriptions must not error")
+		assert.ElementsMatch(t, subscription.List{
+			testGenerateSubscription(subscription.TickerChannel, "ticker.BTC_USDC-PERPETUAL.100ms", asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, false),
+			testGenerateSubscription(subscription.TickerChannel, "ticker.BTC-PERPETUAL.100ms", asset.CoinMarginedFutures, currency.Pairs{testCoinPerpetual}, false),
+			testGenerateSubscription(subscription.AllTradesChannel, "trades.BTC-PERPETUAL.100ms", asset.CoinMarginedFutures, currency.Pairs{testCoinPerpetual}, true),
+		}, subs, "generateDerivativesStreamsSubscriptions should return the subscriptions to the gateway's public channels alone")
+	})
+	for channel, qualified := range map[string]string{ChannelDerivativesPlatformState: "platform_state", ChannelDerivativesTrades: "trades.any.any.100ms"} {
+		t.Run("returns "+channel+" without an asset", func(t *testing.T) {
+			t.Parallel()
+			ex := newSubscriptionsTestExchange(t)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: channel}}
+			subs, err := ex.generateDerivativesStreamsSubscriptions(t.Context())
+			require.NoError(t, err, "generateDerivativesStreamsSubscriptions must not error without an asset")
+			assert.Equal(t, subscription.List{testGenerateSubscription(channel, qualified, asset.Empty, nil, false)}, subs, "generateDerivativesStreamsSubscriptions should return a public subscription without an asset")
+		})
+	}
+	t.Run("reports a subscription it cannot generate", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, testUnsupportedSubscription())
+		subs, err := ex.generateDerivativesStreamsSubscriptions(t.Context())
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateDerivativesStreamsSubscriptions should report a subscription that cannot be generated")
+		assert.Empty(t, subs, "generateDerivativesStreamsSubscriptions should return no subscriptions beside an error")
+	})
+}
+
+func TestGenerateDerivativesPrivateSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("returns the gateway's private channels alone", func(t *testing.T) {
+		t.Parallel()
+		subs, err := newSubscriptionsTestExchange(t).generateDerivativesPrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generateDerivativesPrivateSubscriptions must not error")
+		assert.ElementsMatch(t, subscription.List{
+			testGenerateSubscription(subscription.MyOrdersChannel, "user.orders.BTC_USDC-PERPETUAL.100ms", asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, true),
+			testGenerateSubscription(subscription.MyOrdersChannel, "user.orders.BTC-PERPETUAL.100ms", asset.CoinMarginedFutures, currency.Pairs{testCoinPerpetual}, true),
+		}, subs, "generateDerivativesPrivateSubscriptions should return the subscriptions to the gateway's private channels alone")
+	})
+	for channel, qualified := range map[string]string{ChannelDerivativesUserLock: "user.lock", ChannelDerivativesUserTrades: "user.trades.any.any.100ms"} {
+		t.Run("returns "+channel+" without an asset", func(t *testing.T) {
+			t.Parallel()
+			ex := newSubscriptionsTestExchange(t)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: channel, Authenticated: true}}
+			subs, err := ex.generateDerivativesPrivateSubscriptions(t.Context())
+			require.NoError(t, err, "generateDerivativesPrivateSubscriptions must not error without an asset")
+			assert.Equal(t, subscription.List{testGenerateSubscription(channel, qualified, asset.Empty, nil, true)}, subs, "generateDerivativesPrivateSubscriptions should return a private subscription without an asset")
+		})
+	}
+	t.Run("reports a subscription it cannot generate", func(t *testing.T) {
+		t.Parallel()
+		ex := newSubscriptionsTestExchange(t)
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, testUnsupportedSubscription())
+		subs, err := ex.generateDerivativesPrivateSubscriptions(t.Context())
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateDerivativesPrivateSubscriptions should report a subscription that cannot be generated")
+		assert.Empty(t, subs, "generateDerivativesPrivateSubscriptions should return no subscriptions beside an error")
+	})
+}
+
+func TestIsConnected(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		conn websocket.Connection
+		exp  bool
+	}{
+		{"a connected connection", &stateConnection{connected: true}, true},
+		{"a closed connection", new(stateConnection), false},
+		{"a connection that does not report its state", new(requestConnection), false},
+		{"no connection", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, isConnected(tc.conn), "isConnected should report %s correctly", tc.name)
+		})
+	}
+}
+
 // requestConnection is a connection answering each JSON-RPC request with a result, a gateway error object or an error,
 // and recording the requests, past reauthConnectionRequestLimit refusing each it records
 type requestConnection struct {
@@ -328,17 +477,179 @@ func (c *requestConnection) SendMessageReturnResponse(_ context.Context, epl req
 	return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": c.result})
 }
 
+// newTrackedRequestConnection returns a request connection answering with a result, which the manager holds the
+// subscriptions of as it does those of its own connections with a filter
+func newTrackedRequestConnection(t *testing.T, ex *Exchange, filter, result string) *requestConnection {
+	t.Helper()
+	inner, err := ex.Websocket.CreateTestConnection(filter)
+	require.NoError(t, err, "CreateTestConnection must not error")
+	conn := &requestConnection{Connection: inner, result: json.RawMessage(result)}
+	require.NoError(t, ex.Websocket.TrackTestConnection(filter, conn), "TrackTestConnection must not error")
+	return conn
+}
+
+func testDerivativesPublicSubscriptions() subscription.List {
+	return subscription.List{
+		{Channel: subscription.TickerChannel, QualifiedChannel: "ticker.BTC-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{testCoinPerpetual}},
+		{Channel: subscription.AllTradesChannel, QualifiedChannel: "trades.BTC-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{testCoinPerpetual}},
+	}
+}
+
+func testDerivativesPrivateSubscriptions() subscription.List {
+	return subscription.List{
+		{Channel: subscription.MyOrdersChannel, QualifiedChannel: "user.orders.BTC-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{testCoinPerpetual}, Authenticated: true},
+		{Channel: subscription.MyTradesChannel, QualifiedChannel: "user.trades.BTC-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{testCoinPerpetual}, Authenticated: true},
+	}
+}
+
+func TestWebsocketDerivativesSubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("subscribes the gateway's streams", func(t *testing.T) {
+		t.Parallel()
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		conn, err := ex.Websocket.GetConnection(derivativesStreamsConnection)
+		require.NoError(t, err, "GetConnection must return the gateway's streams")
+		announcements := &subscription.Subscription{Channel: ChannelDerivativesAnnouncements, QualifiedChannel: ChannelDerivativesAnnouncements}
+		require.NoError(t, ex.wsDerivativesSubscribe(t.Context(), conn, subscription.List{announcements}), "wsDerivativesSubscribe must not error")
+		assert.Same(t, announcements, ex.Websocket.GetSubscription(announcements), "wsDerivativesSubscribe should record the channel the gateway acknowledged")
+		if mockTests {
+			assertDerivativesVenueRequest(t, venue, "public/subscribe", `{"channels":["announcements"]}`)
+		}
+		require.NoError(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, subscription.List{announcements}), "wsDerivativesUnsubscribe must not error")
+	})
+	for _, tc := range []struct {
+		name, filter, method string
+		subs                 subscription.List
+	}{
+		{"public channels", derivativesStreamsConnection, "public/subscribe", testDerivativesPublicSubscriptions()},
+		{"private channels", derivativesPrivateConnection, "private/subscribe", testDerivativesPrivateSubscriptions()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			channels := tc.subs.QualifiedChannels()
+			conn := newTrackedRequestConnection(t, ex, tc.filter, `["`+strings.Join(channels, `","`)+`"]`)
+			var limits []request.EndpointLimit
+			conn.sent = func(epl request.EndpointLimit) { limits = append(limits, epl) }
+			require.NoErrorf(t, ex.wsDerivativesSubscribe(t.Context(), conn, tc.subs), "wsDerivativesSubscribe must not error for %s", tc.name)
+			require.Lenf(t, conn.requests, 1, "wsDerivativesSubscribe must send one request for %s", tc.name)
+			assert.Equalf(t, tc.method, conn.requests[0].Method, "wsDerivativesSubscribe should subscribe to %s with their method", tc.name)
+			assert.Equalf(t, &DerivativesSubscriptionWireRequest{Channels: channels}, conn.requests[0].Params, "wsDerivativesSubscribe should send the names of the %s", tc.name)
+			assert.Equal(t, []request.EndpointLimit{derivativesSubscribeEPL}, limits, "wsDerivativesSubscribe should send its request on the subscription limit")
+			for _, s := range tc.subs {
+				assert.Samef(t, s, ex.Websocket.GetSubscription(s), "wsDerivativesSubscribe should record %s, which the gateway acknowledged", s.QualifiedChannel)
+				assert.NoErrorf(t, ex.Websocket.RemoveSubscriptions(conn, s), "wsDerivativesSubscribe should record %s among its connection filter's subscriptions", s.QualifiedChannel)
+			}
+		})
+	}
+	t.Run("a channel left unacknowledged", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		subs := testDerivativesPublicSubscriptions()
+		conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, `["`+subs[0].QualifiedChannel+`"]`)
+		assert.ErrorIs(t, ex.wsDerivativesSubscribe(t.Context(), conn, subs), errDerivativesSubscriptionUnconfirmed, "wsDerivativesSubscribe should report a channel the gateway left unacknowledged")
+		assert.Same(t, subs[0], ex.Websocket.GetSubscription(subs[0]), "wsDerivativesSubscribe should record the channel the gateway acknowledged")
+		assert.Nil(t, ex.Websocket.GetSubscription(subs[1]), "wsDerivativesSubscribe should not record a channel the gateway left unacknowledged")
+	})
+	t.Run("a failed request", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, "")
+		conn.err = errors.New("refused")
+		s := &subscription.Subscription{Channel: ChannelDerivativesAnnouncements, QualifiedChannel: ChannelDerivativesAnnouncements}
+		assert.ErrorIs(t, ex.wsDerivativesSubscribe(t.Context(), conn, subscription.List{s}), conn.err, "wsDerivativesSubscribe should return a failed request's error")
+		assert.Nil(t, ex.Websocket.GetSubscription(s), "wsDerivativesSubscribe should record no channel a failed request named")
+	})
+	for name, subs := range map[string]subscription.List{"no list": nil, "an empty list": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, `[]`)
+			assert.NoError(t, ex.wsDerivativesSubscribe(t.Context(), conn, subs), "wsDerivativesSubscribe should not error without subscriptions")
+			assert.Empty(t, conn.requests, "wsDerivativesSubscribe should send nothing without subscriptions")
+		})
+	}
+}
+
+func TestWebsocketDerivativesUnsubscribe(t *testing.T) {
+	t.Parallel()
+	t.Run("unsubscribes the gateway's streams", func(t *testing.T) {
+		t.Parallel()
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		conn, err := ex.Websocket.GetConnection(derivativesStreamsConnection)
+		require.NoError(t, err, "GetConnection must return the gateway's streams")
+		platform := &subscription.Subscription{Channel: ChannelDerivativesPlatformState, QualifiedChannel: ChannelDerivativesPlatformState}
+		require.NoError(t, ex.wsDerivativesSubscribe(t.Context(), conn, subscription.List{platform}), "wsDerivativesSubscribe must not error")
+		require.NoError(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, subscription.List{platform}), "wsDerivativesUnsubscribe must not error")
+		assert.Nil(t, ex.Websocket.GetSubscription(platform), "wsDerivativesUnsubscribe should remove the channel the gateway acknowledged")
+		if mockTests {
+			requests := venue.requestsFor("public/unsubscribe")
+			require.Len(t, requests, 1, "wsDerivativesUnsubscribe must send one request")
+			assert.JSONEq(t, `{"channels":["platform_state"]}`, string(requests[0].Params), "wsDerivativesUnsubscribe should send the channel's name")
+		}
+	})
+	for _, tc := range []struct {
+		name, filter, method string
+		subs                 subscription.List
+	}{
+		{"public channels", derivativesStreamsConnection, "public/unsubscribe", testDerivativesPublicSubscriptions()},
+		{"private channels", derivativesPrivateConnection, "private/unsubscribe", testDerivativesPrivateSubscriptions()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			channels := tc.subs.QualifiedChannels()
+			conn := newTrackedRequestConnection(t, ex, tc.filter, `["`+strings.Join(channels, `","`)+`"]`)
+			require.NoErrorf(t, ex.Websocket.AddSuccessfulSubscriptions(conn, tc.subs...), "AddSuccessfulSubscriptions must not error for %s", tc.name)
+			var limits []request.EndpointLimit
+			conn.sent = func(epl request.EndpointLimit) { limits = append(limits, epl) }
+			require.NoErrorf(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, tc.subs), "wsDerivativesUnsubscribe must not error for %s", tc.name)
+			require.Lenf(t, conn.requests, 1, "wsDerivativesUnsubscribe must send one request for %s", tc.name)
+			assert.Equalf(t, tc.method, conn.requests[0].Method, "wsDerivativesUnsubscribe should unsubscribe from %s with their method", tc.name)
+			assert.Equalf(t, &DerivativesSubscriptionWireRequest{Channels: channels}, conn.requests[0].Params, "wsDerivativesUnsubscribe should send the names of the %s", tc.name)
+			assert.Equal(t, []request.EndpointLimit{derivativesNonMatchingEPL}, limits, "wsDerivativesUnsubscribe should send its request on the non-matching limit")
+			assert.Emptyf(t, ex.Websocket.GetSubscriptions(), "wsDerivativesUnsubscribe should remove the %s the gateway acknowledged", tc.name)
+		})
+	}
+	t.Run("a channel left unacknowledged", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		subs := testDerivativesPublicSubscriptions()
+		conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, `["`+subs[0].QualifiedChannel+`"]`)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, subs), errDerivativesSubscriptionUnconfirmed, "wsDerivativesUnsubscribe should report a channel the gateway left unacknowledged")
+		assert.Nil(t, ex.Websocket.GetSubscription(subs[0]), "wsDerivativesUnsubscribe should remove the channel the gateway acknowledged")
+		assert.Same(t, subs[1], ex.Websocket.GetSubscription(subs[1]), "wsDerivativesUnsubscribe should keep a channel the gateway left unacknowledged")
+	})
+	t.Run("a failed request", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, "")
+		conn.err = errors.New("refused")
+		s := &subscription.Subscription{Channel: ChannelDerivativesAnnouncements, QualifiedChannel: ChannelDerivativesAnnouncements}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, subscription.List{s}), conn.err, "wsDerivativesUnsubscribe should return a failed request's error")
+		assert.Same(t, s, ex.Websocket.GetSubscription(s), "wsDerivativesUnsubscribe should keep a channel a failed request named")
+	})
+	for name, subs := range map[string]subscription.List{"no list": nil, "an empty list": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			conn := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, `[]`)
+			assert.NoError(t, ex.wsDerivativesUnsubscribe(t.Context(), conn, subs), "wsDerivativesUnsubscribe should not error without subscriptions")
+			assert.Empty(t, conn.requests, "wsDerivativesUnsubscribe should send nothing without subscriptions")
+		})
+	}
+}
+
 func TestWebsocketDerivativesManage(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
-	conn, err := ex.Websocket.CreateTestConnection(derivativesStreamsConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	require.NoError(t, ex.Websocket.TrackTestConnection(derivativesStreamsConnection, conn), "TrackTestConnection must not error")
 	ticker := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "ticker.BTC-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{testCoinPerpetual}}
 	book := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: "book.NOPE-PERPETUAL.100ms", Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{currency.NewPairWithDelimiter("NOPE", "PERPETUAL", "-")}}
-	answer := &requestConnection{Connection: conn, result: json.RawMessage(`["ticker.BTC-PERPETUAL.100ms"]`)}
+	answer := newTrackedRequestConnection(t, ex, derivativesStreamsConnection, `["ticker.BTC-PERPETUAL.100ms"]`)
 
-	err = ex.wsDerivativesSubscribe(t.Context(), answer, subscription.List{ticker, book})
+	err := ex.wsDerivativesSubscribe(t.Context(), answer, subscription.List{ticker, book})
 	assert.ErrorIs(t, err, errDerivativesSubscriptionUnconfirmed, "a channel the gateway leaves out should be reported")
 	require.Len(t, answer.requests, 1, "the channels must be subscribed in one request")
 	assert.Equal(t, "public/subscribe", answer.requests[0].Method, "public channels should be subscribed through public/subscribe")
@@ -366,7 +677,7 @@ func TestWebsocketDerivativesManage(t *testing.T) {
 
 	t.Run("sends nothing without subscriptions", func(t *testing.T) {
 		t.Parallel()
-		empty := &requestConnection{Connection: conn, result: json.RawMessage(`[]`)}
+		empty := &requestConnection{Connection: answer.Connection, result: json.RawMessage(`[]`)}
 		assert.NoError(t, ex.wsDerivativesSubscribe(t.Context(), empty, nil), "wsDerivativesSubscribe should do nothing without subscriptions")
 		assert.NoError(t, ex.wsDerivativesSubscribe(t.Context(), empty, subscription.List{}), "wsDerivativesSubscribe should do nothing for an empty list")
 		assert.NoError(t, ex.wsDerivativesUnsubscribe(t.Context(), empty, nil), "wsDerivativesUnsubscribe should do nothing without subscriptions")
@@ -375,32 +686,118 @@ func TestWebsocketDerivativesManage(t *testing.T) {
 	})
 }
 
-func TestWebsocketDerivativesAuthenticateFailure(t *testing.T) {
+// dialConnection is a reauthConnection a dial connects, unless dialErr refuses it, counting its dials
+type dialConnection struct {
+	reauthConnection
+	dialErr error
+	dials   int
+}
+
+// Dial counts the dial and connects the connection, or refuses it with dialErr
+func (c *dialConnection) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dials++
+	c.connected = c.dialErr == nil
+	return c.dialErr
+}
+
+func TestWebsocketDerivativesConnect(t *testing.T) {
 	t.Parallel()
-	ex := newWebsocketTestExchange(t)
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	conn := &requestConnection{err: errors.New("refused")}
-	require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), conn), "a failed gateway authentication must not fail the connection")
-	assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "a failed gateway authentication should leave Advanced Trade's authenticated channels on")
-	assert.Len(t, conn.requests, 1, "a refused gateway authentication should be sent once")
-
-	conn = &requestConnection{result: json.RawMessage(`null`)}
-	err := ex.wsDerivativesSendAuth(t.Context(), conn)
-	assert.ErrorIs(t, err, errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
-	assert.ErrorIs(t, err, common.ErrNoResponse, "wsDerivativesSendAuth should report that no session is issued")
-	assert.Len(t, conn.requests, 1, "an authentication issuing no session should be sent once")
-	assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "an authentication issuing no session should leave the connection unauthenticated")
-	ex.SetCredentials(nil)
-	assert.Error(t, ex.wsDerivativesSendAuth(t.Context(), conn), "wsDerivativesSendAuth should error without credentials")
-
-	t.Run("leaves an authenticated connection's session to its caller when issued none", func(t *testing.T) {
+	t.Run("connects the gateway's streams and private connection", func(t *testing.T) {
+		t.Parallel()
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		filters := []string{derivativesStreamsConnection, derivativesPrivateConnection}
+		for _, filter := range filters {
+			conn, err := ex.Websocket.GetConnection(filter)
+			require.NoErrorf(t, err, "GetConnection must return the %s connection", filter)
+			assert.Truef(t, isConnected(conn), "wsDerivativesConnect should connect the %s connection", filter)
+		}
+		if mockTests {
+			require.Eventually(t, func() bool { return len(venue.requestsFor("public/set_heartbeat")) == len(filters) }, 30*time.Second, time.Millisecond, "wsDerivativesConnect must ask for each connection's heartbeats")
+			connections := make([]string, 0, len(filters))
+			for _, r := range venue.requestsFor("public/set_heartbeat") {
+				connections = append(connections, r.Connection)
+				assert.JSONEqf(t, `{"interval":15}`, string(r.Params), "wsDerivativesConnect should ask for heartbeats every 15 seconds on the %s connection", r.Connection)
+			}
+			assert.ElementsMatch(t, filters, connections, "wsDerivativesConnect should ask for heartbeats on the connection it dials")
+		}
+	})
+	t.Run("dials the connection and forgets closed ones", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
-		conn := &requestConnection{result: json.RawMessage(`null`)}
+		open := &stateConnection{connected: true}
+		ex.wsConnections.get(open)
+		ex.wsConnections.get(new(stateConnection))
+		synctest.Test(t, func(t *testing.T) {
+			conn := &dialConnection{result: json.RawMessage(`"ok"`)}
+			var limits []request.EndpointLimit
+			conn.requestConnection.sent = func(epl request.EndpointLimit) { limits = append(limits, epl) }
+			require.NoError(t, ex.wsDerivativesConnect(t.Context(), conn), "wsDerivativesConnect must not error")
+			synctest.Wait()
+			assert.Equal(t, 1, conn.dials, "wsDerivativesConnect should dial the connection once")
+			assert.Equal(t, []string{"public/set_heartbeat"}, conn.methods(), "wsDerivativesConnect should send nothing but the heartbeats' request")
+			assert.Equal(t, []request.EndpointLimit{derivativesNonMatchingEPL}, limits, "wsDerivativesConnect should send the heartbeats' request on the non-matching limit")
+		})
+		assert.Len(t, ex.wsConnections.states, 1, "wsDerivativesConnect should forget the state of closed connections")
+		assert.Contains(t, ex.wsConnections.states, websocket.Connection(open), "wsDerivativesConnect should keep the state of an open connection")
+	})
+	t.Run("returns a failed dial's error", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.wsConnections.get(new(stateConnection))
+		synctest.Test(t, func(t *testing.T) {
+			refused := &dialConnection{dialErr: errors.New("refused")}
+			assert.ErrorIs(t, ex.wsDerivativesConnect(t.Context(), refused), refused.dialErr, "wsDerivativesConnect should return the dial's error")
+			synctest.Wait()
+			assert.Zero(t, refused.sent(), "wsDerivativesConnect should send nothing on a connection it could not dial")
+		})
+		assert.Empty(t, ex.wsConnections.states, "wsDerivativesConnect should forget the state of closed connections whether or not it connects")
+	})
+}
+
+func TestWebsocketDerivativesAuthenticate(t *testing.T) {
+	t.Parallel()
+	t.Run("authenticates the gateway's private connection", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		conn, err := ex.Websocket.GetConnection(derivativesPrivateConnection)
+		require.NoError(t, err, "GetConnection must return the gateway's private connection")
+		assert.NotEmpty(t, ex.derivativesSessions.authenticatedKey(conn), "wsDerivativesAuthenticate should authenticate the private connection")
+		if mockTests {
+			requests := venue.requestsFor(derivativesAuthMethod)
+			require.Len(t, requests, 1, "wsDerivativesAuthenticate must send one authentication request")
+			assert.Equal(t, derivativesPrivateConnection, requests[0].Connection, "wsDerivativesAuthenticate should authenticate the private connection alone")
+		}
+	})
+	t.Run("records the API key it authenticates with", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &requestConnection{result: json.RawMessage(`{"access_token":"t","expires_in":0}`)}
+		require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), conn), "wsDerivativesAuthenticate must not error")
+		require.Len(t, conn.requests, 1, "wsDerivativesAuthenticate must send one request")
+		assert.Equal(t, derivativesAuthMethod, conn.requests[0].Method, "wsDerivativesAuthenticate should authenticate the connection")
+		assert.Equal(t, testAPIKey, ex.derivativesSessions.authenticatedKey(conn), "wsDerivativesAuthenticate should record the connection's API key")
+	})
+	t.Run("leaves a refused connection up without a session", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		conn := &requestConnection{err: errors.New("refused")}
+		require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), conn), "a failed gateway authentication must not fail the connection")
+		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "a failed gateway authentication should leave Advanced Trade's authenticated channels on")
+		assert.Len(t, conn.requests, 1, "a refused gateway authentication should be sent once")
+		assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "a refused gateway authentication should leave the connection without a session")
+	})
+	t.Run("forgets the last session of a connection refused another", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &requestConnection{err: errors.New("refused")}
 		authentication := ex.derivativesSessions.authenticated(conn, testAPIKey)
-		assert.ErrorIs(t, ex.wsDerivativesSendAuth(t.Context(), conn), errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
-		assert.Equal(t, testAPIKey, ex.derivativesSessions.authenticatedKey(conn), "an authentication issuing no session should leave the connection's recorded session")
-		assert.False(t, ex.derivativesSessions.superseded(conn, authentication), "an authentication issuing no session should not supersede the connection's last")
+		require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), conn), "a failed gateway authentication must not fail the connection")
+		assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "a refused gateway authentication should forget the connection's last session")
+		assert.False(t, ex.derivativesSessions.superseded(conn, authentication), "a refused gateway authentication should leave the connection's last authentication to its renewal")
 	})
 }
 
@@ -459,6 +856,33 @@ func TestWebsocketDerivativesScheduleReauthentication(t *testing.T) {
 
 func TestWebsocketDerivativesSendAuth(t *testing.T) {
 	t.Parallel()
+	t.Run("errors when issued no session", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &requestConnection{result: json.RawMessage(`null`)}
+		err := ex.wsDerivativesSendAuth(t.Context(), conn)
+		assert.ErrorIs(t, err, errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
+		assert.ErrorIs(t, err, common.ErrNoResponse, "wsDerivativesSendAuth should report that no session is issued")
+		assert.Len(t, conn.requests, 1, "an authentication issuing no session should be sent once")
+		assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "an authentication issuing no session should leave the connection unauthenticated")
+	})
+	t.Run("errors without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.SetCredentials(nil)
+		conn := &requestConnection{result: json.RawMessage(`null`)}
+		assert.ErrorIs(t, ex.wsDerivativesSendAuth(t.Context(), conn), exchange.ErrCredentialsAreEmpty, "wsDerivativesSendAuth should error without credentials")
+		assert.Empty(t, conn.requests, "wsDerivativesSendAuth should send nothing without credentials")
+	})
+	t.Run("leaves an authenticated connection's session to its caller when issued none", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn := &requestConnection{result: json.RawMessage(`null`)}
+		authentication := ex.derivativesSessions.authenticated(conn, testAPIKey)
+		assert.ErrorIs(t, ex.wsDerivativesSendAuth(t.Context(), conn), errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
+		assert.Equal(t, testAPIKey, ex.derivativesSessions.authenticatedKey(conn), "an authentication issuing no session should leave the connection's recorded session")
+		assert.False(t, ex.derivativesSessions.superseded(conn, authentication), "an authentication issuing no session should not supersede the connection's last")
+	})
 	t.Run("refuses a lifetime longer than a duration holds", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
@@ -749,7 +1173,155 @@ func TestWebsocketDerivativesRenewSession(t *testing.T) {
 	})
 }
 
-func TestDerivativesWebsocketSessions(t *testing.T) {
+func TestDerivativesWebsocketSessionsAuthenticated(t *testing.T) {
+	t.Parallel()
+	var sessions derivativesWebsocketSessions
+	first, second := &reauthConnection{connected: true}, &reauthConnection{connected: true}
+	assert.EqualValues(t, 1, sessions.authenticated(first, "first-key"), "authenticated should number the first authentication")
+	assert.EqualValues(t, 2, sessions.authenticated(second, "second-key"), "authenticated should number another connection's authentication after it")
+	assert.EqualValues(t, 3, sessions.authenticated(first, "later-key"), "authenticated should number a connection's later authentication anew")
+	assert.Equal(t, "later-key", sessions.authenticatedKey(first), "authenticated should record the key a connection last authenticated with")
+	assert.Equal(t, "second-key", sessions.authenticatedKey(second), "authenticated should record each connection's own key")
+	assert.True(t, sessions.superseded(first, 1), "authenticated should supersede a connection's earlier authentication")
+	assert.False(t, sessions.superseded(first, 3), "authenticated should record a connection's last authentication")
+	assert.False(t, sessions.superseded(second, 2), "authenticated should keep another connection's authentication")
+	first.disconnect()
+	sessions.authenticated(second, "second-key")
+	assert.Empty(t, sessions.authenticatedKey(first), "authenticated should forget a connection that has closed")
+	assert.True(t, sessions.superseded(second, 2), "authenticated should supersede a connection's earlier authentication with the same key")
+
+	t.Run("keeps a key recorded before any authentication", func(t *testing.T) {
+		t.Parallel()
+		var sessions derivativesWebsocketSessions
+		recorded := &reauthConnection{connected: true}
+		sessions.set(recorded, "recorded-key")
+		sessions.authenticated(&reauthConnection{connected: true}, testAPIKey)
+		assert.Equal(t, "recorded-key", sessions.authenticatedKey(recorded), "authenticated should keep another connection's key")
+	})
+}
+
+func TestDerivativesWebsocketSessionsSuperseded(t *testing.T) {
+	t.Parallel()
+	var sessions derivativesWebsocketSessions
+	conn, otherConn := &reauthConnection{connected: true}, &reauthConnection{connected: true}
+	first := sessions.authenticated(conn, testAPIKey)
+	sessions.authenticated(otherConn, testAPIKey)
+	assert.False(t, sessions.superseded(conn, first), "superseded should not report an authentication for another connection's")
+	latest := sessions.authenticated(conn, testAPIKey)
+	assert.True(t, sessions.superseded(conn, first), "superseded should report an authentication a later one superseded")
+	assert.False(t, sessions.superseded(conn, latest), "superseded should not report the connection's latest authentication")
+	sessions.set(conn, "")
+	assert.False(t, sessions.superseded(conn, latest), "superseded should not report the latest authentication for its session being cleared, so its renewal can be tried again")
+	conn.disconnect()
+	sessions.authenticated(otherConn, testAPIKey)
+	assert.True(t, sessions.superseded(conn, latest), "superseded should report the authentication of a closed connection once it is forgotten")
+}
+
+func TestDerivativesWebsocketSessionsClearUnlessSuperseded(t *testing.T) {
+	t.Parallel()
+	var sessions derivativesWebsocketSessions
+	conn, otherConn := &reauthConnection{connected: true}, &reauthConnection{connected: true}
+	first, latest := sessions.authenticated(conn, testAPIKey), sessions.authenticated(conn, testAPIKey)
+	sessions.authenticated(otherConn, "other-key")
+	assert.False(t, sessions.clearUnlessSuperseded(conn, first), "clearUnlessSuperseded should leave a session a later authentication began")
+	assert.Equal(t, testAPIKey, sessions.authenticatedKey(conn), "clearUnlessSuperseded should keep the later authentication's key")
+	assert.True(t, sessions.clearUnlessSuperseded(conn, latest), "clearUnlessSuperseded should clear the latest authentication's session")
+	assert.Empty(t, sessions.authenticatedKey(conn), "clearUnlessSuperseded should forget the key")
+	assert.False(t, sessions.superseded(conn, latest), "clearUnlessSuperseded should leave the authentication the latest, so its renewal can be tried again")
+	assert.True(t, sessions.clearUnlessSuperseded(conn, latest), "clearUnlessSuperseded should clear a session already cleared, as each renewal that fails does")
+	assert.Equal(t, "other-key", sessions.authenticatedKey(otherConn), "clearUnlessSuperseded should leave another connection's session")
+
+	t.Run("a closed connection already forgotten", func(t *testing.T) {
+		t.Parallel()
+		var sessions derivativesWebsocketSessions
+		closed := &reauthConnection{connected: true}
+		authentication := sessions.authenticated(closed, testAPIKey)
+		closed.disconnect()
+		sessions.authenticated(&reauthConnection{connected: true}, "other-key")
+		assert.False(t, sessions.clearUnlessSuperseded(closed, authentication), "clearUnlessSuperseded should clear nothing for a connection since forgotten")
+		assert.NotContains(t, sessions.keys, websocket.Connection(closed), "clearUnlessSuperseded should not hold a forgotten connection again")
+	})
+}
+
+func TestDerivativesWebsocketSessionsSet(t *testing.T) {
+	t.Parallel()
+	var sessions derivativesWebsocketSessions
+	first, second := &reauthConnection{connected: true}, &reauthConnection{connected: true}
+	sessions.set(first, "first-key")
+	sessions.set(second, "")
+	assert.Equal(t, "first-key", sessions.authenticatedKey(first), "set should leave another connection's session")
+	first.disconnect()
+	sessions.set(second, "second-key")
+	assert.Empty(t, sessions.authenticatedKey(first), "set should forget a connection that has closed")
+	assert.Equal(t, "second-key", sessions.authenticatedKey(second), "set should record the connection's session")
+	authentication := sessions.authenticated(second, "second-key")
+	second.disconnect()
+	sessions.set(second, "")
+	assert.Empty(t, sessions.authenticatedKey(second), "set should forget the connection's session when given no key")
+	assert.False(t, sessions.superseded(second, authentication), "set should keep the authentication of the connection it is given, though closed")
+}
+
+func TestDerivativesWebsocketSessionsPruneClosed(t *testing.T) {
+	t.Parallel()
+	t.Run("forgets closed connections and stops their renewals", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var sessions derivativesWebsocketSessions
+			open, closed, given := &reauthConnection{connected: true}, &reauthConnection{connected: true}, &reauthConnection{connected: true}
+			alsoClosed := &reauthConnection{connected: true}
+			var m sync.Mutex
+			var renewed []websocket.Connection
+			for i, conn := range []*reauthConnection{open, closed, alsoClosed, given} {
+				// A second apart, so the renewals run in turn
+				sessions.scheduleRenewal(conn, sessions.authenticated(conn, testAPIKey), time.Minute+time.Duration(i)*time.Second, func() {
+					m.Lock()
+					defer m.Unlock()
+					renewed = append(renewed, conn)
+				})
+			}
+			closed.disconnect()
+			alsoClosed.disconnect()
+			given.disconnect()
+			sessions.m.Lock()
+			sessions.pruneClosed(given)
+			sessions.m.Unlock()
+			for _, tc := range []struct {
+				name string
+				conn websocket.Connection
+				kept bool
+			}{
+				{"an open connection", open, true},
+				{"a closed connection", closed, false},
+				{"another closed connection", alsoClosed, false},
+				{"the connection it is given, though closed", given, true},
+			} {
+				_, hasKey := sessions.keys[tc.conn]
+				assert.Equalf(t, tc.kept, hasKey, "pruneClosed should treat the key of %s correctly", tc.name)
+				_, hasRenewal := sessions.renewals[tc.conn]
+				assert.Equalf(t, tc.kept, hasRenewal, "pruneClosed should treat the renewal of %s correctly", tc.name)
+				_, hasAuthentication := sessions.authentications[tc.conn]
+				assert.Equalf(t, tc.kept, hasAuthentication, "pruneClosed should treat the authentication of %s correctly", tc.name)
+			}
+			time.Sleep(2 * time.Minute)
+			synctest.Wait()
+			assert.Equal(t, []websocket.Connection{open, given}, renewed, "pruneClosed should stop a closed connection's renewal alone")
+		})
+	})
+	t.Run("forgets a closed connection that never authenticated", func(t *testing.T) {
+		t.Parallel()
+		var sessions derivativesWebsocketSessions
+		conn := &reauthConnection{connected: true}
+		sessions.set(conn, "")
+		require.Contains(t, sessions.keys, websocket.Connection(conn), "set must record the connection")
+		conn.disconnect()
+		sessions.m.Lock()
+		sessions.pruneClosed(nil)
+		sessions.m.Unlock()
+		assert.NotContains(t, sessions.keys, websocket.Connection(conn), "pruneClosed should forget the key of a connection that never authenticated")
+	})
+}
+
+func TestDerivativesWebsocketSessionsAuthenticatedKey(t *testing.T) {
 	t.Parallel()
 	var sessions derivativesWebsocketSessions
 	first, second := &reauthConnection{connected: true}, &reauthConnection{connected: true}
@@ -758,10 +1330,6 @@ func TestDerivativesWebsocketSessions(t *testing.T) {
 	sessions.set(second, "")
 	assert.Equal(t, "first-key", sessions.authenticatedKey(first), "authenticatedKey should report each connection's own session")
 	assert.Empty(t, sessions.authenticatedKey(second), "authenticatedKey should report each connection's own session")
-	first.connected = false
-	sessions.set(second, "second-key")
-	assert.Empty(t, sessions.authenticatedKey(first), "set should forget a connection that has closed")
-	assert.Equal(t, "second-key", sessions.authenticatedKey(second), "set should record the connection's session")
 }
 
 // reauthConnectionRequestLimit is well above the requests these tests expect a requestConnection or reauthConnection
@@ -931,6 +1499,81 @@ func TestReauthConnectionSendRawMessage(t *testing.T) {
 			assert.False(t, conn.IsConnected(), "a frame past the limit should disconnect the connection")
 		}
 		assert.Zero(t, conn.closes(), "a refused close frame should not be counted")
+	})
+}
+
+func TestWebsocketHandleDerivatives(t *testing.T) {
+	t.Parallel()
+	t.Run("passes a response to the request awaiting it", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(derivativesPrivateConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		awaited, err := conn.MatchReturnResponses(t.Context(), uint64(7), 1)
+		require.NoError(t, err, "MatchReturnResponses must not error")
+		response := []byte(`{"jsonrpc":"2.0","id":7,"result":"ok"}`)
+		require.NoError(t, ex.wsHandleDerivatives(t.Context(), conn, response), "wsHandleDerivatives must not error for a response a request awaits")
+		select {
+		case matched := <-awaited:
+			require.NoError(t, matched.Err, "the request must receive its response")
+			assert.Equal(t, [][]byte{response}, matched.Responses, "wsHandleDerivatives should pass the response on whole")
+		case <-time.After(30 * time.Second):
+			require.FailNow(t, "the request must receive its response")
+		}
+		assert.ErrorIs(t, ex.wsHandleDerivatives(t.Context(), conn, response), websocket.ErrSignatureNotMatched, "wsHandleDerivatives should error for a response no request awaits")
+		assert.Empty(t, relayed[any](ex), "wsHandleDerivatives should relay no response")
+	})
+	t.Run("answers a heartbeat test request alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		synctest.Test(t, func(t *testing.T) {
+			conn := &reauthConnection{result: json.RawMessage(`{"version":"1.2.26"}`), connected: true}
+			require.NoError(t, ex.wsHandleDerivatives(t.Context(), conn, []byte(`{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"heartbeat"}}`)), "wsHandleDerivatives must not error for a heartbeat")
+			synctest.Wait()
+			assert.Empty(t, conn.methods(), "wsHandleDerivatives should send nothing for a heartbeat")
+			require.NoError(t, ex.wsHandleDerivatives(t.Context(), conn, []byte(`{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"test_request"}}`)), "wsHandleDerivatives must not error for a heartbeat test request")
+			synctest.Wait()
+			assert.Equal(t, []string{"public/test"}, conn.methods(), "wsHandleDerivatives should answer a heartbeat test request")
+		})
+		assert.Empty(t, relayed[any](ex), "wsHandleDerivatives should relay no heartbeat")
+	})
+	t.Run("processes a notification", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsHandleDerivatives(t.Context(), new(stateConnection), testDerivativesNotification("deribit_price_index.btc_usd", `{"index_name":"btc_usd","price":82344.6}`)), "wsHandleDerivatives must not error for a notification")
+		assert.Equal(t, []any{&DerivativesWebsocketPriceIndex{IndexName: "btc_usd", Price: 82344.6}}, relayed[any](ex), "wsHandleDerivatives should have the notification's channel handled")
+		assert.ErrorIs(t, ex.wsHandleDerivatives(t.Context(), new(stateConnection), testDerivativesNotification("deribit_price_index.btc_usd", `[]`)), errDerivativesMalformedNotification, "wsHandleDerivatives should return the channel's handler's error")
+		assert.ErrorIs(t, ex.wsHandleDerivatives(t.Context(), new(stateConnection), testDerivativesNotification("incremental_ticker.BTC-PERPETUAL", `{"type":"change","instrument_name":"BTC-PERPETUAL","best_ask_amount":1}`)), errDerivativesNoTickerSnapshot, "wsHandleDerivatives should return the error of a change to a ticker it holds no snapshot of")
+	})
+	t.Run("gives a book's handler the connection its change came on", func(t *testing.T) {
+		t.Parallel()
+		const channel = "book.BTC-PERPETUAL.100ms"
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(derivativesStreamsConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		snapshot := testDerivativesNotification(channel, `{"type":"snapshot","change_id":10,"instrument_name":"BTC-PERPETUAL","timestamp":1792374088507,"bids":[["new",100,1]],"asks":[["new",101,1]]}`)
+		require.NoError(t, ex.wsHandleDerivatives(t.Context(), conn, snapshot), "a snapshot must load")
+		gap := testDerivativesNotification(channel, `{"type":"change","change_id":12,"prev_change_id":11,"instrument_name":"BTC-PERPETUAL","timestamp":1792374088600,"bids":[["change",100,2]],"asks":[]}`)
+		require.NotPanics(t, func() { err = ex.wsHandleDerivatives(t.Context(), conn, gap) }, "a change out of sequence must have its connection resubscribe the book")
+		assert.ErrorIs(t, err, errDerivativesOrderbookOutOfSequence, "wsHandleDerivatives should return the error of a change out of sequence")
+	})
+	for name, message := range map[string]string{"an unknown method": `{"method":"nonsense"}`, "no method": `{"jsonrpc":"2.0"}`} {
+		t.Run("relays a message with "+name+" as unhandled", func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			require.NoErrorf(t, ex.wsHandleDerivatives(t.Context(), new(stateConnection), []byte(message)), "wsHandleDerivatives must not error for a message with %s", name)
+			assert.Equalf(t, []any{websocket.UnhandledMessageWarning{Message: ex.Name + websocket.UnhandledMessage + message}}, relayed[any](ex), "wsHandleDerivatives should relay a message with %s as unhandled", name)
+			fillDataHandler(t, ex)
+			assert.ErrorContainsf(t, ex.wsHandleDerivatives(t.Context(), new(stateConnection), []byte(message)), "channel buffer is full", "wsHandleDerivatives should report a message with %s it cannot relay", name)
+		})
+	}
+	t.Run("errors for a malformed message", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		err := ex.wsHandleDerivatives(t.Context(), new(stateConnection), []byte(`[`))
+		assert.ErrorContains(t, err, "could not parse gateway websocket data", "wsHandleDerivatives should error for malformed envelope")
+		assert.Error(t, errors.Unwrap(err), "wsHandleDerivatives should wrap the decoding error of a malformed envelope")
+		assert.Empty(t, relayed[any](ex), "wsHandleDerivatives should relay nothing for a malformed message")
 	})
 }
 

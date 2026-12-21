@@ -767,6 +767,76 @@ func TestGlobalDerivativesBuy(t *testing.T) { //nolint:tparallel // the live cas
 	assert.ErrorIs(t, err, request.ErrBadStatus, "Buy should return the request failure")
 }
 
+func TestGlobalDerivativesPlaceOrder(t *testing.T) {
+	t.Parallel()
+	valid := &DerivativesOrderRequest{InstrumentName: "SOL_USDC-PERPETUAL", Amount: 1, Type: DerivativesOrderTypeLimit, Price: 100, ValidUntil: time.UnixMilli(1792368000123).Add(900 * time.Microsecond)}
+	t.Run("places an order over the websocket", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		ex, venue := newDerivativesWebsocketTestExchange(t)
+		req := mockDerivativesBuyRequest()
+		if !mockTests {
+			req = newDerivativesTradingLiveOrderRequest(t, DerivativesDirectionBuy)
+		}
+		resp, err := ex.GlobalDerivatives().placeOrder(t.Context(), true, derivativesBuyMethod, req)
+		require.NoError(t, err, "placeOrder must not error over the websocket")
+		if mockTests {
+			assert.Equal(t, testDerivativesPlacedOrderResponse(), resp, "placeOrder should decode every field")
+			assertDerivativesVenueRequest(t, venue, "private/buy", "")
+		} else {
+			assert.Equal(t, DerivativesOrderStateOpen, resp.Order.OrderState, "placeOrder should place a resting order")
+		}
+	})
+	t.Run("sends the method the order it is given", func(t *testing.T) {
+		t.Parallel()
+		limits := newRateLimits()
+		limit, admitted := newCountingRateLimit()
+		limits[derivativesMatchingEPL] = limit
+		methods := []string{derivativesBuyMethod, derivativesSellMethod}
+		var requested []string
+		ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, r *http.Request) {
+			if req, ok := readJSONRPC(t, r); ok {
+				assertDerivativesHTTPRequest(t, r, req)
+				requested = append(requested, req.Method)
+				assert.JSONEq(t, `{"instrument_name":"SOL_USDC-PERPETUAL","amount":1,"type":"limit","price":100,"post_only":false,"valid_until":1792368000123}`, string(req.Params), "placeOrder should send the order, with its valid until time in whole Unix milliseconds")
+			}
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":{"order":{"order_id":"1"},"trades":[]}}`)
+		})
+		for i, method := range methods {
+			resp, err := ex.GlobalDerivatives().placeOrder(t.Context(), false, method, valid)
+			require.NoErrorf(t, err, "placeOrder must not error for %s", method)
+			assert.Equalf(t, "1", resp.Order.OrderID, "placeOrder should return the order placed with %s", method)
+			assert.Equalf(t, i+1, admitted(), "placeOrder should wait on the matching engine's limit for %s", method)
+		}
+		assert.Equal(t, methods, requested, "placeOrder should call the method it is given")
+	})
+	beforeEpoch := *valid
+	beforeEpoch.ValidUntil = time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		req *DerivativesOrderRequest
+		err error
+	}{
+		"a nil request":                  {nil, common.ErrNilPointer},
+		"an invalid request":             {&DerivativesOrderRequest{Amount: 1}, errInstrumentNameRequired},
+		"a valid until before the epoch": {&beforeEpoch, errDerivativesTimeBeforeEpoch},
+	} {
+		t.Run("sends no order for "+name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newDerivativesTradingRequestsServer(t, derivativesTradingOrderResult)
+			resp, err := ex.GlobalDerivatives().placeOrder(t.Context(), false, derivativesBuyMethod, tc.req)
+			assert.ErrorIsf(t, err, tc.err, "placeOrder should refuse %s", name)
+			assert.Nil(t, resp, "placeOrder should return no response for an order it refuses")
+			assert.Empty(t, sent(), "placeOrder should send no order it refuses")
+		})
+	}
+	t.Run("returns the request failure without a response", func(t *testing.T) {
+		t.Parallel()
+		resp, err := newUnavailableServerExchange(t).GlobalDerivatives().placeOrder(t.Context(), false, derivativesSellMethod, valid)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "placeOrder should return the request failure")
+		assert.Nil(t, resp, "placeOrder should return no response with a failure")
+	})
+}
+
 func TestGlobalDerivativesCancelOrderByID(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().CancelOrderByID(t.Context(), nil)
@@ -2126,6 +2196,27 @@ func TestDerivativesCancelAllResponseUnmarshalJSON(t *testing.T) { //nolint:tpar
 	for _, data := range []string{`"4"`, `{}`, `[4]`, `-1`} {
 		t.Run(subtestName(data), func(t *testing.T) {
 			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &resp), errDerivativesInvalidCancelAllResult, "UnmarshalJSON should refuse %s", data)
+		})
+	}
+}
+
+func TestDerivativesCancelExecutionReportOrders(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		report DerivativesCancelExecutionReport
+		exp    []*DerivativesOrderResponse
+	}{
+		"no orders":                   {exp: []*DerivativesOrderResponse{}},
+		"the orders a request lists":  {report: DerivativesCancelExecutionReport{Result: []DerivativesOrderResponse{{OrderID: "1"}, {OrderID: "2"}}}, exp: []*DerivativesOrderResponse{{OrderID: "1"}, {OrderID: "2"}}},
+		"the documented single order": {report: DerivativesCancelExecutionReport{Order: &DerivativesOrderResponse{OrderID: "3"}}, exp: []*DerivativesOrderResponse{{OrderID: "3"}}},
+		"both": {
+			report: DerivativesCancelExecutionReport{Order: &DerivativesOrderResponse{OrderID: "3"}, Result: []DerivativesOrderResponse{{OrderID: "1"}, {OrderID: "2"}}},
+			exp:    []*DerivativesOrderResponse{{OrderID: "1"}, {OrderID: "2"}, {OrderID: "3"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.report.Orders(), "Orders should return every order the report holds, those its request lists first")
 		})
 	}
 }

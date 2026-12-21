@@ -2,6 +2,9 @@ package v24
 
 import (
 	"math"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -469,6 +472,319 @@ func TestSavedPairAssets(t *testing.T) {
 			assert.ErrorAs(t, err, &typeErr, "savedPairAssets should wrap the decoding error")
 			assert.ErrorContains(t, err, "error decoding Coinbase pairs", "savedPairAssets should report pair lists it cannot decode")
 			assert.Nil(t, got, "savedPairAssets should return no pairs when it cannot decode the pair lists")
+		})
+	}
+}
+
+func TestSubscriptions(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		exchange string
+		exp      []json.RawMessage
+	}{
+		"no features":           {`{"name":"Coinbase"}`, nil},
+		"no subscriptions":      {`{"features":{"enabled":{"autoPairUpdates":true}}}`, nil},
+		"null subscriptions":    {`{"features":{"subscriptions":null}}`, nil},
+		"an empty list":         {`{"features":{"subscriptions":[]}}`, []json.RawMessage{}},
+		"null saved as text":    {`{"features":{"subscriptions":"null"}}`, []json.RawMessage{}},
+		"entries kept as saved": {`{"features":{"subscriptions":[{"enabled":true,"channel":"ticker"}, {"channel": "candles"},null]}}`, []json.RawMessage{[]byte(`{"enabled":true,"channel":"ticker"}`), []byte(`{"channel": "candles"}`), []byte(`null`)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := subscriptions([]byte(tc.exchange))
+			require.NoError(t, err, "subscriptions must not error")
+			assert.Equal(t, tc.exp, got, "subscriptions should return the saved entries, or none for a configuration holding no list")
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		exchange string
+		err      error
+	}{
+		"a list without its end": {`{"features":{"subscriptions":[{"channel":"ticker"}`, jsonparser.MalformedArrayError},
+		"no value":               {`{"features":{"subscriptions":}}`, jsonparser.UnknownValueTypeError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := subscriptions([]byte(tc.exchange))
+			assert.ErrorIs(t, err, tc.err, "subscriptions should wrap the reading error")
+			assert.ErrorContains(t, err, "error getting Coinbase subscriptions:", "subscriptions should report subscriptions it cannot read")
+			assert.Nil(t, got, "subscriptions should return no entries when it cannot read them")
+		})
+	}
+
+	for name, exchange := range map[string]string{
+		"subscriptions not a list": `{"features":{"subscriptions":{}}}`,
+		"a number":                 `{"features":{"subscriptions":7}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := subscriptions([]byte(exchange))
+			var typeErr *json.UnmarshalTypeError
+			assert.ErrorAs(t, err, &typeErr, "subscriptions should wrap the decoding error")
+			assert.ErrorContains(t, err, "error decoding Coinbase subscriptions:", "subscriptions should report subscriptions it cannot decode")
+			assert.Nil(t, got, "subscriptions should return no entries when it cannot decode them")
+		})
+	}
+}
+
+func TestDecodeEntries(t *testing.T) {
+	t.Parallel()
+	t.Run("decodes each entry in order", func(t *testing.T) {
+		t.Parallel()
+		got, err := decodeEntries([]json.RawMessage{
+			[]byte(`{"enabled":true,"channel":"orderbook","asset":"spot","pairs":"BTC-USD","params":{"group":"1"},"interval":"100ms","levels":10,"authenticated":false}`),
+			[]byte(`null`),
+			[]byte(`{"enabled":false,"channel":"ticker"}`),
+			[]byte(`{}`),
+		})
+		require.NoError(t, err, "decodeEntries must not error")
+		assert.Equal(t, []savedSubscription{
+			{Enabled: new(true), Channel: "orderbook", Asset: "spot", Pairs: "BTC-USD", Params: map[string]any{"group": "1"}, Interval: []byte(`"100ms"`), Levels: []byte(`10`), Authenticated: new(false)},
+			{},
+			{Enabled: new(false), Channel: "ticker"},
+			{},
+		}, got, "decodeEntries should return the subscription each entry holds, leaving absent fields unset")
+	})
+
+	t.Run("a field it does not know", func(t *testing.T) {
+		t.Parallel()
+		got, err := decodeEntries([]json.RawMessage{[]byte(`{"channel":"ticker","custom":"keep"}`)})
+		require.NoError(t, err, "decodeEntries must not error for a field it does not know")
+		assert.Equal(t, []savedSubscription{{Channel: "ticker"}}, got, "decodeEntries should return the fields it knows")
+	})
+
+	t.Run("a malformed entry", func(t *testing.T) {
+		t.Parallel()
+		got, err := decodeEntries([]json.RawMessage{[]byte(`{"channel":"ticker"}`), []byte(`{"channel":1}`), []byte(`{"channel":"candles"}`)})
+		var typeErr *json.UnmarshalTypeError
+		assert.ErrorAs(t, err, &typeErr, "decodeEntries should return the decoding error")
+		assert.Nil(t, got, "decodeEntries should return no subscriptions when it cannot decode one")
+	})
+}
+
+func TestSetDefaults(t *testing.T) {
+	t.Parallel()
+	defaults := []defaultSubscription{
+		{channel: "ticker", asset: allAssets},
+		{channel: "candles", asset: spotAsset, interval: 10 * time.Minute},
+		{channel: "heartbeat"},
+		{channel: "myAccount", asset: allAssets, authenticated: true},
+	}
+	const saved = `{"enabled":true,"channel":"ticker","asset":"all"},{"enabled":true,"channel":"candles","asset":"spot","interval":"10m"},{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true}`
+	for name, tc := range map[string]struct {
+		exchange string
+		keep     []json.RawMessage
+		exp      string
+	}{
+		"replaces the saved subscriptions": {`{"name":"Coinbase","features":{"enabled":{"autoPairUpdates":true},"subscriptions":[{"enabled":true,"channel":"status"}]}}`, nil, `{"name":"Coinbase","features":{"enabled":{"autoPairUpdates":true},"subscriptions":[` + saved + `]}}`},
+		"adds the entries kept last": {
+			`{"features":{"subscriptions":[]}}`,
+			[]json.RawMessage{[]byte(`{"enabled":false,"channel":"user","pairs":"BTC-USD"}`), []byte(`{"channel":"level2"}`)},
+			`{"features":{"subscriptions":[` + saved + `,{"enabled":false,"channel":"user","pairs":"BTC-USD"},{"channel":"level2"}]}}`,
+		},
+		"adds more entries than there are defaults": {
+			`{"features":{"subscriptions":[]}}`,
+			slices.Repeat([]json.RawMessage{[]byte(`{"channel":"level2"}`)}, len(defaults)+1),
+			`{"features":{"subscriptions":[` + saved + strings.Repeat(`,{"channel":"level2"}`, len(defaults)+1) + `]}}`,
+		},
+		"adds a list where none is saved": {`{"name":"Coinbase"}`, nil, `{"name":"Coinbase","features":{"subscriptions":[` + saved + `]}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := setDefaults([]byte(tc.exchange), defaults, tc.keep)
+			require.NoError(t, err, "setDefaults must not error")
+			assert.JSONEq(t, tc.exp, string(got), "setDefaults should save the defaults enabled, then the entries kept, and nothing else")
+		})
+	}
+
+	t.Run("an entry it cannot encode", func(t *testing.T) {
+		t.Parallel()
+		const exchange = `{"features":{"subscriptions":[]}}`
+		got, err := setDefaults([]byte(exchange), defaults, []json.RawMessage{[]byte(`{`)})
+		assert.ErrorContains(t, err, "error encoding Coinbase subscriptions:", "setDefaults should report entries it cannot encode")
+		assert.JSONEq(t, exchange, string(got), "setDefaults should return the configuration as it was when it cannot encode an entry")
+	})
+
+	t.Run("a configuration it cannot update", func(t *testing.T) {
+		t.Parallel()
+		_, err := setDefaults([]byte(`"Coinbase"`), defaults, nil)
+		assert.ErrorIs(t, err, jsonparser.KeyPathNotFoundError, "setDefaults should wrap the error setting the subscriptions")
+		assert.ErrorContains(t, err, "error setting Coinbase subscriptions:", "setDefaults should report a configuration it cannot update")
+	})
+}
+
+func TestShortInterval(t *testing.T) {
+	t.Parallel()
+	for exp, interval := range map[string]time.Duration{
+		"-1s":    -time.Second,
+		"0s":     0,
+		"500µs":  500 * time.Microsecond,
+		"100ms":  100 * time.Millisecond,
+		"5s":     5 * time.Second,
+		"30s":    30 * time.Second,
+		"1m":     time.Minute,
+		"1m30s":  90 * time.Second,
+		"5m":     5 * time.Minute,
+		"10m":    10 * time.Minute,
+		"1h":     time.Hour,
+		"1h30m":  90 * time.Minute,
+		"1h0m5s": time.Hour + 5*time.Second,
+		"10h":    10 * time.Hour,
+		"24h":    24 * time.Hour,
+	} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			got := shortInterval(interval)
+			assert.Equal(t, exp, got, "shortInterval should return the interval as the config saves it")
+			read, ok := parseInterval([]byte(strconv.Quote(got)))
+			require.True(t, ok, "the saved interval must parse")
+			assert.Equal(t, interval, read, "the saved interval should read back as the interval it was saved from")
+		})
+	}
+}
+
+func TestMatchDefaults(t *testing.T) {
+	t.Parallel()
+	defaults := []defaultSubscription{
+		{channel: "ticker", asset: spotAsset},
+		{channel: "candles", asset: allAssets, interval: 5 * time.Minute},
+		{channel: "myAccount", asset: allAssets, authenticated: true, disabled: true},
+	}
+	const (
+		ticker         = `{"enabled":true,"channel":"ticker","asset":"spot"}`
+		disabledTicker = `{"enabled":false,"channel":"ticker","asset":"spot"}`
+		candles        = `{"enabled":true,"channel":"candles","asset":"ALL","interval":"5m0s"}`
+		account        = `{"enabled":false,"channel":"myAccount","asset":"all","authenticated":true}`
+		status         = `{"channel":"status","asset":"all"}`
+	)
+	for name, tc := range map[string]struct {
+		entries []string
+		inert   []json.RawMessage
+		ok      bool
+	}{
+		"every default, in any order":               {[]string{account, candles, ticker}, nil, true},
+		"disabled entries no default takes":         {[]string{disabledTicker, ticker, status, candles, account}, []json.RawMessage{[]byte(disabledTicker), []byte(status)}, true},
+		"a default missing":                         {[]string{ticker, candles}, nil, false},
+		"no entries":                                {nil, nil, false},
+		"a default disabled":                        {[]string{disabledTicker, candles, account}, nil, false},
+		"a disabled default enabled":                {[]string{ticker, candles, `{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true}`}, nil, false},
+		"a default on another asset":                {[]string{`{"enabled":true,"channel":"ticker","asset":"futures"}`, candles, account}, nil, false},
+		"a default's channel in another case":       {[]string{`{"enabled":true,"channel":"Ticker","asset":"spot"}`, candles, account}, nil, false},
+		"a default with another interval":           {[]string{ticker, `{"enabled":true,"channel":"candles","asset":"all","interval":"1m"}`, account}, nil, false},
+		"a default with pairs added":                {[]string{`{"enabled":true,"channel":"ticker","asset":"spot","pairs":"BTC-USD"}`, candles, account}, nil, false},
+		"a default with pairs added, saved last":    {[]string{status, candles, account, `{"enabled":true,"channel":"ticker","asset":"spot","pairs":"BTC-USD"}`}, nil, false},
+		"a default with null pairs":                 {[]string{`{"enabled":true,"channel":"ticker","asset":"spot","pairs":null}`, candles, account}, nil, false},
+		"a default saved twice":                     {[]string{ticker, ticker, candles, account}, nil, false},
+		"an enabled entry which is not a default's": {[]string{ticker, candles, account, `{"enabled":true,"channel":"status","asset":"all"}`}, nil, false},
+		"a disabled entry before one enabled":       {[]string{ticker, candles, account, status, `{"enabled":true,"channel":"status","asset":"all"}`}, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			entries := make([]json.RawMessage, len(tc.entries))
+			for i := range tc.entries {
+				entries[i] = []byte(tc.entries[i])
+			}
+			saved, err := decodeEntries(entries)
+			require.NoError(t, err, "decodeEntries must not error")
+			inert, ok := matchDefaults(entries, saved, defaults)
+			assert.Equal(t, tc.ok, ok, "matchDefaults should report whether the entries hold the defaults and nothing else enabled")
+			assert.Equal(t, tc.inert, inert, "matchDefaults should return the disabled entries no default takes, in order, only when the entries match")
+		})
+	}
+}
+
+func TestOnlyDefaultFields(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		entry string
+		exp   bool
+	}{
+		"every field the defaults use": {`{"enabled":true,"channel":"ticker","asset":"spot","params":{},"interval":"5m","levels":0,"authenticated":false}`, true},
+		"no fields":                    {`{}`, true},
+		"pairs":                        {`{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}`, false},
+		"null pairs":                   {`{"enabled":true,"channel":"ticker","pairs":null}`, false},
+		"a field in another case":      {`{"Enabled":true,"channel":"ticker"}`, false},
+		"not an object":                {`"ticker"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, onlyDefaultFields([]byte(tc.entry)), "onlyDefaultFields should report whether the defaults use every field the entry holds")
+		})
+	}
+}
+
+func TestDefaultSubscriptionMatches(t *testing.T) {
+	t.Parallel()
+	ticker := defaultSubscription{channel: "ticker", asset: spotAsset}
+	candles := defaultSubscription{channel: "candles", asset: allAssets, interval: 5 * time.Minute}
+	account := defaultSubscription{channel: "myAccount", asset: allAssets, authenticated: true}
+	disabled := defaultSubscription{channel: "ticker_batch", asset: spotAsset, disabled: true}
+	disabledAccount := defaultSubscription{channel: "myAccount", asset: allAssets, authenticated: true, disabled: true}
+	for name, tc := range map[string]struct {
+		subscription defaultSubscription
+		entry        string
+		exp          bool
+	}{
+		"enabled":                                         {ticker, `{"enabled":true}`, true},
+		"disabled":                                        {ticker, `{"enabled":false}`, false},
+		"no enabled field":                                {ticker, `{}`, false},
+		"null enabled field":                              {ticker, `{"enabled":null}`, false},
+		"a disabled default disabled":                     {disabled, `{"enabled":false}`, true},
+		"a disabled default enabled":                      {disabled, `{"enabled":true}`, false},
+		"a disabled default without enabled":              {disabled, `{}`, false},
+		"explicitly unauthenticated":                      {ticker, `{"enabled":true,"authenticated":false}`, true},
+		"null authenticated":                              {ticker, `{"enabled":true,"authenticated":null}`, true},
+		"authenticated":                                   {ticker, `{"enabled":true,"authenticated":true}`, false},
+		"an authenticated default":                        {account, `{"enabled":true,"authenticated":true}`, true},
+		"an authenticated default without authentication": {account, `{"enabled":true}`, false},
+		"a disabled, authenticated default":               {disabledAccount, `{"enabled":false,"authenticated":true}`, true},
+		"the interval":                                    {candles, `{"enabled":true,"interval":"5m"}`, true},
+		"the interval in nanoseconds":                     {candles, `{"enabled":true,"interval":300000000000}`, true},
+		"no interval where one is set":                    {candles, `{"enabled":true}`, false},
+		"another interval":                                {candles, `{"enabled":true,"interval":"1m"}`, false},
+		"an interval where none is":                       {ticker, `{"enabled":true,"interval":"1m"}`, false},
+		"an interval shorter than a second":               {ticker, `{"enabled":true,"interval":"100ms"}`, false},
+		"an interval it cannot read":                      {ticker, `{"enabled":true,"interval":null}`, false},
+		"zero levels":                                     {ticker, `{"enabled":true,"levels":0}`, true},
+		"levels":                                          {ticker, `{"enabled":true,"levels":10}`, false},
+		"negative levels":                                 {ticker, `{"enabled":true,"levels":-1}`, false},
+		"levels it cannot read":                           {ticker, `{"enabled":true,"levels":"0"}`, false},
+		"empty parameters":                                {ticker, `{"enabled":true,"params":{}}`, true},
+		"null parameters":                                 {ticker, `{"enabled":true,"params":null}`, true},
+		"parameters":                                      {ticker, `{"enabled":true,"params":{"group":"1"}}`, false},
+		"parameters the exchange does not use":            {ticker, `{"enabled":true,"params":{"custom":"keep"}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var saved savedSubscription
+			require.NoError(t, json.Unmarshal([]byte(tc.entry), &saved), "the entry must decode")
+			assert.Equal(t, tc.exp, tc.subscription.matches(&saved), "matches should report whether the saved settings are the default's")
+		})
+	}
+}
+
+func TestParseLevels(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		saved  []byte
+		levels int
+		ok     bool
+	}{
+		"absent":            {nil, 0, true},
+		"null":              {[]byte(`null`), 0, true},
+		"a number":          {[]byte(`20`), 20, true},
+		"a negative number": {[]byte(`-1`), -1, true},
+		"the largest int":   {[]byte(strconv.Itoa(math.MaxInt)), math.MaxInt, true},
+		"text":              {[]byte(`"20"`), 0, false},
+		"a fraction":        {[]byte(`1.5`), 0, false},
+		"overflow":          {[]byte(`99999999999999999999`), 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			levels, ok := parseLevels(tc.saved)
+			assert.Equal(t, tc.ok, ok, "parseLevels should report whether the loader reads the levels")
+			assert.Equal(t, tc.levels, levels, "parseLevels should read the levels as the loader does")
 		})
 	}
 }
