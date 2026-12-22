@@ -134,6 +134,88 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 }
 
 // TestResubscribe tests Resubscribing to existing subscriptions
+func TestReserveSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("partial acknowledgements reserve only outstanding capacity", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		m.MaxSubscriptionsPerConnection = 3
+		ws := m.connectionManager[0]
+		batch := subscription.List{{Channel: "book"}, {Channel: "ticker"}}
+		release, err := m.reserveSubscriptions(ws, conn, batch)
+		require.NoError(t, err, "the batch must reserve two slots")
+		defer release()
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn, batch[0]), "the book must be acknowledged")
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{{Channel: "trades"}}), "the book must only count once")
+		err = m.SubscribeToChannels(t.Context(), conn, subscription.List{{Channel: "orders"}})
+		assert.ErrorIs(t, err, errSubscriptionInProgress, "the ticker should keep its slot")
+		require.NoError(t, m.ResubscribeFromConnection(t.Context(), conn, batch[:1]), "the book must be able to resynchronise before the ticker arrives")
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn, batch[1]), "the ticker must still fit")
+		assert.Equal(t, 3, conn.Subscriptions().Len(), "the socket should be full")
+	})
+
+	t.Run("a duplicate within a request preserves partial acceptance", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		subs := subscription.List{{Channel: "book"}, {Channel: "book"}, {Channel: "ticker"}}
+		err := m.SubscribeToChannels(t.Context(), conn, subs)
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "the duplicate should still be reported")
+		assert.Same(t, subs[0], conn.Subscriptions().Get(subs[0]), "the first book should be accepted")
+		assert.Same(t, subs[2], conn.Subscriptions().Get(subs[2]), "the independent ticker should be accepted")
+	})
+
+	t.Run("retirement releases a pending channel before its callback returns", func(t *testing.T) {
+		t.Parallel()
+		m, first := newManagedSubscriptionTestManager(t)
+		ws := m.connectionManager[0]
+		second := &connection{subscriptions: subscription.NewStore()}
+		m.trackConnection(second, ws)
+		book := subscription.List{{Channel: "book"}}
+		release, err := m.reserveSubscriptions(ws, first, book)
+		require.NoError(t, err, "the first socket must reserve the book")
+		_, err = m.reserveSubscriptions(ws, second, book.Clone())
+		assert.ErrorIs(t, err, errSubscriptionInProgress, "an equivalent key should be reserved")
+		assert.NotErrorIs(t, err, subscription.ErrDuplicate, "a pending request should not stop retries after rejection")
+		require.NoError(t, m.SubscribeToChannels(t.Context(), second, subscription.List{{Channel: "ticker"}}), "a different feed must remain available")
+		_, err = m.retireConnection(ws, first)
+		require.NoError(t, err, "the original connection must retire")
+		releaseSecond, err := m.reserveSubscriptions(ws, second, book.Clone())
+		require.NoError(t, err, "the replacement must not wait for the retired callback")
+		release()
+		_, err = m.reserveSubscriptions(ws, second, book)
+		assert.ErrorIs(t, err, errSubscriptionInProgress, "the late release should preserve the new reservation")
+		releaseSecond()
+		require.NoError(t, m.SubscribeToChannels(t.Context(), second, book), "the released key must be available again")
+		_, err = m.reserveSubscriptions(ws, first, book)
+		assert.ErrorIs(t, err, errConnectionNotFound, "a retired socket should not reserve another batch")
+	})
+
+	t.Run("replacement is waiting when a direct retry starts", func(t *testing.T) {
+		t.Parallel()
+		url, dialer, _ := newConnectionCountingServer(t)
+		m := newRetryTestManager(t, true, url, dialer)
+		ws := m.connectionManager[0]
+		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
+		original := &connection{subscriptions: subscription.NewStore()}
+		m.trackConnection(original, ws)
+		book := subscription.List{{Channel: "book"}}
+		var sends int
+		ws.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+			sends++
+			if conn != original {
+				err := m.SubscribeToChannels(ctx, original, book.Clone())
+				assert.ErrorIs(t, err, errSubscriptionInProgress, "the retry should defer to the outstanding replacement")
+			}
+			return m.AddSuccessfulSubscriptions(conn, subs...)
+		}
+		require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, book, true), "the replacement must acquire the book")
+		assert.Equal(t, 1, sends, "only the replacement should send a subscribe request")
+		assert.Empty(t, original.Subscriptions().List(), "the original connection should have no ownership")
+		assert.ErrorIs(t, m.SubscribeToChannels(t.Context(), original, book.Clone()), subscription.ErrDuplicate, "a retry after acceptance should stop")
+	})
+}
+
 func TestResubscribe(t *testing.T) {
 	t.Parallel()
 	ws := NewManager()
@@ -682,6 +764,29 @@ func TestFlushChannelsConcurrentReaders(t *testing.T) {
 
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
+
+	t.Run("refresh during a direct retry", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		m.setState(connectedState)
+		ws := m.connectionManager[0]
+		book := subscription.List{{Channel: "book"}}
+		ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return book.Clone(), nil }
+		var sends int
+		ws.setup.Subscriber = func(ctx context.Context, c Connection, subs subscription.List) error {
+			sends++
+			if sends == 1 {
+				assert.ErrorIs(t, m.FlushChannels(ctx), errSubscriptionInProgress, "the refresh should defer the pending request")
+				assert.True(t, ws.retry, "the monitor should recheck the feed in case of rejection")
+			}
+			return m.AddSuccessfulSubscriptions(c, subs...)
+		}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, book), "the direct retry must finish")
+		require.NoError(t, m.FlushChannels(t.Context()), "a later refresh must see the acknowledgement")
+		assert.Equal(t, 1, sends, "refresh should not send or undo a duplicate subscription")
+		assert.Same(t, book[0], conn.Subscriptions().Get(book[0]), "the retrying connection should keep the book")
+		assert.False(t, ws.retry, "the later refresh should clear the retry")
+	})
 
 	for _, flush := range []bool{false, true} {
 		t.Run(fmt.Sprintf("all lost channels disabled with explicit flush %t", flush), func(t *testing.T) {
@@ -2550,6 +2655,64 @@ func TestConnectPreBatchTrackedSubscriptionsAutoRecordState(t *testing.T) {
 func TestResubscribeFromConnection(t *testing.T) {
 	t.Parallel()
 
+	for _, rejected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sibling fails during book request with rejection %t", rejected), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.MaxSubscriptionsPerConnection = 1
+				ws := m.connectionManager[0]
+				desired := subscription.List{{Channel: "book"}, {Channel: "ticker"}}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+				ws.setup.Unsubscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+					return m.RemoveSubscriptions(conn, subs...)
+				}
+				require.NoError(t, m.Connect(t.Context()), "both connections must open")
+				conns := m.snapshotManagedConnections(ws)
+				require.Len(t, conns, 2, "each feed must have its own connection")
+				book := conns[0].Subscriptions().Get(desired[0])
+				require.NotNil(t, book, "the first socket must own the book")
+				var requests []Connection
+				ws.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+					if subs[0].Channel == "book" {
+						requests = append(requests, conn)
+					}
+					if conn == conns[0] {
+						// The book request has been sent but its acknowledgement has not arrived.
+						sibling, ok := conns[1].(*connection)
+						require.True(t, ok, "the ticker must use a managed connection")
+						sibling.connected.Store(false)
+						require.NoError(t, m.repairManagedConnections(ctx, false), "repair must restore the ticker independently")
+						assert.NotNil(t, ws.subscriptions.Get(desired[1]), "the ticker should already be restored")
+						assert.Len(t, requests, 1, "repair should not send a second book request")
+						if rejected {
+							return errSubscriptionRejected
+						}
+					}
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				}
+				err := m.ResubscribeFromConnection(t.Context(), conns[0], subscription.List{book})
+				if rejected {
+					require.ErrorIs(t, err, errSubscriptionRejected, "the rejection must reach the caller")
+				} else {
+					require.NoError(t, err, "the original socket must complete its request")
+				}
+				require.NoError(t, m.repairManagedConnections(t.Context(), true), "the monitor must recheck the deferred book")
+				require.NotEmpty(t, requests, "the book must have been requested")
+				if rejected {
+					require.Len(t, requests, 2, "a rejected book must be retried")
+				} else {
+					assert.Len(t, requests, 1, "an accepted book should stay on its original socket")
+				}
+				held := ws.subscriptions.Get(desired[0])
+				require.NotNil(t, held, "the book must be restored")
+				assert.Same(t, held, requests[len(requests)-1].Subscriptions().Get(desired[0]), "only the successful socket should own the book")
+				assert.False(t, ws.retry, "the setup should have no work left")
+			})
+		})
+	}
+
 	t.Run("Success", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -2709,6 +2872,23 @@ func TestUnsubscribeFromConnection(t *testing.T) {
 
 func TestSubscribeToConnection(t *testing.T) {
 	t.Parallel()
+
+	t.Run("a sibling takes the feed before the subscriber returns", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		ws := m.connectionManager[0]
+		other := &connection{subscriptions: subscription.NewStore()}
+		m.trackConnection(other, ws)
+		ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+			require.NoError(t, m.AddSuccessfulSubscriptions(c, subs...), "the first socket must take the feed")
+			require.NoError(t, m.RemoveSubscriptions(c, subs...), "the first socket must release the feed")
+			return m.AddSuccessfulSubscriptions(other, subs.Clone()...)
+		}
+		_, err := m.subscribeToConnection(t.Context(), conn, subscription.List{{Channel: "book"}})
+		require.NoError(t, err, "the subscriber must complete")
+		assert.Empty(t, conn.Subscriptions().List(), "the callback should not reclaim the book")
+		assert.Len(t, other.Subscriptions().List(), 1, "the sibling should keep the book")
+	})
 
 	t.Run("retirement after acknowledgement preserves the empty socket store", func(t *testing.T) {
 		t.Parallel()

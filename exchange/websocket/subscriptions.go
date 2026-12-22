@@ -26,6 +26,7 @@ var (
 // Public subscription errors
 var (
 	errSubscriptionsExceedsLimit = errors.New("subscriptions exceeds limit")
+	errSubscriptionInProgress    = errors.New("subscription in progress")
 	errConnectionNotFound        = errors.New("connection not found")
 	errUpgradeRefused            = errors.New("websocket upgrade refused")
 )
@@ -129,6 +130,11 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 	}
 
 	if ws, ok := m.managedWebsocket(conn); ok {
+		release, err := m.reserveSubscriptions(ws, conn, subs)
+		if err != nil {
+			return err
+		}
+		defer release()
 		return ws.setup.Subscriber(ctx, conn, subs)
 	}
 
@@ -140,6 +146,57 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 		return fmt.Errorf("%w: %w", ErrSubscriptionFailure, err)
 	}
 	return nil
+}
+
+// reserveSubscriptions prevents a repair, refresh or direct retry from sending the
+// same request twice before either acknowledgement reaches the subscription stores.
+// Never hold the registration lock while waiting for the exchange.
+func (m *Manager) reserveSubscriptions(ws *websocket, conn Connection, subs subscription.List) (func(), error) {
+	batch := subscription.NewStore()
+	for _, sub := range subs {
+		// Reserve a key once. The exchange still handles duplicates within
+		// its own batch and can accept the other channels independently.
+		if err := batch.Add(sub); err != nil && !errors.Is(err, subscription.ErrDuplicate) {
+			return nil, err
+		}
+	}
+	store := conn.Subscriptions()
+	m.connectionManagerMu.Lock()
+	defer m.connectionManagerMu.Unlock()
+	if m.connections[conn] != ws {
+		return nil, errConnectionNotFound
+	}
+	for _, sub := range subs {
+		if held := ws.subscriptions.Get(sub); held != nil && (sub.State() != subscription.ResubscribingState || store.Get(sub) != held) {
+			return nil, fmt.Errorf("%w: %w: %s", errSubscriptionInProgress, subscription.ErrDuplicate, sub)
+		}
+	}
+	limit := m.maxSubscriptions(ws)
+	used := store.Len() + len(subs)
+	for pending, owner := range ws.subscribing {
+		if m.connections[owner] != ws {
+			continue
+		}
+		if overlap := pending.Contained(subs); len(overlap) != 0 {
+			return nil, fmt.Errorf("%w: %s", errSubscriptionInProgress, overlap[0])
+		}
+		if owner == conn && limit > 0 {
+			// A refresh must leave room for acknowledgements still to arrive.
+			used += len(store.Missing(pending.List()))
+			if used > limit {
+				return nil, fmt.Errorf("%w: %w", errSubscriptionInProgress, errSubscriptionsExceedsLimit)
+			}
+		}
+	}
+	if ws.subscribing == nil {
+		ws.subscribing = make(map[*subscription.Store]Connection)
+	}
+	ws.subscribing[batch] = conn
+	return func() {
+		m.connectionManagerMu.Lock()
+		delete(ws.subscribing, batch)
+		m.connectionManagerMu.Unlock()
+	}, nil
 }
 
 // AddSubscriptions adds subscriptions to the subscription store
@@ -258,6 +315,13 @@ func (m *Manager) updateManagedSubscriptions(conn Connection, state subscription
 			}
 			errs = common.AppendError(errs, owner.Remove(held))
 			errs = common.AppendError(errs, ws.subscriptions.Remove(held))
+			// A book may already need a fresh snapshot while its original
+			// subscriber is still waiting for the rest of the batch.
+			for pending, c := range ws.subscribing {
+				if c == conn && pending.Get(held) != nil {
+					errs = common.AppendError(errs, pending.Remove(held))
+				}
+			}
 			s = held
 		} else if err := ws.subscriptions.Add(s); err != nil {
 			errs = common.AppendError(errs, err)
@@ -426,7 +490,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if scaleErr := m.refreshManagedSubscriptions(ctx, ws, newSubs, err != nil); scaleErr != nil {
-			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
+			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal) || errors.Is(scaleErr, errSubscriptionInProgress)
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, scaleErr))
 			continue
 		}
@@ -834,6 +898,12 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 	}
 
 	for _, s := range toSubscribe {
+		if ws != nil {
+			// A sibling may have taken ownership before the subscriber returned.
+			if held := managerStore.Get(s); held != nil && held != s {
+				continue
+			}
+		}
 		if err := store.Add(s); err != nil {
 			return nil, err
 		}

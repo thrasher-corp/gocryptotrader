@@ -1249,6 +1249,27 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.connections = nil
 	mgr.Wg.Wait()
 
+	t.Run("another connection acquires the book before the subscriber returns", func(t *testing.T) {
+		t.Parallel()
+		url, dialer, _ := newConnectionCountingServer(t)
+		m := newRetryTestManager(t, true, url, dialer)
+		ws := m.connectionManager[0]
+		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
+		other, book := &connection{subscriptions: subscription.NewStore()}, &subscription.Subscription{Channel: "book"}
+		m.trackConnection(other, ws)
+		ws.setup.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+			err := m.AddSuccessfulSubscriptions(conn, subs...)
+			// The new connection starts resubscribing the book, which the other then records
+			err = common.AppendError(err, m.RemoveSubscriptions(conn, subs...))
+			return common.AppendError(err, m.AddSuccessfulSubscriptions(other, book.Clone()))
+		}
+		require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{book}, true), "createConnectAndSubscribe must succeed")
+		conns := m.snapshotManagedConnections(ws)
+		require.Len(t, conns, 2, "the new connection must be tracked")
+		assert.Empty(t, conns[1].Subscriptions().List(), "the new connection should not hold the other's subscription")
+		assert.Len(t, other.Subscriptions().List(), 1, "the other connection should keep its subscription")
+	})
+
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()

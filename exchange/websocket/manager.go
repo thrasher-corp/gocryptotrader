@@ -180,6 +180,7 @@ type ManagerSetup struct {
 type websocket struct {
 	setup             *ConnectionSetup
 	subscriptions     *subscription.Store
+	subscribing       map[*subscription.Store]Connection // Outstanding batches, protected by Manager.connectionManagerMu.
 	connections       []Connection
 	downSince         time.Time
 	lostSubscriptions *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
@@ -638,6 +639,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 	ws.retry = true
 	var subs subscription.List
 	var errs error
+	var awaiting bool
 	if !ws.setup.SubscriptionsNotRequired {
 		if ws.setup.GenerateSubscriptions == nil {
 			return errWebsocketSubscriptionsGeneratorUnset
@@ -661,9 +663,20 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 			}
 		}
 		defer m.reportConnectionsRestored(ctx, ws, ws.matchLostSubscriptions(subs), err != nil)
+		m.connectionManagerMu.RLock()
 		subs = ws.subscriptions.Missing(subs)
+		// A surviving socket can be waiting for a resubscription acknowledgement.
+		// Restore unrelated feeds now and recheck these on the next monitor pass.
+		missing := len(subs)
+		for batch, owner := range ws.subscribing {
+			if m.connections[owner] == ws {
+				subs = batch.Missing(subs)
+			}
+		}
+		m.connectionManagerMu.RUnlock()
+		awaiting = len(subs) != missing
 		if len(subs) == 0 {
-			ws.retry = errors.Is(errs, ErrSubscriptionDeferred)
+			ws.retry = awaiting || errors.Is(errs, ErrSubscriptionDeferred)
 			return errs
 		}
 	}
@@ -685,7 +698,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 		return errWebsocketSubscriberUnset
 	}
 
-	ws.retry = errors.Is(errs, ErrSubscriptionDeferred)
+	ws.retry = awaiting || errors.Is(errs, ErrSubscriptionDeferred)
 	remaining, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, subs)
 	if err != nil {
 		return common.AppendError(errs, err)
@@ -698,7 +711,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 			err = m.createConnectAndSubscribe(ctx, ws, pending, keepEmpty)
 		}
 		if err != nil {
-			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
+			ws.retry = ws.retry || errors.Is(err, common.ErrFatal) || errors.Is(err, errSubscriptionInProgress)
 			errs = common.AppendError(errs, err)
 		}
 	}
@@ -1042,6 +1055,12 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	}
 
 	if !ws.setup.SubscriptionsNotRequired {
+		release, err := m.reserveSubscriptions(ws, conn, subs)
+		if err != nil {
+			// A sibling may have claimed a feed during dial or authentication.
+			return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), m.discardEmptyConnection(ws, conn, keepFirstEmpty))
+		}
+		defer release()
 		subscribeErr := ws.setup.Subscriber(ctx, conn, subs)
 		connStore := conn.Subscriptions()
 		unrecorded := connStore.Missing(subs)
@@ -1055,11 +1074,8 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			return common.AppendError(err, m.discardEmptyConnection(ws, conn, keepFirstEmpty))
 		}
 
-		for _, sub := range ws.subscriptions.Contained(unrecorded) {
-			// A custom subscriber may have registered an equivalent instance directly in the setup store.
-			if err := connStore.Add(sub); err != nil {
-				return fmt.Errorf("%w: adding subscriptions to the specific connection subscription store: %w", ErrSubscriptionFailure, err)
-			}
+		if err := recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded); err != nil {
+			return err
 		}
 	}
 	if m.verbose {
