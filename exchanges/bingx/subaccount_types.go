@@ -30,8 +30,8 @@ type APIKeyPermissionsResponse struct {
 
 // AccountUIDResponse holds the UID and status of the account making the request
 type AccountUIDResponse struct {
-	UID           NumericID     `json:"uid"`
-	AccountStatus AccountStatus `json:"accountStatus"`
+	UID           NumericID      `json:"uid"`
+	AccountStatus *AccountStatus `json:"accountStatus"` // nil when BingX sends none, which it says is unknown rather than normal
 }
 
 // SubAccountListRequest holds the parameters of a sub-account list query

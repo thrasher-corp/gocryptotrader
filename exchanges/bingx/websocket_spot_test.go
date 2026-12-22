@@ -682,6 +682,7 @@ func TestWebsocketLookUpSpotOrderFee(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				testLimitRealTime(t)
 				synctest.Test(t, func(t *testing.T) {
 					ex, server, conn, _ := spotFeeSetup(t)
 					if tc.override != 0 {
@@ -1455,6 +1456,7 @@ func TestWebsocketSpotIntegration(t *testing.T) {
 		}{{50, 1}, {51, 2}} {
 			t.Run(strconv.Itoa(tc.pairs)+" pairs", func(t *testing.T) {
 				t.Parallel()
+				testLimitRealTime(t)
 				// In a bubble, as each subscription's response limit would otherwise run on the real clock
 				synctest.Test(t, func(t *testing.T) {
 					pairs := make(currency.Pairs, tc.pairs)

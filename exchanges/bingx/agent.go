@@ -21,7 +21,8 @@ var (
 	errAgentCommissionBusinessTypeRequired = errors.New("commission business type is required")
 )
 
-// GetAgentInvitedUsers returns a page of the users the agent invited, from Query Invited Users
+// GetAgentInvitedUsers returns a page of the users the agent invited, from Query Invited Users. BingX can answer with
+// null data, returned as an empty page, when no user matches
 func (e *Exchange) GetAgentInvitedUsers(ctx context.Context, arg *AgentInvitedUsersRequest) (*AgentInvitedUsersResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -36,12 +37,15 @@ func (e *Exchange) GetAgentInvitedUsers(ctx context.Context, arg *AgentInvitedUs
 	if arg.LastUID > 0 {
 		params.Set("lastUid", strconv.FormatUint(arg.LastUID, 10))
 	}
-	var resp *AgentInvitedUsersResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/account/inviteAccountList", params, agentInvitedUsersRate, &resp)
+	resp := new(AgentInvitedUsersResponse)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/account/inviteAccountList", params, agentInvitedUsersRate, resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetAgentDailyCommissionDetails returns a page of the agent's daily commission from the users it invited, from Daily
-// commission details
+// commission details. BingX can answer with null data, returned as an empty page, when no record matches
 func (e *Exchange) GetAgentDailyCommissionDetails(ctx context.Context, arg *AgentDailyCommissionDetailsRequest) (*AgentDailyCommissionDetailsResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -65,8 +69,11 @@ func (e *Exchange) GetAgentDailyCommissionDetails(ctx context.Context, arg *Agen
 	if arg.DistanceType > 0 {
 		params.Set("distanceType", strconv.FormatUint(uint64(arg.DistanceType), 10))
 	}
-	var resp *AgentDailyCommissionDetailsResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v2/reward/commissionDataList", params, agentDailyCommissionRate, &resp)
+	resp := new(AgentDailyCommissionDetailsResponse)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v2/reward/commissionDataList", params, agentDailyCommissionRate, resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetAgentUserInformation returns an invited user's relationship to the agent and activity, from Query agent user
@@ -82,7 +89,7 @@ func (e *Exchange) GetAgentUserInformation(ctx context.Context, uid uint64) (*Ag
 }
 
 // GetAgentInvitedUserDepositDetails returns a page of the deposits of the users the agent invited, from Query the
-// deposit details of invited users
+// deposit details of invited users. BingX can answer with null data, returned as an empty page, when no deposit matches
 func (e *Exchange) GetAgentInvitedUserDepositDetails(ctx context.Context, arg *AgentInvitedUserDepositDetailsRequest) (*AgentInvitedUserDepositDetailsResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -102,12 +109,16 @@ func (e *Exchange) GetAgentInvitedUserDepositDetails(ctx context.Context, arg *A
 	}
 	params.Set("uid", strconv.FormatUint(arg.UID, 10))
 	params.Set("bizType", strconv.FormatUint(uint64(arg.BusinessType), 10))
-	var resp *AgentInvitedUserDepositDetailsResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/asset/depositDetailList", params, agentInvitedUserDepositsRate, &resp)
+	resp := new(AgentInvitedUserDepositDetailsResponse)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/asset/depositDetailList", params, agentInvitedUserDepositsRate, resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetAgentAPITransactionCommission returns a page of the agent's commission on the API trades of users it did not
-// invite, from Query API transaction commission (non-invitation relationship)
+// invite, from Query API transaction commission (non-invitation relationship). BingX can answer with null data, returned
+// as an empty page, when no record matches
 func (e *Exchange) GetAgentAPITransactionCommission(ctx context.Context, arg *AgentAPITransactionCommissionRequest) (*AgentAPITransactionCommissionResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -126,8 +137,11 @@ func (e *Exchange) GetAgentAPITransactionCommission(ctx context.Context, arg *Ag
 	if arg.UID > 0 {
 		params.Set("uid", strconv.FormatUint(arg.UID, 10))
 	}
-	var resp *AgentAPITransactionCommissionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/reward/third/commissionDataList", params, agentAPICommissionRate, &resp)
+	resp := new(AgentAPITransactionCommissionResponse)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/agent/v1/reward/third/commissionDataList", params, agentAPICommissionRate, resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetAgentPartnerInformation returns a page of the agent's partners and their channel activity, from Query partner

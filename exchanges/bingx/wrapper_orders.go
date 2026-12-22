@@ -1890,11 +1890,13 @@ func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currenc
 // highest order ID each page returns until a page comes back short or adds no later order. A page full of the newest
 // orders after the ID, which BingX lists coin-M's from, may leave out older ones, so the coin-M orders after the ID are
 // then collected within the window instead, and without a StartTime, or on USDT-M and USDC-M, the history is reported
-// truncated. Without a window or an order ID, BingX's most recent orders are returned. A StartTime or EndTime at the
-// Unix epoch, which common.StartEndTimeCheck counts as unset, is taken as unset. Orders dated outside the window are
-// left out, as a request paging from an order ID sends BingX no window, and one without a start sends no end. USDC-M
-// orders are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every symbol covers the contracts
-// settled in the currencies swapHistorySettlements gives
+// truncated. The coin-M orders after the ID are also collected within a window that starts over seven days ago, as
+// BingX's default of the last seven days may hold for a request from an ID; without a StartTime, older ones may then be
+// missing. Without a window or an order ID, BingX's most recent orders are returned. A StartTime or EndTime at the Unix
+// epoch, which common.StartEndTimeCheck counts as unset, is taken as unset. Orders dated outside the window are left
+// out, as a request paging from an order ID sends BingX no window, and one without a start sends no end. USDC-M orders
+// are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every symbol covers the contracts settled in
+// the currencies swapHistorySettlements gives
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -2030,9 +2032,11 @@ func earlierTime(a, b time.Time) time.Time {
 }
 
 // spotOrderPages returns a spot order history query's orders, a page of 100 at a time while pages are full, and
-// whether the furthest page BingX serves was full, which leaves later orders out
+// whether the furthest page BingX serves was full, which may leave later orders out. BingX lists the orders updated last
+// first, so an order that ends between two requests can move one already read onto the next page, where it is dropped
 func (e *Exchange) spotOrderPages(ctx context.Context, req *SpotOrderHistoryRequest) ([]SpotOrderDetailResponse, bool, error) {
 	var orders []SpotOrderDetailResponse
+	seen := make(common.Seen[NumericID])
 	for pageIndex := uint64(1); pageIndex <= spotOrderHistoryPagesPerSpan; pageIndex++ {
 		page := *req
 		page.PageIndex, page.PageSize = pageIndex, spotOrderHistoryPageSize
@@ -2040,7 +2044,11 @@ func (e *Exchange) spotOrderPages(ctx context.Context, req *SpotOrderHistoryRequ
 		if err != nil {
 			return nil, false, err
 		}
-		orders = append(orders, resp...)
+		for i := range resp {
+			if !seen.CheckAndRecord(resp[i].OrderID) {
+				orders = append(orders, resp[i])
+			}
+		}
 		if len(resp) < spotOrderHistoryPageSize {
 			return orders, false, nil
 		}
@@ -2134,26 +2142,30 @@ func (e *Exchange) swapOrderHistory(ctx context.Context, req *order.MultiOrderRe
 
 // coinMarginedOrderHistory returns a pair's filled and cancelled coin-M orders, or every symbol's for an empty pair.
 // BingX documents the orders after an order ID as listed newest first, so when they fill a reply, a request with a time
-// range is read by that range instead, with the same account's credentials, for the orders after the ID
+// range is read by that range instead, with the same account's credentials, for the orders after the ID. A range that
+// starts over seven days ago is read that way from the outset, as BingX documents the last seven days as the default
+// without times, and does not say whether an order ID lifts it
 func (e *Exchange) coinMarginedOrderHistory(ctx context.Context, req *order.MultiOrderRequest, pair currency.Pair, fromID uint64) ([]order.Detail, error) {
 	ctx, err := e.credentialsContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	ranged := !req.StartTime.IsZero() && !req.EndTime.IsZero()
+	byID := fromID != 0 && (!ranged || time.Since(req.StartTime) <= perpetualOrderHistorySpan)
 	var history []CoinMarginedOrderResponse
-	if fromID != 0 {
+	if byID {
 		history, err = cursorOrders(fromID, perpetualOrderHistoryLimit, func(cursor uint64) ([]CoinMarginedOrderResponse, error) {
 			return e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, OrderID: cursor, Limit: perpetualOrderHistoryLimit})
 		}, func(o *CoinMarginedOrderResponse) uint64 { return uint64(o.OrderID) })
 	}
-	switch ranged := !req.StartTime.IsZero() && !req.EndTime.IsZero(); {
-	case ranged && (fromID == 0 || errors.Is(err, errOrderHistoryTruncated)):
+	switch {
+	case ranged && (!byID || errors.Is(err, errOrderHistoryTruncated)):
 		history, err = windowedOrders(req.StartTime, req.EndTime, perpetualOrderHistorySpan, func(start, end time.Time) ([]CoinMarginedOrderResponse, bool, error) {
 			page, err := e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, StartTime: start, EndTime: end, Limit: perpetualOrderHistoryLimit})
 			return page, len(page) >= perpetualOrderHistoryLimit, err
 		}, func(o *CoinMarginedOrderResponse) string { return o.OrderID.String() })
 		history = slices.DeleteFunc(history, func(o CoinMarginedOrderResponse) bool { return uint64(o.OrderID) <= fromID })
-	case fromID == 0:
+	case !byID:
 		history, err = e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, Limit: perpetualOrderHistoryLimit})
 	}
 	if err != nil {

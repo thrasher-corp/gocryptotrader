@@ -2,6 +2,7 @@ package bingx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -36,7 +37,8 @@ func (e *Exchange) GetSwapPositionData(ctx context.Context, arg *SwapPositionDat
 }
 
 // GetSwapFundFlow returns the account's perpetual fund flow records from Get Account Profit and Loss Fund Flow, for one
-// settlement currency. Without a time range the last seven days are returned, and only the last three months are kept
+// settlement currency. Without a time range the last seven days are returned, and only the last three months are kept.
+// BingX can answer with null data, rather than an empty list, when no record matches
 func (e *Exchange) GetSwapFundFlow(ctx context.Context, arg *SwapFundFlowRequest) ([]SwapFundFlowResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -58,7 +60,10 @@ func (e *Exchange) GetSwapFundFlow(ctx context.Context, arg *SwapFundFlowRequest
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
 	var resp []SwapFundFlowResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/openApi/swap/v2/user/income", params, swapIncomeRate, &resp)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/openApi/swap/v2/user/income", params, swapIncomeRate, &resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetSwapTradingCommissionRate returns the account's perpetual taker and maker fee rates from Query Trading Commission

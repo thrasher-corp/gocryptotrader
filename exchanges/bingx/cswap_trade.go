@@ -161,14 +161,17 @@ func (e *Exchange) CloseAllCoinMarginedPositions(ctx context.Context, symbol cur
 }
 
 // GetCoinMarginedPositions returns the coin-M perpetual positions of a symbol, or of every symbol when symbol is empty,
-// through Query warehouse
+// through Query Positions. BingX can answer with null data, rather than an empty list, when no position matches
 func (e *Exchange) GetCoinMarginedPositions(ctx context.Context, symbol currency.Pair) ([]CoinMarginedPositionResponse, error) {
 	params, err := e.coinMarginedSymbolParams(symbol)
 	if err != nil {
 		return nil, err
 	}
 	var resp []CoinMarginedPositionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/openApi/cswap/v1/user/positions", params, coinMarginedPositionsRate, &resp)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/openApi/cswap/v1/user/positions", params, coinMarginedPositionsRate, &resp); err != nil && !errors.Is(err, errNullData) {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetCoinMarginedAccountAssets returns the coin-M perpetual account's assets through Query Account Assets, filtered by

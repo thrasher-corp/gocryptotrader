@@ -637,6 +637,76 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		})
 	})
 
+	t.Run("window without payments, and the default credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, apiKey string
+			noDefault    bool
+		}{
+			{"default credentials", testAPIKey, false},
+			{"credentials in the context", "context-key", false},
+			{"credentials in the context alone", "context-key", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(end), wrapperFundingRatePage()},
+					"GET /openApi/swap/v2/quote/premiumIndex": {premium},
+					"GET /openApi/swap/v2/user/income": {
+						wrapperCredentialsChange + `{"code":0,"msg":"","data":null}`,
+						`{"code":0,"data":[{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"-0.5","asset":"USDT","time":` + wrapperMilliseconds(end.Add(15*time.Second)) + `}]}`,
+					},
+				})
+				if tc.noDefault {
+					ex.SetCredentials(&accounts.Credentials{})
+				}
+				ctx := t.Context()
+				if tc.apiKey != testAPIKey {
+					ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: tc.apiKey, Secret: testAPISecret})
+				}
+				rates, err := ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: end.Add(-fundingFlowWindow), EndDate: end, IncludePayments: true})
+				require.NoError(t, err, "GetHistoricalFundingRates must not error for a window without payments")
+				require.Len(t, rates.FundingRates, 1, "GetHistoricalFundingRates must return the range's rate")
+				assert.Equal(t, []string{"-0.5", "-0.5"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.PaymentSum), "GetHistoricalFundingRates should add up the other windows' payments")
+				assert.Equal(t, currency.USDT, rates.PaymentCurrency, "GetHistoricalFundingRates should report the payments in the settlement currency")
+				got := requests()
+				require.Len(t, got, 5, "GetHistoricalFundingRates must request each window's payments once")
+				for _, r := range got[3:] {
+					assert.Equal(t, tc.apiKey, r.apiKey, "GetHistoricalFundingRates should read every window's payments from the account it was called for")
+				}
+			})
+		}
+	})
+
+	t.Run("without credentials", func(t *testing.T) {
+		t.Parallel()
+		old := time.Now().Add(-100 * 24 * time.Hour).Truncate(time.Hour)
+		for _, tc := range []struct {
+			name                    string
+			end                     time.Time
+			payments, respectLimits bool
+			err                     error
+		}{
+			{"rates alone", end, false, false, nil},
+			{"payments", end, true, false, exchange.ErrCredentialsAreEmpty},
+			// BingX keeps no payments this old, so none would be requested
+			{"payments older than BingX keeps", old, true, true, exchange.ErrCredentialsAreEmpty},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(tc.end), wrapperFundingRatePage()},
+					"GET /openApi/swap/v2/quote/premiumIndex": {premium},
+				})
+				ex.SetCredentials(&accounts.Credentials{})
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: tc.end.Add(-24 * time.Hour), EndDate: tc.end, IncludePayments: tc.payments, RespectHistoryLimits: tc.respectLimits})
+				require.ErrorIs(t, err, tc.err, "GetHistoricalFundingRates must return the credentials error for payments alone")
+				assert.Equal(t, tc.err == nil, rates != nil, "GetHistoricalFundingRates should return either rates or an error")
+				assert.Len(t, requests(), 3, "GetHistoricalFundingRates should request only the rates and the current rate")
+			})
+		}
+	})
+
 	t.Run("payments by funding interval", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct{ hours, payment string }{
@@ -1692,6 +1762,13 @@ func TestCoinMarginedPositionSummary(t *testing.T) {
 	assert.ErrorIs(t, err, errAPIResponse, "coinMarginedPositionSummary should return the balance request's error")
 	_, err = new(Exchange).coinMarginedPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: pair})
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "coinMarginedPositionSummary should return the symbol formatting error")
+
+	t.Run("no positions", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/cswap/v1/user/positions": {`{"code":0,"msg":"","data":null}`}})
+		_, err := ex.coinMarginedPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: pair})
+		assert.ErrorIs(t, err, futures.ErrNoPositionsFound, "coinMarginedPositionSummary should report an account that holds no position")
+	})
 }
 
 func TestIsolatedMarginType(t *testing.T) {

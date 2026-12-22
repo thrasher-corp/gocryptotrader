@@ -233,7 +233,8 @@ type CoinMarginedOrderHistoryRequest struct {
 	Symbol currency.Pair
 	// OrderID returns the orders placed after it, newest first
 	OrderID uint64
-	// StartTime and EndTime span at most seven days; BingX returns the last seven days when both are zero
+	// StartTime and EndTime span at most seven days. BingX documents the last seven days as the default when both are
+	// zero, without saying whether an OrderID lifts it
 	StartTime time.Time
 	EndTime   time.Time
 	// Limit is required, and at most 1000

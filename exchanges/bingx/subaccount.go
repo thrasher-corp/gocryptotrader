@@ -47,7 +47,14 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, req *CreateSubAccountRe
 // GetAPIKeyPermissions returns the permissions of the API key making the request
 func (e *Exchange) GetAPIKeyPermissions(ctx context.Context) (*APIKeyPermissionsResponse, error) {
 	var resp *APIKeyPermissionsResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/v1/account/apiPermissions", nil, apiKeyPermissionsRate, &resp)
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/v1/account/apiPermissions", nil, apiKeyPermissionsRate, &resp); err != nil {
+		return nil, err
+	}
+	// BingX documents an empty object as a failed query, not as a key without permissions
+	if resp.Permissions == nil {
+		return nil, fmt.Errorf("%w: API key permissions", common.ErrNoResponse)
+	}
+	return resp, nil
 }
 
 // GetAccountUID returns the UID and status of the account making the request

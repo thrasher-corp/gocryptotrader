@@ -9,8 +9,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// AgentInvitedUsersRequest holds the parameters of Query Invited Users. A time window spans at most 30 days, and
-// without one every invited user is listed
+// AgentInvitedUsersRequest holds the parameters of Query Invited Users. A time window spans at most 30 days. BingX's
+// page says both that every invited user is listed without one, and that only those of the past 90 days are
 type AgentInvitedUsersRequest struct {
 	StartTime time.Time
 	EndTime   time.Time

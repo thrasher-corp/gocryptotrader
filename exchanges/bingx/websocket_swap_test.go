@@ -190,6 +190,7 @@ func TestWebsocketProcessSwapKlines(t *testing.T) {
 
 	t.Run("candle received before its end", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		// The hour cannot turn on a bubble's clock between the candle's making and its receipt
 		synctest.Test(t, func(t *testing.T) {
 			opened := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -568,44 +569,117 @@ func TestWebsocketProcessPerpetualOrderUpdate(t *testing.T) {
 	t.Run("assets not enabled", func(t *testing.T) {
 		t.Parallel()
 		orders := []struct {
-			a, product asset.Item
-			symbol     string
-			orderID    uint64
+			a, product             asset.Item
+			pair                   currency.Pair
+			orderID, clientOrderID string
 		}{
-			{asset.USDTMarginedFutures, asset.USDTMarginedFutures, "BTC-USDT", 1},
-			{asset.USDCMarginedFutures, asset.USDTMarginedFutures, "BTC-USDC", 2},
-			{asset.CoinMarginedFutures, asset.CoinMarginedFutures, "BTC-USD", 3},
+			{asset.USDTMarginedFutures, asset.USDTMarginedFutures, testSwapPair, "1", ""},
+			{asset.USDCMarginedFutures, asset.USDTMarginedFutures, testUSDCMarginedPair, "2", ""},
+			{asset.CoinMarginedFutures, asset.CoinMarginedFutures, testCoinMarginedPair, "3", ""},
+			{asset.USDTMarginedFutures, asset.USDTMarginedFutures, testSwapPair, "4", "own-4"},
+			{asset.USDCMarginedFutures, asset.USDTMarginedFutures, testUSDCMarginedPair, "5", "own-5"},
+			{asset.CoinMarginedFutures, asset.CoinMarginedFutures, testCoinMarginedPair, "6", "own-6"},
+		}
+		events := []struct {
+			name, execution, status string
+			executed, commission    float64
+			exp                     order.Status
+		}{
+			{"new order", "NEW", "NEW", 0, 0, order.New},
+			// X decides the order's status, even in an event x calls NEW
+			{"new order filled in part", "NEW", "PARTIALLY_FILLED", 1, 0, order.PartiallyFilled},
+			{"part fill", "TRADE", "PARTIALLY_FILLED", 1, -0.1, order.PartiallyFilled},
+			// BingX sends a rebate as a positive commission
+			{"part fill with a rebate", "TRADE", "PARTIALLY_FILLED", 1, 0.1, order.PartiallyFilled},
+			{"fill", "TRADE", "FILLED", 3, -0.3, order.Filled},
+			// Coin-M alone reports a fill's status as Unknown
+			{"fill reported as Unknown", "TRADE", "Unknown", 3, -0.3, order.Filled},
+			{"cancellation after a part fill", "CANCELED", "CANCELED", 1, -0.1, order.Cancelled},
+			{"cancellation after a part fill without a fee", "CANCELED", "CANCELED", 1, 0, order.Cancelled},
+			{"expiry", "EXPIRED", "EXPIRED", 0, 0, order.Expired},
+			{"expiry after a part fill", "EXPIRED", "EXPIRED", 1, 0, order.Expired},
+			{"calculated part fill", "CALCULATED", "PARTIALLY_FILLED", 1, -0.1, order.PartiallyFilled},
+			{"calculated fill", "CALCULATED", "FILLED", 3, -0.3, order.Filled},
 		}
 		for _, tc := range []struct {
 			name    string
 			enabled []asset.Item
 		}{
-			{"USDT-M, USDC-M and coin-M enabled", []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures}},
+			{"USDT-M, USDC-M and coin-M enabled", wrapperPerpetualAssets},
 			{"USDT-M enabled alone", []asset.Item{asset.USDTMarginedFutures}},
 			{"USDC-M enabled alone", []asset.Item{asset.USDCMarginedFutures}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newWebsocketTestExchange(t, testWebsocketAssets(tc.enabled...))
-				event := func(symbol string, orderID uint64) []byte {
-					return fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1758608899001,"o":{"s":%q,"i":%d,"S":"BUY","o":"LIMIT","q":"3","p":"10","ap":"10","z":"1","x":"TRADE","X":"PARTIALLY_FILLED","N":"USDT","n":"-0.1","T":1758608899001}}`, symbol, orderID)
-				}
-				exp := make([]string, 0, len(tc.enabled))
-				for _, o := range orders {
-					require.NoErrorf(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), o.product, event(o.symbol, o.orderID)), "wsProcessPerpetualOrderUpdate must not error for %s", o.a)
-					if slices.Contains(tc.enabled, o.a) {
-						exp = append(exp, o.a.String()+" "+strconv.FormatUint(o.orderID, 10))
+				// The events share the exchange, whose enabled assets then change, so they run in order
+				checkRelayed := func(state string, enabled []asset.Item) {
+					for _, ev := range events {
+						t.Run(state+", "+ev.name, func(t *testing.T) {
+							var exp []any
+							for _, o := range orders {
+								if ev.status == "Unknown" && o.a != asset.CoinMarginedFutures {
+									continue
+								}
+								var client string
+								if o.clientOrderID != "" {
+									client = `"c":"` + o.clientOrderID + `",`
+								}
+								event := fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1758608899350,"o":{"s":%q,%s"i":%s,"S":"BUY","o":"LIMIT","q":"3","p":"10","ap":"9.5","z":"%v","x":%q,"X":%q,"N":"USDT","n":"%v","T":1758608899316}}`, o.pair, client, o.orderID, ev.executed, ev.execution, ev.status, ev.commission)
+								require.NoErrorf(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), o.product, event), "wsProcessPerpetualOrderUpdate must not error for %s", o.a)
+								if !slices.Contains(enabled, o.a) {
+									continue
+								}
+								d := &order.Detail{
+									Price:           10,
+									Amount:          3,
+									ExecutedAmount:  ev.executed,
+									RemainingAmount: 3 - ev.executed,
+									Fee:             -ev.commission,
+									FeeAsset:        currency.USDT,
+									Exchange:        ex.Name,
+									OrderID:         o.orderID,
+									ClientOrderID:   o.clientOrderID,
+									Type:            order.Limit,
+									Side:            order.Buy,
+									Status:          ev.exp,
+									AssetType:       o.a,
+									Date:            time.UnixMilli(1758608899316),
+									LastUpdated:     time.UnixMilli(1758608899316),
+									Pair:            o.pair,
+								}
+								if ev.executed > 0 {
+									d.AverageExecutedPrice = 9.5
+								}
+								if o.a != asset.CoinMarginedFutures {
+									d.Cost = 9.5 * ev.executed
+								}
+								exp = append(exp, d)
+							}
+							assert.Equal(t, exp, websocketPayloads(ex), "only the order events of the assets enabled should be relayed")
+						})
 					}
 				}
-				var got []string
-				for _, p := range websocketPayloads(ex) {
-					d, ok := p.(*order.Detail)
-					require.Truef(t, ok, "order events must relay nothing but order details, got %T", p)
-					got = append(got, d.AssetType.String()+" "+d.OrderID)
+				checkRelayed("as configured", tc.enabled)
+				for _, a := range wrapperPerpetualAssets {
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, true), "SetAssetEnabled must not error for %s", a)
 				}
-				assert.Equal(t, exp, got, "only the order events of the assets enabled should be relayed")
+				checkRelayed("every asset enabled", wrapperPerpetualAssets)
+				for _, a := range wrapperPerpetualAssets {
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+				}
+				checkRelayed("every asset disabled", nil)
 			})
 		}
+	})
+
+	t.Run("order the data handler refuses", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "full"), "Send must not error")
+		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1758608899350,"o":{"s":"BTC-USDT","i":3,"S":"BUY","o":"LIMIT","q":"2","p":"10","x":"NEW","X":"NEW"}}`)
+		assert.ErrorContains(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), asset.USDTMarginedFutures, event), "failed to relay <*order.Detail>", "wsProcessPerpetualOrderUpdate should report an order it cannot relay")
 	})
 
 	t.Run("USDC-settled order event", func(t *testing.T) {

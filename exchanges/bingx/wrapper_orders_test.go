@@ -5049,6 +5049,31 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 
+	t.Run("credentials in the context", func(t *testing.T) {
+		t.Parallel()
+		for a, pair := range map[asset.Item]currency.Pair{asset.Spot: testSpotPair, asset.USDTMarginedFutures: testSwapPair, asset.USDCMarginedFutures: testUSDCMarginedPair, asset.CoinMarginedFutures: testCoinMarginedPair} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				partlyFilled := `{"symbol":"` + pair.String() + `","orderId":7,"status":"PARTIALLY_FILLED","type":"LIMIT","side":"BUY"}`
+				reply := `{"code":0,"data":{"order":` + partlyFilled + `}}`
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/spot/v1/trade/query":        {`{"code":0,"data":` + partlyFilled + `}`},
+					"GET /openApi/swap/v2/trade/order":        {reply, reply},
+					"GET /openApi/swap/v2/trade/openOrders":   {`{"code":0,"data":{"orders":[]}}`},
+					"GET /openApi/cswap/v1/trade/orderDetail": {reply},
+				})
+				ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testAPISecret})
+				_, err := ex.GetOrderInfo(ctx, "7", pair, a)
+				require.NoErrorf(t, err, "GetOrderInfo must not error for %s", a)
+				got := requests()
+				require.NotEmptyf(t, got, "GetOrderInfo must request the %s order", a)
+				for _, r := range got {
+					assert.Equalf(t, "context-key", r.apiKey, "GetOrderInfo should send %s for the account of the context's credentials", r.path)
+				}
+			})
+		}
+	})
+
 	t.Run("USDC-settled pair as USDT-M", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
@@ -5090,6 +5115,7 @@ func TestCurrentSwapOrder(t *testing.T) {
 		{name: "remainder cancelled after another fill, with another order open", lookups: []string{read("PARTIALLY_FILLED", 1), read("PARTIALLY_FILLED", 2)}, lists: []string{open("8")}, status: "CANCELLED", executed: 2},
 		{name: "remainder filled before the open orders are listed", lookups: []string{read("PARTIALLYFILLED", 1), read("FILLED", 3)}, lists: []string{open("8")}, status: "FILLED", executed: 3},
 		{name: "credentials changed after the first lookup", lookups: []string{wrapperCredentialsChange + read("PARTIALLYFILLED", 1)}, lists: []string{open("7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "credentials changed after the first lookup of an order whose remainder is cancelled", lookups: []string{wrapperCredentialsChange + read("PARTIALLYFILLED", 1), read("PARTIALLYFILLED", 1)}, lists: []string{open()}, status: "CANCELLED", executed: 1},
 		{name: "failed lookup", lookups: []string{busy}, err: errAPIResponse},
 		{name: "failed listing", lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{busy}, err: errAPIResponse},
 		{name: "failed second lookup", lookups: []string{read("PARTIALLYFILLED", 1), busy}, lists: []string{open("8")}, err: errAPIResponse},
@@ -5664,6 +5690,28 @@ func TestActiveOrders(t *testing.T) {
 			assert.Empty(t, requests()[0].params, "activeOrders should list the open orders of every symbol in one request")
 		})
 	}
+	t.Run("credentials in the context", func(t *testing.T) {
+		t.Parallel()
+		for a, pair := range map[asset.Item]currency.Pair{asset.Spot: testSpotPair, asset.USDTMarginedFutures: testSwapPair, asset.USDCMarginedFutures: testUSDCMarginedPair, asset.CoinMarginedFutures: testCoinMarginedPair} {
+			for name, pairs := range map[string]currency.Pairs{"every symbol": nil, "one pair": {pair}, "several pairs": {pair, currency.NewPair(currency.ETH, pair.Quote)}} {
+				t.Run(a.String()+" "+name, func(t *testing.T) {
+					t.Parallel()
+					none := `{"code":0,"data":{"orders":[]}}`
+					ex, requests := wrapperTestServer(t, map[string][]string{
+						"GET /openApi/spot/v1/trade/openOrders":  {none},
+						"GET /openApi/swap/v2/trade/openOrders":  {none},
+						"GET /openApi/cswap/v1/trade/openOrders": {none},
+					})
+					_, err := ex.activeOrders(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testAPISecret}), a, pairs)
+					require.NoErrorf(t, err, "activeOrders must not error for %s", a)
+					got := requests()
+					require.Lenf(t, got, 1, "activeOrders must list the %s orders in one request", a)
+					assert.Equalf(t, "context-key", got[0].apiKey, "activeOrders should list the %s orders of the account of the context's credentials", a)
+				})
+			}
+		}
+	})
+
 	t.Run("several pairs", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v2/trade/openOrders": {open}})
@@ -5893,6 +5941,45 @@ func TestGetOrderHistory(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name, fromID string
+		pairs        currency.Pairs
+		exp          []string
+	}{
+		{"one pair", "2", currency.Pairs{currency.NewBTCUSD()}, []string{"3", "4"}},
+		{"every symbol", "2", nil, []string{"3", "4"}},
+		{"before the window", "1", currency.Pairs{currency.NewBTCUSD()}, []string{"2", "3", "4"}},
+	} {
+		t.Run("coin-M from an order ID over a week old, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			const day = 24 * time.Hour
+			now := time.Now().Truncate(time.Millisecond)
+			// The server applies BingX's default of the last seven days to every request without times, as its page may mean
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				from, to := wrapperMilliseconds(now.Add(-7*day)), wrapperMilliseconds(now)
+				if query.Has("startTime") {
+					from, to = query.Get("startTime"), query.Get("endTime")
+				}
+				var listed []string
+				for i, at := range []time.Time{now.Add(-day), now.Add(-9 * day), now.Add(-10 * day), now.Add(-12 * day)} {
+					id, placed := strconv.Itoa(4-i), wrapperMilliseconds(at)
+					if id > query.Get("orderId") && placed >= from && placed <= to {
+						listed = append(listed, `{"symbol":"BTC-USD","orderId":`+id+`,"status":"FILLED","type":"LIMIT","side":"BUY","time":`+placed+`}`)
+					}
+				}
+				_, _ = io.WriteString(w, `{"code":0,"data":{"orders":[`+strings.Join(listed, ",")+`]}}`)
+			})
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.CoinMarginedFutures, Pairs: tc.pairs, Side: order.AnySide, Type: order.AnyType, FromOrderID: tc.fromID, StartTime: now.Add(-11 * day)})
+			require.NoError(t, err, "GetOrderHistory must not error")
+			ids := make([]string, len(orders))
+			for i := range orders {
+				ids[i] = orders[i].OrderID
+			}
+			assert.ElementsMatch(t, tc.exp, ids, "GetOrderHistory should return only the orders after the ID in the window, those over seven days old included")
+		})
+	}
+
 	t.Run("USDC-settled error after an empty USDT-settled listing", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
@@ -6010,8 +6097,9 @@ func TestGetOrderHistory(t *testing.T) {
 
 	t.Run("orders outside the window", func(t *testing.T) {
 		t.Parallel()
-		// An end past its millisecond, as time.Now gives, where BingX dates orders to the millisecond
-		end := time.UnixMilli(1700000000400).Add(500 * time.Microsecond)
+		// An end past its millisecond, as time.Now gives, where BingX dates orders to the millisecond, and recent enough
+		// for coin-M orders after an ID to be read by the ID alone
+		end := time.Now().Add(-2 * time.Hour).Truncate(time.Second).Add(400*time.Millisecond + 500*time.Microsecond)
 		// listedTimes returns an order's creation and update times, the update half an hour later
 		listedTimes := func(at time.Time) (created, updated string) {
 			return strconv.FormatInt(at.UnixMilli(), 10), strconv.FormatInt(at.Add(30*time.Minute).UnixMilli(), 10)
@@ -6156,6 +6244,7 @@ func TestWindowedOrders(t *testing.T) {
 	// Each window holds the orders opened in it, one a millisecond up to the sixth, and is cut short beyond three
 	fetch := func(from, to time.Time) ([]int, bool, error) {
 		fetched = append(fetched, [2]int64{offset(from), offset(to)})
+		require.Less(t, len(fetched), 10, "windowedOrders must stop fetching")
 		var orders []int
 		for ms := offset(from); ms <= offset(to) && ms < 6; ms++ {
 			orders = append(orders, int(ms))
@@ -6171,6 +6260,7 @@ func TestWindowedOrders(t *testing.T) {
 	fetched = nil
 	_, err = windowedOrders(start, start.Add(25*time.Hour), 10*time.Hour, func(from, to time.Time) ([]int, bool, error) {
 		fetched = append(fetched, [2]int64{offset(from), offset(to)})
+		require.Less(t, len(fetched), 10, "windowedOrders must stop fetching")
 		return nil, false, nil
 	}, idOf)
 	require.NoError(t, err, "windowedOrders must not error")
@@ -6295,6 +6385,7 @@ func TestCursorOrders(t *testing.T) {
 		var requests int
 		orders, err := cursorOrders(1, 2, func(cursor uint64) ([]uint64, error) {
 			requests++
+			require.LessOrEqual(t, requests, 2, "cursorOrders must stop paging")
 			if requests == 2 {
 				return nil, errAPIResponse
 			}
@@ -6347,6 +6438,54 @@ func TestSpotOrderPages(t *testing.T) {
 		assert.Len(t, orders, spotOrderHistoryMaxPageWindow, "spotOrderPages should return every page's orders")
 		assert.Len(t, requests(), spotOrderHistoryPagesPerSpan, "spotOrderPages should stop at the furthest page BingX serves")
 	})
+
+	for _, tc := range []struct {
+		name          string
+		orders, ended int
+		// unread counts the orders the others move beyond the furthest page
+		unread int
+	}{
+		{"orders ending between pages", 199, 2, 0},
+		{"order ending before a short last page", 150, 1, 0},
+		{"page of orders ending between pages", 150, spotOrderHistoryPageSize, 0},
+		{"order ending before a full furthest page", spotOrderHistoryMaxPageWindow, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pages, exp := wrapperSpotHistoryShifted(tc.orders, tc.ended)
+			exp = exp[:tc.orders-tc.unread]
+			ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/spot/v1/trade/historyOrders": pages})
+			orders, cutShort, err := ex.spotOrderPages(t.Context(), &SpotOrderHistoryRequest{})
+			require.NoError(t, err, "spotOrderPages must not error")
+			assert.Equal(t, tc.unread > 0, cutShort, "spotOrderPages should report a full furthest page as cut short, whatever it repeats")
+			got := make([]string, len(orders))
+			for i := range orders {
+				got[i] = fmt.Sprintf("%s on page %g", orders[i].OrderID, -orders[i].Fee)
+			}
+			assert.Equal(t, exp, got, "spotOrderPages should return each order once, as first read")
+		})
+	}
+}
+
+// wrapperSpotHistoryShifted returns the pages BingX sends of a number of spot orders, the last updated first, when
+// others end after the first page is read, which moves as many of that page's orders onto the second, and the ID and
+// first page of each order. A copy of an order has its page's number, negated, as its fee, to tell the copies apart
+func wrapperSpotHistoryShifted(orders, ended int) (pages, firstRead []string) {
+	page := func(first int) {
+		number := len(pages) + 1
+		pages = append(pages, `{"code":0,"data":{"orders":`+wrapperRecordsPage(first, min(spotOrderHistoryPageSize, orders-first), func(i int) string {
+			id := 1736012449498000001 - int64(i)
+			if i == len(firstRead) {
+				firstRead = append(firstRead, fmt.Sprintf("%d on page %d", id, number))
+			}
+			return fmt.Sprintf(`{"symbol":"BTC-USDT","orderId":%d,"status":"FILLED","type":"LIMIT","side":"BUY","fee":-%d}`, id, number)
+		})+`}}`)
+	}
+	page(0)
+	for first := spotOrderHistoryPageSize - ended; first <= orders; first += spotOrderHistoryPageSize {
+		page(first)
+	}
+	return pages, firstRead
 }
 
 func TestSpotOrderHistory(t *testing.T) {
@@ -6381,6 +6520,31 @@ func TestSpotOrderHistory(t *testing.T) {
 		_, err = ex.spotOrderHistory(t.Context(), &order.MultiOrderRequest{}, currency.NewBTCUSDT(), 7)
 		assert.ErrorIs(t, err, errOrderHistoryTruncated, "spotOrderHistory should report orders from an order ID beyond the furthest page as truncated")
 		assert.Len(t, requests(), 2*spotOrderHistoryPagesPerSpan, "spotOrderHistory should stop at the furthest page BingX serves")
+	})
+
+	for name, fromID := range map[string]uint64{"most recent orders": 0, "orders from an order ID": 7} {
+		t.Run(name+", others ending between pages", func(t *testing.T) {
+			t.Parallel()
+			pages, exp := wrapperSpotHistoryShifted(199, 2)
+			ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/spot/v1/trade/historyOrders": pages})
+			orders, err := ex.spotOrderHistory(t.Context(), &order.MultiOrderRequest{}, currency.NewBTCUSDT(), fromID)
+			require.NoError(t, err, "spotOrderHistory must not error")
+			got := make([]string, len(orders))
+			for i := range orders {
+				got[i] = fmt.Sprintf("%s on page %g", orders[i].OrderID, orders[i].Fee)
+			}
+			assert.Equal(t, exp, got, "spotOrderHistory should return each order once, as first read")
+		})
+	}
+
+	t.Run("orders from an order ID up to a full furthest page, another ending between pages", func(t *testing.T) {
+		t.Parallel()
+		pages, _ := wrapperSpotHistoryShifted(spotOrderHistoryMaxPageWindow, 1)
+		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/spot/v1/trade/historyOrders": pages})
+		orders, err := ex.spotOrderHistory(t.Context(), &order.MultiOrderRequest{}, currency.NewBTCUSDT(), 7)
+		require.ErrorIs(t, err, errOrderHistoryTruncated, "spotOrderHistory must report the orders beyond the furthest page, whatever that page repeats")
+		assert.Empty(t, orders, "spotOrderHistory should return no part of a truncated history")
+		assert.Len(t, requests(), spotOrderHistoryPagesPerSpan, "spotOrderHistory should stop at the furthest page BingX serves")
 	})
 }
 
@@ -6630,8 +6794,14 @@ func TestCoinMarginedOrderHistory(t *testing.T) {
 		}) + `}}`
 		two := `{"code":0,"data":{"orders":[{"symbol":"BTC-USD","orderId":11,"status":"FILLED","type":"LIMIT","side":"BUY"},{"symbol":"BTC-USD","orderId":10,"status":"FILLED","type":"LIMIT","side":"BUY"}]}}`
 		byID := url.Values{"symbol": {"BTC-USD"}, "orderId": {"9"}, "limit": {"1000"}}
-		byTime := url.Values{"symbol": {"BTC-USD"}, "startTime": {"1700000000000"}, "endTime": {"1700003600000"}, "limit": {"1000"}}
-		ranged := &order.MultiOrderRequest{StartTime: start, EndTime: start.Add(time.Hour)}
+		byTime := func(r *order.MultiOrderRequest) url.Values {
+			return url.Values{"symbol": {"BTC-USD"}, "startTime": {wrapperMilliseconds(r.StartTime)}, "endTime": {wrapperMilliseconds(r.EndTime)}, "limit": {"1000"}}
+		}
+		from := func(ago time.Duration) *order.MultiOrderRequest {
+			from := time.Now().Add(-ago)
+			return &order.MultiOrderRequest{StartTime: from, EndTime: from.Add(time.Hour)}
+		}
+		ranged, withinAWeek, aWeekAgo := from(2*time.Hour), from(7*24*time.Hour-time.Hour), from(7*24*time.Hour)
 		for _, tc := range []struct {
 			name     string
 			req      *order.MultiOrderRequest
@@ -6641,13 +6811,16 @@ func TestCoinMarginedOrderHistory(t *testing.T) {
 			err      error
 		}{
 			{name: "fewer than a page", req: ranged, replies: []string{two}, requests: []url.Values{byID}, exp: []string{"11", "10"}},
-			{name: "a page, with a time range", req: ranged, replies: []string{newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime}, exp: []string{"10", "11", "12"}},
-			{name: "a page, with a time range, and the credentials changed meanwhile", req: ranged, replies: []string{wrapperCredentialsChange + newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime}, exp: []string{"10", "11", "12"}},
-			{name: "a page, with a time range that fails", req: ranged, replies: []string{newest, `{"code":100500,"msg":"busy"}`}, requests: []url.Values{byID, byTime}, err: errAPIResponse},
+			{name: "a page, with a time range", req: ranged, replies: []string{newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime(ranged)}, exp: []string{"10", "11", "12"}},
+			{name: "a page, with a time range, and the credentials changed meanwhile", req: ranged, replies: []string{wrapperCredentialsChange + newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime(ranged)}, exp: []string{"10", "11", "12"}},
+			{name: "a page, with a time range that fails", req: ranged, replies: []string{newest, `{"code":100500,"msg":"busy"}`}, requests: []url.Values{byID, byTime(ranged)}, err: errAPIResponse},
 			{name: "a page, without a time range", req: &order.MultiOrderRequest{}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
 			{name: "a page, with a start time alone", req: &order.MultiOrderRequest{StartTime: start}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
 			{name: "a page, with an end time alone", req: &order.MultiOrderRequest{EndTime: start}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
 			{name: "failed request, with a time range", req: ranged, replies: []string{`{"code":100500,"msg":"busy"}`}, requests: []url.Values{byID}, err: errAPIResponse},
+			{name: "time range from less than seven days ago", req: withinAWeek, replies: []string{two}, requests: []url.Values{byID}, exp: []string{"11", "10"}},
+			{name: "time range from seven days ago", req: aWeekAgo, replies: []string{wrapperPerpetualHistoryPage(0, 11, "BTC-USD")}, requests: []url.Values{byTime(aWeekAgo)}, exp: []string{"10", "11"}},
+			{name: "time range from seven days ago that fails", req: aWeekAgo, replies: []string{`{"code":100500,"msg":"busy"}`}, requests: []url.Values{byTime(aWeekAgo)}, err: errAPIResponse},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -6664,7 +6837,7 @@ func TestCoinMarginedOrderHistory(t *testing.T) {
 					params = append(params, r.params)
 					assert.Equal(t, testAPIKey, r.apiKey, "coinMarginedOrderHistory should read the orders of the account it started with")
 				}
-				assert.Equal(t, tc.requests, params, "coinMarginedOrderHistory should read the time range only when the orders after the ID fill a page newest first")
+				assert.Equal(t, tc.requests, params, "coinMarginedOrderHistory should read the time range only when it starts seven days ago or earlier, or the orders after the ID fill a page newest first")
 			})
 		}
 	})

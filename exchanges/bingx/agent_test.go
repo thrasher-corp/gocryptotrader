@@ -1,6 +1,7 @@
 package bingx
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,6 +16,32 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
+
+// testAgentPage checks a query for a page of an agent's records. Null data stands for a page without records only in the
+// reply to a successful query, so a failed query and a reply that is null itself must still return an error
+func testAgentPage[T any](t *testing.T, query func(ctx context.Context, ex *Exchange, page uint64) (*T, error)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, body string
+		page       uint64
+		exp        *T
+		err        error
+	}{
+		{name: "null data", body: `{"code":0,"msg":"","data":null}`, page: 1, exp: new(T)},
+		{name: "null data for a later page", body: `{"code":0,"msg":"","data":null}`, page: 2, exp: new(T)},
+		{name: "failed query", body: `{"code":100400,"msg":"query failed","data":null}`, page: 1, err: errAPIResponse},
+		{name: "failed query for a later page", body: `{"code":100400,"msg":"query failed"}`, page: 2, err: errAPIResponse},
+		{name: "null reply", body: `null`, page: 1, err: common.ErrNoResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) })
+			result, err := query(t.Context(), ex, tc.page)
+			require.ErrorIsf(t, err, tc.err, "the query must return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, result, "the query should return the expected page for %s", tc.name)
+		})
+	}
+}
 
 func TestGetAgentInvitedUsers(t *testing.T) {
 	t.Parallel()
@@ -75,6 +102,9 @@ func TestGetAgentInvitedUsers(t *testing.T) {
 			CurrentAgentUID: 10000001,
 		}
 		assert.Equal(t, exp, result, "GetAgentInvitedUsers should decode the developer portal's keys")
+	})
+	testAgentPage(t, func(ctx context.Context, ex *Exchange, page uint64) (*AgentInvitedUsersResponse, error) {
+		return ex.GetAgentInvitedUsers(ctx, &AgentInvitedUsersRequest{PageIndex: page, PageSize: 2})
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
@@ -209,6 +239,9 @@ func TestGetAgentDailyCommissionDetails(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetAgentDailyCommissionDetails should reject the request")
 		})
 	}
+	testAgentPage(t, func(ctx context.Context, ex *Exchange, page uint64) (*AgentDailyCommissionDetailsResponse, error) {
+		return ex.GetAgentDailyCommissionDetails(ctx, &AgentDailyCommissionDetailsRequest{StartTime: start, EndTime: end, PageIndex: page, PageSize: 2})
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -334,6 +367,11 @@ func TestGetAgentInvitedUserDepositDetails(t *testing.T) {
 		_, err := e.GetAgentInvitedUserDepositDetails(t.Context(), nil)
 		assert.ErrorIs(t, err, common.ErrNilPointer, "GetAgentInvitedUserDepositDetails should reject a nil request")
 	})
+	testAgentPage(t, func(ctx context.Context, ex *Exchange, page uint64) (*AgentInvitedUserDepositDetailsResponse, error) {
+		req := valid
+		req.PageIndex = page
+		return ex.GetAgentInvitedUserDepositDetails(ctx, &req)
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -397,6 +435,11 @@ func TestGetAgentAPITransactionCommission(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetAgentAPITransactionCommission(t.Context(), nil)
 		assert.ErrorIs(t, err, common.ErrNilPointer, "GetAgentAPITransactionCommission should reject a nil request")
+	})
+	testAgentPage(t, func(ctx context.Context, ex *Exchange, page uint64) (*AgentAPITransactionCommissionResponse, error) {
+		req := valid
+		req.PageIndex = page
+		return ex.GetAgentAPITransactionCommission(ctx, &req)
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()

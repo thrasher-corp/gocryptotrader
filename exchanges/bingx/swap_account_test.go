@@ -180,6 +180,29 @@ func TestGetSwapFundFlow(t *testing.T) {
 	_, err = e.GetSwapFundFlow(t.Context(), &SwapFundFlowRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSwapFundFlow must reject a start time after the end time")
 
+	t.Run("no records", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body string
+			arg        *SwapFundFlowRequest
+			err        error
+		}{
+			{"null data", `{"code":0,"msg":"","data":null}`, &SwapFundFlowRequest{}, nil},
+			{"null data for a time range", `{"code":0,"msg":"","data":null}`, &SwapFundFlowRequest{StartTime: startTime, EndTime: endTime}, nil},
+			{"an empty list", `{"code":0,"msg":"","data":[]}`, &SwapFundFlowRequest{}, nil},
+			{"a failed query", `{"code":109500,"msg":"query failed","data":null}`, &SwapFundFlowRequest{}, errAPIResponse},
+			{"a null body", `null`, &SwapFundFlowRequest{}, common.ErrNoResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v2/user/income": {tc.body}})
+				result, err := ex.GetSwapFundFlow(t.Context(), tc.arg)
+				require.ErrorIsf(t, err, tc.err, "GetSwapFundFlow must return the expected error for %s", tc.name)
+				assert.Emptyf(t, result, "GetSwapFundFlow should return no records for %s", tc.name)
+			})
+		}
+	})
+
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	arg := &SwapFundFlowRequest{
 		Symbol:     currency.NewPair(currency.LDO, currency.USDT),

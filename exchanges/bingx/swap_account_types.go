@@ -79,7 +79,7 @@ type SwapPositionDataResponse struct {
 // SwapFundFlowRequest holds the parameters of Get Account Profit and Loss Fund Flow
 type SwapFundFlowRequest struct {
 	Symbol     currency.Pair
-	Currency   currency.Code // settlement currency, USDT or USDC; USDT when empty unless Symbol is a USDC contract
+	Currency   currency.Code // settlement currency, USDT or USDC; USDT when empty, so set USDC for a USDC contract too
 	IncomeType IncomeType    // every type when empty
 	StartTime  time.Time
 	EndTime    time.Time

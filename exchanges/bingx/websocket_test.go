@@ -77,7 +77,7 @@ func newWebsocketTestExchange(tb testing.TB, configure ...func(*config.Exchange)
 	ex := new(Exchange)
 	ex.SetDefaults()
 	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
-	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()), request.WithReporter(&testRequestLimit{test: tb.Name(), limit: 10_000}))
 	require.NoError(tb, err, "request.New must not error")
 	exchConf, err := cfg.GetExchangeConfig(ex.Name)
 	require.NoError(tb, err, "GetExchangeConfig must not error")
@@ -1106,7 +1106,8 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		ex.balances.interval = time.Millisecond
 		ex.wsState.mu.Lock()
-		ex.wsState.keepaliveInterval = 5 * time.Millisecond
+		// The key is extended until the subtests end, however long they wait to run
+		ex.wsState.keepaliveInterval = 100 * time.Millisecond
 		ex.wsState.mu.Unlock()
 		s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
@@ -2304,6 +2305,7 @@ func TestWebsocketUnsubscribeOne(t *testing.T) {
 
 	t.Run("unanswered through the manager", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newMemoryTestWebsocketServers(t, asset.Spot)
 			tickers := &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}
@@ -2431,6 +2433,7 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("requests on a coin-M connection", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			ex := newWebsocketTestExchange(t, func(cfg *config.Exchange) { cfg.WebsocketResponseMaxLimit = 100 * time.Millisecond })
 			var writes sync.Mutex
@@ -2514,6 +2517,7 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 
 	t.Run("sent request ending at its context's deadline", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		// On a bubble's clock the deadline passes only once the request waits for its reply
 		synctest.Test(t, func(t *testing.T) {
 			ex := newWebsocketTestExchange(t)
@@ -2691,7 +2695,10 @@ func TestWebsocketRequestRecovery(t *testing.T) {
 				return false
 			}
 		}, 5*time.Second, time.Millisecond, "the recovery must tear the session down")
-		require.Eventually(t, ex.Websocket.IsConnected, 5*time.Second, 10*time.Millisecond, "the connection monitor must connect again")
+		// The torn down session is closed just before the websocket stops reporting itself connected
+		require.Eventually(t, func() bool {
+			return servers.ws[asset.Spot].marketDials() == 2 && ex.Websocket.IsConnected()
+		}, 5*time.Second, 10*time.Millisecond, "the connection monitor must connect again")
 		testWaitBackground(t, ex)
 		assert.Equal(t, 2, servers.ws[asset.Spot].marketDials(), "the market connection should be dialled again")
 
@@ -3078,6 +3085,7 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 
 	t.Run("public streams connect while listen key requests wait", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newMemoryTestWebsocketServers(t, asset.Spot)
 			servers.rest.setReplies(`{"code":100500,"msg":"internal error"}`, "")
@@ -3115,6 +3123,7 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), tc.refused)
 				server := servers.ws[tc.refused]
@@ -3178,6 +3187,7 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 
 	t.Run("wait over before a flush with a refused subscription ends", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), asset.USDTMarginedFutures, "BTC-USDT@ticker")
 			spotREST := servers.network.serve(t, "localhost", servers.rest)
@@ -3322,6 +3332,17 @@ func waitForKeeper(tb testing.TB, k *websocketListenKeyKeeper) {
 	}
 }
 
+// testCountingTransport counts requests as they are sent, as a server can count one after its sender has stopped
+type testCountingTransport struct {
+	http.RoundTripper
+	requests atomic.Int32
+}
+
+func (c *testCountingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	return c.RoundTripper.RoundTrip(r)
+}
+
 func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 	t.Parallel()
 	t.Run("renewal and shutdown", func(t *testing.T) {
@@ -3329,6 +3350,8 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		rest := newTestListenKeyServer(t)
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 		testRESTEndpoints(t, ex, rest.URL)
+		sent := &testCountingTransport{RoundTripper: rest.Client().Transport}
+		require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: sent}), "SetHTTPClient must not error")
 		k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 		require.Eventually(t, func() bool {
 			_, extended := rest.counts()
@@ -3340,10 +3363,10 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		assert.Empty(t, ex.wsState.keepers, "a stopped keeper should be forgotten")
 		assert.Nil(t, ex.wsState.recovering, "a keeper stopped with its session should not reconnect")
 		ex.wsState.mu.Unlock()
-		_, before := rest.counts()
-		time.Sleep(20 * time.Millisecond)
-		_, after := rest.counts()
-		assert.Equal(t, before, after, "a stopped keeper should extend nothing more")
+		before := sent.requests.Load()
+		// The rate limiter allows an extension every 200 milliseconds
+		time.Sleep(300 * time.Millisecond)
+		assert.Equal(t, before, sent.requests.Load(), "a stopped keeper should extend nothing more")
 	})
 
 	t.Run("connections closed", func(t *testing.T) {
@@ -3361,6 +3384,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 
 	t.Run("failure", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			rest := new(testListenKeyServer)
@@ -3402,6 +3426,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				network := new(testMemoryNetwork)
 				var extensions atomic.Int32
@@ -3442,6 +3467,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 
 	t.Run("replies without a body", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			var extensions atomic.Int32
@@ -3456,14 +3482,21 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			ex.wsState.mu.Lock()
 			assert.Nil(t, ex.wsState.recovering, "an extension answered without a body should not reconnect the session")
 			ex.wsState.mu.Unlock()
+			ended := time.Now()
 			session.end()
 			waitForKeeper(t, k)
+			assert.Zero(t, time.Since(ended), "the keeper should stop as soon as its session ends")
 			testWaitBackground(t, ex)
+			assert.EqualValues(t, 10, extensions.Load(), "a stopped keeper should extend nothing more")
+			ex.wsState.mu.Lock()
+			assert.Nil(t, ex.wsState.recovering, "a keeper stopped with its session should not reconnect")
+			ex.wsState.mu.Unlock()
 		})
 	})
 
 	t.Run("failure then success", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			rest := new(testListenKeyServer)
@@ -3496,6 +3529,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				servers := newMemoryTestWebsocketServers(t, asset.Spot)
 				ex := newWebsocketIntegrationExchange(t, servers, asset.Spot, true, func(cfg *config.Exchange) {
@@ -3629,6 +3663,7 @@ func TestWebsocketExtensionRetryWait(t *testing.T) {
 			break
 		}
 		waits = append(waits, wait)
+		require.Less(t, len(waits), 10, "the retries must end")
 		now, lastWait = now.Add(wait), wait
 	}
 	assert.Equal(t, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}, waits, "a failure 30 minutes after an extension should be tried again after 1, 2, 4 and 8 minutes")

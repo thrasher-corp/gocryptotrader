@@ -71,6 +71,7 @@ func newWrapperTestExchange(t *testing.T) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
+	request.WithReporter(&testRequestLimit{test: t.Name(), limit: 10_000})(ex.Requester)
 	if mockTests {
 		require.NoError(t, testexch.MockHTTPInstance(ex), "MockHTTPInstance must not error")
 		ex.API.AuthenticatedSupport = true
@@ -1704,9 +1705,12 @@ func TestRefreshBalances(t *testing.T) {
 	assert.Zero(t, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "refreshBalances should refresh nothing for an event without a live session")
 
 	session := make(chan struct{})
+	// The first refresh's request needs the server's lock, so the refresh lasts until every event has come
+	server.mu.Lock()
 	for range 3 {
 		ex.refreshBalances(t.Context(), asset.USDTMarginedFutures, session)
 	}
+	server.mu.Unlock()
 	testWaitBackground(t, ex)
 	assert.Equal(t, 2, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "refreshBalances should refresh once more for a burst of events during a refresh")
 	creds, err := ex.GetCredentials(t.Context())

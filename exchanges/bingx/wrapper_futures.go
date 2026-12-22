@@ -365,6 +365,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			paymentsEnd = recorded
 		}
 	}
+	if ctx, err = e.credentialsContext(ctx); err != nil {
+		return nil, err
+	}
 	for windowStart := paymentsStart; windowStart.Before(paymentsEnd); windowStart = windowStart.Add(fundingFlowWindow) {
 		flows, err := e.GetSwapFundFlow(ctx, &SwapFundFlowRequest{
 			Symbol:     r.Pair,

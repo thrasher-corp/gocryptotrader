@@ -116,7 +116,7 @@ func newTestServerExchange(tb testing.TB, handler http.HandlerFunc) *Exchange {
 	ex.Name = tb.Name()
 	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
 	var err error
-	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()), request.WithReporter(&testRequestLimit{test: tb.Name(), limit: 10_000}))
 	require.NoError(tb, err, "request.New must not error")
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
@@ -512,6 +512,7 @@ func TestSendRequest(t *testing.T) {
 	const tooManyRequests = `{"code":100410,"msg":"Too many requests, please retry later","data":{}}`
 	t.Run("reply without a body after a refusal", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var received atomic.Int32
 			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -588,6 +589,7 @@ func TestSendRequest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				testLimitRealTime(t)
 				synctest.Test(t, func(t *testing.T) {
 					var mu sync.Mutex
 					var start time.Time
@@ -663,6 +665,7 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("deadline during a backoff", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -684,6 +687,7 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("context ended before a refused public request is sent again", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -711,6 +715,7 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("rate limiter refusing a resend", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

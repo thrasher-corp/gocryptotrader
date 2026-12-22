@@ -45,6 +45,28 @@ func TestCreateSubAccount(t *testing.T) {
 
 func TestGetAPIKeyPermissions(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		exp        *APIKeyPermissionsResponse
+		err        error
+	}{
+		{"key with an address whitelist", `{"apiKey":"","permissions":[1,2],"ipAddresses":["192.0.2.1"],"note":"example_note"}`, &APIKeyPermissionsResponse{Permissions: []APIKeyPermission{APIKeyPermissionSpotTrading, APIKeyPermissionRead}, IPAddresses: []string{"192.0.2.1"}, Note: "example_note"}, nil},
+		{"key without permissions", `{"apiKey":"","permissions":[],"ipAddresses":[],"note":""}`, &APIKeyPermissionsResponse{Permissions: []APIKeyPermission{}, IPAddresses: []string{}}, nil},
+		{"empty object", `{}`, nil, common.ErrNoResponse},
+		{"address whitelist without permissions", `{"apiKey":"","ipAddresses":["192.0.2.1"],"note":"example_note"}`, nil, common.ErrNoResponse},
+		{"null permissions", `{"apiKey":"","permissions":null,"ipAddresses":["192.0.2.1"],"note":"example_note"}`, nil, common.ErrNoResponse},
+		{"empty body", "", nil, common.ErrNoResponse},
+		{"API error", `{"code":100413,"msg":"Incorrect apiKey"}`, nil, errAPIResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/v1/account/apiPermissions": {tc.body}})
+			result, err := ex.GetAPIKeyPermissions(t.Context())
+			require.ErrorIs(t, err, tc.err, "GetAPIKeyPermissions must error only when the query failed")
+			assert.Equal(t, tc.exp, result, "GetAPIKeyPermissions should return a result only for a successful query")
+		})
+	}
+
 	if e.HTTPRecording {
 		t.Skip("the recorded replies are checked in mock mode")
 	}
@@ -77,6 +99,29 @@ func TestGetAccountUID(t *testing.T) {
 		assert.ErrorIs(t, err, common.ErrNoResponse, "GetAccountUID should reject a reply without a UID")
 	})
 
+	for _, tc := range []struct {
+		name, data string
+		exp        *AccountStatus
+	}{
+		{name: "normal account", data: `{"uid":42,"accountStatus":0}`, exp: new(AccountStatusNormal)},
+		{name: "deregistered account", data: `{"uid":42,"accountStatus":1}`, exp: new(AccountStatusDeregistered)},
+		{name: "locked account", data: `{"uid":42,"accountStatus":2}`, exp: new(AccountStatusLocked)},
+		{name: "unlisted account status", data: `{"uid":42,"accountStatus":3}`, exp: new(AccountStatus(3))},
+		{name: "unlisted account status beyond a byte", data: `{"uid":42,"accountStatus":256}`, exp: new(AccountStatus(256))},
+		{name: "no account status", data: `{"uid":42}`},
+		{name: "null account status", data: `{"uid":42,"accountStatus":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"code":0,"timestamp":1702558965648,"data":`+tc.data+`}`)
+			})
+			result, err := ex.GetAccountUID(t.Context())
+			require.NoError(t, err, "GetAccountUID must not error")
+			assert.Equal(t, &AccountUIDResponse{UID: 42, AccountStatus: tc.exp}, result, "GetAccountUID should return the status sent, and nil when none is")
+		})
+	}
+
 	t.Run("API error", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -94,7 +139,7 @@ func TestGetAccountUID(t *testing.T) {
 		require.NoError(t, err, "GetAccountUID must not error")
 		require.NotNil(t, result, "GetAccountUID must return a result")
 		if mockTests {
-			assert.Equal(t, &AccountUIDResponse{UID: 16844999, AccountStatus: AccountStatusNormal}, result, "GetAccountUID should decode every field")
+			assert.Equal(t, &AccountUIDResponse{UID: 16844999, AccountStatus: new(AccountStatusNormal)}, result, "GetAccountUID should decode every field")
 		}
 	})
 }

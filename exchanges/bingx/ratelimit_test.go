@@ -58,6 +58,7 @@ func TestGetRateLimits(t *testing.T) {
 	}
 	t.Run("USDT-M trading rules admit at most five requests in any 10 seconds", func(t *testing.T) {
 		t.Parallel()
+		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			limiter := GetRateLimits()[swapTradingRulesRate]
 			start := time.Now()

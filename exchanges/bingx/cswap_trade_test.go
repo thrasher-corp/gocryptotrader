@@ -280,6 +280,38 @@ func TestGetCoinMarginedPositions(t *testing.T) {
 	_, err := new(Exchange).GetCoinMarginedPositions(t.Context(), currency.NewBTCUSD())
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "GetCoinMarginedPositions should return the symbol formatting error")
 
+	t.Run("every symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/cswap/v1/user/positions": {`{"code":0,"msg":"","data":[{"symbol":"BTC-USD","positionId":"71"}]}`}})
+		result, err := ex.GetCoinMarginedPositions(t.Context(), currency.EMPTYPAIR)
+		require.NoError(t, err, "GetCoinMarginedPositions must not error")
+		assert.Equal(t, []CoinMarginedPositionResponse{{Symbol: "BTC-USD", PositionID: 71}}, result, "GetCoinMarginedPositions should return the positions sent")
+		got := requests()
+		require.Len(t, got, 1, "GetCoinMarginedPositions must send one request")
+		assert.Empty(t, got[0].params, "GetCoinMarginedPositions should name no symbol to ask for every one")
+	})
+
+	t.Run("no positions", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body string
+			err        error
+		}{
+			{"null data", `{"code":0,"msg":"","data":null}`, nil},
+			{"an empty list", `{"code":0,"msg":"","data":[]}`, nil},
+			{"a failed query", `{"code":109500,"msg":"query failed","data":null}`, errAPIResponse},
+			{"a null body", `null`, common.ErrNoResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/cswap/v1/user/positions": {tc.body}})
+				result, err := ex.GetCoinMarginedPositions(t.Context(), currency.EMPTYPAIR)
+				require.ErrorIsf(t, err, tc.err, "GetCoinMarginedPositions must return the expected error for %s", tc.name)
+				assert.Emptyf(t, result, "GetCoinMarginedPositions should return no positions for %s", tc.name)
+			})
+		}
+	})
+
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetCoinMarginedPositions(t.Context(), currency.NewBTCUSD())
 	require.NoError(t, err, "GetCoinMarginedPositions must not error")
