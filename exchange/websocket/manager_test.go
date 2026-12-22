@@ -849,6 +849,138 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			require.NoError(t, ws.Shutdown())
 		})
 
+		t.Run("authenticated only connection", func(t *testing.T) {
+			for _, authenticated := range []bool{false, true} {
+				t.Run(strconv.FormatBool(authenticated), func(t *testing.T) {
+					var publicDials, authenticatedDials atomic.Int32
+					ws := newConfiguredMultiManager(t, nil)
+					ws.SetCanUseAuthenticatedEndpoints(authenticated)
+					ws.connectionManager = []*websocket{
+						{setup: &ConnectionSetup{
+							URL:                   mockURL,
+							GenerateSubscriptions: func(context.Context) (subscription.List, error) { return testSubs, nil },
+							Connector: func(ctx context.Context, conn Connection) error {
+								publicDials.Add(1)
+								return dial(ctx, conn)
+							},
+							Handler:    noopHandler,
+							Subscriber: func(context.Context, Connection, subscription.List) error { return nil },
+						}, subscriptions: subscription.NewStore()},
+						{setup: &ConnectionSetup{
+							URL:                      mockURL,
+							MessageFilter:            "authenticated",
+							AuthenticatedOnly:        true,
+							SubscriptionsNotRequired: true,
+							Connector: func(context.Context, Connection) error {
+								authenticatedDials.Add(1)
+								return errDastardlyReason
+							},
+							Handler: noopHandler,
+						}, subscriptions: subscription.NewStore()},
+					}
+					ws.connectionManager[0].setup.Subscriber = func(context.Context, Connection, subscription.List) error {
+						return ws.connectionManager[0].subscriptions.Add(testSubs[0])
+					}
+					err := ws.Connect(t.Context())
+					if authenticated {
+						require.ErrorIs(t, err, errDastardlyReason, "Connect must dial an authenticated only connection when authenticated")
+						assert.Positive(t, authenticatedDials.Load(), "the authenticated only connection should be dialled")
+						assert.False(t, ws.IsConnected(), "a failed authenticated only connection should stop the public ones")
+						return
+					}
+					require.NoError(t, err, "Connect must skip an authenticated only connection without authentication")
+					assert.Zero(t, authenticatedDials.Load(), "the authenticated only connection should not be dialled")
+					assert.Equal(t, int32(1), publicDials.Load(), "the public connection should be dialled")
+					assert.True(t, ws.IsConnected(), "the public connection should stay connected")
+					require.NoError(t, ws.Shutdown(), "Shutdown must not error")
+				})
+			}
+		})
+
+		t.Run("authenticated only connection registered first", func(t *testing.T) {
+			var publicSubscribes, authenticatedDials atomic.Int32
+			ws := newConfiguredMultiManager(t, nil)
+			ws.SetCanUseAuthenticatedEndpoints(false)
+			ws.trafficTimeout = time.Minute
+			// Subscriptions of its own, as subscribing changes their state
+			publicSubs := subscription.List{{Channel: "public"}}
+			ws.connectionManager = []*websocket{
+				{setup: &ConnectionSetup{
+					URL:               mockURL,
+					MessageFilter:     "authenticated",
+					AuthenticatedOnly: true,
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+					},
+					Connector: func(ctx context.Context, conn Connection) error {
+						authenticatedDials.Add(1)
+						return dial(ctx, conn)
+					},
+					Handler: noopHandler,
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return ws.AddSuccessfulSubscriptions(conn, subs...)
+					},
+				}, subscriptions: subscription.NewStore()},
+				{setup: &ConnectionSetup{
+					URL:                   mockURL,
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) { return publicSubs, nil },
+					Connector:             dial,
+					Handler:               noopHandler,
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						publicSubscribes.Add(1)
+						return ws.AddSuccessfulSubscriptions(conn, subs...)
+					},
+				}, subscriptions: subscription.NewStore()},
+			}
+			require.NoError(t, ws.Connect(t.Context()), "Connect must skip an authenticated only connection without authentication")
+			assert.Equal(t, int32(1), publicSubscribes.Load(), "Connect should subscribe the public connection registered after an authenticated only one")
+			publicSubs = subscription.List{publicSubs[0], {Channel: "another"}}
+			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error without authentication")
+			assert.Equal(t, int32(2), publicSubscribes.Load(), "FlushChannels should subscribe the public connection registered after an authenticated only one")
+			assert.Zero(t, authenticatedDials.Load(), "the authenticated only connection should not be dialled")
+			require.NoError(t, ws.Shutdown(), "Shutdown must not error")
+		})
+
+		t.Run("authenticated only connection with subscriptions", func(t *testing.T) {
+			var authenticatedDials atomic.Int32
+			ws := newConfiguredMultiManager(t, nil)
+			ws.SetCanUseAuthenticatedEndpoints(false)
+			ws.trafficTimeout = time.Minute
+			subscriber := func(_ context.Context, conn Connection, subs subscription.List) error {
+				return ws.AddSuccessfulSubscriptions(conn, subs...)
+			}
+			ws.connectionManager = []*websocket{
+				{setup: &ConnectionSetup{
+					URL:                   mockURL,
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) { return testSubs, nil },
+					Connector:             dial,
+					Handler:               noopHandler,
+					Subscriber:            subscriber,
+				}, subscriptions: subscription.NewStore()},
+				{setup: &ConnectionSetup{
+					URL:               mockURL,
+					MessageFilter:     "authenticated",
+					AuthenticatedOnly: true,
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+					},
+					Connector: func(ctx context.Context, conn Connection) error {
+						authenticatedDials.Add(1)
+						return dial(ctx, conn)
+					},
+					Handler:    noopHandler,
+					Subscriber: subscriber,
+				}, subscriptions: subscription.NewStore()},
+			}
+			require.NoError(t, ws.Connect(t.Context()), "Connect must skip an authenticated only connection without authentication")
+			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error without authentication")
+			assert.Zero(t, authenticatedDials.Load(), "FlushChannels should not dial an authenticated only connection without authentication")
+			ws.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error with authentication")
+			assert.Equal(t, int32(1), authenticatedDials.Load(), "FlushChannels should dial an authenticated only connection with authentication")
+			require.NoError(t, ws.Shutdown(), "Shutdown must not error")
+		})
+
 		t.Run("subscriptions not required connector failure", func(t *testing.T) {
 			ws := newConfiguredMultiManager(t, &ConnectionSetup{
 				URL:                      mockURL,
@@ -957,11 +1089,9 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when not connected after a potential failed ws.setup.Connector call")
 	assert.ErrorIs(t, err, ErrNotConnected, "should signal connection not established")
 
-	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-	}))
+	wsURL, dialer, openConnections := newConnectionCountingServer(t)
 
-	ws.setup.URL = "ws" + server.URL[len("http"):] + "/ws"
+	ws.setup.URL = wsURL
 	ws.setup.Handler = func(context.Context, Connection, []byte) error { return nil }
 	ws.setup.Connector = func(ctx context.Context, conn Connection) error {
 		return conn.Dial(ctx, dialer, nil, nil)
@@ -973,13 +1103,16 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "authenticate failure must be fatal")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
-	require.Equal(t, mgr.connections[ws.connections[0]], ws, "manager connections map must track the websocket owner")
-	require.NoError(t, ws.connections[0].Shutdown())
-	delete(mgr.connections, ws.connections[0])
-	ws.connections = nil
-	mgr.Wg.Wait()
+	require.Empty(t, ws.connections, "failed authentication must not leave the connection tracked by websocket")
+	require.Empty(t, mgr.connections, "failed authentication must not leave the connection tracked by manager")
+	var readersDone atomic.Bool
+	go func() {
+		mgr.Wg.Wait()
+		readersDone.Store(true)
+	}()
+	require.Eventually(t, func() bool {
+		return openConnections.Load() == 0 && readersDone.Load()
+	}, 5*time.Second, 10*time.Millisecond, "failed authentication must close the connection and stop its reader")
 
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 	ws.setup.SubscriptionsNotRequired = true
@@ -2121,6 +2254,136 @@ func TestWaitForResponses(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "hello", string(got[0]))
+
+	t.Run("responses received before a timeout are returned with it", func(t *testing.T) {
+		t.Parallel()
+		conn := &connection{ResponseMaxLimit: 100 * time.Millisecond, Match: NewMatch()}
+		ch := make(chan []byte, 1)
+		ch <- []byte("first")
+		got, err := conn.waitForResponses(t.Context(), "partial", ch, 2, nil)
+		require.ErrorIs(t, err, ErrSignatureTimeout, "waitForResponses must time out waiting for the second response")
+		assert.Equal(t, [][]byte{[]byte("first")}, got, "waitForResponses should return the response received before the timeout")
+	})
+	t.Run("responses received before a cancellation are returned with it", func(t *testing.T) {
+		t.Parallel()
+		conn := &connection{ResponseMaxLimit: time.Minute, Match: NewMatch()}
+		ch := make(chan []byte)
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			ch <- []byte("first")
+			cancel()
+		}()
+		got, err := conn.waitForResponses(ctx, "partial", ch, 2, nil)
+		require.ErrorIs(t, err, context.Canceled, "waitForResponses must return the cancellation")
+		assert.Equal(t, [][]byte{[]byte("first")}, got, "waitForResponses should return the response received before the cancellation")
+	})
+	t.Run("responses queued before a stop", func(t *testing.T) {
+		t.Parallel()
+		first, second := []byte("first"), []byte("second")
+		for _, tc := range []struct {
+			name      string
+			maxLimit  time.Duration
+			cancel    bool
+			expected  int
+			queued    [][]byte
+			inspector Inspector
+			exp       [][]byte
+			err       error
+		}{
+			{name: "partial sequence on cancellation", maxLimit: time.Minute, cancel: true, expected: 2, queued: [][]byte{first}, exp: [][]byte{first}, err: context.Canceled},
+			{name: "partial sequence on timeout", maxLimit: time.Nanosecond, expected: 2, queued: [][]byte{first}, exp: [][]byte{first}, err: ErrSignatureTimeout},
+			{name: "whole sequence on cancellation", maxLimit: time.Minute, cancel: true, expected: 2, queued: [][]byte{first, second}, exp: [][]byte{first, second}},
+			{name: "whole sequence on timeout", maxLimit: time.Nanosecond, expected: 2, queued: [][]byte{first, second}, exp: [][]byte{first, second}},
+			{name: "final response on cancellation", maxLimit: time.Minute, cancel: true, expected: 3, queued: [][]byte{first, second}, inspector: inspection{breakEarly: true}, exp: [][]byte{first}},
+			{name: "final response on timeout", maxLimit: time.Nanosecond, expected: 3, queued: [][]byte{first, second}, inspector: inspection{breakEarly: true}, exp: [][]byte{first}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// select chooses between a queued response and the stop at random, so the runs give each order a chance
+				for range 64 {
+					conn := &connection{ResponseMaxLimit: tc.maxLimit, Match: NewMatch()}
+					ch, err := conn.Match.Set("queued", tc.expected)
+					require.NoError(t, err, "Set must not error")
+					for _, resp := range tc.queued {
+						require.True(t, conn.Match.IncomingWithData("queued", resp), "IncomingWithData must queue the response")
+					}
+					ctx := t.Context()
+					if tc.cancel {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+					got, err := conn.waitForResponses(ctx, "queued", ch, tc.expected, tc.inspector)
+					if tc.err != nil {
+						require.ErrorIs(t, err, tc.err, "waitForResponses must return the stop for a partial sequence")
+					} else {
+						require.NoError(t, err, "waitForResponses must not error for a sequence the queued responses complete")
+					}
+					require.Equal(t, tc.exp, got, "waitForResponses must return every response queued up to the end of the sequence")
+					assert.False(t, conn.Match.IncomingWithData("queued", []byte("late")), "waitForResponses should leave the signature unregistered")
+				}
+			})
+		}
+	})
+}
+
+// newEchoTestConnection returns a connection to a local websocket server that echoes each request, routing the first
+// echo with a request ID to its matcher; a wait for responses on it lasts responseMaxLimit for each response expected
+func newEchoTestConnection(t *testing.T, responseMaxLimit time.Duration) *connection {
+	t.Helper()
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
+	wc := &connection{
+		URL:              "ws" + mock.URL[len("http"):] + "/ws",
+		ResponseMaxLimit: responseMaxLimit,
+		Match:            NewMatch(),
+	}
+	require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	readUntilShutdown(t, wc)
+	return wc
+}
+
+func TestConnectionSendMessageReturnResponses(t *testing.T) {
+	t.Parallel()
+	t.Run("answered", func(t *testing.T) {
+		t.Parallel()
+		wc := newEchoTestConnection(t, 5*time.Second)
+		req := testRequest{Event: "subscribe", RequestID: 12344}
+		got, err := wc.SendMessageReturnResponses(t.Context(), request.Unset, req.RequestID, req, 1)
+		require.NoError(t, err, "SendMessageReturnResponses must not error")
+		require.Len(t, got, 1, "SendMessageReturnResponses must return the response")
+		assert.Contains(t, string(got[0]), `"reqid":12344`, "the echoed request should be returned")
+	})
+	t.Run("partial responses on a timeout", func(t *testing.T) {
+		t.Parallel()
+		wc := newEchoTestConnection(t, time.Second)
+		req := testRequest{Event: "subscribe", RequestID: 12345}
+		got, err := wc.SendMessageReturnResponses(t.Context(), request.Unset, req.RequestID, req, 2)
+		require.ErrorIs(t, err, ErrSignatureTimeout, "SendMessageReturnResponses must time out waiting for the second response")
+		require.Len(t, got, 1, "SendMessageReturnResponses must return the response received before the timeout")
+		assert.Contains(t, string(got[0]), `"reqid":12345`, "the echoed request should be returned")
+	})
+}
+
+func TestConnectionSendMessageReturnResponsesWithInspector(t *testing.T) {
+	t.Parallel()
+	t.Run("final response", func(t *testing.T) {
+		t.Parallel()
+		wc := newEchoTestConnection(t, 5*time.Second)
+		req := testRequest{Event: "subscribe", RequestID: 12346}
+		got, err := wc.SendMessageReturnResponsesWithInspector(t.Context(), request.Unset, req.RequestID, req, 2, inspection{breakEarly: true})
+		require.NoError(t, err, "SendMessageReturnResponsesWithInspector must not error once the inspector finds the final response")
+		require.Len(t, got, 1, "SendMessageReturnResponsesWithInspector must return the final response")
+		assert.Contains(t, string(got[0]), `"reqid":12346`, "the echoed request should be returned")
+	})
+	t.Run("partial responses on a timeout", func(t *testing.T) {
+		t.Parallel()
+		wc := newEchoTestConnection(t, time.Second)
+		req := testRequest{Event: "subscribe", RequestID: 12347}
+		got, err := wc.SendMessageReturnResponsesWithInspector(t.Context(), request.Unset, req.RequestID, req, 2, nil)
+		require.ErrorIs(t, err, ErrSignatureTimeout, "SendMessageReturnResponsesWithInspector must time out waiting for the second response")
+		require.Len(t, got, 1, "SendMessageReturnResponsesWithInspector must return the response received before the timeout")
+		assert.Contains(t, string(got[0]), `"reqid":12347`, "the echoed request should be returned")
+	})
 }
 
 type inspection struct {

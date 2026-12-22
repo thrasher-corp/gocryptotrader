@@ -50,6 +50,16 @@ func PercentageChange(x, y float64) float64 {
 	return (y - x) / x * 100
 }
 
+// PercentageChangeDecimal returns the percentage change between two decimal
+// values, x is the reference value. A zero x returns zero to avoid division by
+// zero.
+func PercentageChangeDecimal(x, y decimal.Decimal) decimal.Decimal {
+	if x.IsZero() {
+		return decimal.Zero
+	}
+	return y.Sub(x).Div(x).Mul(oneHundred)
+}
+
 // PercentageDifference returns difference between two numbers as a percentage of their average
 func PercentageDifference(x, y float64) float64 {
 	return math.Abs(x-y) / ((x + y) / 2) * 100

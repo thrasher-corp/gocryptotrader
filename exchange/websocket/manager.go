@@ -591,6 +591,9 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
+		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+			continue
+		}
 		var subs subscription.List
 		if !ws.setup.SubscriptionsNotRequired {
 			if ws.setup.GenerateSubscriptions == nil {
@@ -819,7 +822,12 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
+			// Released so a later flush or request cannot reuse the connection without a login
+			m.connectionManagerMu.Lock()
+			defer m.connectionManagerMu.Unlock()
+			delete(m.connections, conn)
+			ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
 		}
 	}
 
@@ -970,8 +978,7 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	m.Wg.Wait()
 	m.ShutdownC = make(chan struct{})
 	if m.invalidateOrderbooksOnShutdown {
-		// The readers have stopped, so no frame they handle loads a book after the invalidation; a snapshot fetch still
-		// in flight can, so an exchange opting in has to defer REST snapshots only to books its streams still maintain
+		// The readers have stopped, so no snapshot the websocket loads can follow the invalidation
 		m.Orderbook.InvalidateWebsocketOrderbooks()
 	}
 

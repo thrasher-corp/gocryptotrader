@@ -1,15 +1,44 @@
 package main
 
 import (
+	"context"
+	"encoding/pem"
 	"errors"
+	"flag"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/backtester/btrpc"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	"github.com/urfave/cli/v2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
+
+// listAllTasksServer answers ListAllTasks with an empty response after calling requested
+type listAllTasksServer struct {
+	btrpc.UnimplementedBacktesterServiceServer
+	requested func()
+}
+
+// ListAllTasks calls requested and returns an empty response
+func (s listAllTasksServer) ListAllTasks(context.Context, *btrpc.ListAllTasksRequest) (*btrpc.ListAllTasksResponse, error) {
+	s.requested()
+	return &btrpc.ListAllTasksResponse{}, nil
+}
 
 func TestRejectPositionalArguments(t *testing.T) {
 	errBefore := errors.New("before called")
@@ -87,4 +116,100 @@ func TestMainShowsRequiredFlags(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "main must show command help")
 	assert.Contains(t, string(out), "(required)", "command help should mark required flags")
+}
+
+func TestSetupClient(t *testing.T) {
+	if certFile := os.Getenv("BTCLI_TEST_SETUP_CLIENT_CERT"); certFile != "" {
+		os.Args = []string{"btcli", "--rpchost", os.Getenv("BTCLI_TEST_SETUP_CLIENT_HOST"), "--cert", certFile, "--timeout", "10s", "listalltasks"}
+		main()
+		return
+	}
+	// The CLI connection settings are process-wide singletons
+	previousHost, previousCert := host, certPath
+	t.Cleanup(func() { host, certPath = previousHost, previousCert })
+	host = "localhost:9052"
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	rsaCertFile := filepath.Join(t.TempDir(), "cert.pem")
+	require.NoError(t, os.WriteFile(rsaCertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600), "WriteFile must not error")
+	rsaCertErr := grpcclient.CheckCertificateAlgorithm(rsaCertFile)
+	require.ErrorIs(t, rsaCertErr, grpcclient.ErrCertificateNotMLDSA87, "CheckCertificateAlgorithm must report the RSA certificate")
+	tlsDir := t.TempDir()
+	require.NoError(t, grpcserver.GenerateCert(tlsDir), "GenerateCert must not error")
+	for _, tc := range []struct {
+		name, certFile, wantOutput string
+		wantErr                    error
+	}{
+		{name: "warns about a certificate not signed with ML-DSA-87", certFile: rsaCertFile, wantOutput: "Warning: " + rsaCertErr.Error() + "\n"},
+		{name: "does not warn about a generated certificate", certFile: filepath.Join(tlsDir, "cert.pem")},
+		{name: "does not warn about a missing certificate", certFile: filepath.Join(t.TempDir(), "cert.pem"), wantErr: fs.ErrNotExist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certPath = tc.certFile
+			var errOutput strings.Builder
+			c := cli.NewContext(&cli.App{ErrWriter: &errOutput}, flag.NewFlagSet(t.Name(), flag.ContinueOnError), nil)
+			c.Context = t.Context()
+			conn, cancel, err := setupClient(c)
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr, "setupClient should return the certificate error")
+			} else {
+				require.NoError(t, err, "setupClient must not error")
+				cancel()
+				assert.NoError(t, conn.Close(), "Close should not error")
+			}
+			assert.Equal(t, tc.wantOutput, errOutput.String(), "setupClient should write only the expected warning")
+		})
+	}
+
+	t.Run("warns once on stderr before a command sends its request", func(t *testing.T) {
+		// The child writes to files directly, so stderr holds all it printed before its request reaches the server
+		outputDir := t.TempDir()
+		stdout, err := os.Create(filepath.Join(outputDir, "stdout"))
+		require.NoError(t, err, "Create must not error")
+		t.Cleanup(func() { assert.NoError(t, stdout.Close(), "Close should not error") })
+		stderr, err := os.Create(filepath.Join(outputDir, "stderr"))
+		require.NoError(t, err, "Create must not error")
+		t.Cleanup(func() { assert.NoError(t, stderr.Close(), "Close should not error") })
+		var mu sync.Mutex
+		var stderrAtRequests []string
+		server := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&srv.TLS.Certificates[0])))
+		btrpc.RegisterBacktesterServiceServer(server, listAllTasksServer{requested: func() {
+			logged, err := os.ReadFile(stderr.Name())
+			assert.NoError(t, err, "ReadFile should not error")
+			mu.Lock()
+			defer mu.Unlock()
+			stderrAtRequests = append(stderrAtRequests, string(logged))
+		}})
+		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err, "Listen must not error")
+		served := make(chan error, 1)
+		go func() { served <- server.Serve(listener) }()
+		t.Cleanup(func() {
+			server.Stop()
+			assert.NoError(t, <-served, "Serve should not error")
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSetupClient$") //nolint:gosec // re-runs this test binary to exercise main
+		cmd.Env = append(os.Environ(), "BTCLI_TEST_SETUP_CLIENT_CERT="+rsaCertFile, "BTCLI_TEST_SETUP_CLIENT_HOST="+listener.Addr().String())
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+		require.NoError(t, cmd.Run(), "main must complete the command")
+		mu.Lock()
+		atRequests := slices.Clone(stderrAtRequests)
+		mu.Unlock()
+		require.Len(t, atRequests, 1, "main must send one request")
+		assert.Equal(t, 1, strings.Count(atRequests[0], "Warning: "+rsaCertErr.Error()+"\n"), "main should print the warning before it sends its request")
+		logged, err := os.ReadFile(stderr.Name())
+		require.NoError(t, err, "ReadFile must not error")
+		var warnings int
+		for line := range strings.Lines(string(logged)) {
+			if strings.HasPrefix(line, "Warning: ") {
+				warnings++
+			}
+		}
+		assert.Equal(t, 1, warnings, "main should print one warning")
+		output, err := os.ReadFile(stdout.Name())
+		require.NoError(t, err, "ReadFile must not error")
+		assert.NotContains(t, string(output), "Warning", "main should not print the warning to stdout")
+	})
 }

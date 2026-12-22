@@ -315,6 +315,7 @@ func TestOrderIs(t *testing.T) {
 		{Type: TrailingStop | Limit, Targets: []Type{TrailingStopLimit, Limit}},
 		{Type: LimitMaker, Targets: []Type{LimitMaker}},
 		{Type: TakeProfitMarket, Targets: []Type{TakeProfit, Market}},
+		{Type: TakeProfitLimit, Targets: []Type{TakeProfit, Limit}},
 	}
 	for _, oType := range orderComparisonList {
 		t.Run(oType.Type.String(), func(t *testing.T) {
