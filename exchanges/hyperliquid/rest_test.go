@@ -129,15 +129,8 @@ func newUnavailableServerExchange(t *testing.T) *Exchange {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
 	ex.Name = t.Name()
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 	return ex
-}
-
-// setTestCredentials enables authenticated support with the given credentials
-func setTestCredentials(ex *Exchange, credentials *accounts.Credentials) {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(credentials)
 }
 
 // subtestName names a subtest after a case's input, which can be empty
@@ -421,6 +414,7 @@ func TestActionResponseData(t *testing.T) {
 		{name: "a null rejection", body: `{"status":"err","response":null}`, err: errActionResponse, message: "exchange action failed: err"},
 		{name: "an empty rejection", body: `{"status":"err","response":""}`, err: errActionResponse, message: "exchange action failed: err"},
 		{name: "a rejection reading null", body: `{"status":"err","response":"null"}`, err: errActionResponse, message: "exchange action failed: err"},
+		{name: "a rejection that mentions null", body: `{"status":"err","response":"Order ID is null."}`, err: errActionResponse, message: "exchange action failed: Order ID is null."},
 		{name: "a rejection without a response", body: `{"status":"err"}`, err: errActionResponse, message: "exchange action failed: err"},
 		{
 			name:           "an unknown signer",
@@ -462,17 +456,17 @@ func TestSendSignedAction(t *testing.T) {
 
 	ex := new(Exchange)
 	ex.SetDefaults()
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 	_, err := ex.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: maximumActionBatchSize + 1})
 	assert.ErrorIs(t, err, errActionBatchTooLarge, "SendSignedAction should reject an oversized batch")
 	_, err = ex.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, ExpiresAfter: time.Now().Add(-time.Second)})
 	assert.ErrorIs(t, err, errExpiresAfterPassed, "SendSignedAction should reject a passed expiry before signing")
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
 	_, err = ex.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1})
 	assert.ErrorIs(t, err, errPrivateKeyRequired, "SendSignedAction should require a private key")
 
 	missing, _ := newRoleServerExchange(t, nil, nil, nil)
-	setTestCredentials(missing, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(missing, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 	_, err = missing.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1})
 	assert.ErrorIs(t, err, errConfiguredAccountMissing, "SendSignedAction should validate the account before signing")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendSignedAction should report failed authority as an authentication failure")
@@ -491,7 +485,7 @@ func TestSendSignedAction(t *testing.T) {
 		_, err := w.Write([]byte(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`))
 		assert.NoError(t, err, "Writing the action response should not error")
 	})
-	setTestCredentials(accepted, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: testSubAccountAddress})
+	sharedtestvalues.SetTestCredentials(accepted, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: testSubAccountAddress})
 	expiresAfter := time.Now().Add(time.Minute)
 	response, err := accepted.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, ActForVault: true, ExpiresAfter: expiresAfter})
 	require.NoError(t, err, "SendSignedAction must not error for an accepted action")
@@ -555,7 +549,7 @@ func TestSendSignedAction(t *testing.T) {
 				_, err := w.Write([]byte(tc.response))
 				assert.NoError(t, err, "Writing the action response should not error")
 			})
-			setTestCredentials(rejected, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+			sharedtestvalues.SetTestCredentials(rejected, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 			_, err := rejected.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1})
 			assert.ErrorIsf(t, err, errActionResponse, "SendSignedAction should report the rejected action %s", tc.response)
 			if tc.signerRejected {
@@ -773,6 +767,13 @@ func TestGetOrderStatus(t *testing.T) {
 		{name: "no order ID", arg: &OrderStatusRequest{User: testTraderAddress}, err: order.ErrOrderIDNotSet},
 		{name: "both order IDs", arg: &OrderStatusRequest{User: testTraderAddress, OrderID: 1, ClientOrderID: testClientOrderID}, err: errOrderIdentifiersConflict},
 		{name: "an invalid client order ID", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: "0x1"}, err: errClientOrderIDInvalid},
+		{name: "a client order ID that is not hexadecimal", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: "0x" + strings.Repeat("z", 32)}, err: errClientOrderIDInvalid},
+		{name: "a client order ID without its 0x prefix", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: testClientOrderID[2:]}, err: errClientOrderIDInvalid},
+		{name: "a client order ID with a leading space", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: " " + testClientOrderID}, err: errClientOrderIDInvalid},
+		{name: "a client order ID with a trailing space", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: testClientOrderID + " "}, err: errClientOrderIDInvalid},
+		{name: "an order ID and an invalid client order ID", arg: &OrderStatusRequest{User: testTraderAddress, OrderID: 1, ClientOrderID: "0x1"}, err: errOrderIdentifiersConflict},
+		{name: "an order ID and a client order ID without its 0x prefix", arg: &OrderStatusRequest{User: testTraderAddress, OrderID: 1, ClientOrderID: testClientOrderID[2:]}, err: errOrderIdentifiersConflict},
+		{name: "an order ID and an upper case client order ID", arg: &OrderStatusRequest{User: testTraderAddress, OrderID: 1, ClientOrderID: strings.ToUpper(testClientOrderID)}, err: errOrderIdentifiersConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := e.GetOrderStatus(t.Context(), tc.arg)
@@ -793,6 +794,30 @@ func TestGetOrderStatus(t *testing.T) {
 			require.NoErrorf(t, err, "GetOrderStatus must not error for %+v", arg)
 			exp := &OrderStatusResponse{Status: "order", Order: &HistoricalOrderResponse{Order: testOpenOrder(), Status: "open", StatusTimestamp: milli(1791275930650)}}
 			assert.Equalf(t, exp, result, "GetOrderStatus should decode the order for %+v", arg)
+		})
+	}
+	// Hyperliquid refuses an order ID sent as a string and a client order ID with an upper case 0X prefix
+	for _, tc := range []struct {
+		name string
+		arg  *OrderStatusRequest
+		oid  string
+	}{
+		{name: "an order ID", arg: &OrderStatusRequest{User: testTraderAddress, OrderID: testOrderID}, oid: strconv.FormatUint(testOrderID, 10)},
+		{name: "an upper case client order ID", arg: &OrderStatusRequest{User: testTraderAddress, ClientOrderID: strings.ToUpper(testClientOrderID)}, oid: `"` + testClientOrderID + `"`},
+	} {
+		t.Run(tc.name+" sent", func(t *testing.T) {
+			t.Parallel()
+			var sent []byte
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				sent, err = io.ReadAll(r.Body)
+				assert.NoError(t, err, "Reading the request should not error")
+				_, err = w.Write([]byte(`{"status":"unknownOid"}`))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			_, err := ex.GetOrderStatus(t.Context(), tc.arg)
+			require.NoError(t, err, "GetOrderStatus must not error")
+			assert.JSONEq(t, `{"type":"orderStatus","user":"`+testTraderAddress+`","oid":`+tc.oid+`}`, string(sent), "GetOrderStatus should send the identifier as Hyperliquid parses it")
 		})
 	}
 	if !mockTests {
@@ -1344,8 +1369,8 @@ func TestGetUserFees(t *testing.T) {
 				SpotTakerFeeRate: 0.0007,
 				SpotMakerFeeRate: 0.0004,
 				Tiers: FeeTiers{
-					VIP:         []VIPFeeTier{{NotionalCutoff: 5000000, TakerFeeRate: 0.0004, MakerFeeRate: 0.00012, SpotTakerFeeRate: 0.0006, SpotMakerFeeRate: 0.0003}},
-					MarketMaker: []MarketMakerFeeTier{{MakerFractionCutoff: 0.005, MakerFeeRate: -0.00001}},
+					VIP:         []VIPFeeTier{{NotionalCutoff: 5000000, TakerFeeRate: 0.0004, MakerFeeRate: 0.00012, SpotTakerFeeRate: 0.0006, SpotMakerFeeRate: 0.0003, TrialMinimumAccountValue: 1000}},
+					MarketMaker: []MarketMakerFeeTier{{MakerFractionCutoff: 0.005, MakerFeeRate: -0.00001, TrialMinimumAccountValue: 300000}},
 				},
 				ReferralDiscount:     0.04,
 				StakingDiscountTiers: []StakingDiscountTier{{BPSOfMaxSupply: 0.0001, Discount: 0.05}},
@@ -1356,7 +1381,7 @@ func TestGetUserFees(t *testing.T) {
 			UserSpotMakerFeeRate:        0.00028,
 			ActiveReferralDiscount:      0.04,
 			Trial:                       json.RawMessage(`null`),
-			FeeTrialEscrow:              1.5,
+			TokenToFeeTrialEscrow:       []TokenAmount{{Amount: 1.5}},
 			NextTrialAvailableTimestamp: milli(1791360000000),
 			StakingLink:                 &StakingLink{Type: "tradingUser", StakingUser: "0x0000000000000000000000000000000000000011"},
 			ActiveStakingDiscount:       StakingDiscountTier{BPSOfMaxSupply: 4.7577998927, Discount: 0.3},
@@ -1831,24 +1856,58 @@ func TestParseInterval(t *testing.T) {
 	}
 }
 
-func TestTenthsOfABasisPoint(t *testing.T) {
+func TestTenthsOfABasisPointRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		fee        TenthsOfABasisPoint
-		rate       float64
-		percentage float64
-		text       string
+		fee  TenthsOfABasisPoint
+		rate float64
 	}{
-		{fee: 0, rate: 0, percentage: 0, text: "0"},
-		{fee: 1, rate: 0.00001, percentage: 0.001, text: "0.001"},
-		{fee: 10, rate: 0.0001, percentage: 0.01, text: "0.01"},
-		{fee: 1000, rate: 0.01, percentage: 1, text: "1"},
-		{fee: 1250, rate: 0.0125, percentage: 1.25, text: "1.25"},
+		{fee: 0, rate: 0},
+		{fee: 1, rate: 0.00001},
+		{fee: 10, rate: 0.0001},
+		{fee: 1000, rate: 0.01},
+		{fee: 1250, rate: 0.0125},
 	} {
 		t.Run(strconv.FormatUint(uint64(tc.fee), 10), func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, tc.rate, tc.fee.Rate(), "Rate should convert %d tenths of a basis point to a fraction", tc.fee)
+		})
+	}
+}
+
+func TestTenthsOfABasisPointPercentage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		fee        TenthsOfABasisPoint
+		percentage float64
+	}{
+		{fee: 0, percentage: 0},
+		{fee: 1, percentage: 0.001},
+		{fee: 10, percentage: 0.01},
+		{fee: 1000, percentage: 1},
+		{fee: 1250, percentage: 1.25},
+	} {
+		t.Run(strconv.FormatUint(uint64(tc.fee), 10), func(t *testing.T) {
+			t.Parallel()
 			assert.Equalf(t, tc.percentage, tc.fee.Percentage(), "Percentage should convert %d tenths of a basis point to a percentage", tc.fee)
+		})
+	}
+}
+
+func TestTenthsOfABasisPointPercentageText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		fee  TenthsOfABasisPoint
+		text string
+	}{
+		{fee: 0, text: "0"},
+		{fee: 1, text: "0.001"},
+		{fee: 10, text: "0.01"},
+		{fee: 1000, text: "1"},
+		{fee: 1250, text: "1.25"},
+	} {
+		t.Run(strconv.FormatUint(uint64(tc.fee), 10), func(t *testing.T) {
+			t.Parallel()
 			assert.Equalf(t, tc.text, tc.fee.percentageText(), "percentageText should format %d tenths of a basis point exactly", tc.fee)
 		})
 	}
@@ -1962,7 +2021,7 @@ func TestUnmarshalTuple(t *testing.T) {
 	assert.Error(t, unmarshalTuple([]byte(`[1,"1"]`), &value.Coin, &value.Value), "unmarshalTuple should reject a mistyped element")
 }
 
-func TestPortfolioPeriodUnmarshalJSON(t *testing.T) {
+func TestPortfolioPeriodResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var period PortfolioPeriodResponse
 	require.NoError(t, json.Unmarshal([]byte(`["week",{"accountValueHistory":[[1791189344472,"1.5"]],"pnlHistory":[[1791189344472,"-0.5"]],"vlm":"2.0"}]`), &period), "Unmarshal must not error")
@@ -2013,7 +2072,7 @@ func TestBorrowLendTokenStateEntryUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, json.Unmarshal([]byte(`[150]`), &entry), errInvalidTupleLength, "BorrowLendTokenStateEntry should reject a short tuple")
 }
 
-func TestBorrowLendReserveStateEntryUnmarshalJSON(t *testing.T) {
+func TestBorrowLendReserveStateEntryResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var entry BorrowLendReserveStateEntryResponse
 	require.NoError(t, json.Unmarshal([]byte(`[0,{"borrowYearlyRate":"0.05","totalBorrowed":"0.5"}]`), &entry), "Unmarshal must not error")

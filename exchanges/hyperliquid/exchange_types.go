@@ -284,7 +284,7 @@ type FilledOrderStatus struct {
 // CancelOrdersRequest cancels a batch of orders by order ID as one signed action
 type CancelOrdersRequest struct {
 	Cancels []CancelRequest
-	// Fast rejects cancels of trigger orders; Hyperliquid plans to prioritise fast cancels in the mempool
+	// Fast cancels are the only ones Hyperliquid prioritises in the mempool, but it rejects those of trigger orders
 	Fast bool
 	// ExpiresAfter, when set, makes Hyperliquid reject the action after this time
 	ExpiresAfter time.Time
@@ -336,7 +336,7 @@ func (c *CancelActionStatusResponse) UnmarshalJSON(data []byte) error {
 // CancelOrdersByClientOrderIDRequest cancels a batch of orders by client order ID as one signed action
 type CancelOrdersByClientOrderIDRequest struct {
 	Cancels []CancelByClientOrderIDRequest
-	// Fast rejects cancels of trigger orders; Hyperliquid plans to prioritise fast cancels in the mempool
+	// Fast cancels are the only ones Hyperliquid prioritises in the mempool, but it rejects those of trigger orders
 	Fast bool
 	// ExpiresAfter, when set, makes Hyperliquid reject the action after this time
 	ExpiresAfter time.Time

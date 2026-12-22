@@ -47,7 +47,7 @@ func newTestExchange(tb testing.TB) *Exchange {
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
 	ex.Name = tb.Name()
 	if apiCredentials.Key != "" {
-		setTestCredentials(ex, apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 	}
 	return ex
 }

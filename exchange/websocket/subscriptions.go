@@ -719,11 +719,11 @@ func (m *Manager) subscribeToSetup(ctx context.Context, ws *websocket, subs subs
 }
 
 // closeIdleConnections closes a setup's connections that hold no subscriptions, to reduce resource usage; a setup whose
-// subscriptions are not required keeps one, and gets one if it has none
+// subscriptions are not required keeps one, and gets one if it has none and may be connected
 func (m *Manager) closeIdleConnections(ctx context.Context, ws *websocket) error {
 	connections := m.snapshotManagedConnections(ws)
 	if len(connections) == 0 {
-		if ws.setup.SubscriptionsNotRequired {
+		if ws.setup.SubscriptionsNotRequired && m.canUseSetup(ws.setup) {
 			return m.createConnectAndSubscribe(ctx, ws, nil)
 		}
 		return nil

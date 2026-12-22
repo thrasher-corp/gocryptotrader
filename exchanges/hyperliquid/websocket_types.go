@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -220,7 +221,7 @@ type websocketOrders struct {
 	oldest, newest *websocketOrder
 	// finishedTrades holds the trades of forgotten finished orders' fills, which finishedTradeOrder lists from
 	// finishedTradeNext, the oldest, once it is full
-	finishedTrades     map[websocketFinishedTrade]struct{}
+	finishedTrades     common.Seen[websocketFinishedTrade]
 	finishedTradeOrder []websocketFinishedTrade
 	finishedTradeNext  int
 	// held holds the records of orders with fills held for their first row
@@ -250,7 +251,7 @@ type websocketOrder struct {
 	fee        float64
 	feeAsset   currency.Code
 	feeUnknown bool
-	tradeIDs   map[uint64]struct{}
+	tradeIDs   common.Seen[uint64]
 	// final is the order's final row when it arrived before the fills that complete its executed size
 	final *order.Detail
 	// held are the updates of fills that arrived before the order's first row, held until Hyperliquid has sent the rows of

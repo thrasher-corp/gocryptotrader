@@ -1390,13 +1390,15 @@
           "cross": "0.0004",
           "add": "0.00012",
           "spotCross": "0.0006",
-          "spotAdd": "0.0003"
+          "spotAdd": "0.0003",
+          "trialMinAccountValue": "1000.0"
          }
         ],
         "mm": [
          {
           "makerFractionCutoff": "0.005",
-          "add": "-0.00001"
+          "add": "-0.00001",
+          "trialMinAccountValue": "300000.0"
          }
         ]
        },
@@ -1414,7 +1416,12 @@
       "userSpotAddRate": "0.00028",
       "activeReferralDiscount": "0.04",
       "trial": null,
-      "feeTrialEscrow": "1.5",
+      "tokenToFeeTrialEscrow": [
+       [
+        0,
+        "1.5"
+       ]
+      ],
       "nextTrialAvailableTimestamp": 1791360000000,
       "stakingLink": {
        "type": "tradingUser",

@@ -369,12 +369,11 @@ func (e *Exchange) fetchMarkets(ctx context.Context, a asset.Item) (*fetchedMark
 	}
 	pairs := make(currency.Pairs, 0, len(candidates))
 	mappings := make([]pairMapping, 0, len(candidates))
-	reported := make(map[currency.Pair]struct{})
+	reported := make(common.Seen[currency.Pair])
 	for i := range candidates {
 		if counts[candidates[i].pair] > 1 {
-			if _, ok := reported[candidates[i].pair]; !ok {
+			if !reported.CheckAndRecord(candidates[i].pair) {
 				log.Warnf(log.ExchangeSys, "%s skipping ambiguous %s display pair %s", e.Name, a, candidates[i].pair)
-				reported[candidates[i].pair] = struct{}{}
 			}
 			continue
 		}
@@ -507,17 +506,15 @@ func (e *Exchange) fetchSpotPairMappings(ctx context.Context) ([]pairMapping, er
 		tokens[metadata.Tokens[i].Index] = &metadata.Tokens[i]
 	}
 	candidates := make([]pairMapping, 0, len(metadata.Universe))
-	marketIndices := make(map[uint64]struct{}, len(metadata.Universe))
-	marketNames := make(map[string]struct{}, len(metadata.Universe))
+	marketIndices := make(common.Seen[uint64], len(metadata.Universe))
+	marketNames := make(common.Seen[string], len(metadata.Universe))
 	for _, market := range metadata.Universe {
-		if _, exists := marketIndices[market.Index]; exists {
+		if marketIndices.CheckAndRecord(market.Index) {
 			return nil, fmt.Errorf("%w: duplicate spot market index %d", errMalformedResponse, market.Index)
 		}
-		marketIndices[market.Index] = struct{}{}
-		if _, exists := marketNames[market.Name]; exists {
+		if marketNames.CheckAndRecord(market.Name) {
 			return nil, fmt.Errorf("%w: duplicate spot market name %q", errMalformedResponse, market.Name)
 		}
-		marketNames[market.Name] = struct{}{}
 		if len(market.Tokens) != 2 {
 			log.Warnf(log.ExchangeSys, "%s skipping spot market %q: a spot market must reference exactly two tokens, got %d", e.Name, market.Name, len(market.Tokens))
 			continue
@@ -720,10 +717,9 @@ func (e *Exchange) GetHistoricTrades(context.Context, currency.Pair, asset.Item,
 
 // GetHistoricCandles returns candles within the requested time range
 func (e *Exchange) GetHistoricCandles(ctx context.Context, p currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
-	// GCT aligns these intervals to calendar months, which neither Hyperliquid's 1M candle follows nor GCT's conversion
-	// from daily candles, as it groups a fixed number of days
-	switch interval {
-	case kline.OneMonth, kline.ThreeMonth, kline.SixMonth, kline.NineMonth, kline.OneYear:
+	// GCT aligns a calendar interval to calendar months, which neither Hyperliquid's 1M candle follows nor GCT's
+	// conversion from daily candles, as it groups a fixed number of days
+	if interval.IsCalendar() {
 		return nil, fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, interval.Word())
 	}
 	req, err := e.GetKlineRequest(p, a, interval, start, end, true)
@@ -1366,7 +1362,7 @@ func (e *Exchange) addOrderExecution(ctx context.Context, user string, detail *o
 	start := detail.Date
 	// Sizes are whole multiples of the market's size step, so sums within half a step of each other are equal
 	tolerance := 0.5 / math.Pow(10, float64(sizeDecimals))
-	seen := make(map[uint64]struct{})
+	seen := make(common.Seen[uint64])
 	var executed, cost, fee float64
 	var feeAsset currency.Code
 	var mixedFees, passedOver bool
@@ -1376,10 +1372,9 @@ func (e *Exchange) addOrderExecution(ctx context.Context, user string, detail *o
 			return err
 		}
 		for i := range fills {
-			if _, ok := seen[fills[i].TradeID]; ok || fills[i].OrderID != source.Order.OrderID {
+			if fills[i].OrderID != source.Order.OrderID || seen.CheckAndRecord(fills[i].TradeID) {
 				continue
 			}
-			seen[fills[i].TradeID] = struct{}{}
 			price, size := fills[i].Price.Float64(), fills[i].Size.Float64()
 			executed += size
 			// Converting rounds the product first, so an architecture that fuses the multiply and add sums the same cost
@@ -1440,7 +1435,7 @@ func (e *Exchange) addOrderExecution(ctx context.Context, user string, detail *o
 
 // keepsFillsBefore reports whether the account's fills history still keeps a fill from before a time
 func (e *Exchange) keepsFillsBefore(ctx context.Context, user string, before time.Time) (bool, error) {
-	// A start at or before the Unix epoch counts as unset
+	// A start at the Unix epoch counts as unset
 	fills, err := e.GetUserFillsByTime(ctx, &UserFillsByTimeRequest{User: user, StartTime: time.UnixMilli(1), EndTime: before.Add(-time.Millisecond)})
 	if err != nil {
 		return false, err
@@ -2378,16 +2373,15 @@ func (e *Exchange) getPerpetualDEXNames(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	names := make([]string, len(dexes))
-	seen := make(map[string]struct{}, len(dexes)-1)
+	seen := make(common.Seen[string], len(dexes)-1)
 	for i := 1; i < len(dexes); i++ {
 		if dexes[i] == nil || strings.TrimSpace(dexes[i].Name) == "" {
 			return nil, fmt.Errorf("%w: entry %d has no name", errInvalidPerpetualDEX, i)
 		}
 		names[i] = strings.TrimSpace(dexes[i].Name)
-		if _, exists := seen[names[i]]; exists {
+		if seen.CheckAndRecord(names[i]) {
 			return nil, fmt.Errorf("%w: duplicate DEX %q", errInvalidPerpetualDEX, names[i])
 		}
-		seen[names[i]] = struct{}{}
 	}
 	return names, nil
 }
@@ -2411,7 +2405,7 @@ func (e *Exchange) openOrderDEXes(ctx context.Context, a asset.Item) ([]string, 
 func (e *Exchange) getUserNonFundingLedgerUpdatesPaginated(ctx context.Context, user string, start time.Time) ([]UserLedgerUpdateResponse, error) {
 	cursor := start
 	var result []UserLedgerUpdateResponse
-	seen := make(map[string]struct{})
+	seen := make(common.Seen[string])
 	for {
 		page, err := e.GetUserNonFundingLedgerUpdates(ctx, &UserNonFundingLedgerUpdatesRequest{User: user, StartTime: cursor})
 		if err != nil {
@@ -2426,8 +2420,7 @@ func (e *Exchange) getUserNonFundingLedgerUpdatesPaginated(ctx context.Context, 
 				return nil, fmt.Errorf("%w: user ledger record %d is out of order or before the cursor", errMalformedResponse, i)
 			}
 			encoded, _ := json.Marshal(&page[i]) // Ledger updates hold only strings, numbers, booleans and timestamps
-			if _, exists := seen[string(encoded)]; !exists {
-				seen[string(encoded)] = struct{}{}
+			if !seen.CheckAndRecord(string(encoded)) {
 				result = append(result, page[i])
 			}
 		}

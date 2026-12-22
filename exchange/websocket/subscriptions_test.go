@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1367,12 +1368,17 @@ type fakeConnection struct {
 	Connection
 	subscriptions     *subscription.Store
 	subscriptionsHook func()
+	shutdownHook      func()
 	shutdownCalled    bool
+	shutdownErr       error
 }
 
 func (f *fakeConnection) Shutdown() error {
 	f.shutdownCalled = true
-	return nil
+	if f.shutdownHook != nil {
+		f.shutdownHook()
+	}
+	return f.shutdownErr
 }
 
 func (f *fakeConnection) Subscriptions() *subscription.Store {
@@ -2842,6 +2848,195 @@ func TestUnsubscribeFromSetup(t *testing.T) {
 		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 		assert.ErrorIs(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{{Channel: "held"}}), errSetupUnsubscribesNothing, "UnsubscribeFromSetup should refuse a setup without an unsubscriber")
 	})
+
+	t.Run("unsubscribes on each connection holding one of its subscriptions", func(t *testing.T) {
+		t.Parallel()
+		type request struct {
+			connection int
+			channel    string
+		}
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		var connections []Connection
+		var requests []request
+		setup := lifecycleTestSetup(&m, wsURL, "feeds", dial, func(context.Context) (subscription.List, error) {
+			return subscription.List{{Channel: "first"}, {Channel: "second"}, {Channel: "third"}}, nil
+		})
+		setup.Unsubscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+			for _, s := range subs {
+				requests = append(requests, request{connection: slices.Index(connections, conn), channel: s.Channel})
+			}
+			return m.RemoveSubscriptions(conn, subs...)
+		}
+		m = newLifecycleTestManager(t, setup)
+		m.MaxSubscriptionsPerConnection = 1
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		feeds := m.connectionManager[0]
+		connections = m.snapshotManagedConnections(feeds)
+		require.Len(t, connections, 3, "Connect must subscribe each feed on a connection of its own")
+		require.NoError(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{{Channel: "third"}, {Channel: "first"}}), "UnsubscribeFromSetup must not error")
+		assert.Equal(t, []request{{0, "first"}, {2, "third"}}, requests, "UnsubscribeFromSetup should unsubscribe each subscription once, on the connection holding it")
+		assert.Equal(t, subscribedStates("second"), subscriptionStates(feeds.subscriptions), "UnsubscribeFromSetup should leave the setup its other subscription")
+		assert.True(t, slices.Equal(connections[1:2], m.snapshotManagedConnections(feeds)), "UnsubscribeFromSetup should keep only the connection that still holds a subscription")
+		for i, conn := range connections {
+			held, ok := conn.(*connection)
+			require.True(t, ok, "each of the setup's connections must be a *connection")
+			assert.Equalf(t, i == 1, held.IsConnected(), "UnsubscribeFromSetup should close only a connection left without subscriptions, for connection %d", i)
+		}
+	})
+
+	type role string
+	filters := []any{"feeds", role("feeds"), nil}
+	for i, name := range []string{"unsubscribes from the setup with a string message filter", "unsubscribes from the setup with a message filter of another type and the same text", "unsubscribes from the setup with a nil message filter"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleTestServer(t)
+			var m *Manager
+			setups := make([]*ConnectionSetup, len(filters))
+			for j, filter := range filters {
+				setups[j] = lifecycleTestSetup(&m, wsURL, filter, dial, func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: "held"}}, nil
+				})
+			}
+			m = newLifecycleTestManager(t, setups...)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			require.NoError(t, m.UnsubscribeFromSetup(t.Context(), filters[i], subscription.List{{Channel: "held"}}), "UnsubscribeFromSetup must not error")
+			var holding []any
+			for _, ws := range m.connectionManager {
+				if ws.subscriptions.Len() != 0 {
+					holding = append(holding, ws.setup.MessageFilter)
+				}
+			}
+			assert.Equal(t, slices.Delete(slices.Clone(filters), i, i+1), holding, "UnsubscribeFromSetup should unsubscribe only from the setup with the message filter")
+		})
+	}
+
+	t.Run("sends nothing from a list it refuses and passes on its caller's context", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		requests := 0
+		var m *Manager
+		setup := lifecycleTestSetup(&m, wsURL, "feeds", dial, func(context.Context) (subscription.List, error) {
+			return subscription.List{{Channel: "held"}}, nil
+		})
+		setup.Unsubscriber = func(ctx context.Context, _ Connection, _ subscription.List) error {
+			requests++
+			cancel()
+			return ctx.Err()
+		}
+		m = newLifecycleTestManager(t, setup)
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		assert.ErrorIs(t, m.UnsubscribeFromSetup(ctx, "feeds", subscription.List{{Channel: "held"}, {Channel: "held"}}), subscription.ErrDuplicate, "UnsubscribeFromSetup should refuse a list holding a subscription twice")
+		assert.ErrorIs(t, m.UnsubscribeFromSetup(ctx, "feeds", subscription.List{{Channel: "held"}, {Channel: "unknown"}}), subscription.ErrNotFound, "UnsubscribeFromSetup should refuse a list holding a subscription the setup does not hold")
+		assert.Zero(t, requests, "UnsubscribeFromSetup should send nothing from a list it refuses")
+		assert.ErrorIs(t, m.UnsubscribeFromSetup(ctx, "feeds", subscription.List{{Channel: "held"}}), context.Canceled, "UnsubscribeFromSetup should return its unsubscriber's error, here the cancellation of its caller's context")
+		assert.Equal(t, 1, requests, "UnsubscribeFromSetup should call the unsubscriber once")
+		assert.Equal(t, subscribedStates("held"), subscriptionStates(m.connectionManager[0].subscriptions), "UnsubscribeFromSetup should keep a subscription whose unsubscribe fails")
+	})
+
+	removeAll := func(m *Manager, conn Connection, subs subscription.List) error {
+		return m.RemoveSubscriptions(conn, subs...)
+	}
+	for _, tc := range []struct {
+		name        string
+		channels    []string // unsubscribed from: the setup's connection holds "held", and the setup alone "stray" and "adrift"
+		unsubscribe func(*Manager, Connection, subscription.List) error
+		err         error
+		requests    int
+		left        []string
+	}{
+		{name: "removes one its connection holds", channels: []string{"held"}, unsubscribe: removeAll, requests: 1, left: []string{"stray", "adrift"}},
+		{name: "keeps one whose unsubscribe is refused", channels: []string{"held"}, unsubscribe: func(*Manager, Connection, subscription.List) error {
+			return errDastardlyReason
+		}, err: errDastardlyReason, requests: 1, left: []string{"held", "stray", "adrift"}},
+		{name: "reports one its unsubscriber leaves held", channels: []string{"held"}, unsubscribe: func(*Manager, Connection, subscription.List) error {
+			return nil
+		}, err: ErrSubscriptionsNotRemoved, requests: 1, left: []string{"held", "stray", "adrift"}},
+		{name: "removes one on none of its connections", channels: []string{"stray"}, left: []string{"held", "adrift"}},
+		{name: "removes several on none of its connections", channels: []string{"stray", "adrift"}, left: []string{"held"}},
+		{name: "removes one its connection holds and one on none", channels: []string{"stray", "held"}, unsubscribe: removeAll, requests: 1, left: []string{"adrift"}},
+		{name: "refuses one it does not hold", channels: []string{"unknown"}, err: subscription.ErrNotFound, left: []string{"held", "stray", "adrift"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleTestServer(t)
+			requests := 0
+			var m *Manager
+			setup := lifecycleTestSetup(&m, wsURL, "feeds", dial, func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "held"}}, nil
+			})
+			setup.Unsubscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+				requests++
+				return tc.unsubscribe(m, conn, subs)
+			}
+			m = newLifecycleTestManager(t, setup)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			feeds := m.connectionManager[0]
+			for _, channel := range []string{"stray", "adrift"} {
+				require.NoError(t, feeds.subscriptions.Add(&subscription.Subscription{Channel: channel}), "Add must not error")
+			}
+			unsubs := make(subscription.List, len(tc.channels))
+			for i, channel := range tc.channels {
+				unsubs[i] = &subscription.Subscription{Channel: channel}
+			}
+			m.m.Lock()
+			err := m.unsubscribeFromSetup(t.Context(), feeds, unsubs)
+			m.m.Unlock()
+			assert.ErrorIs(t, err, tc.err, "unsubscribeFromSetup should return the expected error")
+			assert.Equal(t, tc.requests, requests, "unsubscribeFromSetup should call the unsubscriber only for a subscription a connection holds")
+			left := make([]string, 0, feeds.subscriptions.Len())
+			for _, s := range feeds.subscriptions.List() {
+				left = append(left, s.Channel)
+			}
+			assert.ElementsMatch(t, tc.left, left, "unsubscribeFromSetup should remove only a subscription it unsubscribes")
+		})
+	}
+}
+
+func TestConnectedSetup(t *testing.T) {
+	t.Parallel()
+	type role string
+	for _, tc := range []struct {
+		name                           string
+		legacy, disabled, disconnected bool
+		messageFilter                  any
+		// exp indexes the setup returned
+		exp int
+		err error
+	}{
+		{name: "first setup", messageFilter: "public"},
+		{name: "later setup", messageFilter: "account", exp: 2},
+		{name: "message filter of another type with the same text", messageFilter: role("account"), exp: 1},
+		{name: "nil message filter", exp: 3},
+		{name: "unknown message filter", messageFilter: "orders", err: ErrRequestRouteNotFound},
+		{name: "single connection", legacy: true, messageFilter: "account", err: errCannotObtainOutboundConnection},
+		{name: "disabled websocket", disabled: true, messageFilter: "account", err: ErrWebsocketNotEnabled},
+		{name: "disconnected websocket", disconnected: true, messageFilter: "account", err: ErrNotConnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = !tc.legacy
+			m.setEnabled(!tc.disabled)
+			if !tc.disconnected {
+				m.setState(connectedState)
+			}
+			for _, filter := range []any{"public", role("account"), "account", nil} {
+				m.connectionManager = append(m.connectionManager, &websocket{setup: &ConnectionSetup{MessageFilter: filter}})
+			}
+			m.m.Lock()
+			ws, err := m.connectedSetup(tc.messageFilter)
+			m.m.Unlock()
+			require.ErrorIs(t, err, tc.err, "connectedSetup must return a setup only while the manager is connected")
+			if tc.err != nil {
+				assert.Nil(t, ws, "connectedSetup should return no setup with an error")
+				return
+			}
+			assert.Same(t, m.connectionManager[tc.exp], ws, "connectedSetup should return the setup with the message filter")
+		})
+	}
 }
 
 type subscribeToSetupContextKey string
@@ -2851,6 +3046,83 @@ const subscribeToSetupCallerKey subscribeToSetupContextKey = "subscribe-to-setup
 // The context key registry is process-wide, so the key is registered before any test runs
 func init() {
 	common.RegisterContextKey(subscribeToSetupCallerKey)
+}
+
+func TestCloseIdleConnections(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                               string
+		subscriptionsRequired, authenticatedOnly, optional bool
+		authenticated, refused                             bool
+		dials, authentications                             int32
+		err                                                error
+	}{
+		{name: "authenticated only setup without authentication", authenticatedOnly: true},
+		{name: "optional authenticated only setup without authentication", authenticatedOnly: true, optional: true},
+		{name: "authenticated only setup with authentication", authenticatedOnly: true, authenticated: true, dials: 1, authentications: 1},
+		{name: "setup without authentication", dials: 1},
+		{name: "optional setup", optional: true, dials: 1},
+		{name: "setup whose subscriptions are required", subscriptionsRequired: true, authenticated: true},
+		{name: "authenticated only setup whose subscriptions are required", subscriptionsRequired: true, authenticatedOnly: true, authenticated: true},
+		{name: "setup whose dial is refused", refused: true, dials: 1, err: errDastardlyReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newAuthenticatedOnlyManager(t, authenticatedOnlyOptions{})
+			a.m.SetCanUseAuthenticatedEndpoints(false)
+			require.NoError(t, a.m.Connect(t.Context()), "Connect must not error")
+			require.Zero(t, a.dials.Load(), "Connect must skip the private setup without authentication")
+			a.private.setup.SubscriptionsNotRequired, a.private.setup.AuthenticatedOnly, a.private.setup.Optional = !tc.subscriptionsRequired, tc.authenticatedOnly, tc.optional
+			a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			a.refusing.Store(tc.refused)
+			a.m.m.Lock()
+			err := a.m.closeIdleConnections(t.Context(), a.private)
+			a.m.m.Unlock()
+			require.ErrorIs(t, err, tc.err, "closeIdleConnections must return a refused dial's error, and nil otherwise")
+			assert.Equal(t, tc.dials, a.dials.Load(), "closeIdleConnections should connect a setup left without connections only when its subscriptions are not required and it may be connected")
+			assert.Equal(t, tc.authentications, a.authentications.Load(), "closeIdleConnections should authenticate only with authentication")
+		})
+	}
+
+	for _, tc := range []struct {
+		name                                        string
+		subscriptionsNotRequired, authenticatedOnly bool
+		// held counts each connection's subscriptions, and kept indexes the connections left up
+		held, kept []int
+	}{
+		{name: "closes each idle connection", held: []int{0, 1, 0}, kept: []int{1}},
+		{name: "closes every connection when all are idle", held: []int{0, 0}},
+		{name: "keeps one of a setup whose subscriptions are not required when all are idle", subscriptionsNotRequired: true, held: []int{0, 0}, kept: []int{0}},
+		{name: "keeps one of an authenticated only setup left without authentication", subscriptionsNotRequired: true, authenticatedOnly: true, held: []int{0}, kept: []int{0}},
+		{name: "closes the idle ones of a setup whose subscriptions are not required beside one in use", subscriptionsNotRequired: true, held: []int{0, 2, 0}, kept: []int{1}},
+		{name: "closes nothing when every connection is in use", held: []int{1, 1}, kept: []int{0, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			ws := &websocket{setup: &ConnectionSetup{SubscriptionsNotRequired: tc.subscriptionsNotRequired, AuthenticatedOnly: tc.authenticatedOnly}, subscriptions: subscription.NewStore()}
+			connections := make([]*fakeConnection, len(tc.held))
+			for i, held := range tc.held {
+				connections[i] = &fakeConnection{subscriptions: subscription.NewStore(), shutdownErr: errDastardlyReason}
+				for j := range held {
+					require.NoError(t, connections[i].subscriptions.Add(&subscription.Subscription{Channel: strconv.Itoa(j)}), "Add must not error")
+				}
+				m.trackConnection(connections[i], ws)
+			}
+			m.m.Lock()
+			err := m.closeIdleConnections(t.Context(), ws)
+			m.m.Unlock()
+			require.NoError(t, err, "closeIdleConnections must not return an idle connection's shutdown error")
+			var kept []int
+			for i, conn := range connections {
+				if !conn.shutdownCalled {
+					kept = append(kept, i)
+				}
+			}
+			assert.Equal(t, tc.kept, kept, "closeIdleConnections should close only connections without subscriptions, keeping one when a setup does not require any")
+			assert.Len(t, m.snapshotManagedConnections(ws), len(tc.kept), "closeIdleConnections should forget the connections it closes")
+		})
+	}
 }
 
 func TestSubscribeToSetup(t *testing.T) {

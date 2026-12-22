@@ -581,8 +581,8 @@ type UserFeesResponse struct {
 	ActiveReferralDiscount types.Number      `json:"activeReferralDiscount"`
 	// Trial's shape is undocumented; Hyperliquid has only been seen sending null
 	Trial json.RawMessage `json:"trial"`
-	// FeeTrialEscrow is the field the documentation calls feeTrialReward, which Hyperliquid does not send
-	FeeTrialEscrow              types.Number        `json:"feeTrialEscrow"`
+	// TokenToFeeTrialEscrow lists every token with an escrowed fee trial amount
+	TokenToFeeTrialEscrow       []TokenAmount       `json:"tokenToFeeTrialEscrow"`
 	NextTrialAvailableTimestamp types.Time          `json:"nextTrialAvailableTimestamp"`
 	StakingLink                 *StakingLink        `json:"stakingLink"`
 	ActiveStakingDiscount       StakingDiscountTier `json:"activeStakingDiscount"`
@@ -616,17 +616,19 @@ type FeeTiers struct {
 
 // VIPFeeTier contains the fee rates that apply above a notional volume cutoff
 type VIPFeeTier struct {
-	NotionalCutoff   types.Number `json:"ntlCutoff"`
-	TakerFeeRate     types.Number `json:"cross"`
-	MakerFeeRate     types.Number `json:"add"`
-	SpotTakerFeeRate types.Number `json:"spotCross"`
-	SpotMakerFeeRate types.Number `json:"spotAdd"`
+	NotionalCutoff           types.Number `json:"ntlCutoff"`
+	TakerFeeRate             types.Number `json:"cross"`
+	MakerFeeRate             types.Number `json:"add"`
+	SpotTakerFeeRate         types.Number `json:"spotCross"`
+	SpotMakerFeeRate         types.Number `json:"spotAdd"`
+	TrialMinimumAccountValue types.Number `json:"trialMinAccountValue"`
 }
 
 // MarketMakerFeeTier contains the maker rate that applies above a maker volume share cutoff
 type MarketMakerFeeTier struct {
-	MakerFractionCutoff types.Number `json:"makerFractionCutoff"`
-	MakerFeeRate        types.Number `json:"add"`
+	MakerFractionCutoff      types.Number `json:"makerFractionCutoff"`
+	MakerFeeRate             types.Number `json:"add"`
+	TrialMinimumAccountValue types.Number `json:"trialMinAccountValue"`
 }
 
 // StakingDiscountTier contains the fee discount for staking a share of the native token's maximum supply

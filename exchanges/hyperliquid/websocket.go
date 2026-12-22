@@ -644,7 +644,7 @@ func (e *Exchange) wsHandleError(conn websocket.Connection, raw []byte) error {
 	if err := json.Unmarshal(raw, &message); err != nil {
 		message = strings.TrimSpace(string(raw))
 	}
-	if message == "" || message == "null" {
+	if message == "" || message == json.Null {
 		message = "unspecified error"
 	}
 	cause := fmt.Errorf("%w: %s", errWebsocketServer, message)
@@ -1041,17 +1041,16 @@ func (e *Exchange) applyWebsocketOrderFill(source *FillResponse, mapping *pairMa
 	e.websocketPendingMu.Lock()
 	defer e.websocketPendingMu.Unlock()
 	orders := &e.websocketWatermarks.orders
-	if _, finished := orders.finishedTrades[websocketFinishedTrade{orderID: source.OrderID, tradeID: source.TradeID}]; finished {
+	if orders.finishedTrades[websocketFinishedTrade{orderID: source.OrderID, tradeID: source.TradeID}] {
 		return order.Detail{}, false
 	}
 	record := orders.touch(source.OrderID, now)
-	if _, relayed := record.tradeIDs[source.TradeID]; relayed {
+	if record.tradeIDs == nil {
+		record.tradeIDs = make(common.Seen[uint64])
+	}
+	if record.tradeIDs.CheckAndRecord(source.TradeID) {
 		return order.Detail{}, false
 	}
-	if record.tradeIDs == nil {
-		record.tradeIDs = make(map[uint64]struct{})
-	}
-	record.tradeIDs[source.TradeID] = struct{}{}
 	record.executed += size
 	// Converting rounds the product first, so an architecture that fuses the multiply and add sums the same cost
 	record.cost += float64(price * size)
@@ -1177,11 +1176,11 @@ func (o *websocketOrders) touch(orderID uint64, now time.Time) *websocketOrder {
 // is kept with its order, as Hyperliquid hashes it from the two orders that traded
 func (o *websocketOrders) finish(record *websocketOrder) {
 	if o.finishedTrades == nil {
-		o.finishedTrades = make(map[websocketFinishedTrade]struct{}, maximumFinishedTrades)
+		o.finishedTrades = make(common.Seen[websocketFinishedTrade], maximumFinishedTrades)
 	}
 	for tradeID := range record.tradeIDs {
 		kept := websocketFinishedTrade{orderID: record.orderID, tradeID: tradeID}
-		if _, ok := o.finishedTrades[kept]; ok {
+		if o.finishedTrades.CheckAndRecord(kept) {
 			continue
 		}
 		if len(o.finishedTradeOrder) < maximumFinishedTrades {
@@ -1191,7 +1190,6 @@ func (o *websocketOrders) finish(record *websocketOrder) {
 			o.finishedTradeOrder[o.finishedTradeNext] = kept
 			o.finishedTradeNext = (o.finishedTradeNext + 1) % maximumFinishedTrades
 		}
-		o.finishedTrades[kept] = struct{}{}
 	}
 	o.remove(record)
 }

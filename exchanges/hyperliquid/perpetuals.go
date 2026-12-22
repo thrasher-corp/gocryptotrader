@@ -222,18 +222,21 @@ func (e *Exchange) GetUserStarState(ctx context.Context, user string) (*UserStar
 // timeRangeMilli converts an inclusive time range to Unix milliseconds; a zero end time is omitted, which Hyperliquid
 // treats as now
 func timeRangeMilli(start, end time.Time) (startTime, endTime uint64, err error) {
-	// The start time is required and InfoRequest omits a zero one, so a start at or before the epoch counts as unset
-	if start.UnixMilli() <= 0 {
+	if startTime, err = common.UnixMilliParam(start); err != nil {
+		return 0, 0, err
+	}
+	// The start time is required and InfoRequest omits a zero one, so a start at the epoch counts as unset
+	if startTime == 0 {
 		return 0, 0, common.ErrDateUnset
 	}
 	if start.After(time.Now()) {
 		return 0, 0, common.ErrStartAfterTimeNow
 	}
-	if end.IsZero() {
-		return unixMilli(start), 0, nil
-	}
-	if start.After(end) {
+	if !end.IsZero() && start.After(end) {
 		return 0, 0, common.ErrStartAfterEnd
 	}
-	return unixMilli(start), unixMilli(end), nil
+	if endTime, err = common.UnixMilliParam(end); err != nil {
+		return 0, 0, err
+	}
+	return startTime, endTime, nil
 }

@@ -134,7 +134,7 @@ func TestGetWatchAddress(t *testing.T) {
 		{name: "invalid subaccount", credentials: &accounts.Credentials{Key: testAccountAddress, SubAccount: "invalid"}, err: errInvalidAddress},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setTestCredentials(ex, tc.credentials)
+			sharedtestvalues.SetTestCredentials(ex, tc.credentials)
 			address, err := ex.getWatchAddress(t.Context())
 			require.ErrorIsf(t, err, tc.err, "getWatchAddress must return the expected error for %+v", tc.credentials)
 			assert.Equalf(t, tc.exp, address, "getWatchAddress should return the watched address for %+v", tc.credentials)
@@ -149,26 +149,26 @@ func TestGetSigningCredentials(t *testing.T) {
 	_, _, err := ex.getSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "getSigningCredentials should error without credentials")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
 	_, _, err = ex.getSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, errPrivateKeyRequired, "getSigningCredentials should require a private key")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "getSigningCredentials should report a missing private key as an authentication failure")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: "invalid", Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "invalid", Secret: testPrivateKey})
 	_, _, err = ex.getSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, errInvalidAddress, "getSigningCredentials should reject an invalid account address")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: "invalid"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: "invalid"})
 	_, _, err = ex.getSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, errInvalidAddress, "getSigningCredentials should reject an invalid subaccount address")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 	credentials, vaultAddress, err := ex.getSigningCredentials(t.Context())
 	require.NoError(t, err, "getSigningCredentials must not error for an account")
 	assert.Equal(t, testPrivateKey, credentials.Secret, "getSigningCredentials should return the private key")
 	assert.Empty(t, vaultAddress, "getSigningCredentials should not set a vault for an account")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: strings.ToUpper(testAccountAddress), Secret: testPrivateKey, SubAccount: strings.ToUpper(testSubAccountAddress)})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: strings.ToUpper(testAccountAddress), Secret: testPrivateKey, SubAccount: strings.ToUpper(testSubAccountAddress)})
 	credentials, vaultAddress, err = ex.getSigningCredentials(t.Context())
 	require.NoError(t, err, "getSigningCredentials must not error for a subaccount")
 	assert.Equal(t, testAccountAddress, credentials.Key, "getSigningCredentials should normalise the account address")
@@ -185,15 +185,15 @@ func TestGetUserSigningCredentials(t *testing.T) {
 	_, _, err := ex.getUserSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "getUserSigningCredentials should error without credentials")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: "invalid"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: "invalid"})
 	_, _, err = ex.getUserSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, errInvalidPrivateKey, "getUserSigningCredentials should reject an invalid private key")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testAgentPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testAgentPrivateKey})
 	_, _, err = ex.getUserSigningCredentials(t.Context())
 	assert.ErrorIs(t, err, errUserSignedMasterRequired, "getUserSigningCredentials should reject an API wallet key")
 
-	setTestCredentials(ex, &accounts.Credentials{Key: strings.ToUpper(testAccountAddress), Secret: testPrivateKey, SubAccount: strings.ToUpper(testSubAccountAddress)})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: strings.ToUpper(testAccountAddress), Secret: testPrivateKey, SubAccount: strings.ToUpper(testSubAccountAddress)})
 	credentials, subAccount, err := ex.getUserSigningCredentials(t.Context())
 	require.NoError(t, err, "getUserSigningCredentials must not error for the account's own key")
 	assert.Equal(t, testPrivateKey, credentials.Secret, "getUserSigningCredentials should return the private key")

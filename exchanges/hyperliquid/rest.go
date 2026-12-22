@@ -89,7 +89,7 @@ func decodeInfoResponse(response json.RawMessage, result any) error {
 	if len(response) == 0 {
 		return common.ErrNoResponse
 	}
-	if string(response) == "null" {
+	if string(response) == json.Null {
 		// A byte slice, such as json.RawMessage, holds a JSON string or raw JSON rather than a list
 		if t := reflect.TypeOf(result); t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Slice || t.Elem().Elem() == reflect.TypeFor[byte]() {
 			return common.ErrNoResponse
@@ -199,7 +199,7 @@ func actionResponseData(resp *ExchangeActionResponse) (json.RawMessage, error) {
 	if err := json.Unmarshal(resp.Response, &message); err != nil {
 		message = strings.TrimSpace(string(resp.Response))
 	}
-	if message == "" || message == "null" {
+	if message == "" || message == json.Null {
 		message = resp.Status
 	}
 	if strings.Contains(message, "User or API Wallet ") || strings.HasPrefix(message, "Must deposit before performing actions") {

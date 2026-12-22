@@ -208,7 +208,11 @@ func (e *Exchange) ScheduleCancel(ctx context.Context, arg *ScheduleCancelReques
 		if arg.Time.Before(time.Now().Add(minimumScheduleCancelDelay)) {
 			return fmt.Errorf("%w: %s", errScheduleCancelTimeInvalid, arg.Time)
 		}
-		action.Time = new(unixMilli(arg.Time))
+		cancelTime, err := common.UnixMilliParam(arg.Time)
+		if err != nil {
+			return err
+		}
+		action.Time = &cancelTime
 	}
 	_, err := e.SendSignedAction(ctx, action, &L1ActionOptionsRequest{BatchLength: 1, ActForVault: true, ExpiresAfter: arg.ExpiresAfter})
 	return err
@@ -627,7 +631,7 @@ func (e *Exchange) ApproveAgent(ctx context.Context, arg *ApproveAgentRequest) (
 		if !arg.ValidUntil.After(now) || arg.ValidUntil.After(now.Add(maximumAgentValidity)) {
 			return 0, fmt.Errorf("%w: %s", errAgentValidUntilInvalid, arg.ValidUntil)
 		}
-		name += " valid_until " + strconv.FormatUint(unixMilli(arg.ValidUntil), 10)
+		name += " valid_until " + strconv.FormatInt(arg.ValidUntil.UnixMilli(), 10)
 	}
 	return e.sendAccountSignedAction(ctx, &ApproveAgentAction{AgentAddress: agent, AgentName: name})
 }
@@ -1057,7 +1061,7 @@ func parseActionStatus[T any](response json.RawMessage) (*T, error) {
 	if err := json.Unmarshal(response, &resp); err != nil {
 		return nil, fmt.Errorf("decoding action status response: %w", err)
 	}
-	if resp == nil || len(resp.Data.Status) == 0 || string(resp.Data.Status) == "null" {
+	if resp == nil || len(resp.Data.Status) == 0 || string(resp.Data.Status) == json.Null {
 		return nil, fmt.Errorf("%w: missing status", errActionStatusMalformed)
 	}
 	status := new(T)
@@ -1108,12 +1112,11 @@ func expiresAfterMilli(expiresAfter time.Time) (*uint64, error) {
 	if !expiresAfter.After(time.Now()) {
 		return nil, fmt.Errorf("%w: %s", errExpiresAfterPassed, expiresAfter)
 	}
-	return new(unixMilli(expiresAfter)), nil
-}
-
-// unixMilli converts a time after the Unix epoch, as every caller validates, to Unix milliseconds
-func unixMilli(t time.Time) uint64 {
-	return uint64(t.UnixMilli())
+	milli, err := common.UnixMilliParam(expiresAfter)
+	if err != nil {
+		return nil, err
+	}
+	return &milli, nil
 }
 
 // sendUserSignedAction signs a user-signed action with the given credentials, which must already be checked to hold the

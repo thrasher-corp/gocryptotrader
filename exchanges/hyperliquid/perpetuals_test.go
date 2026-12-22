@@ -1,6 +1,7 @@
 package hyperliquid
 
 import (
+	"math"
 	"net/http"
 	"testing"
 	"time"
@@ -641,6 +642,7 @@ func TestTimeRangeMilli(t *testing.T) {
 	t.Parallel()
 	start := time.UnixMilli(mockStartTime)
 	end := time.UnixMilli(mockEndTime)
+	tooLate := time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
 	for _, tc := range []struct {
 		name             string
 		start, end       time.Time
@@ -652,9 +654,13 @@ func TestTimeRangeMilli(t *testing.T) {
 		{name: "no end", start: start, expStart: mockStartTime},
 		{name: "no start", err: common.ErrDateUnset},
 		{name: "a start at the Unix epoch", start: time.Unix(0, 0), err: common.ErrDateUnset},
-		{name: "a start before the Unix epoch", start: time.Unix(-5, 0), end: end, err: common.ErrDateUnset},
+		{name: "a start within a millisecond of the Unix epoch", start: time.Unix(0, 1), err: common.ErrDateUnset},
+		{name: "a start before the Unix epoch", start: time.Unix(-5, 0), end: end, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "a start the request cannot hold", start: tooLate, err: common.ErrTimeTooLate},
 		{name: "a start in the future", start: time.Now().Add(time.Hour), err: common.ErrStartAfterTimeNow},
 		{name: "an end before the start", start: end, end: start, err: common.ErrStartAfterEnd},
+		{name: "an end before the start in the same millisecond", start: start.Add(time.Nanosecond), end: start, err: common.ErrStartAfterEnd},
+		{name: "an end the request cannot hold", start: start, end: tooLate, err: common.ErrTimeTooLate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -731,7 +737,7 @@ func TestPerpetualMetadataAndAssetContextsResponseUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, json.Unmarshal([]byte(`[{},[],[]]`), &response), errInvalidTupleLength, "PerpetualMetadataAndAssetContextsResponse should reject a long tuple")
 }
 
-func TestPredictedFundingUnmarshalJSON(t *testing.T) {
+func TestPredictedFundingResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var funding PredictedFundingResponse
 	require.NoError(t, json.Unmarshal([]byte(`["BTC",[["HlPerp",{"fundingRate":"0.0000125","nextFundingTime":1791277200000,"fundingIntervalHours":1}],["BybitPerp",null]]]`), &funding), "Unmarshal must not error")
@@ -751,7 +757,7 @@ func TestPredictedFundingVenueUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, json.Unmarshal([]byte(`["BybitPerp",null,null]`), &venue), errInvalidTupleLength, "PredictedFundingVenue should reject a long tuple")
 }
 
-func TestPerpetualCategoryUnmarshalJSON(t *testing.T) {
+func TestPerpetualCategoryResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var category PerpetualCategoryResponse
 	require.NoError(t, json.Unmarshal([]byte(`["flx:BTC","crypto"]`), &category), "Unmarshal must not error")
@@ -759,7 +765,7 @@ func TestPerpetualCategoryUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, json.Unmarshal([]byte(`["flx:BTC"]`), &category), errInvalidTupleLength, "PerpetualCategory should reject a short tuple")
 }
 
-func TestPerpetualConciseAnnotationUnmarshalJSON(t *testing.T) {
+func TestPerpetualConciseAnnotationResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var annotation PerpetualConciseAnnotationResponse
 	require.NoError(t, json.Unmarshal([]byte(`["io:OAI",{"category":"preipo","keywords":["oai"]}]`), &annotation), "Unmarshal must not error")
