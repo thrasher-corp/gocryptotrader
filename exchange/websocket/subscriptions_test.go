@@ -2584,7 +2584,7 @@ func TestSubscribeAndRecord(t *testing.T) {
 		m.connections[conn].setup.Subscriber = resubscriber.subscribe
 		m.connections[conn].setup.Unsubscriber = resubscriber.unsubscribe
 
-		require.NoError(t, m.subscribeAndRecord(t.Context(), conn, subscription.List{first, second}), "subscribeAndRecord must not error")
+		require.NoError(t, m.subscribeAndRecord(t.Context(), conn, conn.Subscriptions(), subscription.List{first, second}), "subscribeAndRecord must not error")
 		assert.Equal(t, 1, resubscriber.unsubscribes, "the first subscription should be unsubscribed while the subscriber waits")
 		assert.Equal(t, 2, resubscriber.subscribes, "the first subscription should be subscribed again while the subscriber waits")
 		for _, s := range []*subscription.Subscription{first, second} {
@@ -2921,10 +2921,10 @@ func TestUnsubscribeAndRelease(t *testing.T) {
 
 			if tc.partial {
 				ws.setup.Unsubscriber = partialUnsubscriber(m)
-				err := m.unsubscribeAndRelease(t.Context(), conn, subs)
+				err := m.unsubscribeAndRelease(t.Context(), conn, conn.Subscriptions(), subs)
 				require.ErrorIs(t, err, errSubscriptionRejected, "unsubscriber error must be returned")
 			} else {
-				require.NoError(t, m.unsubscribeAndRelease(t.Context(), conn, subs[:1]), "unsubscribe must succeed")
+				require.NoError(t, m.unsubscribeAndRelease(t.Context(), conn, conn.Subscriptions(), subs[:1]), "unsubscribe must succeed")
 			}
 
 			assert.Nil(t, ws.subscriptions.Get(removed), "manager should remove the confirmed channel")
@@ -2947,16 +2947,10 @@ func TestUnsubscribeAndRelease(t *testing.T) {
 			return nil
 		}
 
-		err := m.unsubscribeAndRelease(t.Context(), conn, subscription.List{sub})
+		err := m.unsubscribeAndRelease(t.Context(), conn, conn.Subscriptions(), subscription.List{sub})
 		assert.ErrorIs(t, err, subscription.ErrNotFound, "release should report that the channel is already gone")
 		assert.Nil(t, ws.subscriptions.Get(sub), "manager should keep the channel removed")
 		assert.Nil(t, conn.Subscriptions().Get(sub), "connection should keep the channel removed")
-	})
-
-	t.Run("missing connection store", func(t *testing.T) {
-		t.Parallel()
-		err := NewManager().unsubscribeAndRelease(t.Context(), &fakeConnection{}, subscription.List{{Channel: "book"}})
-		assert.ErrorIs(t, err, common.ErrNilPointer, "a missing connection store should return a nil pointer error")
 	})
 }
 

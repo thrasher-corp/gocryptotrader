@@ -31,7 +31,11 @@ var (
 // On a managed connection the subscriptions are also removed from the connection's store
 func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, channels subscription.List) error {
 	if _, ok := m.managedWebsocket(conn); ok && len(channels) != 0 {
-		return m.unsubscribeAndRelease(ctx, conn, channels)
+		store := conn.Subscriptions()
+		if err := common.NilGuard(store); err != nil {
+			return fmt.Errorf("websocket connection %w", err)
+		}
+		return m.unsubscribeAndRelease(ctx, conn, store, channels)
 	}
 	return m.unsubscribeWithoutReleasing(ctx, conn, channels)
 }
@@ -131,7 +135,11 @@ func (m *Manager) ResubscribeToChannel(ctx context.Context, conn Connection, s *
 // On a managed connection the subscriptions are also added to the connection's store, which counts against its limit
 func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs subscription.List) error {
 	if _, ok := m.managedWebsocket(conn); ok {
-		return m.subscribeAndRecord(ctx, conn, subs)
+		store := conn.Subscriptions()
+		if err := common.NilGuard(store); err != nil {
+			return fmt.Errorf("websocket connection %w", err)
+		}
+		return m.subscribeAndRecord(ctx, conn, store, subs)
 	}
 	return m.subscribeWithoutRecording(ctx, conn, subs)
 }
@@ -653,7 +661,7 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 	}
 
 	missing := store.Missing(subs)
-	if err := m.unsubscribeAndRelease(ctx, conn, remove); err != nil {
+	if err := m.unsubscribeAndRelease(ctx, conn, store, remove); err != nil {
 		return nil, err
 	}
 	// A resubscribe may record one of the missing subscriptions on this connection while the unsubscriber runs
@@ -662,12 +670,8 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 
 // unsubscribeAndRelease unsubscribes for a connection and removes the subscriptions from the connection's store
 // On error, subscriptions the unsubscriber removed from the manager's store are also removed from the connection's store, because flushing uses it to decide whether the connection is still in use
-func (m *Manager) unsubscribeAndRelease(ctx context.Context, conn Connection, subs subscription.List) error {
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-
+// The caller passes the connection's store it has already looked up, so that it is looked up once per call
+func (m *Manager) unsubscribeAndRelease(ctx context.Context, conn Connection, store *subscription.Store, subs subscription.List) error {
 	remove := store.Contained(subs)
 	managerStore := m.subscriptionStore(conn)
 	held := managerStore.Contained(remove)
@@ -706,7 +710,7 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 		availableCap = len(subs)
 	}
 
-	if err := m.subscribeAndRecord(ctx, conn, subs[:availableCap]); err != nil {
+	if err := m.subscribeAndRecord(ctx, conn, store, subs[:availableCap]); err != nil {
 		return nil, err
 	}
 	return subs[availableCap:], nil
@@ -714,12 +718,8 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 
 // subscribeAndRecord subscribes for a connection and adds the subscriptions to the connection's store
 // On error, subscriptions the subscriber added to the manager's store are still added to the connection's store, because flushing uses it to decide whether the connection is still in use
-func (m *Manager) subscribeAndRecord(ctx context.Context, conn Connection, subs subscription.List) error {
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-
+// The caller passes the connection's store it has already looked up, so that it is looked up once per call
+func (m *Manager) subscribeAndRecord(ctx context.Context, conn Connection, store *subscription.Store, subs subscription.List) error {
 	managerStore := m.subscriptionStore(conn)
 	pending, err := unheldSubscriptions(managerStore, subs)
 	if err != nil {
