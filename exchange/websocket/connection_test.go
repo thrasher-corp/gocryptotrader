@@ -36,6 +36,15 @@ func TestPrivateOnly(t *testing.T) {
 	}
 }
 
+func TestConnectionReadErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	reason := common.AppendError(errDastardlyReason, errConnectionFault)
+	err := &connectionReadError{error: reason}
+	require.Same(t, reason, err.Unwrap(), "Unwrap must return the read error")
+	assert.ErrorIs(t, err, errDastardlyReason, "the original read failure should be identifiable")
+	assert.ErrorIs(t, err, errConnectionFault, "the monitor should recognise a connection fault inside the read error")
+}
+
 func TestMatchReturnResponses(t *testing.T) {
 	t.Parallel()
 

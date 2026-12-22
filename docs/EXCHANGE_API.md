@@ -107,6 +107,11 @@ even if a callback reports success before returning. Connectors use
 `CanGenerateAuthenticatedSubscriptions` to include eligible private channels.
 Neither eligibility check indicates that authenticated requests are ready to send.
 
+During recovery, once all required sockets have logged in, the monitor keeps
+retrying refused channels without blocking authenticated requests. On private
+setups that sign each subscription instead, a refused signature keeps
+authentication pending.
+
 A private subscription generator can return `ErrSubscriptionDeferred` with an empty
 list while a subscription prerequisite is unavailable. The monitor retries generation
 without changing readiness for other authenticated routes.
@@ -115,6 +120,6 @@ Channel refreshes apply public subscription changes to mixed setups awaiting rec
 Private subscriptions require successful authentication. A request-only setup awaiting
 login has no channels to refresh and contributes no authentication error to the flush.
 With authenticated support disabled, an incremental refresh closes sockets for setups
-marked `Authenticated` even if an earlier setup fails.
+marked `Authenticated` or `AuthenticatedOnly` even if an earlier setup fails.
 After authentication succeeds, the manager regenerates its current subscriptions
 so that recovery does not restore channels removed while authentication was down.

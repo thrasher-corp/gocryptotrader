@@ -178,7 +178,7 @@ type websocket struct {
 	subscriptions         *subscription.Store
 	connections           []Connection
 	retryAuthentication   atomic.Bool
-	retryGeneration       bool // Protected by the manager lock.
+	retryGeneration       bool // Retry deferred or missing channels independently of login. Protected by the manager lock.
 	pendingAuthentication map[Connection]bool
 	downSince             time.Time
 }
@@ -795,8 +795,8 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context) {
 		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 {
 			continue
 		}
-		// A setup awaiting a login is restored once it serves a channel or has a logged-in request socket.
-		if ws.retryAuthentication.Load() && ws.subscriptions.Len() == 0 &&
+		// A recovering setup is restored once it serves a channel or has a logged-in request socket.
+		if (ws.retryAuthentication.Load() || ws.retryGeneration) && ws.subscriptions.Len() == 0 &&
 			(!ws.setup.SubscriptionsNotRequired || len(ws.pendingAuthentication) == len(ws.connections)) {
 			continue
 		}
@@ -1573,6 +1573,11 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 			}
 			if err == nil {
 				err = m.scaleConnectionsToSubscriptions(ctx, ws, subs)
+				if err != nil && ws.retryAuthentication.Load() && m.loggedIn(ws, subs) {
+					// A refused channel still needs a retry, but the sockets can serve authenticated requests.
+					ws.retryAuthentication.Store(false)
+					ws.retryGeneration = true
+				}
 			}
 		}
 		if err != nil {
@@ -1583,6 +1588,35 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 		ws.retryGeneration = false
 	}
 	return errs
+}
+
+// loggedIn reports whether every required socket is open and has completed login.
+// Setups that sign each subscription have no separate login to establish readiness.
+// The caller holds the manager lock while checking pending logins.
+func (m *Manager) loggedIn(ws *websocket, subs subscription.List) bool {
+	if ws.setup.Authenticate == nil || !m.CanAttemptAuthentication() || len(ws.pendingAuthentication) != 0 {
+		return false
+	}
+	conns := m.snapshotManagedConnections(ws)
+	if len(conns) == 0 {
+		return false
+	}
+	// A refused channel can stop scaling before the last socket is dialled.
+	if limit := m.maxSubscriptions(ws); limit > 0 {
+		required := len(subs) / limit
+		if len(subs)%limit != 0 {
+			required++
+		}
+		if len(conns) < required {
+			return false
+		}
+	}
+	for _, conn := range conns {
+		if c, ok := conn.(*connection); !ok || !c.IsConnected() {
+			return false
+		}
+	}
+	return true
 }
 
 // abandonAuthenticationRecovery returns setups awaiting recovery to public use once authenticated support is disabled,

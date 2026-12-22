@@ -740,6 +740,32 @@ func TestDeferSubscriptionGeneration(t *testing.T) {
 
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
+	t.Run("removing the last deferred channel cancels its retry", func(t *testing.T) {
+		t.Parallel()
+		m := newHandDrivenRecoveryManager(t)
+		m.setState(connectedState)
+		calls := 0
+		ws := &websocket{
+			retryGeneration: true,
+			subscriptions:   subscription.NewStore(),
+			setup: &ConnectionSetup{
+				Authenticated: true,
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					calls++
+					return nil, nil
+				},
+			},
+		}
+		m.connectionManager = []*websocket{ws}
+		m.m.Lock()
+		err := m.flushChannels(t.Context())
+		m.m.Unlock()
+		require.NoError(t, err, "a refresh with no remaining channels must succeed")
+		require.NoError(t, m.retryAuthentication(t.Context()), "an idle retry must succeed")
+		assert.Equal(t, 1, calls, "only the refresh should regenerate subscriptions")
+		assert.True(t, m.CanUseAuthenticatedEndpoints(), "removing a deferred channel should leave trading available")
+	})
+
 	// Enabled pairs/setup system
 
 	dodgyWs := Manager{}
@@ -1558,11 +1584,12 @@ type fakeConnection struct {
 	subscriptions     *subscription.Store
 	subscriptionsHook func()
 	shutdownCalled    bool
+	shutdownErr       error
 }
 
 func (f *fakeConnection) Shutdown() error {
 	f.shutdownCalled = true
-	return nil
+	return f.shutdownErr
 }
 
 func (f *fakeConnection) Subscriptions() *subscription.Store {

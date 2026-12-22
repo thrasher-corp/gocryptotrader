@@ -143,6 +143,20 @@ func TestReportConnectionsLost(t *testing.T) {
 func TestReportConnectionsRestored(t *testing.T) {
 	t.Parallel()
 
+	t.Run("a recovered login with no accepted channels still awaits restoration", func(t *testing.T) {
+		t.Parallel()
+		m, _, ws, _ := newReportingManager(t)
+		ws.downSince = time.Now()
+		ws.retryGeneration = true
+		ws.subscriptions.Clear()
+		m.reportConnectionsRestored(t.Context())
+		require.Empty(t, drainReports(m), "a login alone must not restore a subscription socket")
+		require.NoError(t, ws.subscriptions.Add(&subscription.Subscription{Channel: "orders"}), "the first channel must be accepted")
+		m.reportConnectionsRestored(t.Context())
+		report := requireConnectionReport[ConnectionRestored](t, m)
+		assert.Equal(t, ws.subscriptions.List(), report.Subscriptions, "the report should include the recovered channel")
+	})
+
 	t.Run("reports each lost setup once it holds connections, with its own downtime", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -1365,6 +1379,27 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 
 func TestConnect(t *testing.T) {
 	t.Parallel()
+
+	t.Run("a failed private dial without another socket leaves the manager disconnected", func(t *testing.T) {
+		t.Parallel()
+		m := newHandDrivenRecoveryManager(t)
+		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+			URL:                      "wss://trade",
+			AuthenticatedOnly:        true,
+			SubscriptionsNotRequired: true,
+			Connector:                func(context.Context, Connection) error { return errDastardlyReason },
+			Handler:                  func(context.Context, Connection, []byte) error { return nil },
+		}), "the trade setup must register")
+
+		m.m.Lock()
+		err := m.connect(t.Context())
+		m.m.Unlock()
+		require.ErrorIs(t, err, ErrNotConnected, "a refused private dial must fail the only connection")
+		assert.ErrorIs(t, err, errDastardlyReason, "the dial failure should be preserved")
+		assert.False(t, m.IsConnected(), "the monitor should retry the whole connection")
+		assert.False(t, m.CanUseAuthenticatedEndpoints(), "the missing trade socket should prevent trading")
+		assert.True(t, m.CanAttemptAuthentication(), "the next connection should still be allowed to log in")
+	})
 
 	t.Run("batches each connection setup by its own subscription limit", func(t *testing.T) {
 		t.Parallel()
@@ -3429,6 +3464,42 @@ func TestMonitorFrame(t *testing.T) {
 	ws.Wg.Add(1)
 	ws.monitorFrame(t.Context(), &ws.Wg, func(context.Context) func() bool { return func() bool { return true } })
 	ws.Wg.Wait()
+}
+
+func TestObserveConnection(t *testing.T) {
+	t.Parallel()
+	t.Run("a tick retries missing channels without another login", func(t *testing.T) {
+		t.Parallel()
+		m := newHandDrivenRecoveryManager(t)
+		m.setState(connectedState)
+		ws := &websocket{
+			retryGeneration: true,
+			subscriptions:   subscription.NewStore(),
+			setup: &ConnectionSetup{
+				AuthenticatedOnly: true,
+				Authenticate: func(context.Context, Connection) error {
+					t.Error("channel recovery should reuse the existing login")
+					return errDastardlyReason
+				},
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: "positions", Authenticated: true}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					assert.True(t, m.CanUseAuthenticatedEndpoints(), "channel retries should leave trading available")
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				},
+			},
+		}
+		m.connectionManager = []*websocket{ws}
+		conn := &connection{subscriptions: subscription.NewStore()}
+		conn.setConnectedStatus(true)
+		m.trackConnection(conn, ws)
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		require.False(t, m.observeConnection(t.Context(), timer), "the monitor must keep running")
+		assert.NotNil(t, conn.Subscriptions().Get(&subscription.Subscription{Channel: "positions"}), "the logged-in socket should serve the recovered channel")
+		assert.False(t, ws.retryGeneration, "a successful subscription should finish recovery")
+	})
 }
 
 func TestMonitorConnection(t *testing.T) {

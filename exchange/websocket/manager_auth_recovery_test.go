@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -1229,6 +1230,163 @@ func TestRetryAuthentication(t *testing.T) {
 			assert.ErrorIs(t, err, errFailedToAuthenticate, "retry should report the disabled login on the next setup")
 		})
 	}
+	t.Run("a failed retry withholds authenticated use only while a login or socket is missing", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name              string
+			withPublicChannel bool
+			dialFailure       bool
+			maxSubscriptions  int
+			loginsOnConnect   int
+			generateErr       error
+			refusedChannel    string
+			ready             bool
+		}{
+			{name: "channel refused on a private socket", refusedChannel: "positions", ready: true},
+			{name: "first channel refused after a failed dial", dialFailure: true, refusedChannel: "orders", ready: true},
+			{name: "channel refused on a shared socket", withPublicChannel: true, refusedChannel: "positions", ready: true},
+			{name: "channel refused on the second of two sockets", maxSubscriptions: 1, refusedChannel: "positions", ready: true},
+			{name: "channel refused before the next socket is dialled", maxSubscriptions: 1, refusedChannel: "orders"},
+			{name: "generation failed with one of two sockets logged in", maxSubscriptions: 1, loginsOnConnect: 1, generateErr: errDastardlyReason},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+				m := newHandDrivenRecoveryManager(t)
+				connecting := true
+				var sockets int
+				var refusedChannel string
+				var generateErr error
+				account := &ConnectionSetup{
+					URL:              "ws" + strings.TrimPrefix(server.URL, "http") + "/account",
+					MessageFilter:    "account",
+					Authenticated:    !tc.withPublicChannel,
+					MaxSubscriptions: tc.maxSubscriptions,
+					Connector: func(ctx context.Context, conn Connection) error {
+						if connecting && tc.dialFailure {
+							return errDastardlyReason
+						}
+						sockets++
+						return conn.Dial(ctx, dialer, nil, nil)
+					},
+					Authenticate: func(context.Context, Connection) error {
+						if connecting && sockets > tc.loginsOnConnect {
+							return request.ErrAuthRequestFailed
+						}
+						return nil
+					},
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						subs := subscription.List{{Channel: "orders", Authenticated: true}, {Channel: "positions", Authenticated: true}}
+						if tc.withPublicChannel {
+							subs = append(subscription.List{{Channel: "book"}}, subs...)
+						}
+						return subs, generateErr
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						for _, s := range subs {
+							if s.Channel == refusedChannel {
+								return errDastardlyReason
+							}
+							if err := m.AddSuccessfulSubscriptions(conn, s); err != nil {
+								return err
+							}
+						}
+						return nil
+					},
+					Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.RemoveSubscriptions(conn, subs...)
+					},
+					Handler: func(context.Context, Connection, []byte) error { return nil },
+				}
+				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+					URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/public",
+					MessageFilter: "public",
+					Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{{Channel: "ticker"}}, nil
+					},
+					Subscriber:   account.Subscriber,
+					Unsubscriber: account.Unsubscriber,
+					Handler:      account.Handler,
+				}), "public registration must succeed")
+				require.NoError(t, m.SetupNewConnection(account), "account registration must succeed")
+				if tc.dialFailure {
+					require.ErrorIs(t, m.Connect(t.Context()), ErrNotConnected, "Connect must report the failed private dial")
+				} else {
+					require.ErrorIs(t, m.Connect(t.Context()), request.ErrAuthRequestFailed, "Connect must report the refused login")
+				}
+				require.False(t, m.CanUseAuthenticatedEndpoints(), "a missing login must withhold authenticated use")
+
+				connecting = false
+				generateErr = tc.generateErr
+				refusedChannel = tc.refusedChannel
+				for range 2 {
+					require.ErrorIs(t, m.retryAuthentication(t.Context()), errDastardlyReason, "each retry must return its error")
+					assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "only a missing login or socket should withhold authenticated use")
+				}
+
+				generateErr = nil
+				refusedChannel = ""
+				require.NoError(t, m.retryAuthentication(t.Context()), "the next retry must finish the recovery")
+				assert.True(t, m.CanUseAuthenticatedEndpoints(), "a finished recovery should allow authenticated use")
+				for _, name := range []string{"orders", "positions"} {
+					assert.NotNilf(t, m.GetSubscription(&subscription.Subscription{Channel: name}), "%s should be subscribed", name)
+				}
+			})
+		}
+	})
+}
+
+func TestLoggedIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		connected        []bool
+		lastAwaitsLogin  bool
+		noAuthenticate   bool
+		disabled         bool
+		maxSubscriptions int
+		setupLimit       int
+		want             bool
+	}{
+		{name: "no socket"},
+		{name: "one socket without a limit", connected: []bool{true}, want: true},
+		{name: "one socket exactly full", connected: []bool{true}, maxSubscriptions: 3, want: true},
+		{name: "last socket partly full", connected: []bool{true, true}, maxSubscriptions: 2, want: true},
+		{name: "last socket missing", connected: []bool{true}, maxSubscriptions: 2},
+		{name: "setup limit overrides manager limit", connected: []bool{true}, maxSubscriptions: 3, setupLimit: 2},
+		{name: "total capacity exceeds the integer range", connected: []bool{true, true}, maxSubscriptions: math.MaxInt, want: true},
+		{name: "only socket closed", connected: []bool{false}},
+		{name: "one of three sockets closed", connected: []bool{true, false, true}},
+		{name: "one of two logins outstanding", connected: []bool{true, true}, lastAwaitsLogin: true},
+		{name: "setup without Authenticate", connected: []bool{true}, noAuthenticate: true},
+		{name: "authentication disabled", connected: []bool{true}, disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = true
+			m.SetAuthenticatedWebsocketSupport(!tc.disabled)
+			m.MaxSubscriptionsPerConnection = tc.maxSubscriptions
+			ws := &websocket{setup: &ConnectionSetup{MaxSubscriptions: tc.setupLimit}, pendingAuthentication: make(map[Connection]bool)}
+			if !tc.noAuthenticate {
+				ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
+			}
+			for i, connected := range tc.connected {
+				conn := &connection{}
+				conn.setConnectedStatus(connected)
+				m.trackConnection(conn, ws)
+				if tc.lastAwaitsLogin && i == len(tc.connected)-1 {
+					ws.pendingAuthentication[conn] = true
+				}
+			}
+			subs := subscription.List{{Channel: "orders"}, {Channel: "positions"}, {Channel: "balances"}}
+			m.m.Lock()
+			ready := m.loggedIn(ws, subs)
+			m.m.Unlock()
+			assert.Equal(t, tc.want, ready, "loggedIn should report whether only channels are left to retry")
+		})
+	}
 }
 
 func TestAwaitingAuthentication(t *testing.T) {
@@ -1252,6 +1410,83 @@ func TestAwaitingAuthentication(t *testing.T) {
 			}
 			ws.retryAuthentication.Store(tc.retry)
 			assert.Equal(t, tc.want, ws.awaitingAuthentication(conn), "only sockets awaiting authentication should be recovered independently")
+		})
+	}
+}
+
+func TestRemoveFailedAuthenticationConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		reason    error
+		shared    bool // another socket of the setup is also awaiting a login
+		faulty    bool // closing the socket and releasing one of its subscriptions both fail
+		downSince time.Time
+		reported  bool
+	}{
+		{name: "last socket lost", reason: errDastardlyReason, reported: true},
+		{name: "socket lost beside another", reason: errDastardlyReason, shared: true},
+		{name: "last socket lost during a reported outage", reason: errDastardlyReason, downSince: time.Unix(1, 0)},
+		{name: "last socket released"},
+		{name: "last socket released with errors", faulty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			ws := &websocket{
+				setup:                 &ConnectionSetup{URL: "wss://private", MessageFilter: "private"},
+				subscriptions:         subscription.NewStore(),
+				pendingAuthentication: make(map[Connection]bool),
+				downSince:             tc.downSince,
+			}
+			ws.retryAuthentication.Store(true)
+			add := func(channel string) *fakeConnection {
+				sub := &subscription.Subscription{Channel: channel}
+				conn := &fakeConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, conn.subscriptions.Add(sub), "the socket must hold its subscription")
+				require.NoError(t, ws.subscriptions.Add(sub), "the setup must hold the socket's subscription")
+				m.trackConnection(conn, ws)
+				ws.pendingAuthentication[conn] = true
+				return conn
+			}
+			failed := add("orders")
+			held := failed.subscriptions.List()
+			managed, pending := map[Connection]*websocket{}, map[Connection]bool{}
+			var others []Connection
+			var subs subscription.List
+			if tc.shared {
+				other := add("balances")
+				managed[other], pending[other] = ws, true
+				others, subs = []Connection{other}, other.subscriptions.List()
+			}
+			if tc.faulty {
+				failed.shutdownErr = errConnectionFault
+				require.NoError(t, failed.subscriptions.Add(&subscription.Subscription{Channel: "fills"}), "the socket must hold a subscription its setup does not")
+			}
+
+			err := m.removeFailedAuthenticationConnection(t.Context(), ws, failed, tc.reason)
+			if tc.faulty {
+				assert.ErrorIs(t, err, errConnectionFault, "a failed shutdown should be returned")
+				assert.ErrorIs(t, err, subscription.ErrNotFound, "a failed release should be returned")
+			} else {
+				assert.NoError(t, err, "removal should succeed")
+			}
+			assert.True(t, failed.shutdownCalled, "Shutdown should be called on the socket")
+			assert.Zero(t, failed.subscriptions.Len(), "the socket should hold no subscriptions")
+			assert.ElementsMatch(t, others, ws.connections, "the setup should keep only its other sockets")
+			assert.Equal(t, managed, m.connections, "the manager should forget only the failed socket")
+			assert.Equal(t, pending, ws.pendingAuthentication, "the setup's other sockets should still await a login")
+			assert.True(t, ws.retryAuthentication.Load(), "the setup should still be due a retry")
+			assert.ElementsMatch(t, subs, ws.subscriptions.List(), "the setup should keep only its other sockets' subscriptions")
+			if !tc.reported {
+				assert.Empty(t, m.DataHandler.C, "no outage should be reported")
+				assert.Equal(t, tc.downSince, ws.downSince, "the start of an outage should not change")
+				return
+			}
+			assert.WithinDuration(t, time.Now(), ws.downSince, time.Minute, "the outage should start now")
+			require.Len(t, m.DataHandler.C, 1, "the outage must be reported")
+			lost := requireConnectionReport[ConnectionLost](t, m)
+			assert.Equal(t, ConnectionLost{URL: "wss://private", MessageFilter: "private", Subscriptions: held, Err: tc.reason}, lost, "the report should describe the lost socket")
 		})
 	}
 }
