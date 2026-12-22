@@ -288,6 +288,22 @@ func TestGenerateToken(t *testing.T) { //nolint:tparallel // The subtests share 
 		}
 	})
 
+	ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/token", `["pub:api:0"]`)
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+		exp  string
+	}{
+		{name: "Bitfinex's default time to live", exp: `{"scope":"api"}`},
+		{name: "a time to live in seconds", ttl: 90 * time.Minute, exp: `{"scope":"api","ttl":5400}`},
+		{name: "a time to live that is no whole minute", ttl: 61 * time.Second, exp: `{"scope":"api","ttl":61}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ex.GenerateToken(t.Context(), &GenerateTokenRequest{TimeToLive: tc.ttl})
+			require.NoError(t, err, "GenerateToken must not error")
+			assert.JSONEq(t, tc.exp, requestBody(t, bodies), "GenerateToken should send a time to live only when given one, in seconds")
+		})
+	}
 	_, err = newResponseServerExchange(t, `null`).GenerateToken(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GenerateToken should error for a null response")
 	_, err = newUnavailableServerExchange(t).GenerateToken(t.Context(), req)

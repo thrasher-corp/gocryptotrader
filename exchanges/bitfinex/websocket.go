@@ -26,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -80,8 +81,11 @@ var (
 	errWebsocketUnsubscribe      = errors.New("websocket unsubscribe failed")
 	errWebsocketChannelDropped   = errors.New("websocket channel unsubscribed during its renewal")
 	errWebsocketChannelAwaited   = errors.New("websocket channel awaits its subscription's confirmation")
+	errWebsocketChannelRenewed   = errors.New("websocket channel already renewed")
+	errWebsocketBookNotUpdated   = errors.New("the websocket no longer keeps the order book current")
 	errSubscriptionParamReserved = errors.New("subscription parameter is reserved")
 	errSubscriptionNotSinglePair = errors.New("subscription must have exactly one pair")
+	errSubscriptionRequestEmpty  = errors.New("subscription request is empty")
 	errStatusChannelAsset        = errors.New("status channel streams derivative pairs only")
 )
 
@@ -115,6 +119,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		MaxWebsocketSubscriptionsPerConnection: wsMaxChannelsPerConnection,
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,
+		InvalidateOrderbooksOnShutdown:         true,
 	}); err != nil {
 		return err
 	}
@@ -224,15 +229,16 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 	}
 	// Account events need no subscription, so a configured authenticated subscription has nothing to subscribe to
 	subs = subs.Public()
+	// A subscription without exactly one pair is refused unsent, so it neither has a channel to share nor shares one
 	spot := make(map[string]*subscription.Subscription, len(subs))
 	for _, s := range subs {
-		if s.Asset == asset.Spot {
+		if s.Asset == asset.Spot && len(s.Pairs) == 1 {
 			spot[s.QualifiedChannel] = s
 		}
 	}
 	shared := make(map[string]*subscription.Subscription, len(spot))
 	subs = slices.DeleteFunc(subs, func(s *subscription.Subscription) bool {
-		if s.Asset != asset.Margin {
+		if s.Asset != asset.Margin || len(s.Pairs) != 1 {
 			return false
 		}
 		spotSub, ok := spot[s.QualifiedChannel]
@@ -242,13 +248,36 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 		return ok
 	})
 	for _, s := range e.wsSharedChannels.set(shared) {
-		// A margin book its spot channel no longer updates is stale until a snapshot of its own; one shared again then
-		// has its channel renewed for it
+		// Margin no longer shares this channel, which may have loaded margin's book even with margin's own channel still
+		// subscribed. The book is stale until the channel that carries it next, margin's own or one it shares, sends a
+		// snapshot. One that has already sent its snapshot is renewed by its next update, or by a checksum that finds the
+		// book invalid
 		if s.Channel == subscription.OrderbookChannel {
-			_ = e.Websocket.Orderbook.InvalidateOrderbook(s.Pairs[0], asset.Margin)
+			e.invalidateWebsocketBook(s.Pairs[0], asset.Margin)
 		}
 	}
 	return subs, nil
+}
+
+// ValidateSubscriptions implements subscription.ListValidator. An asset stores one order book for each pair, which two
+// different order book subscriptions would both load, such as one of orders and one of aggregated levels. Equal ones are
+// let pass, as a flush generates the subscriptions already made
+func (e *Exchange) ValidateSubscriptions(l subscription.List) error {
+	books := make(map[key.PairAsset]string)
+	for _, s := range l {
+		// A configured authenticated subscription is never subscribed to
+		if s.Channel != subscription.OrderbookChannel || s.Authenticated {
+			continue
+		}
+		for _, p := range s.Pairs {
+			k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: s.Asset}
+			if existing, ok := books[k]; ok && existing != s.QualifiedChannel {
+				return fmt.Errorf("%w for %s %s between %s and %s", subscription.ErrExclusiveSubscription, p, s.Asset, existing, s.QualifiedChannel)
+			}
+			books[k] = s.QualifiedChannel
+		}
+	}
+	return nil
 }
 
 // generateAccountSubscriptions returns the account channel, which authenticating subscribes the account connection
@@ -294,8 +323,9 @@ func subToMap(s *subscription.Subscription, a asset.Item, p currency.Pair) (map[
 				return nil, common.GetTypeAssertError("string", v, "subscription.CandlesPeriodKey")
 			}
 			fundingPeriod = ":" + period
-		case "key", "symbol", "len", "event", "subId":
-			// The request sets these itself, so a parameter would be overwritten without notice
+		case "channel", "key", "symbol", "pair", "currency", "len", "event", "subId":
+			// A request sets most of these itself, and Bitfinex takes a pair or currency over its symbol, so one given as a
+			// parameter could be lost, or change what is asked for, without notice
 			return nil, fmt.Errorf("%w: %s", errSubscriptionParamReserved, k)
 		default:
 			req[k] = v
@@ -370,29 +400,39 @@ func (e *Exchange) wsSubscribeChannel(ctx context.Context, conn websocket.Connec
 	return e.Websocket.AddSuccessfulSubscriptions(conn, s)
 }
 
-// invalidateUnfedBooks invalidates the books a drained order book channel loaded, spot's and margin's when they share it,
-// as nothing updates them, unless a channel on an open connection carries them. No channel is mapped between the check
-// and the invalidation, so no newly carried book is invalidated, and a book an event of the drained channel loads
-// meanwhile is invalidated once the event is handled
+// invalidateUnfedBooks invalidates the books a drained or unsubscribed order book channel loaded, spot's and margin's
+// when they share it, unless another channel on an open connection carries them. Spot's channel does not stand in for
+// margin's own, which may have left margin's book levels deeper than spot's updates reach: spot's next update then finds
+// margin's book invalid and renews the channel for a fresh snapshot. No channel is mapped between the check and the
+// invalidation, so the book of one mapped since stays valid, and a book an event loads meanwhile is invalidated once the
+// event is handled
 func (e *Exchange) invalidateUnfedBooks(s *subscription.Subscription) {
-	if s.Channel != subscription.OrderbookChannel {
+	// A subscription without exactly one pair is refused unsent, so it loaded no book
+	if s.Channel != subscription.OrderbookChannel || len(s.Pairs) != 1 {
 		return
 	}
-	assets := []asset.Item{s.Asset}
+	p, assets := s.Pairs[0], []asset.Item{s.Asset}
 	if e.wsSharedChannels.carriesMargin(s) {
 		assets = append(assets, asset.Margin)
 	}
 	e.wsChannels.withBooks(func(carried []*subscription.Subscription) {
 		for _, a := range assets {
-			if slices.ContainsFunc(carried, func(c *subscription.Subscription) bool {
-				return c.Pairs[0].Equal(s.Pairs[0]) && (c.Asset == a || a == asset.Margin && e.wsSharedChannels.carriesMargin(c))
+			if !slices.ContainsFunc(carried, func(c *subscription.Subscription) bool {
+				return c.Pairs[0].Equal(p) && (c.Asset == a || c.Asset == s.Asset && e.wsSharedChannels.carriesMargin(c))
 			}) {
-				continue
+				e.invalidateWebsocketBook(p, a)
 			}
-			// A book not loaded has nothing to invalidate
-			_ = e.Websocket.Orderbook.InvalidateOrderbook(s.Pairs[0], a)
 		}
 	})
+}
+
+// invalidateWebsocketBook invalidates a book the websocket loaded and no longer keeps current, so that REST snapshots
+// replace it rather than defer to it. A book that is not stored, that is already invalid or that REST has loaded since is
+// left as it is
+func (e *Exchange) invalidateWebsocketBook(p currency.Pair, a asset.Item) {
+	if depth, err := orderbook.GetDepth(e.Name, p, a); err == nil {
+		depth.InvalidateWebsocketSnapshot(errWebsocketBookNotUpdated)
+	}
 }
 
 // wsSendSubscribe sends a subscription's request, which is keyed by its ID until Bitfinex confirms it, when the reader
@@ -404,6 +444,9 @@ func (e *Exchange) wsSendSubscribe(ctx context.Context, conn websocket.Connectio
 	req := map[string]any{}
 	if err := json.Unmarshal([]byte(s.QualifiedChannel), &req); err != nil {
 		return err
+	}
+	if len(req) == 0 {
+		return errSubscriptionRequestEmpty
 	}
 	req["event"] = "subscribe"
 	req["subId"] = subID
@@ -446,21 +489,45 @@ func (e *Exchange) wsUnsubscribe(ctx context.Context, conn websocket.Connection,
 
 // wsUnsubscribeChannel unsubscribes from one channel, forgetting it once Bitfinex confirms
 func (e *Exchange) wsUnsubscribeChannel(ctx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
+	stored := e.wsStoredSubscription(s)
+	if stored == nil {
+		return subscription.ErrNotFound
+	}
 	e.wsRenewMu.RLock()
 	defer e.wsRenewMu.RUnlock()
-	channelID, ok := e.wsChannels.idOf(conn, s)
-	if !ok {
-		// Bitfinex never confirmed the channel, or a renewal left it unsubscribed, so it is not subscribed; a
-		// confirmation still to come is unsubscribed when it arrives
-		e.wsChannels.unpark(conn, s)
-		e.wsChannels.dropPending(conn, s)
-		return e.Websocket.RemoveSubscriptions(conn, s)
+	// The reader maps a channel as Bitfinex confirms it, so a request still unconfirmed is dropped before the channel is
+	// looked up: a confirmation is then either mapped already, or has its channel unsubscribed when it arrives
+	e.wsChannels.dropPending(conn, stored)
+	if channelID, ok := e.wsChannels.idOf(conn, stored); ok {
+		if err := e.wsSendUnsubscribe(ctx, conn, channelID); err != nil {
+			return err
+		}
+		e.wsChannels.remove(conn, channelID)
 	}
-	if err := e.wsSendUnsubscribe(ctx, conn, channelID); err != nil {
-		return err
+	e.wsChannels.unpark(conn, stored)
+	e.invalidateUnfedBooks(stored)
+	if stored != s {
+		// The manager marks only the subscription it stores. The caller's own is marked too, as one left marked as
+		// resubscribing skips the manager's check for a duplicate. SetState fails only if it is unsubscribed already
+		_ = s.SetState(subscription.UnsubscribedState)
 	}
-	e.wsChannels.remove(conn, channelID)
-	return e.Websocket.RemoveSubscriptions(conn, s)
+	return e.Websocket.RemoveSubscriptions(conn, stored)
+}
+
+// wsStoredSubscription returns the subscription the manager stores that an ExactKey of s matches, or nil. The manager
+// finds one by its key, which may ignore the pairs and find another, or miss one stored under another kind of key, so the
+// stored ones are searched when the key does not find it
+func (e *Exchange) wsStoredSubscription(s *subscription.Subscription) *subscription.Subscription {
+	exact := subscription.ExactKey{Subscription: s}
+	equal := func(c *subscription.Subscription) bool { return exact.Match(subscription.ExactKey{Subscription: c}) }
+	if stored := e.Websocket.GetSubscription(s); equal(stored) {
+		return stored
+	}
+	stored := e.Websocket.GetSubscriptions()
+	if i := slices.IndexFunc(stored, equal); i != -1 {
+		return stored[i]
+	}
+	return nil
 }
 
 // wsSendUnsubscribe sends a channel's unsubscribe request
@@ -480,14 +547,16 @@ func (e *Exchange) wsSendUnsubscribe(ctx context.Context, conn websocket.Connect
 	return nil
 }
 
-// resubscribeBook renews the channel of a book that no longer matches Bitfinex's, which sends a fresh snapshot. It runs
-// apart from the connection's reader, which must read the replies, and retries until the channel is renewed, the
-// manager unsubscribes it or the connection ends
+// resubscribeBook renews the channel of a book that no longer matches Bitfinex's, which sends a fresh snapshot. The
+// connection's reader marks the channel as it calls this, and the renewal runs apart from the reader, which must read
+// the replies. It retries until the channel is renewed, a later resync's renewal takes over, the manager unsubscribes
+// the channel, or the context, the connection or the websocket ends
 func (e *Exchange) resubscribeBook(ctx context.Context, conn websocket.Connection, s *subscription.Subscription, k key.PairAsset, resync uint64) {
+	e.wsChannels.markFailed(conn, s, resync)
 	e.Websocket.Wg.Go(func() {
 		for delay := wsRenewRetryDelay; ; delay = min(2*delay, wsRenewMaxRetryDelay) {
-			err := e.wsRenewChannel(ctx, conn, s)
-			if err == nil {
+			err := e.wsRenewChannel(ctx, conn, s, resync)
+			if err == nil || errors.Is(err, errWebsocketChannelRenewed) {
 				// The fresh snapshot ends the book's resync
 				return
 			}
@@ -501,23 +570,20 @@ func (e *Exchange) resubscribeBook(ctx context.Context, conn websocket.Connectio
 			if !e.wsRenewWait(ctx, conn, delay) {
 				break
 			}
-			// A confirmation arriving after its request stopped waiting brings the snapshot, ending the resync
-			if !e.wsBookResync.active(k, resync) {
-				return
-			}
 		}
 		e.wsBookResync.abandon(k, resync)
 	})
 }
 
-// wsRenewChannel unsubscribes a subscription's channel and subscribes it again, leaving the manager's subscription as
-// it is. A channel an earlier attempt left unsubscribed is subscribed, and one the manager has unsubscribed meanwhile
-// is left alone. A channel is not renewed while the request that mapped it is awaited, as its subscriber abandons it
-// should the wait fail. Bitfinex counts a connection's channels, so the channel is unsubscribed first
-func (e *Exchange) wsRenewChannel(ctx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
+// wsRenewChannel unsubscribes the channel whose book started a resync and subscribes a replacement, leaving the
+// manager's subscription as it is. A channel an earlier attempt left unsubscribed is only subscribed again, and one that
+// has replaced it, or that the manager has unsubscribed meanwhile, is left alone. A channel is not renewed while the
+// request that mapped it is awaited, as its subscriber abandons it should the wait fail. Bitfinex counts a connection's
+// channels, so the channel is unsubscribed first
+func (e *Exchange) wsRenewChannel(ctx context.Context, conn websocket.Connection, s *subscription.Subscription, resync uint64) error {
 	e.wsRenewMu.Lock()
 	defer e.wsRenewMu.Unlock()
-	channelID, mapped, err := e.wsChannels.renewable(conn, s)
+	channelID, mapped, err := e.wsChannels.renewable(conn, s, resync)
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, s)
 	}
@@ -526,11 +592,13 @@ func (e *Exchange) wsRenewChannel(ctx context.Context, conn websocket.Connection
 			return err
 		}
 		e.wsChannels.park(conn, channelID)
+		e.invalidateUnfedBooks(s)
 	}
 	return e.wsSendSubscribe(ctx, conn, s, e.MessageID())
 }
 
-// wsRenewWait waits to retry a channel's renewal, reporting false once the connection or the websocket has ended
+// wsRenewWait waits to retry a channel's renewal, reporting false once the context, the connection or the websocket has
+// ended
 func (e *Exchange) wsRenewWait(ctx context.Context, conn websocket.Connection, delay time.Duration) bool {
 	if isConnectionClosed(conn) {
 		return false
@@ -603,7 +671,15 @@ func (e *Exchange) wsHandleEvent(ctx context.Context, conn websocket.Connection,
 		if e.wsChannels.drained(conn, event.ChannelID) {
 			return nil
 		}
-		return conn.RequireMatchWithData(wsUnsubscribeSignature(event.ChannelID), respRaw)
+		err := conn.RequireMatchWithData(wsUnsubscribeSignature(event.ChannelID), respRaw)
+		if s := e.wsChannels.get(conn, event.ChannelID); err != nil && s != nil {
+			// Its request stopped waiting and left the channel mapped, so the channel is parked here, for its renewal to
+			// subscribe again or the manager to forget, and the books it no longer updates are invalidated
+			e.wsChannels.park(conn, event.ChannelID)
+			e.invalidateUnfedBooks(s)
+			return nil
+		}
+		return err
 	case "error":
 		switch {
 		case event.SubscriptionID != "":

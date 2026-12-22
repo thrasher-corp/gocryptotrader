@@ -9,12 +9,14 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +24,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -34,6 +37,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -449,7 +453,7 @@ func TestFundingTickerPrice(t *testing.T) {
 	}, got, "fundingTickerPrice should convert the funding ticker, its rates as prices")
 }
 
-func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // The cases share ex in order
+func TestUpdateOrderbook(t *testing.T) {
 	t.Parallel()
 	ex := newWrapperTestExchange(t)
 	_, err := ex.UpdateOrderbook(t.Context(), currency.EMPTYPAIR, asset.Spot)
@@ -466,8 +470,134 @@ func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // The cases share e
 			if a == asset.MarginFunding {
 				assert.NotZero(t, book.Bids[0].Period, "the funding book should hold each offer's period")
 			}
+			stored, err := orderbook.Get(ex.Name, p, a)
+			require.NoErrorf(t, err, "the %s book must be stored", a)
+			assert.Equalf(t, book.Bids, stored.Bids, "the %s book's bids should be stored as returned", a)
+			assert.Equalf(t, book.Asks, stored.Asks, "the %s book's asks should be stored as returned", a)
 		})
 	}
+
+	for _, tc := range []struct {
+		name string
+		a    asset.Item
+		// rest is whether REST rather than the websocket loaded the book already stored, invalid whether nothing updates it
+		// since, and age how long ago it was loaded
+		rest, invalid bool
+		age           time.Duration
+		kept          bool
+	}{
+		{name: "a book the websocket has just updated", a: asset.Spot, kept: true},
+		{name: "a margin book the websocket has just updated", a: asset.Margin, kept: true},
+		{name: "a book the websocket updated less than a minute ago", a: asset.Spot, age: time.Minute - time.Nanosecond, kept: true},
+		{name: "a book the websocket updated a minute ago", a: asset.Spot, age: time.Minute},
+		{name: "a book the websocket no longer updates", a: asset.Spot, invalid: true},
+		{name: "a book REST loaded", a: asset.Spot, rest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The book ages on the bubble's clock, which a stall of the test cannot move
+			synctest.Test(t, func(t *testing.T) {
+				ex := newResponseServerExchange(t, `[[1,81643,0.5],[2,81661,-0.25]]`)
+				p := currency.NewBTCUSD()
+				loadTestBook(t, ex, tc.a, tc.rest)
+				if tc.invalid {
+					ex.invalidateWebsocketBook(p, tc.a)
+				}
+				before, _ := orderbook.Get(ex.Name, p, tc.a)
+				time.Sleep(tc.age)
+				book, err := ex.UpdateOrderbook(t.Context(), p, tc.a)
+				require.NoError(t, err, "UpdateOrderbook must not error")
+				assert.Equal(t, orderbook.Levels{{ID: 1, Price: 81643, Amount: 0.5}}, book.Bids, "UpdateOrderbook should return the REST book's bids")
+				assert.Equal(t, orderbook.Levels{{ID: 2, Price: 81661, Amount: 0.25}}, book.Asks, "UpdateOrderbook should return the REST book's asks")
+				stored, err := orderbook.Get(ex.Name, p, tc.a)
+				require.NoError(t, err, "a valid book must be stored")
+				if tc.kept {
+					assert.Equal(t, before, stored, "UpdateOrderbook should leave the websocket's book as it was")
+					return
+				}
+				assert.True(t, stored.RestSnapshot, "UpdateOrderbook should store the REST book")
+				assert.Equal(t, book.Bids, stored.Bids, "UpdateOrderbook should store the REST book's bids")
+				assert.Equal(t, book.Asks, stored.Asks, "UpdateOrderbook should store the REST book's asks")
+			})
+		})
+	}
+
+	t.Run("a disabled asset", func(t *testing.T) {
+		t.Parallel()
+		ex := newWrapperTestExchange(t)
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
+		_, err := ex.UpdateOrderbook(t.Context(), currency.NewBTCUSD(), asset.Margin)
+		assert.ErrorIs(t, err, asset.ErrNotEnabled, "UpdateOrderbook should refuse an asset that is not enabled")
+	})
+	t.Run("a pair of another asset", func(t *testing.T) {
+		t.Parallel()
+		_, err := newWrapperTestExchange(t).UpdateOrderbook(t.Context(), testDerivativePair, asset.Spot)
+		assert.ErrorIs(t, err, errPairNotOfAsset, "UpdateOrderbook should refuse a pair the asset does not trade")
+	})
+	for a, p := range map[asset.Item]currency.Pair{asset.Spot: currency.NewBTCUSD(), asset.MarginFunding: testFundingUSD} {
+		t.Run("a "+a.String()+" book Bitfinex refuses", func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, `["error",10020,"symbol: invalid"]`)
+			_, err := ex.UpdateOrderbook(t.Context(), p, a)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "UpdateOrderbook must return the error Bitfinex reports")
+			assert.Equal(t, &APIError{Code: 10020, Message: "symbol: invalid"}, apiErr, "UpdateOrderbook should decode the reported error")
+			_, err = orderbook.Get(ex.Name, p, a)
+			assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "UpdateOrderbook should store no book Bitfinex refuses")
+		})
+		t.Run("a "+a.String()+" book read with an ended context", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := newResponseServerExchange(t, `[]`).UpdateOrderbook(ctx, p, a)
+			assert.ErrorIsf(t, err, context.Canceled, "UpdateOrderbook should read the %s book with its caller's context", a)
+		})
+	}
+	for a, tc := range map[asset.Item]struct {
+		p          currency.Pair
+		body       string
+		bids, asks orderbook.Levels
+	}{
+		asset.Spot: {p: currency.NewBTCUSD(), body: `[[1,0,0.5],[2,81661,-0.25]]`, bids: orderbook.Levels{{ID: 1, Amount: 0.5}}, asks: orderbook.Levels{{ID: 2, Price: 81661, Amount: 0.25}}},
+		// The order book package accepts a funding rate of 0 only from an exchange named Bitfinex
+		asset.MarginFunding: {p: testFundingUSD, body: `[[1,2,0,-0.5],[2,30,0.001,0.25]]`, bids: orderbook.Levels{{ID: 1, Period: 2, Amount: 0.5}}, asks: orderbook.Levels{{ID: 2, Price: 0.001, Period: 30, Amount: 0.25}}},
+	} {
+		for name, checked := range map[string]bool{"failing its checks": true, "left unchecked": false} {
+			t.Run("a "+a.String()+" book "+name, func(t *testing.T) {
+				t.Parallel()
+				ex := newResponseServerExchange(t, tc.body)
+				ex.ValidateOrderbook = checked
+				book, err := ex.UpdateOrderbook(t.Context(), tc.p, a)
+				if checked {
+					assert.ErrorIsf(t, err, orderbook.ErrPriceZero, "UpdateOrderbook should refuse a %s book failing the checks its configuration asks for", a)
+					assert.Nilf(t, book, "UpdateOrderbook should return no %s book it refuses", a)
+					return
+				}
+				require.NoErrorf(t, err, "UpdateOrderbook must not check a %s book its configuration leaves unchecked", a)
+				assert.Equalf(t, tc.bids, book.Bids, "UpdateOrderbook should return an unchecked %s book's bids as they are", a)
+				assert.Equalf(t, tc.asks, book.Asks, "UpdateOrderbook should return an unchecked %s book's asks as they are", a)
+			})
+		}
+	}
+}
+
+func TestAddBookLevel(t *testing.T) {
+	t.Parallel()
+	book := new(orderbook.Book)
+	for _, level := range []wsBookLevel{
+		&RawBookLevelResponse{OrderID: 1, Price: 100, Amount: 0.5},
+		&RawBookLevelResponse{OrderID: 2, Price: 101, Amount: -0.25},
+		&RawBookLevelResponse{OrderID: 3, Price: 99, Amount: 2},
+		// A negative amount bids for funding
+		&RawFundingBookLevelResponse{OfferID: 4, Period: 30, Rate: 0.0001, Amount: -1000},
+		&RawFundingBookLevelResponse{OfferID: 5, Period: 2, Rate: 0.0002, Amount: 500},
+	} {
+		addBookLevel(book, level)
+	}
+	assert.Equal(t, &orderbook.Book{
+		Bids: orderbook.Levels{{ID: 1, Price: 100, Amount: 0.5}, {ID: 3, Price: 99, Amount: 2}, {ID: 4, Price: 0.0001, Amount: 1000, Period: 30}},
+		Asks: orderbook.Levels{{ID: 2, Price: 101, Amount: 0.25}, {ID: 5, Price: 0.0002, Amount: 500, Period: 2}},
+	}, book, "addBookLevel should add each level to the end of its side")
 }
 
 func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // The cases share ex in order
@@ -1266,6 +1396,68 @@ func TestGetHistoricTrades(t *testing.T) {
 	require.NotEmpty(t, trades, "GetHistoricTrades must return trades")
 	for i := range trades {
 		assert.Falsef(t, trades[i].Timestamp.Before(start) || trades[i].Timestamp.After(end), "trade %s should be within the window", trades[i].TID)
+	}
+}
+
+func TestGetTrades(t *testing.T) {
+	t.Parallel()
+	ex := newWrapperTestExchange(t)
+	_, err := ex.getTrades(t.Context(), currency.NewBTCUSD(), asset.Options, &PublicTradesRequest{})
+	require.ErrorIs(t, err, asset.ErrNotSupported, "getTrades must refuse an asset Bitfinex does not trade")
+	start, end := testPublicHistoryWindow()
+	// The cases share ex in order, so each also checks that a call keeps nothing from the last
+	type recordedTrade struct {
+		id            string
+		side          order.Side
+		price, amount float64
+		at            time.Time
+	}
+	bitcoinTrades := []recordedTrade{
+		{id: "1993816156", side: order.Sell, price: 81678, amount: 0.00020198, at: time.UnixMilli(1792022401421)},
+		{id: "1993816158", side: order.Buy, price: 81688, amount: 0.00000329, at: time.UnixMilli(1792022402063)},
+		{id: "1993816159", side: order.Buy, price: 81688, amount: 0.00003671, at: time.UnixMilli(1792022402064)},
+	}
+	for _, tc := range []struct {
+		a   asset.Item
+		p   currency.Pair
+		exp []recordedTrade
+	}{
+		{a: asset.Spot, p: currency.NewBTCUSD(), exp: bitcoinTrades},
+		{a: asset.Margin, p: currency.NewBTCUSD(), exp: bitcoinTrades},
+		// A negative amount takes funding, which buys from the book's offers
+		{a: asset.MarginFunding, p: testFundingUSD, exp: []recordedTrade{
+			{id: "434057819", side: order.Sell, price: 0.00026938, amount: 773.566735, at: time.UnixMilli(1792022451000)},
+			{id: "434058034", side: order.Buy, price: 0.00016127, amount: 599.18397559, at: time.UnixMilli(1792023032000)},
+			{id: "434058030", side: order.Buy, price: 0.00016127, amount: 500, at: time.UnixMilli(1792023032000)},
+		}},
+	} {
+		t.Run(tc.a.String(), func(t *testing.T) {
+			trades, err := ex.getTrades(t.Context(), tc.p, tc.a, &PublicTradesRequest{Start: start, End: end, Limit: testPublicHistoryLimit, Sort: 1})
+			require.NoErrorf(t, err, "getTrades must not error for %s", tc.a)
+			if !mockTests {
+				assert.NotEmptyf(t, trades, "getTrades should return %s trades", tc.a)
+				return
+			}
+			require.Lenf(t, trades, len(tc.exp), "getTrades must return the %s trades asked for", tc.a)
+			for i, exp := range tc.exp {
+				got := &trades[i]
+				assert.Equalf(t, exp.id, got.TID, "getTrades should return the %s trades in Bitfinex's order", tc.a)
+				assert.Equalf(t, tradeFields(ex.Name, tc.p, tc.a, exp.side, exp.price, exp.amount, exp.at), tradeFields(got.Exchange, got.CurrencyPair, got.AssetType, got.Side, got.Price, got.Amount, got.Timestamp), "getTrades should return %s trade %s as Bitfinex sent it", tc.a, exp.id)
+			}
+		})
+		t.Run(tc.a.String()+" refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := newResponseServerExchange(t, `["error",10020,"symbol: invalid"]`).getTrades(t.Context(), tc.p, tc.a, &PublicTradesRequest{})
+			var apiErr *APIError
+			assert.ErrorAsf(t, err, &apiErr, "getTrades should return the error Bitfinex reports for %s trades", tc.a)
+		})
+		t.Run(tc.a.String()+" with an ended context", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := newResponseServerExchange(t, `[]`).getTrades(ctx, tc.p, tc.a, &PublicTradesRequest{})
+			assert.ErrorIsf(t, err, context.Canceled, "getTrades should read %s trades with its caller's context", tc.a)
+		})
 	}
 }
 
@@ -2493,6 +2685,50 @@ func TestSetDefaults(t *testing.T) {
 	})
 }
 
+func TestSetup(t *testing.T) {
+	t.Parallel()
+	t.Run("a nil configuration", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newUnsetExchange(t)
+		refusal := (*config.Exchange)(nil).Validate()
+		require.Error(t, refusal, "Validate must refuse a nil configuration")
+		assert.ErrorIs(t, ex.Setup(nil), refusal, "Setup should return the configuration's refusal")
+	})
+	t.Run("a disabled exchange", func(t *testing.T) {
+		t.Parallel()
+		ex, exch := newUnsetExchange(t)
+		ex.SetEnabled(true)
+		exch.Enabled = false
+		exch.ProxyAddress = "://no-scheme"
+		require.NoError(t, ex.Setup(exch), "Setup must not apply a disabled exchange's configuration, so one it could not apply must not error")
+		assert.False(t, ex.IsEnabled(), "Setup should disable an exchange its configuration disables")
+		assert.False(t, ex.Websocket.IsInitialised(), "Setup should not set a disabled exchange's websocket up")
+	})
+	t.Run("an enabled exchange", func(t *testing.T) {
+		t.Parallel()
+		ex, exch := newUnsetExchange(t)
+		require.NoError(t, ex.Setup(exch), "Setup must not error")
+		assert.True(t, ex.IsEnabled(), "Setup should enable an exchange its configuration enables")
+		assert.Same(t, exch, ex.Config, "Setup should keep the configuration it loaded")
+		urls, err := ex.Websocket.GetConfiguredWebsocketURLs()
+		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
+		assert.ElementsMatch(t, []string{publicWebsocketURL, authenticatedWebsocketURL}, urls, "Setup should set the public and account connections up")
+	})
+	t.Run("a configuration it cannot apply", func(t *testing.T) {
+		t.Parallel()
+		ex, exch := newUnsetExchange(t)
+		exch.ProxyAddress = "://no-scheme"
+		assert.ErrorIs(t, ex.Setup(exch), exchange.ErrSettingProxyAddress, "Setup should return the error applying its configuration")
+		assert.False(t, ex.Websocket.IsInitialised(), "Setup should not set the websocket up once applying its configuration fails")
+	})
+	t.Run("a websocket it cannot set up", func(t *testing.T) {
+		t.Parallel()
+		ex, exch := newUnsetExchange(t)
+		require.NoError(t, ex.setupWebsocket(exch), "setupWebsocket must not error")
+		assert.ErrorContains(t, ex.Setup(exch), "already initialised", "Setup should return the error setting its websocket up")
+	})
+}
+
 func TestModifyOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("sends once", func(t *testing.T) {
@@ -3286,6 +3522,37 @@ func TestCancelOrder(t *testing.T) {
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 		requireRefusedAsUnknownOrder(t, err, "CancelOrder")
 	})
+}
+
+func TestParseOrderID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		orderID string
+		exp     uint64
+	}{
+		{orderID: testWrapperOrderID, exp: 1747566428},
+		{orderID: "18446744073709551615", exp: math.MaxUint64},
+		{orderID: "18446744073709551616"},
+		{orderID: "0"},
+		{orderID: "-1"},
+		{orderID: "+1"},
+		{orderID: "1.5"},
+		{orderID: "0x10"},
+		{orderID: "x"},
+		{orderID: ""},
+	} {
+		t.Run(subtestName(tc.orderID), func(t *testing.T) {
+			t.Parallel()
+			id, err := parseOrderID(tc.orderID)
+			if tc.exp == 0 {
+				assert.ErrorIs(t, err, errOrderIDRequired, "parseOrderID should refuse what cannot number an order")
+				assert.Zero(t, id, "parseOrderID should return no ID it refuses")
+				return
+			}
+			require.NoError(t, err, "parseOrderID must not error")
+			assert.Equal(t, tc.exp, id, "parseOrderID should return the order's number")
+		})
+	}
 }
 
 func TestCancelBatchOrders(t *testing.T) {
@@ -5253,6 +5520,45 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	assert.ErrorIs(t, err, errTransferMethodUnknown, "GetAvailableTransferChains should report a currency without a method")
 }
 
+func TestTransferMethod(t *testing.T) { //nolint:tparallel // serial subtests share ex in order
+	t.Parallel()
+	ex := newPathResponseServerExchange(t, map[string]string{"/v2/conf/pub:map:tx:method": `[[["BITCOIN",["BTC"]],["TETHERUSE",["UST"]],["TETHERUSX",["UST"]]]]`})
+	// The cases share ex in order, so each also checks that a call keeps nothing from the last
+	for _, tc := range []struct {
+		name  string
+		c     currency.Code
+		chain string
+		exp   string
+		err   error
+	}{
+		{name: "a currency with one method", c: currency.BTC, exp: "bitcoin"},
+		{name: "a method in another case", c: currency.BTC, chain: "BitCoin", exp: "bitcoin"},
+		{name: "a method the currency has not", c: currency.BTC, chain: "tetheruse", err: errTransferMethodUnknown},
+		{name: "the start of a method", c: currency.USDT, chain: "tetherus", err: errTransferMethodUnknown},
+		{name: "one of a currency's methods", c: currency.USDT, chain: "TetherUSX", exp: "tetherusx"},
+		{name: "a currency with several methods", c: currency.USDT, err: errTransferMethodNeeded},
+		{name: "a currency without a method", c: currency.NewCode("NOPE"), err: errTransferMethodUnknown},
+		{name: "no currency", err: currency.ErrCurrencyCodeEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			method, err := ex.transferMethod(t.Context(), tc.c, tc.chain)
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "transferMethod should return the expected error")
+				assert.Empty(t, method, "transferMethod should return no method")
+				return
+			}
+			require.NoError(t, err, "transferMethod must not error")
+			assert.Equal(t, tc.exp, method, "transferMethod should return the method as Bitfinex takes it")
+		})
+	}
+	t.Run("an ended context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.transferMethod(ctx, currency.BTC, "")
+		assert.ErrorIs(t, err, context.Canceled, "transferMethod should read the methods with its caller's context")
+	})
+}
+
 func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the folded scenarios run together before the test's own call
 	t.Parallel()
 	// The scenarios run together, as they could when they were tests of their own, and before this test's own call
@@ -5721,7 +6027,48 @@ func TestWithdrawFiatFundsFailures(t *testing.T) {
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "RequestFiatWithdrawal should need credentials")
 }
 
-func TestGetFeeByType(t *testing.T) { //nolint:tparallel // serial subtests share their exchange in order
+const (
+	// withdrawalFees is Bitfinex's fee map, trimmed to ADA, ALG and Tether's tokens. Bitfinex prices the tokens by chain,
+	// each under its method less the TETHER prefix
+	withdrawalFees = `[[["ADA",[0,0.3]],["ALG",[0,0]],["CNHTE",[0,35.817]],["CNHTX",[0,0]],["EUE",[0,0.001]],["MXNTE",[0,7.0351]],["USE",[0,2.1479]],["USX",[0,0]],["XAUTE",[0,0.00046028]]]]`
+	// withdrawalMethods is Bitfinex's method map, trimmed to wires and Tether's tokens
+	withdrawalMethods = `[[["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF"]],["TETHERUSE",["UST"]],["TETHEREUE",["EUT"]],["TETHERUSX",["UST"]],["TETHERCNHTE",["CNHT"]],["TETHERXAUTE",["XAUT"]],["TETHERMXNTE",["MXNT"]],["TETHERCNHTX",["CNHT"]]]]`
+)
+
+// withdrawalFeeCases are the fees withdrawalFees and withdrawalMethods give, or why they give none
+var withdrawalFeeCases = []struct {
+	c   currency.Code
+	exp float64
+	err error
+}{
+	{c: currency.ADA, exp: 0.3},
+	// Bitfinex charges nothing to withdraw some currencies
+	{c: currency.NewCode("ALG")},
+	{c: currency.NewCode("EUT"), exp: 0.001},
+	{c: currency.XAUT, exp: 0.00046028},
+	{c: currency.USDT, err: errTransferMethodNeeded},
+	{c: currency.USD, err: currency.ErrCurrencyNotSupported},
+	{c: currency.NewCode("NOPE"), err: currency.ErrCurrencyNotSupported},
+}
+
+// newWithdrawalFeeExchange returns an exchange that reads fees as Bitfinex's fee map and methods as its method map
+func newWithdrawalFeeExchange(t *testing.T, fees, methods string) *Exchange {
+	t.Helper()
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply, ok := map[string]string{
+			"/v2/conf/pub:map:currency:tx:fee": fees,
+			"/v2/conf/pub:map:tx:method":       methods,
+		}[r.URL.Path]
+		if !assert.Truef(t, ok, "a withdrawal fee should be read from only the fee and method maps, not %s", r.URL.Path) {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_, err := w.Write([]byte(reply))
+		assert.NoError(t, err, "Writing the response should not error")
+	}))
+}
+
+func TestGetFeeByType(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFeeByType(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType must reject a nil fee builder")
@@ -5760,49 +6107,25 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // serial subtests shar
 	_, err = e.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.NewPair(currency.NewCode("NOPE"), currency.USD)})
 	assert.ErrorIs(t, err, currency.ErrCurrencyNotSupported, "GetFeeByType should report a currency without a withdrawal fee")
 
-	// Bitfinex prices Tether's tokens by chain, each under its method less the TETHER prefix. These are its fee and method
-	// maps, trimmed to the rows used
-	withdrawalConfig := func(methods string) *Exchange {
-		return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			reply, ok := map[string]string{
-				"/v2/conf/pub:map:currency:tx:fee": `[[["ADA",[0,0.3]],["CNHTE",[0,35.817]],["CNHTX",[0,0]],["EUE",[0,0.001]],["MXNTE",[0,7.0351]],["USE",[0,2.1479]],["USX",[0,0]],["XAUTE",[0,0.00046028]]]]`,
-				"/v2/conf/pub:map:tx:method":       methods,
-			}[r.URL.Path]
-			if !assert.Truef(t, ok, "GetFeeByType should read only the fee and method maps, not %s", r.URL.Path) {
-				http.Error(w, "unexpected request", http.StatusBadRequest)
-				return
-			}
-			_, err := w.Write([]byte(reply))
-			assert.NoError(t, err, "Writing the response should not error")
-		}))
-	}
-	tether := withdrawalConfig(`[[["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF"]],["TETHERUSE",["UST"]],["TETHEREUE",["EUT"]],["TETHERUSX",["UST"]],["TETHERCNHTE",["CNHT"]],["TETHERXAUTE",["XAUT"]],["TETHERMXNTE",["MXNT"]],["TETHERCNHTX",["CNHT"]]]]`)
+	tether := newWithdrawalFeeExchange(t, withdrawalFees, withdrawalMethods)
 	// The cases share tether in order, so each also checks that a call keeps nothing from the last
-	for _, tc := range []struct {
-		c   currency.Code
-		exp float64
-		err error
-	}{
-		{c: currency.ADA, exp: 0.3},
-		{c: currency.NewCode("EUT"), exp: 0.001},
-		{c: currency.XAUT, exp: 0.00046028},
-		{c: currency.USDT, err: errTransferMethodNeeded},
-		{c: currency.USD, err: currency.ErrCurrencyNotSupported},
-		{c: currency.NewCode("NOPE"), err: currency.ErrCurrencyNotSupported},
-	} {
+	for _, tc := range withdrawalFeeCases {
 		t.Run(tc.c.String(), func(t *testing.T) {
-			fee, err = tether.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.Pair{Base: tc.c}})
+			charged, err := tether.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.Pair{Base: tc.c}})
 			if tc.err != nil {
 				assert.ErrorIsf(t, err, tc.err, "GetFeeByType should refuse a withdrawal fee for %s", tc.c)
 				return
 			}
 			require.NoErrorf(t, err, "GetFeeByType must not error for a withdrawal fee for %s", tc.c)
-			assert.Equalf(t, tc.exp, fee, "a withdrawal of %s should cost the fee Bitfinex sets for it", tc.c)
+			assert.Equalf(t, tc.exp, charged, "a withdrawal of %s should cost the fee Bitfinex sets for it", tc.c)
 		})
 	}
-	_, err = withdrawalConfig(`["error",10020,"symbol: invalid"]`).GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.Pair{Base: currency.XAUT}})
-	var methodsErr *APIError
-	assert.ErrorAs(t, err, &methodsErr, "GetFeeByType should return the error Bitfinex reports for its method map")
+	t.Run("a refused method map", func(t *testing.T) {
+		t.Parallel()
+		_, err := newWithdrawalFeeExchange(t, withdrawalFees, `["error",10020,"symbol: invalid"]`).GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.Pair{Base: currency.XAUT}})
+		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "GetFeeByType should return the error Bitfinex reports for its method map")
+	})
 
 	refused := newResponseServerExchange(t, `["error",10020,"symbol: invalid"]`)
 	// The cases share refused in order, so each also checks that a call keeps nothing from the last
@@ -5834,6 +6157,98 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // serial subtests shar
 	fee, err = e.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: testDerivativePair, PurchasePrice: 1000, Amount: 1, IsMaker: true})
 	require.NoError(t, err, "GetFeeByType must not error for a derivative maker trade")
 	assert.Zero(t, fee, "a derivative maker trade should be charged nothing, as Bitfinex pays its rebate")
+}
+
+func TestCryptocurrencyWithdrawalFee(t *testing.T) {
+	t.Parallel()
+	tether := newWithdrawalFeeExchange(t, withdrawalFees, withdrawalMethods)
+	// The cases share tether in order, so each also checks that a call keeps nothing from the last
+	for _, tc := range withdrawalFeeCases {
+		t.Run(tc.c.String(), func(t *testing.T) {
+			fee, err := tether.cryptocurrencyWithdrawalFee(t.Context(), tc.c)
+			if tc.err != nil {
+				assert.ErrorIsf(t, err, tc.err, "cryptocurrencyWithdrawalFee should refuse %s", tc.c)
+				return
+			}
+			require.NoErrorf(t, err, "cryptocurrencyWithdrawalFee must not error for %s", tc.c)
+			assert.Equalf(t, tc.exp, fee, "a withdrawal of %s should cost the fee Bitfinex sets for it", tc.c)
+		})
+	}
+	t.Run("a token over a chain Bitfinex charges nothing for", func(t *testing.T) {
+		t.Parallel()
+		fee, err := newWithdrawalFeeExchange(t, withdrawalFees, `[[["TETHERUSX",["UST"]]]]`).cryptocurrencyWithdrawalFee(t.Context(), currency.USDT)
+		require.NoError(t, err, "cryptocurrencyWithdrawalFee must not error for a token whose chain Bitfinex charges nothing for")
+		assert.Zero(t, fee, "a withdrawal over a chain Bitfinex charges nothing for should cost nothing")
+	})
+	t.Run("a token over a chain without a fee", func(t *testing.T) {
+		t.Parallel()
+		_, err := newWithdrawalFeeExchange(t, withdrawalFees, `[[["TETHERUSN",["UST"]]]]`).cryptocurrencyWithdrawalFee(t.Context(), currency.USDT)
+		assert.ErrorIs(t, err, currency.ErrCurrencyNotSupported, "cryptocurrencyWithdrawalFee should refuse a token over a chain the fee map leaves out")
+	})
+	const refusal = `["error",10020,"symbol: invalid"]`
+	for _, tc := range []struct {
+		name          string
+		fees, methods string
+		c             currency.Code
+	}{
+		{name: "a refused fee map", fees: refusal, methods: withdrawalMethods, c: currency.XAUT},
+		{name: "a refused method map", fees: withdrawalFees, methods: refusal, c: currency.XAUT},
+		{name: "both maps refused", fees: refusal, methods: `["error",10100,"apikey: invalid"]`, c: currency.ADA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newWithdrawalFeeExchange(t, tc.fees, tc.methods).cryptocurrencyWithdrawalFee(t.Context(), tc.c)
+			var apiErr *APIError
+			require.ErrorAsf(t, err, &apiErr, "cryptocurrencyWithdrawalFee must return the error Bitfinex reports for %s", tc.name)
+			assert.Equalf(t, &APIError{Code: 10020, Message: "symbol: invalid"}, apiErr, "cryptocurrencyWithdrawalFee should report the first map refused for %s", tc.name)
+		})
+	}
+	t.Run("an ended context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		// Bitfinex sets ADA's fee itself, so only the fee map is read
+		_, err := newWithdrawalFeeExchange(t, withdrawalFees, withdrawalMethods).cryptocurrencyWithdrawalFee(ctx, currency.ADA)
+		assert.ErrorIs(t, err, context.Canceled, "cryptocurrencyWithdrawalFee should read the fees with its caller's context")
+	})
+	t.Run("a context ending as the methods are read", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reply := withdrawalFees
+			if r.URL.Path == "/v2/conf/pub:map:tx:method" {
+				cancel()
+				// A request made with ctx ends with it, and only one made without it is answered
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+				}
+				reply = withdrawalMethods
+			}
+			_, err := w.Write([]byte(reply))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		_, err := ex.cryptocurrencyWithdrawalFee(ctx, currency.XAUT)
+		assert.ErrorIs(t, err, context.Canceled, "cryptocurrencyWithdrawalFee should read the methods with its caller's context")
+	})
+}
+
+func TestWireFeeMinimum(t *testing.T) {
+	t.Parallel()
+	for c, exp := range map[currency.Code]float64{
+		currency.USD:            60,
+		currency.EUR:            60,
+		currency.NewCode("eur"): 60,
+		currency.GBP:            0,
+		currency.USDT:           0,
+	} {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, wireFeeMinimum(c, 60), "wireFeeMinimum should return the minimum for dollars and euros alone")
+		})
+	}
 }
 
 func TestTradingFeeRate(t *testing.T) { //nolint:tparallel // serial subtests share rates in order
@@ -6113,6 +6528,123 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	assert.NotEmpty(t, item.Candles, "GetHistoricCandlesExtended should return candles")
 }
 
+func TestReadWeeklyForTwoWeeks(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	ex.Features.Enabled.Kline.GlobalResultLimit = 10000
+	ex.Features.Enabled.Kline.Intervals = kline.DeployExchangeIntervals(kline.IntervalCapacity{Interval: kline.OneWeek, Capacity: 5}, kline.IntervalCapacity{Interval: kline.TwoWeek})
+	for _, tc := range []struct {
+		name     string
+		interval kline.Interval
+		weekly   bool
+		exp      kline.Request
+	}{
+		{name: "daily candles", interval: kline.OneDay, exp: kline.Request{ExchangeInterval: kline.OneDay, RequestLimit: 10000}},
+		{name: "weekly candles", interval: kline.OneWeek, exp: kline.Request{ExchangeInterval: kline.OneWeek, RequestLimit: 10000}},
+		{name: "two-week candles", interval: kline.TwoWeek, weekly: true, exp: kline.Request{ExchangeInterval: kline.OneWeek, RequestLimit: 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := &kline.Request{ExchangeInterval: tc.interval, RequestLimit: 10000}
+			weekly, err := ex.readWeeklyForTwoWeeks(req)
+			require.NoError(t, err, "readWeeklyForTwoWeeks must not error")
+			assert.Equal(t, tc.weekly, weekly, "readWeeklyForTwoWeeks should report only two-week candles read weekly")
+			assert.Equal(t, &tc.exp, req, "readWeeklyForTwoWeeks should change only a request for two-week candles, to weekly ones up to their limit")
+		})
+	}
+	t.Run("weekly candles unsupported", func(t *testing.T) {
+		t.Parallel()
+		dailyOnly := newTestExchange(t)
+		dailyOnly.Features.Enabled.Kline.Intervals = kline.DeployExchangeIntervals(kline.IntervalCapacity{Interval: kline.OneDay})
+		req := &kline.Request{ExchangeInterval: kline.TwoWeek, RequestLimit: 10000}
+		weekly, err := dailyOnly.readWeeklyForTwoWeeks(req)
+		assert.Error(t, err, "readWeeklyForTwoWeeks should error without a limit for weekly candles")
+		assert.False(t, weekly, "readWeeklyForTwoWeeks should not report weekly candles it cannot read")
+		assert.Equal(t, &kline.Request{ExchangeInterval: kline.TwoWeek, RequestLimit: 10000}, req, "readWeeklyForTwoWeeks should leave the request as it was")
+	})
+}
+
+func TestGetCandles(t *testing.T) {
+	t.Parallel()
+	ex := newWrapperTestExchange(t)
+	_, err := ex.getCandles(t.Context(), currency.NewBTCUSD(), asset.Options, kline.OneHour, time.Time{}, time.Time{}, 1)
+	require.ErrorIs(t, err, asset.ErrNotSupported, "getCandles must refuse an asset Bitfinex does not trade")
+	start, end := testPublicHistoryWindow()
+	// The cases share ex in order, so each also checks that a call keeps nothing from the last
+	for _, tc := range []struct {
+		a     asset.Item
+		p     currency.Pair
+		limit uint64
+		exp   []kline.Candle
+	}{
+		{a: asset.Spot, p: currency.NewBTCUSD(), limit: testPublicHistoryLimit, exp: []kline.Candle{
+			{Time: time.UnixMilli(1792022400000), Open: 81678, High: 81845, Low: 81368, Close: 81659, Volume: 7.16225303},
+			{Time: time.UnixMilli(1792026000000), Open: 81675, High: 81930, Low: 81504, Close: 81663, Volume: 6.00131924},
+			{Time: time.UnixMilli(1792029600000), Open: 81640, High: 81808, Low: 80210, Close: 81557, Volume: 53.38772928},
+		}},
+		{a: asset.MarginFunding, p: testFundingUSD, limit: candlesPageLimit, exp: []kline.Candle{
+			{Time: time.UnixMilli(1792036800000), Open: 0.00019179, High: 0.00022151, Low: 0.00019179, Close: 0.00022151, Volume: 119250.81208678},
+			{Time: time.UnixMilli(1792047600000), Open: 0.00019179, High: 0.00019968, Low: 0.00019179, Close: 0.00019968, Volume: 15762.1},
+			{Time: time.UnixMilli(1792054800000), Open: 0.00019179, High: 0.00019179, Low: 0.00016, Close: 0.00019179, Volume: 15728.789999999999},
+			{Time: time.UnixMilli(1792058400000), Open: 0.00016, High: 0.00016, Low: 0.00016, Close: 0.00016, Volume: 883.1700000000001},
+			{Time: time.UnixMilli(1792069200000), Open: 0.00013055, High: 0.00013055, Low: 0.00013055, Close: 0.00013055, Volume: 402.63},
+			{Time: time.UnixMilli(1792076400000), Open: 0.0001511, High: 0.0001511, Low: 0.0001511, Close: 0.0001511, Volume: 14000},
+			{Time: time.UnixMilli(1792083600000), Open: 0.0001511, High: 0.00018001, Low: 0.0001511, Close: 0.00018001, Volume: 203495.5745481},
+			{Time: time.UnixMilli(1792094400000), Open: 0.0001511, High: 0.0001511, Low: 0.0001511, Close: 0.0001511, Volume: 987},
+			{Time: time.UnixMilli(1792098000000), Open: 0.0001511, High: 0.00016, Low: 0.0001511, Close: 0.00016, Volume: 87003.42727405},
+			{Time: time.UnixMilli(1792101600000), Open: 0.0001511, High: 0.0001511, Low: 0.0001511, Close: 0.0001511, Volume: 465.04197894},
+			{Time: time.UnixMilli(1792105200000), Open: 0.00016, High: 0.00016, Low: 0.0001511, Close: 0.0001511, Volume: 1071.05197894},
+			{Time: time.UnixMilli(1792108800000), Open: 0.00016, High: 0.00016, Low: 0.00016, Close: 0.00016, Volume: 606.01},
+		}},
+	} {
+		t.Run(tc.a.String(), func(t *testing.T) {
+			candles, err := ex.getCandles(t.Context(), tc.p, tc.a, kline.OneHour, start, end, tc.limit)
+			require.NoErrorf(t, err, "getCandles must not error for %s", tc.a)
+			require.NotEmptyf(t, candles, "getCandles must return %s candles", tc.a)
+			assert.Truef(t, slices.IsSortedFunc(candles, func(a, b kline.Candle) int { return a.Time.Compare(b.Time) }), "getCandles should return %s candles oldest first", tc.a)
+			if mockTests {
+				assert.Equalf(t, tc.exp, candles, "getCandles should return %s candles as Bitfinex sends them", tc.a)
+			}
+		})
+		t.Run(tc.a.String()+" refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := newResponseServerExchange(t, `["error",10020,"time_interval: invalid"]`).getCandles(t.Context(), tc.p, tc.a, kline.OneHour, start, end, 1)
+			var apiErr *APIError
+			assert.ErrorAsf(t, err, &apiErr, "getCandles should return the error Bitfinex reports for %s candles", tc.a)
+		})
+		t.Run(tc.a.String()+" with an ended context", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := newResponseServerExchange(t, `[]`).getCandles(ctx, tc.p, tc.a, kline.OneHour, start, end, 1)
+			assert.ErrorIsf(t, err, context.Canceled, "getCandles should read %s candles with its caller's context", tc.a)
+		})
+	}
+	t.Run("an end after now", func(t *testing.T) {
+		var query url.Values
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			query = r.URL.Query()
+			_, err := w.Write([]byte(`[]`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		before := time.Now()
+		candles, err := ex.getCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.OneHour, before.Add(-time.Hour), before.Add(time.Hour), 2)
+		require.NoError(t, err, "getCandles must not error")
+		assert.Empty(t, candles, "getCandles should return no candles for an empty history")
+		sent, err := strconv.ParseInt(query.Get("end"), 10, 64)
+		require.NoError(t, err, "getCandles must send an end")
+		assert.GreaterOrEqual(t, sent, before.UnixMilli(), "getCandles should read candles up to now")
+		assert.LessOrEqual(t, sent, time.Now().UnixMilli(), "getCandles should end its window now, as Bitfinex refuses a later end")
+	})
+}
+
+func TestGetServerTime(t *testing.T) {
+	t.Parallel()
+	at, err := e.GetServerTime(t.Context(), asset.Spot)
+	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "GetServerTime should not be supported")
+	assert.Zero(t, at, "GetServerTime should return no time")
+}
+
 func TestGetCurrencyTradeURL(t *testing.T) { //nolint:tparallel // serial subtests share ex
 	t.Parallel()
 	ex := newWrapperTestExchange(t)
@@ -6140,14 +6672,6 @@ func TestGetCurrencyTradeURL(t *testing.T) { //nolint:tparallel // serial subtes
 	}
 	_, err := ex.GetCurrencyTradeURL(t.Context(), asset.Spot, currency.EMPTYPAIR)
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetCurrencyTradeURL should refuse an empty pair")
-}
-
-func TestUnsupportedWrapperMethods(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetServerTime(t.Context(), asset.Spot)
-	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "GetServerTime should not be supported")
-	err = e.SetLeverage(t.Context(), asset.USDTMarginedFutures, testDerivativePair, margin.Isolated, 10, order.Buy)
-	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "SetLeverage should not be supported, as Bitfinex takes leverage with each order")
 }
 
 func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) {
@@ -6554,7 +7078,7 @@ func TestGetOpenInterest(t *testing.T) { //nolint:tparallel // serial subtests s
 			got, err := e.GetOpenInterest(t.Context(), requested...)
 			require.NoErrorf(t, err, "GetOpenInterest must not error for %d keys", len(requested))
 			for i := range got {
-				assert.NotContainsf(t, got[i].Key.Base.Symbol, testListingMarker, "GetOpenInterest should leave out test contracts")
+				assert.NotContains(t, got[i].Key.Base.Symbol, testListingMarker, "GetOpenInterest should leave out test contracts")
 				assert.Equalf(t, derivativeAsset(got[i].Key.Pair().Quote), got[i].Key.Asset, "%s's open interest should be its asset's", got[i].Key.Pair())
 			}
 			if !mockTests {
@@ -6569,6 +7093,12 @@ func TestGetOpenInterest(t *testing.T) { //nolint:tparallel // serial subtests s
 			}, got, "GetOpenInterest should return each contract's open interest for %d keys", len(requested))
 		})
 	}
+}
+
+func TestSetLeverage(t *testing.T) {
+	t.Parallel()
+	err := e.SetLeverage(t.Context(), asset.USDTMarginedFutures, testDerivativePair, margin.Isolated, 10, order.Buy)
+	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "SetLeverage should not be supported, as Bitfinex takes leverage with each order")
 }
 
 func TestGetLeverage(t *testing.T) {
@@ -7142,7 +7672,7 @@ func historicTradeSide(a asset.Item) order.Side {
 }
 
 // tradeFields returns a trade's exchange, base and quote currencies, asset, side, price, amount and time as text, for
-// comparing a trade GetHistoricTrades returns with the one the case expects
+// comparing a trade returned with the one the case expects
 func tradeFields(exchangeName string, p currency.Pair, a asset.Item, side order.Side, price, amount float64, at time.Time) []string {
 	return []string{exchangeName, p.Base.String(), p.Quote.String(), a.String(), side.String(), strconv.FormatFloat(price, 'f', -1, 64), strconv.FormatFloat(amount, 'f', -1, 64), at.UTC().Format(time.RFC3339Nano)}
 }

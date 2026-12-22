@@ -44,6 +44,10 @@ const (
 
 	// wrapperBookLength is how many orders, or funding offers, a side of the book the wrapper fetches holds
 	wrapperBookLength = 100
+	// websocketBookFreshness is how recently the websocket must have updated a book for a REST refresh to leave it in
+	// place. The busiest trading pairs' books are updated many times a second. A quiet pair's or a funding currency's
+	// can go over a minute without an update, when a refresh replaces it and its next update starts its renewal
+	websocketBookFreshness = time.Minute
 	// tradesPageLimit is the most trades a page holds
 	tradesPageLimit = 10000
 	// ordersHistoryPageLimit and movementsPageLimit are the most orders and movements a page of their history holds
@@ -471,7 +475,8 @@ func (e *Exchange) fundingTickerPrice(t *FundingTickerResponse, p currency.Pair,
 }
 
 // UpdateOrderbook updates and returns a pair's book of orders, or a funding currency's of offers, as the default
-// websocket subscription keeps it
+// websocket subscription keeps it. A book the websocket loaded and has updated within websocketBookFreshness is left in
+// place, as the websocket's updates cannot follow a REST snapshot, and the REST snapshot is returned all the same
 func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 	if p.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -484,13 +489,14 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 		return nil, err
 	}
 	book := &orderbook.Book{
-		Exchange:          e.Name,
-		Pair:              p,
-		Asset:             a,
-		PriceDuplication:  true,
-		IsFundingRate:     a == asset.MarginFunding,
-		ValidateOrderbook: e.ValidateOrderbook,
-		LastUpdated:       time.Now(),
+		Exchange:               e.Name,
+		Pair:                   p,
+		Asset:                  a,
+		PriceDuplication:       true,
+		IsFundingRate:          a == asset.MarginFunding,
+		ValidateOrderbook:      e.ValidateOrderbook,
+		LastUpdated:            time.Now(),
+		DeferToWebsocketWithin: websocketBookFreshness,
 	}
 	req := &RawBookRequest{Symbol: symbol, Length: wrapperBookLength}
 	if a == asset.MarginFunding {
@@ -515,7 +521,7 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	if err := book.Process(); err != nil {
 		return nil, err
 	}
-	return orderbook.Get(e.Name, p, a)
+	return book, nil
 }
 
 // addBookLevel adds an order, offer or level of Bitfinex's to the side of a book holding it

@@ -211,6 +211,24 @@ type (
 
 func (s *tupleSharedPositionMethod) UnmarshalJSON(data []byte) error { return UnmarshalTuple(data, s) }
 
+// tuplePlanned and tuplePlannedLevel are planned only by TestTuplePlanOf, so their plans are built there
+type (
+	tuplePlanned struct {
+		Symbol string              `tuple:"0"`
+		Levels []tuplePlannedLevel `tuple:"1"`
+	}
+	tuplePlannedLevel struct {
+		Price float64 `tuple:"0"`
+	}
+)
+
+// tupleSlot holds a field between two others, which a decoder writing outside its field changes
+type tupleSlot[T any] struct {
+	Before uint64
+	Field  T
+	After  uint64
+}
+
 func TestUnmarshalTuple(t *testing.T) {
 	t.Parallel()
 
@@ -581,6 +599,57 @@ func TestEachArrayElement(t *testing.T) {
 	}
 }
 
+func TestTuplePlanOf(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a type's plan with the plan it nests", func(t *testing.T) {
+		t.Parallel()
+		planned, nested := reflect.TypeFor[tuplePlanned](), reflect.TypeFor[tuplePlannedLevel]()
+		// Plans outlast a test, so one repeated by -count forgets them first
+		tuplePlans.Delete(planned)
+		tuplePlans.Delete(nested)
+		p, err := tuplePlanOf(planned)
+		require.NoError(t, err, "tuplePlanOf must not error")
+		assert.Len(t, p.fields, 2, "tuplePlanOf should plan every tagged field")
+		published, ok := tuplePlans.Load(planned)
+		require.True(t, ok, "tuplePlanOf must publish the plan it builds")
+		assert.Same(t, p, published, "tuplePlanOf should publish the plan it returns")
+		_, ok = tuplePlans.Load(nested)
+		assert.True(t, ok, "tuplePlanOf should publish the plan of a type nested in the one asked for")
+		again, err := tuplePlanOf(planned)
+		require.NoError(t, err, "tuplePlanOf must not error for a published plan")
+		assert.Same(t, p, again, "tuplePlanOf should return a published plan rather than build another")
+	})
+
+	t.Run("a type it refuses", func(t *testing.T) {
+		t.Parallel()
+		refused := reflect.TypeFor[tupleNestsSharedPosition]()
+		p, err := tuplePlanOf(refused)
+		assert.ErrorIs(t, err, ErrInvalidTupleType, "tuplePlanOf should return the error building a plan")
+		assert.Nil(t, p, "tuplePlanOf should return no plan it could not complete")
+		_, ok := tuplePlans.Load(refused)
+		assert.False(t, ok, "tuplePlanOf should publish no plan it could not complete")
+	})
+}
+
+func TestLoadTuplePlan(t *testing.T) {
+	t.Parallel()
+	type loaded struct {
+		Price float64 `tuple:"0"`
+	}
+	typ := reflect.TypeFor[loaded]()
+	// Plans outlast a test, so one repeated by -count forgets this first
+	tuplePlans.Delete(typ)
+	p, ok := loadTuplePlan(typ)
+	assert.False(t, ok, "loadTuplePlan should find no plan before one is published")
+	assert.Nil(t, p, "loadTuplePlan should return no plan before one is published")
+	published := &tuplePlan{name: "loaded"}
+	tuplePlans.Store(typ, published)
+	p, ok = loadTuplePlan(typ)
+	assert.True(t, ok, "loadTuplePlan should find a published plan")
+	assert.Same(t, published, p, "loadTuplePlan should return the published plan")
+}
+
 func TestBuildTuplePlan(t *testing.T) {
 	t.Parallel()
 
@@ -609,6 +678,36 @@ func TestBuildTuplePlan(t *testing.T) {
 			"Float": false, "Int": false, "Uint": false, "Text": false, "Flag": false, "Time": false, "Boolean": false, "Raw": true, "Level": false,
 			"Levels": true, "Number": false, "Code": false, "Optional": true, "Strings": true, "Small": false, "Last": false,
 		}, nilable, "buildTuplePlan should mark the pointer and slice fields, which null sets to nil")
+		assert.Equal(t, "json.tupleProbe", p.name, "buildTuplePlan should name the plan by its type, for its errors")
+	})
+
+	t.Run("every kind of field null sets to nil", func(t *testing.T) {
+		t.Parallel()
+		type kinds struct {
+			Pointer   *float64          `tuple:"0"`
+			Slice     []string          `tuple:"1"`
+			Map       map[string]string `tuple:"2"`
+			Interface any               `tuple:"3"`
+			Text      string            `tuple:"4"`
+		}
+		p, err := buildTuplePlan(reflect.TypeFor[kinds](), make(map[reflect.Type]*tuplePlan))
+		require.NoError(t, err, "buildTuplePlan must not error")
+		nilable := make([]bool, len(p.fields))
+		for i := range p.fields {
+			nilable[i] = p.fields[i].nilable
+		}
+		assert.Equal(t, []bool{true, true, true, true, false}, nilable, "buildTuplePlan should mark a pointer, slice, map and interface, but not a string")
+	})
+
+	t.Run("a type already planned", func(t *testing.T) {
+		t.Parallel()
+		published, err := tuplePlanOf(reflect.TypeFor[tupleProbeLevel]())
+		require.NoError(t, err, "tuplePlanOf must not error")
+		building := make(map[reflect.Type]*tuplePlan)
+		p, err := buildTuplePlan(reflect.TypeFor[tupleProbeLevel](), building)
+		require.NoError(t, err, "buildTuplePlan must not error for a type already planned")
+		assert.Same(t, published, p, "buildTuplePlan should return a published plan as it is")
+		assert.Empty(t, building, "buildTuplePlan should not build a published plan again")
 	})
 
 	for name, typ := range map[string]reflect.Type{
@@ -625,22 +724,312 @@ func TestBuildTuplePlan(t *testing.T) {
 	}
 }
 
+func TestTuplePlanAddFields(t *testing.T) {
+	t.Parallel()
+
+	t.Run("tagged and inline fields", func(t *testing.T) {
+		t.Parallel()
+		type keyed struct {
+			Untagged int64
+			Symbol   string          `tuple:"0"`
+			Level    tupleProbeLevel `tuple:"1,inline"`
+			Last     string          `tuple:"4"`
+		}
+		p := new(tuplePlan)
+		// The index has room for more, which each field's path must not share
+		index := append(make([]int, 0, 4), 7)
+		require.NoError(t, p.addFields(reflect.TypeFor[keyed](), index, 10, 100), "addFields must not error")
+		levelOffset := 100 + unsafe.Offsetof(keyed{}.Level)
+		assert.Equal(t, []tupleField{
+			{name: "json.keyed.Symbol", position: 10, index: []int{7, 1}, typ: reflect.TypeFor[string](), offset: 100 + unsafe.Offsetof(keyed{}.Symbol)},
+			{name: "json.tupleProbeLevel.Price", position: 11, index: []int{7, 2, 0}, typ: reflect.TypeFor[float64](), offset: levelOffset},
+			{name: "json.tupleProbeLevel.Amount", position: 13, index: []int{7, 2, 1}, typ: reflect.TypeFor[float64](), offset: levelOffset + unsafe.Offsetof(tupleProbeLevel{}.Amount)},
+			{name: "json.keyed.Last", position: 14, index: []int{7, 3}, typ: reflect.TypeFor[string](), offset: 100 + unsafe.Offsetof(keyed{}.Last)},
+		}, p.fields, "addFields should add each tagged field, an inline struct's included, from the position, index and offset it starts at")
+	})
+
+	t.Run("no tagged fields", func(t *testing.T) {
+		t.Parallel()
+		p := new(tuplePlan)
+		require.NoError(t, p.addFields(reflect.TypeFor[tupleUntagged](), nil, 0, 0), "addFields must not error for a type without tags")
+		assert.Empty(t, p.fields, "addFields should skip untagged fields")
+	})
+
+	for name, typ := range map[string]reflect.Type{
+		"a position that is not a number":      reflect.TypeFor[tupleBadPosition](),
+		"a negative position":                  reflect.TypeFor[tupleNegativePosition](),
+		"an unexported field":                  reflect.TypeFor[tupleUnexported](),
+		"an unknown option":                    reflect.TypeFor[tupleUnknownOption](),
+		"an unexported embedded inline struct": reflect.TypeFor[tupleEmbeddedInline](),
+		"an exported embedded inline struct":   reflect.TypeFor[tupleEmbeddedExportedInline](),
+		"an inline number":                     reflect.TypeFor[tupleScalarInline](),
+		"an inline struct it refuses":          reflect.TypeFor[tupleInlineBadPosition](),
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, new(tuplePlan).addFields(typ, nil, 0, 0), ErrInvalidTupleType, "addFields should refuse %s", name)
+		})
+	}
+}
+
+func TestHasTupleTags(t *testing.T) {
+	t.Parallel()
+	type lastTagged struct {
+		Untagged int64
+		Tagged   int64 `tuple:"0"`
+	}
+	type emptyTag struct {
+		A int64 `tuple:""`
+	}
+	type otherTag struct {
+		A int64 `json:"tuple"`
+	}
+	for name, tc := range map[string]struct {
+		typ reflect.Type
+		exp bool
+	}{
+		"every field tagged":       {typ: reflect.TypeFor[tupleProbeLevel](), exp: true},
+		"only the last tagged":     {typ: reflect.TypeFor[lastTagged](), exp: true},
+		"an empty tag":             {typ: reflect.TypeFor[emptyTag](), exp: true},
+		"no field tagged":          {typ: reflect.TypeFor[tupleUntagged]()},
+		"a field tagged otherwise": {typ: reflect.TypeFor[otherTag]()},
+		"no fields":                {typ: reflect.TypeFor[struct{}]()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, hasTupleTags(tc.typ), "hasTupleTags should report %t for a struct with %s", tc.exp, name)
+		})
+	}
+}
+
+// testElementDecoder decodes an element into a field holding initial, requiring the field to hold exp and the fields
+// around it to be left as they were
+func testElementDecoder[T any](t *testing.T, name, data string, initial, exp T) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		slot := tupleSlot[T]{Before: math.MaxUint64, Field: initial, After: math.MaxUint64}
+		decode, err := newElementDecoder(reflect.TypeFor[T](), unsafe.Offsetof(slot.Field), make(map[reflect.Type]*tuplePlan))
+		require.NoError(t, err, "newElementDecoder must not error")
+		value, dataType, _, err := jsonparser.Get([]byte(data))
+		require.NoErrorf(t, err, "Get must read %s", data)
+		require.NoErrorf(t, decode(unsafe.Pointer(&slot), value, []byte(data), dataType), "the decoder must not error for %s", data)
+		assert.Equalf(t, tupleSlot[T]{Before: math.MaxUint64, Field: exp, After: math.MaxUint64}, slot, "the decoder should write %s to its field alone", data)
+	})
+}
+
+func TestNewElementDecoder(t *testing.T) {
+	t.Parallel()
+	testElementDecoder(t, "raw message", `{"a":1}`, RawMessage(nil), RawMessage(`{"a":1}`))
+	testElementDecoder(t, "raw message of a string", `"BTC"`, RawMessage(nil), RawMessage(`"BTC"`))
+	testElementDecoder(t, "tuple", `[1,2,3]`, tupleProbeLevel{}, tupleProbeLevel{Price: 1, Amount: 3})
+	testElementDecoder(t, "slice of tuples", `[[1,2,3],[4]]`, []tupleProbeLevel(nil), []tupleProbeLevel{{Price: 1, Amount: 3}, {Price: 4}})
+	testElementDecoder(t, "type with its own method", `"usd"`, upperCode(""), upperCode("USD"))
+	testElementDecoder(t, "slice of tuples with its own method", `[1,2,3]`, tupleProbeLevels(nil), tupleProbeLevels{{Price: 1, Amount: 3}})
+	testElementDecoder(t, "float64", `-1.5e3`, 0, -1500.0)
+	testElementDecoder(t, "quoted float64", `"0.25"`, 0, 0.25)
+	testElementDecoder(t, "empty float64", `""`, 7.5, 7.5)
+	testElementDecoder(t, "int64", `-9223372036854775808`, int64(0), math.MinInt64)
+	testElementDecoder(t, "int64 a float64 cannot hold", `9223372036854775807`, int64(0), math.MaxInt64)
+	testElementDecoder(t, "quoted int64", `"-5"`, int64(0), -5)
+	testElementDecoder(t, "empty int64", `""`, int64(7), 7)
+	testElementDecoder(t, "uint64", `18446744073709551615`, uint64(0), math.MaxUint64)
+	testElementDecoder(t, "quoted uint64", `"5"`, uint64(0), 5)
+	testElementDecoder(t, "empty uint64", `""`, uint64(7), 7)
+	testElementDecoder(t, "string", `"tBTCUSD"`, "", "tBTCUSD")
+	testElementDecoder(t, "escaped string", `"a\"\u0062"`, "", `a"b`)
+	testElementDecoder(t, "true", `true`, false, true)
+	testElementDecoder(t, "false", `false`, true, false)
+	testElementDecoder(t, "int", `-3`, 0, -3)
+	testElementDecoder(t, "slice of strings", `["a","b"]`, []string(nil), []string{"a", "b"})
+	testElementDecoder(t, "struct without tuple tags", `{"A":1}`, tupleUntagged{}, tupleUntagged{A: 1})
+	testElementDecoder(t, "slice of structs without tuple tags", `[{"A":1},{"A":2}]`, []tupleUntagged(nil), []tupleUntagged{{A: 1}, {A: 2}})
+
+	t.Run("raw message keeps its own copy", func(t *testing.T) {
+		t.Parallel()
+		decode, err := newElementDecoder(rawMessageType, 0, make(map[reflect.Type]*tuplePlan))
+		require.NoError(t, err, "newElementDecoder must not error")
+		data := []byte(`{"a":1}`)
+		var got RawMessage
+		require.NoError(t, decode(unsafe.Pointer(&got), data, data, jsonparser.Object), "the decoder must not error")
+		clear(data)
+		assert.Equal(t, `{"a":1}`, string(got), "the decoder should not keep the element's own bytes, which a caller may reuse")
+	})
+	t.Run("string keeps its own copy", func(t *testing.T) {
+		t.Parallel()
+		decode, err := newElementDecoder(reflect.TypeFor[string](), 0, make(map[reflect.Type]*tuplePlan))
+		require.NoError(t, err, "newElementDecoder must not error")
+		data := []byte("BTC")
+		var got string
+		require.NoError(t, decode(unsafe.Pointer(&got), data, data, jsonparser.String), "the decoder must not error")
+		clear(data)
+		assert.Equal(t, "BTC", got, "the decoder should not keep the element's own bytes, which a caller may reuse")
+	})
+
+	t.Run("refuses text for an int", func(t *testing.T) {
+		t.Parallel()
+		decode, err := newElementDecoder(reflect.TypeFor[int](), 0, make(map[reflect.Type]*tuplePlan))
+		require.NoError(t, err, "newElementDecoder must not error")
+		held := 7
+		// Unmarshal decodes an int, so the error is the JSON implementation's
+		require.Error(t, decode(unsafe.Pointer(&held), []byte(`x`), []byte(`"x"`), jsonparser.String), "the decoder must refuse text for an int")
+		assert.Equal(t, 7, held, "the decoder should leave its field as it was on refusing text for an int")
+	})
+
+	for name, tc := range map[string]struct {
+		// held is what the field, which has its type, holds before
+		held any
+		data string
+	}{
+		"a boolean for a float64":             {held: 7.5, data: `true`},
+		"text for a float64":                  {held: 7.5, data: `"x"`},
+		"an escaped float64":                  {held: 7.5, data: `"1\u0030"`},
+		"not a number for a float64":          {held: 7.5, data: `"NaN"`},
+		"an infinite float64":                 {held: 7.5, data: `"Inf"`},
+		"a negative infinite float64":         {held: 7.5, data: `"-Inf"`},
+		"a boolean for an int64":              {held: int64(7), data: `true`},
+		"a fraction for an int64":             {held: int64(7), data: `1.5`},
+		"an int64 overflow":                   {held: int64(7), data: `9223372036854775808`},
+		"a boolean for a uint64":              {held: uint64(7), data: `true`},
+		"a negative uint64":                   {held: uint64(7), data: `-1`},
+		"a number for a string":               {held: "held", data: `1`},
+		"a string with an incomplete escape":  {held: "held", data: `"\u00"`},
+		"a number for a boolean":              {held: true, data: `1`},
+		"an object for a slice of tuples":     {held: []tupleProbeLevel{{Price: 7}}, data: `{}`},
+		"an object for a nil slice of tuples": {held: []tupleProbeLevel(nil), data: `{}`},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+			held := reflect.ValueOf(tc.held)
+			decode, err := newElementDecoder(held.Type(), 0, make(map[reflect.Type]*tuplePlan))
+			require.NoError(t, err, "newElementDecoder must not error")
+			value, dataType, _, err := jsonparser.Get([]byte(tc.data))
+			require.NoErrorf(t, err, "Get must read %s", tc.data)
+			field := reflect.New(held.Type())
+			field.Elem().Set(held)
+			if held.Kind() == reflect.Slice {
+				// A copy, so that the decoder cannot change the levels expected
+				field.Elem().Set(reflect.AppendSlice(reflect.Zero(held.Type()), held))
+			}
+			require.ErrorIsf(t, decode(field.UnsafePointer(), value, []byte(tc.data), dataType), ErrTupleElementType, "the decoder must refuse %s", name)
+			assert.Equalf(t, tc.held, field.Elem().Interface(), "the decoder should leave its field as it was on refusing %s", name)
+		})
+	}
+
+	for name, typ := range map[string]reflect.Type{
+		"a tuple without an UnmarshalJSON method": reflect.TypeFor[tupleNoMethod](),
+		"a tuple with invalid tags":               reflect.TypeFor[tupleSharedPositionMethod](),
+		"a slice of tuples with invalid tags":     reflect.TypeFor[[]tupleSharedPosition](),
+	} {
+		t.Run("refuses a field of "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newElementDecoder(typ, 0, make(map[reflect.Type]*tuplePlan))
+			assert.ErrorIsf(t, err, ErrInvalidTupleType, "newElementDecoder should refuse a field of %s", name)
+		})
+	}
+}
+
+func TestIsNumeric(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		value    string
+		dataType jsonparser.ValueType
+		exp      bool
+	}{
+		"a number":          {value: `1.5`, dataType: jsonparser.Number, exp: true},
+		"a quoted number":   {value: `1.5`, dataType: jsonparser.String, exp: true},
+		"an empty string":   {value: ``, dataType: jsonparser.String, exp: true},
+		"an escaped string": {value: `1\u0030`, dataType: jsonparser.String},
+		"only an escape":    {value: `\u0030`, dataType: jsonparser.String},
+		"a boolean":         {value: `true`, dataType: jsonparser.Boolean},
+		"null":              {value: `null`, dataType: jsonparser.Null},
+		"an array":          {value: `[1]`, dataType: jsonparser.Array},
+		"an object":         {value: `{}`, dataType: jsonparser.Object},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, isNumeric([]byte(tc.value), tc.dataType), "isNumeric should report %t for %s", tc.exp, name)
+		})
+	}
+}
+
+func TestDecodeTupleSlice(t *testing.T) {
+	t.Parallel()
+	level, err := tuplePlanOf(reflect.TypeFor[tupleProbeLevel]())
+	require.NoError(t, err, "tuplePlanOf must not error")
+	offset := unsafe.Offsetof(tupleSlot[[]tupleProbeLevel]{}.Field)
+	decode := decodeTupleSlice(reflect.TypeFor[[]tupleProbeLevel](), offset, level)
+
+	for name, tc := range map[string]struct {
+		data string
+		exp  []tupleProbeLevel
+	}{
+		"null fields and elements": {data: `[[1,0,null],null,[3,0,4]]`, exp: []tupleProbeLevel{{Price: 1}, {}, {Price: 3, Amount: 4}}},
+		"fewer elements":           {data: `[[1,0,2]]`, exp: []tupleProbeLevel{{Price: 1, Amount: 2}}},
+		"no elements":              {data: `[]`, exp: []tupleProbeLevel{}},
+	} {
+		t.Run(name+" over an earlier decode's", func(t *testing.T) {
+			t.Parallel()
+			slot := tupleSlot[[]tupleProbeLevel]{Before: math.MaxUint64, Field: []tupleProbeLevel{{Price: 8, Amount: 8}, {Price: 9, Amount: 9}}, After: math.MaxUint64}
+			require.NoErrorf(t, decode(unsafe.Pointer(&slot), []byte(tc.data), []byte(tc.data), jsonparser.Array), "the decoder must not error for %s", tc.data)
+			assert.Equalf(t, tupleSlot[[]tupleProbeLevel]{Before: math.MaxUint64, Field: tc.exp, After: math.MaxUint64}, slot, "the decoder should replace the slice with the elements of %s, keeping nothing of the last", tc.data)
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		data     string
+		dataType jsonparser.ValueType
+		err      error
+		message  string
+	}{
+		"an object":                        {data: `{}`, dataType: jsonparser.Object, err: ErrTupleElementType, message: "want an array, got {}"},
+		"a tuple with a malformed element": {data: `[[1,0,2],["x"]]`, dataType: jsonparser.Array, err: ErrTupleElementType, message: "element 1: "},
+		"a tuple that is an object":        {data: `[[1,0,2],{}]`, dataType: jsonparser.Array, err: ErrTupleNotArray, message: "element 1: "},
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+			var slot tupleSlot[[]tupleProbeLevel]
+			err := decode(unsafe.Pointer(&slot), []byte(tc.data), []byte(tc.data), tc.dataType)
+			require.ErrorIsf(t, err, tc.err, "the decoder must refuse %s", name)
+			assert.ErrorContainsf(t, err, tc.message, "the decoder should say what it could not decode for %s", name)
+		})
+	}
+}
+
 func TestTuplePlanDecode(t *testing.T) {
 	t.Parallel()
 
-	t.Run("level", func(t *testing.T) {
-		t.Parallel()
-		level, err := tuplePlanOf(reflect.TypeFor[tupleProbeLevel]())
-		require.NoError(t, err, "tuplePlanOf must not error")
-		got := tupleProbeLevel{Price: 9, Amount: 9}
-		require.NoError(t, level.decode([]byte(`[1,null,null]`), unsafe.Pointer(&got)), "decode must not error")
-		assert.Equal(t, tupleProbeLevel{Price: 1, Amount: 9}, got, "decode should set the fields of the elements given, and leave a number null leaves as it was")
-		require.NoError(t, level.decode([]byte(` null `), unsafe.Pointer(&got)), "decode must not error for null")
-		assert.Equal(t, tupleProbeLevel{Price: 1, Amount: 9}, got, "decode should leave the struct as it was for null")
-		assert.ErrorIs(t, level.decode([]byte(`{}`), unsafe.Pointer(&got)), ErrTupleNotArray, "decode should refuse an object")
-		assert.ErrorIs(t, level.decode([]byte(`[1,`), unsafe.Pointer(&got)), ErrMalformedTuple, "decode should refuse a malformed array")
-		assert.ErrorIs(t, level.decode([]byte(`["x"]`), unsafe.Pointer(&got)), ErrTupleElementType, "decode should refuse an element of the wrong type")
-	})
+	level, err := tuplePlanOf(reflect.TypeFor[tupleProbeLevel]())
+	require.NoError(t, err, "tuplePlanOf must not error")
+	for name, tc := range map[string]struct {
+		data string
+		// exp is what a level priced 8 and holding 9 then holds
+		exp tupleProbeLevel
+		err error
+	}{
+		"every field":                  {data: `[1,0,2]`, exp: tupleProbeLevel{Price: 1, Amount: 2}},
+		"space around the array":       {data: " \n[1,0,2] ", exp: tupleProbeLevel{Price: 1, Amount: 2}},
+		"a null number":                {data: `[1,null,null]`, exp: tupleProbeLevel{Price: 1, Amount: 9}},
+		"an array ending before":       {data: `[1]`, exp: tupleProbeLevel{Price: 1, Amount: 9}},
+		"an empty array":               {data: `[]`, exp: tupleProbeLevel{Price: 8, Amount: 9}},
+		"null":                         {data: ` null `, exp: tupleProbeLevel{Price: 8, Amount: 9}},
+		"an object":                    {data: `{}`, exp: tupleProbeLevel{Price: 8, Amount: 9}, err: ErrTupleNotArray},
+		"nothing":                      {data: ``, exp: tupleProbeLevel{Price: 8, Amount: 9}, err: ErrTupleNotArray},
+		"only an opening bracket":      {data: `[`, exp: tupleProbeLevel{Price: 8, Amount: 9}, err: ErrMalformedTuple},
+		"an array without its end":     {data: `[1,`, exp: tupleProbeLevel{Price: 1, Amount: 9}, err: ErrMalformedTuple},
+		"an element of the wrong type": {data: `["x"]`, exp: tupleProbeLevel{Price: 8, Amount: 9}, err: ErrTupleElementType},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := tupleProbeLevel{Price: 8, Amount: 9}
+			err := level.decode([]byte(tc.data), unsafe.Pointer(&got))
+			require.ErrorIsf(t, err, tc.err, "decode must report the outcome of %q", tc.data)
+			if tc.err != nil {
+				assert.ErrorContainsf(t, err, "json.tupleProbeLevel", "decode should name the type it could not decode %q into", tc.data)
+			}
+			assert.Equalf(t, tc.exp, got, "decode should set the fields %q holds and leave the others as they were", tc.data)
+		})
+	}
 
 	t.Run("null elements decoded into again", func(t *testing.T) {
 		t.Parallel()
@@ -663,11 +1052,64 @@ func TestParseUint64(t *testing.T) {
 			assert.Equalf(t, want, got, "parseUint64 should parse %s", data)
 		})
 	}
-	for _, data := range []string{"", "-1", "1a", "1.5", "18446744073709551616", "999999999999999999999"} {
+	for _, data := range []string{"", "-1", "1a", "1.5", "1:", "/1", "18446744073709551616", "999999999999999999999"} {
 		t.Run("refuses "+strconv.Quote(data), func(t *testing.T) {
 			t.Parallel()
 			_, ok := parseUint64([]byte(data))
 			assert.Falsef(t, ok, "parseUint64 should refuse %q", data)
+		})
+	}
+}
+
+func TestSkipSpace(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		data  string
+		start int
+		exp   int
+	}{
+		"every JSON space":           {data: " \t\n\r[", exp: 4},
+		"no space":                   {data: "[ ", exp: 0},
+		"space after the start":      {data: "1  ,2", start: 1, exp: 3},
+		"nothing but space":          {data: "  ", exp: 2},
+		"nothing":                    {data: "", exp: 0},
+		"a start at the end":         {data: "[]", start: 2, exp: 2},
+		"a space JSON does not have": {data: " \v[", exp: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, skipSpace([]byte(tc.data), tc.start), "skipSpace should skip the space in %q from %d", tc.data, tc.start)
+		})
+	}
+}
+
+func TestNextElement(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		data string
+		exp  int
+	}{
+		"another element": {data: `1 , 2]`, exp: 4},
+		"the array's end": {data: `1 ]  `, exp: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			i, err := nextElement([]byte(tc.data), 1)
+			require.NoErrorf(t, err, "nextElement must not error for %s", name)
+			assert.Equalf(t, tc.exp, i, "nextElement should return the index after %s", name)
+		})
+	}
+	for name, data := range map[string]string{
+		"no end":                       `1 `,
+		"nothing after a comma":        `1, `,
+		"a trailing comma":             `1,]`,
+		"a trailing comma and a space": `1, ]`,
+		"no comma":                     `1 2]`,
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := nextElement([]byte(data), 1)
+			assert.ErrorIsf(t, err, ErrMalformedTuple, "nextElement should refuse an array with %s", name)
 		})
 	}
 }

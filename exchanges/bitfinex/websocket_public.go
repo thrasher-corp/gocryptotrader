@@ -380,6 +380,16 @@ func wsProcessBook[T any, PT interface {
 	raw := isRawBook(s)
 	fundingLevels := a == asset.MarginFunding && !raw
 	margin := e.wsSharedChannels.carriesMargin(s)
+	if margin {
+		defer func() {
+			if e.wsSharedChannels.carriesMargin(s) {
+				return
+			}
+			// Margin stopped sharing the channel meanwhile, so the event may have loaded its book once it was invalidated, or
+			// changed one loaded since by REST or by its own channel, whose next update then renews that channel
+			e.invalidateWebsocketBook(p, asset.Margin)
+		}()
+	}
 	if isSnapshot(data) {
 		var f wsDataFrame[[]T]
 		if err := f.UnmarshalJSON(respRaw); err != nil {
@@ -416,8 +426,8 @@ func wsProcessBook[T any, PT interface {
 			m.Asset = asset.Margin
 			err = common.AppendError(err, e.Websocket.Orderbook.LoadSnapshot(ctx, &m))
 		}
-		// A book loaded whose relay failed is fresh, and one that failed to load is still invalid, which its next
-		// checksum renews it for
+		// A book loaded whose relay failed is fresh, and one that failed to load is left as it was, for its next update or
+		// checksum to renew if it is invalid
 		e.wsBookResync.finish(bookKey)
 		return err
 	}
@@ -463,9 +473,9 @@ func wsProcessBook[T any, PT interface {
 	unaffected := asset.Margin
 	// A book whose update was applied but not relayed is current, so margin's book takes the update too
 	if margin && !errors.Is(err, orderbook.ErrOrderbookInvalid) {
+		// Applying an update copies its levels, so margin's shares spot's
 		m := *u
 		m.Asset = asset.Margin
-		m.Bids, m.Asks = slices.Clone(u.Bids), slices.Clone(u.Asks)
 		marginErr := e.Websocket.Orderbook.Update(ctx, &m)
 		// A pair enabled for margin after its channel's snapshot has no margin book until the channel's next snapshot
 		if errors.Is(marginErr, orderbook.ErrDepthNotFound) {
@@ -682,9 +692,10 @@ func (f *wsFundingBookIDs) id(k key.PairAsset, rate float64, period int64, remov
 	return book.next, nil
 }
 
-// wsBookResync holds the books being resubscribed, from the update or checksum they failed until their fresh snapshot
-// loads, so that each is resubscribed once and the updates in between are dropped. Each resync is numbered, so that a
-// renewal outlasting its own resync leaves a later one alone
+// wsBookResync holds the books whose channels are being renewed, from the update or checksum they failed until their
+// next snapshot is handled or their renewal gives up, so that what they fail in between is dropped rather than starting
+// another renewal. Each resync is numbered from one, so that a renewal outlasting its own resync leaves a later one, and
+// the channel marked for it, alone
 type wsBookResync struct {
 	mu    sync.Mutex
 	books map[key.PairAsset]uint64
@@ -708,14 +719,6 @@ func (r *wsBookResync) start(k key.PairAsset) (uint64, bool) {
 	return r.last, true
 }
 
-// active reports whether a book's pending resync is the one numbered n
-func (r *wsBookResync) active(k key.PairAsset, n uint64) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	current, ok := r.books[k]
-	return ok && current == n
-}
-
 // abandon ends a book's resync numbered n, its renewal having given up, leaving any later one
 func (r *wsBookResync) abandon(k key.PairAsset, n uint64) {
 	r.mu.Lock()
@@ -733,7 +736,7 @@ func (r *wsBookResync) pending(k key.PairAsset) bool {
 	return ok
 }
 
-// finish forgets a book's resubscription once its fresh snapshot loads
+// finish ends a book's resync, as its next snapshot has been handled
 func (r *wsBookResync) finish(k key.PairAsset) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

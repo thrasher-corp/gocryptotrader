@@ -111,6 +111,9 @@ type wsChannelKey struct {
 type wsPendingSubscription struct {
 	conn websocket.Connection
 	sub  *subscription.Subscription
+	// resync is the mark a parked subscription's channel had, naming the resync whose renewal subscribes it again. It is
+	// zero if the channel had none, and for a request awaiting its confirmation
+	resync uint64
 }
 
 // wsMappedChannel is the subscription a channel carries, with the request that mapped the channel to it: the request
@@ -118,6 +121,9 @@ type wsPendingSubscription struct {
 type wsMappedChannel struct {
 	sub   *subscription.Subscription
 	subID string
+	// resync marks the channel with the latest resync its book has started since Bitfinex confirmed the channel, whose
+	// renewal replaces it. It is zero for an unmarked channel, whose book has started none
+	resync uint64
 }
 
 // wsChannelRegistry maps each connection's channel IDs to the subscriptions they carry. Subscriptions keep their own
@@ -129,7 +135,8 @@ type wsChannelRegistry struct {
 	// awaited holds the requests whose subscribers still await their confirmation, as the manager records a
 	// subscription only once its subscriber hears
 	awaited map[string]struct{}
-	// parked holds the subscriptions whose channels a renewal has unsubscribed and not yet subscribed again
+	// parked holds the subscriptions whose channels Bitfinex has unsubscribed and not replaced: a renewal has yet to
+	// subscribe them again, or the unsubscription was confirmed after its request stopped waiting
 	parked []wsPendingSubscription
 	// dropped holds the requests no longer wanted before Bitfinex confirmed them, as their subscriptions were
 	// unsubscribed or their waits failed, and draining the channels such a confirmation brought, or an abandoned request
@@ -170,12 +177,26 @@ func (r *wsChannelRegistry) settle(subID string) {
 	delete(r.awaited, subID)
 }
 
-// renewable decides, in one look, how a renewal of the connection's channel carrying the subscription itself proceeds:
-// a channel mapped for a request no longer awaited is unsubscribed and subscribed again, and its ID returned, one whose
-// request is awaited waits, as the request's subscriber abandons it should the wait fail, one a renewal left
-// unsubscribed is subscribed again, and any other has been dropped. A subscriber's request is abandoned only while
-// awaited, and a renewal's request is never awaited
-func (r *wsChannelRegistry) renewable(conn websocket.Connection, s *subscription.Subscription) (channelID uint64, mapped bool, err error) {
+// markFailed marks the connection's channel carrying the subscription itself as failed, for the renewal of the resync
+// its book has started to replace, taking over from an earlier resync's
+func (r *wsChannelRegistry) markFailed(conn websocket.Connection, s *subscription.Subscription, resync uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, c := range r.channels {
+		if k.conn == conn && c.sub == s {
+			c.resync = resync
+			r.channels[k] = c
+		}
+	}
+}
+
+// renewable decides, in one look, how a resync's renewal of the connection's channel carrying the subscription itself
+// proceeds. The channel marked for the resync is unsubscribed and subscribed again, and its ID returned, or only
+// subscribed again once unsubscribed. A channel with another mark, or none, has been renewed since, which its ID cannot
+// tell, as Bitfinex reuses them. One whose request is awaited waits, as the request's subscriber abandons it should the
+// wait fail. Any other has been dropped, or unsubscribed for a later resync's renewal to subscribe again. A
+// subscriber's request is abandoned only while awaited, and a renewal's request is never awaited
+func (r *wsChannelRegistry) renewable(conn websocket.Connection, s *subscription.Subscription, resync uint64) (channelID uint64, mapped bool, err error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for k, c := range r.channels {
@@ -183,10 +204,13 @@ func (r *wsChannelRegistry) renewable(conn websocket.Connection, s *subscription
 			if _, ok := r.awaited[c.subID]; ok {
 				return 0, false, errWebsocketChannelAwaited
 			}
+			if c.resync != resync {
+				return 0, false, errWebsocketChannelRenewed
+			}
 			return k.id, true, nil
 		}
 	}
-	if slices.Contains(r.parked, wsPendingSubscription{conn: conn, sub: s}) {
+	if slices.Contains(r.parked, wsPendingSubscription{conn: conn, sub: s, resync: resync}) {
 		return 0, false, nil
 	}
 	return 0, false, errWebsocketChannelDropped
@@ -230,7 +254,7 @@ func (r *wsChannelRegistry) confirm(subID string, conn websocket.Connection, cha
 		return false, nil
 	}
 	r.channels[k] = wsMappedChannel{sub: p.sub, subID: subID}
-	r.parked = slices.DeleteFunc(r.parked, func(parked wsPendingSubscription) bool { return parked == p })
+	r.parked = slices.DeleteFunc(r.parked, func(parked wsPendingSubscription) bool { return parked.conn == conn && parked.sub == p.sub })
 	return true, nil
 }
 
@@ -277,7 +301,7 @@ func (r *wsChannelRegistry) drained(conn websocket.Connection, channelID uint64)
 
 // adopt maps a connection's channel to s, for the request subID refused as its duplicate, when it carries a subscription
 // equal to s, reporting whether it does: Bitfinex refuses a second subscription to a channel it confirmed after the
-// first's request stopped waiting
+// first's request stopped waiting. The channel's book failed or not as before, so its mark is kept
 func (r *wsChannelRegistry) adopt(conn websocket.Connection, channelID uint64, s *subscription.Subscription, subID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -286,7 +310,7 @@ func (r *wsChannelRegistry) adopt(conn websocket.Connection, channelID uint64, s
 	if !ok || !(subscription.ExactKey{Subscription: s}).Match(subscription.ExactKey{Subscription: carried.sub}) {
 		return false
 	}
-	r.channels[k] = wsMappedChannel{sub: s, subID: subID}
+	r.channels[k] = wsMappedChannel{sub: s, subID: subID, resync: carried.resync}
 	r.parked = slices.DeleteFunc(r.parked, func(parked wsPendingSubscription) bool { return parked.conn == conn && parked.sub == s })
 	return true
 }
@@ -305,19 +329,6 @@ func (r *wsChannelRegistry) idOf(conn websocket.Connection, s *subscription.Subs
 	key := subscription.ExactKey{Subscription: s}
 	for k, c := range r.channels {
 		if k.conn == conn && key.Match(subscription.ExactKey{Subscription: c.sub}) {
-			return k.id, true
-		}
-	}
-	return 0, false
-}
-
-// channelOf returns the ID of the connection's channel carrying the subscription itself, rather than one equal to it,
-// as a renewal follows its own subscription
-func (r *wsChannelRegistry) channelOf(conn websocket.Connection, s *subscription.Subscription) (uint64, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for k, c := range r.channels {
-		if k.conn == conn && c.sub == s {
 			return k.id, true
 		}
 	}
@@ -345,27 +356,19 @@ func (r *wsChannelRegistry) remove(conn websocket.Connection, channelID uint64) 
 	delete(r.channels, wsChannelKey{conn: conn, id: channelID})
 }
 
-// park forgets a connection's channel, which a renewal has unsubscribed, keeping its subscription until the renewal
-// subscribes it again
+// park forgets a connection's channel, which Bitfinex has unsubscribed, keeping its subscription for a renewal to
+// subscribe again
 func (r *wsChannelRegistry) park(conn websocket.Connection, channelID uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k := wsChannelKey{conn: conn, id: channelID}
 	if c, ok := r.channels[k]; ok {
 		delete(r.channels, k)
-		r.parked = append(r.parked, wsPendingSubscription{conn: conn, sub: c.sub})
+		r.parked = append(r.parked, wsPendingSubscription{conn: conn, sub: c.sub, resync: c.resync})
 	}
 }
 
-// isParked reports whether a renewal has unsubscribed the connection's channel carrying the subscription itself, and
-// not yet subscribed it again
-func (r *wsChannelRegistry) isParked(conn websocket.Connection, s *subscription.Subscription) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return slices.Contains(r.parked, wsPendingSubscription{conn: conn, sub: s})
-}
-
-// unpark forgets the subscriptions equal to s whose channels a renewal has unsubscribed, as they are no longer wanted
+// unpark forgets the subscriptions equal to s whose channels Bitfinex has unsubscribed, as they are no longer wanted
 func (r *wsChannelRegistry) unpark(conn websocket.Connection, s *subscription.Subscription) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -404,7 +407,7 @@ func (r *wsChannelRegistry) pruneClosed() {
 }
 
 // wsSharedChannels holds the spot subscriptions whose channels carry margin's data too, by their requests: spot and
-// margin trade the same markets, so a pair enabled for both has one channel
+// margin trade the same markets, so one channel serves both when they ask for the same one
 type wsSharedChannels struct {
 	requests atomic.Pointer[map[string]*subscription.Subscription]
 }

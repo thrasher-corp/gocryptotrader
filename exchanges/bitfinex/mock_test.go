@@ -156,6 +156,11 @@ func withRefusedAuthNonces(n int) websocketVenueOption {
 	return func(v *websocketVenue) { v.refusedAuthNonces = n }
 }
 
+// withAuthHook makes the mock call hook before it answers each authentication, which the exchange's connect waits for
+func withAuthHook(hook func()) websocketVenueOption {
+	return func(v *websocketVenue) { v.authHook = hook }
+}
+
 // withRefusedResubscriptions makes the mock refuse the subscriptions to a recorded channel after its first, n times
 func withRefusedResubscriptions(fixtureKey string, n int) websocketVenueOption {
 	return func(v *websocketVenue) { v.refusedResubscriptions[fixtureKey] = n }
@@ -215,6 +220,8 @@ type websocketVenue struct {
 	subscribed             map[string]int
 	// refusedAuthNonces is how many authentications' nonces are still to be refused
 	refusedAuthNonces int
+	// authHook, when set, is called before each authentication is answered
+	authHook func()
 	// auths counts each connection's authentications, which venueAuthLimit bounds
 	auths map[*gws.Conn]int
 	// unknownIDs holds the IDs of the orders and offers whose single updates and cancellations are refused
@@ -373,6 +380,9 @@ func (v *websocketVenue) answer(msg []byte, conn *gws.Conn) error {
 			v.refusedAuthNonces--
 		}
 		v.mu.Unlock()
+		if v.authHook != nil {
+			v.authHook()
+		}
 		if refuse {
 			return writeVenueFrame(conn, map[string]any{"event": "auth", "status": "FAILED", "chanId": 0, "code": wsErrorAuthNonce, "msg": "nonce: small"})
 		}

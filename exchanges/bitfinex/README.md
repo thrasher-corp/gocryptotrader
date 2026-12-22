@@ -167,7 +167,8 @@ several needs its chain given. Bitfinex names Tether's USDT `UST`, which the wra
 
 + `UpdateTickers` updates every enabled pair's ticker from one request.
 + `UpdateOrderbook` fetches a pair's raw book of its 100 best orders a side, or a funding currency's offers, as the
-  default websocket subscription keeps it.
+  default websocket subscription keeps it. A valid stored book the websocket has updated within the last minute is left
+  in place, as the websocket's updates cannot follow a REST book; the REST book is returned either way.
 + `GetHistoricTrades` pages back from the end of the window, 10,000 trades a request. It errors should a millisecond
   hold a page of trades, which no request can page past, as do the order, deposit and withdrawal histories.
 + Funding candles cover offers of 30 days, as the default websocket subscription's do.
@@ -185,8 +186,12 @@ one channel, which updates both.
 
 + An order book subscription's `prec` parameter sets its precision: `R0` for a book of orders, or `P0` to `P4` for
   price levels aggregated to five down to one significant figure; its levels set the length Bitfinex sends, 1, 25, 100
-  or 250. Each book is checked against the checksum Bitfinex sends of its top 25 levels a side; a book that no longer
-  matches is invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot.
+  or 250. An asset stores one order book for each pair, so two different order book subscriptions for the same pair and
+  asset are refused.
++ Each book is checked against the checksum Bitfinex sends of its top 25 levels a side; a book that no longer matches is
+  invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A book the
+  websocket loaded is invalidated too once no channel updates it, such as when its channel is unsubscribed or the
+  websocket shuts down.
 + Candles take Bitfinex's time frames: a minute, 5, 15 or 30 minutes, an hour, 3, 6 or 12 hours, a day, a week, two
   weeks or a month; another interval is refused. Funding candles take their funding period, such as `p30`, from the
   `_period` parameter.

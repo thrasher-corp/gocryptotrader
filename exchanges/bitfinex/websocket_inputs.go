@@ -199,8 +199,10 @@ func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature s
 
 // wsAccountConn returns the account connection, once authenticated
 func (e *Exchange) wsAccountConn() (websocket.Connection, error) {
+	conn, err := e.Websocket.GetConnection(wsAccountConnection)
+	// GetConnection waits for a connect under way, whose authentication Bitfinex may refuse, so this is checked after it
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, errWebsocketNotAuthenticated
 	}
-	return e.Websocket.GetConnection(wsAccountConnection)
+	return conn, err
 }

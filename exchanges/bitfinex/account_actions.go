@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var (
@@ -94,7 +95,7 @@ func (e *Exchange) GenerateToken(ctx context.Context, req *GenerateTokenRequest)
 	body := &generateTokenBody{
 		// The docs give api as the only scope
 		Scope:           "api",
-		TimeToLive:      uint64(req.TimeToLive / time.Second),
+		TimeToLive:      types.DurationSeconds(req.TimeToLive),
 		Capabilities:    req.Capabilities,
 		WritePermission: req.WritePermission,
 		UserIP:          req.UserIP,

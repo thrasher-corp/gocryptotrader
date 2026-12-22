@@ -2,7 +2,11 @@ package bitfinex
 
 import (
 	"context"
+	"runtime/pprof"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
@@ -43,9 +49,13 @@ func newUnauthenticatedWebsocketExchange(t *testing.T) *Exchange {
 
 func TestWebsocketInputMarshalJSON(t *testing.T) {
 	t.Parallel()
-	out, err := json.Marshal(&wsInput{Type: wsOrderCancel, Data: &cancelOrderBody{ID: 5}})
-	require.NoError(t, err, "Marshal must not error")
+	input := &wsInput{Type: wsOrderCancel, Data: &cancelOrderBody{ID: 5}}
+	out, err := input.MarshalJSON()
+	require.NoError(t, err, "MarshalJSON must not error")
 	assert.JSONEq(t, `[0,"oc",null,{"id":5}]`, string(out), "an input request should be the channel, type, a placeholder and the data")
+	sent, err := json.Marshal(input)
+	require.NoError(t, err, "Marshal must not error")
+	assert.JSONEq(t, string(out), string(sent), "Marshal should encode an input request with its MarshalJSON")
 }
 
 func TestWebsocketPlaceOrder(t *testing.T) { //nolint:tparallel // the folded scenario runs serially before the test's own calls
@@ -180,6 +190,10 @@ func TestWebsocketCancelOrders(t *testing.T) {
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), nil), common.ErrNilPointer, "WebsocketCancelOrders must reject a nil request")
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{}), errOrdersToCancelRequired, "WebsocketCancelOrders must need orders to cancel")
 
+	t.Run("a websocket that is not authenticated", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorIs(t, newUnauthenticatedWebsocketExchange(t).WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{1}}), errWebsocketNotAuthenticated, "WebsocketCancelOrders should need an authenticated websocket")
+	})
 	t.Run("orders cancelled", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -276,6 +290,15 @@ func TestWebsocketCalc(t *testing.T) {
 	require.ErrorIs(t, e.WebsocketCalc(t.Context()), errCalcRequestsRequired, "WebsocketCalc must need a calculation")
 	tooMany := make([]string, wsMaxCalcRequests+1)
 	require.ErrorIs(t, e.WebsocketCalc(t.Context(), tooMany...), errTooManyCalcRequests, "WebsocketCalc must refuse more calculations than a request takes")
+	requireOneCalc := func(t *testing.T, venue *websocketVenue, exp string) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			inputs := venue.inputs(wsCalc)
+			if assert.Len(c, inputs, 1, "WebsocketCalc should send one request") {
+				assert.JSONEq(c, exp, string(inputs[0]), "WebsocketCalc should send every calculation it takes, each in its own array")
+			}
+		}, 5*time.Second, 10*time.Millisecond, "the calc request must reach the mock")
+	}
 	for _, tc := range []struct {
 		name         string
 		calculations int
@@ -308,25 +331,124 @@ func TestWebsocketCalc(t *testing.T) {
 			require.NoError(t, err, "WebsocketCalc must not error")
 			exp, err := json.Marshal(sent)
 			require.NoError(t, err, "Marshal must encode the calculations sent")
-			require.EventuallyWithT(t, func(c *assert.CollectT) {
-				inputs := venue.inputs(wsCalc)
-				if assert.Len(c, inputs, 1, "WebsocketCalc should send one request") {
-					assert.JSONEq(c, string(exp), string(inputs[0]), "WebsocketCalc should send every calculation it takes")
-				}
-			}, 5*time.Second, 10*time.Millisecond, "the calc request must reach the mock")
+			requireOneCalc(t, venue, string(exp))
 		})
 	}
 	require.ErrorIs(t, newUnauthenticatedWebsocketExchange(t).WebsocketCalc(t.Context(), "balance"), errWebsocketNotAuthenticated, "WebsocketCalc must need an authenticated websocket")
+	t.Run("a request it cannot send", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, venue := newWebsocketTestExchange(t, nil)
+		// A peer giving up its place in a rate limit barrier stops the request before it is written
+		contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+		request.AbortRateLimitBarrier(contexts[1])
+		assert.ErrorIs(t, ex.WebsocketCalc(contexts[0], "balance"), request.ErrRateLimitBarrierRejected, "WebsocketCalc should return the error sending its request")
+		if mockTests {
+			// The mock reads a connection's requests in turn, so it has any sent before this one
+			require.NoError(t, ex.WebsocketCalc(t.Context(), "margin_base"), "WebsocketCalc must not error")
+			requireOneCalc(t, venue, `[["margin_base"]]`)
+		}
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	require.NoError(t, ex.WebsocketCalc(t.Context(), "margin_base", "wallet_exchange_BTC"), "WebsocketCalc must not error")
 	if mockTests {
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			inputs := venue.inputs(wsCalc)
-			if assert.Len(c, inputs, 1, "WebsocketCalc should send one request") {
-				assert.JSONEq(c, `[["margin_base"],["wallet_exchange_BTC"]]`, string(inputs[0]), "WebsocketCalc should send each calculation in its own array")
-			}
-		}, 5*time.Second, 10*time.Millisecond, "the calc request must reach the mock")
+		requireOneCalc(t, venue, `[["margin_base"],["wallet_exchange_BTC"]]`)
 	}
+}
+
+func TestWebsocketSendInput(t *testing.T) {
+	t.Parallel()
+	const known, unknown = 1185815100, 1185815101
+	send := func(ctx context.Context, ex *Exchange, id uint64) (*Notification[OrderResponse], error) {
+		return wsSendInput[OrderResponse](ctx, ex, wsOrderCancel, wsInputSignature(wsOrderCancelRequest, strconv.FormatUint(id, 10)), &cancelOrderBody{ID: id})
+	}
+	_, err := send(t.Context(), newUnauthenticatedWebsocketExchange(t), known)
+	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsSendInput should need an authenticated websocket")
+
+	t.Run("a connected websocket", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("The mock's orders are not the account's, so Bitfinex would refuse to cancel them")
+		}
+		ex, venue := newWebsocketTestExchange(t, nil, withUnknownIDs(unknown))
+		n, err := send(t.Context(), ex, known)
+		require.NoError(t, err, "wsSendInput must not error")
+		assert.Equal(t, uint64(known), n.Data.ID, "wsSendInput should return the notification answering its request")
+		assert.Equal(t, wsOrderCancelRequest, n.Type, "wsSendInput should return the notification's type")
+		n, err = send(t.Context(), ex, unknown)
+		assert.ErrorIs(t, err, errNotificationFailed, "wsSendInput should report a request Bitfinex refuses")
+		assert.Nil(t, n, "wsSendInput should return no notification for a request Bitfinex refuses")
+		assert.ErrorContains(t, err, "Order not found.", "wsSendInput should report why Bitfinex refuses a request")
+		_, err = wsSendInput[float64](t.Context(), ex, wsOrderCancel, wsInputSignature(wsOrderCancelRequest, "1185815102"), &cancelOrderBody{ID: 1185815102})
+		assert.ErrorIs(t, err, json.ErrTupleElementType, "wsSendInput should report a notification it cannot read")
+		inputs := venue.inputs(wsOrderCancel)
+		require.Len(t, inputs, 3, "wsSendInput must send each request once")
+		assert.JSONEq(t, `{"id":1185815100}`, string(inputs[0]), "wsSendInput should send the request's data")
+
+		silent := mockOrderRequest
+		silent.Symbol = venueSilentSymbol
+		body, err := silent.body()
+		require.NoError(t, err, "body must not error")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err = wsSendInput[OrderResponse](ctx, ex, wsOrderNew, "unanswered", body)
+		assert.ErrorIs(t, err, context.Canceled, "wsSendInput should not wait for a reply once its context ends")
+	})
+}
+
+func TestWebsocketAccountConn(t *testing.T) {
+	t.Parallel()
+	_, err := newUnauthenticatedWebsocketExchange(t).wsAccountConn()
+	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should need authenticated websocket use")
+	ex := newTestExchange(t)
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	_, err = ex.wsAccountConn()
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "wsAccountConn should report a websocket that is not connected")
+
+	t.Run("an authenticated connection", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newWebsocketTestExchange(t, nil)
+		conn, err := ex.wsAccountConn()
+		require.NoError(t, err, "wsAccountConn must not error")
+		exp, err := ex.Websocket.GetConnection(wsAccountConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		assert.Same(t, exp, conn, "wsAccountConn should return the account connection")
+	})
+
+	t.Run("an authentication refused while connecting", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("Bitfinex cannot be made to refuse an authentication")
+		}
+		ex := newTestExchange(t)
+		errs := make(chan error, 1)
+		// Authenticated use is still allowed when wsAccountConn is called, and refused once it waits for the connect under way
+		lookUp := sync.OnceFunc(func() {
+			go func() {
+				conn, err := ex.wsAccountConn()
+				assert.Nil(t, conn, "wsAccountConn should return no connection Bitfinex refused to authenticate")
+				errs <- err
+			}()
+			assert.Eventually(t, func() bool {
+				var stacks strings.Builder
+				if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+					return false
+				}
+				return slices.ContainsFunc(strings.Split(stacks.String(), "\n\n"), func(stack string) bool {
+					return strings.Contains(stack, "TestWebsocketAccountConn") && strings.Contains(stack, ").wsAccountConn(") && strings.Contains(stack, "Mutex).Lock(")
+				})
+			}, 5*time.Second, time.Millisecond, "wsAccountConn should wait for the connect under way")
+		})
+		connectWebsocketTestExchange(t, ex, nil, withRefusedAuthNonces(wsAuthNonceAttempts), withAuthHook(lookUp))
+		select {
+		case err := <-errs:
+			assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should report the authentication Bitfinex refused")
+		case <-time.After(10 * time.Second):
+			require.Fail(t, "wsAccountConn must return once the websocket connects")
+		}
+	})
 }

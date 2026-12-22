@@ -271,11 +271,11 @@ type GenerateTokenRequest struct {
 
 // generateTokenBody is the body of a Generate Token request
 type generateTokenBody struct {
-	Scope           string   `json:"scope"`
-	TimeToLive      uint64   `json:"ttl,omitempty"`
-	Capabilities    []string `json:"caps,omitempty"`
-	WritePermission bool     `json:"writePermission,omitempty"`
-	UserIP          string   `json:"_cust_ip,omitempty"`
+	Scope           string                `json:"scope"`
+	TimeToLive      types.DurationSeconds `json:"ttl,omitempty"`
+	Capabilities    []string              `json:"caps,omitempty"`
+	WritePermission bool                  `json:"writePermission,omitempty"`
+	UserIP          string                `json:"_cust_ip,omitempty"`
 }
 
 // GenerateTokenResponse holds a generated authentication token

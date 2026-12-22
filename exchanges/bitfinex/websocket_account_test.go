@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -16,9 +17,11 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
@@ -128,12 +131,12 @@ func TestWebsocketHandleAccountEvent(t *testing.T) {
 				require.NoErrorf(t, err, "the account fixture's %s event must hold a record", fixtureEvent)
 				frame := []byte(`[0,"` + event + `",` + string(record) + `]`)
 				ex, conn := newAccountTestExchange(t)
-				assert.ErrorIsf(t, ex.wsHandleData(t.Context(), conn, []byte(`[0,"`+event+`",{}]`)), json.ErrTupleNotArray, "wsHandleData should refuse a %s event whose record is not an array", event)
-				assert.Emptyf(t, relayedPayloads(ex), "wsHandleData should relay nothing for a %s event it refuses", event)
-				require.NoErrorf(t, ex.wsHandleData(t.Context(), conn, frame), "wsHandleData must not error for a %s event", event)
-				assert.Equalf(t, []any{records[fixtureEvent]}, relayedPayloads(ex), "wsHandleData should relay a %s event's record as the fixture's %s event holds it", event, fixtureEvent)
-				fillRelay(t, ex)
-				assert.ErrorContainsf(t, ex.wsHandleData(t.Context(), conn, frame), "channel buffer is full", "wsHandleData should report a %s event's record it cannot relay", event)
+				assert.ErrorIsf(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(`[0,"`+event+`",{}]`)), json.ErrTupleNotArray, "wsHandleAccountEvent should refuse a %s event whose record is not an array", event)
+				assert.Emptyf(t, relayedPayloads(ex), "wsHandleAccountEvent should relay nothing for a %s event it refuses", event)
+				require.NoErrorf(t, ex.wsHandleAccountEvent(t.Context(), conn, frame), "wsHandleAccountEvent must not error for a %s event", event)
+				assert.Equalf(t, []any{records[fixtureEvent]}, relayedPayloads(ex), "wsHandleAccountEvent should relay a %s event's record as the fixture's %s event holds it", event, fixtureEvent)
+				errFull := fillRelay(t, ex)
+				assert.ErrorIsf(t, ex.wsHandleAccountEvent(t.Context(), conn, frame), errFull, "wsHandleAccountEvent should report a %s event's record it cannot relay", event)
 			})
 		}
 	})
@@ -158,20 +161,29 @@ func TestWebsocketHandleAccountEvent(t *testing.T) {
 			{name: "a trade without an amount", frame: `[0,"tu",[1,"tETHUST",1574963975602,2,0,153.57,"MARKET",0,-1,0,"USD",0]]`, err: errOrderSideUnresolved},
 			{name: "a trade on a symbol that is not a pair", frame: `[0,"tu",[1,"tX",1574963975602,2,1,153.57,"MARKET",0,-1,0,"USD",0]]`, err: errSymbolUnparsable},
 			{name: "a balance update that is not an array", frame: `[0,"bu",{}]`, err: json.ErrTupleNotArray},
+			{name: "a snapshot's funding offer that is not an array", frame: `[0,"fos",[1]]`, err: json.ErrTupleNotArray},
+			{name: "a snapshot's funding credit that is not an array", frame: `[0,"fcs",[1]]`, err: json.ErrTupleNotArray},
+			{name: "a snapshot's wallet that is not an array", frame: `[0,"ws",[1]]`, err: json.ErrTupleNotArray},
+			{name: "a funding info update that is not an array", frame: `[0,"fiu",{}]`, err: json.ErrTupleNotArray},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				assert.ErrorIsf(t, ex.wsHandleData(t.Context(), conn, []byte(tc.frame)), tc.err, "wsHandleData should return the expected error for %s", tc.frame)
+				assert.ErrorIsf(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(tc.frame)), tc.err, "wsHandleAccountEvent should return the expected error for %s", tc.frame)
 			})
 		}
-		require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`[0,"novel",[]]`)), "an unknown account event must be handled")
-		relayed := relayedPayloads(ex)
-		require.NotEmpty(t, relayed, "an unknown account event must be relayed")
-		assert.IsType(t, websocket.UnhandledMessageWarning{}, relayed[len(relayed)-1], "an unknown account event should be relayed as unhandled")
+		relayedPayloads(ex)
+		const novel = `[0,"novel",[]]`
+		require.NoError(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(novel)), "an unknown account event must be handled")
+		assert.Equal(t, []any{websocket.UnhandledMessageWarning{Message: ex.Name + websocket.UnhandledMessage + novel}}, relayedPayloads(ex), "an unknown account event should be relayed as unhandled, as Bitfinex sent it")
+		t.Run("an unknown event it cannot relay", func(t *testing.T) {
+			t.Parallel()
+			errFull := fillRelay(t, ex)
+			assert.ErrorIs(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(novel)), errFull, "wsHandleAccountEvent should report an unknown event it cannot relay")
+		})
 
 		quiet, quietConn := newAccountTestExchange(t)
 		quiet.Features.Enabled.FillsFeed = false
-		require.NoError(t, quiet.wsHandleData(t.Context(), quietConn, []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",0]]`)), "a trade execution update must be handled with the fills feed off")
-		relayed = relayedPayloads(quiet)
+		require.NoError(t, quiet.wsHandleAccountEvent(t.Context(), quietConn, []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",0]]`)), "a trade execution update must be handled with the fills feed off")
+		relayed := relayedPayloads(quiet)
 		require.Len(t, relayed, 1, "only the account trade must be relayed with the fills feed off")
 		assert.IsType(t, &AccountTradeResponse{}, relayed[0], "the account trade should be relayed with the fills feed off")
 	})
@@ -265,6 +277,14 @@ func TestWebsocketHandleAccountEvent(t *testing.T) {
 	assert.Equal(t, "uca", alert.Type, "the price alert should be relayed as sent")
 }
 
+func TestNewWebsocketWalletCalcs(t *testing.T) {
+	t.Parallel()
+	w := newWebsocketWalletCalcs()
+	require.NotNil(t, w, "newWebsocketWalletCalcs must return calc requests")
+	assert.NotNil(t, w.pending, "newWebsocketWalletCalcs should return calc requests ready to hold a wallet")
+	assert.Empty(t, w.pending, "newWebsocketWalletCalcs should hold no wallet")
+}
+
 func TestWebsocketWalletCalcs(t *testing.T) {
 	t.Parallel()
 	ex, conn := newAccountTestExchange(t)
@@ -316,7 +336,7 @@ func TestWebsocketWalletCalcs(t *testing.T) {
 	assert.Equal(t, `[0,"calc",null,[["wallet_funding_C30"]]]`, sent[1], "the calculations left over should be asked for in the next request")
 }
 
-func TestWebsocketWalletCalcsAskAgainAfterWait(t *testing.T) {
+func TestWebsocketWalletCalcsRequest(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, 10*time.Second, wsWalletCalcWait, "the wait before a calc request is asked for again should be the README's 10 seconds")
 	// Bitfinex can answer a calc request sent too quickly with an error, which leaves the request unanswered
@@ -326,7 +346,7 @@ func TestWebsocketWalletCalcsAskAgainAfterWait(t *testing.T) {
 		calcs := newWebsocketWalletCalcs()
 		btc, eth := []string{"wallet_exchange_BTC"}, []string{"wallet_exchange_ETH"}
 		btcFirst, ethFirst := []string{btc[0], eth[0]}, []string{eth[0], btc[0]}
-		assert.Equal(t, btc, calcs.request(btc), "an available balance should be asked for")
+		assert.Equal(t, btc, calcs.request([]string{btc[0], btc[0]}), "an available balance should be asked for, and only once when listed twice")
 		time.Sleep(wsWalletCalcWait / 2)
 		assert.Equal(t, eth, calcs.request(eth), "another wallet's available balance should be asked for")
 		assert.Empty(t, calcs.request(nil), "no available balance should be asked for when none is wanted")
@@ -356,6 +376,220 @@ func TestWebsocketWalletCalcsAskAgainAfterWait(t *testing.T) {
 		assert.Equal(t, btc, calcs.request(btc), "an available balance whose request has gone unanswered for over a minute should be asked for again")
 		assert.Equal(t, eth, calcs.request(eth), "another wallet's available balance whose request has gone unanswered for the wait should still be asked for after one is asked for again")
 	})
+}
+
+func TestWebsocketWalletCalcsDone(t *testing.T) {
+	t.Parallel()
+	// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for every wallet again
+	synctest.Test(t, func(t *testing.T) {
+		w := newWebsocketWalletCalcs()
+		wallets := []string{"wallet_exchange_BTC", "wallet_exchange_ETH", "wallet_margin_UST"}
+		require.Equal(t, wallets, w.request(wallets), "request must mark every wallet asked")
+		w.done(wallets[0], wallets[2], "wallet_exchange_SOL")
+		assert.Equal(t, []string{wallets[0], wallets[2]}, w.request(wallets), "done should forget the wallets it names, and only them")
+	})
+}
+
+func TestWebsocketWalletCalcsReset(t *testing.T) {
+	t.Parallel()
+	// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for every wallet again
+	synctest.Test(t, func(t *testing.T) {
+		w := newWebsocketWalletCalcs()
+		wallets := []string{"wallet_exchange_BTC", "wallet_exchange_ETH"}
+		require.Equal(t, wallets, w.request(wallets), "request must mark every wallet asked")
+		w.reset()
+		assert.Equal(t, wallets, w.request(wallets), "reset should forget every wallet")
+		assert.Empty(t, w.request(wallets), "reset should leave the calc requests ready to hold wallets")
+	})
+}
+
+func TestWebsocketRelayAccountSnapshot(t *testing.T) {
+	t.Parallel()
+	const snapshot = `[0,"ps",[["tETHUST","ACTIVE",0.2,153.71],["tBTCUSD","ACTIVE",-1,82200]]]`
+	for _, tc := range []struct {
+		name  string
+		frame string
+		exp   []any
+		err   error
+	}{
+		{name: "two records", frame: snapshot, exp: []any{[]PositionResponse{
+			{Symbol: "tETHUST", Status: "ACTIVE", Amount: 0.2, BasePrice: 153.71},
+			{Symbol: "tBTCUSD", Status: "ACTIVE", Amount: -1, BasePrice: 82200},
+		}}},
+		{name: "a record that is not an array", frame: `[0,"ps",[["tETHUST"],1]]`, err: json.ErrTupleNotArray},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newAccountTestExchange(t)
+			require.ErrorIsf(t, wsRelayAccountSnapshot[PositionResponse](t.Context(), ex, []byte(tc.frame)), tc.err, "wsRelayAccountSnapshot must return the expected error for a snapshot of %s", tc.name)
+			assert.Equalf(t, tc.exp, relayedPayloads(ex), "wsRelayAccountSnapshot should relay the records of a snapshot of %s together, and none of one it refuses", tc.name)
+		})
+	}
+	t.Run("no records", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		require.NoError(t, wsRelayAccountSnapshot[PositionResponse](t.Context(), ex, []byte(`[0,"ps",[]]`)), "wsRelayAccountSnapshot must not error for an empty snapshot")
+		relayed := relayedPayloads(ex)
+		require.Len(t, relayed, 1, "wsRelayAccountSnapshot must relay an empty snapshot, which shows the account holds no such records")
+		assert.IsType(t, []PositionResponse{}, relayed[0], "wsRelayAccountSnapshot should relay an empty snapshot as a list of records")
+		assert.Empty(t, relayed[0], "wsRelayAccountSnapshot should relay no record of an empty snapshot")
+	})
+	t.Run("records it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, wsRelayAccountSnapshot[PositionResponse](t.Context(), ex, []byte(snapshot)), errFull, "wsRelayAccountSnapshot should report records it cannot relay")
+	})
+}
+
+func TestWebsocketRelayAccountUpdate(t *testing.T) {
+	t.Parallel()
+	const update = `[0,"pu",["tBTCUSD","ACTIVE",0.5]]`
+	for _, tc := range []struct {
+		name  string
+		frame string
+		exp   []any
+		err   error
+	}{
+		{name: "a record", frame: update, exp: []any{&PositionResponse{Symbol: "tBTCUSD", Status: "ACTIVE", Amount: 0.5}}},
+		{name: "a record that is not an array", frame: `[0,"pu",{}]`, err: json.ErrTupleNotArray},
+		{name: "a record whose amount is not a number", frame: `[0,"pu",["tBTCUSD","ACTIVE","x"]]`, err: json.ErrTupleElementType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newAccountTestExchange(t)
+			require.ErrorIsf(t, wsRelayAccountUpdate[PositionResponse](t.Context(), ex, []byte(tc.frame)), tc.err, "wsRelayAccountUpdate must return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, relayedPayloads(ex), "wsRelayAccountUpdate should relay only a record it can read, for %s", tc.name)
+		})
+	}
+	t.Run("a record it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, wsRelayAccountUpdate[PositionResponse](t.Context(), ex, []byte(update)), errFull, "wsRelayAccountUpdate should report a record it cannot relay")
+	})
+}
+
+func TestWebsocketWalletCalc(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for the wallet again
+	synctest.Test(t, func(t *testing.T) {
+		const calc = "wallet_exchange_BTC"
+		wallet := WalletResponse{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1}
+		others := []string{"wallet_margin_UST"}
+		calcs := ex.wsWalletCalc(&wallet, others)
+		assert.Equal(t, []string{others[0], calc}, calcs, "wsWalletCalc should add the calc request of a wallet without its available balance")
+		require.Equal(t, calcs, ex.wsWalletCalcs.request(calcs), "request must mark every wallet asked")
+		available := 0.0
+		wallet.AvailableBalance = &available
+		assert.Equal(t, others, ex.wsWalletCalc(&wallet, others), "wsWalletCalc should add nothing for a wallet with its available balance, zero included")
+		assert.Equal(t, []string{calc}, ex.wsWalletCalcs.request(calcs), "wsWalletCalc should forget the calc request of a wallet whose available balance has arrived, and only its")
+	})
+}
+
+func TestWebsocketRequestWalletCalcs(t *testing.T) {
+	t.Parallel()
+	calcs := make([]string, wsMaxCalcRequests+1)
+	batch := make([][1]string, len(calcs))
+	for i := range calcs {
+		calcs[i] = "wallet_funding_C" + strconv.Itoa(i)
+		batch[i] = [1]string{calcs[i]}
+	}
+	full, err := json.Marshal(batch[:wsMaxCalcRequests])
+	require.NoError(t, err, "Marshal must not error")
+	// Bitfinex takes 30 calculations a request, so one more takes a second
+	first, second := `[0,"calc",null,`+string(full)+`]`, `[0,"calc",null,[["wallet_funding_C30"]]]`
+	errUnsent, errUnsentToo := errors.New("unsent"), errors.New("unsent too")
+	for _, tc := range []struct {
+		name  string
+		calcs []string
+		// errs are the errors sending each request, sent the requests that leaves sent, and reported the errors returned
+		errs     []error
+		sent     []string
+		reported []error
+		again    []string
+	}{
+		{name: "no calculations", errs: []error{errUnsent}},
+		{name: "every request sent", calcs: calcs, errs: []error{nil}, sent: []string{first, second}},
+		{name: "no request sent", calcs: calcs, errs: []error{errUnsent, errUnsentToo}, reported: []error{errUnsent, errUnsentToo}, again: []string{first, second}},
+		{name: "only the first request sent", calcs: calcs, errs: []error{nil, errUnsent}, sent: []string{first}, reported: []error{errUnsent}, again: []string{second}},
+		{name: "only the second request sent", calcs: calcs, errs: []error{errUnsent, nil}, sent: []string{second}, reported: []error{errUnsent}, again: []string{first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for every wallet again
+			synctest.Test(t, func(t *testing.T) {
+				unsendable := &unsendableConnection{scriptedConnection: &scriptedConnection{Connection: conn.Connection}, errs: tc.errs}
+				err := ex.wsRequestWalletCalcs(t.Context(), unsendable, tc.calcs)
+				assert.Equal(t, len(tc.reported) == 0, err == nil, "wsRequestWalletCalcs should report only requests it cannot send")
+				for _, unsent := range tc.reported {
+					assert.ErrorIs(t, err, unsent, "wsRequestWalletCalcs should report each request it cannot send")
+				}
+				assert.Equal(t, tc.sent, unsendable.sent, "wsRequestWalletCalcs should send every other request, of as many calculations as Bitfinex takes")
+				require.NoError(t, ex.wsRequestWalletCalcs(t.Context(), conn, tc.calcs), "wsRequestWalletCalcs must not error")
+				assert.Equal(t, tc.again, conn.messages(), "wsRequestWalletCalcs should ask again only for the calculations whose requests were not sent")
+				require.NoError(t, ex.wsRequestWalletCalcs(t.Context(), conn, tc.calcs), "wsRequestWalletCalcs must not error")
+				assert.Empty(t, conn.messages(), "wsRequestWalletCalcs should not ask again for calculations Bitfinex has yet to send")
+			})
+		})
+	}
+}
+
+func TestWebsocketHandleMarginInfo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		frame string
+		exp   []any
+		err   error
+	}{
+		{
+			name: "the account's margin summary", frame: `[0,"miu",["base",[-13.01,0.5,49331.7,49318.69,27]]]`,
+			exp: []any{&MarginInfoBaseResponse{Key: marginInfoKeyBase, Info: MarginInfoBase{UserProfitLoss: -13.01, UserSwaps: 0.5, MarginBalance: 49331.7, MarginNet: 49318.69, MarginMinimum: 27}}},
+		},
+		{
+			name: "a trading pair's buying power", frame: `[0,"miu",["sym","tETHUSD",[149361.1,149639.26,830.02,895.07]]]`,
+			exp: []any{&MarginInfoSymbolResponse{Key: marginInfoKeySymbol, Symbol: "tETHUSD", Info: MarginInfoSymbol{TradableBalance: 149361.1, GrossBalance: 149639.26, BuyAmount: 830.02, SellAmount: 895.07}}},
+		},
+		{name: "an unknown key", frame: `[0,"miu",["novel",[1]]]`, err: errWebsocketMalformedFrame},
+		{name: "no key", frame: `[0,"miu",[]]`, err: errWebsocketMalformedFrame},
+		{name: "a margin summary that is not an array", frame: `[0,"miu",["base",{}]]`, err: json.ErrTupleNotArray},
+		{name: "a trading pair's buying power that is not an array", frame: `[0,"miu",["sym","tETHUSD",{}]]`, err: json.ErrTupleNotArray},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newAccountTestExchange(t)
+			require.ErrorIsf(t, ex.wsHandleMarginInfo(t.Context(), []byte(tc.frame)), tc.err, "wsHandleMarginInfo must return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, relayedPayloads(ex), "wsHandleMarginInfo should relay only margin info it can read, for %s", tc.name)
+		})
+	}
+}
+
+func TestWebsocketHandleNotification(t *testing.T) {
+	t.Parallel()
+	ex, conn := newAccountTestExchange(t)
+	answer := []byte(`[0,"n",[1575287438515,"oc-req",null,null,[1185815100],null,"SUCCESS","Submitted for cancellation; waiting for confirmation."]]`)
+	responses, err := conn.MatchReturnResponses(t.Context(), wsInputSignature(wsOrderCancelRequest, "1185815100"), 1)
+	require.NoError(t, err, "MatchReturnResponses must not error")
+	require.NoError(t, ex.wsHandleNotification(t.Context(), conn, answer), "wsHandleNotification must not error for a notification a request awaits")
+	assert.Equal(t, answer, matchedResponse(t, responses), "wsHandleNotification should pass a notification to the request it answers")
+	assert.Empty(t, relayedPayloads(ex), "wsHandleNotification should not relay a notification a request awaited")
+
+	unawaited := &Notification[json.RawMessage]{
+		Time: types.Time(time.UnixMilli(1575287438515)), Type: wsOrderCancelRequest, Data: json.RawMessage(`[1185815100]`), Status: "SUCCESS",
+		Text: "Submitted for cancellation; waiting for confirmation.",
+	}
+	require.NoError(t, ex.wsHandleNotification(t.Context(), conn, answer), "wsHandleNotification must not error for a notification no request awaits")
+	assert.Equal(t, []any{unawaited}, relayedPayloads(ex), "wsHandleNotification should relay the notification of a request another client sent")
+	require.NoError(t, ex.wsHandleNotification(t.Context(), conn, []byte(`[0,"n",[1575287438515,"uca",null,null,["price:tBTCUSD:7600","price"],null,"SUCCESS","alert"]]`)), "wsHandleNotification must not error for a price alert")
+	assert.Equal(t, []any{&Notification[json.RawMessage]{
+		Time: types.Time(time.UnixMilli(1575287438515)), Type: "uca", Data: json.RawMessage(`["price:tBTCUSD:7600","price"]`), Status: "SUCCESS", Text: "alert",
+	}}, relayedPayloads(ex), "wsHandleNotification should relay a notification answering no request")
+	assert.ErrorIs(t, ex.wsHandleNotification(t.Context(), conn, []byte(`[0,"n",{}]`)), json.ErrTupleNotArray, "wsHandleNotification should refuse a notification that is not an array")
+	errFull := fillRelay(t, ex)
+	assert.ErrorIs(t, ex.wsHandleNotification(t.Context(), conn, answer), errFull, "wsHandleNotification should report a notification it cannot relay")
 }
 
 func TestWebsocketDerivativesWallet(t *testing.T) { //nolint:tparallel // the test has its own exchange, which its cases share in order
@@ -395,18 +629,6 @@ func TestWebsocketDerivativesWallet(t *testing.T) { //nolint:tparallel // the te
 	_, err := ex.Accounts.GetBalance("", creds, asset.Margin, testDerivativePair.Quote)
 	assert.ErrorIs(t, err, accounts.ErrNoBalances, "the derivatives' collateral should not be stored as a margin balance")
 	assert.Equal(t, []string{`[0,"calc",null,[["wallet_margin_BTCF0"]]]`}, conn.messages(), "Bitfinex should be asked to calculate the collateral's available balance")
-}
-
-func TestBalanceInfoUnmarshalJSON(t *testing.T) {
-	t.Parallel()
-	testTupleDecode(t, "every position", `[4131.85,4130.5]`, BalanceInfo{AssetsUnderManagement: 4131.85, NetAssetsUnderManagement: 4130.5})
-	testTupleRefusesObject[BalanceInfo](t)
-	t.Run("an object over balance info", func(t *testing.T) {
-		t.Parallel()
-		var got BalanceInfo
-		require.NoError(t, got.UnmarshalJSON([]byte(`[4131.85,4130.5]`)), "UnmarshalJSON must not error")
-		assert.ErrorIs(t, got.UnmarshalJSON([]byte(`{}`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse an object over balance info it decoded")
-	})
 }
 
 func TestWebsocketHandleOrder(t *testing.T) { //nolint:tparallel // the test has its own exchange, which its cases share in order
@@ -462,11 +684,35 @@ func TestWebsocketHandleOrders(t *testing.T) {
 	require.NoError(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[]]`)), "wsHandleOrders must not error for an empty snapshot")
 	assert.Empty(t, relayedPayloads(ex), "wsHandleOrders should relay nothing for a snapshot holding no order it can relay")
 	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",{}]`)), json.ErrTupleElementType, "wsHandleOrders should refuse a snapshot that is not an array")
-	fillRelay(t, ex)
-	assert.ErrorContains(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`]]`)), "channel buffer is full", "wsHandleOrders should report orders it cannot relay")
+
+	t.Run("orders it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`]]`)), errFull, "wsHandleOrders should report orders it cannot relay")
+	})
+	t.Run("orders around those it cannot read", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		const otherID = "1185815099"
+		err := ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`,`+novel+`,[2,null,null,"tETHUSD",null,null,0,0,"LIMIT"],`+strings.Replace(open, exp[0].OrderID, otherID, 1)+`]]`))
+		assert.ErrorIs(t, err, errUnknownOrderType, "wsHandleOrders should report an order of an unknown type")
+		assert.ErrorIs(t, err, errOrderSideUnresolved, "wsHandleOrders should report an order without a side too")
+		orders := slices.Repeat(exp, 2)
+		orders[0].Exchange, orders[1].Exchange, orders[1].OrderID = ex.Name, ex.Name, otherID
+		assert.Equal(t, []any{orders}, relayedPayloads(ex), "wsHandleOrders should relay the orders around those it cannot read")
+	})
+	t.Run("an order it cannot read beside one it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		err := ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`,`+open+`]]`))
+		assert.ErrorIs(t, err, errFull, "wsHandleOrders should report the order it cannot relay")
+		assert.ErrorIs(t, err, errUnknownOrderType, "wsHandleOrders should report the order it cannot read")
+	})
 }
 
-func TestWebsocketHandleAccountTrade(t *testing.T) { //nolint:tparallel // the test has its own exchange, which its cases share in order
+func TestWebsocketHandleAccountTrade(t *testing.T) {
 	t.Parallel()
 	ex, _ := newAccountTestExchange(t)
 	ethUST := currency.NewPair(currency.ETH, currency.UST)
@@ -488,12 +734,13 @@ func TestWebsocketHandleAccountTrade(t *testing.T) { //nolint:tparallel // the t
 		OrderID: "34938060782", ClientOrderID: "1714466193700", TradeID: "402088407", Price: 153.57, Amount: 0.2,
 	}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade's execution update, and the trade as a fill")
 	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088408,"tETHUST",1574963975602,34938060782,0.1,153.57,"EXCHANGE MARKET",0,1,-0.03,"USD",0]]`)), "wsHandleAccountTrade must not error for a trade without a client order ID")
-	relayed := relayedPayloads(ex)
-	require.Len(t, relayed, 2, "wsHandleAccountTrade must relay the trade and its fill")
-	assert.Equal(t, []fill.Data{{
+	assert.Equal(t, []any{&AccountTradeResponse{
+		ID: 402088408, Symbol: "tETHUST", ExecutedAt: executed.ExecutedAt, OrderID: 34938060782, ExecutedAmount: 0.1, ExecutedPrice: 153.57,
+		OrderType: ExchangeOrderTypePrefix + OrderTypeMarket, Maker: 1, Fee: -0.03, FeeCurrency: currency.USD,
+	}, []fill.Data{{
 		ID: "402088408", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.Spot, CurrencyPair: ethUST, Side: order.Buy,
 		OrderID: "34938060782", TradeID: "402088408", Price: 153.57, Amount: 0.1,
-	}}, relayed[1], "wsHandleAccountTrade should relay a spot buy's fill, without a client order ID")
+	}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a spot buy and its fill, without a client order ID")
 
 	// Serial, as wsHandleAccountTrade is called on ex again after these cases
 	for _, tc := range []struct {
@@ -512,8 +759,30 @@ func TestWebsocketHandleAccountTrade(t *testing.T) { //nolint:tparallel // the t
 	ex.Features.Enabled.FillsFeed = false
 	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)), "wsHandleAccountTrade must not error with the fills feed off")
 	assert.Equal(t, []any{&updated}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade's execution update alone with the fills feed off")
-	fillRelay(t, ex)
-	assert.ErrorContains(t, ex.wsHandleAccountTrade(t.Context(), eventType, executedFrame), "channel buffer is full", "wsHandleAccountTrade should report a trade it cannot relay")
+	errFull := fillRelay(t, ex)
+	assert.ErrorIs(t, ex.wsHandleAccountTrade(t.Context(), eventType, executedFrame), errFull, "wsHandleAccountTrade should report a trade it cannot relay")
+
+	t.Run("a derivative trade", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088409,"tBTCF0:USTF0",1574963975602,34938060783,0.1,8000,"MARKET",0,1,-0.03,"USTF0",0]]`)), "wsHandleAccountTrade must not error for a derivative trade")
+		assert.Equal(t, []any{&AccountTradeResponse{
+			ID: 402088409, Symbol: "tBTCF0:USTF0", ExecutedAt: executed.ExecutedAt, OrderID: 34938060783, ExecutedAmount: 0.1, ExecutedPrice: 8000,
+			OrderType: OrderTypeMarket, Maker: 1, Fee: -0.03, FeeCurrency: testDerivativePair.Quote,
+		}, []fill.Data{{
+			ID: "402088409", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.USDTMarginedFutures, CurrencyPair: testDerivativePair, Side: order.Buy,
+			OrderID: "34938060783", TradeID: "402088409", Price: 8000, Amount: 0.1,
+		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a derivative trade, and its fill under the trade's asset")
+	})
+	t.Run("a fill it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		full := stream.NewRelay(1)
+		require.NoError(t, full.Send(t.Context(), "full"), "the fills' relay must fill")
+		ex.Websocket.Fills.Setup(true, full)
+		assert.ErrorContains(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)), "[]fill.Data", "wsHandleAccountTrade should report a fill it cannot relay")
+		assert.Equal(t, []any{&updated}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade before its fill")
+	})
 }
 
 // assertWalletBalances checks the balances stored for wallets, each under the asset its balance funds
@@ -530,29 +799,36 @@ func assertWalletBalances(t *testing.T, ex *Exchange, exp map[asset.Item]map[cur
 	}
 }
 
-// relayedSubAccountAssets returns the assets of the sub accounts relayed once, which must be all that was relayed
-func relayedSubAccountAssets(t *testing.T, ex *Exchange) []asset.Item {
+// relayedWalletBalances returns the balances of the wallets relayed once, which must be all that was relayed, each asset's
+// under one sub account
+func relayedWalletBalances(t *testing.T, ex *Exchange) map[asset.Item]map[currency.Code][3]float64 {
 	t.Helper()
 	relayed := relayedPayloads(ex)
 	require.Len(t, relayed, 1, "the wallets must be relayed once")
 	subAccts, ok := relayed[0].(accounts.SubAccounts)
 	require.True(t, ok, "the wallets must be relayed as sub accounts")
-	assets := make([]asset.Item, len(subAccts))
-	for i := range subAccts {
-		assets[i] = subAccts[i].AssetType
+	balances := make(map[asset.Item]map[currency.Code][3]float64, len(subAccts))
+	for _, s := range subAccts {
+		require.NotContainsf(t, balances, s.AssetType, "the %s wallets must be relayed under one sub account", s.AssetType)
+		assert.Emptyf(t, s.ID, "the %s wallets should be relayed under a sub account without an ID", s.AssetType)
+		balances[s.AssetType] = make(map[currency.Code][3]float64, len(s.Balances))
+		for c, b := range s.Balances {
+			balances[s.AssetType][c] = [3]float64{b.Total, b.Free, b.Hold}
+		}
 	}
-	return assets
+	return balances
 }
 
 func TestWebsocketHandleWallets(t *testing.T) {
 	t.Parallel()
 	ex, conn := newAccountTestExchange(t)
 	require.NoError(t, ex.wsHandleWallets(t.Context(), conn, []byte(`[0,"ws",[["exchange","BTC",1.5,0,1.25,null,null],["funding","USD",820,0,null,null,null]]]`)), "wsHandleWallets must not error")
-	assert.ElementsMatch(t, []asset.Item{asset.Spot, asset.MarginFunding}, relayedSubAccountAssets(t, ex), "wsHandleWallets should relay each wallet under the asset its balance funds")
-	assertWalletBalances(t, ex, map[asset.Item]map[currency.Code][3]float64{
+	exp := map[asset.Item]map[currency.Code][3]float64{
 		asset.Spot:          {currency.BTC: {1.5, 1.25, 0.25}},
 		asset.MarginFunding: {currency.USD: {820, 0, 820}},
-	})
+	}
+	assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsHandleWallets should relay each wallet under the asset its balance funds")
+	assertWalletBalances(t, ex, exp)
 	assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsHandleWallets should ask Bitfinex to calculate an available balance it has yet to")
 	assert.ErrorIs(t, ex.wsHandleWallets(t.Context(), conn, []byte(`[0,"ws",{}]`)), json.ErrTupleElementType, "wsHandleWallets should refuse a snapshot that is not an array")
 }
@@ -561,110 +837,11 @@ func TestWebsocketHandleWalletUpdate(t *testing.T) {
 	t.Parallel()
 	ex, conn := newAccountTestExchange(t)
 	require.NoError(t, ex.wsHandleWalletUpdate(t.Context(), conn, []byte(`[0,"wu",["margin","UST",100,0,80,null,null]]`)), "wsHandleWalletUpdate must not error")
-	assert.Equal(t, []asset.Item{asset.Margin}, relayedSubAccountAssets(t, ex), "wsHandleWalletUpdate should relay the wallet under the asset its balance funds")
-	assertWalletBalances(t, ex, map[asset.Item]map[currency.Code][3]float64{asset.Margin: {currency.UST: {100, 80, 20}}})
+	exp := map[asset.Item]map[currency.Code][3]float64{asset.Margin: {currency.UST: {100, 80, 20}}}
+	assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsHandleWalletUpdate should relay the wallet under the asset its balance funds")
+	assertWalletBalances(t, ex, exp)
 	assert.Empty(t, conn.messages(), "wsHandleWalletUpdate should not ask for an available balance Bitfinex has sent")
 	assert.ErrorIs(t, ex.wsHandleWalletUpdate(t.Context(), conn, []byte(`[0,"wu",{}]`)), json.ErrTupleNotArray, "wsHandleWalletUpdate should refuse an update that is not an array")
-}
-
-func TestWebsocketWalletSnapshotReplacesWallets(t *testing.T) { //nolint:tparallel // the test has its own exchange, which its cases share in order
-	t.Parallel()
-	ex, conn := newAccountTestExchange(t)
-	creds := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
-	collateral := testDerivativePair.Quote
-	handle := func(frame string) error {
-		t.Helper()
-		return ex.wsHandleData(t.Context(), conn, []byte(frame))
-	}
-	assertRemoved := func(msg string, balances map[asset.Item]currency.Code) {
-		t.Helper()
-		for a, c := range balances {
-			_, err := ex.Accounts.GetBalance("", creds, a, c)
-			assert.ErrorIsf(t, err, accounts.ErrNoBalances, "%s should remove the %s %s balance", msg, a, c)
-		}
-	}
-	require.NoError(t, handle(`[0,"ws",[["exchange","BTC",1.5,0,1.25,null,null],["margin","UST",100,0,80,null,null],`+
-		`["funding","USD",820,0,820,null,null],["margin","USTF0",500,0,300,null,null],["margin","BTCF0",0.01,0,0.01,null,null]]]`), "a wallet snapshot must be handled")
-	require.NoError(t, handle(`[0,"wu",["exchange","ETH",2,0,2,null,null]]`), "a wallet update must be handled")
-	require.NoError(t, handle(`[0,"wu",["exchange","XRP",0,0,0,null,null]]`), "a wallet update must be handled")
-	assertWalletBalances(t, ex, map[asset.Item]map[currency.Code][3]float64{
-		asset.Spot: {currency.BTC: {1.5, 1.25, 0.25}, currency.ETH: {2, 2, 0}, currency.XRP: {0, 0, 0}},
-	})
-	relayedPayloads(ex)
-	conn.messages()
-
-	// A later snapshot, such as a reconnected account connection's, lists every wallet the account still has, an emptied
-	// one with a zero balance, whose available balance Bitfinex may yet have to calculate
-	require.NoError(t, handle(`[0,"ws",[["exchange","ETH",2,0,2,null,null],["funding","USD",700,0,700,null,null],["margin","UST",0,0,null,null,null]]]`), "a wallet snapshot must be handled")
-	relayed := relayedPayloads(ex)
-	require.Len(t, relayed, 1, "a wallet snapshot must be relayed once")
-	subAccts, ok := relayed[0].(accounts.SubAccounts)
-	require.True(t, ok, "a wallet snapshot must be relayed as sub accounts")
-	balances := make(map[asset.Item]map[currency.Code][3]float64)
-	for _, s := range subAccts {
-		balances[s.AssetType] = make(map[currency.Code][3]float64)
-		for c, b := range s.Balances {
-			balances[s.AssetType][c] = [3]float64{b.Total, b.Free, b.Hold}
-		}
-	}
-	listed := map[asset.Item]map[currency.Code][3]float64{
-		asset.Spot:          {currency.ETH: {2, 2, 0}},
-		asset.MarginFunding: {currency.USD: {700, 700, 0}},
-		asset.Margin:        {currency.UST: {0, 0, 0}},
-	}
-	assert.Equal(t, listed, balances, "a wallet snapshot should relay the balances of the wallets it lists")
-	assertWalletBalances(t, ex, listed)
-	assertRemoved("a wallet snapshot", map[asset.Item]currency.Code{asset.Spot: currency.BTC, asset.USDTMarginedFutures: collateral, asset.CoinMarginedFutures: testCoinMarginedPair.Quote})
-	_, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.XRP)
-	assert.ErrorIs(t, err, accounts.ErrNoBalances, "a wallet snapshot should remove the spot XRP balance")
-	assert.Equal(t, []string{`[0,"calc",null,[["wallet_margin_UST"]]]`}, conn.messages(), "a wallet snapshot should ask for the available balances Bitfinex has yet to calculate")
-
-	require.NoError(t, handle(`[0,"wu",["margin","USTF0",100,0,100,null,null]]`), "a wallet update must be handled")
-	held := map[asset.Item]map[currency.Code][3]float64{
-		asset.Spot:                {currency.ETH: {2, 2, 0}},
-		asset.MarginFunding:       {currency.USD: {700, 700, 0}},
-		asset.Margin:              {currency.UST: {0, 0, 0}},
-		asset.USDTMarginedFutures: {collateral: {100, 100, 0}},
-	}
-	assertWalletBalances(t, ex, held)
-
-	// A snapshot holding a wallet of an unknown type or without a currency, or a frame without its list of wallets, cannot
-	// show which wallets the account has, so it removes none
-	err = handle(`[0,"ws",[["novel","BTC",1,0,1,null,null],["exchange","ETH",3,0,3,null,null]]]`)
-	assert.ErrorIs(t, err, errUnknownWalletType, "a wallet snapshot should report a wallet of an unknown type")
-	held[asset.Spot][currency.ETH] = [3]float64{3, 3, 0}
-	assertWalletBalances(t, ex, held)
-	err = handle(`[0,"ws",[["exchange","",1,0,1,null,null],["exchange","ETH",4,0,4,null,null]]]`)
-	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "a wallet snapshot should report a wallet without a currency")
-	held[asset.Spot][currency.ETH] = [3]float64{4, 4, 0}
-	assertWalletBalances(t, ex, held)
-	// Serial, as the balances checked after these cases show the frames removed none
-	for _, frame := range []string{`[0,"ws",null]`, `[0,"ws"]`} {
-		t.Run(frame, func(t *testing.T) {
-			assert.ErrorIsf(t, handle(frame), errWebsocketMalformedFrame, "a wallet snapshot frame without its list of wallets should be refused: %s", frame)
-		})
-	}
-	assertWalletBalances(t, ex, held)
-
-	everyWallet := `[0,"ws",[["exchange","ETH",5,0,null,null,null],["funding","USD",700,0,700,null,null],["margin","UST",0,0,0,null,null],["margin","USTF0",100,0,100,null,null]]]`
-	disconnected, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	assert.Error(t, ex.wsHandleData(t.Context(), disconnected, []byte(everyWallet)), "a wallet snapshot should report a calc request it cannot send")
-	fillRelay(t, ex)
-	assert.ErrorContains(t, handle(everyWallet), "channel buffer is full", "a wallet snapshot should report balances it cannot relay")
-	assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_ETH"]]]`}, conn.messages(), "a wallet snapshot should ask for available balances though it cannot relay its balances")
-	held[asset.Spot][currency.ETH] = [3]float64{5, 0, 5}
-	assertWalletBalances(t, ex, held)
-	relayedPayloads(ex)
-	unusableCredentials := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "unusable")
-	assert.Error(t, ex.wsHandleData(unusableCredentials, conn, []byte(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`)), "a wallet snapshot should report balances it cannot store")
-	assert.Empty(t, relayedPayloads(ex), "a wallet snapshot should relay no balances it cannot store")
-	assertWalletBalances(t, ex, held)
-	require.NoError(t, handle(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`), "a snapshot of one wallet must be handled")
-	assert.Len(t, relayedPayloads(ex), 1, "a snapshot of one wallet should be relayed")
-
-	require.NoError(t, handle(`[0,"ws",[]]`), "an empty wallet snapshot must be handled")
-	assertRemoved("an empty wallet snapshot", map[asset.Item]currency.Code{asset.Spot: currency.ETH, asset.MarginFunding: currency.USD, asset.Margin: currency.UST, asset.USDTMarginedFutures: collateral})
 }
 
 // credentialLookupCounter counts the account store's credential lookups, which it makes once a save or update
@@ -692,16 +869,174 @@ func (failedCredentialLookup) GetCredentials(context.Context) (*accounts.Credent
 	return nil, errCredentialLookup
 }
 
-func TestWebsocketWalletSnapshotStoredInOneSave(t *testing.T) {
+func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 	t.Parallel()
-	ex, conn := newAccountTestExchange(t)
-	counter := &credentialLookupCounter{Exchange: ex}
-	ex.Accounts.Exchange = counter
-	// One save holds the account store's lock throughout, so no other save of the balances, such as a REST one, falls
-	// between the snapshot's wallets
-	require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`[0,"ws",[["exchange","BTC",1,0,1,null,null],["funding","USD",7,0,7,null,null],`+
-		`["margin","USTF0",5,0,5,null,null]]]`)), "a wallet snapshot must be handled")
-	assert.Equal(t, 1, counter.lookups, "a wallet snapshot should store every wallet in one save")
+	t.Run("a snapshot's wallets", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		available := 1.25
+		require.NoError(t, ex.wsStoreWalletSnapshot(t.Context(), conn, []WalletResponse{
+			{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1.5, AvailableBalance: &available},
+			{Type: WalletTypeExchange, Currency: currency.ETH, Balance: 2, AvailableBalance: &available},
+			{Type: WalletTypeFunding, Currency: currency.USD, Balance: 820},
+		}), "wsStoreWalletSnapshot must not error")
+		exp := map[asset.Item]map[currency.Code][3]float64{
+			asset.Spot:          {currency.BTC: {1.5, 1.25, 0.25}, currency.ETH: {2, 1.25, 0.75}},
+			asset.MarginFunding: {currency.USD: {820, 0, 820}},
+		}
+		assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsStoreWalletSnapshot should relay each wallet under the asset its balance funds")
+		assertWalletBalances(t, ex, exp)
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWalletSnapshot should ask Bitfinex to calculate an available balance it has yet to")
+		require.NoError(t, ex.wsStoreWalletSnapshot(t.Context(), conn, nil), "wsStoreWalletSnapshot must not error for an account without wallets")
+		assert.Empty(t, relayedPayloads(ex), "wsStoreWalletSnapshot should relay nothing for an account without wallets")
+		_, err := ex.Accounts.GetBalance("", &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}, asset.Spot, currency.BTC)
+		assert.ErrorIs(t, err, accounts.ErrNoBalances, "wsStoreWalletSnapshot should remove the balances of wallets a snapshot leaves out")
+	})
+
+	t.Run("wallets it cannot read", func(t *testing.T) {
+		t.Parallel()
+		available := 1.25
+		wallets := []WalletResponse{
+			{Type: "novel", Currency: currency.BTC, Balance: 1},
+			{Type: WalletTypeExchange, Balance: 1},
+			{Type: "other", Currency: currency.BTC, Balance: 1},
+			{Type: WalletTypeExchange, Currency: currency.ETH, Balance: 2, AvailableBalance: &available},
+		}
+		assertUnread := func(t *testing.T, err error) {
+			t.Helper()
+			assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWalletSnapshot should report a wallet of an unknown type")
+			for _, unknown := range []string{"novel", "other"} {
+				assert.ErrorContainsf(t, err, strconv.Quote(unknown), "wsStoreWalletSnapshot should report the wallet of type %s", unknown)
+			}
+			assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "wsStoreWalletSnapshot should report a wallet without a currency")
+		}
+		t.Run("beside one it can", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			assertUnread(t, ex.wsStoreWalletSnapshot(t.Context(), conn, wallets))
+			exp := map[asset.Item]map[currency.Code][3]float64{asset.Spot: {currency.ETH: {2, 1.25, 0.75}}}
+			assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsStoreWalletSnapshot should relay the wallet it can read, and only it")
+			assertWalletBalances(t, ex, exp)
+			assert.Empty(t, conn.messages(), "wsStoreWalletSnapshot should ask for no calculation of a wallet it cannot read")
+		})
+		t.Run("beside one it cannot relay", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			errFull := fillRelay(t, ex)
+			err := ex.wsStoreWalletSnapshot(t.Context(), conn, wallets)
+			assertUnread(t, err)
+			assert.ErrorIs(t, err, errFull, "wsStoreWalletSnapshot should report the balances it cannot relay")
+		})
+		t.Run("beside one it cannot store", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+			err := ex.wsStoreWalletSnapshot(t.Context(), conn, wallets)
+			assertUnread(t, err)
+			assert.ErrorIs(t, err, errCredentialLookup, "wsStoreWalletSnapshot should report the balances it cannot store")
+		})
+	})
+
+	t.Run("a later snapshot replacing the wallets", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		creds := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
+		collateral := testDerivativePair.Quote
+		handle := func(frame string) error {
+			t.Helper()
+			return ex.wsHandleData(t.Context(), conn, []byte(frame))
+		}
+		assertRemoved := func(msg string, balances map[asset.Item]currency.Code) {
+			t.Helper()
+			for a, c := range balances {
+				_, err := ex.Accounts.GetBalance("", creds, a, c)
+				assert.ErrorIsf(t, err, accounts.ErrNoBalances, "%s should remove the %s %s balance", msg, a, c)
+			}
+		}
+		require.NoError(t, handle(`[0,"ws",[["exchange","BTC",1.5,0,1.25,null,null],["margin","UST",100,0,80,null,null],`+
+			`["funding","USD",820,0,820,null,null],["margin","USTF0",500,0,300,null,null],["margin","BTCF0",0.01,0,0.01,null,null]]]`), "a wallet snapshot must be handled")
+		require.NoError(t, handle(`[0,"wu",["exchange","ETH",2,0,2,null,null]]`), "a wallet update must be handled")
+		require.NoError(t, handle(`[0,"wu",["exchange","XRP",0,0,0,null,null]]`), "a wallet update must be handled")
+		assertWalletBalances(t, ex, map[asset.Item]map[currency.Code][3]float64{
+			asset.Spot: {currency.BTC: {1.5, 1.25, 0.25}, currency.ETH: {2, 2, 0}, currency.XRP: {0, 0, 0}},
+		})
+		relayedPayloads(ex)
+		conn.messages()
+
+		// A later snapshot, such as a reconnected account connection's, lists every wallet the account still has, an emptied
+		// one with a zero balance, whose available balance Bitfinex may yet have to calculate
+		require.NoError(t, handle(`[0,"ws",[["exchange","ETH",2,0,2,null,null],["funding","USD",700,0,700,null,null],["margin","UST",0,0,null,null,null]]]`), "a wallet snapshot must be handled")
+		listed := map[asset.Item]map[currency.Code][3]float64{
+			asset.Spot:          {currency.ETH: {2, 2, 0}},
+			asset.MarginFunding: {currency.USD: {700, 700, 0}},
+			asset.Margin:        {currency.UST: {0, 0, 0}},
+		}
+		assert.Equal(t, listed, relayedWalletBalances(t, ex), "a wallet snapshot should relay the balances of the wallets it lists")
+		assertWalletBalances(t, ex, listed)
+		assertRemoved("a wallet snapshot", map[asset.Item]currency.Code{asset.Spot: currency.BTC, asset.USDTMarginedFutures: collateral, asset.CoinMarginedFutures: testCoinMarginedPair.Quote})
+		_, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.XRP)
+		assert.ErrorIs(t, err, accounts.ErrNoBalances, "a wallet snapshot should remove the spot XRP balance")
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_margin_UST"]]]`}, conn.messages(), "a wallet snapshot should ask for the available balances Bitfinex has yet to calculate")
+
+		require.NoError(t, handle(`[0,"wu",["margin","USTF0",100,0,100,null,null]]`), "a wallet update must be handled")
+		held := map[asset.Item]map[currency.Code][3]float64{
+			asset.Spot:                {currency.ETH: {2, 2, 0}},
+			asset.MarginFunding:       {currency.USD: {700, 700, 0}},
+			asset.Margin:              {currency.UST: {0, 0, 0}},
+			asset.USDTMarginedFutures: {collateral: {100, 100, 0}},
+		}
+		assertWalletBalances(t, ex, held)
+
+		// A snapshot holding a wallet of an unknown type or without a currency, or a frame without its list of wallets, cannot
+		// show which wallets the account has, so it removes none
+		err = handle(`[0,"ws",[["novel","BTC",1,0,1,null,null],["exchange","ETH",3,0,3,null,null]]]`)
+		assert.ErrorIs(t, err, errUnknownWalletType, "a wallet snapshot should report a wallet of an unknown type")
+		held[asset.Spot][currency.ETH] = [3]float64{3, 3, 0}
+		assertWalletBalances(t, ex, held)
+		err = handle(`[0,"ws",[["exchange","",1,0,1,null,null],["exchange","ETH",4,0,4,null,null]]]`)
+		assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "a wallet snapshot should report a wallet without a currency")
+		held[asset.Spot][currency.ETH] = [3]float64{4, 4, 0}
+		assertWalletBalances(t, ex, held)
+		// Serial, as the balances checked after these cases show the frames removed none
+		for _, frame := range []string{`[0,"ws",null]`, `[0,"ws"]`} {
+			t.Run(frame, func(t *testing.T) {
+				assert.ErrorIsf(t, handle(frame), errWebsocketMalformedFrame, "a wallet snapshot frame without its list of wallets should be refused: %s", frame)
+			})
+		}
+		assertWalletBalances(t, ex, held)
+
+		everyWallet := `[0,"ws",[["exchange","ETH",5,0,null,null,null],["funding","USD",700,0,700,null,null],["margin","UST",0,0,0,null,null],["margin","USTF0",100,0,100,null,null]]]`
+		disconnected, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		assert.Error(t, ex.wsHandleData(t.Context(), disconnected, []byte(everyWallet)), "a wallet snapshot should report a calc request it cannot send")
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, handle(everyWallet), errFull, "a wallet snapshot should report balances it cannot relay")
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_ETH"]]]`}, conn.messages(), "a wallet snapshot should ask for available balances though it cannot relay its balances")
+		held[asset.Spot][currency.ETH] = [3]float64{5, 0, 5}
+		assertWalletBalances(t, ex, held)
+		relayedPayloads(ex)
+		unusableCredentials := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "unusable")
+		assert.ErrorIs(t, ex.wsHandleData(unusableCredentials, conn, []byte(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`)), common.ErrTypeAssertFailure, "a wallet snapshot should report balances it cannot store")
+		assert.Empty(t, relayedPayloads(ex), "a wallet snapshot should relay no balances it cannot store")
+		assertWalletBalances(t, ex, held)
+		require.NoError(t, handle(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`), "a snapshot of one wallet must be handled")
+		assert.Len(t, relayedPayloads(ex), 1, "a snapshot of one wallet should be relayed")
+
+		require.NoError(t, handle(`[0,"ws",[]]`), "an empty wallet snapshot must be handled")
+		assertRemoved("an empty wallet snapshot", map[asset.Item]currency.Code{asset.Spot: currency.ETH, asset.MarginFunding: currency.USD, asset.Margin: currency.UST, asset.USDTMarginedFutures: collateral})
+	})
+
+	t.Run("every wallet stored in one save", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		counter := &credentialLookupCounter{Exchange: ex}
+		ex.Accounts.Exchange = counter
+		// One save holds the account store's lock throughout, so no other save of the balances, such as a REST one, falls
+		// between the snapshot's wallets
+		require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`[0,"ws",[["exchange","BTC",1,0,1,null,null],["funding","USD",7,0,7,null,null],`+
+			`["margin","USTF0",5,0,5,null,null]]]`)), "a wallet snapshot must be handled")
+		assert.Equal(t, 1, counter.lookups, "a wallet snapshot should store every wallet in one save")
+	})
 }
 
 func TestWebsocketStoreWallets(t *testing.T) {
@@ -712,42 +1047,55 @@ func TestWebsocketStoreWallets(t *testing.T) {
 		{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1, AvailableBalance: &available},
 		{Type: "novel", Currency: currency.ETH, Balance: 1},
 		{Type: WalletTypeExchange, Currency: currency.EMPTYCODE, Balance: 1, AvailableBalance: &available},
+		{Type: "other", Currency: currency.BTC, Balance: 1},
 		{Type: WalletTypeMargin, Currency: currency.UST, Balance: 2},
+		{Type: WalletTypeFunding, Currency: currency.USD, Balance: 3},
+		{Type: WalletTypeExchange, Currency: currency.ETH, Balance: 4, AvailableBalance: &available},
 	})
 	assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWallets should report a wallet of an unknown type")
-	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "wsStoreWallets should report a balance it cannot store")
-	assert.ElementsMatch(t, []asset.Item{asset.Spot, asset.Margin}, relayedSubAccountAssets(t, ex), "wsStoreWallets should relay the wallets it stored")
-	assertWalletBalances(t, ex, map[asset.Item]map[currency.Code][3]float64{
-		asset.Spot:   {currency.BTC: {1, 0.25, 0.75}},
-		asset.Margin: {currency.UST: {2, 0, 2}},
-	})
-	assert.Equal(t, []string{`[0,"calc",null,[["wallet_margin_UST"]]]`}, conn.messages(), "wsStoreWallets should ask Bitfinex to calculate an available balance it has yet to")
-	fillRelay(t, ex)
-	err = ex.wsStoreWallets(t.Context(), conn, []WalletResponse{{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1, AvailableBalance: &available}})
-	assert.ErrorContains(t, err, "channel buffer is full", "wsStoreWallets should report balances it cannot relay")
-}
-
-func TestWebsocketNotificationSignature(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		notification string
-		exp          string
-	}{
-		{name: "a new order by its client order ID", notification: `[1575287438515,"on-req",null,null,[1185815098,null,1575287436979,"tETHUSD"],null,"SUCCESS",""]`, exp: "on-req:1575287436979"},
-		{name: "an order update by its ID", notification: `[1575287438515,"ou-req",null,null,[1185815100,null,1575289350475],null,"SUCCESS",""]`, exp: "ou-req:1185815100"},
-		{name: "an order cancellation by its ID", notification: `[1575287438515,"oc-req",null,null,[1185815100],null,"SUCCESS",""]`, exp: "oc-req:1185815100"},
-		{name: "a funding offer cancellation by its ID", notification: `[1575287438515,"foc-req",null,null,[41238934,"fUST"],null,"SUCCESS",""]`, exp: "foc-req:41238934"},
-		{name: "a new funding offer by its type", notification: `[1575287438515,"fon-req",null,null,[41238934],null,"SUCCESS",""]`, exp: wsFundingOfferNewRequest},
-		{name: "a multiple order cancellation by its type", notification: `[1575287438515,"oc_multi-req",null,null,[],null,"SUCCESS",""]`, exp: wsOrderCancelMultiRequest},
-		{name: "a failed new order without a client order ID", notification: `[1575287438515,"on-req",null,null,[null,null,null],null,"ERROR",""]`, exp: ""},
-		{name: "a price alert answering no request", notification: `[1575287438515,"uca",null,null,["k","price"],null,"SUCCESS",""]`, exp: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var n Notification[json.RawMessage]
-			require.NoErrorf(t, n.UnmarshalJSON([]byte(tc.notification)), "UnmarshalJSON must not error for %s", tc.notification)
-			assert.Equalf(t, tc.exp, wsNotificationSignature(&n), "wsNotificationSignature should match %s with its request", tc.notification)
-		})
+	for _, unknown := range []string{"novel", "other"} {
+		assert.ErrorContainsf(t, err, strconv.Quote(unknown), "wsStoreWallets should report the wallet of type %s", unknown)
 	}
+	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "wsStoreWallets should report a balance it cannot store")
+	exp := map[asset.Item]map[currency.Code][3]float64{
+		asset.Spot:          {currency.BTC: {1, 0.25, 0.75}, currency.ETH: {4, 0.25, 3.75}},
+		asset.Margin:        {currency.UST: {2, 0, 2}},
+		asset.MarginFunding: {currency.USD: {3, 0, 3}},
+	}
+	assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsStoreWallets should relay the balances it stored, each under the asset it funds")
+	assertWalletBalances(t, ex, exp)
+	assert.Equal(t, []string{`[0,"calc",null,[["wallet_margin_UST"],["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWallets should ask Bitfinex to calculate the available balances it has yet to")
+
+	bitcoin := WalletResponse{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1, AvailableBalance: &available}
+	novel := WalletResponse{Type: "novel", Currency: currency.ETH, Balance: 1}
+	t.Run("a balance it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, ex.wsStoreWallets(t.Context(), conn, []WalletResponse{bitcoin}), errFull, "wsStoreWallets should report a balance it cannot relay")
+	})
+	t.Run("a wallet of an unknown type beside one it cannot relay", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		err := ex.wsStoreWallets(t.Context(), conn, []WalletResponse{novel, bitcoin})
+		assert.ErrorIs(t, err, errFull, "wsStoreWallets should report the balance it cannot relay")
+		assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWallets should report the wallet of an unknown type")
+	})
+	t.Run("no wallet it can store", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		assert.ErrorIs(t, ex.wsStoreWallets(t.Context(), conn, []WalletResponse{novel}), errUnknownWalletType, "wsStoreWallets should report the wallet of an unknown type")
+		assert.Empty(t, relayedPayloads(ex), "wsStoreWallets should relay nothing without a balance it stored")
+	})
+	t.Run("a calculation it cannot ask for", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		errUnsent := errors.New("message not sent")
+		unsendable := &unsendableConnection{scriptedConnection: &scriptedConnection{Connection: conn}, errs: []error{errUnsent}}
+		err := ex.wsStoreWallets(t.Context(), unsendable, []WalletResponse{novel, {Type: WalletTypeFunding, Currency: currency.USD, Balance: 820}})
+		assert.ErrorIs(t, err, errUnsent, "wsStoreWallets should report a calculation it cannot ask Bitfinex for")
+		assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWallets should report the wallet of an unknown type too")
+		assert.Equal(t, map[asset.Item]map[currency.Code][3]float64{asset.MarginFunding: {currency.USD: {820, 0, 820}}}, relayedWalletBalances(t, ex), "wsStoreWallets should relay a balance whose calculation it cannot ask for")
+	})
 }
