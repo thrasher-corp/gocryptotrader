@@ -53,7 +53,7 @@ var dataHistoryCommands = &cli.Command{
 			Description: "results may be large",
 			Action:      getDataHistoryJob,
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 		},
 		{
@@ -61,7 +61,7 @@ var dataHistoryCommands = &cli.Command{
 			Usage:  "returns a job with human readable summary of its status",
 			Action: getDataHistoryJobSummary,
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 		},
 		dataHistoryJobCommands,
@@ -93,7 +93,7 @@ var dataHistoryCommands = &cli.Command{
 			Name:  "removeprerequisite",
 			Usage: "removes a prerequisite job from the job referenced - if the job is 'paused', it will be set as 'active'",
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 			Action: setPrerequisiteJob,
 		},
@@ -103,6 +103,7 @@ var dataHistoryCommands = &cli.Command{
 var (
 	errDataHistoryJobIdentifierRequired  = errors.New("a job ID or nickname must be set")
 	errDataHistoryJobIdentifiersConflict = errors.New("set a job ID or nickname, not both")
+	errPrerequisiteRequired              = errors.New("prerequisite required")
 )
 
 var dataHistoryJobCommands = &cli.Command{
@@ -151,6 +152,7 @@ var dataHistoryJobCommands = &cli.Command{
 
 var (
 	guidExample       = "deadbeef-dead-beef-dead-beef13371337"
+	nicknameExample   = "binance-spot-btc-usdt-2019-trades"
 	overwriteDataFlag = &cli.BoolFlag{
 		Name:  "overwrite_existing_data",
 		Usage: "will process and overwrite data if matching data exists at an interval period. if false, will not process or save data",
@@ -181,13 +183,19 @@ var (
 	}
 	nicknameFlag = &cli.StringFlag{
 		Name:  "nickname",
-		Usage: "binance-spot-btc-usdt-2019-trades",
+		Usage: nicknameExample,
+	}
+	requiredNicknameFlag = &cli.StringFlag{
+		Name:     "nickname",
+		Usage:    nicknameExample,
+		Required: true,
 	}
 	prerequisiteJobSubCommands = []cli.Flag{
-		nicknameFlag,
+		requiredNicknameFlag,
 		&cli.StringFlag{
-			Name:  prerequisiteJobNicknameFlagName,
-			Usage: prerequisiteJobNicknameUsage,
+			Name:     prerequisiteJobNicknameFlagName,
+			Usage:    prerequisiteJobNicknameUsage,
+			Required: true,
 		},
 	}
 	specificJobSubCommands = []cli.Flag{
@@ -203,7 +211,7 @@ var (
 		Required: true,
 	}
 	baseJobSubCommands = []cli.Flag{
-		nicknameFlag,
+		requiredNicknameFlag,
 		requiredExchangeFlag,
 		requiredAssetFlag,
 		requiredPairFlag,
@@ -277,8 +285,9 @@ var (
 	secondaryValidationJobSubCommands = []cli.Flag{
 		jobIntervalFlag,
 		&cli.StringFlag{
-			Name:  "secondary_exchange",
-			Usage: "the exchange to compare candles data to",
+			Name:     "secondary_exchange",
+			Usage:    "the exchange to compare candles data to",
+			Required: true,
 		},
 		requestSize50Flag,
 		comparisonDecimalPlacesFlag,
@@ -516,10 +525,6 @@ func setDataHistoryJobStatus(c *cli.Context) error {
 }
 
 func getDataHistoryJobSummary(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -539,14 +544,10 @@ func getDataHistoryJobSummary(c *cli.Context) error {
 }
 
 func setPrerequisiteJob(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	prerequisite := c.String(prerequisiteJobNicknameFlagName)
 
 	if c.Command.Name == "updateprerequisite" && prerequisite == "" {
-		return errors.New("prerequisite required")
+		return errPrerequisiteRequired
 	}
 
 	conn, cancel, err := setupClient(c)

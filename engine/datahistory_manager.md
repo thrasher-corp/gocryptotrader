@@ -71,7 +71,7 @@ A breakdown of each type is under the Add Jobs command list below
 
 ### How do I add a job?
 
-+ First ensure that the data history monitor is enabled, you can do this via the config (see table `dataHistoryManager` under Config parameters below), via run time parameter (see table Application run time parameters below) or via the RPC command `enablesubsystem --subsystemname="data_history_manager"`
++ First ensure that the data history monitor is enabled, you can do this via the config (see table `dataHistoryManager` under Config parameters below), via run time parameter (see table Application run time parameters below) or via the RPC command `enablesubsystem --subsystem="data_history_manager"`
 + The simplest way of adding a new data history job is via the GCTCLI under `/cmd/gctcli`.
   + Modify the following example command to your needs: `.\gctcli.exe datahistory addjob savecandles --nickname=binance-spot-bnb-btc-1h-candles --exchange=binance --asset=spot --pair=BNB-BTC --interval=3600 --start_date="2020-06-02 12:00:00" --end_date="2020-12-02 12:00:00" --request_size_limit=10 --max_retry_attempts=3 --batch_size=3`
 
@@ -94,7 +94,7 @@ A breakdown of each type is under the Add Jobs command list below
 
 ## Job queuing and prerequisite jobs
 
-You can add jobs which will be paused by default by using the `prerequisite` subcommand containing the associated job nickname. The prerequisite job will be checked to ensure it exists and has not yet completed and add the relationship.
+You can add jobs which will be paused by default by using the `--prerequisite_job_nickname` flag containing the associated job nickname. The prerequisite job will be checked to ensure it exists and has not yet completed and add the relationship.
 
 + Once you have set a prerequisite job, when the prerequisite job status is set to `complete`, the data history manager will search for any jobs which are pending its completion and update their status to `active`.
 + If the prerequisite job is deleted or fails, the upcoming job will _not_ be run.

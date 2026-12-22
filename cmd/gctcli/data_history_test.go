@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,11 +45,6 @@ var dataHistoryCommandTests = []commandTest{
 		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job", FullDetails: true},
 	},
 	{
-		args:   "datahistory getjobstatussummary --nickname=job",
-		method: "GetDataHistoryJobSummary",
-		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job"},
-	},
-	{
 		args:   "datahistory deletejob --id=7",
 		method: "SetDataHistoryJobStatus",
 		want:   &gctrpc.SetDataHistoryJobStatusRequest{Id: "7", Status: 3},
@@ -62,16 +58,6 @@ var dataHistoryCommandTests = []commandTest{
 		args:   "datahistory unpausejob --nickname=job",
 		method: "SetDataHistoryJobStatus",
 		want:   &gctrpc.SetDataHistoryJobStatusRequest{Nickname: "job"},
-	},
-	{
-		args:   "datahistory updateprerequisite --nickname=job --prerequisite_job_nickname=first",
-		method: "UpdateDataHistoryJobPrerequisite",
-		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job", PrerequisiteJobNickname: "first"},
-	},
-	{
-		args:   "datahistory removeprerequisite --nickname=job",
-		method: "UpdateDataHistoryJobPrerequisite",
-		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job"},
 	},
 }
 
@@ -114,6 +100,70 @@ func TestUpsertDataHistoryJob(t *testing.T) {
 	testCommands(t, upsertDataHistoryJobTests)
 }
 
+var getDataHistoryJobSummaryTests = []commandTest{
+	{
+		args:   "datahistory getjobstatussummary --nickname=job",
+		method: "GetDataHistoryJobSummary",
+		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job"},
+	},
+}
+
+func TestGetDataHistoryJobSummary(t *testing.T) {
+	testCommands(t, getDataHistoryJobSummaryTests)
+
+	t.Run("without a nickname", func(t *testing.T) {
+		err := testApp().RunContext(t.Context(), []string{"gctcli", "datahistory", "getjobstatussummary"})
+		assert.ErrorContains(t, err, `"nickname" not set`, "command should name the missing flag")
+	})
+}
+
+var setPrerequisiteJobTests = []commandTest{
+	{
+		args:   "datahistory updateprerequisite --nickname=job --prerequisite_job_nickname=first",
+		method: "UpdateDataHistoryJobPrerequisite",
+		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job", PrerequisiteJobNickname: "first"},
+	},
+	{
+		args:   "datahistory removeprerequisite --nickname=job",
+		method: "UpdateDataHistoryJobPrerequisite",
+		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job"},
+	},
+}
+
+func TestSetPrerequisiteJob(t *testing.T) {
+	testCommands(t, setPrerequisiteJobTests)
+
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		missing string
+	}{
+		{name: "update without a nickname", args: []string{"updateprerequisite", "--prerequisite_job_nickname=first"}, missing: "nickname"},
+		{name: "update without a prerequisite", args: []string{"updateprerequisite", "--nickname=job"}, missing: "prerequisite_job_nickname"},
+		{name: "remove without a nickname", args: []string{"removeprerequisite"}, missing: "nickname"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := testApp().RunContext(t.Context(), append([]string{"gctcli", "datahistory"}, tc.args...))
+			assert.ErrorContains(t, err, `"`+tc.missing+`" not set`, "command should name the missing flag")
+		})
+	}
+	t.Run("update with an empty prerequisite", func(t *testing.T) {
+		// The server removes a job's prerequisite when it is sent an empty one
+		err := testApp().RunContext(t.Context(), []string{"gctcli", "datahistory", "updateprerequisite", "--nickname=job", "--prerequisite_job_nickname="})
+		assert.ErrorIs(t, err, errPrerequisiteRequired, "command should return the expected error")
+	})
+}
+
+// testHelpWithoutFlags can't run in parallel, as app.Run writes urfave/cli's package-level help flag
+func testHelpWithoutFlags(t *testing.T, command string) {
+	t.Helper()
+	var help strings.Builder
+	app := &cli.App{Writer: &help, Commands: []*cli.Command{dataHistoryCommands}}
+	assert.NoError(t, app.Run([]string{"gctcli", "datahistory", command}), "command should not error")
+	assert.Contains(t, help.String(), "--id value", "command should show the ID flag")
+	assert.Contains(t, help.String(), "--nickname value", "command should show the nickname flag")
+}
+
 func TestGetDataHistoryJob(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -136,6 +186,8 @@ func TestGetDataHistoryJob(t *testing.T) {
 			require.ErrorIs(t, app.Run(args), tc.wantErr)
 		})
 	}
+
+	t.Run("without flags", func(t *testing.T) { testHelpWithoutFlags(t, "getajob") })
 }
 
 func TestDataHistoryJobRequest(t *testing.T) {
@@ -230,6 +282,7 @@ func TestSetDataHistoryJobStatus(t *testing.T) {
 					assert.ErrorIs(t, err, tc.wantErr, "status command should validate the selected identifier")
 				})
 			}
+			t.Run("without flags", func(t *testing.T) { testHelpWithoutFlags(t, name) })
 		})
 	}
 }

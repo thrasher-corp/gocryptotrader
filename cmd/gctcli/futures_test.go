@@ -99,6 +99,12 @@ var futuresCommandTests = []commandTest{
 		want:   &gctrpc.SetCollateralModeRequest{Exchange: "Binance", Asset: "futures", CollateralMode: "multi"},
 	},
 	{
+		name:   "futures setcollateralmode to single",
+		args:   "futures setcollateralmode --exchange=Binance --asset=futures --collateralmode=single",
+		method: "SetCollateralMode",
+		want:   &gctrpc.SetCollateralModeRequest{Exchange: "Binance", Asset: "futures", CollateralMode: "single"},
+	},
+	{
 		args:   "futures setleverage --exchange=Binance --asset=futures --pair=BTC-USD --margintype=isolated --leverage=5 --orderside=buy",
 		method: "SetLeverage",
 		want:   &gctrpc.SetLeverageRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, MarginType: "isolated", Leverage: 5, OrderSide: "buy"},

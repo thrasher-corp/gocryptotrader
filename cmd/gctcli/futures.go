@@ -190,7 +190,7 @@ var futuresCommands = &cli.Command{
 					Name:     "collateralmode",
 					Required: true,
 					Aliases:  []string{"collateral", "cm", "c"},
-					Usage:    "the collateral mode type, such as 'single', 'multi' or 'global'",
+					Usage:    "the collateral mode type, such as 'single' or 'multi'",
 				},
 			},
 		},

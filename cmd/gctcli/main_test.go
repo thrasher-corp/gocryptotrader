@@ -160,12 +160,27 @@ func testCommands(t *testing.T, tests []commandTest) {
 					checkRequest(t)
 				})
 			}
+			var printedWithoutReply string
 			t.Run("returns a rejection from the server", func(t *testing.T) {
 				server.answer(nil, errRejected)
-				_, err := runCommand(t, server.address, server.certFile, command, flags)
+				printed, err := runCommand(t, server.address, server.certFile, command, flags)
 				assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 				checkRequest(t)
+				printedWithoutReply = printed
 			})
+			if rpcMethod(tc.method).IsStreamingServer() {
+				t.Run("returns an error which follows a reply", func(t *testing.T) {
+					require.NotEmpty(t, tc.replies, "a stream's test must have replies")
+					server.answer(tc.replies[:1], errRejected)
+					printed, err := runCommand(t, server.address, server.certFile, command, flags)
+					assert.ErrorIs(t, err, errRejected, "command should return the server's error")
+					assert.Greater(t, len(printed), len(printedWithoutReply), "command should print the reply")
+					if len(tc.replies) > 1 {
+						assert.NotContains(t, printed, tc.prints[len(tc.prints)-1], "command should stop at the error")
+					}
+					checkRequest(t)
+				})
+			}
 			for i, f := range flags {
 				// --exchangestyle only changes how an order book is printed, and --status can be false but not omitted
 				if strings.Contains(f, "=") || f == "--"+exchangeStyleFlagName || f == "--status" {
@@ -313,7 +328,7 @@ func newRPCServer(t *testing.T) *rpcServer {
 	return s
 }
 
-// answer sets the reply to the requests which follow: err, replies, or the method's defaultReply if both are nil
+// answer sets the reply to the requests which follow: replies and then err, or the method's defaultReply if both are nil
 func (s *rpcServer) answer(replies []proto.Message, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -343,10 +358,7 @@ func (s *rpcServer) handle(_ any, stream grpc.ServerStream) error {
 	s.requests = append(s.requests, recordedRequest{method: string(method.Name()), message: request})
 	replies, err := s.replies, s.err
 	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if replies == nil {
+	if replies == nil && err == nil {
 		reply, err := defaultReply(method)
 		if err != nil {
 			return err
@@ -358,7 +370,7 @@ func (s *rpcServer) handle(_ any, stream grpc.ServerStream) error {
 			return err
 		}
 	}
-	return nil
+	return err
 }
 
 func rpcMethod(name string) protoreflect.MethodDescriptor {
@@ -477,8 +489,9 @@ func TestNewApp(t *testing.T) {
 		currencyStateManagementCommandTests, dataHistoryCommandTests, exchangePairManagerCommandTests, futuresCommandTests, orderbookCommandTests,
 		technicalAnalysisCommandTests, tradeCommandTests, websocketManagerCommandTests,
 		getOrdersTests, removeEventTests, withdrawalRequestByDateTests, getAuditEventTests, getHistoricCandlesTests, getHistoricCandlesExtendedTests,
-		findMissingSavedCandleIntervalsTests, getMarginRatesHistoryTests, getDataHistoryJobsBetweenTests, upsertDataHistoryJobTests, getFundingRatesTests,
-		getFuturePositionOrdersTests, getOpenInterestTests, findMissingSavedTradeIntervalsTests, getSavedTradesTests, getHistoricTradesTests, convertSavedTradesToCandlesTests,
+		findMissingSavedCandleIntervalsTests, getMarginRatesHistoryTests, getDataHistoryJobsBetweenTests, upsertDataHistoryJobTests, getDataHistoryJobSummaryTests,
+		setPrerequisiteJobTests, getFundingRatesTests, getFuturePositionOrdersTests, getOpenInterestTests, findMissingSavedTradeIntervalsTests, getSavedTradesTests,
+		getHistoricTradesTests, convertSavedTradesToCandlesTests,
 	} {
 		for i := range tests {
 			command, _ := tests[i].split()
@@ -617,6 +630,9 @@ func TestRequiredCommandFlags(t *testing.T) {
 		{name: "logger name", command: getLoggerDetailsCommand, flagName: "logger", required: true},
 		{name: "enable pairs", command: exchangePairManagerCommand.Command("enable"), flagName: "pairs", required: true},
 		{name: "set margin type required", command: futuresCommands.Command("setmargintype"), flagName: "margintype", required: true},
+		{name: "set collateral mode required", command: futuresCommands.Command("setcollateralmode"), flagName: "collateralmode", required: true},
+		{name: "audit event order optional", command: getAuditEventCommand, flagName: "order"},
+		{name: "coco comparison pair", command: technicalAnalysisCommand.Command("coco"), flagName: "comparisonpair", required: true},
 		{name: "set proxy optional", command: websocketManagerCommand.Command("setproxy"), flagName: "proxy"},
 		{name: "set URL optional", command: websocketManagerCommand.Command("seturl"), flagName: "url"},
 		{name: "bank account ID optional", command: withdrawFiatFundsCommand, flagName: "bankaccountid"},
@@ -626,6 +642,7 @@ func TestRequiredCommandFlags(t *testing.T) {
 		{name: "candle gap interval optional", command: findMissingSavedCandleIntervalsCommand, flagName: "interval"},
 		{name: "job id alternative", command: dataHistoryCommands.Command("getajob"), flagName: "id"},
 		{name: "job nickname alternative", command: dataHistoryCommands.Command("getajob"), flagName: "nickname"},
+		{name: "detailed job results nickname", command: dataHistoryCommands.Command("getjobwithdetailedresults"), flagName: "nickname", required: true},
 		{name: "logger level", command: setLoggerDetailsCommand, flagName: "level", required: true},
 	}
 	for _, tc := range tests {

@@ -58,11 +58,24 @@ func TestGetSavedTrades(t *testing.T) {
 
 var getHistoricTradesTests = []commandTest{
 	{
-		args:    "trade gethistoric --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
-		method:  "GetHistoricTrades",
-		want:    &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
-		replies: []proto.Message{&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: startDate}}}, &gctrpc.SavedTradesResponse{}},
-		prints:  []string{"from " + startDate + " to " + endDate, "Processed 1 trades"},
+		args:   "trade gethistoric --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
+		method: "GetHistoricTrades",
+		want:   &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
+		replies: []proto.Message{
+			&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: startDate}}},
+			&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: "2026-01-01 17:05:00 UTC"}, {Timestamp: "2026-01-01 17:55:00 UTC"}}},
+			&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: "2026-01-01 18:05:00 UTC"}, {Timestamp: "2026-01-01 18:30:00 UTC"}, {Timestamp: "2026-01-01 18:55:00 UTC"}}},
+			&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: endDate}}},
+			&gctrpc.SavedTradesResponse{},
+		},
+		prints: []string{
+			"from " + startDate + " to " + endDate,
+			"Processed 1 trades between " + startDate + " and " + startDate,
+			"Processed 2 trades between 2026-01-01 17:05:00 UTC and 2026-01-01 17:55:00 UTC",
+			"Processed 3 trades between 2026-01-01 18:05:00 UTC and 2026-01-01 18:55:00 UTC",
+			"Processed 1 trades between " + endDate + " and " + endDate,
+			"Trade retrieval complete!",
+		},
 	},
 }
 

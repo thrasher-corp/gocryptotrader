@@ -2026,7 +2026,7 @@ var getAuditEventCommand = &cli.Command{
 		&cli.StringFlag{
 			Name:    "order",
 			Aliases: []string{"o"},
-			Usage:   "order results by ascending/descending",
+			Usage:   "the order of the results: 'asc' for oldest first or 'desc' for newest first",
 			Value:   "asc",
 		},
 		&cli.IntFlag{

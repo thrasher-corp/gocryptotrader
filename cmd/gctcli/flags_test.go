@@ -108,6 +108,12 @@ func TestCommandFlagValues(t *testing.T) {
 			values:   map[string]any{"request_size_limit": uint64(20), "interval": uint64(60)},
 		},
 		{
+			name: "convert trades", command: dataHistoryJobCommands.Command("converttrades"),
+			args:     []string{"--request_size_limit=20"},
+			defaults: map[string]any{"request_size_limit": uint64(500)},
+			values:   map[string]any{"request_size_limit": uint64(20), "interval": uint64(60)},
+		},
+		{
 			name: "convert candles", command: dataHistoryJobCommands.Command("convertcandles"),
 			args:     []string{"--conversion_interval=300", "--overwrite_existing_data=false"},
 			defaults: map[string]any{"request_size_limit": uint64(500), "overwrite_existing_data": false},
@@ -175,7 +181,10 @@ func TestCommandFlagValues(t *testing.T) {
 				baseArgs = append(baseArgs, "--conversion_interval=300")
 			}
 			if tc.command == dataHistoryJobCommands.Command(tc.command.Name) {
-				baseArgs = append(baseArgs, "--interval=60")
+				baseArgs = append(baseArgs, "--nickname=job", "--interval=60")
+			}
+			if tc.command.Name == "secondaryvalidatecandles" {
+				baseArgs = append(baseArgs, "--secondary_exchange=OKX")
 			}
 
 			var contexts []*cli.Context
@@ -278,15 +287,37 @@ func TestCommandFlagUsage(t *testing.T) {
 		assert.NotZero(t, dates, "commands should have date flags")
 	})
 
-	for name, want := range map[string]string{
-		"datahistory addjob savetrades":   "--interval value\tthe interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min) (default: 0)",
-		"findmissingsavedcandleintervals": "--interval value, -i value\tthe interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d) (default: 86400)",
+	for _, tc := range []struct{ command, flagName, want string }{
+		{
+			command: "datahistory addjob savetrades", flagName: intervalFlagName,
+			want: "--interval value\tthe interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min) (default: 0)",
+		},
+		{
+			command: "findmissingsavedcandleintervals", flagName: intervalFlagName,
+			want: "--interval value, -i value\tthe interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d) (default: 86400)",
+		},
+		{
+			command: "datahistory removeprerequisite", flagName: "nickname",
+			want: "--nickname value\tbinance-spot-btc-usdt-2019-trades",
+		},
+		{
+			command: "futures setcollateralmode", flagName: "collateralmode",
+			want: "--collateralmode value, --collateral value, --cm value, -c value\tthe collateral mode type, such as 'single' or 'multi'",
+		},
+		{
+			command: "getauditevent", flagName: "order",
+			want: "--order value, -o value\tthe order of the results: 'asc' for oldest first or 'desc' for newest first (default: \"asc\")",
+		},
+		{
+			command: "technicalanalysis coco", flagName: "comparisonasset",
+			want: "--comparisonasset value, --ca value, --casset value, --oa value, --otherasset value\tthe other asset - if not supplied will default to initial asset",
+		},
 	} {
-		t.Run(name+" interval", func(t *testing.T) {
+		t.Run(tc.command+" "+tc.flagName, func(t *testing.T) {
 			t.Parallel()
-			command := commands[name]
+			command := commands[tc.command]
 			require.NotNil(t, command, "leafCommands must return the command")
-			assert.Equal(t, want, flagHelp(command)[intervalFlagName], "help should say which intervals the server accepts")
+			assert.Equal(t, tc.want, flagHelp(command)[tc.flagName], "help should describe the flag")
 		})
 	}
 

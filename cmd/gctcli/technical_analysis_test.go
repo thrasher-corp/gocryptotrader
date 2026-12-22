@@ -37,6 +37,15 @@ var technicalAnalysisCommandTests = []commandTest{
 	analysisTest("coco", " --period=7 --comparisonexchange=OKX --comparisonpair=ETH-USDT --comparisonasset=margin", &gctrpc.GetTechnicalAnalysisRequest{
 		Period: 7, OtherExchange: "OKX", OtherPair: &gctrpc.CurrencyPair{Base: "ETH", Quote: "USDT"}, OtherAssetType: "margin",
 	}),
+	{
+		name:   "technicalanalysis coco without a comparison exchange or asset",
+		args:   "technicalanalysis coco --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --comparisonpair=ETH-USDT",
+		method: "GetTechnicalAnalysis",
+		want: &gctrpc.GetTechnicalAnalysisRequest{
+			Exchange: "Binance", AssetType: "spot", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, OtherPair: &gctrpc.CurrencyPair{Base: "ETH", Quote: "USDT"},
+			AlgorithmType: "COCO", Interval: int64(24 * time.Hour), Start: timestamppb.New(startTime), End: timestamppb.New(endTime), Period: 9,
+		},
+	},
 }
 
 func TestTechnicalAnalysisCommand(t *testing.T) {

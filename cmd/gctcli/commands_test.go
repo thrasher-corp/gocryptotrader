@@ -79,6 +79,12 @@ var getAuditEventTests = []commandTest{
 		method: "GetAuditEvent",
 		want:   &gctrpc.GetAuditEventRequest{StartDate: startDate, EndDate: endDate, OrderBy: "desc", Limit: 8},
 	},
+	{
+		name:   "getauditevent with the default order and limit",
+		args:   "getauditevent" + dateFlags,
+		method: "GetAuditEvent",
+		want:   &gctrpc.GetAuditEventRequest{StartDate: startDate, EndDate: endDate, OrderBy: "asc", Limit: 100},
+	},
 }
 
 func TestGetAuditEvent(t *testing.T) {
@@ -303,8 +309,11 @@ var accountCommandTests = []commandTest{
 		method:  "GetAccountBalancesStream",
 		want:    &gctrpc.GetAccountBalancesRequest{Exchange: "Binance", AssetType: "spot"},
 		wantErr: io.EOF,
-		replies: []proto.Message{&gctrpc.GetAccountBalancesResponse{Accounts: []*gctrpc.Account{{Id: "main"}}}},
-		prints:  []string{"Binance", `id:"main"`},
+		replies: []proto.Message{
+			&gctrpc.GetAccountBalancesResponse{Accounts: []*gctrpc.Account{{Id: "main"}}},
+			&gctrpc.GetAccountBalancesResponse{Accounts: []*gctrpc.Account{{Id: "sub"}}},
+		},
+		prints: []string{"Binance", `id:"main"`, "Binance", `id:"sub"`},
 	},
 	{
 		args:   "updateaccountbalances --exchange=Binance --asset=spot",

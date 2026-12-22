@@ -81,7 +81,7 @@ var (
 		},
 		&cli.StringFlag{
 			Name:    "comparisonasset",
-			Usage:   "the other asset - if not supplied will default to initial exchange",
+			Usage:   "the other asset - if not supplied will default to initial asset",
 			Aliases: []string{"ca", "casset", "oa", "otherasset"},
 		},
 	}

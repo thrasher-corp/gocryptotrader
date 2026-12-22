@@ -228,9 +228,9 @@ var orderbookCommandTests = []commandTest{
 		args:    "orderbook getexchangeorderbookstream --exchange=Binance",
 		method:  "GetExchangeOrderbookStream",
 		want:    &gctrpc.GetExchangeOrderbookStreamRequest{Exchange: "Binance"},
-		replies: []proto.Message{testOrderbook, &gctrpc.OrderbookResponse{Error: "stale book"}},
+		replies: []proto.Message{testOrderbook, &gctrpc.OrderbookResponse{Error: "stale book"}, &gctrpc.OrderbookResponse{Pair: ethUSDT}, &gctrpc.OrderbookResponse{Error: "no book"}},
 		wantErr: io.EOF,
-		prints:  []string{"Binance BTC-USD", "stale book"},
+		prints:  []string{"Binance BTC-USD", "stale book", "Binance ETH-USDT", "no book"},
 	},
 	{
 		args:         "orderbook whalebomb --exchange=Binance --asset=spot --pair=BTC-USD --side=buy --price=3",
