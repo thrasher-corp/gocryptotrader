@@ -207,8 +207,16 @@ func TestNewOrder(t *testing.T) {
 func TestNewOrderTest(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.NewOrderTest(t.Context(), nil), common.ErrNilPointer, "NewOrderTest must reject a nil request")
+
+	req := &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000}
+	t.Run("returns a refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"POST /api/v3/order/test": replyError(t, -1000, "An unknown error occurred while processing the request.")})
+		assert.ErrorIs(t, ex.NewOrderTest(t.Context(), req), errAPIResponse, "NewOrderTest should return Binance.US's refusal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	assert.NoError(t, e.NewOrderTest(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000}), "NewOrderTest should not error")
+	assert.NoError(t, e.NewOrderTest(t.Context(), req), "NewOrderTest should not error")
 }
 
 func TestQueryOrder(t *testing.T) {

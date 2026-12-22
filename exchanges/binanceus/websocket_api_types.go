@@ -21,7 +21,7 @@ type WebsocketAPIResponse struct {
 
 // WebsocketAPIError is a failed WebSocket API request's error
 type WebsocketAPIError struct {
-	Code    int64  `json:"code"` // Binance.US's error codes are negative
+	Code    int64  `json:"code"` // Binance.US's error codes are usually negative
 	Message string `json:"msg"`
 	// Data holds method specific details, such as retryAfter when rate limited or the outcome of each half of a
 	// cancel-replace

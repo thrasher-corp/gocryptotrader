@@ -157,7 +157,7 @@ func (e *Exchange) sendSignedRequest(ctx context.Context, useWebsocket bool, htt
 
 // sendRequest sends a request and decodes its response into result. Binance.US reports errors as {"code":-N,"msg":"..."},
 // usually with an HTTP error status but on some endpoints with a 200, and some /sapi endpoints as a success flag of
-// false, so a body is checked for both before it is decoded
+// false, or as a positive code with an HTTP error status, so a body is checked for each before it is decoded
 func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, auth request.AuthType, result any, newItem func() (*request.Item, error)) error {
 	var raw json.RawMessage
 	err := e.SendPayload(ctx, f, func() (*request.Item, error) {
@@ -169,7 +169,7 @@ func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, aut
 		item.Result = &raw
 		return item, nil
 	}, auth)
-	if apiErr := checkErrorResponse(raw); apiErr != nil {
+	if apiErr := checkErrorResponse(raw, errors.Is(err, request.ErrBadStatus)); apiErr != nil {
 		if err != nil {
 			return fmt.Errorf("%w: %w", apiErr, err)
 		}
@@ -213,14 +213,15 @@ func checkNoData(raw json.RawMessage) error {
 	return fmt.Errorf("%w: %d bytes", errUnexpectedResponseData, len(raw))
 }
 
-// checkErrorResponse returns an error when a response body is a Binance.US error object
-func checkErrorResponse(raw json.RawMessage) error {
+// checkErrorResponse returns an error when a response body is a Binance.US error object: one with a negative code, a
+// success flag of false or, with an HTTP error status, a positive code
+func checkErrorResponse(raw json.RawMessage, badStatus bool) error {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil
 	}
 	// A body that does not decode as an error object is left for the caller's decoding to report
 	var resp *ErrorResponse
-	if json.Unmarshal(raw, &resp) == nil && resp != nil && (resp.Code.Int64() < 0 || resp.Success != nil && !*resp.Success) {
+	if json.Unmarshal(raw, &resp) == nil && resp != nil && (resp.Code.Int64() < 0 || badStatus && resp.Code.Int64() > 0 || resp.Success != nil && !*resp.Success) {
 		msg := resp.Message
 		if msg == "" {
 			msg = resp.EnvelopeMessage

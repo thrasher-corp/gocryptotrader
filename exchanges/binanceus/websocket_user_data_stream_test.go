@@ -369,6 +369,26 @@ func TestSubscribeUserDataStream(t *testing.T) {
 		assert.Zero(t, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send no subscription without credentials")
 	})
 
+	t.Run("does not need REST authentication", func(t *testing.T) {
+		t.Parallel()
+		venue := new(userDataStreamVenue)
+		ex := newUserDataTestExchange(t, venue)
+		configured := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+		other := &accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"}
+		ex.SetCredentials(configured)
+		ex.API.AuthenticatedSupport = false
+		called := time.Now()
+		for _, ctx := range []context.Context{t.Context(), accounts.DeployCredentialsToContext(t.Context(), other)} {
+			resp, err := ex.subscribeUserDataStream(ctx, ex.wsAPI.get())
+			require.NoError(t, err, "subscribeUserDataStream must not error with REST authentication off")
+			assert.NotNil(t, resp, "subscribeUserDataStream should return the subscription")
+		}
+		subscribed := venue.subscriptions()
+		require.Len(t, subscribed, 2, "the venue must receive both subscriptions")
+		assertSignedBy(t, subscribed[0], configured, called)
+		assertSignedBy(t, subscribed[1], other, called)
+	})
+
 	t.Run("draws on the User Data Stream subscription limit", func(t *testing.T) {
 		t.Parallel()
 		other := &accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"}
@@ -675,6 +695,11 @@ func TestWebsocketAPICreateUserDataStream(t *testing.T) {
 // TestWebsocketAPIExtendUserDataStream is not parallel: an account has one listen key at a time, which
 // TestWebsocketAPICloseUserDataStream closes in live tests
 func TestWebsocketAPIExtendUserDataStream(t *testing.T) {
+	t.Run("returns a refusal", func(t *testing.T) {
+		err := newRefusingWebsocketAPITestExchange(t, "userDataStream.ping").WebsocketAPI().ExtendUserDataStream(t.Context(), testListenKey)
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "ExtendUserDataStream should return the WebSocket API's refusal")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true)
 	listenKey := testListenKey
 	if !mockTests {
@@ -689,6 +714,11 @@ func TestWebsocketAPIExtendUserDataStream(t *testing.T) {
 // TestWebsocketAPICloseUserDataStream is not parallel: an account has one listen key at a time, which
 // TestWebsocketAPIExtendUserDataStream extends in live tests
 func TestWebsocketAPICloseUserDataStream(t *testing.T) {
+	t.Run("returns a refusal", func(t *testing.T) {
+		err := newRefusingWebsocketAPITestExchange(t, "userDataStream.stop").WebsocketAPI().CloseUserDataStream(t.Context(), testListenKey)
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "CloseUserDataStream should return the WebSocket API's refusal")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	listenKey := websocketAPIListenKey
 	if !mockTests {

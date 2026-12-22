@@ -55,6 +55,8 @@ func newTestServerExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})
+	// REST requests must not need websocket authentication, which a configuration can leave off
+	ex.API.AuthenticatedWebsocketSupport = false
 	server := httptest.NewTestServer(t, capRequests(t, handler))
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -181,6 +183,13 @@ func TestSendRequest(t *testing.T) {
 			errs:       []error{errAPIResponse, request.ErrBadStatus},
 			notErrs:    []error{currency.ErrPairNotFound, request.ErrAuthRequestFailed, order.ErrOrderNotFound},
 			msg:        "code -2011 msg Unknown order sent.",
+		},
+		{
+			name:       "positive code",
+			statusCode: http.StatusBadRequest,
+			body:       `{"code":1125,"msg":"Account has insufficient balance for requested action."}`,
+			errs:       []error{errAPIResponse, request.ErrBadStatus},
+			msg:        "code 1125 msg Account has insufficient balance for requested action.",
 		},
 		{
 			name:       "negative code with a success status",
@@ -460,9 +469,10 @@ func TestSendAPIKeyHTTPRequest(t *testing.T) {
 func TestCheckErrorResponse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		body string
-		exp  *APIError
+		name      string
+		body      string
+		badStatus bool
+		exp       *APIError
 	}{
 		{name: "empty body", body: ``},
 		{name: "array", body: `[{"code":-1}]`},
@@ -472,10 +482,14 @@ func TestCheckErrorResponse(t *testing.T) {
 		{name: "negative code", body: `{"code":-1100,"msg":"Illegal characters found in a parameter.","data":{"a":1}}`, exp: &APIError{Code: -1100, Message: "Illegal characters found in a parameter.", Data: json.RawMessage(`{"a":1}`)}},
 		{name: "success flag of false", body: `{"success":false,"msg":"failed"}`, exp: &APIError{Message: "failed"}},
 		{name: "envelope message", body: `{"code":"100001","message":"failed","success":false}`, exp: &APIError{Code: 100001, Message: "failed"}},
+		{name: "positive code with an HTTP error status", body: `{"code":1125,"msg":"Account has insufficient balance for requested action."}`, badStatus: true, exp: &APIError{Code: 1125, Message: "Account has insufficient balance for requested action."}},
+		{name: "quoted positive code with an HTTP error status", body: `{"code":"1125","msg":"failed"}`, badStatus: true, exp: &APIError{Code: 1125, Message: "failed"}},
+		{name: "formatted positive code with an HTTP error status", body: "{\n  \"code\": 1125,\n  \"msg\": \"failed\"\n}", badStatus: true, exp: &APIError{Code: 1125, Message: "failed"}},
+		{name: "HTTP error status without a code", body: `{"msg":"Service unavailable."}`, badStatus: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := checkErrorResponse(json.RawMessage(tc.body))
+			err := checkErrorResponse(json.RawMessage(tc.body), tc.badStatus)
 			if tc.exp == nil {
 				assert.NoError(t, err, "checkErrorResponse should not return an error")
 				return

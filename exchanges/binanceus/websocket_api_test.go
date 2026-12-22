@@ -69,8 +69,9 @@ var loadWebsocketAPIFixtures = sync.OnceValues(func() (map[string][]websocketAPI
 })
 
 // websocketAPIMock answers each WebSocket API request with the fixture whose security and parameters equal the
-// request's, after checking that a SIGNED request carries the placeholder API key, a timestamp, the default receive
-// window and a valid signature over its other parameters, and that a USER_STREAM request carries the placeholder API key
+// request's, after checking that a SIGNED request carries the placeholder API key, the current time in milliseconds, the
+// default receive window and a valid signature over its other parameters, and that a USER_STREAM request carries the
+// placeholder API key
 func websocketAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	tb.Helper()
 	fixtures, err := loadWebsocketAPIFixtures()
@@ -88,7 +89,9 @@ func websocketAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 		mac := hmac.New(sha256.New, []byte("mock-api-secret"))
 		mac.Write([]byte(signaturePayload(params)))
 		assert.Equalf(tb, hex.EncodeToString(mac.Sum(nil)), signature, "%s signature should cover every other parameter", req.Method)
-		assert.NotEmptyf(tb, params["timestamp"], "%s should send a timestamp", req.Method)
+		timestamp, err := strconv.ParseInt(params["timestamp"], 10, 64)
+		require.NoErrorf(tb, err, "%s timestamp must be a number", req.Method)
+		assert.WithinDurationf(tb, time.Now(), time.UnixMilli(timestamp), time.Minute, "%s should send the current time in milliseconds", req.Method)
 		assert.Equalf(tb, "5000", params["recvWindow"], "%s should send the default receive window", req.Method)
 		delete(params, "timestamp")
 		delete(params, "recvWindow")
@@ -440,6 +443,25 @@ func rejectKey(tb testing.TB, msg []byte, w *gws.Conn) error {
 		return err
 	}
 	return w.Close()
+}
+
+// newRefusingWebsocketAPITestExchange returns an exchange connected to a local WebSocket API server that checks each
+// request names method and refuses it. Unlike rejectKey the server keeps the connection, as closing it would race with
+// useWebsocket's cleanup
+func newRefusingWebsocketAPITestExchange(tb testing.TB, method string) *Exchange {
+	tb.Helper()
+	ex := newLocalTestExchange(tb)
+	useMockWebsocket(tb, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+		tb.Helper()
+		var req WebsocketAPIRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		assert.Equal(tb, method, req.Method, "the request should name its method")
+		return w.WriteMessage(gws.TextMessage, []byte(`{"id":"`+req.ID+`","status":400,"error":{"code":-1000,"msg":"An unknown error occurred while processing the request."}}`))
+	})
+	require.NoError(tb, ex.Websocket.Connect(tb.Context()), "Connect must not error")
+	return ex
 }
 
 // newWebsocketAPITestExchange returns an exchange connected only to the WebSocket API, which the fixtures serve in mock
@@ -1338,6 +1360,24 @@ func TestSendAPIKeyWebsocketAPIRequest(t *testing.T) {
 	err := newWebsocketTestExchange(t).SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, nil)
 	require.ErrorIs(t, err, websocket.ErrNotConnected, "SendAPIKeyWebsocketAPIRequest must error while the websocket is disconnected")
 
+	t.Run("does not need REST authentication", func(t *testing.T) {
+		t.Parallel()
+		ex := newLocalTestExchange(t)
+		account := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+		ex.SetCredentials(account)
+		ex.API.AuthenticatedSupport = false
+		useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), websocketAPIMock)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		var resp *ListenKeyResponse
+		require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error with REST authentication off")
+		assert.NotNil(t, resp, "SendAPIKeyWebsocketAPIRequest should decode the result")
+
+		// The server accepts account's credentials alone
+		ex.SetCredentials(&accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), account)
+		require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(ctx, defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must send the key of the account its context carries")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true)
 	var resp *ListenKeyResponse
 	require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error")
@@ -1389,6 +1429,24 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrOrderNotFound, "SendSignedWebsocketAPIRequest should map Binance.US's error codes")
 			assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "SendSignedWebsocketAPIRequest should report a failed request")
 		}
+	})
+
+	t.Run("does not need REST authentication", func(t *testing.T) {
+		t.Parallel()
+		ex := newLocalTestExchange(t)
+		account := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+		ex.SetCredentials(account)
+		ex.API.AuthenticatedSupport = false
+		useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), websocketAPIMock)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		var resp *AccountResponse
+		require.NoError(t, ex.SendSignedWebsocketAPIRequest(t.Context(), accountInformationRate, "account.status", nil, &resp), "SendSignedWebsocketAPIRequest must not error with REST authentication off")
+		assert.NotNil(t, resp, "SendSignedWebsocketAPIRequest should decode the result")
+
+		// The server accepts account's credentials alone
+		ex.SetCredentials(&accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), account)
+		require.NoError(t, ex.SendSignedWebsocketAPIRequest(ctx, accountInformationRate, "account.status", nil, &resp), "SendSignedWebsocketAPIRequest must sign for the account its context carries")
 	})
 
 	t.Run("is signed with the credentials it begins with when they change before it is signed", func(t *testing.T) {

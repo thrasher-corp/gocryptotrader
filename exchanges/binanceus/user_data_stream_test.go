@@ -59,6 +59,11 @@ func TestExtendUserDataStream(t *testing.T) {
 		require.NoError(t, ex.ExtendUserDataStream(t.Context(), "test-listen-key"), "ExtendUserDataStream must not error")
 	})
 
+	t.Run("returns a refusal", func(t *testing.T) {
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"PUT /api/v3/userDataStream": replyError(t, -1125, "This listenKey does not exist.")})
+		assert.ErrorIs(t, ex.ExtendUserDataStream(t.Context(), "test-listen-key"), errAPIResponse, "ExtendUserDataStream should return Binance.US's refusal")
+	})
+
 	if e.HTTPRecording {
 		t.Skip("the recorded replies are checked in mock mode")
 	}
@@ -87,6 +92,11 @@ func TestCloseUserDataStream(t *testing.T) {
 			writeResponse(t, w, `{}`)
 		})
 		require.NoError(t, ex.CloseUserDataStream(t.Context(), "test-listen-key"), "CloseUserDataStream must not error")
+	})
+
+	t.Run("returns a refusal", func(t *testing.T) {
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"DELETE /api/v3/userDataStream": replyError(t, -1125, "This listenKey does not exist.")})
+		assert.ErrorIs(t, ex.CloseUserDataStream(t.Context(), "test-listen-key"), errAPIResponse, "CloseUserDataStream should return Binance.US's refusal")
 	})
 
 	if e.HTTPRecording {

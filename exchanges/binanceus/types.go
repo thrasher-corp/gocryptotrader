@@ -151,8 +151,8 @@ const (
 	PaymentMethodWire              PaymentMethod = "WIRE"
 )
 
-// ErrorResponse is the body Binance.US replies with when a request fails: a negative code and a message, or on some
-// /sapi endpoints a success flag of false with a message, which the staking envelope names message
+// ErrorResponse is the body Binance.US replies with when a request fails: a code, usually negative, and a message, or
+// on some /sapi endpoints a success flag of false with a message, which the staking envelope names message
 type ErrorResponse struct {
 	Code            types.Number    `json:"code"`
 	Message         string          `json:"msg"`

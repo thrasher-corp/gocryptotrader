@@ -70,9 +70,15 @@ func TestWebsocketAPINewOrder(t *testing.T) {
 
 func TestWebsocketAPINewOrderTest(t *testing.T) {
 	t.Parallel()
+	req := &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000}
+	t.Run("returns a refusal", func(t *testing.T) {
+		t.Parallel()
+		err := newRefusingWebsocketAPITestExchange(t, "order.test").WebsocketAPI().NewOrderTest(t.Context(), req)
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "NewOrderTest should return the WebSocket API's refusal")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true)
-	err := ex.WebsocketAPI().NewOrderTest(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000})
-	assert.NoError(t, err, "NewOrderTest should not error")
+	assert.NoError(t, ex.WebsocketAPI().NewOrderTest(t.Context(), req), "NewOrderTest should not error")
 }
 
 func TestWebsocketAPIQueryOrder(t *testing.T) {

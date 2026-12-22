@@ -14,6 +14,12 @@ import (
 
 func TestWebsocketAPITestConnectivity(t *testing.T) {
 	t.Parallel()
+	t.Run("returns a refusal", func(t *testing.T) {
+		t.Parallel()
+		err := newRefusingWebsocketAPITestExchange(t, "ping").WebsocketAPI().TestConnectivity(t.Context())
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "TestConnectivity should return the WebSocket API's refusal")
+	})
+
 	ex := newWebsocketAPITestExchange(t, false)
 	assert.NoError(t, ex.WebsocketAPI().TestConnectivity(t.Context()), "TestConnectivity should not error")
 

@@ -3,6 +3,7 @@ package binanceus
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -46,6 +47,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -2183,8 +2185,22 @@ func TestOverWebsocketAPI(t *testing.T) {
 }
 
 func TestLogOrderIssue(t *testing.T) {
-	t.Parallel()
-	assert.NotPanics(t, func() { new(Exchange).logOrderIssue("1", errUnknownOrderStatus) }, "logOrderIssue should log the issue")
+	// Not parallel: the log hook is process-wide
+	var logged atomic.Value
+	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
+		line := fmt.Sprint(a...)
+		if !strings.HasPrefix(line, t.Name()) {
+			return false
+		}
+		logged.Store(line)
+		return true
+	})
+	t.Cleanup(func() { log.SetCustomLogHook(nil) })
+
+	ex := new(Exchange)
+	ex.Name = t.Name()
+	ex.logOrderIssue("1", errUnknownOrderStatus)
+	assert.Equal(t, "TestLogOrderIssue spot order 1: "+errUnknownOrderStatus.Error(), logged.Load(), "logOrderIssue should log the issue with its exchange and order")
 }
 
 func TestOrderSideString(t *testing.T) {

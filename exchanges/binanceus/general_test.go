@@ -16,6 +16,12 @@ import (
 func TestTestConnectivity(t *testing.T) {
 	t.Parallel()
 	assert.NoError(t, e.TestConnectivity(t.Context()), "TestConnectivity should not error")
+
+	t.Run("returns a refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/ping": replyError(t, -1000, "An unknown error occurred while processing the request.")})
+		assert.ErrorIs(t, ex.TestConnectivity(t.Context()), errAPIResponse, "TestConnectivity should return Binance.US's refusal")
+	})
 }
 
 func TestGetExchangeServerTime(t *testing.T) {

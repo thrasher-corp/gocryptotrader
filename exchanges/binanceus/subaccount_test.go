@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -108,6 +109,16 @@ func TestExecuteSubAccountTransfer(t *testing.T) {
 		req.Asset = currency.NewCode("btc")
 		_, err := ex.ExecuteSubAccountTransfer(t.Context(), &req)
 		require.NoError(t, err, "ExecuteSubAccountTransfer must not error")
+	})
+
+	t.Run("returns a refusal for an insufficient balance", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"POST /sapi/v3/sub-account/transfer": replyError(t, 1125, "Account has insufficient balance for requested action.")})
+		_, err := ex.ExecuteSubAccountTransfer(t.Context(), &valid)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "ExecuteSubAccountTransfer must return Binance.US's refusal")
+		assert.Equal(t, &APIError{Code: 1125, Message: "Account has insufficient balance for requested action."}, apiErr, "ExecuteSubAccountTransfer should return the refusal's code and message")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "ExecuteSubAccountTransfer should return the HTTP error status too")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
