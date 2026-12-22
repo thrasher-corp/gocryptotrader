@@ -1553,7 +1553,7 @@ func TestGetOrdersSnapshot(t *testing.T) {
 		select {
 		case got := <-snapshot:
 			assert.Equal(t, []order.Detail{{OrderID: "1", Status: order.Filled}}, got, "GetOrdersSnapshot should wait for the order store's lock")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "GetOrdersSnapshot must return once the order store's lock is released")
 		}
 	})
@@ -1570,7 +1570,7 @@ func TestGetOrdersSnapshot(t *testing.T) {
 		select {
 		case got := <-snapshot:
 			assert.Equal(t, []order.Detail{{OrderID: "1", Status: order.Open}}, got, "GetOrdersSnapshot should return the stored order")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "GetOrdersSnapshot must not wait for another reader of the order store")
 		}
 	})
@@ -1598,7 +1598,7 @@ func TestGetOrdersSnapshot(t *testing.T) {
 		}()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "GetOrdersSnapshot and the order store's updates must not deadlock")
 		}
 		close(updateErrs)

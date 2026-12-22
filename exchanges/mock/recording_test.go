@@ -447,7 +447,16 @@ func TestHTTPRecord(t *testing.T) {
 				assert.NoError(t, HTTPRecord(resp, service, content, 4), "HTTPRecord should not error when recording concurrently")
 			})
 		}
-		wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			require.FailNow(t, "every recording must return within a minute")
+		}
 		for _, b := range []struct {
 			point string
 			*barrier

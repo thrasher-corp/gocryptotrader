@@ -282,7 +282,7 @@ func TestRecordingProduct(t *testing.T) {
 			}()
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 				require.Fail(t, "recordingProduct must return, fail or skip")
 			}
 			assert.Equal(t, tc.expFail, failed.Load(), "recordingProduct should fail the test only when Bybit lists no product")

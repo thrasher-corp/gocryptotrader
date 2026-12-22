@@ -274,16 +274,19 @@ func TestSubmitResponse_DeriveDetail(t *testing.T) {
 	t.Parallel()
 	t.Run("fees", func(t *testing.T) {
 		t.Parallel()
+		fees := newTestFees(t, FeeAmount{Currency: currency.NewCode("BNB"), Amount: 0.0001}, FeeAmount{Currency: currency.USDT, Amount: 0.2})
 		fill := TradeHistory{TID: "1"}
 		fill.SetFees(newTestFees(t, FeeAmount{Currency: currency.NewCode("BNB"), Amount: 0.0001}))
 		s := &SubmitResponse{OrderID: "1", Trades: []TradeHistory{fill}}
-		s.SetFees(newTestFees(t, FeeAmount{Currency: currency.NewCode("BNB"), Amount: 0.0001}, FeeAmount{Currency: currency.USDT, Amount: 0.2}))
+		s.SetFees(fees)
 		d, err := s.DeriveDetail(uuid.NewV4())
 		require.NoError(t, err, "DeriveDetail must not error")
-		assert.Equal(t, s.Fees, d.Fees, "DeriveDetail should carry the order's fees")
+		assert.Equal(t, fees, d.Fees, "DeriveDetail should carry the order's fees")
+		assert.Equal(t, fees, s.Fees, "DeriveDetail should leave the submission's fees as they were")
 		assert.Zero(t, d.Fee, "DeriveDetail should not set a single fee for fees in several currencies")
 		assert.True(t, d.FeeAsset.IsEmpty(), "DeriveDetail should not set a single fee asset for fees in several currencies")
-		assert.Equal(t, s.Trades, d.Trades, "DeriveDetail should carry each fill's fees")
+		assert.Equal(t, []TradeHistory{fill}, d.Trades, "DeriveDetail should carry each fill's fees")
+		assert.Equal(t, []TradeHistory{fill}, s.Trades, "DeriveDetail should leave the submission's fills as they were")
 
 		s = &SubmitResponse{Fees: newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.2}), Fee: 9, FeeAsset: currency.ETH}
 		d, err = s.DeriveDetail(uuid.NewV4())
@@ -1065,8 +1068,9 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 
 		midFill := Detail{OrderID: "1", Status: PartiallyFilled, Trades: []TradeHistory{usdtFill}}
 		midFill.SetFees(newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.0035}))
+		fees := newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.0035}, FeeAmount{Currency: mx, Amount: 0.01})
 		filled := Detail{OrderID: "1", Status: Filled, Trades: []TradeHistory{usdtFill, mxFill}}
-		filled.SetFees(newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.0035}, FeeAmount{Currency: mx, Amount: 0.01}))
+		filled.SetFees(fees)
 
 		stored := &Detail{OrderID: "1"}
 		require.NoError(t, stored.UpdateOrderFromDetail(&midFill), "UpdateOrderFromDetail must not error mid-fill")
@@ -1074,10 +1078,12 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		assert.Equal(t, currency.USDT, stored.FeeAsset, "UpdateOrderFromDetail should store the fee asset mid-fill")
 
 		require.NoError(t, stored.UpdateOrderFromDetail(&filled), "UpdateOrderFromDetail must not error once filled")
-		assert.Equal(t, filled.Fees, stored.Fees, "UpdateOrderFromDetail should store the fees in both assets")
+		assert.Equal(t, fees, stored.Fees, "UpdateOrderFromDetail should store the fees in both assets")
+		assert.Equal(t, fees, filled.Fees, "UpdateOrderFromDetail should leave the update's fees as they were")
 		assert.Zero(t, stored.Fee, "UpdateOrderFromDetail should not leave the first fill's fee as the order's")
 		assert.True(t, stored.FeeAsset.IsEmpty(), "UpdateOrderFromDetail should not leave the first fill's fee asset as the order's")
-		assert.Equal(t, filled.Trades, stored.Trades, "UpdateOrderFromDetail should keep each fill's own fees")
+		assert.Equal(t, []TradeHistory{usdtFill, mxFill}, stored.Trades, "UpdateOrderFromDetail should keep each fill's own fees")
+		assert.Equal(t, []TradeHistory{usdtFill, mxFill}, filled.Trades, "UpdateOrderFromDetail should leave the update's fills as they were")
 	})
 
 	// Fills keep their own fees apart from the order's: a fill reported again replaces its fees rather than adding to
@@ -1262,13 +1268,17 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		correction.Trades[0].Side = Sell
 		correction.LastUpdated = updated.Add(time.Minute)
 		require.NoError(t, stored.UpdateOrderFromDetail(&correction), "UpdateOrderFromDetail must not error for a fill's side")
-		assert.Equal(t, correction.Trades, stored.Trades, "UpdateOrderFromDetail should update a fill's side")
+		exp := []TradeHistory{{TID: "1", Price: 100, Amount: 1, Side: Sell, Type: Limit}}
+		assert.Equal(t, exp, stored.Trades, "UpdateOrderFromDetail should update a fill's side")
+		assert.Equal(t, exp, correction.Trades, "UpdateOrderFromDetail should leave the update's fills as they are")
 		assert.Equal(t, correction.LastUpdated, stored.LastUpdated, "UpdateOrderFromDetail should mark the order updated when only a fill's side changes")
 
 		correction.Trades[0].Type = Market
 		correction.LastUpdated = correction.LastUpdated.Add(time.Minute)
 		require.NoError(t, stored.UpdateOrderFromDetail(&correction), "UpdateOrderFromDetail must not error for a fill's type")
-		assert.Equal(t, correction.Trades, stored.Trades, "UpdateOrderFromDetail should update a fill's type")
+		exp[0].Type = Market
+		assert.Equal(t, exp, stored.Trades, "UpdateOrderFromDetail should update a fill's type")
+		assert.Equal(t, exp, correction.Trades, "UpdateOrderFromDetail should leave the update's fills as they are")
 		assert.Equal(t, correction.LastUpdated, stored.LastUpdated, "UpdateOrderFromDetail should mark the order updated when only a fill's type changes")
 	})
 

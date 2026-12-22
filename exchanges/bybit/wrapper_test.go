@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -981,6 +982,7 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 		return standin.Reply{}, r.Context().Err()
 	}
 	rateLimited := func(*http.Request) (standin.Reply, error) {
+		time.Sleep(time.Millisecond) // In a synctest bubble the reply would otherwise arrive at the instant the request was sent
 		return standin.Reply{Status: http.StatusTooManyRequests}, nil
 	}
 	placeOrder := func(ctx context.Context, ex *Exchange) error {
@@ -1016,7 +1018,9 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 			})
 			client.Timeout = 50 * time.Millisecond
 			require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
-			err := tc.send(t.Context(), ex)
+			var err error
+			// The bubble's clock moves only while the request waits, so a stall of the test cannot time out one that is answered
+			synctest.Test(t, func(t *testing.T) { err = tc.send(t.Context(), ex) })
 			if tc.timedOut {
 				var urlErr *url.Error
 				require.ErrorAs(t, err, &urlErr, "the request must return the HTTP client's error")
@@ -1254,6 +1258,7 @@ func TestSetup(t *testing.T) {
 		ex.SetDefaults()
 		cfg, err := ex.GetStandardConfig()
 		require.NoError(t, err, "GetStandardConfig must not error")
+		cfg.WebsocketResponseMaxLimit = time.Minute
 		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
 		require.NoError(t, ex.Setup(cfg), "Setup must not error")
 		ex.Name = t.Name()

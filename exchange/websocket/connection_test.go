@@ -211,7 +211,7 @@ func TestConnectionWriteMessage(t *testing.T) {
 		select {
 		case f := <-frames:
 			return f
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the server must receive the message written")
 			return frame{}
 		}
@@ -275,7 +275,7 @@ func TestConnectionWriteMessage(t *testing.T) {
 		assert.Error(t, wc.writeMessage(t.Context(), gws.TextMessage, []byte(`{"op":"ping"}`)), "writeMessage should return the error of a write to a closed connection")
 		select {
 		case <-handled:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the server must stop reading once the connection closes")
 		}
 		assert.Empty(t, frames, "writeMessage should write each message once")

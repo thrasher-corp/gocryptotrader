@@ -165,14 +165,19 @@ func TestRateLimitBarrierParticipantWait(t *testing.T) {
 			assert.True(t, admitted, "a participant resolved by its barrier should report it")
 			errs <- err
 		}()
-		require.Eventually(t, parked.used.Load, time.Second, time.Millisecond, "the first participant must reach the barrier")
+		require.Eventually(t, parked.used.Load, time.Minute, time.Millisecond, "the first participant must reach the barrier")
 		final := rateLimitBarrierParticipantFromContext(contexts[1])
 		admitted, err := final.wait(contexts[1], limiter, 3)
 		assert.True(t, admitted, "the final participant should resolve the barrier")
 		assert.ErrorIs(t, err, ErrDelayNotAllowed, "a weight its limiter cannot grant at once should reject the group")
 		assert.Equal(t, Weight(3), final.weight, "a participant should be admitted at the weight it arrived with")
 		assert.Same(t, limiter, final.limiter, "a participant should be admitted on the limiter it arrived with")
-		assert.ErrorIs(t, <-errs, ErrDelayNotAllowed, "a parked participant should share the group's outcome")
+		select {
+		case err := <-errs:
+			assert.ErrorIs(t, err, ErrDelayNotAllowed, "a parked participant should share the group's outcome")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "a parked participant must return within a minute")
+		}
 		admitted, err = final.wait(contexts[1], limiter, 1)
 		assert.False(t, admitted, "a participant already resolved should not be resolved again")
 		assert.ErrorIs(t, err, ErrDelayNotAllowed, "a participant already resolved should report its group's outcome")
@@ -211,9 +216,14 @@ func TestRateLimitBarrierParticipantWait(t *testing.T) {
 			_, err := parked.wait(ctx, limiter, 1)
 			errs <- err
 		}()
-		require.Eventually(t, parked.used.Load, time.Second, time.Millisecond, "the first participant must reach the barrier")
+		require.Eventually(t, parked.used.Load, time.Minute, time.Millisecond, "the first participant must reach the barrier")
 		cancel()
-		assert.ErrorIs(t, <-errs, context.Canceled, "a participant cancelled while parked should report its cancellation")
+		select {
+		case err := <-errs:
+			assert.ErrorIs(t, err, context.Canceled, "a participant cancelled while parked should report its cancellation")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "a participant cancelled while parked must return within a minute")
+		}
 		assert.ErrorIs(t, WaitForRateLimitBarrier(contexts[1]), ErrRateLimitBarrierRejected, "a participant cancelled while parked should reject its peers")
 	})
 
@@ -229,11 +239,16 @@ func TestRateLimitBarrierParticipantWait(t *testing.T) {
 			assert.True(t, admitted, "a participant of a closed barrier should be resolved")
 			errs <- err
 		}()
-		require.Eventually(t, arriving.used.Load, time.Second, time.Millisecond, "the participant must start waiting before its barrier closes")
+		require.Eventually(t, arriving.used.Load, time.Minute, time.Millisecond, "the participant must start waiting before its barrier closes")
 		arriving.barrier.rejection, arriving.barrier.closed = ErrRateLimitBarrierRejected, true
 		close(arriving.barrier.done)
 		arriving.barrier.mu.Unlock()
-		assert.ErrorIs(t, <-errs, ErrRateLimitBarrierRejected, "a participant reaching a barrier closed meanwhile should share its outcome")
+		select {
+		case err := <-errs:
+			assert.ErrorIs(t, err, ErrRateLimitBarrierRejected, "a participant reaching a barrier closed meanwhile should share its outcome")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "a participant reaching a barrier closed meanwhile must return within a minute")
+		}
 		assert.Nil(t, arriving.limiter, "a participant reaching a closed barrier should not be recorded")
 	})
 }

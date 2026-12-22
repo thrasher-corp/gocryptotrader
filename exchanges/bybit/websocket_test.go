@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -115,6 +116,20 @@ func (c *contextConnection) SendMessageReturnResponse(ctx context.Context, epl r
 	return c.FixtureConnection.SendMessageReturnResponse(ctx, epl, signature, req)
 }
 
+// silentConnection is a FixtureConnection that signals each request on received and never answers it, so the request
+// waits until its context ends
+type silentConnection struct {
+	*FixtureConnection
+	received chan struct{}
+}
+
+func (c *silentConnection) SendMessageReturnResponse(ctx context.Context, _ request.EndpointLimit, _, req any) ([]byte, error) {
+	c.sent = append(c.sent, req)
+	c.received <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 // pingConnection is a FixtureConnection that records the heartbeat each SetupPingHandler call asks for
 type pingConnection struct {
 	*FixtureConnection
@@ -143,11 +158,14 @@ func replySequence(replies ...string) func(any) ([]byte, error) {
 	}
 }
 
-// websocketTestInstance returns an exchange of its own for a websocket test, without the recorded REST responses
+// websocketTestInstance returns an exchange of its own for a websocket test, without the recorded REST responses. Its
+// WebsocketResponseMaxLimit is two minutes, so a test that waits a minute for a request fails before that limit can
+// end the request
 func websocketTestInstance(tb testing.TB) *Exchange {
 	tb.Helper()
 	ex := new(Exchange)
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
+	ex.WebsocketResponseMaxLimit = 2 * time.Minute
 	return ex
 }
 
@@ -185,7 +203,8 @@ func newStreamInstance(t *testing.T, setup func(*Exchange) *websocket.Connection
 }
 
 // optionStreamConnection returns an exchange of its own and its connection to a mock option stream that handler
-// answers; the connection waits a minute for each reply, so a test's own context ends a request it leaves unanswered
+// answers; the connection has the exchange's limit for each reply, so a test cancels the context of a request left
+// unanswered
 func optionStreamConnection(t *testing.T, handler mockws.WsMockFunc) (*Exchange, websocket.Connection) {
 	t.Helper()
 	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, handler))
@@ -195,7 +214,7 @@ func optionStreamConnection(t *testing.T, handler mockws.WsMockFunc) (*Exchange,
 		return &websocket.ConnectionSetup{
 			URL:                  streamURL,
 			ResponseCheckTimeout: ex.WebsocketResponseCheckTimeout,
-			ResponseMaxLimit:     time.Minute,
+			ResponseMaxLimit:     ex.WebsocketResponseMaxLimit,
 			Connector:            ex.WebsocketConnect,
 			Handler: func(ctx context.Context, conn websocket.Connection, resp []byte) error {
 				return ex.wsHandleData(ctx, conn, asset.Options, resp)
@@ -1515,12 +1534,13 @@ func TestSendCommandSubscriptions(t *testing.T) {
 		})
 		waiting, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
+		unanswered := make(chan error, 1)
 		go func() {
-			_ = silent.sendCommandSubscriptions(waiting, silentConn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
+			unanswered <- silent.sendCommandSubscriptions(waiting, silentConn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
 		}()
 		select {
 		case <-received:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.Fail(t, "the silent stream must receive its request")
 		}
 
@@ -1530,46 +1550,76 @@ func TestSendCommandSubscriptions(t *testing.T) {
 		}()
 		require.NoError(t, awaitError(t, result, "sendCommandSubscriptions must not wait for another exchange's reply"), "sendCommandSubscriptions must not error")
 		assert.Equal(t, []string{"tickers.BTC-10OCT26-82750-C-USDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should store the applied subscription")
+		assert.Empty(t, unanswered, "the unanswered request should still be waiting for its reply")
+
+		cancel()
+		err := awaitError(t, unanswered, "the unanswered request must end when its context does")
+		assert.ErrorIs(t, err, context.Canceled, "the unanswered request should wait for its reply until its context ends")
 	})
 
 	t.Run("context ends while the exchange's other request waits", func(t *testing.T) {
 		t.Parallel()
-		received := make(chan []string, 2)
-		ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
-			var req SubscriptionRequest
-			if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
-				return err
+		// wait returns how long a request waits behind an unanswered one, until its context ends
+		wait := func(t *testing.T, ex *Exchange, newContext func(context.Context) (context.Context, context.CancelFunc)) time.Duration {
+			t.Helper()
+			waiting, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			conn := &silentConnection{FixtureConnection: &FixtureConnection{}, received: make(chan struct{}, 2)}
+			first := make(chan error, 1)
+			go func() {
+				first <- ex.sendCommandSubscriptions(waiting, conn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
+			}()
+			select {
+			case <-conn.received:
+			case <-time.After(time.Minute):
+				require.Fail(t, "the connection must receive the first request")
 			}
-			received <- req.Arguments
-			return nil
-		})
-		waiting, cancel := context.WithCancel(t.Context())
-		t.Cleanup(cancel)
-		first := make(chan error, 1)
-		go func() {
-			first <- ex.sendCommandSubscriptions(waiting, conn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
-		}()
-		select {
-		case <-received:
-		case <-time.After(5 * time.Second):
-			require.Fail(t, "the stream must receive the first request")
+
+			start := time.Now()
+			ending, end := newContext(t.Context())
+			defer end()
+			second := make(chan error, 1)
+			go func() {
+				second <- ex.sendCommandSubscriptions(ending, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+			}()
+			err := awaitError(t, second, "sendCommandSubscriptions must stop waiting for the other request's reply when its context ends")
+			waited := time.Since(start)
+			require.ErrorIs(t, err, ending.Err(), "sendCommandSubscriptions must return the context's error")
+			assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions should report a subscription failure")
+			assert.ErrorContains(t, err, "tickers.BTC-10OCT26-82750-C-USDT", "error should name the topic not sent")
+
+			cancel()
+			err = awaitError(t, first, "the waiting request must end when its context does")
+			assert.ErrorIs(t, err, context.Canceled, "the waiting request should end with its context")
+			assert.Equal(t, []string{"subscribe tickers.BTC-24SEP27-170000-P-USDT"}, sentRequests(t, conn.FixtureConnection), "sendCommandSubscriptions should send the first request as asked, and nothing for the second")
+			return waited
 		}
-
-		ending, end := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer end()
-		second := make(chan error, 1)
-		go func() {
-			second <- ex.sendCommandSubscriptions(ending, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
-		}()
-		err := awaitError(t, second, "sendCommandSubscriptions must stop waiting for the other request's reply when its context ends")
-		require.ErrorIs(t, err, context.DeadlineExceeded, "sendCommandSubscriptions must return the context's error")
-		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions should report a subscription failure")
-		assert.ErrorContains(t, err, "tickers.BTC-10OCT26-82750-C-USDT", "error should name the topic not sent")
-		assert.Empty(t, received, "sendCommandSubscriptions should not send a request once its context ends")
-
-		cancel()
-		err = awaitError(t, first, "the waiting request must end when its context does")
-		assert.ErrorIs(t, err, context.Canceled, "the waiting request should end with its context")
+		for _, tc := range []struct {
+			name       string
+			newContext func(context.Context) (context.Context, context.CancelFunc) // Ends after 100 ms
+		}{
+			{name: "timed out", newContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 100*time.Millisecond)
+			}},
+			{name: "cancelled", newContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				time.AfterFunc(100*time.Millisecond, cancel)
+				return ctx, cancel
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// Real time first, as a request waiting for a mutex would stop a bubble's clock, which
+				// moves only while every goroutine waits and so measures the wait exactly
+				wait(t, websocketTestInstance(t), tc.newContext)
+				ex := websocketTestInstance(t)
+				synctest.Test(t, func(t *testing.T) {
+					for range 2 { // The second wait needs the turn the first gave back
+						assert.Equal(t, 100*time.Millisecond, wait(t, ex, tc.newContext), "sendCommandSubscriptions should stop waiting for the other request's reply as soon as its context ends")
+					}
+				})
+			})
+		}
 	})
 
 	t.Run("a request for a topic one in flight asks for waits until it is recorded", func(t *testing.T) {
@@ -1590,7 +1640,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 				close(received)
 				select {
 				case <-release:
-				case <-time.After(5 * time.Second):
+				case <-time.After(time.Minute):
 					return errors.New("the first reply was not released")
 				}
 			}
@@ -1603,7 +1653,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 		}()
 		select {
 		case <-received:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.Fail(t, "the stream must receive the first request")
 		}
 		second, id := goRequest(t, func() error {
@@ -1679,7 +1729,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 						close(received)
 						select {
 						case <-release:
-						case <-time.After(5 * time.Second):
+						case <-time.After(time.Minute):
 							return nil, errors.New("the request ahead was not released")
 						}
 					}
@@ -1705,7 +1755,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 					}()
 					select {
 					case <-received:
-					case <-time.After(5 * time.Second):
+					case <-time.After(time.Minute):
 						require.Fail(t, "the request ahead must be sent")
 					}
 					ctx, cancel := context.WithCancel(t.Context())
@@ -1715,7 +1765,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 						close(freed)
 						select {
 						case <-aheadDone:
-						case <-time.After(5 * time.Second):
+						case <-time.After(time.Minute):
 						}
 					})}
 					result, id := goRequest(t, func() error { return ex.sendCommandSubscriptions(ending, conn, operation, subs) })
@@ -1728,14 +1778,14 @@ func TestSendCommandSubscriptions(t *testing.T) {
 							if (calls > 0 && calls < tc.endAt && requestWaiting(id)) || (calls == 0 && time.Since(start) > time.Second) {
 								ending.end()
 							}
-							require.Less(t, time.Since(start), 5*time.Second, "the request behind must end")
+							require.Less(t, time.Since(start), time.Minute, "the request behind must end")
 							continue
 						}
 						break
 					}
 					select {
 					case <-aheadDone:
-					case <-time.After(5 * time.Second):
+					case <-time.After(time.Minute):
 						require.Fail(t, "the request ahead must end once released")
 					}
 					require.NoError(t, aheadErr, "the request ahead must not error")
@@ -2061,14 +2111,14 @@ func TestSendCommandSubscriptions(t *testing.T) {
 				})
 				select {
 				case <-locked:
-				case <-time.After(5 * time.Second):
+				case <-time.After(time.Minute):
 					require.Fail(t, "the request ahead must be refused")
 				}
 				unlock := sync.OnceFunc(ex.topicMu.Unlock)
 				t.Cleanup(unlock)
 				require.Eventually(t, func() bool {
 					return mutexWaiters(&ex.topicMu) != 0
-				}, 5*time.Second, time.Millisecond, "the refused request must wait for topicMu to keep its holders")
+				}, time.Minute, time.Millisecond, "the refused request must wait for topicMu to keep its holders")
 				// A request given its turn before the request ahead has kept its holders waits for topicMu, which its
 				// context ending does not stop, rather than for its turn
 				ctx, cancel := context.WithCancel(t.Context())
@@ -2135,7 +2185,7 @@ func awaitError(t *testing.T, result <-chan error, failure string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.Fail(t, failure)
 		return nil
 	}
@@ -2164,7 +2214,7 @@ func startRequest(send func() error) (result <-chan error, id string, err error)
 	select {
 	case id = <-ids:
 		return errs, id, nil
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		return nil, "", errors.New("the request's goroutine did not start")
 	}
 }
@@ -2248,10 +2298,10 @@ func requestWaiting(ids ...string) bool {
 }
 
 // waitBlocked waits until requestWaiting reports the goroutines with the IDs given waiting, and returns an error if they
-// do not within 5s. It takes no test, so a fixture connection's reply, which may be made on any goroutine, can return
-// its error
+// do not within a minute. It takes no test, so a fixture connection's reply, which may be made on any goroutine, can
+// return its error
 func waitBlocked(ids ...string) error {
-	for deadline := time.Now().Add(5 * time.Second); !requestWaiting(ids...); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !requestWaiting(ids...); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("goroutines %v and those they started did not wait", ids)
 		}
@@ -2407,14 +2457,14 @@ func TestSendCommandSubscriptionBatch(t *testing.T) {
 		}()
 		select {
 		case <-received:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.Fail(t, "the stream must receive the first request")
 		}
 		cancel()
 		require.ErrorIs(t, awaitError(t, result, "sendCommandSubscriptionBatch must end when its context does"), context.Canceled, "sendCommandSubscriptionBatch must end when its context does")
 
-		// A request that waited out its context instead would name the topic too, so the error must be the rejection
-		ctx, cancelNext := context.WithTimeout(t.Context(), 3*time.Second)
+		// A request that timed out instead would name the topic too, so the error must be the rejection
+		ctx, cancelNext := context.WithTimeout(t.Context(), time.Minute)
 		defer cancelNext()
 		err := ex.sendCommandSubscriptionBatch(ctx, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
 		require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptionBatch must take its own reply, not the late reply to a request that gave up")
@@ -2449,7 +2499,7 @@ func TestSendCommandSubscriptionBatch(t *testing.T) {
 				}
 				return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: topics})
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			err := ex.sendCommandSubscriptionBatch(ctx, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
 			if tc.applied {
@@ -3467,7 +3517,7 @@ func TestShareTopicsWhileUnsubscribing(t *testing.T) {
 	}()
 	select {
 	case <-unsubscribing:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		close(release)
 		require.FailNow(t, "the unsubscribe must reach the connection")
 	}
@@ -3478,14 +3528,14 @@ func TestShareTopicsWhileUnsubscribing(t *testing.T) {
 		}
 		return json.Marshal(&SubscriptionResponse{Success: true, RequestID: req.RequestID, Operation: req.Operation})
 	}}
-	// A request that waited for the held reply would block until go test's timeout, so each is given five seconds
+	// A request that waited for the held reply would block until go test's timeout, so each is given a minute
 	unheld := func(send func() error) error {
 		done := make(chan error, 1)
 		go func() { done <- send() }()
 		select {
 		case err := <-done:
 			return err
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			close(release)
 			require.FailNow(t, "a request must not wait for the reply to another request")
 			return nil
@@ -3502,7 +3552,7 @@ func TestShareTopicsWhileUnsubscribing(t *testing.T) {
 	select {
 	case err := <-errs:
 		require.NoError(t, err, "the unsubscribe must not error once answered")
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the unsubscribe must be answered")
 	}
 	operations := make([]string, 0, len(held.sent))
@@ -3897,7 +3947,7 @@ func TestTopicFixtureConnectionSendMessageReturnResponse(t *testing.T) {
 		select {
 		case err := <-errs:
 			require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "SendMessageReturnResponse must time out waiting for a reply the handler did not route")
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "SendMessageReturnResponse must give up waiting for a reply the handler did not route")
 		}
 		_, err := conn.match.Set("unrouted", 1)

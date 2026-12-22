@@ -845,7 +845,7 @@ func weightOf(ctx context.Context) (int, error) {
 	}
 	single := request.WithWeight(noDelay, 1)
 	weight := math.MaxUint8
-	for budget.RateLimit(single) == nil {
+	for weight > 0 && budget.RateLimit(single) == nil {
 		weight--
 	}
 	return weight, nil

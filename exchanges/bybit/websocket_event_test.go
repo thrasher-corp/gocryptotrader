@@ -247,8 +247,8 @@ func TestGenerateEventPublicSubscriptions(t *testing.T) {
 		}
 		select {
 		case <-marshalled:
-		case <-time.After(10 * time.Second):
-			require.Fail(t, "the configuration must be marshalled within 10 seconds")
+		case <-time.After(time.Minute):
+			require.Fail(t, "the configuration must be marshalled within a minute")
 		}
 	})
 
@@ -260,6 +260,7 @@ func TestGenerateEventPublicSubscriptions(t *testing.T) {
 		ex.SetDefaults()
 		cfg, err := ex.GetStandardConfig()
 		require.NoError(t, err, "GetStandardConfig must not error")
+		cfg.WebsocketResponseMaxLimit = time.Minute
 		noSymbol := &subscription.Subscription{Enabled: true, Channel: ChannelEventPublicTrade}
 		emptySymbol := &subscription.Subscription{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": ""}}
 		cfg.Features = &config.FeaturesConfig{

@@ -88,8 +88,10 @@ func TestGetFileUploadSign(t *testing.T) {
 					_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"resourceId":"f1e8a33e-67cb-4683-803f-bb61238e435c","urlSign":"https://testnet-pay-security-xxx.s3.ap-southeast-1.amazonaws.com/user/appeal/2026-09-07f1e8a33e-67cb-4683-803f-bb61238e435c.png"},"retExtInfo":{},"time":1787053595200}`)
 					assert.NoError(t, err, "writing the reply should not error")
 				})
-				result, err := ex.GetFileUploadSign(t.Context(), &tc.req)
+				req := tc.req
+				result, err := ex.GetFileUploadSign(t.Context(), &req)
 				require.NoError(t, err, "GetFileUploadSign must not error")
+				assert.Equal(t, tc.req, req, "GetFileUploadSign should leave the caller's request as it was")
 				assert.Equal(t, fileTestResourceID, result.ResourceID, "GetFileUploadSign should return the reply's resource ID")
 				exp := map[string]any{"fileType": tc.req.FileType, "fileMd5": tc.req.FileMD5, "fileLen": float64(tc.req.FileLength), "fileName": tc.req.FileName, "fileMimeType": tc.req.FileMimeType}
 				// The server takes the request before it replies

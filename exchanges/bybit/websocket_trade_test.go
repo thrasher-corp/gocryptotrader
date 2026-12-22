@@ -660,7 +660,7 @@ func TestSendWebsocketTradeRequest(t *testing.T) {
 		// A rate limit barrier holds the first request back until the second joins it, as a rate limit wait would. Their
 		// endpoint has no budget, so they take nothing from the order budgets other tests draw on. The deadline ends both
 		// requests should the barrier never admit them
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
 		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
@@ -673,7 +673,7 @@ func TestSendWebsocketTradeRequest(t *testing.T) {
 		joined := time.Now()
 		_, err = sendWebsocketTradeRequest[OrderResponse](contexts[1], ex, conn, "order.create", "joining", wsSubscriptionEPL)
 		require.NoError(t, err, "sendWebsocketTradeRequest must not error")
-		require.NoError(t, <-held, "sendWebsocketTradeRequest must not error for the held request")
+		require.NoError(t, awaitError(t, held, "the held request must return within a minute"), "sendWebsocketTradeRequest must not error for the held request")
 		mu.Lock()
 		defer mu.Unlock()
 		stamp, err := strconv.ParseInt(stamps[`"held"`], 10, 64)

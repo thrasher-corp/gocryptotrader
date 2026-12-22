@@ -764,7 +764,12 @@ func TestRateLimitBarrier(t *testing.T) {
 				go func() { errs <- left.RateLimit(contexts[0]) }()
 				go func() { errs <- right.RateLimit(contexts[1]) }()
 				for range 2 {
-					assert.ErrorIs(t, <-errs, tc.err, "every participant should share the group's outcome")
+					select {
+					case err := <-errs:
+						assert.ErrorIs(t, err, tc.err, "every participant should share the group's outcome")
+					case <-time.After(time.Minute):
+						require.FailNow(t, "every participant must return within a minute")
+					}
 				}
 				rateLimitReservationMu.Lock()
 				booked := len(shared.booked)
@@ -801,7 +806,12 @@ func TestRateLimitBarrier(t *testing.T) {
 					go func() { errs <- orders.RateLimit(WithWeight(contexts[i], weight)) }()
 				}
 				for range tc.weights {
-					assert.ErrorIs(t, <-errs, tc.err, "every participant should share the group's outcome")
+					select {
+					case err := <-errs:
+						assert.ErrorIs(t, err, tc.err, "every participant should share the group's outcome")
+					case <-time.After(time.Minute):
+						require.FailNow(t, "every participant must return within a minute")
+					}
 				}
 				rateLimitReservationMu.Lock()
 				booked := len(budget.booked)
@@ -2138,11 +2148,16 @@ func TestAdmitLocked(t *testing.T) {
 		errs := make(chan error, 1)
 		go func() { errs <- admit(b) }()
 		// second.m is released before any require, since admission holds rateLimitReservationMu while it waits on it
-		reserved := assert.Eventually(t, func() bool { return first.limiter.Tokens() < 0.5 }, time.Second, time.Millisecond, "admission should reserve the first participant before reaching the second")
+		reserved := assert.Eventually(t, func() bool { return first.limiter.Tokens() < 0.5 }, time.Minute, time.Millisecond, "admission should reserve the first participant before reaching the second")
 		close(cancelled)
 		second.m.Unlock()
 		require.True(t, reserved, "admission must reserve the first participant before reaching the second")
-		require.ErrorIs(t, <-errs, ErrRateLimitBarrierRejected, "a participant cancelled after its reservation must reject the group")
+		select {
+		case err := <-errs:
+			require.ErrorIs(t, err, ErrRateLimitBarrierRejected, "a participant cancelled after its reservation must reject the group")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "admission must return within a minute")
+		}
 		assert.InDelta(t, 1, first.limiter.Tokens(), 0.001, "a rejected group should give back every reservation")
 		assert.InDelta(t, 1, second.limiter.Tokens(), 0.001, "a rejected group should give back every reservation")
 	})

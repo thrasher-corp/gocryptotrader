@@ -1874,18 +1874,17 @@ func TestGenerateAuthSubscriptions(t *testing.T) {
 
 	// Setup disables a configured authenticated subscription, so generating, which can run while the configuration is
 	// saved, leaves the configuration as it is
-	ex.Config.Features.Subscriptions = subscription.List{
+	configured := subscription.List{
 		{Enabled: true, Channel: chanWallet, Authenticated: true},
 		{Enabled: true, Channel: chanOrder, Authenticated: true},
 		{Enabled: true, Channel: chanPositions, Authenticated: true},
 		{Enabled: true, Channel: chanExecution, Authenticated: true},
 	}
+	ex.Config.Features.Subscriptions = configured.Clone()
 	subs, err = ex.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	assert.Equal(t, exp, subs, "generateAuthSubscriptions should generate the private topics whatever the configuration holds")
-	for _, s := range ex.Config.Features.Subscriptions {
-		assert.Truef(t, s.Enabled, "generateAuthSubscriptions should leave the configured %s subscription enabled", s.Channel)
-	}
+	assert.Equal(t, configured, ex.Config.Features.Subscriptions, "generateAuthSubscriptions should leave the configuration as it is")
 }
 
 func TestQualifyByChannelName(t *testing.T) {
