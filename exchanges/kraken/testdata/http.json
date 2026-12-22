@@ -615,7 +615,7 @@
      "queryString": ""
     },
     {
-     "bodyParams": "{\n \"end\": 1791507600,\n \"nonce\": 1,\n \"start\": 1791417600,\n \"with_cursor\": true\n}\n",
+     "bodyParams": "{\n \"closetime\": \"open\",\n \"end\": 1791507600,\n \"nonce\": 1,\n \"start\": 1791417600,\n \"with_cursor\": true\n}\n",
      "data": {
       "error": [],
       "result": {
@@ -730,7 +730,7 @@
      "queryString": ""
     },
     {
-     "bodyParams": "{\n \"cursor\": \"gqNrZXm-Q2xvc2VkNQ\",\n \"end\": 1791507600,\n \"nonce\": 1,\n \"start\": 1791417600,\n \"with_cursor\": true\n}\n",
+     "bodyParams": "{\n \"closetime\": \"open\",\n \"cursor\": \"gqNrZXm-Q2xvc2VkNQ\",\n \"end\": 1791507600,\n \"nonce\": 1,\n \"start\": 1791417600,\n \"with_cursor\": true\n}\n",
      "data": {
       "error": [],
       "result": {

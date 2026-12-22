@@ -1297,8 +1297,7 @@ func (e *Exchange) executionOrderDetail(x *WebsocketExecution) (*order.Detail, e
 		if err != nil {
 			return nil, err
 		}
-		// The order store keeps the fee currency an order is first stored with, and Kraken reports an order's fees in
-		// its quote currency, as REST does
+		// An order's fee comes from REST, which reports it in the quote currency
 		d.Pair, d.FeeAsset = pair, pair.Quote
 	}
 	if x.Side != "" {

@@ -681,7 +681,11 @@ func TestGetTrades(t *testing.T) {
 			t.Parallel()
 			queries := make(chan string, 1)
 			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				queries <- r.URL.RawQuery
+				select {
+				case queries <- r.URL.RawQuery:
+				default:
+					assert.Fail(t, "GetTrades should send one request")
+				}
 				_, _ = w.Write([]byte(`{"error":[],"result":{"XXBTZUSD":[],"last":"1791504605893529482"}}`))
 			})
 			_, err := ex.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Since: tc.since, Count: tc.count})

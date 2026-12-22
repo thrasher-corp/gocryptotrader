@@ -406,11 +406,11 @@ func (m *MultiPositionTracker) TrackNewOrder(d *order.Detail) error {
 	if err != nil {
 		return err
 	}
-	m.positions = append(m.positions, tracker)
 	err = tracker.TrackNewOrder(d, true)
 	if err != nil {
 		return err
 	}
+	m.positions = append(m.positions, tracker)
 	m.orderPositions[d.OrderID] = tracker
 	return nil
 }

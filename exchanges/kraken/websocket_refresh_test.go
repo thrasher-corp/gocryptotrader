@@ -1417,10 +1417,7 @@ func TestFinishSpotOrder(t *testing.T) {
 		seedTestAssetNames(ex)
 		ex.spotOrders.interval = time.Millisecond
 		useConnectedRefreshers(ex)
-		var relayErr error
-		for relayErr == nil {
-			relayErr = ex.Websocket.DataHandler.Send(t.Context(), nil)
-		}
+		fillRelay(t, ex)
 		ex.finishSpotOrder(t.Context(), &WebsocketExecution{OrderID: orderID, ExecutionType: "filled", OrderStatus: "filled", CumulativeQuantity: 10})
 		select {
 		case <-secondRead:

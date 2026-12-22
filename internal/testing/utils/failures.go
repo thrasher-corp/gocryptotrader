@@ -2,7 +2,9 @@ package path
 
 import (
 	"fmt"
+	"os"
 	"runtime"
+	"runtime/pprof"
 	"testing"
 	"time"
 
@@ -59,4 +61,18 @@ func recordFailures(tb testing.TB, fn func(testing.TB), timeout time.Duration) [
 		require.FailNow(tb, "RecordFailures must see fn return before its deadline")
 		return nil
 	}
+}
+
+// EndWithin ends the test run, printing the goroutines' stacks, if the test has not ended within limit, as go test
+// does at its own limit for a package's tests, ten minutes by default. Use it where a test waits for goroutines that
+// could get stuck. Call it after t.Parallel, so that waiting for a turn to run does not count, and before registering
+// any cleanup it should cover.
+func EndWithin(tb testing.TB, limit time.Duration) {
+	tb.Helper()
+	timer := time.AfterFunc(limit, func() {
+		fmt.Fprintf(os.Stderr, "%s did not end within %s\n\n", tb.Name(), limit)
+		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2) // The run fails whether or not this is written
+		os.Exit(1)
+	})
+	tb.Cleanup(func() { timer.Stop() })
 }

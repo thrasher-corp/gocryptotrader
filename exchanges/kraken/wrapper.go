@@ -583,7 +583,7 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 		if err := e.ensureAssetNames(ctx); err != nil {
 			return nil, err
 		}
-		requested := e.balancesSequence.Add(1)
+		requestedAt, requested := time.Now(), e.balancesSequence.Add(1)
 		balances, err := e.GetExtendedBalance(ctx, nil)
 		if err != nil {
 			return nil, err
@@ -607,13 +607,15 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 			})
 		}
 		subAccts = accounts.SubAccounts{subAcct}
-		return subAccts, e.saveSpotBalances(ctx, requested, subAccts)
+		err = e.saveSpotBalances(ctx, requested, subAccts)
+		stampUnstoredBalances(subAccts, requestedAt)
+		return subAccts, err
 	case asset.Futures:
 		creds, err := e.GetCredentials(ctx)
 		if err != nil {
 			return nil, err
 		}
-		requested := e.balancesSequence.Add(1)
+		requestedAt, requested := time.Now(), e.balancesSequence.Add(1)
 		resp, err := e.GetFuturesAccounts(ctx)
 		if err != nil {
 			return nil, err
@@ -652,9 +654,23 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 		}
 		e.saveFuturesMarginCurrencies(creds, requested, marginCurrencies)
 		err = e.saveFuturesBalances(ctx, requested, subAccts)
+		stampUnstoredBalances(subAccts, requestedAt)
 		return subAccts, err
 	default:
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, a)
+	}
+}
+
+// stampUnstoredBalances gives balances that Save left without a time the time their read was requested, so that those
+// of a wallet updated while it was being read do not look newer than that update
+func stampUnstoredBalances(subAccts accounts.SubAccounts, requestedAt time.Time) {
+	for _, s := range subAccts {
+		for c, b := range s.Balances {
+			if b.UpdatedAt.IsZero() {
+				b.UpdatedAt = requestedAt
+				s.Balances[c] = b
+			}
+		}
 	}
 }
 
@@ -2628,7 +2644,8 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	var orders []order.Detail
 	switch req.AssetType {
 	case asset.Spot:
-		closedReq := &ClosedOrdersRequest{Start: req.StartTime, End: req.EndTime, WithCursor: true}
+		// Filter keeps orders by when they opened, while Kraken lists by default only those that also closed by the end time
+		closedReq := &ClosedOrdersRequest{Start: req.StartTime, End: req.EndTime, TimeFilter: "open", WithCursor: true}
 		pairOf := e.spotOrderPairs(ctx, req.Pairs)
 		for {
 			closed, err := e.GetClosedOrders(ctx, closedReq)

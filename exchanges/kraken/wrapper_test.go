@@ -2231,9 +2231,12 @@ func TestUpdateAccountBalances(t *testing.T) {
 		t.Cleanup(release)
 		seedTestAssetNames(ex)
 
+		var older accounts.SubAccounts
 		olderDone := make(chan error, 1)
+		started := time.Now()
 		go func() {
-			_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+			var err error
+			older, err = ex.UpdateAccountBalances(t.Context(), asset.Spot)
 			olderDone <- err
 		}()
 		awaitClosed(t, firstArrived, "the first read must reach the server")
@@ -2248,6 +2251,52 @@ func TestUpdateAccountBalances(t *testing.T) {
 		b, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), asset.Spot, currency.USD)
 		require.NoError(t, err, "GetBalance must not error")
 		assert.Equal(t, 50.0, b.Total, "a read requested before the stored one should not be stored over it")
+		require.Len(t, older, 1, "the older read must return one account")
+		returned := older[0].Balances[currency.USD]
+		assert.Equal(t, 100.0, returned.Total, "the older read should return the balance it read")
+		assert.WithinRange(t, returned.UpdatedAt, started, b.UpdatedAt, "the older read's balance should carry a time no later than the newer one's")
+	})
+}
+
+func TestStampUnstoredBalances(t *testing.T) {
+	t.Parallel()
+	requested := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	stored := requested.Add(time.Second)
+	subAccts := accounts.SubAccounts{
+		{ID: "cash", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{
+			currency.USD: {Currency: currency.USD, Total: 1000, Hold: 400, Free: 600},
+			currency.EUR: {Currency: currency.EUR, Total: 20, Free: 20, UpdatedAt: stored},
+		}},
+		{ID: "flex", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{}},
+		{ID: "fi_xbtusd", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{
+			currency.XBT: {Currency: currency.XBT, Total: 2, Free: 2},
+			currency.XRP: {Currency: currency.XRP},
+		}},
+	}
+	stampUnstoredBalances(subAccts, requested)
+	assert.Equal(t, accounts.SubAccounts{
+		{ID: "cash", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{
+			currency.USD: {Currency: currency.USD, Total: 1000, Hold: 400, Free: 600, UpdatedAt: requested},
+			currency.EUR: {Currency: currency.EUR, Total: 20, Free: 20, UpdatedAt: stored},
+		}},
+		{ID: "flex", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{}},
+		{ID: "fi_xbtusd", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{
+			currency.XBT: {Currency: currency.XBT, Total: 2, Free: 2, UpdatedAt: requested},
+			currency.XRP: {Currency: currency.XRP, UpdatedAt: requested},
+		}},
+	}, subAccts, "stampUnstoredBalances should time only the balances the store left without one")
+
+	t.Run("a stored account while its subscriber reads it", func(t *testing.T) {
+		t.Parallel()
+		// Save publishes the balances it is given, so writing even the same value back would race with a subscriber
+		balances := accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 50, Free: 50, UpdatedAt: stored}}
+		synctest.Test(t, func(t *testing.T) {
+			go func() {
+				assert.Equal(t, stored, balances[currency.USD].UpdatedAt, "a stored balance should keep its time")
+			}()
+			stampUnstoredBalances(accounts.SubAccounts{{AssetType: asset.Spot, Balances: balances}}, requested)
+			synctest.Wait()
+		})
 	})
 }
 
@@ -2474,11 +2523,13 @@ func TestUpdateAccountBalancesKeepsNewerFuturesBalances(t *testing.T) {
 				err      error
 			}
 			older := make(chan result, 1)
+			started := time.Now()
 			go func() {
 				subAccts, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
 				older <- result{subAccts, err}
 			}()
 			awaitClosed(t, arrived, "the older read must reach the server")
+			reached := time.Now()
 			newer := make(chan error, 1)
 			go func() { newer <- tc.newer(t.Context(), ex) }()
 			require.NoError(t, awaitError(t, newer, "the newer store must finish while the older read is held"), "the newer store must not error")
@@ -2492,6 +2543,18 @@ func TestUpdateAccountBalancesKeepsNewerFuturesBalances(t *testing.T) {
 			}
 			require.NoError(t, r.err, "the older UpdateAccountBalances must not error")
 			assert.Equal(t, read, futuresWalletBalances(r.subAccts), "UpdateAccountBalances should return the balances it read")
+			for _, s := range r.subAccts {
+				for c, b := range s.Balances {
+					latest := reached
+					stored, err := ex.Accounts.GetBalance(s.ID, ex.GetDefaultCredentials(), asset.Futures, c)
+					if err == nil {
+						latest = stored.UpdatedAt
+					} else {
+						require.ErrorIsf(t, err, accounts.ErrNoBalances, "the %s wallet's %s must be stored or missing", s.ID, c)
+					}
+					assert.WithinRangef(t, b.UpdatedAt, started, latest, "the %s wallet's %s should carry a time no later than the one stored for it, or than its read's arrival without one", s.ID, c)
+				}
+			}
 			assert.Equal(t, tc.exp, storedFuturesWallets(t, ex), "UpdateAccountBalances should not store balances over ones stored after it was requested")
 			ex.futuresMarginCurrenciesMu.Lock()
 			marginCurrencies := ex.futuresMarginCurrencies[*ex.GetDefaultCredentials()].currencies
@@ -9962,6 +10025,47 @@ func TestGetOrderHistory(t *testing.T) {
 		}
 		assert.Equal(t, order.FilteredOrders{detail("O0IJNX-TWAD7-W21QA7", ordersCancelOnlyPair), detail("O1IJNX-TWAD7-W21QA7", ordersPostOnlyPair)}, got, "GetOrderHistory should return the orders of both pages with their pairs")
 		assert.Equal(t, int32(2), lookups.Load(), "GetOrderHistory should look the pairs up once for all of its pages")
+	})
+
+	t.Run("a spot order that closes after the window", func(t *testing.T) {
+		t.Parallel()
+		start, end := time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC)
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if !assert.Equal(t, "/0/private/ClosedOrders", r.URL.Path, "only Get Closed Orders should be called") {
+				return
+			}
+			var window struct {
+				TimeFilter string `json:"closetime"`
+				Start      int64  `json:"start"`
+				End        int64  `json:"end"`
+			}
+			assert.NoError(t, json.Unmarshal([]byte(tradingRequestBody(t, r)), &window), "Unmarshal should not error")
+			within := func(at time.Time) bool { return window.Start < at.Unix() && at.Unix() <= window.End }
+			var listed []string
+			for _, o := range []struct {
+				id             string
+				opened, closed time.Time
+			}{
+				{"OBEFOR-BW3P3-BUCMWZ", start.Add(-time.Hour), start.Add(time.Hour)},
+				{"OINSID-BW3P3-BUCMWZ", start.Add(9 * time.Hour), start.Add(10 * time.Hour)},
+				{"OAFTER-BW3P3-BUCMWZ", end.Add(-time.Hour), end.Add(time.Hour)},
+			} {
+				// The window bounds when an order opened, when it closed or, by default, both
+				if !within(o.opened) && window.TimeFilter != "close" || !within(o.closed) && window.TimeFilter != "open" {
+					continue
+				}
+				listed = append(listed, `"`+o.id+`":{"status":"closed","opentm":`+strconv.FormatInt(o.opened.Unix(), 10)+`,"closetm":`+strconv.FormatInt(o.closed.Unix(), 10)+
+					`,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"60000"},"vol":"0.1","vol_exec":"0.1","cost":"6000","fee":"6","price":"60000"}`)
+			}
+			_, _ = w.Write([]byte(`{"error":[],"result":{"closed":{` + strings.Join(listed, ",") + `},"count":0}}`))
+		})
+		got, err := ex.GetOrderHistory(boundedContext(t), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		ids := make([]string, len(got))
+		for i := range got {
+			ids[i] = got[i].OrderID
+		}
+		assert.ElementsMatch(t, []string{"OINSID-BW3P3-BUCMWZ", "OAFTER-BW3P3-BUCMWZ"}, ids, "GetOrderHistory should return the orders that opened in the window, whenever they closed")
 	})
 
 	t.Run("futures trigger orders", func(t *testing.T) {

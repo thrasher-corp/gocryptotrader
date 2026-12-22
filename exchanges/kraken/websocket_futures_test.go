@@ -34,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -1603,6 +1604,7 @@ func TestSignFuturesRequest(t *testing.T) { //nolint:tparallel // its cases run 
 
 func TestFuturesRequest(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, 2*time.Minute)
 	server := new(mockFuturesServer)
 	ex, conn := newFuturesTestExchange(t, server)
 	resps, err := ex.futuresRequest(t.Context(), conn, &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedTicker, ProductIDs: []string{"PF_XBTUSD", "PI_XBTUSD"}}, 2)
@@ -1802,12 +1804,9 @@ func TestWebsocketFuturesUpdateBook(t *testing.T) {
 		t.Run("unrelayed update", func(t *testing.T) {
 			t.Parallel()
 			ex, conn, server, _ := setup(t)
-			var err error
-			for err == nil {
-				err = ex.Websocket.DataHandler.Send(t.Context(), nil)
-			}
+			fillRelay(t, ex)
 			update := `{"feed":"book","product_id":"PF_XBTUSD","side":"buy","seq":173877392,"price":81529.0,"qty":1.5296,"timestamp":1791518718725}`
-			err = ex.wsFuturesUpdateBook(t.Context(), conn, []byte(update))
+			err := ex.wsFuturesUpdateBook(t.Context(), conn, []byte(update))
 			require.Error(t, err, "an update the data handler cannot relay must error")
 			assert.NotErrorIs(t, err, orderbook.ErrOrderbookInvalid, "an update the data handler cannot relay should leave the book valid")
 			id, err := ex.Websocket.Orderbook.LastUpdateID(futuresTestPair, asset.Futures)

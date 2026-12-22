@@ -680,7 +680,11 @@ func TestSendSpotPrivateRequest(t *testing.T) {
 		t.Parallel()
 		keys := make(chan string, 1)
 		ctxCreds := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			keys <- r.Header.Get("API-Key")
+			select {
+			case keys <- r.Header.Get("API-Key"):
+			default:
+				assert.Fail(t, "sendSpotPrivateRequest should send one request")
+			}
 			_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
 		})
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testSecret})
@@ -722,7 +726,11 @@ func TestSendSpotPrivateRequest(t *testing.T) {
 			assert.NoError(t, err, "ReadAll should not error")
 			var payload map[string]json.RawMessage
 			assert.NoError(t, json.Unmarshal(body, &payload), "Unmarshal should not error")
-			nonces <- string(payload["nonce"])
+			select {
+			case nonces <- string(payload["nonce"]):
+			default:
+				assert.Fail(t, "sendSpotPrivateRequest should send one request")
+			}
 			_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
 		})
 		ahead := sequenced.Requester.GetNonce(func() int64 { return time.Now().Add(10 * time.Second).UnixNano() })
@@ -1183,7 +1191,11 @@ func TestSendFuturesAuthenticatedRequest(t *testing.T) {
 		t.Parallel()
 		keys := make(chan string, 1)
 		ctxCreds := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			keys <- r.Header.Get("APIKey")
+			select {
+			case keys <- r.Header.Get("APIKey"):
+			default:
+				assert.Fail(t, "sendFuturesAuthenticatedRequest should send one request")
+			}
 			_, _ = w.Write([]byte(`{"result":"success"}`))
 		})
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: testSecret})

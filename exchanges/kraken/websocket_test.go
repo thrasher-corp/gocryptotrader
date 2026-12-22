@@ -39,6 +39,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -1884,6 +1885,17 @@ func relayed(ex *Exchange) []any {
 	return payloads
 }
 
+// fillRelay fills ex's data handler, so that it refuses the payload it is sent next
+func fillRelay(t *testing.T, ex *Exchange) {
+	t.Helper()
+	for range cap(ex.Websocket.DataHandler.C) + 1 {
+		if ex.Websocket.DataHandler.Send(t.Context(), nil) != nil {
+			return
+		}
+	}
+	require.FailNow(t, "a full data handler must refuse a payload")
+}
+
 func bookLevel(price float64, strPrice string, amount float64, strAmount string) orderbook.Level {
 	return orderbook.Level{Price: price, StrPrice: strPrice, Amount: amount, StrAmount: strAmount}
 }
@@ -3577,10 +3589,7 @@ func TestWebsocketLoadBookSnapshot(t *testing.T) {
 		require.NoError(t, ex.wsHandleData(t.Context(), nil, snapshot(valid)), "wsHandleData must load a snapshot passing its checksum")
 		relayed(ex)
 		// A full relay must not stop a later snapshot's checksum from being checked
-		var relayErr error
-		for relayErr == nil {
-			relayErr = ex.Websocket.DataHandler.Send(t.Context(), nil)
-		}
+		fillRelay(t, ex)
 		require.ErrorIs(t, ex.wsHandleData(t.Context(), nil, snapshot(1)), errChecksumMismatch, "wsHandleData must reject a snapshot failing its checksum while the relay is full")
 		_, err = ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
 		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "a snapshot failing its checksum should leave the stored book invalid")
@@ -3606,6 +3615,7 @@ func TestWebsocketLoadBookSnapshot(t *testing.T) {
 	})
 	t.Run("consistent reads while snapshots load", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, 2*time.Minute)
 		ex := newTestExchange(t)
 		// Each snapshot holds as many levels a side as its depth and is timed by its depth, so a book read holding one
 		// snapshot's levels with the other's depth or time is caught
@@ -4074,10 +4084,7 @@ func TestWebsocketProcessCandles(t *testing.T) {
 		}},
 	}
 	assert.Equal(t, exp, relayed(ex), "wsProcessCandles should relay each candle with its quote volume, the volume at the volume weighted average price, marking one whose interval had not ended as partial")
-	var relayErr error
-	for relayErr == nil {
-		relayErr = ex.Websocket.DataHandler.Send(t.Context(), nil)
-	}
+	fillRelay(t, ex)
 	assert.ErrorContains(t, ex.wsProcessCandles(t.Context(), msg), "channel buffer is full", "wsProcessCandles should return the error relaying a candle")
 	relayed(ex)
 	assert.ErrorIs(t, ex.wsProcessCandles(t.Context(), &wsChannelMessage{Data: json.RawMessage(`[{"symbol":"BTCUSD","interval":1}]`)}), errInvalidSymbol, "wsProcessCandles should reject an unknown symbol")
@@ -4158,10 +4165,7 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 		useConnectedRefreshers(ex)
 		ex.Features.Enabled.FillsFeed = true
 		ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
-		var relayErr error
-		for relayErr == nil {
-			relayErr = ex.Websocket.DataHandler.Send(t.Context(), nil)
-		}
+		fillRelay(t, ex)
 		// A fill of one order, then the event reporting another order filled
 		msg := &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"OAIYAU-LGI3M-PFM5VW","exec_id":"TFEYXB-5OO6U-H7NFC5","exec_type":"trade","trade_id":91342277,"symbol":"DOGE/USD","side":"buy","last_qty":20,"last_price":0.2101,"order_status":"partially_filled","cum_qty":20,"timestamp":"2023-09-22T10:33:05.709993Z"},` +
 			`{"order_id":"` + finishedSpotOrderID + `","exec_type":"filled","order_status":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709994Z"}]`)}
