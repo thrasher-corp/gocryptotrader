@@ -611,6 +611,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			Authenticate:             e.WebsocketAuthenticateTradeConnection,
 			MessageFilter:            OutboundTradeConnection,
 			SubscriptionsNotRequired: true,
+			AuthenticatedOnly:        true,
 		},
 		// Private - Inbound private data connection for authenticated data
 		{
@@ -1649,10 +1650,7 @@ func conditionalOrderType(orderType order.Type, stopOrderType string) order.Type
 	case "Stop", "StopLoss", "PartialStopLoss", "tpslOrder", "MmRateClose":
 		return order.Stop | orderType
 	case "TakeProfit", "PartialTakeProfit":
-		if orderType == order.Market {
-			return order.TakeProfitMarket
-		}
-		return order.TakeProfit
+		return order.TakeProfit | orderType
 	case "TrailingStop":
 		return order.TrailingStop
 	case "OcoOrder", "BidirectionalTpslOrder":

@@ -42,9 +42,11 @@ type mockTradeRequest struct {
 }
 
 // tradeStreamMock serves the trade and private streams: it answers authentication, records order requests and answers
-// each with the reply its reply func returns, after pushing the order update that reply returns on the private stream
+// each with the reply its reply func returns, after pushing the order update that reply returns on the private stream.
+// An order request over a connection that has not authenticated fails the test
 type tradeStreamMock struct {
 	mu       sync.Mutex
+	trade    []*gws.Conn
 	private  *gws.Conn
 	requests []*mockTradeRequest
 	reply    func(req *mockTradeRequest) (reply, push string)
@@ -63,11 +65,15 @@ func (m *tradeStreamMock) handle(_ testing.TB, msg []byte, c *gws.Conn) error {
 			m.private = c
 			return c.WriteMessage(gws.TextMessage, []byte(`{"success":true,"ret_msg":"","op":"auth","conn_id":"cejreaspqfh3sjdnldmg-p","req_id":"`+req.StreamRequestID+`"}`))
 		}
+		m.trade = append(m.trade, c)
 		return c.WriteMessage(gws.TextMessage, []byte(`{"retCode":0,"retMsg":"OK","op":"auth","connId":"cnt5leec0hvan15eukcg-2t"}`))
 	case "ping":
 		// Bybit answers every heartbeat; without the answer a connection the test leaves idle for a whole traffic timeout
 		// is shut down and redialled by the websocket manager
 		return c.WriteMessage(gws.TextMessage, []byte(`{"op":"pong","args":["1711001595209"],"conn_id":"cnt5leec0hvan15eukcg-2v"}`))
+	}
+	if !slices.Contains(m.trade, c) {
+		return errors.New("trade stream not authenticated")
 	}
 	m.requests = append(m.requests, &req)
 	reply, push := m.reply(&req)
@@ -100,11 +106,7 @@ func (m *tradeStreamMock) received() []*mockTradeRequest {
 // connections, are served by m
 func newTradeStreamExchange(t *testing.T, m *tradeStreamMock) *Exchange {
 	t.Helper()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	ex := withMockCredentials(websocketTestInstance(t))
 	for a, pairs := range map[asset.Item]currency.Pairs{
 		asset.Spot:                {currency.NewBTCUSDT()},
 		asset.USDTMarginedFutures: {currency.NewBTCUSDT()},

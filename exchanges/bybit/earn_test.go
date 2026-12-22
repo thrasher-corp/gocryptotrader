@@ -1461,6 +1461,7 @@ func TestEarnYieldHistoryResponseUnmarshalJSON(t *testing.T) {
 		{name: "empty yield and a list", data: `{"yield":[],"list":[` + row + `]}`, expect: EarnYieldHistoryResponse{Yield: []EarnYield{}}},
 		{name: "yield and list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"yield":[` + row + `],"list":[{"id":"other"}],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`, expect: exp},
 		{name: "list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"list":[` + row + `],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`, expect: exp},
+		{name: "list into a used response holding a cursor", used: EarnYieldHistoryResponse{NextPageCursor: "eyJpZCI6MTAwMjA5N30=", Yield: []EarnYield{{ID: "old"}}}, data: `{"list":[` + row + `],"nextPageCursor":"eyJpZCI6MTAwMjA5N30="}`, expect: exp},
 		{name: "empty list into a used response", used: EarnYieldHistoryResponse{Yield: []EarnYield{{ID: "old"}}}, data: `{"list":[],"nextPageCursor":""}`, expect: EarnYieldHistoryResponse{Yield: []EarnYield{}}},
 		{name: "neither key into a used response", used: exp, data: `{"nextPageCursor":""}`, expect: EarnYieldHistoryResponse{Yield: exp.Yield}},
 	} {

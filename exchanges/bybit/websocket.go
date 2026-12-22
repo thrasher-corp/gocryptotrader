@@ -809,7 +809,7 @@ func (k topicKey) String() string {
 
 // Match returns whether eachKey subscribes to the same channel and topic
 func (k topicKey) Match(eachKey subscription.MatchableKey) bool {
-	if k.Subscription == nil || eachKey == nil {
+	if k.Subscription == nil || common.NilGuard(eachKey) != nil {
 		return false
 	}
 	s := eachKey.GetSubscription()

@@ -1423,6 +1423,7 @@ func TestSendBatchOrderRequest(t *testing.T) {
 	}{
 		{name: "error reply", orderID: "c0ffee00-0000-4000-8000-000000000001", err: order.ErrOrderNotFound},
 		{name: "null result", orderID: "c0ffee00-0000-4000-8000-000000000002", err: common.ErrNoResponse},
+		{name: "no result", orderID: "c0ffee00-0000-4000-8000-000000000005", err: common.ErrNoResponse},
 		{name: "retExtInfo that is not an object", orderID: "c0ffee00-0000-4000-8000-000000000003", errText: "decoding batch order outcomes"},
 		{name: "result whose list is not an array", orderID: "c0ffee00-0000-4000-8000-000000000004", errText: "decoding batch order result"},
 	} {

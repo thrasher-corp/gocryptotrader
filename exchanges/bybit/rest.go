@@ -226,7 +226,7 @@ func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, aut
 	if result == nil {
 		return nil
 	}
-	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+	if len(resp.Result) == 0 || string(resp.Result) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(resp.Result, result)
@@ -296,7 +296,7 @@ func (a *APIError) Error() string {
 		msg += ": " + mapped.Error()
 	}
 	msg += ": code " + strconv.FormatInt(a.Code, 10) + " msg " + a.Message
-	if len(a.ExtendedInfo) != 0 && string(a.ExtendedInfo) != "{}" && string(a.ExtendedInfo) != `""` && string(a.ExtendedInfo) != "null" {
+	if len(a.ExtendedInfo) != 0 && string(a.ExtendedInfo) != "{}" && string(a.ExtendedInfo) != `""` && string(a.ExtendedInfo) != json.Null {
 		msg += " retExtInfo " + string(a.ExtendedInfo)
 	}
 	return msg

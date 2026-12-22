@@ -31,9 +31,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("Bybit Setup error: %s", err)
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(e, apiCredentials)
 		e.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	}
 	log.Printf(sharedtestvalues.LiveTesting, e.Name)
@@ -46,9 +44,7 @@ func testInstance(tb testing.TB) *Exchange {
 	ex := new(Exchange)
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	}
 	return ex

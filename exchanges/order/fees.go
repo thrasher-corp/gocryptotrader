@@ -1,7 +1,6 @@
 package order
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -91,7 +90,7 @@ func (f Fees) Amounts() []FeeAmount {
 // empty when there are none
 func (f Fees) MarshalJSON() ([]byte, error) {
 	if !f.reported {
-		return []byte("null"), nil
+		return []byte(json.Null), nil
 	}
 	if len(f.amounts) == 0 {
 		return []byte("[]"), nil
@@ -102,7 +101,7 @@ func (f Fees) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON decodes fees as MarshalJSON encodes them: null as fees that were not reported, and an array as a
 // snapshot that must meet the rules of NewFees
 func (f *Fees) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		*f = Fees{}
 		return nil
 	}

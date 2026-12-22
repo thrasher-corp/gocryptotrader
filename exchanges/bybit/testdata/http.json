@@ -22330,6 +22330,21 @@
        "application/json"
       ]
      }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "retExtInfo": {},
+      "time": 1672222808065
+     },
+     "queryString": "",
+     "bodyParams": "{\"category\":\"linear\",\"request\":[{\"symbol\":\"BTCUSDT\",\"orderId\":\"c0ffee00-0000-4000-8000-000000000005\",\"price\":\"61000\"}]}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
     }
    ]
   },

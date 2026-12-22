@@ -2873,6 +2873,7 @@ func TestManager(t *testing.T) {
 	t.Parallel()
 
 	ws := NewManager()
+	t.Cleanup(func() { cleanupManagerMonitors(t, ws) })
 
 	err := ws.SetProxyAddress(t.Context(), "garbagio")
 	assert.ErrorContains(t, err, "invalid URI for request", "SetProxyAddress should error correctly")

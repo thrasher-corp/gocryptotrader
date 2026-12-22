@@ -2419,7 +2419,7 @@ func TestPreListingPhaseTimeUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, input string
-		exp         time.Time
+		used, exp   time.Time
 	}{
 		{name: "quoted", input: `"1773655200000"`, exp: time.UnixMilli(1773655200000)},
 		{name: "bare", input: `1773655200000`, exp: time.UnixMilli(1773655200000)},
@@ -2429,12 +2429,13 @@ func TestPreListingPhaseTimeUnmarshalJSON(t *testing.T) {
 		{name: "skipped phase", input: `"946684800000"`},
 		{name: "bare skipped phase", input: `946684800000`},
 		{name: "no end", input: `""`},
+		{name: "no end into a used value", input: `""`, used: time.UnixMilli(1773655200000)},
 		{name: "zero", input: `"0"`},
 		{name: "null", input: `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var result PreListingPhaseTime
+			result := PreListingPhaseTime(tc.used)
 			require.NoError(t, result.UnmarshalJSON([]byte(tc.input)), "UnmarshalJSON must not error")
 			assert.Equal(t, PreListingPhaseTime(tc.exp), result, "UnmarshalJSON should decode the time as Unix milliseconds")
 		})

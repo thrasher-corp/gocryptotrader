@@ -353,7 +353,7 @@ type WebsocketStrategy struct {
 // UnmarshalJSON decodes a list of extra fees, which Bybit sends as an empty string when there are none and some
 // endpoints send JSON encoded in a string
 func (f *ExtraFees) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
+	if string(data) == json.Null {
 		*f = nil
 		return nil
 	}

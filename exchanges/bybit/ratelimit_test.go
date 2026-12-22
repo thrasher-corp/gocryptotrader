@@ -29,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
 
 func TestEndpointBudgets(t *testing.T) {
@@ -930,23 +931,21 @@ type batchTransport struct {
 	sends []batchSend
 }
 
-// RoundTrip records a batch order request and answers it
-func (b *batchTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (b *batchTransport) reply(r *http.Request) (standin.Reply, error) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return nil, err
+		return standin.Reply{}, err
 	}
 	var batch batchRequestBody
 	if err := json.Unmarshal(body, &batch); err != nil {
-		return nil, err
+		return standin.Reply{}, err
 	}
 	b.mu.Lock()
 	b.sends = append(b.sends, batchSend{time.Since(b.start), len(batch.Request)})
 	b.mu.Unlock()
 	orders := strings.TrimSuffix(strings.Repeat(`{"orderId":"1"},`, len(batch.Request)), ",")
 	outcomes := strings.TrimSuffix(strings.Repeat(`{"code":0,"msg":"OK"},`, len(batch.Request)), ",")
-	reply := `{"retCode":0,"retMsg":"OK","result":{"list":[` + orders + `]},"retExtInfo":{"list":[` + outcomes + `]},"time":1760000000000}`
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
+	return standin.Reply{Status: http.StatusOK, Body: `{"retCode":0,"retMsg":"OK","result":{"list":[` + orders + `]},"retExtInfo":{"list":[` + outcomes + `]},"time":1760000000000}`}, nil
 }
 
 // recorded returns the batch order requests sent so far, in the order they were sent
@@ -963,7 +962,7 @@ func batchTransportExchange(t *testing.T) (*Exchange, *batchTransport) {
 	ex.Name = t.Name()
 	transport := &batchTransport{start: time.Now()}
 	var err error
-	ex.Requester, err = request.New(t.Name(), &http.Client{Transport: transport}, request.WithLimiter(rateLimitDefinitions()))
+	ex.Requester, err = request.New(t.Name(), standin.Client(transport.reply), request.WithLimiter(rateLimitDefinitions()))
 	require.NoError(t, err, "request.New must not error")
 	return ex, transport
 }

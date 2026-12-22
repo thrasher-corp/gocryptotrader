@@ -29,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -43,6 +44,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -962,9 +964,8 @@ func TestSetDefaults(t *testing.T) {
 		ex.SetDefaults()
 		// The intervals Get Kline serves; the request builder makes any other interval from one of them
 		served := []kline.Interval{kline.OneMin, kline.ThreeMin, kline.FiveMin, kline.FifteenMin, kline.ThirtyMin, kline.OneHour, kline.TwoHour, kline.FourHour, kline.SixHour, kline.TwelveHour, kline.OneDay, kline.OneWeek, kline.OneMonth}
-		// kline.SupportedIntervals lists some intervals twice, so each case is named by its index as well
-		for i, interval := range kline.SupportedIntervals {
-			t.Run(fmt.Sprintf("%s at index %d", interval, i), func(t *testing.T) {
+		for _, interval := range kline.SupportedIntervals {
+			t.Run(interval.String(), func(t *testing.T) {
 				t.Parallel()
 				assert.Equalf(t, slices.Contains(served, interval), ex.Features.Enabled.Kline.Intervals.ExchangeSupported(interval), "SetDefaults should enable %s only if Bybit serves candles at it", interval)
 			})
@@ -972,39 +973,15 @@ func TestSetDefaults(t *testing.T) {
 	})
 }
 
-// firstRequestTransport answers the first request it is sent with first and the others with an empty result, and
-// counts them
-type firstRequestTransport struct {
-	first    func(*http.Request) (*http.Response, error)
-	requests atomic.Int64
-}
-
-func (f *firstRequestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Body != nil {
-		if err := r.Body.Close(); err != nil {
-			return nil, err
-		}
-	}
-	if f.requests.Add(1) == 1 {
-		return f.first(r)
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`)),
-		Request:    r,
-	}, nil
-}
-
 func TestSetDefaultsRetryPolicy(t *testing.T) {
 	t.Parallel()
 	// stall holds a request until the HTTP client gives up on it, as a real timeout does
-	stall := func(r *http.Request) (*http.Response, error) {
+	stall := func(r *http.Request) (standin.Reply, error) {
 		<-r.Context().Done()
-		return nil, r.Context().Err()
+		return standin.Reply{}, r.Context().Err()
 	}
-	rateLimited := func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	rateLimited := func(*http.Request) (standin.Reply, error) {
+		return standin.Reply{Status: http.StatusTooManyRequests}, nil
 	}
 	placeOrder := func(ctx context.Context, ex *Exchange) error {
 		_, err := ex.PlaceOrder(ctx, &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: sideBuy, OrderType: "Limit", Quantity: 0.001, Price: 80000, TimeInForce: "GTC"})
@@ -1016,7 +993,7 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
-		first    func(*http.Request) (*http.Response, error)
+		first    standin.Transport
 		send     func(context.Context, *Exchange) error
 		requests int64 // Requests sent: 1 if the first is not retried
 		timedOut bool  // Whether the caller gets the client's timeout
@@ -1030,8 +1007,15 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {})
-			transport := &firstRequestTransport{first: tc.first}
-			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport, Timeout: 50 * time.Millisecond}), "SetHTTPClient must not error")
+			var requests atomic.Int64
+			client := standin.Client(func(r *http.Request) (standin.Reply, error) {
+				if requests.Add(1) == 1 {
+					return tc.first(r)
+				}
+				return standin.Reply{Status: http.StatusOK, Body: `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`}, nil
+			})
+			client.Timeout = 50 * time.Millisecond
+			require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
 			err := tc.send(t.Context(), ex)
 			if tc.timedOut {
 				var urlErr *url.Error
@@ -1040,7 +1024,7 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 			} else {
 				require.NoError(t, err, "the request must not error once a retry is answered")
 			}
-			assert.Equal(t, tc.requests, transport.requests.Load(), "SetDefaults' retry policy should send the expected requests")
+			assert.Equal(t, tc.requests, requests.Load(), "SetDefaults' retry policy should send the expected requests")
 		})
 	}
 }
@@ -1204,6 +1188,31 @@ func TestSetup(t *testing.T) {
 			websocketTrade:                         {OutboundTradeConnection: 1},
 			websocketPrivate:                       {InboundPrivateConnection: 1},
 		}, weights, "Setup should weigh a subscription on the capped connections by the characters of its topic and count it once elsewhere")
+	})
+
+	t.Run("trade connection", func(t *testing.T) {
+		t.Parallel()
+		for name, authenticated := range map[string]bool{"with authentication": true, "without authentication": false} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ex := withMockCredentials(websocketTestInstance(t))
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ex.Websocket.SetSubscriptionsNotRequired()
+				server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, new(tradeStreamMock).handle))
+				server.Start()
+				require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+				t.Cleanup(func() { stopWebsocket(t, ex) })
+				require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+				_, err := ex.Websocket.GetConnection(asset.USDTMarginedFutures)
+				assert.NoError(t, err, "Setup should register public connections that are made whether or not authenticated endpoints can be used")
+				_, err = ex.Websocket.GetConnection(OutboundTradeConnection)
+				if authenticated {
+					assert.NoError(t, err, "Setup should register a trade connection that is made when authenticated endpoints can be used")
+					return
+				}
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "Setup should register a trade connection that is left out when authenticated endpoints cannot be used")
+			})
+		}
 	})
 
 	// The streams without an endpoint of their own follow the configured spot stream to testnet or another host, but
@@ -4659,7 +4668,7 @@ func TestOrderDetail(t *testing.T) {
 			},
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f30", ClientOrderID: "linear-tp-002", Pair: currency.NewPairWithDelimiter("BTC", "USDT-25DEC26", "_"),
-				AssetType: asset.USDTMarginedFutures, Type: order.TakeProfit, Side: order.Sell, Status: order.Pending, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 90000,
+				AssetType: asset.USDTMarginedFutures, Type: order.TakeProfitLimit, Side: order.Sell, Status: order.Pending, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 90000,
 				Amount: 0.01, TriggerPrice: 89900, RemainingAmount: 0.01, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000000),
 			},
@@ -7918,7 +7927,7 @@ func newOrderFixtures(tb testing.TB) *orderFixtures {
 		},
 		linearTakeProfit: order.Detail{
 			Exchange: e.Name, OrderID: "fd4300ae-7847-404e-b947-b46980a4d140", ClientOrderID: "test-000005", Pair: ladys, AssetType: asset.USDTMarginedFutures,
-			Type: order.TakeProfit, Side: order.Sell, Status: order.Pending, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 0.0005, Amount: 100000,
+			Type: order.TakeProfitLimit, Side: order.Sell, Status: order.Pending, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 0.0005, Amount: 100000,
 			TriggerPrice: 0.00049, RemainingAmount: 100000, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
 			Date: time.UnixMilli(1693086704500), LastUpdated: time.UnixMilli(1693086704500),
 		},
@@ -8272,8 +8281,10 @@ func TestConditionalOrderType(t *testing.T) {
 		{orderType: order.Market, stopOrderType: "StopLoss", exp: order.StopMarket},
 		{orderType: order.Limit, stopOrderType: "PartialStopLoss", exp: order.StopLimit},
 		{orderType: order.Market, stopOrderType: "TakeProfit", exp: order.TakeProfitMarket},
-		{orderType: order.Limit, stopOrderType: "PartialTakeProfit", exp: order.TakeProfit},
+		{orderType: order.Limit, stopOrderType: "TakeProfit", exp: order.TakeProfitLimit},
+		{orderType: order.Limit, stopOrderType: "PartialTakeProfit", exp: order.TakeProfitLimit},
 		{orderType: order.Market, stopOrderType: "PartialTakeProfit", exp: order.TakeProfitMarket},
+		{orderType: order.UnknownType, stopOrderType: "TakeProfit", exp: order.TakeProfit},
 		{orderType: order.Market, stopOrderType: "TrailingStop", exp: order.TrailingStop},
 		{orderType: order.Limit, stopOrderType: "OcoOrder", exp: order.OCO},
 		{orderType: order.Market, stopOrderType: "OcoOrder", exp: order.OCO},

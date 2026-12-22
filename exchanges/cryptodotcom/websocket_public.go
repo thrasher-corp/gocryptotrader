@@ -312,16 +312,9 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 		if !e.isConfiguredMarketDataChannel(ctx, s.QualifiedChannel) {
 			return
 		}
+		// The manager stores the channel against its connection, where a later delta finds it
 		err := e.Websocket.SubscribeToChannels(ctx, conn, subscription.List{s})
-		switch {
-		case err == nil:
-			// A later delta finds the book channel stored against its connection. SubscribeToChannels stores it there for a
-			// connection the manager manages, and it is stored here for any other
-			if err := conn.Subscriptions().Add(s); err != nil && conn.Subscriptions().Get(s) != s {
-				log.Errorf(log.WebsocketMgr, "%s websocket: storing %s against its connection: %v", e.Name, s.QualifiedChannel, err)
-			}
-			return
-		case errors.Is(err, subscription.ErrDuplicate):
+		if err == nil || errors.Is(err, subscription.ErrDuplicate) {
 			return
 		}
 		log.Errorf(log.WebsocketMgr, "%s websocket: subscribing %s again for a new book snapshot, attempt %d of %d: %v", e.Name, s.QualifiedChannel, attempt, bookResubscribeAttempts, err)

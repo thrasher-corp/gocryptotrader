@@ -56,8 +56,7 @@ func TestRequestDemoTradingFunds(t *testing.T) {
 		t.Run("live demo account", func(t *testing.T) {
 			t.Parallel()
 			ex := testInstance(t)
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(demoAPICredentials)
+			sharedtestvalues.SetTestCredentials(ex, demoAPICredentials)
 			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex, canManipulateRealOrders)
 			err := ex.RequestDemoTradingFunds(t.Context(), &DemoTradingFundsRequest{UnifiedTradingAccountDemoApplyMoney: []DemoApplyMoney{{Coin: currency.USDT, Amount: 100}}})
 			require.NoError(t, err, "RequestDemoTradingFunds must not error with a demo account's keys")

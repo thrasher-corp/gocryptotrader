@@ -211,7 +211,7 @@ type PreListingPhaseTime time.Time
 // UnmarshalJSON decodes a quoted or bare Unix millisecond timestamp
 func (p *PreListingPhaseTime) UnmarshalJSON(data []byte) error {
 	switch value := strings.Trim(string(data), `"`); value {
-	case "", "0", "null", preListingSkippedPhaseTime:
+	case "", "0", json.Null, preListingSkippedPhaseTime:
 		*p = PreListingPhaseTime{}
 	default:
 		milliseconds, err := strconv.ParseInt(value, 10, 64)

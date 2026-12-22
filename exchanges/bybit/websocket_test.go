@@ -38,6 +38,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -152,9 +153,7 @@ func websocketTestInstance(tb testing.TB) *Exchange {
 
 // withMockCredentials gives ex the placeholder credentials, which account storage keys balances by
 func withMockCredentials(ex *Exchange) *Exchange {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	return ex
 }
 
@@ -3144,6 +3143,200 @@ func TestKeepHolders(t *testing.T) {
 
 	ex.keepHolders(topicMarks{request: 1, holders: subscription.List{btc}})
 	assert.Empty(t, ex.topicHolders[btc].leaving, "keepHolders should leave a holder its request no longer marks")
+	assert.Same(t, conn, ex.topicHolders[btc].conn, "keepHolders should keep the record of a holder its request no longer marks, with its connection")
+
+	linearBook := bookDepth{stream: "wss://stream.bybit.com/v5/public/linear", symbol: "BTCUSDT", depth: "50"}
+	ethFiftyBook := bookDepth{stream: "wss://stream.bybit.com/v5/public/spot", symbol: "ETHUSDT", depth: "50"}
+	solBook := bookDepth{stream: btcBook.stream, symbol: "SOLUSDT", depth: "50"}
+	otherConn, spotConn := &FixtureConnection{}, &FixtureConnection{url: btcBook.stream}
+	btcBookHolder := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Levels: 50, QualifiedChannel: "orderbook.50.BTCUSDT"}
+	defaultBookHolder := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: btcBookHolder.QualifiedChannel}
+	for _, tc := range []struct {
+		name          string
+		holders       map[*subscription.Subscription]topicHolder
+		depths        map[bookDepth]int
+		marks         topicMarks
+		expectHolders map[*subscription.Subscription]topicHolder
+		expectDepths  map[bookDepth]int
+	}{
+		{
+			name:          "a dropped holder ahead of a marked one",
+			holders:       map[*subscription.Subscription]topicHolder{eth: {conn: conn, leaving: []uint64{7}}},
+			marks:         topicMarks{request: 7, holders: subscription.List{dropped, eth}},
+			expectHolders: map[*subscription.Subscription]topicHolder{eth: {conn: conn, leaving: []uint64{}}},
+		},
+		{
+			name:          "a holder whose last mark it clears ahead of a marked one",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{8}}, eth: {conn: conn, leaving: []uint64{8}}},
+			marks:         topicMarks{request: 8, holders: subscription.List{btc, eth}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{}}, eth: {conn: conn, leaving: []uint64{}}},
+		},
+		{
+			name:          "a holder another request marks ahead of a marked one",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{10}}, eth: {conn: conn, leaving: []uint64{9}}},
+			marks:         topicMarks{request: 9, holders: subscription.List{btc, eth}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{10}}, eth: {conn: conn, leaving: []uint64{}}},
+		},
+		{
+			name:          "the newer of two requests finishes first",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{11, 12}}},
+			marks:         topicMarks{request: 12, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{11}}},
+		},
+		{
+			name:          "a request whose mark is the newest of several",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{13, 14, 15}}},
+			marks:         topicMarks{request: 15, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{13, 14}}},
+		},
+		{
+			name:          "the oldest of three requests finishes first",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{16, 17, 18}}},
+			marks:         topicMarks{request: 16, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{17, 18}}},
+		},
+		{
+			name:          "a newer mark on the first of two holders",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{19, 20}}, eth: {conn: conn, leaving: []uint64{20}}},
+			marks:         topicMarks{request: 20, holders: subscription.List{btc, eth}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{19}}, eth: {conn: conn}},
+		},
+		{
+			name:          "a holder the request does not list",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{21}}, eth: {conn: conn, leaving: []uint64{22}}},
+			marks:         topicMarks{request: 21, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{}}, eth: {conn: conn, leaving: []uint64{22}}},
+		},
+		{
+			name:          "an idle holder the request does not list",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{23}}, eth: {conn: conn}},
+			marks:         topicMarks{request: 23, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{}}, eth: {conn: conn}},
+		},
+		{
+			name:          "a holder resubscribed on another connection ahead of a marked one",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: otherConn}, eth: {conn: conn, leaving: []uint64{24}}},
+			marks:         topicMarks{request: 24, holders: subscription.List{btc, eth}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: otherConn}, eth: {conn: conn, leaving: []uint64{}}},
+		},
+		{
+			name:          "a book holder whose unsubscribe failed",
+			holders:       map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn, leaving: []uint64{25}}},
+			depths:        map[bookDepth]int{},
+			marks:         topicMarks{request: 25, holders: subscription.List{btcBookHolder}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+		},
+		{
+			name:         "a depth the request reserved twice",
+			depths:       map[bookDepth]int{btcBook: 3},
+			marks:        topicMarks{request: 26, depths: []bookDepth{btcBook, btcBook}},
+			expectDepths: map[bookDepth]int{btcBook: 1},
+		},
+		{
+			name:   "a depth the request alone reserved twice",
+			depths: map[bookDepth]int{btcBook: 2},
+			marks:  topicMarks{request: 27, depths: []bookDepth{btcBook, btcBook}},
+		},
+		{
+			name:   "another symbol separates two reservations of the same depth",
+			depths: map[bookDepth]int{btcBook: 2, ethFiftyBook: 1},
+			marks:  topicMarks{request: 28, depths: []bookDepth{btcBook, ethFiftyBook, btcBook}},
+		},
+		{
+			name:   "a depth whose last reservation it releases ahead of another",
+			depths: map[bookDepth]int{btcBook: 1, ethBook: 1},
+			marks:  topicMarks{request: 29, depths: []bookDepth{btcBook, ethBook}},
+		},
+		{
+			name:   "one request releases the same depth of two symbols",
+			depths: map[bookDepth]int{btcBook: 1, ethFiftyBook: 1},
+			marks:  topicMarks{request: 30, depths: []bookDepth{btcBook, ethFiftyBook}},
+		},
+		{
+			name:         "the same depth on another stream",
+			depths:       map[bookDepth]int{btcBook: 1, linearBook: 1},
+			marks:        topicMarks{request: 31, depths: []bookDepth{btcBook}},
+			expectDepths: map[bookDepth]int{linearBook: 1},
+		},
+		{
+			name:         "the same depth of another symbol",
+			depths:       map[bookDepth]int{btcBook: 1, ethFiftyBook: 1},
+			marks:        topicMarks{request: 32, depths: []bookDepth{btcBook}},
+			expectDepths: map[bookDepth]int{ethFiftyBook: 1},
+		},
+		{
+			name:          "a book holder recorded as the request releases its depth",
+			holders:       map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+			depths:        map[bookDepth]int{btcBook: 1},
+			marks:         topicMarks{request: 33, depths: []bookDepth{btcBook}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+		},
+		{
+			name:          "another request still reserves a newly recorded book",
+			holders:       map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+			depths:        map[bookDepth]int{btcBook: 2},
+			marks:         topicMarks{request: 34, depths: []bookDepth{btcBook}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+			expectDepths:  map[bookDepth]int{btcBook: 1},
+		},
+		{
+			name:          "the newer request after an intervening mark has cleared",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{35, 37}}},
+			marks:         topicMarks{request: 37, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{35}}},
+		},
+		{
+			name:          "the second of four requests finishes first",
+			holders:       map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{38, 39, 40, 41}}},
+			marks:         topicMarks{request: 39, holders: subscription.List{btc}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btc: {conn: conn, leaving: []uint64{38, 40, 41}}},
+		},
+		{
+			name:          "a failed unsubscribe of two holders sharing one book topic",
+			holders:       map[*subscription.Subscription]topicHolder{defaultBookHolder: {conn: spotConn, leaving: []uint64{42}}, btcBookHolder: {conn: spotConn, leaving: []uint64{42}}},
+			depths:        map[bookDepth]int{},
+			marks:         topicMarks{request: 42, holders: subscription.List{defaultBookHolder, btcBookHolder}},
+			expectHolders: map[*subscription.Subscription]topicHolder{defaultBookHolder: {conn: spotConn}, btcBookHolder: {conn: spotConn}},
+		},
+		{
+			name:          "a failed unsubscribe while another request reserves the book",
+			holders:       map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn, leaving: []uint64{44}}},
+			depths:        map[bookDepth]int{btcBook: 1},
+			marks:         topicMarks{request: 44, holders: subscription.List{btcBookHolder}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn}},
+			expectDepths:  map[bookDepth]int{btcBook: 1},
+		},
+		{
+			name:          "a reservation released while the holder is unsubscribing",
+			holders:       map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn, leaving: []uint64{47}}},
+			depths:        map[bookDepth]int{btcBook: 1},
+			marks:         topicMarks{request: 45, depths: []bookDepth{btcBook}},
+			expectHolders: map[*subscription.Subscription]topicHolder{btcBookHolder: {conn: spotConn, leaving: []uint64{47}}},
+		},
+		{
+			name:         "a batch releases two books while a third is reserved",
+			depths:       map[bookDepth]int{btcBook: 1, ethBook: 1, solBook: 1},
+			marks:        topicMarks{request: 49, depths: []bookDepth{btcBook, ethBook}},
+			expectDepths: map[bookDepth]int{solBook: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := websocketTestInstance(t)
+			ex.topicHolders, ex.bookDepths = tc.holders, tc.depths
+			ex.keepHolders(tc.marks)
+			require.Len(t, ex.topicHolders, len(tc.expectHolders), "keepHolders must keep each record")
+			for s, expect := range tc.expectHolders {
+				require.Contains(t, ex.topicHolders, s, "keepHolders must keep each record")
+				assert.Same(t, expect.conn, ex.topicHolders[s].conn, "keepHolders should keep each record's connection")
+				assert.ElementsMatch(t, expect.leaving, ex.topicHolders[s].leaving, "keepHolders should clear only the request's own mark")
+			}
+			assert.Len(t, ex.bookDepths, len(tc.expectDepths), "keepHolders should keep only the reservations the request did not release")
+			for d, n := range tc.expectDepths {
+				assert.Equalf(t, n, ex.bookDepths[d], "keepHolders should release a depth once each time the request reserved it, on its own stream and symbol, keeping %d of %v", n, d)
+			}
+		})
+	}
 }
 
 func TestHoldersLocked(t *testing.T) {
@@ -3874,10 +4067,13 @@ func TestTopicKeyMatch(t *testing.T) {
 	}{
 		{name: "same channel and topic", key: key, other: sameTopic, expect: true},
 		{name: "exact key to the same channel and topic", key: key, other: subscription.ExactKey{Subscription: exact}, expect: true},
+		{name: "exact key a subscription is given by default", key: key, other: &subscription.ExactKey{Subscription: exact}, expect: true},
 		{name: "another topic", key: key, other: otherTopic},
 		{name: "same topic on another channel", key: key, other: otherChannel},
 		{name: "nil key", key: key},
+		{name: "typed nil key", key: key, other: (*subscription.ExactKey)(nil)},
 		{name: "key without a subscription", key: key, other: topicKey{}},
+		{name: "exact key without a subscription", key: key, other: &subscription.ExactKey{}},
 		{name: "uninitialised key", key: topicKey{}, other: key},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

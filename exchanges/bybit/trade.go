@@ -281,7 +281,7 @@ func (e *Exchange) sendBatchOrderRequest(ctx context.Context, path string, body 
 	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, path, nil, body, envelope, f); err != nil {
 		return nil, err
 	}
-	if len(envelope.Result) == 0 || string(envelope.Result) == "null" {
+	if len(envelope.Result) == 0 || string(envelope.Result) == json.Null {
 		return nil, common.ErrNoResponse
 	}
 	if err := json.Unmarshal(envelope.Result, result); err != nil {
