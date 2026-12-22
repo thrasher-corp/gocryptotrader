@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -35,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -75,20 +77,24 @@ func TestProcessFuturesTickers(t *testing.T) {
 func TestGenerateFuturesPayload(t *testing.T) {
 	t.Parallel()
 
-	t.Run("public candle before a private channel preserves the credential error", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
-		ex.SetCredentials(nil)
-		pairs := currency.Pairs{currency.NewBTCUSDT()}
-		_, err := ex.generateFuturesPayload(t.Context(), subscribeEvent, subscription.List{
-			{Channel: futuresCandlesticksChannel, Pairs: pairs, Params: map[string]any{"interval": kline.FiveMin}},
-			{Channel: futuresOrdersChannel, Pairs: pairs, Authenticated: true},
+	for _, public := range []*subscription.Subscription{
+		{Channel: futuresCandlesticksChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Params: map[string]any{"interval": kline.FiveMin}},
+		{Channel: futuresOrderbookUpdateChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Params: map[string]any{"frequency": kline.TwentyMilliseconds}},
+	} {
+		t.Run(public.Channel+" before a private channel preserves the credential error", func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+			ex.API.AuthenticatedWebsocketSupport = true
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+			ex.SetCredentials(nil)
+			_, err := ex.generateFuturesPayload(t.Context(), subscribeEvent, subscription.List{
+				public,
+				{Channel: futuresOrdersChannel, Pairs: public.Pairs, Authenticated: true},
+			})
+			assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "formatting a public payload should preserve the missing credentials error")
 		})
-		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "formatting a public payload should preserve the missing credentials error")
-	})
+	}
 
 	t.Run("managed account subscriptions use the signing credential at send time", func(t *testing.T) {
 		t.Parallel()
@@ -1092,6 +1098,72 @@ func TestPrepareFuturesUserIDs(t *testing.T) {
 
 func TestCacheFuturesUserID(t *testing.T) {
 	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		end  error
+	}{
+		{name: "background lookup completes"},
+		{name: "caller cancels background lookup", end: context.Canceled},
+		{name: "background lookup times out", end: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+				ex.API.AuthenticatedSupport = true
+				ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+				require.NoError(t, ex.DisableRateLimiter(), "rate limiter must be disabled")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var lookup *http.Request
+				release := make(chan struct{}, 1)
+				defer close(release)
+				client := standin.Client(func(r *http.Request) (standin.Reply, error) {
+					lookup = r
+					select {
+					case <-release:
+						return standin.Reply{Status: http.StatusOK, Body: `{"user":101}`}, nil
+					case <-r.Context().Done():
+						return standin.Reply{}, r.Context().Err()
+					case <-time.After(2 * exchange.DefaultHTTPTimeout):
+						return standin.Reply{}, standin.ErrNoReply
+					}
+				})
+				require.NoError(t, ex.SetHTTPClient(client), "HTTP client must be installed")
+				require.ErrorIs(t, ex.cacheFuturesUserID(ctx, currency.USDT, fetchInBackground), errFuturesUserIDPending, "the background lookup must return pending")
+				var waited atomic.Bool
+				go func() {
+					ex.Websocket.Wg.Wait()
+					waited.Store(true)
+				}()
+				synctest.Wait()
+				require.NotNil(t, lookup, "the lookup must have started its request")
+				deadline, ok := lookup.Context().Deadline()
+				assert.True(t, ok, "the background lookup should have a deadline")
+				assert.Equal(t, exchange.DefaultHTTPTimeout, time.Until(deadline), "the lookup should use the exchange timeout")
+				assert.False(t, waited.Load(), "the websocket wait group should hold the running lookup")
+				switch {
+				case tc.end == nil:
+					release <- struct{}{}
+				case errors.Is(tc.end, context.Canceled):
+					cancel()
+				default:
+					time.Sleep(exchange.DefaultHTTPTimeout)
+				}
+				synctest.Wait()
+				assert.True(t, waited.Load(), "the websocket wait group should finish with the lookup")
+				id := ex.getFuturesUserID("mock-api-key", currency.USDT)
+				if tc.end != nil {
+					assert.ErrorIs(t, lookup.Context().Err(), tc.end, "the request should end with its lookup context")
+					assert.Empty(t, id, "an interrupted lookup should not cache a user ID")
+				} else {
+					assert.Equal(t, "101", id, "the successful lookup should cache the returned user ID")
+				}
+			})
+		})
+	}
 
 	t.Run("concurrent recovery and preparation share only the same credential and settlement", func(t *testing.T) {
 		t.Parallel()
