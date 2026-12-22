@@ -124,6 +124,8 @@ type Manager struct {
 	AuthConn                      Connection // Authenticated Private connection
 	ExchangeLevelReporter         Reporter   // Latency reporter
 	MaxSubscriptionsPerConnection int
+	// invalidateOrderbooksOnShutdown invalidates the orderbooks the websocket loaded when it shuts down
+	invalidateOrderbooksOnShutdown bool
 
 	// connectionManager stores all *potential* connections for the exchange, organised within websocket structs.
 	// For example, separate connections can be used for Spot, Margin, and Futures trading. This structure is especially useful
@@ -154,6 +156,11 @@ type ManagerSetup struct {
 	FillsFeed bool
 
 	MaxWebsocketSubscriptionsPerConnection int
+
+	// InvalidateOrderbooksOnShutdown invalidates the orderbooks the websocket loaded when its connections shut down, for
+	// an exchange whose REST orderbook snapshots defer to them (orderbook.Book.DeferToWebsocketWithin), so REST snapshots
+	// replace them once the websocket no longer maintains them
+	InvalidateOrderbooksOnShutdown bool
 
 	// RateLimitDefinitions contains the rate limiters shared between WebSocket and REST connections for all endpoints.
 	// These rate limits take precedence over any rate limits specified in individual connection configurations.
@@ -324,6 +331,7 @@ func (m *Manager) Setup(s *ManagerSetup) error {
 		return fmt.Errorf("%s %w", m.exchangeName, errInvalidMaxSubscriptions)
 	}
 	m.MaxSubscriptionsPerConnection = s.MaxWebsocketSubscriptionsPerConnection
+	m.invalidateOrderbooksOnShutdown = s.InvalidateOrderbooksOnShutdown
 	m.setState(disconnectedState)
 
 	m.rateLimitDefinitions = s.RateLimitDefinitions
@@ -589,11 +597,10 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	// TODO: Implement concurrency below.
 	m.authenticationPending.Store(true)
-	defer m.updateAuthenticationStatus()
 	for i, ws := range connectionManager {
 		ws.retryAuthentication.Store(false)
 		ws.retryGeneration = false
-		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+		if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
 			continue
 		}
 		var subs subscription.List
@@ -715,36 +722,24 @@ func (m *Manager) connect(ctx context.Context) error {
 	}
 
 	if multiConnectFatalError != nil {
-		// Roll back any successful connections and flush subscriptions
-		connectionManager = m.snapshotConnectionManager()
-		m.connectionManagerMu.Lock()
-		for _, ws := range connectionManager {
-			for _, conn := range ws.connections {
-				if err := conn.Shutdown(); err != nil {
-					log.Errorln(log.WebsocketMgr, err)
-				}
-				conn.Subscriptions().Clear()
-			}
-			ws.connections = nil
-			clear(ws.pendingAuthentication)
-			ws.subscriptions.Clear()
+		// Roll back any successful connections, as a failed single connection is, so their readers have stopped and any
+		// orderbooks they loaded are invalidated before the next attempt
+		nonFatalCloseConnectionErrors, err := m.teardown()
+		if nonFatalCloseConnectionErrors != nil {
+			log.Errorln(log.WebsocketMgr, nonFatalCloseConnectionErrors)
 		}
-		clear(m.connections)
-		m.connectionManagerMu.Unlock()
-		m.setState(disconnectedState) // Flip from connecting to disconnected.
-
-		// Drain residual error in the single buffered channel, this mitigates
-		// the cycle when `Connect` is called again and the connectionMonitor
-		// starts but there is an old error in the channel.
-		drain(m.ReadMessageErrors)
-
-		return multiConnectFatalError
+		// Teardown clears the retry flags even after a rejected login. No
+		// authenticated socket survived, but the next attempt can still log in.
+		m.SetCanUseAuthenticatedEndpoints(false)
+		m.authenticationPending.Store(false)
+		return common.AppendError(multiConnectFatalError, err)
 	}
 
 	// Assume connected state here. All connections have been established.
 	// All subscriptions have been sent and stored. All data received is being
 	// handled by the appropriate data handler.
 	m.setState(connectedState)
+	m.updateAuthenticationStatus()
 
 	m.Wg.Add(1)
 	go m.monitorFrame(ctx, &m.Wg, m.monitorTraffic)
@@ -849,7 +844,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
 
-	if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+	if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
 		return errFailedToAuthenticate
 	}
 
@@ -860,7 +855,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	if err := ws.setup.Connector(ctx, conn); err != nil {
 		// A private-only connection failure must not tear down healthy public streams.
 		err = common.AppendError(err, conn.Shutdown())
-		if ws.setup.Authenticated {
+		if ws.setup.privateOnly() {
 			ws.retryAuthentication.Store(true)
 			return fmt.Errorf("%w: %w", ErrNotConnected, err)
 		}
@@ -870,7 +865,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	if !conn.IsConnected() {
 		return fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
 	}
-	if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+	if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
 		ws.retryAuthentication.Store(true)
 		return common.AppendError(errFailedToAuthenticate, conn.Shutdown())
 	}
@@ -898,7 +893,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	}
 	if ws.setup.Authenticate != nil && (authenticationError != nil || !m.CanAttemptAuthentication()) {
 		subs = subs.Public()
-		if !ws.setup.Authenticated && len(subs) != 0 && ws.setup.GenerateSubscriptions != nil {
+		if !ws.setup.privateOnly() && len(subs) != 0 && ws.setup.GenerateSubscriptions != nil {
 			// Some generators select private channels from eligibility rather than
 			// tagging subscriptions. Regenerate with authentication unavailable, retaining
 			// only this batch's original subscription instances.
@@ -916,7 +911,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			subs = batch.Contained(publicSubs.Public())
 		}
 		failedRequestLogin := ws.setup.SubscriptionsNotRequired && authenticationError != nil
-		if ws.setup.Authenticated || failedRequestLogin || (len(subs) == 0 && !ws.setup.SubscriptionsNotRequired) {
+		if ws.setup.privateOnly() || failedRequestLogin || (len(subs) == 0 && !ws.setup.SubscriptionsNotRequired) {
 			if authenticationError == nil {
 				authenticationError = errFailedToAuthenticate
 			}
@@ -1073,6 +1068,10 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	m.setState(disconnectedState)
 	m.Wg.Wait()
 	m.ShutdownC = make(chan struct{})
+	if m.invalidateOrderbooksOnShutdown {
+		// The readers have stopped, so no snapshot the websocket loads can follow the invalidation
+		m.Orderbook.InvalidateWebsocketOrderbooks()
+	}
 
 	for _, conn := range []Connection{m.Conn, m.AuthConn} {
 		if conn == nil {
@@ -1598,7 +1597,7 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 		// Cleared before rescaling so the public subscriptions are not refused as awaiting a login.
 		ws.retryAuthentication.Store(false)
 		clear(ws.pendingAuthentication)
-		if ws.setup.Authenticated || ws.setup.SubscriptionsNotRequired {
+		if ws.setup.privateOnly() || ws.setup.SubscriptionsNotRequired {
 			continue
 		}
 		subs, err := ws.setup.GenerateSubscriptions(ctx)
@@ -1615,7 +1614,7 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 // awaitingAuthentication includes both a refused socket login and a private setup retrying signed subscriptions.
 // The caller holds the manager lock protecting pendingAuthentication.
 func (ws *websocket) awaitingAuthentication(conn Connection) bool {
-	return ws.pendingAuthentication[conn] || (ws.setup.Authenticated && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
+	return ws.pendingAuthentication[conn] || (ws.setup.privateOnly() && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
 }
 
 // sweepClosedConnections removes closed sockets awaiting authentication and reports whether any other tracked socket has

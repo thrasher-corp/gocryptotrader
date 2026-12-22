@@ -146,7 +146,7 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 // leaves the missing channels for the same monitor that retries a refused login.
 func (ws *websocket) subscribe(ctx context.Context, conn Connection, subs subscription.List) error {
 	err := ws.setup.Subscriber(ctx, conn, subs)
-	if ws.setup.Authenticated && ws.setup.Authenticate == nil && errors.Is(err, request.ErrAuthRequestFailed) {
+	if ws.setup.privateOnly() && ws.setup.Authenticate == nil && errors.Is(err, request.ErrAuthRequestFailed) {
 		ws.retryAuthentication.Store(true)
 		return fmt.Errorf("%w: %w", errFailedToAuthenticate, err)
 	}
@@ -355,7 +355,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+		if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
 			if ws.subscriptions.Len() != 0 {
 				subscriptionError = common.AppendError(subscriptionError, m.scaleConnectionsToSubscriptions(ctx, ws, nil))
 			}
@@ -374,7 +374,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 		if ws.setup.SubscriptionsNotRequired {
-			if ws.setup.Authenticated && !ws.retryAuthentication.Load() && len(m.snapshotManagedConnections(ws)) == 0 {
+			if ws.setup.privateOnly() && !ws.retryAuthentication.Load() && len(m.snapshotManagedConnections(ws)) == 0 {
 				if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
 					subscriptionError = common.AppendError(subscriptionError, err)
 				}
@@ -395,7 +395,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if ws.retryAuthentication.Load() {
 			// The login may keep failing, so only private channels wait for it
 			wanted := ws.subscriptions.Contained(newSubs)
-			if !ws.setup.Authenticated {
+			if !ws.setup.privateOnly() {
 				// Choose public channels as a refused login does, since some generators select private ones by eligibility
 				m.publicOnlyGeneration.Store(true)
 				publicSubs, err := ws.setup.GenerateSubscriptions(ctx)
@@ -433,7 +433,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, err))
 			// A failed private dial has already scheduled this setup for retry. Visit the
 			// remaining setups so newly enabled private connections get their own attempt.
-			privateDialPending := ws.setup.Authenticated && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
+			privateDialPending := ws.setup.privateOnly() && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
 			flushAborted = errors.Is(err, common.ErrFatal) && !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
 			continue
 		}
@@ -445,7 +445,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 // deferSubscriptionGeneration queues a private setup's subscriptions without marking its authentication failed.
 // The caller must hold the manager lock.
 func (ws *websocket) deferSubscriptionGeneration(err error) bool {
-	if !ws.setup.Authenticated || !errors.Is(err, ErrSubscriptionDeferred) {
+	if !ws.setup.privateOnly() || !errors.Is(err, ErrSubscriptionDeferred) {
 		return false
 	}
 	ws.retryGeneration = true

@@ -473,6 +473,7 @@ func (e *Exchange) wsHandleOrderData(ctx context.Context, o *wsOrderData) error 
 		RemainingAmount: o.Quantity - o.CumQuantity,
 		Exchange:        e.Name,
 		OrderID:         o.ID,
+		ClientOrderID:   o.ClientOrderID,
 		Type:            oType,
 		Side:            oSide,
 		Status:          oStatus,
@@ -630,13 +631,22 @@ func (e *Exchange) wsLogin(ctx context.Context) error {
 }
 
 // wsPlaceOrder sends a websocket message to submit an order
-func (e *Exchange) wsPlaceOrder(ctx context.Context, pair currency.Pair, side string, price, quantity float64) (*WsSubmitOrderSuccessResponse, error) {
+// The venue requires a client order ID, so the request ID without its dashes is used when ClientOrderID is empty
+func (e *Exchange) wsPlaceOrder(ctx context.Context, arg *WebsocketPlaceOrderRequest) (*WsSubmitOrderSuccessResponse, error) {
+	if arg == nil {
+		return nil, common.ErrNilPointer
+	}
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, fmt.Errorf("%v not authenticated, cannot place order", e.Name)
 	}
 
 	id := e.MessageID()
-	fPair, err := e.FormatExchangeCurrency(pair, asset.Spot)
+	clientOrderID := arg.ClientOrderID
+	if clientOrderID == "" {
+		// Without its dashes the UUID fits the 32 character limit v3 documents for client order IDs
+		clientOrderID = strings.ReplaceAll(id, "-", "")
+	}
+	fPair, err := e.FormatExchangeCurrency(arg.Pair, asset.Spot)
 	if err != nil {
 		return nil, err
 	}
@@ -644,11 +654,11 @@ func (e *Exchange) wsPlaceOrder(ctx context.Context, pair currency.Pair, side st
 	req := WsSubmitOrderRequest{
 		Method: "newOrder",
 		Params: WsSubmitOrderRequestData{
-			ClientOrderID: id,
+			ClientOrderID: clientOrderID,
 			Symbol:        fPair.String(),
-			Side:          strings.ToLower(side),
-			Price:         price,
-			Quantity:      quantity,
+			Side:          arg.Side.Lower(),
+			Price:         arg.Price,
+			Quantity:      arg.Quantity,
 		},
 		ID: id,
 	}

@@ -1600,7 +1600,7 @@ func TestGetOrderInfo(t *testing.T) { //nolint:tparallel // Every case goes to t
 	_, err = newResponseTestExchange(t, http.StatusOK, `{"id":1,"datetime":"2025-06-16 10:00:00","type":"0","status":"Open","market":"BTC/USD","transactions":[{"tid":7,"price":"84000","usd":"25200","fee":"1","datetime":"2025-06-16 10:00:01","type":2}]}`).GetOrderInfo(t.Context(), "1", spotPair, asset.Spot)
 	assert.ErrorIs(t, err, errMalformedTransaction, "GetOrderInfo should error on a transaction without a base amount")
 	_, err = newResponseTestExchange(t, http.StatusOK, `{"id":1,"datetime":"2025-06-16 10:00:00","type":"0","status":"Open","market":"BTC/USD","transactions":[],"amount_remaining":"NaN"}`).GetOrderInfo(t.Context(), "1", spotPair, asset.Spot)
-	assert.ErrorIs(t, err, order.ErrAmountIsInvalid, "GetOrderInfo should error on a remaining amount which is not a number")
+	assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "GetOrderInfo should error on a remaining amount which is not a number")
 	large, err := newResponseTestExchange(t, http.StatusOK, `{"id":1,"datetime":"2025-06-16 10:00:00","type":"0","status":"Open","market":"PEPE/USD","transactions":[{"tid":7,"price":"0.00001","pepe":"100000000.1","usd":"-1000.000001","fee":"1","datetime":"2025-06-16 10:00:01","type":2}],"amount_remaining":"10000000.1"}`).GetOrderInfo(t.Context(), "1", spotPair, asset.Spot)
 	require.NoError(t, err, "GetOrderInfo must not error for a large order")
 	assert.Equal(t, "110000000.2", strconv.FormatFloat(large.Amount, 'f', -1, 64), "GetOrderInfo should sum the executed and remaining amounts without a float residue")
@@ -2404,7 +2404,7 @@ func TestDerivativesOrderHistory(t *testing.T) {
 		expErr         error
 	}{
 		{name: "liquidation fee", liquidationFee: "0.2", expErr: nil},
-		{name: "liquidation fee not a number", liquidationFee: "NaN", expErr: errMalformedTransaction},
+		{name: "liquidation fee not a number", liquidationFee: "NaN", expErr: types.ErrNonFiniteNumber},
 	} {
 		liquidationFee, expErr := tc.liquidationFee, tc.expErr
 		ex = newTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -2435,7 +2435,7 @@ func TestDerivativesOrderHistory(t *testing.T) {
 	_, err = newResponseTestExchange(t, http.StatusOK, `[{"trade_id":"1","order_id":"2","datetime":"2025-06-16 10:01:00","side":"buy","price":"100","amount":"1","fee":"0.1","fee_currency":"USD","market":"BTCUSD-PERP"}]`).derivativesOrderHistory(t.Context(), currency.Pairs{perpetualPair}, time.Time{}, time.Time{})
 	assert.ErrorContains(t, err, "BTCUSD-PERP", "derivativesOrderHistory should error on a malformed market")
 	_, err = newResponseTestExchange(t, http.StatusOK, `[{"trade_id":"1","order_id":"2","datetime":"2025-06-16 10:01:00","side":"buy","price":"100","amount":"NaN","fee":"0.1","fee_currency":"USD","market":"BTC/USD-PERP"}]`).derivativesOrderHistory(t.Context(), currency.Pairs{perpetualPair}, time.Time{}, time.Time{})
-	assert.ErrorIs(t, err, errMalformedTransaction, "derivativesOrderHistory should error on an amount which is not a number")
+	assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "derivativesOrderHistory should error on an amount which is not a number")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err := e.derivativesOrderHistory(recordedPagerContext(t), currency.Pairs{perpetualPair}, time.Time{}, time.Time{})
