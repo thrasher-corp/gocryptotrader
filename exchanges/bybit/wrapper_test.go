@@ -488,6 +488,26 @@ func TestDeriveSubmitOrderArguments(t *testing.T) {
 			err:    errTriggerPriceRequired,
 		},
 		{
+			name:   "spot stop limit buy without a trigger price or a price",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.StopLimit, Amount: 1},
+			err:    errTriggerPriceRequired,
+		},
+		{
+			name:   "spot stop limit sell without a price",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.StopLimit, Amount: 1, TriggerPrice: 79500},
+			err:    order.ErrPriceMustBeSetIfLimitOrder,
+		},
+		{
+			name:   "spot stop limit buy without a price",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.StopLimit, Amount: 1, TriggerPrice: 79500},
+			err:    order.ErrPriceMustBeSetIfLimitOrder,
+		},
+		{
+			name:   "USDT margined reduce-only stop limit sell with a negative price",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Sell, Type: order.StopLimit, Amount: 1, Price: -1, TriggerPrice: 79500, ReduceOnly: true},
+			err:    order.ErrPriceMustBeSetIfLimitOrder,
+		},
+		{
 			name:   "USDT margined trailing stop sell",
 			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Sell, Type: order.TrailingStop, Amount: 1, TriggerPrice: 79500},
 			err:    order.ErrUnsupportedOrderType,
@@ -2821,6 +2841,18 @@ func TestSubmitOrder(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "SubmitOrder should refuse a side that trades both ways")
 		})
 	}
+	for name, modes := range limitExitsWithoutPrice {
+		t.Run("spot order with "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := refusing.SubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 80000, Amount: 1, RiskManagementModes: modes})
+			assert.ErrorIs(t, err, errLimitPriceRequired, "SubmitOrder should refuse a limit take profit or stop loss without its limit price")
+		})
+	}
+	t.Run("spot stop limit order without a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := refusing.SubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.StopLimit, TriggerPrice: 75000, Amount: 1})
+		assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "SubmitOrder should refuse a stop limit order without a price")
+	})
 	var sizedMu sync.Mutex
 	sizedOrders := make(map[string]map[string]any)
 	sized := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -3014,6 +3046,13 @@ func (s *sizedSubmission) assertSent(t *testing.T, placed map[string]any) {
 			assert.NotContainsf(t, placed, field, "the order should not send %s", field)
 		}
 	}
+}
+
+// limitExitsWithoutPrice holds, by name, a take profit and a stop loss that rest as limit orders but give no limit
+// price, which Bybit requires for a spot order
+var limitExitsWithoutPrice = map[string]order.RiskManagementModes{
+	"a limit take profit without its limit price": {TakeProfit: order.RiskManagement{Price: 90000, OrderType: order.Limit}},
+	"a limit stop loss without its limit price":   {StopLoss: order.RiskManagement{Price: 75000, OrderType: order.Limit}},
 }
 
 // sidesBothWays holds, by name, side masks order.Submit.Validate takes that hold a long side and a short side, so name no

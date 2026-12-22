@@ -56,6 +56,9 @@ const (
 	sideBuy  = "Buy"
 	sideSell = "Sell"
 
+	orderTypeLimit  = "Limit"
+	orderTypeMarket = "Market"
+
 	cSpot, cLinear, cOption, cInverse = "spot", "linear", "option", "inverse"
 	tradingStatus                     = "Trading"
 
@@ -86,6 +89,8 @@ var (
 	errInvalidLeverage                    = errors.New("leverage must be greater than zero")
 	errInvalidMode                        = errors.New("mode can't be empty or missing")
 	errEitherSymbolOrCoinRequired         = errors.New("either symbol or coin required")
+	errSymbolOrSettleCoinRequired         = errors.New("either symbol or settle coin required")
+	errSymbolBaseCoinOrSettleCoinRequired = errors.New("symbol, base coin or settle coin required")
 	errOrderLinkIDMissing                 = errors.New("order link id missing")
 	errSymbolMissing                      = errors.New("symbol missing")
 	errDisconnectTimeWindowNotSet         = errors.New("disconnect time window not set")

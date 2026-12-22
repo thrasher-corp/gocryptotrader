@@ -66,6 +66,9 @@ func (r *PlaceOrderRequest) Validate() error {
 	if err := common.NilGuard(r); err != nil {
 		return err
 	}
+	// Implied volatility can price an options order, and the best bid or offer a linear or inverse one
+	priced := r.Price > 0 || (r.Category == cOption && r.OrderImpliedVolatility > 0) ||
+		((r.Category == cLinear || r.Category == cInverse) && r.BBOSideType != "")
 	switch {
 	case r.Category == "":
 		return errCategoryNotSet
@@ -77,6 +80,31 @@ func (r *PlaceOrderRequest) Validate() error {
 		return order.ErrTypeIsInvalid
 	case r.Quantity < 0, r.Quantity == 0 && (!r.ReduceOnly || !r.CloseOnTrigger):
 		return limits.ErrAmountBelowMin
+	case r.Category == cOption && r.OrderLinkID == "":
+		return errOrderLinkIDMissing
+	case r.OrderType == orderTypeLimit && !priced:
+		return order.ErrPriceMustBeSetIfLimitOrder
+	}
+	if err := checkLimitTakeProfitStopLoss(r.Category, r.TakeProfitStopLossMode, r.TPOrderType, r.TakeProfit, r.TPLimitPrice); err != nil {
+		return fmt.Errorf("take profit: %w", err)
+	}
+	if err := checkLimitTakeProfitStopLoss(r.Category, r.TakeProfitStopLossMode, r.SLOrderType, r.StopLoss, r.SLLimitPrice); err != nil {
+		return fmt.Errorf("stop loss: %w", err)
+	}
+	return nil
+}
+
+// checkLimitTakeProfitStopLoss returns an error for a take profit or stop loss set to rest as a limit order without
+// what Bybit requires with it: its limit price for a spot order, and the Partial TP/SL mode for a linear or inverse one
+func checkLimitTakeProfitStopLoss(category, mode, orderType string, price, limitPrice float64) error {
+	if price == 0 || orderType != orderTypeLimit {
+		return nil
+	}
+	switch {
+	case category == cSpot && limitPrice <= 0:
+		return errLimitPriceRequired
+	case (category == cLinear || category == cInverse) && mode != "Partial":
+		return errPartialModeRequired
 	}
 	return nil
 }
@@ -323,7 +351,8 @@ func (r *CancelOrderRequest) Payload() (map[string]any, error) {
 	return body, nil
 }
 
-// OpenOrdersRequest holds the parameters of Get Open & Closed Orders
+// OpenOrdersRequest holds the parameters of Get Open & Closed Orders. GetOpenOrders asks for one of Symbol, BaseCoin or
+// SettleCoin for linear orders unless OrderID or OrderLinkID is set
 type OpenOrdersRequest struct {
 	Category   string
 	Symbol     string
@@ -544,9 +573,19 @@ func (r *BatchPlaceOrderRequest) Payload() (map[string]any, error) {
 	}
 	orders := make([]map[string]any, len(r.Request))
 	for i := range r.Request {
-		item, err := r.Request[i].Payload()
+		o := &r.Request[i]
+		item, err := o.Payload()
 		if err != nil {
 			return nil, fmt.Errorf("request %d: %w", i, err)
+		}
+		if r.Category == cOption && o.OrderLinkID == "" {
+			return nil, fmt.Errorf("request %d: %w", i, errOrderLinkIDMissing)
+		}
+		if err := checkLimitTakeProfitStopLoss(r.Category, o.TakeProfitStopLossMode, o.TPOrderType, o.TakeProfit, o.TPLimitPrice); err != nil {
+			return nil, fmt.Errorf("request %d: take profit: %w", i, err)
+		}
+		if err := checkLimitTakeProfitStopLoss(r.Category, o.TakeProfitStopLossMode, o.SLOrderType, o.StopLoss, o.SLLimitPrice); err != nil {
+			return nil, fmt.Errorf("request %d: stop loss: %w", i, err)
 		}
 		orders[i] = item
 	}

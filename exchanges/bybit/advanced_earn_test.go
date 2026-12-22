@@ -632,6 +632,15 @@ func TestPlaceAdvancedEarnOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceAdvancedEarnOrder must reject a nil request")
 	_, err = e.PlaceAdvancedEarnOrder(t.Context(), &AdvancedEarnPlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PlaceAdvancedEarnOrder must reject an invalid request")
+	t.Run("DoubleWin stake with only its lower price", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.PlaceAdvancedEarnOrder(t.Context(), &AdvancedEarnPlaceOrderRequest{
+			Category: AdvancedEarnCategoryDoubleWin, ProductID: "14092", OrderType: AdvancedEarnOrderTypeStake, Amount: 200,
+			AccountType: "FUND", Coin: currency.USDT, OrderLinkID: "usdt-earn-012",
+			DoubleWinStakeExtra: &DoubleWinStakeExtra{Leverage: 245.18, InitialPrice: 66333.94, LowerPrice: 63000},
+		})
+		assert.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "PlaceAdvancedEarnOrder should reject a price range without its upper price")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -863,6 +872,12 @@ func TestAdvancedEarnPlaceOrderRequestPayload(t *testing.T) {
 		{name: "smartLeverageRedeemExtra estRedeemAmount", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.SmartLeverageRedeemExtra.EstimatedRedeemAmount = 0 }, err: errAdvancedEarnRedeemAmountNotSet},
 		{name: "doubleWinStakeExtra leverage", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.DoubleWinStakeExtra.Leverage = 0 }, err: errAdvancedEarnLeverageNotSet},
 		{name: "doubleWinStakeExtra initialPrice", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.DoubleWinStakeExtra.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet},
+		{name: "doubleWinStakeExtra lowerPrice", modify: func(r *AdvancedEarnPlaceOrderRequest) {
+			r.Category, r.DoubleWinStakeExtra.LowerPrice = AdvancedEarnCategoryDoubleWin, 0
+		}, err: errAdvancedEarnPriceNotSet},
+		{name: "doubleWinStakeExtra upperPrice", modify: func(r *AdvancedEarnPlaceOrderRequest) {
+			r.Category, r.DoubleWinStakeExtra.UpperPrice = AdvancedEarnCategoryDoubleWin, 0
+		}, err: errAdvancedEarnPriceNotSet},
 		{name: "doubleWinRedeemExtra positionId", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.DoubleWinRedeemExtra.PositionID = "" }, err: errAdvancedEarnPositionIDNotSet},
 		{name: "discountBuyExtra initialPrice", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.DiscountBuyExtra.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet},
 		{name: "discountBuyExtra purchasePrice", modify: func(r *AdvancedEarnPlaceOrderRequest) { r.DiscountBuyExtra.PurchasePrice = 0 }, err: errAdvancedEarnPriceNotSet},
@@ -1005,8 +1020,8 @@ func TestDoubleWinStakeExtraPayload(t *testing.T) {
 	}{
 		{name: "every parameter", lower: 63000, upper: 70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "63000", "upperPrice": "70000"}},
 		{name: "without a price range", parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94"}},
-		{name: "lower price only", lower: 63000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "63000"}},
-		{name: "upper price only", upper: 70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "upperPrice": "70000"}},
+		{name: "a negative lower price, left to Bybit", lower: -63000, upper: 70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "-63000", "upperPrice": "70000"}},
+		{name: "a negative upper price, left to Bybit", lower: 63000, upper: -70000, parameters: map[string]any{"leverage": "245.18", "initialPrice": "66333.94", "lowerPrice": "63000", "upperPrice": "-70000"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1021,7 +1036,7 @@ func TestDoubleWinStakeExtraPayload(t *testing.T) {
 		t.Parallel()
 		body, err := (&DoubleWinStakeExtra{Leverage: 0.00000001, InitialPrice: 0.00000001, LowerPrice: 0.00000001, UpperPrice: 0.00000001}).payload()
 		require.NoError(t, err, "payload must not error")
-		assert.Equal(t, map[string]any{"leverage": "0.00000001", "initialPrice": "0.00000001", "lowerPrice": "0.00000001", "upperPrice": "0.00000001"}, body, "payload should accept minimal values, checking each parameter on its own")
+		assert.Equal(t, map[string]any{"leverage": "0.00000001", "initialPrice": "0.00000001", "lowerPrice": "0.00000001", "upperPrice": "0.00000001"}, body, "payload should accept minimal values")
 	})
 	testPayloadRejections(t, valid, (*DoubleWinStakeExtra).payload, []payloadRejection[DoubleWinStakeExtra]{
 		{name: "nothing set", modify: func(x *DoubleWinStakeExtra) { *x = DoubleWinStakeExtra{} }, err: errAdvancedEarnLeverageNotSet},
@@ -1029,6 +1044,10 @@ func TestDoubleWinStakeExtraPayload(t *testing.T) {
 		{name: "negative leverage", modify: func(x *DoubleWinStakeExtra) { x.Leverage = -245.18 }, err: errAdvancedEarnLeverageNotSet},
 		{name: "no initialPrice", modify: func(x *DoubleWinStakeExtra) { x.InitialPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
 		{name: "negative initialPrice", modify: func(x *DoubleWinStakeExtra) { x.InitialPrice = -66333.94 }, err: errAdvancedEarnPriceNotSet, field: "initialPrice"},
+		{name: "lower price only", modify: func(x *DoubleWinStakeExtra) { x.UpperPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "upperPrice"},
+		{name: "upper price only", modify: func(x *DoubleWinStakeExtra) { x.LowerPrice = 0 }, err: errAdvancedEarnPriceNotSet, field: "lowerPrice"},
+		{name: "negative lower price only", modify: func(x *DoubleWinStakeExtra) { x.LowerPrice, x.UpperPrice = -63000, 0 }, err: errAdvancedEarnPriceNotSet, field: "upperPrice"},
+		{name: "negative upper price only", modify: func(x *DoubleWinStakeExtra) { x.LowerPrice, x.UpperPrice = 0, -70000 }, err: errAdvancedEarnPriceNotSet, field: "lowerPrice"},
 	})
 }
 

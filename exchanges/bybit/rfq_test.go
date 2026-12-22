@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -200,6 +201,16 @@ func TestCreateRFQQuote(t *testing.T) {
 	require.ErrorIs(t, err, errSymbolMissing, "CreateRFQQuote must reject a leg without a symbol")
 	_, err = e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteBuyList: []RFQQuoteLegRequest{{Symbol: rfqTestOption, Price: 1250.5}}})
 	require.ErrorIs(t, err, errCategoryNotSet, "CreateRFQQuote must reject a buy leg without a category")
+	for name, req := range map[string]*CreateRFQQuoteRequest{
+		"spot buy leg without a price":  {RFQID: rfqTestID, QuoteBuyList: []RFQQuoteLegRequest{{Category: "spot", Symbol: "BTCUSDT"}}, QuoteSellList: []RFQQuoteLegRequest{{Category: "spot", Symbol: "BTCUSDT", Price: 65000}}},
+		"spot sell leg without a price": {RFQID: rfqTestID, QuoteBuyList: []RFQQuoteLegRequest{{Category: "spot", Symbol: "BTCUSDT", Price: 64000}}, QuoteSellList: []RFQQuoteLegRequest{{Category: "spot", Symbol: "BTCUSDT"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.CreateRFQQuote(t.Context(), req)
+			assert.ErrorIs(t, err, limits.ErrPriceBelowMin, "CreateRFQQuote should reject a spot leg without a price")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{
@@ -229,17 +240,38 @@ func TestRFQQuoteLegsBody(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		legs []RFQQuoteLegRequest
+		leg  string
 		err  error
 	}{
-		{name: "a leg without a category", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1250.5}, {Symbol: "BTCUSDT"}}, err: errCategoryNotSet},
-		{name: "a leg without a symbol", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1250.5}, {Category: "linear"}}, err: errSymbolMissing},
+		{name: "a leg without a category", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1250.5}, {Symbol: "BTCUSDT"}}, leg: "leg 1", err: errCategoryNotSet},
+		{name: "a leg without a symbol", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1250.5}, {Category: "linear"}}, leg: "leg 1", err: errSymbolMissing},
+		{name: "a spot leg without a price", legs: []RFQQuoteLegRequest{{Category: "linear", Symbol: "BTCUSDT", Price: 64000}, {Category: "spot", Symbol: "BTCUSDT"}, {Category: "option", Symbol: rfqTestOption, Price: 1250.5}}, leg: "leg 1", err: limits.ErrPriceBelowMin},
+		{name: "a single option leg without a price", legs: []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption}}, leg: "leg 0", err: limits.ErrPriceBelowMin},
+		{name: "an option leg without a price after a priced leg", legs: []RFQQuoteLegRequest{{Category: "linear", Symbol: "BTCUSDT", Price: 64000}, {Category: "option", Symbol: rfqTestOption}}, leg: "leg 1", err: limits.ErrPriceBelowMin},
+		{name: "a spot leg with a negative price", legs: []RFQQuoteLegRequest{{Category: "linear", Symbol: "BTCUSDT"}, {Category: "spot", Symbol: "BTCUSDT", Price: -1}}, leg: "leg 1", err: limits.ErrPriceBelowMin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			body, err := rfqQuoteLegsBody(tc.legs)
 			assert.ErrorIsf(t, err, tc.err, "rfqQuoteLegsBody should reject %s", tc.name)
-			assert.ErrorContainsf(t, err, "leg 1", "rfqQuoteLegsBody should name the leg it rejects for %s", tc.name)
+			assert.ErrorContainsf(t, err, tc.leg, "rfqQuoteLegsBody should name the leg it rejects for %s", tc.name)
 			assert.Nilf(t, body, "rfqQuoteLegsBody should return no body for %s", tc.name)
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		leg  RFQQuoteLegRequest
+		exp  map[string]any
+	}{
+		{name: "a spot leg with a price", leg: RFQQuoteLegRequest{Category: "spot", Symbol: "BTCUSDT", Price: 65000}, exp: map[string]any{"category": "spot", "symbol": "BTCUSDT", "price": "65000"}},
+		{name: "a linear leg without a price", leg: RFQQuoteLegRequest{Category: "linear", Symbol: "BTCUSDT"}, exp: map[string]any{"category": "linear", "symbol": "BTCUSDT"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := rfqQuoteLegsBody([]RFQQuoteLegRequest{tc.leg})
+			require.NoError(t, err, "rfqQuoteLegsBody must not error")
+			assert.Equal(t, []map[string]any{tc.exp}, body, "rfqQuoteLegsBody should send the leg as given")
 		})
 	}
 
@@ -249,7 +281,7 @@ func TestRFQQuoteLegsBody(t *testing.T) {
 		{"category": "option", "symbol": rfqTestOption, "price": "1250.5"},
 		{"category": "linear", "symbol": "BTCUSDT"},
 	}
-	assert.Equal(t, exp, body, "rfqQuoteLegsBody should send each leg in order, and a hedge leg without a price so it takes the RFQ's hedge price")
+	assert.Equal(t, exp, body, "rfqQuoteLegsBody should send each leg in order, leaving out the linear leg's unset price")
 }
 
 func TestExecuteRFQQuote(t *testing.T) {

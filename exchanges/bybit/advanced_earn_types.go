@@ -335,7 +335,7 @@ type AdvancedEarnRedeemExtra struct {
 }
 
 // DoubleWinStakeExtra holds the quote a Double Win stake order accepts. LowerPrice and UpperPrice apply to RFQ
-// products only and must match the Get Custom Product Quote request
+// products only, which need both, and must match the Get Custom Product Quote request
 type DoubleWinStakeExtra struct {
 	Leverage     float64
 	InitialPrice float64

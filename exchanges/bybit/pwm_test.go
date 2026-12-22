@@ -521,36 +521,57 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 	})
 	ctx := t.Context()
 	for _, tc := range []struct {
-		name string
-		req  *PrivateWealthManagementRedeemRequest
-		err  error
+		name  string
+		req   *PrivateWealthManagementRedeemRequest
+		err   error
+		needs string
 	}{
-		{name: "an equity fund without shares", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Amount: 3000, OrderLinkID: "pwm-redeem-003"}, err: order.ErrAmountIsInvalid},
-		{name: "a FundPool product without shares or an amount", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", PositionID: "77", OrderLinkID: "pwm-redeem-004"}, err: order.ErrAmountIsInvalid},
-		{name: "a FundPool product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Amount: 5000, OrderLinkID: "pwm-redeem-005"}, err: errPositionIDRequired},
-		{name: "an On-chain Earn product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 1, OrderLinkID: "pwm-redeem-006"}, err: errPositionIDRequired},
+		{name: "an equity fund without shares", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Amount: 3000, OrderLinkID: "pwm-redeem-003"}, err: order.ErrAmountIsInvalid, needs: "redeems shares"},
+		{name: "a FundPool product without shares or an amount", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", PositionID: "77", OrderLinkID: "pwm-redeem-004"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "a FundPool product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Amount: 5000, OrderLinkID: "pwm-redeem-005"}, err: errPositionIDRequired, needs: "position ID"},
+		{name: "an On-chain Earn product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 1, OrderLinkID: "pwm-redeem-006"}, err: errPositionIDRequired, needs: "position ID"},
+		{name: "shares of a FundPool product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Shares: 10, PositionID: "77", OrderLinkID: "pwm-redeem-007"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "shares of a FundPool product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Shares: 10, OrderLinkID: "pwm-redeem-019"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "shares of a premium FundPool product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPoolPremium", ProductID: "430", Shares: 10, PositionID: "77", OrderLinkID: "pwm-redeem-009"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "shares of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Shares: 10, OrderLinkID: "pwm-redeem-010"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "shares of an On-chain Earn product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Shares: 10, PositionID: "77", OrderLinkID: "pwm-redeem-011"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "shares and a negative amount of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Shares: 10, Amount: -1, OrderLinkID: "pwm-redeem-012"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "a negative amount of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Amount: -1, OrderLinkID: "pwm-redeem-018"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
+		{name: "a flexible savings product without shares or an amount", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", OrderLinkID: "pwm-redeem-013"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := unsent.RedeemPrivateWealthManagementInvestmentPlan(ctx, tc.req)
 			require.ErrorIsf(t, err, tc.err, "RedeemPrivateWealthManagementInvestmentPlan must reject %s", tc.name)
+			assert.ErrorContains(t, err, tc.needs, "the error should say what the redemption needs")
 		})
 	}
-	// Which categories besides equity funds count as fund products is not documented, so shares alone are sent for them
-	var sentBody string
-	sent := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		b, err := io.ReadAll(r.Body)
-		assert.NoError(t, err, "reading the request body should not error")
-		sentBody = string(b)
-		_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1","planId":"10001","category":"fundPool","productId":"430","shares":"10","orderLinkId":"pwm-redeem-007"},"retExtInfo":{},"time":1760000000000}`)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
-	_, err = sent.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Shares: 10, PositionID: "77", OrderLinkID: "pwm-redeem-007"})
-	require.NoError(t, err, "RedeemPrivateWealthManagementInvestmentPlan must send a FundPool redemption of shares")
-	assert.JSONEq(t, `{"planId":"10001","category":"fundPool","productId":"430","shares":"10","positionId":"77","orderLinkId":"pwm-redeem-007"}`, sentBody, "RedeemPrivateWealthManagementInvestmentPlan should send the shares and position given")
-	_, err = sent.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 0.5, OrderLinkID: "pwm-redeem-008"})
-	require.NoError(t, err, "RedeemPrivateWealthManagementInvestmentPlan must send an equity fund redemption of part of a share")
-	assert.JSONEq(t, `{"planId":"10001","category":"equityFund","productId":"2001","shares":"0.5","orderLinkId":"pwm-redeem-008"}`, sentBody, "RedeemPrivateWealthManagementInvestmentPlan should send the fraction of a share given")
+	for _, tc := range []struct {
+		name string
+		req  *PrivateWealthManagementRedeemRequest
+		exp  string
+	}{
+		{name: "an amount of a FundPool product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Amount: 10, PositionID: "77", OrderLinkID: "pwm-redeem-014"}, exp: `{"planId":"10001","category":"fundPool","productId":"430","amount":"10","positionId":"77","orderLinkId":"pwm-redeem-014"}`},
+		{name: "an amount of a premium FundPool product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPoolPremium", ProductID: "430", Amount: 10, PositionID: "77", OrderLinkID: "pwm-redeem-015"}, exp: `{"planId":"10001","category":"fundPoolPremium","productId":"430","amount":"10","positionId":"77","orderLinkId":"pwm-redeem-015"}`},
+		{name: "an amount of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Amount: 0.25, OrderLinkID: "pwm-redeem-016"}, exp: `{"planId":"10001","category":"flexibleSavings","productId":"430","amount":"0.25","orderLinkId":"pwm-redeem-016"}`},
+		{name: "an amount of an On-chain Earn product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 10, PositionID: "77", OrderLinkID: "pwm-redeem-017"}, exp: `{"planId":"10001","category":"onchainEarn","productId":"25","amount":"10","positionId":"77","orderLinkId":"pwm-redeem-017"}`},
+		{name: "part of an equity fund share", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 0.5, OrderLinkID: "pwm-redeem-008"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"0.5","orderLinkId":"pwm-redeem-008"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sentBody string
+			sent := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "reading the request body should not error")
+				sentBody = string(b)
+				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1","planId":"10001"},"retExtInfo":{},"time":1760000000000}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			_, err := sent.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), tc.req)
+			require.NoErrorf(t, err, "RedeemPrivateWealthManagementInvestmentPlan must send %s", tc.name)
+			assert.JSONEqf(t, tc.exp, sentBody, "RedeemPrivateWealthManagementInvestmentPlan should send %s as given", tc.name)
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {

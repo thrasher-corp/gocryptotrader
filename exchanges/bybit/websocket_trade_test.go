@@ -226,7 +226,12 @@ func TestWebsocketCreateOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFunctionNotSupported, "WebsocketCreateOrder must refuse a category websocket order entry does not support")
 	_, err = e.WebsocketCreateOrder(t.Context(), &PlaceOrderRequest{Category: cSpot})
 	require.ErrorIs(t, err, errSymbolMissing, "WebsocketCreateOrder must validate the request")
-	_, err = e.WebsocketCreateOrder(t.Context(), &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.0001})
+	t.Run("limit order without a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.WebsocketCreateOrder(t.Context(), &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.0001})
+		assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "WebsocketCreateOrder should reject a limit order without a price")
+	})
+	_, err = e.WebsocketCreateOrder(t.Context(), &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.0001, Price: 55000})
 	require.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketCreateOrder must not fall back to REST without a trade connection")
 
 	if !mockTests {
@@ -372,6 +377,7 @@ func TestWebsocketCreateBatchOrders(t *testing.T) {
 		{name: "an order without a side", mutate: func(i *BatchPlaceOrderItem) { i.Side = "" }, err: order.ErrSideIsInvalid},
 		{name: "an order without an order type", mutate: func(i *BatchPlaceOrderItem) { i.OrderType = "" }, err: order.ErrTypeIsInvalid},
 		{name: "an order without a quantity", mutate: func(i *BatchPlaceOrderItem) { i.Quantity = 0 }, err: limits.ErrAmountBelowMin},
+		{name: "an order with a limit take profit but no TP/SL mode", mutate: func(i *BatchPlaceOrderItem) { i.TakeProfit, i.TPOrderType = 90000, "Limit" }, err: errPartialModeRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -771,6 +777,18 @@ func TestWebsocketSubmitOrder(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "WebsocketSubmitOrder should refuse a side that trades both ways")
 		})
 	}
+	for name, modes := range limitExitsWithoutPrice {
+		t.Run("spot order with "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := refusing.WebsocketSubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 82650, Amount: 0.0001, RiskManagementModes: modes})
+			assert.ErrorIs(t, err, errLimitPriceRequired, "WebsocketSubmitOrder should refuse a limit take profit or stop loss without its limit price")
+		})
+	}
+	t.Run("spot stop limit order without a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := refusing.WebsocketSubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.StopLimit, TriggerPrice: 75000, Amount: 0.0001})
+		assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "WebsocketSubmitOrder should refuse a stop limit order without a price")
+	})
 	sizedMock := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
 		return orderReply(req, `{"orderId":"2290000000123456792","orderLinkId":""}`), ""
 	}}

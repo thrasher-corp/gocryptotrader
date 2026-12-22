@@ -17,7 +17,11 @@ import (
 )
 
 // Trade errors
-var errBatchOutcomeMismatch = errors.New("batch order outcomes do not match the orders")
+var (
+	errBatchOutcomeMismatch = errors.New("batch order outcomes do not match the orders")
+	errLimitPriceRequired   = errors.New("limit price is required for a limit order")
+	errPartialModeRequired  = errors.New("TP/SL mode must be Partial for a limit order")
+)
 
 // PlaceOrder places a spot, margin, perpetual, futures or options order (Place Order)
 func (e *Exchange) PlaceOrder(ctx context.Context, r *PlaceOrderRequest) (*OrderResponse, error) {
@@ -57,6 +61,9 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, r *OpenOrdersRequest) (*Op
 	}
 	if r.Category == "" {
 		return nil, errCategoryNotSet
+	}
+	if r.Category == cLinear && r.OrderID == "" && r.OrderLinkID == "" && r.Symbol == "" && r.BaseCoin.IsEmpty() && r.SettleCoin.IsEmpty() {
+		return nil, errSymbolBaseCoinOrSettleCoinRequired
 	}
 	params := url.Values{}
 	params.Set("category", r.Category)
@@ -99,6 +106,9 @@ func (e *Exchange) CancelAllTradeOrders(ctx context.Context, r *CancelAllOrdersR
 	}
 	if r.Category == "" {
 		return nil, errCategoryNotSet
+	}
+	if (r.Category == cLinear || r.Category == cInverse) && r.Symbol == "" && r.BaseCoin.IsEmpty() && r.SettleCoin.IsEmpty() {
+		return nil, errSymbolBaseCoinOrSettleCoinRequired
 	}
 	body := make(map[string]any)
 	body["category"] = r.Category

@@ -66,7 +66,7 @@ type PrivateWealthManagementInvestmentPlan struct {
 type PrivateWealthManagementInvestmentDistribution struct {
 	Category string        `json:"category"`
 	Coin     currency.Code `json:"coin"`
-	// ProductID is the fund ID for fund products
+	// ProductID is the fund ID for equity funds
 	ProductID string `json:"productId"`
 	// CurrentAmount is the configured amount while the plan is PendingSubscription
 	CurrentAmount types.Number `json:"currentAmount"`
@@ -397,9 +397,9 @@ type PrivateWealthManagementInvestMoreResponse struct {
 type PrivateWealthManagementRedeemRequest struct {
 	PlanID   string
 	Category string
-	// ProductID is the fund ID for fund products
+	// ProductID is the fund ID for equity funds
 	ProductID string
-	// Shares is required for fund products
+	// Shares is required for equity funds
 	Shares float64
 	// Amount is required for other products
 	Amount      float64
@@ -415,7 +415,7 @@ type PrivateWealthManagementRedeemResponse struct {
 	PlanID    string `json:"planId"`
 	Category  string `json:"category"`
 	ProductID string `json:"productId"`
-	// Shares is set for fund products and Amount for other products
+	// Shares is set for equity funds and Amount for other products
 	Shares types.Number `json:"shares"`
 	Amount types.Number `json:"amount"`
 	// EstimatedAmount is at the current share value; the settled amount may differ

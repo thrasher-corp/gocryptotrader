@@ -24,6 +24,11 @@ func TestPlaceOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceOrder must reject a nil request")
 	_, err = e.PlaceOrder(t.Context(), &PlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PlaceOrder must reject a request without a category")
+	t.Run("option order without an order link ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Market", Quantity: 1})
+		assert.ErrorIs(t, err, errOrderLinkIDMissing, "PlaceOrder should reject an option order without an order link ID")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -61,6 +66,8 @@ func TestPlaceOrderRequestValidate(t *testing.T) {
 		name string
 		req  *PlaceOrderRequest
 		err  error
+		// names is the take profit or stop loss the error names
+		names string
 	}{
 		{name: "nil", err: common.ErrNilPointer},
 		{name: "no category", req: &PlaceOrderRequest{}, err: errCategoryNotSet},
@@ -71,11 +78,77 @@ func TestPlaceOrderRequestValidate(t *testing.T) {
 		{name: "negative quantity", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: -1}, err: limits.ErrAmountBelowMin},
 		{name: "zero quantity reduce only", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", ReduceOnly: true}, err: limits.ErrAmountBelowMin},
 		{name: "zero quantity closes the position", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", ReduceOnly: true, CloseOnTrigger: true}},
+		{name: "option without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Market", Quantity: 1}, err: errOrderLinkIDMissing},
+		{name: "reduce-only option without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-24SEP27-35000-P-USDT", Side: "Sell", OrderType: "Market", Quantity: 1, ReduceOnly: true}, err: errOrderLinkIDMissing},
+		{name: "option limit order without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 100}, err: errOrderLinkIDMissing},
+		{name: "option", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Market", Quantity: 1, OrderLinkID: "option-test-01"}},
+		{name: "inverse", req: &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: "Buy", OrderType: "Market", Quantity: 1}},
 		{name: "valid", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1}},
+		{name: "spot limit order without a price", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "spot conditional limit order without a price", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, TriggerPrice: 79000}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "linear limit order with a negative price", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Limit", Quantity: 1, Price: -1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "inverse limit order without a price", req: &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: "Buy", OrderType: "Limit", Quantity: 1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "inverse limit order", req: &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 28000}},
+		{name: "linear limit order at a best bid or offer price", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, BBOSideType: "Queue"}},
+		{name: "linear limit order at a best bid or offer level without its side", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, BBOLevel: 1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "inverse limit order at an orderbook level", req: &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: "Buy", OrderType: "Limit", Quantity: 1, BBOSideType: "Counterparty", BBOLevel: 5}},
+		{name: "spot limit order at a best bid or offer price", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, BBOSideType: "Queue", BBOLevel: 1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "option limit order at a best bid or offer price", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, BBOSideType: "Queue", BBOLevel: 1, OrderLinkID: "option-test-01"}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "option limit order at an implied volatility without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, OrderImpliedVolatility: 0.1}, err: errOrderLinkIDMissing},
+		{name: "option limit order at an implied volatility", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, OrderImpliedVolatility: 0.1, OrderLinkID: "option-test-01"}},
+		{name: "option limit order at a negative implied volatility", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, OrderImpliedVolatility: -0.1, OrderLinkID: "option-test-01"}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "linear limit order at an implied volatility", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, OrderImpliedVolatility: 0.1}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "spot limit take profit without its limit price", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}, err: errLimitPriceRequired, names: "take profit"},
+		{name: "spot limit stop loss without its limit price", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit"}, err: errLimitPriceRequired, names: "stop loss"},
+		{name: "spot limit take profit and stop loss", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}},
+		{name: "linear limit take profit without a TP/SL mode", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500}, err: errPartialModeRequired, names: "take profit"},
+		{name: "inverse limit stop loss in Full TP/SL mode", req: &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfitStopLossMode: "Full", StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}, err: errPartialModeRequired, names: "stop loss"},
+		{name: "linear limit take profit and stop loss in Partial TP/SL mode", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfitStopLossMode: "Partial", TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIs(t, tc.req.Validate(), tc.err, "Validate should return the expected error")
+			err := tc.req.Validate()
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+			if tc.names != "" {
+				assert.ErrorContains(t, err, tc.names, "Validate should name the take profit or stop loss it refuses")
+			}
+		})
+	}
+}
+
+func TestCheckLimitTakeProfitStopLoss(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		category   string
+		mode       string
+		orderType  string
+		price      float64
+		limitPrice float64
+		err        error
+	}{
+		{name: "spot limit order", category: cSpot, orderType: "Limit", price: 28000, limitPrice: 28500},
+		{name: "spot limit order with a limit price below one", category: cSpot, orderType: "Limit", price: 0.4, limitPrice: 0.5},
+		{name: "spot limit order without a limit price", category: cSpot, orderType: "Limit", price: 28000, err: errLimitPriceRequired},
+		{name: "spot limit order with a negative limit price", category: cSpot, orderType: "Limit", price: 28000, limitPrice: -1, err: errLimitPriceRequired},
+		{name: "spot market order", category: cSpot, orderType: "Market", price: 28000},
+		{name: "spot order of the default type", category: cSpot, price: 28000},
+		{name: "spot limit order without a trigger price", category: cSpot, orderType: "Limit"},
+		{name: "linear limit order in Partial mode", category: cLinear, mode: "Partial", orderType: "Limit", price: 28000, limitPrice: 28500},
+		{name: "linear limit order in Partial mode without a limit price, left to Bybit", category: cLinear, mode: "Partial", orderType: "Limit", price: 28000},
+		{name: "linear limit order in Full mode", category: cLinear, mode: "Full", orderType: "Limit", price: 28000, limitPrice: 28500, err: errPartialModeRequired},
+		{name: "linear limit order without a mode", category: cLinear, orderType: "Limit", price: 28000, limitPrice: 28500, err: errPartialModeRequired},
+		{name: "linear limit order without a mode or a limit price", category: cLinear, orderType: "Limit", price: 28000, err: errPartialModeRequired},
+		{name: "linear market order in Full mode", category: cLinear, mode: "Full", orderType: "Market", price: 28000},
+		{name: "linear order of the default type without a mode", category: cLinear, price: 28000},
+		{name: "linear limit order without a trigger price or a mode", category: cLinear, orderType: "Limit"},
+		{name: "inverse limit order in Partial mode", category: cInverse, mode: "Partial", orderType: "Limit", price: 28000, limitPrice: 28500},
+		{name: "inverse limit order without a mode", category: cInverse, orderType: "Limit", price: 28000, limitPrice: 28500, err: errPartialModeRequired},
+		{name: "option limit order", category: cOption, orderType: "Limit", price: 700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkLimitTakeProfitStopLoss(tc.category, tc.mode, tc.orderType, tc.price, tc.limitPrice), tc.err, "checkLimitTakeProfitStopLoss should return the expected error")
 		})
 	}
 }
@@ -86,6 +159,12 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "Payload must reject a nil request")
 	_, err = (&PlaceOrderRequest{}).Payload()
 	require.ErrorIs(t, err, errCategoryNotSet, "Payload must validate the request")
+	t.Run("spot limit take profit without its limit price", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit"}).Payload()
+		require.ErrorIs(t, err, errLimitPriceRequired, "Payload must reject a limit take profit without its limit price")
+		assert.Nil(t, body, "Payload should return no body for an order it rejects")
+	})
 
 	r := &PlaceOrderRequest{
 		Category: cLinear, Symbol: "BTCUSDT", IsLeverage: true, Side: "Buy", OrderType: "Limit", Quantity: 0.01,
@@ -108,7 +187,7 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 	}
 	body, err := r.Payload()
 	require.NoError(t, err, "Payload must not error")
-	assert.Equal(t, exp, body, "Payload should send every documented parameter")
+	assert.Equal(t, exp, body, "Payload should send every supplied parameter")
 }
 
 func TestAmendOrder(t *testing.T) {
@@ -255,6 +334,33 @@ func TestGetOpenOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOpenOrders must reject a nil request")
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetOpenOrders must reject a request without a category")
+	ex := restReplyTestInstance(t, map[string]string{"/v5/order/realtime": `{"retCode":0,"retMsg":"OK","result":{"nextPageCursor":"","category":"","list":[]},"retExtInfo":{},"time":1760000000000}`})
+	for _, tc := range []struct {
+		name string
+		req  *OpenOrdersRequest
+		err  error
+	}{
+		{name: "linear orders without a symbol or coin", req: &OpenOrdersRequest{Category: cLinear}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "linear conditional orders without a symbol or coin", req: &OpenOrdersRequest{Category: cLinear, OrderFilter: "StopOrder"}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "next page of linear orders without a symbol or coin", req: &OpenOrdersRequest{Category: cLinear, OpenOnly: 1, OrderFilter: "Order", Limit: 50, Cursor: "page2"}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "linear orders of a symbol", req: &OpenOrdersRequest{Category: cLinear, Symbol: "BTCUSDT"}},
+		{name: "linear orders of a base coin", req: &OpenOrdersRequest{Category: cLinear, BaseCoin: currency.BTC}},
+		{name: "linear orders of a settle coin", req: &OpenOrdersRequest{Category: cLinear, SettleCoin: currency.USDT}},
+		{name: "linear order by order ID", req: &OpenOrdersRequest{Category: cLinear, OrderID: "fd4300ae-7847-404e-b947-b46980a4d140"}},
+		{name: "linear order by order link ID", req: &OpenOrdersRequest{Category: cLinear, OrderLinkID: "test-000005"}},
+		{name: "linear order by order ID with OpenOnly set", req: &OpenOrdersRequest{Category: cLinear, OrderID: "fd4300ae-7847-404e-b947-b46980a4d140", OpenOnly: 1}},
+		{name: "linear order by order link ID with OpenOnly set", req: &OpenOrdersRequest{Category: cLinear, OrderLinkID: "test-000005", OpenOnly: 1}},
+		{name: "linear orders of a base coin and a settle coin", req: &OpenOrdersRequest{Category: cLinear, BaseCoin: currency.BTC, SettleCoin: currency.USDT}},
+		{name: "inverse orders without a symbol or coin", req: &OpenOrdersRequest{Category: cInverse}},
+		{name: "option orders without a symbol or coin", req: &OpenOrdersRequest{Category: cOption}},
+		{name: "spot orders without a symbol or coin", req: &OpenOrdersRequest{Category: cSpot}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.GetOpenOrders(t.Context(), tc.req)
+			assert.ErrorIs(t, err, tc.err, "GetOpenOrders should return the expected error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -501,6 +607,31 @@ func TestCancelAllTradeOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelAllTradeOrders must reject a nil request")
 	_, err = e.CancelAllTradeOrders(t.Context(), &CancelAllOrdersRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "CancelAllTradeOrders must reject a request without a category")
+	ex := restReplyTestInstance(t, map[string]string{"/v5/order/cancel-all": `{"retCode":0,"retMsg":"OK","result":{"list":[],"success":"1"},"retExtInfo":{},"time":1760000000000}`})
+	for _, tc := range []struct {
+		name string
+		req  *CancelAllOrdersRequest
+		err  error
+	}{
+		{name: "linear orders without a symbol or coin", req: &CancelAllOrdersRequest{Category: cLinear}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "inverse orders without a symbol or coin", req: &CancelAllOrdersRequest{Category: cInverse}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "inverse conditional orders without a symbol or coin", req: &CancelAllOrdersRequest{Category: cInverse, OrderFilter: "StopOrder", StopOrderType: "Stop"}, err: errSymbolBaseCoinOrSettleCoinRequired},
+		{name: "linear orders of a symbol", req: &CancelAllOrdersRequest{Category: cLinear, Symbol: "BTCUSDT"}},
+		{name: "linear orders of a base coin", req: &CancelAllOrdersRequest{Category: cLinear, BaseCoin: currency.BTC}},
+		{name: "linear orders of a settle coin", req: &CancelAllOrdersRequest{Category: cLinear, SettleCoin: currency.USDT}},
+		{name: "linear orders of a base coin and a settle coin", req: &CancelAllOrdersRequest{Category: cLinear, BaseCoin: currency.BTC, SettleCoin: currency.USDT}},
+		{name: "inverse orders of a symbol", req: &CancelAllOrdersRequest{Category: cInverse, Symbol: "BTCUSD"}},
+		{name: "inverse orders of a base coin", req: &CancelAllOrdersRequest{Category: cInverse, BaseCoin: currency.BTC}},
+		{name: "inverse orders of a settle coin", req: &CancelAllOrdersRequest{Category: cInverse, SettleCoin: currency.BTC}},
+		{name: "option orders without a symbol or coin", req: &CancelAllOrdersRequest{Category: cOption}},
+		{name: "spot orders without a symbol or coin", req: &CancelAllOrdersRequest{Category: cSpot}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.CancelAllTradeOrders(t.Context(), tc.req)
+			assert.ErrorIs(t, err, tc.err, "CancelAllTradeOrders should return the expected error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -969,6 +1100,14 @@ func TestPlaceBatchOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceBatchOrder must reject a nil request")
 	_, err = e.PlaceBatchOrder(t.Context(), &BatchPlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PlaceBatchOrder must reject a request without a category")
+	t.Run("option order without an order link ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.PlaceBatchOrder(t.Context(), &BatchPlaceOrderRequest{Category: cOption, Request: []BatchPlaceOrderItem{
+			{Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 700, OrderLinkID: "option-test-003"},
+			{Symbol: "BTC-26NOV24-92000-C", Side: "Sell", OrderType: "Limit", Quantity: 1, Price: 800},
+		}})
+		assert.ErrorIs(t, err, errOrderLinkIDMissing, "PlaceBatchOrder should reject an option order without an order link ID")
+	})
 	synctest.Test(t, func(t *testing.T) {
 		ex, transport := waitingBatchInstance(t, createBatchOrderBudgets.spot)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -1081,6 +1220,8 @@ func TestBatchPlaceOrderRequestPayload(t *testing.T) {
 	require.ErrorIs(t, err, errNoOrderPassed, "Payload must reject a request without orders")
 	_, err = (&BatchPlaceOrderRequest{Category: cLinear, Request: []BatchPlaceOrderItem{{}}}).Payload()
 	require.ErrorIs(t, err, errSymbolMissing, "Payload must validate each order")
+	_, err = (&BatchPlaceOrderRequest{Category: cOption, Request: []BatchPlaceOrderItem{{}}}).Payload()
+	require.ErrorIs(t, err, errSymbolMissing, "Payload must validate an option order before its order link ID")
 
 	r := &BatchPlaceOrderRequest{Category: cLinear, Request: []BatchPlaceOrderItem{
 		{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01},
@@ -1093,6 +1234,68 @@ func TestBatchPlaceOrderRequestPayload(t *testing.T) {
 	body, err := r.Payload()
 	require.NoError(t, err, "Payload must not error")
 	assert.Equal(t, exp, body, "Payload should send the category and every order")
+
+	for _, tc := range []struct {
+		name     string
+		category string
+		symbol   string
+		ids      []string
+		err      string
+	}{
+		{name: "options with order link IDs", category: cOption, symbol: "BTC-26NOV24-92000-C", ids: []string{"option-test-01", "option-test-02"}},
+		{name: "one option without an order link ID", category: cOption, symbol: "BTC-26NOV24-92000-C", ids: []string{""}, err: "request 0"},
+		{name: "first option without an order link ID", category: cOption, symbol: "BTC-26NOV24-92000-C", ids: []string{"", "option-test-02"}, err: "request 0"},
+		{name: "last option without an order link ID", category: cOption, symbol: "BTC-26NOV24-92000-C", ids: []string{"option-test-01", ""}, err: "request 1"},
+		{name: "inverse orders without order link IDs", category: cInverse, symbol: "BTCUSD", ids: []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &BatchPlaceOrderRequest{Category: tc.category}
+			for _, id := range tc.ids {
+				r.Request = append(r.Request, BatchPlaceOrderItem{Symbol: tc.symbol, Side: "Buy", OrderType: "Market", Quantity: 1, OrderLinkID: id})
+			}
+			_, err := r.Payload()
+			if tc.err == "" {
+				require.NoError(t, err, "Payload must not error")
+				return
+			}
+			require.ErrorIs(t, err, errOrderLinkIDMissing, "Payload must reject an option order without an order link ID")
+			assert.ErrorContains(t, err, tc.err, "Payload should name the order it rejects")
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		category string
+		item     BatchPlaceOrderItem
+		err      error
+		names    string
+	}{
+		{name: "reduce-only option without an order link ID", category: cOption, item: BatchPlaceOrderItem{Symbol: "BTC-26NOV24-92000-C", Side: "Sell", OrderType: "Market", Quantity: 1, ReduceOnly: true}, err: errOrderLinkIDMissing, names: "order link id"},
+		{name: "option limit order without an order link ID", category: cOption, item: BatchPlaceOrderItem{Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 100}, err: errOrderLinkIDMissing, names: "order link id"},
+		{name: "spot limit take profit without its limit price", category: cSpot, item: BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}, err: errLimitPriceRequired, names: "take profit"},
+		{name: "spot limit stop loss without its limit price", category: cSpot, item: BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit"}, err: errLimitPriceRequired, names: "stop loss"},
+		{name: "spot limit take profit and stop loss", category: cSpot, item: BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 1, Price: 25000, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}},
+		{name: "linear limit take profit without a TP/SL mode", category: cLinear, item: BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500}, err: errPartialModeRequired, names: "take profit"},
+		{name: "inverse limit stop loss in Full TP/SL mode", category: cInverse, item: BatchPlaceOrderItem{Symbol: "BTCUSD", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfitStopLossMode: "Full", StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}, err: errPartialModeRequired, names: "stop loss"},
+		{name: "linear limit take profit and stop loss in Partial TP/SL mode", category: cLinear, item: BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, TakeProfitStopLossMode: "Partial", TakeProfit: 28000, TPOrderType: "Limit", TPLimitPrice: 28500, StopLoss: 20000, SLOrderType: "Limit", SLLimitPrice: 19500}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for i := range 3 {
+				orders := make([]BatchPlaceOrderItem, 3)
+				for j := range orders {
+					orders[j] = BatchPlaceOrderItem{Symbol: tc.item.Symbol, Side: "Buy", OrderType: "Market", Quantity: 1, OrderLinkID: fmt.Sprintf("batch-test-%d", j)}
+				}
+				orders[i] = tc.item
+				_, err := (&BatchPlaceOrderRequest{Category: tc.category, Request: orders}).Payload()
+				assert.ErrorIsf(t, err, tc.err, "Payload should return the expected error for request %d", i)
+				if tc.err != nil {
+					assert.ErrorContains(t, err, fmt.Sprintf("request %d: %s", i, tc.names), "Payload should name the order it refuses and the part of it at fault")
+				}
+			}
+		})
+	}
 }
 
 func TestBatchPlaceOrderItemPayload(t *testing.T) {
@@ -1568,6 +1771,11 @@ func TestPreCheckOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "PreCheckOrder must reject a nil request")
 	_, err = e.PreCheckOrder(t.Context(), &PlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PreCheckOrder must reject a request without a category")
+	t.Run("limit order without a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01})
+		assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "PreCheckOrder should reject a limit order without a price")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000, TimeInForce: "GTC", OrderLinkID: "test129"})

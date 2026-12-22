@@ -67,13 +67,17 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 	if err != nil {
 		return nil, err
 	}
-	market := orderType == "Market"
+	market := orderType == orderTypeMarket
 	timeInForce, err := bybitTimeInForce(s.TimeInForce, market)
 	if err != nil {
 		return nil, err
 	}
 	if conditional && s.TriggerPrice <= 0 {
 		return nil, fmt.Errorf("%w for a %s order", errTriggerPriceRequired, s.Type)
+	}
+	// Submit.Validate asks only Limit orders for their price, not StopLimit ones
+	if !market && s.Price <= 0 {
+		return nil, order.ErrPriceMustBeSetIfLimitOrder
 	}
 	arg := &PlaceOrderRequest{
 		Category:    getCategoryName(s.AssetType),
@@ -128,7 +132,7 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 	}
 	// Futures take profit and stop loss orders that rest as limit orders apply to the filled quantity only, which Bybit
 	// calls partial mode
-	if s.AssetType != asset.Spot && (arg.TPOrderType == "Limit" || arg.SLOrderType == "Limit") {
+	if s.AssetType != asset.Spot && (arg.TPOrderType == orderTypeLimit || arg.SLOrderType == orderTypeLimit) {
 		arg.TakeProfitStopLossMode = "Partial"
 	}
 	return arg, nil
@@ -150,13 +154,13 @@ func riskOrderType(t order.Type) (string, error) {
 func bybitOrderType(t order.Type) (orderType string, conditional bool, err error) {
 	switch t {
 	case order.Limit:
-		return "Limit", false, nil
+		return orderTypeLimit, false, nil
 	case order.Market:
-		return "Market", false, nil
+		return orderTypeMarket, false, nil
 	case order.StopLimit:
-		return "Limit", true, nil
+		return orderTypeLimit, true, nil
 	case order.Stop, order.StopMarket:
-		return "Market", true, nil
+		return orderTypeMarket, true, nil
 	}
 	return "", false, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, t)
 }
@@ -1145,9 +1149,9 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, asset
 func orderTypeToString(oType order.Type) string {
 	switch oType {
 	case order.Limit:
-		return "Limit"
+		return orderTypeLimit
 	case order.Market:
-		return "Market"
+		return orderTypeMarket
 	default:
 		return oType.String()
 	}
@@ -1621,7 +1625,7 @@ func orderTypeFromString(s string) (order.Type, error) {
 // market buy by value unless its marketUnit is baseCoin, and reports an empty marketUnit for some buys sized that way,
 // such as the legs of a bidirectional TP/SL order
 func quoteSized(a asset.Item, orderType, side, marketUnit string) bool {
-	if a != asset.Spot || orderType != "Market" {
+	if a != asset.Spot || orderType != orderTypeMarket {
 		return false
 	}
 	switch marketUnit {

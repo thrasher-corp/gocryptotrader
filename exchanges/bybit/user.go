@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 var (
 	errAgreementCategoryRequired = errors.New("agreement category required")
 	errAPIKeyPermissionsRequired = errors.New("API key permissions required")
+	errReadOnlyAPIKeyRequired    = errors.New("only a read-only API key can be granted the Bybit Pay permission")
 )
 
 // SignAgreement signs the trading agreement of a commodity contract category with the master account's API key; its
@@ -75,6 +77,9 @@ func (e *Exchange) CreateSubUIDAPIKey(ctx context.Context, req *CreateSubUIDAPIK
 	permissions := req.Permissions.body()
 	if len(permissions) == 0 {
 		return nil, errAPIKeyPermissionsRequired
+	}
+	if slices.Contains(req.Permissions.FiatBitPay, "FaitPayOrder") && !req.ReadOnly {
+		return nil, errReadOnlyAPIKeyRequired
 	}
 	body := map[string]any{
 		"subuid":      req.SubUID,
@@ -197,6 +202,9 @@ func (e *Exchange) ModifyMasterAPIKey(ctx context.Context, req *ModifyMasterAPIK
 func (e *Exchange) ModifySubAPIKey(ctx context.Context, req *ModifySubAPIKeyRequest) (*ModifySubAPIKeyResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
+	}
+	if slices.Contains(req.Permissions.FiatBitPay, "FaitPayOrder") && (req.ReadOnly == nil || !*req.ReadOnly) {
+		return nil, errReadOnlyAPIKeyRequired
 	}
 	body := map[string]any{}
 	if req.APIKey != "" {

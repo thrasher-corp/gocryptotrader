@@ -31,6 +31,9 @@ func (e *Exchange) GetPositionInfo(ctx context.Context, r *PositionInfoRequest) 
 	if r.Category == "" {
 		return nil, errCategoryNotSet
 	}
+	if r.Category == cLinear && r.Symbol == "" && r.SettleCoin.IsEmpty() {
+		return nil, errSymbolOrSettleCoinRequired
+	}
 	params := url.Values{}
 	params.Set("category", r.Category)
 	if r.Symbol != "" {

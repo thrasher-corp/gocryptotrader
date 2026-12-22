@@ -249,6 +249,10 @@ func (x *DoubleWinStakeExtra) payload() (map[string]any, error) {
 		return nil, errAdvancedEarnLeverageNotSet
 	case x.InitialPrice <= 0:
 		return nil, fmt.Errorf("%w: initialPrice", errAdvancedEarnPriceNotSet)
+	case x.LowerPrice == 0 && x.UpperPrice != 0:
+		return nil, fmt.Errorf("%w: lowerPrice", errAdvancedEarnPriceNotSet)
+	case x.UpperPrice == 0 && x.LowerPrice != 0:
+		return nil, fmt.Errorf("%w: upperPrice", errAdvancedEarnPriceNotSet)
 	}
 	extra := map[string]any{
 		"leverage":     strconv.FormatFloat(x.Leverage, 'f', -1, 64),

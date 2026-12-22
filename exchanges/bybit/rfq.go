@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
@@ -173,8 +174,8 @@ func (e *Exchange) CreateRFQQuote(ctx context.Context, req *CreateRFQQuoteReques
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/rfq/create-quote", nil, body, &resp, createRFQQuoteEPL)
 }
 
-// rfqQuoteLegsBody returns the body of one direction of a quote; a leg without a price is sent without one, so a hedge
-// leg takes the hedge price in the RFQ
+// rfqQuoteLegsBody returns the body of one direction of a quote; a linear leg without a price is sent without one, so a
+// hedge leg falls back to the RFQ's hedge price if it has one
 func rfqQuoteLegsBody(legs []RFQQuoteLegRequest) ([]map[string]any, error) {
 	body := make([]map[string]any, len(legs))
 	for i := range legs {
@@ -184,6 +185,10 @@ func rfqQuoteLegsBody(legs []RFQQuoteLegRequest) ([]map[string]any, error) {
 		}
 		if leg.Symbol == "" {
 			return nil, fmt.Errorf("%w: leg %d", errSymbolMissing, i)
+		}
+		// Only a hedge leg priced in the RFQ may leave out its price, and Create RFQ takes only linear hedge legs
+		if leg.Category != cLinear && leg.Price <= 0 {
+			return nil, fmt.Errorf("%w: leg %d", limits.ErrPriceBelowMin, i)
 		}
 		body[i] = map[string]any{"category": leg.Category, "symbol": leg.Symbol}
 		if leg.Price != 0 {

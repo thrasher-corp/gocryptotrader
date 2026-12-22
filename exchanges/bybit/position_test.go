@@ -26,6 +26,25 @@ func TestGetPositionInfo(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetPositionInfo must reject a nil request")
 	_, err = e.GetPositionInfo(t.Context(), &PositionInfoRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetPositionInfo must reject a request without a category")
+	ex := restReplyTestInstance(t, map[string]string{"/v5/position/list": `{"retCode":0,"retMsg":"OK","result":{"nextPageCursor":"","category":"","list":[]},"retExtInfo":{},"time":1760000000000}`})
+	for _, tc := range []struct {
+		name string
+		req  *PositionInfoRequest
+		err  error
+	}{
+		{name: "linear without a symbol or settle coin", req: &PositionInfoRequest{Category: cLinear}, err: errSymbolOrSettleCoinRequired},
+		{name: "next page of linear positions by base coin", req: &PositionInfoRequest{Category: cLinear, BaseCoin: currency.BTC, Cursor: "MOVEUSDT%2C1787198400021%2C0"}, err: errSymbolOrSettleCoinRequired},
+		{name: "linear by symbol and settle coin", req: &PositionInfoRequest{Category: cLinear, Symbol: "BTCUSDT", SettleCoin: currency.USDT}},
+		{name: "linear by settle coin", req: &PositionInfoRequest{Category: cLinear, SettleCoin: currency.USDC}},
+		{name: "every inverse position", req: &PositionInfoRequest{Category: cInverse}},
+		{name: "every option position", req: &PositionInfoRequest{Category: cOption}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.GetPositionInfo(t.Context(), tc.req)
+			assert.ErrorIs(t, err, tc.err, "GetPositionInfo should return the expected error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)

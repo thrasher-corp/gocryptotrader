@@ -106,7 +106,7 @@ type CreateRFQQuoteRequest struct {
 type RFQQuoteLegRequest struct {
 	Category string
 	Symbol   string
-	// Price is sent when set; a hedge leg quoted without a price takes the hedge price in the RFQ
+	// Price is required, except on a linear hedge leg the RFQ already prices; leave it unset there to use the RFQ's price
 	Price float64
 }
 

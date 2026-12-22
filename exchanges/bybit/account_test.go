@@ -626,6 +626,27 @@ func TestManualRepay(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "ManualRepay must reject a nil request")
 	_, err = e.ManualRepay(t.Context(), &ManualRepayRequest{Amount: 0.01})
 	require.ErrorIs(t, err, errRepayAmountWithoutCoin, "ManualRepay must reject an amount without a coin")
+	ex := restReplyTestInstance(t, map[string]string{"/v5/account/repay": `{"retCode":0,"retMsg":"success","result":{"resultStatus":"P"},"retExtInfo":{},"time":1760000000000}`})
+	for _, tc := range []struct {
+		name string
+		req  *ManualRepayRequest
+		err  error
+	}{
+		{name: "no coin or repayment type", req: &ManualRepayRequest{}, err: errRepayCoinRequired},
+		{name: "fixed without a coin", req: &ManualRepayRequest{RepaymentType: "FIXED"}, err: errRepayCoinRequired},
+		{name: "flexible without a coin", req: &ManualRepayRequest{RepaymentType: "FLEXIBLE"}, err: errRepayCoinRequired},
+		{name: "every coin", req: &ManualRepayRequest{RepaymentType: "ALL"}},
+		{name: "every coin with an amount", req: &ManualRepayRequest{RepaymentType: "ALL", Amount: 0.1}, err: errRepayAmountWithoutCoin},
+		{name: "coin without a repayment type", req: &ManualRepayRequest{Coin: currency.BTC}},
+		{name: "every fixed liability of a coin", req: &ManualRepayRequest{Coin: currency.BTC, RepaymentType: "FIXED"}},
+		{name: "every liability of a coin", req: &ManualRepayRequest{Coin: currency.BTC, RepaymentType: "ALL"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.ManualRepay(t.Context(), tc.req)
+			assert.ErrorIs(t, err, tc.err, "ManualRepay should return the expected error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ManualRepay(t.Context(), &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "ALL"})

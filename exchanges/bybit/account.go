@@ -19,6 +19,7 @@ var (
 	errNoCollateralCoins      = errors.New("no collateral coins provided")
 	errDeltaLimitRequired     = errors.New("delta limit required")
 	errRepayAmountWithoutCoin = errors.New("repay amount cannot be set without a coin")
+	errRepayCoinRequired      = errors.New("repay coin is required unless the repayment type is ALL")
 )
 
 // GetWalletBalance returns the wallet balance and risk rates of the account and the assets of each coin (Get Wallet
@@ -168,6 +169,9 @@ func (e *Exchange) ManualRepay(ctx context.Context, req *ManualRepayRequest) (*M
 	}
 	if req.Coin.IsEmpty() && req.Amount != 0 {
 		return nil, errRepayAmountWithoutCoin
+	}
+	if req.Coin.IsEmpty() && req.RepaymentType != "ALL" {
+		return nil, errRepayCoinRequired
 	}
 	var resp *ManualRepayResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/account/repay", nil, manualRepayBody(req), &resp, manualRepayEPL)

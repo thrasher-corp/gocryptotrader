@@ -244,7 +244,7 @@ func (e *Exchange) InvestMoreInPrivateWealthManagementInvestmentPlan(ctx context
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/earn/pwm/investment-plan/invest-more", nil, body, &resp, defaultEPL)
 }
 
-// RedeemPrivateWealthManagementInvestmentPlan redeems from a product of an investment plan; fund products redeem
+// RedeemPrivateWealthManagementInvestmentPlan redeems from a product of an investment plan; equity funds redeem
 // shares, other products an amount (Redeem)
 func (e *Exchange) RedeemPrivateWealthManagementInvestmentPlan(ctx context.Context, req *PrivateWealthManagementRedeemRequest) (*PrivateWealthManagementRedeemResponse, error) {
 	if err := common.NilGuard(req); err != nil {
@@ -259,13 +259,13 @@ func (e *Exchange) RedeemPrivateWealthManagementInvestmentPlan(ctx context.Conte
 	if req.ProductID == "" {
 		return nil, errProductIDRequired
 	}
-	// Equity funds redeem shares, and FundPool and On-chain Earn redemptions name their position. The docs do not say
-	// which other categories count as fund products, so any other redemption needs only shares or an amount
+	// Equity funds redeem shares and other products an amount, and FundPool and On-chain Earn redemptions name their
+	// position
 	switch {
 	case req.Category == "equityFund" && req.Shares <= 0:
 		return nil, fmt.Errorf("%w: an equity fund redeems shares", order.ErrAmountIsInvalid)
-	case req.Shares <= 0 && req.Amount <= 0:
-		return nil, order.ErrAmountIsInvalid
+	case req.Category != "equityFund" && req.Amount <= 0:
+		return nil, fmt.Errorf("%w: a product other than an equity fund redeems an amount", order.ErrAmountIsInvalid)
 	case (req.Category == "fundPool" || req.Category == "onchainEarn") && req.PositionID == "":
 		return nil, errPositionIDRequired
 	}

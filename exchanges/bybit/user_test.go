@@ -1,6 +1,9 @@
 package bybit
 
 import (
+	"fmt"
+	"io"
+	"net/http"
 	"testing"
 	"time"
 
@@ -57,6 +60,38 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 	require.ErrorIs(t, err, errMissingUserID, "CreateSubUIDAPIKey must reject a missing sub UID")
 	_, err = e.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{SubUID: 100000002})
 	require.ErrorIs(t, err, errAPIKeyPermissionsRequired, "CreateSubUIDAPIKey must reject missing permissions")
+	for _, tc := range []struct {
+		name     string
+		readOnly bool
+		bybitPay []string
+		err      error
+		exp      string
+	}{
+		{name: "Bybit Pay for a read-write key", bybitPay: []string{"FaitPayOrder"}, err: errReadOnlyAPIKeyRequired},
+		{name: "Bybit Pay among blank entries for a read-write key", bybitPay: []string{"", "FaitPayOrder", ""}, err: errReadOnlyAPIKeyRequired},
+		{name: "Bybit Pay for a read-only key", readOnly: true, bybitPay: []string{"FaitPayOrder"}, exp: `{"subuid":100000002,"readOnly":1,"permissions":{"Spot":["SpotTrade"],"FiatBitPay":["FaitPayOrder"]}}`},
+		{name: "an empty Bybit Pay list for a read-write key", bybitPay: []string{}, exp: `{"subuid":100000002,"readOnly":0,"permissions":{"Spot":["SpotTrade"],"FiatBitPay":[]}}`},
+		{name: "no Bybit Pay list for a read-write key", exp: `{"subuid":100000002,"readOnly":0,"permissions":{"Spot":["SpotTrade"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent string
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "reading the request body should not error")
+				sent += string(b)
+				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			_, err := ex.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{SubUID: 100000002, ReadOnly: tc.readOnly, Permissions: CreateSubUIDAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
+			assert.ErrorIs(t, err, tc.err, "CreateSubUIDAPIKey should return the expected error")
+			if tc.exp == "" {
+				assert.Empty(t, sent, "CreateSubUIDAPIKey should not send a grant Bybit rejects")
+				return
+			}
+			assert.JSONEq(t, tc.exp, sent, "CreateSubUIDAPIKey should send the settings once, as given")
+		})
+	}
 
 	if e.HTTPRecording {
 		t.Skip("the fixture's replies are checked on replay")
@@ -412,6 +447,41 @@ func TestModifySubAPIKey(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifySubAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ModifySubAPIKey must reject a nil request")
+	for _, tc := range []struct {
+		name     string
+		readOnly *bool
+		bybitPay []string
+		err      error
+		exp      string
+	}{
+		{name: "Bybit Pay without the read-only setting", bybitPay: []string{"FaitPayOrder"}, err: errReadOnlyAPIKeyRequired},
+		{name: "Bybit Pay among blank entries without the read-only setting", bybitPay: []string{"", "FaitPayOrder", ""}, err: errReadOnlyAPIKeyRequired},
+		{name: "Bybit Pay for a read-write key", readOnly: new(false), bybitPay: []string{"FaitPayOrder"}, err: errReadOnlyAPIKeyRequired},
+		{name: "Bybit Pay for a read-only key", readOnly: new(true), bybitPay: []string{"FaitPayOrder"}, exp: `{"readOnly":1,"permissions":{"Spot":["SpotTrade"],"FiatBitPay":["FaitPayOrder"]}}`},
+		{name: "Bybit Pay revoked from a read-only key", readOnly: new(true), bybitPay: []string{}, exp: `{"readOnly":1,"permissions":{"Spot":["SpotTrade"],"FiatBitPay":[]}}`},
+		{name: "an empty Bybit Pay list without the read-only setting, left to Bybit", bybitPay: []string{}, exp: `{"permissions":{"Spot":["SpotTrade"],"FiatBitPay":[]}}`},
+		{name: "an empty Bybit Pay list for a read-write key", readOnly: new(false), bybitPay: []string{}, exp: `{"readOnly":0,"permissions":{"Spot":["SpotTrade"],"FiatBitPay":[]}}`},
+		{name: "no Bybit Pay list for a read-write key", readOnly: new(false), exp: `{"readOnly":0,"permissions":{"Spot":["SpotTrade"]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent string
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				b, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "reading the request body should not error")
+				sent += string(b)
+				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			_, err := ex.ModifySubAPIKey(t.Context(), &ModifySubAPIKeyRequest{ReadOnly: tc.readOnly, Permissions: ModifySubAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
+			assert.ErrorIs(t, err, tc.err, "ModifySubAPIKey should return the expected error")
+			if tc.exp == "" {
+				assert.Empty(t, sent, "ModifySubAPIKey should not send a grant Bybit rejects")
+				return
+			}
+			assert.JSONEq(t, tc.exp, sent, "ModifySubAPIKey should send the settings once, as given")
+		})
+	}
 
 	if e.HTTPRecording {
 		t.Skip("the fixture's replies are checked on replay")
