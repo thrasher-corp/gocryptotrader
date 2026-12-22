@@ -198,20 +198,13 @@ func futuresOrderFrameDetail(exchangeName string) *order.Detail {
 	}
 }
 
-// newFuturesWebsocketTestExchange returns an exchange named for the test which holds the futures contracts' details,
-// so its handlers read no contract over REST. Its futures connections wait localVenueWait for a reply
+// newFuturesWebsocketTestExchange returns an exchange which holds the futures contracts' details, so its handlers read no
+// contract over REST
 func newFuturesWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
-	return newFuturesWebsocketTestExchangeWithConfig(t, waitForLocalVenue)
-}
-
-// newFuturesWebsocketTestExchangeWithConfig is newFuturesWebsocketTestExchange with configure applied to the test config
-// in place of the longer wait. It is nil for tests that time the default response limit on a fake clock
-func newFuturesWebsocketTestExchangeWithConfig(t *testing.T, configure func(*config.Exchange)) *Exchange {
-	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.SetupWithConfig(ex, configure), "SetupWithConfig must not error")
-	ex.Name = t.Name()
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.Name = testExchangeName(t)
 	require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
 	var contracts []*FuturesContractResponse
 	require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
@@ -1264,8 +1257,7 @@ func (*futuresReplyConnection) IncomingWithData(any, []byte) bool {
 	return false
 }
 
-func TestFuturesWebsocketRequest(t *testing.T) {
-	t.Parallel()
+func TestFuturesWebsocketRequest(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	ex := newFuturesWebsocketTestExchange(t)
 	req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
 	// The cases share ex and req in order, so each also checks that a request keeps nothing from the last
@@ -1563,16 +1555,23 @@ func dialFuturesTestVenue(t *testing.T, ex *Exchange, handle mockws.WsMockFunc) 
 	require.NoError(t, err, "CreateTestConnection must not error")
 	conn.SetURL("ws" + strings.TrimPrefix(server.URL, "http"))
 	require.NoError(t, conn.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
-	read := make(chan struct{})
+	ctx := t.Context()
+	read := make(chan error, 1)
 	go func() {
-		defer close(read)
+		var errs error
 		for resp := conn.ReadMessage(); resp.Raw != nil; resp = conn.ReadMessage() {
-			assert.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), conn, resp.Raw), "WebsocketFuturesHandleData should not error")
+			errs = common.AppendError(errs, ex.WebsocketFuturesHandleData(ctx, conn, resp.Raw))
 		}
+		read <- errs
 	}()
 	t.Cleanup(func() {
 		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
-		<-read
+		select {
+		case err := <-read:
+			assert.NoError(t, err, "WebsocketFuturesHandleData should not error")
+		case <-time.After(time.Minute):
+			assert.Fail(t, "the connection's reads should end once it is shut down")
+		}
 	})
 	return conn
 }
@@ -1664,7 +1663,7 @@ func TestFuturesWebsocketRequestAwaitsLateReply(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// Lets a held reply and a wait for one end, should a failed assertion end the case early
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
+				ex := newFuturesWebsocketTestExchange(t)
 				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
 				venue := &futuresLateReplyVenue{hold: tc.hold}
 				conn := dialFuturesTestVenue(t, ex, venue.handle)
@@ -1699,7 +1698,7 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
+				ex := newFuturesWebsocketTestExchange(t)
 				venue := &futuresLateReplyVenue{hold: -1, delays: map[string]time.Duration{"gct-resync-1": 2*limit + time.Second, "gct-resync-2": time.Second}}
 				conn := dialFuturesTestVenue(t, ex, venue.handle)
 				subscribe := func(symbol string) error {
@@ -1805,7 +1804,7 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
+				ex := newFuturesWebsocketTestExchange(t)
 				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
 				venue, symbol := &futuresLateReplyVenue{hold: tc.hold}, "BTC_USDT"
 				if tc.refused {
@@ -2368,8 +2367,7 @@ func TestFuturesSubscriptionTemplate(t *testing.T) {
 	}
 }
 
-func TestGenerateFuturesSubscriptions(t *testing.T) {
-	t.Parallel()
+func TestGenerateFuturesSubscriptions(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	ex := newFuturesWebsocketTestExchange(t)
 	ex.Features.Subscriptions = defaultSubscriptions.Clone()
 
@@ -2768,9 +2766,7 @@ func futuresAccountRows(n int) subscription.List {
 	return rows
 }
 
-func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
-	t.Parallel()
-
+func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	// generated holds the fields the generator decides, which are compared rather than whole subscriptions with their
 	// lock and state
 	type generated struct {
@@ -3925,8 +3921,7 @@ func TestWebsocketFuturesConnectPrivate(t *testing.T) {
 	})
 }
 
-func TestWebsocketFuturesConnectUnservedSubscription(t *testing.T) {
-	t.Parallel()
+func TestWebsocketFuturesConnectUnservedSubscription(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	for _, pairs := range []currency.Pairs{{futuresTradablePair}, {futuresTradablePair, futuresInversePair}} {
 		t.Run(pairs.Join(), func(t *testing.T) {
 			t.Parallel()
@@ -4179,7 +4174,7 @@ func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs s
 	ex.Features.Subscriptions = subs
 	t.Cleanup(func() {
 		if ex.Websocket.IsConnected() {
-			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+			shutDownWebsocket(t, ex)
 		}
 		// Disabled too, or the connection monitor goes on redialling the closed venue after the test
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
@@ -4189,8 +4184,7 @@ func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs s
 	return ex.Websocket.Connect(context.WithoutCancel(t.Context()))
 }
 
-func TestWebsocketFuturesSubscribe(t *testing.T) {
-	t.Parallel()
+func TestWebsocketFuturesSubscribe(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	ex := newFuturesWebsocketTestExchange(t)
 	venue := &futuresVenue{pushes: map[string][]byte{"sub.ticker BTC_USDT": futuresPush(t, futuresTickerPush), "sub.depth.full BTC_USDT": futuresPush(t, futuresDepthPush)}}
 	require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
@@ -4335,7 +4329,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 }
 
 func TestWebsocketFuturesSubscribeRefused(t *testing.T) {
-	t.Parallel()
+	// Serial: other tests running beside it could run out its connections' reply limits
 	ex := newFuturesWebsocketTestExchange(t)
 	venue := &futuresVenue{refuse: "BTC_USD"}
 	err := connectFuturesVenue(t, ex, venue, subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}})
@@ -4348,7 +4342,7 @@ func TestWebsocketFuturesSubscribeRefused(t *testing.T) {
 }
 
 func TestWebsocketFuturesUnsubscribeRefused(t *testing.T) {
-	t.Parallel()
+	// Serial: other tests running beside it could run out its connections' reply limits
 	ex := newFuturesWebsocketTestExchange(t)
 	venue := new(futuresVenue)
 	require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}}), "Connect must not error")
@@ -4389,8 +4383,7 @@ func relayedError(t *testing.T, ex *Exchange) error {
 	return err
 }
 
-func TestWebsocketFuturesUnsubscribe(t *testing.T) {
-	t.Parallel()
+func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	tickerSubscription := func(symbol string) *subscription.Subscription {
 		pair := currency.NewPairWithDelimiter(strings.TrimSuffix(symbol, "_USDT"), "USDT", currency.UnderscoreDelimiter)
 		return &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{pair}, QualifiedChannel: "ticker@" + symbol}
@@ -4654,9 +4647,7 @@ func TestReportFuturesWebsocketError(t *testing.T) {
 	requireNothingRelayed(t, ex)
 }
 
-func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
-	t.Parallel()
-
+func TestWebsocketFuturesSubscribePrivate(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	t.Run("logs in once and relays the pushes of the channels subscribed", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)

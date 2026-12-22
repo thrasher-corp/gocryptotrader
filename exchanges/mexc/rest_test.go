@@ -138,14 +138,22 @@ func (e *Exchange) setEnabledPairs(spotTradablePair currency.Pair) error {
 	return e.CurrencyPairs.StorePairs(asset.Futures, futuresPairs, true)
 }
 
-// newIsolatedTestExchange returns an exchange named for the test, serving the recorded responses under the mock. The
-// tickers and books it stores are keyed by its name, so a test reading them back cannot pass on what another test
-// stored
+var testExchanges atomic.Uint64
+
+// testExchangeName returns a name for an exchange of the test's own. The tickers, books and order limits an exchange
+// stores are kept by its name for the life of the test binary, so the name is numbered as well as the test's, or a run
+// with -count could pass on what the last run stored
+func testExchangeName(t *testing.T) string {
+	t.Helper()
+	return t.Name() + "#" + strconv.FormatUint(testExchanges.Add(1), 10)
+}
+
+// newIsolatedTestExchange returns an exchange of the test's own, serving the recorded responses under the mock
 func newIsolatedTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
+	ex.Name = testExchangeName(t)
 	if mockTests {
 		require.NoError(t, testexch.MockHTTPInstance(ex), "MockHTTPInstance must not error")
 	}
@@ -1283,7 +1291,7 @@ func TestTimedOutRequestRetries(t *testing.T) {
 func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.SetupWithConfig(ex, waitForLocalVenue), "SetupWithConfig must not error")
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 	// The limiters are shared by every instance and the server is local, so a test exchange does not
 	// draw on the budget the other tests wait on.

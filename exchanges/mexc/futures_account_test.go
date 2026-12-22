@@ -355,9 +355,9 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
+		sent := time.Now()
 		result, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair})
 		require.NoError(t, err, "GetFuturesFeeDeductionDetails must not error")
-		now := time.Now()
 		assert.LessOrEqual(t, len(result), 20, "no more deals should be returned than a default page holds")
 		for i, deal := range result {
 			require.NotNilf(t, deal, "deal %d must be returned", i)
@@ -365,7 +365,7 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 			assert.NotEmptyf(t, deal.OrderID, "deal %d should carry its order's ID", i)
 			assert.Falsef(t, deal.FeeCurrency.IsEmpty(), "deal %d should carry its fee currency", i)
 			assert.Containsf(t, []float64{0, 1, 2}, deal.DeductType.Float64(), "deal %d should carry a documented deduction type", i)
-			assert.WithinRangef(t, deal.Timestamp.Time(), now.AddDate(0, 0, -7).Add(-time.Minute), now.Add(time.Minute), "deal %d should be made within the default week", i)
+			assert.WithinRangef(t, deal.Timestamp.Time(), sent.Add(-7*24*time.Hour-time.Minute), time.Now().Add(time.Minute), "deal %d should be made within the default week", i)
 		}
 	})
 	start := time.UnixMilli(1761800000000)

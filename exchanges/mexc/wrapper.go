@@ -203,7 +203,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                   spotWSURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:      spotWebsocketResponseMaxLimit,
+		ResponseMaxLimit:      time.Second * 3,
 		RateLimit:             request.NewRateLimitWithWeight(time.Second, 2, 1),
 		Connector:             e.WebsocketConnect,
 		Subscriber:            e.Subscribe,
@@ -257,7 +257,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                   spotWSURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:      spotWebsocketResponseMaxLimit,
+		ResponseMaxLimit:      time.Second * 3,
 		RateLimit:             request.NewRateLimitWithWeight(time.Second, 2, 1),
 		Connector:             e.wsConnectPrivate,
 		Subscriber:            e.Subscribe,

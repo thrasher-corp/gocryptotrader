@@ -20,7 +20,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -30,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -125,31 +125,19 @@ func wsPushFrameForSymbol(tb testing.TB, symbol, channel string, sendTime int64,
 
 type isPushBody any
 
-// spotWebsocketTestExchanges numbers the exchanges newSpotWebsocketTestExchange returns
-var spotWebsocketTestExchanges atomic.Uint64
-
 // localVenueWait is how long tests wait for a local venue. Its answers can take seconds to be read while many tests run
-// at once, as they share the CPUs and sonic, in a sonic_on build, compiles one type's decoder at a time
+// at once, as they share the CPUs and sonic, in a sonic_on build, compiles one type's decoder at a time. A connection
+// allows less for one reply, as does the release of a listen key, so a test timing either against a local venue on the
+// real clock runs apart from the others
 const localVenueWait = 20 * time.Second
 
-func init() {
-	// Lengthened to about localVenueWait for the same reason, before a test can start a goroutine that reads them
-	spotWebsocketResponseMaxLimit *= 7
-	listenKeyCloseTimeout *= 4
-}
-
-// waitForLocalVenue sets the response limit of an exchange's futures websocket connections to localVenueWait, as a local
-// venue can overrun the test config's 7 seconds too
-func waitForLocalVenue(c *config.Exchange) { c.WebsocketResponseMaxLimit = localVenueWait }
-
 // newSpotWebsocketTestExchange returns an exchange for a spot websocket handler test, with the pair its frames carry
-// enabled. The tickers and books its handlers store are kept by its name for the life of the test binary, so the name
-// is numbered as well as the test's, or a run with -count would read the stores the last run left
+// enabled
 func newSpotWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name() + "#" + strconv.FormatUint(spotWebsocketTestExchanges.Add(1), 10)
+	ex.Name = testExchangeName(t)
 	require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
 	return ex
 }
@@ -317,8 +305,7 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 	}
 }
 
-func TestWebsocketDial(t *testing.T) {
-	t.Parallel()
+func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	// Connects through the websocket manager to a local venue: the private channels must go over the one
 	// connection dialled with a listen key, and the public channels over connections dialled without one.
 	t.Run("one listen key for the private channels", func(t *testing.T) {
@@ -368,7 +355,7 @@ func TestWebsocketDial(t *testing.T) {
 
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = t.Name()
+		ex.Name = testExchangeName(t)
 		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 		ex.SkipAuthCheck = true
 		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
@@ -452,7 +439,7 @@ func TestWebsocketDial(t *testing.T) {
 
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = t.Name()
+		ex.Name = testExchangeName(t)
 		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 		ex.SkipAuthCheck = true
 		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
@@ -761,7 +748,7 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	t.Cleanup(srv.Close)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
+	ex.Name = testExchangeName(t)
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
 	// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the budget
@@ -1037,8 +1024,7 @@ func keptAsConfigured(subs subscription.List) []configuredFields {
 	return fields
 }
 
-func TestGeneratePrivateSubscriptions(t *testing.T) {
-	t.Parallel()
+func TestGeneratePrivateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	for _, tc := range []struct {
 		name          string
 		authenticated bool
@@ -1624,13 +1610,18 @@ func TestHandleSubscription(t *testing.T) {
 	}
 }
 
-// drainData returns everything an exchange's websocket has relayed so far
+// drainData returns everything an exchange's websocket has relayed so far, with a book's key in place of its depth, as a
+// failed comparison dumps what it compares and the dump of a depth can panic
 func drainData(tb testing.TB, ex *Exchange) []any {
 	tb.Helper()
 	var out []any
 	for {
 		select {
 		case p := <-ex.Websocket.DataHandler.C:
+			if depth, ok := p.Data.(*orderbook.Depth); ok {
+				out = append(out, depth.Key())
+				continue
+			}
 			out = append(out, p.Data)
 		default:
 			return out
@@ -1768,8 +1759,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	}
 }
 
-func TestWebsocketConnectPrivate(t *testing.T) {
-	t.Parallel()
+func TestWebsocketConnectPrivate(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its listen key releases' limit, so only its cases run in parallel
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := newLiveWebsocketExchange(t, liveReadOnly)

@@ -2,12 +2,12 @@ package mexc
 
 import (
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -133,7 +133,8 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 		t.Helper()
 		depth, err := orderbook.GetDepth(ex.Name, spotTradablePair, asset.Spot)
 		require.NoError(t, err, "the book must be stored under the exchange's name")
-		require.Equal(t, []any{depth}, drainData(t, ex), "the stored book must be relayed once")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "the stored book must be relayed once")
+		assert.Same(t, depth, (<-ex.Websocket.DataHandler.C).Data, "the book relayed should be the one stored")
 		book, err := depth.Retrieve()
 		require.NoError(t, err, "Retrieve must not error")
 		assert.WithinRange(t, book.InsertedAt, loadStart, time.Now(), "the book should be stamped with the time it was loaded")
@@ -316,20 +317,34 @@ func TestWebsocketUpdateSpotTicker(t *testing.T) {
 		const writers, merges = 8, 250
 		ex.Websocket.DataHandler = stream.NewRelay(writers * merges)
 		updated := time.UnixMilli(1736412092433)
-		var wg sync.WaitGroup
+		ctx := t.Context()
+		merged := make(chan error, writers)
 		for range writers {
-			wg.Go(func() {
+			go func() {
+				var errs error
 				for range merges {
-					assert.NoError(t, ex.wsUpdateSpotTicker(t.Context(), spotTradablePair, updated, func(p *ticker.Price) { p.Last++ }), "wsUpdateSpotTicker should not error")
+					errs = common.AppendError(errs, ex.wsUpdateSpotTicker(ctx, spotTradablePair, updated, func(p *ticker.Price) { p.Last++ }))
 				}
-			})
+				merged <- errs
+			}()
 		}
-		wg.Wait()
-		exp := make([]any, writers*merges)
-		for i := range exp {
-			exp[i] = &ticker.Price{Last: float64(i + 1), Pair: spotTradablePair, ExchangeName: ex.Name, AssetType: asset.Spot, LastUpdated: updated}
+		timeout := time.After(time.Minute)
+		for range writers {
+			select {
+			case err := <-merged:
+				assert.NoError(t, err, "wsUpdateSpotTicker should not error")
+			case <-timeout:
+				require.FailNow(t, "every concurrent merge must return")
+			}
 		}
-		assert.Equal(t, exp, drainData(t, ex), "each merge should relay the ticker it stored, one merge after another")
+		relayed := drainData(t, ex)
+		require.Equal(t, writers*merges, len(relayed), "every merge must relay a ticker")
+		// One at a time, as the diff of them all can outlast go test's timeout when they differ
+		for i := range relayed {
+			if !assert.Equal(t, &ticker.Price{Last: float64(i + 1), Pair: spotTradablePair, ExchangeName: ex.Name, AssetType: asset.Spot, LastUpdated: updated}, relayed[i], "each merge should relay the ticker it stored, one merge after another") {
+				break
+			}
+		}
 		stored, err := ex.GetCachedTicker(spotTradablePair, asset.Spot)
 		require.NoError(t, err, "GetCachedTicker must not error")
 		assert.Equal(t, &ticker.Price{Last: writers * merges, Pair: spotTradablePair, ExchangeName: ex.Name, AssetType: asset.Spot, LastUpdated: updated}, stored, "every merge should be kept")

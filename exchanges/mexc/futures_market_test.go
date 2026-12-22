@@ -72,12 +72,13 @@ func TestSetFuturesPage(t *testing.T) {
 
 func TestGetFuturesServerTime(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	result, err := e.GetFuturesServerTime(t.Context())
 	require.NoError(t, err, "GetFuturesServerTime must not error")
 	if mockTests {
 		assert.Equal(t, time.UnixMilli(1792843031176), result, "GetFuturesServerTime should decode the venue's time")
 	} else {
-		assert.WithinDuration(t, time.Now(), result, 10*time.Second, "the venue's time should be within 10 seconds of the local clock")
+		assert.WithinRange(t, result, start.Add(-10*time.Second), time.Now().Add(10*time.Second), "the venue's time should be within 10 seconds of the local clock")
 	}
 }
 
@@ -636,7 +637,13 @@ func TestStoreFuturesContracts(t *testing.T) {
 			}
 			ex.futuresContractsMu.RLock()
 			defer ex.futuresContractsMu.RUnlock()
-			assert.Equal(t, tc.exp, ex.futuresContracts, "the store should hold each named contract's latest details, and those of contracts a later read leaves out")
+			require.Equal(t, len(tc.exp), len(ex.futuresContracts), "the store must hold each named contract, and those a later read leaves out")
+			// One at a time, as the diff of them all can outlast go test's timeout when they differ
+			for symbol, exp := range tc.exp {
+				if !assert.Equalf(t, exp, ex.futuresContracts[symbol], "the store should hold the latest details of %s", symbol) {
+					break
+				}
+			}
 		})
 	}
 }
@@ -811,6 +818,7 @@ func TestGetFuturesOrderbook(t *testing.T) {
 	_, err := e.GetFuturesOrderbook(t.Context(), currency.EMPTYPAIR, 5)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesOrderbook must refuse an empty pair")
 
+	sent := time.Now()
 	result, err := e.GetFuturesOrderbook(t.Context(), futuresTradablePair, 5)
 	require.NoError(t, err, "GetFuturesOrderbook must not error")
 	if mockTests {
@@ -853,7 +861,7 @@ func TestGetFuturesOrderbook(t *testing.T) {
 		assert.Positive(t, result.Bids[len(result.Bids)-1].Price, "every bid should be priced")
 		assert.Less(t, result.Bids[0].Price, result.Asks[0].Price, "the best bid should be below the best ask")
 		assert.Positive(t, result.Version, "the book should carry its version")
-		assert.WithinDuration(t, time.Now(), result.Timestamp.Time(), time.Minute, "the book should be timed within a minute of the request")
+		assert.WithinRange(t, result.Timestamp.Time(), sent.Add(-time.Minute), time.Now().Add(time.Minute), "the book should be timed within a minute of the request")
 	}
 
 	t.Run("a limit above 2^63 sent exactly", func(t *testing.T) {
@@ -983,6 +991,7 @@ func TestGetFuturesIndexPrice(t *testing.T) {
 	_, err := e.GetFuturesIndexPrice(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesIndexPrice must refuse an empty pair")
 
+	sent := time.Now()
 	result, err := e.GetFuturesIndexPrice(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesIndexPrice must not error")
 	if mockTests {
@@ -991,7 +1000,7 @@ func TestGetFuturesIndexPrice(t *testing.T) {
 	} else {
 		assert.Equal(t, futuresTradablePair.String(), result.Symbol, "the contract asked for should be returned")
 		assert.Positive(t, result.IndexPrice, "the index price should be positive")
-		assert.WithinDuration(t, time.Now(), result.Timestamp.Time(), time.Minute, "the index price should be timed within a minute of the request")
+		assert.WithinRange(t, result.Timestamp.Time(), sent.Add(-time.Minute), time.Now().Add(time.Minute), "the index price should be timed within a minute of the request")
 	}
 }
 
@@ -1000,6 +1009,7 @@ func TestGetFuturesFairPrice(t *testing.T) {
 	_, err := e.GetFuturesFairPrice(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesFairPrice must refuse an empty pair")
 
+	sent := time.Now()
 	result, err := e.GetFuturesFairPrice(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesFairPrice must not error")
 	if mockTests {
@@ -1008,7 +1018,7 @@ func TestGetFuturesFairPrice(t *testing.T) {
 	} else {
 		assert.Equal(t, futuresTradablePair.String(), result.Symbol, "the contract asked for should be returned")
 		assert.Positive(t, result.FairPrice, "the fair price should be positive")
-		assert.WithinDuration(t, time.Now(), result.Timestamp.Time(), time.Minute, "the fair price should be timed within a minute of the request")
+		assert.WithinRange(t, result.Timestamp.Time(), sent.Add(-time.Minute), time.Now().Add(time.Minute), "the fair price should be timed within a minute of the request")
 	}
 }
 
@@ -1467,6 +1477,7 @@ func TestGetFuturesRecentTrades(t *testing.T) {
 
 func TestGetFuturesTickers(t *testing.T) {
 	t.Parallel()
+	sent := time.Now()
 	result, err := e.GetFuturesTickers(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesTickers must not error")
 	if mockTests {
@@ -1509,7 +1520,7 @@ func TestGetFuturesTickers(t *testing.T) {
 		assert.Positive(t, result[0].LastPrice, "BTC_USDT should carry its last price")
 		assert.Positive(t, result[0].BestBidPrice, "BTC_USDT should carry its best bid")
 		assert.Less(t, result[0].BestBidPrice, result[0].BestAskPrice, "the best bid should be below the best ask")
-		assert.WithinDuration(t, time.Now(), result[0].Timestamp.Time(), time.Minute, "the ticker should be timed within a minute of the request")
+		assert.WithinRange(t, result[0].Timestamp.Time(), sent.Add(-time.Minute), time.Now().Add(time.Minute), "the ticker should be timed within a minute of the request")
 		require.NotNil(t, result[0].PriceChangeRates, "the ticker must carry its price changes")
 		assert.Equal(t, result[0].PriceChangeRate, result[0].PriceChangeRates.Rate, "the price changes should carry the ticker's own rate")
 	}
@@ -1571,6 +1582,7 @@ func assertLiveFuturesTicker(t *testing.T, r *FuturesTickerResponse) {
 
 func TestGetFuturesInsuranceFundBalances(t *testing.T) {
 	t.Parallel()
+	sent := time.Now()
 	result, err := e.GetFuturesInsuranceFundBalances(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesInsuranceFundBalances must not error")
 	if mockTests {
@@ -1581,7 +1593,7 @@ func TestGetFuturesInsuranceFundBalances(t *testing.T) {
 		assert.Equal(t, futuresTradablePair.String(), result[0].Symbol, "the contract asked for should be returned")
 		assert.Equal(t, currency.USDT, result[0].Currency, "BTC_USDT's fund should be held in USDT")
 		assert.Positive(t, result[0].Available, "BTC_USDT's fund should hold a balance")
-		assert.WithinDuration(t, time.Now(), result[0].Timestamp.Time(), time.Minute, "the balance should be timed within a minute of the request")
+		assert.WithinRange(t, result[0].Timestamp.Time(), sent.Add(-time.Minute), time.Now().Add(time.Minute), "the balance should be timed within a minute of the request")
 	}
 
 	result, err = e.GetFuturesInsuranceFundBalances(t.Context(), currency.EMPTYPAIR)
