@@ -34,11 +34,6 @@ var dataHistoryCommandTests = []commandTest{
 		want:   &gctrpc.GetInfoRequest{},
 	},
 	{
-		args:   "datahistory getjobsbetweendates" + jobDateFlags,
-		method: "GetDataHistoryJobsBetween",
-		want:   &gctrpc.GetDataHistoryJobsBetweenRequest{StartDate: startDate, EndDate: endDate},
-	},
-	{
 		args:   "datahistory getajob --id=7",
 		method: "GetDataHistoryJobDetails",
 		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Id: "7"},
@@ -53,12 +48,6 @@ var dataHistoryCommandTests = []commandTest{
 		method: "GetDataHistoryJobSummary",
 		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job"},
 	},
-	addJobTest("savecandles", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{OverwriteExistingData: true}),
-	addJobTest("savetrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 1, OverwriteExistingData: true}),
-	addJobTest("converttrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 2, OverwriteExistingData: true}),
-	addJobTest("convertcandles", "--overwrite_existing_data --conversion_interval=120", &gctrpc.UpsertDataHistoryJobRequest{DataType: 3, OverwriteExistingData: true, ConversionInterval: int64(2 * time.Minute)}),
-	addJobTest("validatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --replace_on_issue", &gctrpc.UpsertDataHistoryJobRequest{DataType: 4, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, ReplaceOnIssue: true}),
-	addJobTest("secondaryvalidatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --secondary_exchange=OKX", &gctrpc.UpsertDataHistoryJobRequest{DataType: 5, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, SecondaryExchangeName: "OKX"}),
 	{
 		args:   "datahistory deletejob --id=7",
 		method: "SetDataHistoryJobStatus",
@@ -88,6 +77,41 @@ var dataHistoryCommandTests = []commandTest{
 
 func TestDataHistoryCommands(t *testing.T) {
 	testCommands(t, dataHistoryCommandTests)
+}
+
+var getDataHistoryJobsBetweenTests = []commandTest{
+	{
+		args:   "datahistory getjobsbetweendates" + jobDateFlags,
+		method: "GetDataHistoryJobsBetween",
+		want:   &gctrpc.GetDataHistoryJobsBetweenRequest{StartDate: startDate, EndDate: endDate},
+	},
+}
+
+func TestGetDataHistoryJobsBetween(t *testing.T) {
+	testCommands(t, getDataHistoryJobsBetweenTests)
+}
+
+var upsertDataHistoryJobTests = []commandTest{
+	addJobTest("savecandles", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{OverwriteExistingData: true}),
+	addJobTest("savetrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 1, OverwriteExistingData: true}),
+	addJobTest("converttrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 2, OverwriteExistingData: true}),
+	addJobTest("convertcandles", "--overwrite_existing_data --conversion_interval=120", &gctrpc.UpsertDataHistoryJobRequest{DataType: 3, OverwriteExistingData: true, ConversionInterval: int64(2 * time.Minute)}),
+	addJobTest("validatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --replace_on_issue", &gctrpc.UpsertDataHistoryJobRequest{DataType: 4, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, ReplaceOnIssue: true}),
+	addJobTest("secondaryvalidatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --secondary_exchange=OKX", &gctrpc.UpsertDataHistoryJobRequest{DataType: 5, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, SecondaryExchangeName: "OKX"}),
+	{
+		name:   "datahistory addjob savecandles without upsert",
+		args:   "datahistory addjob savecandles --exchange=Binance --asset=spot --pair=BTC-USD --nickname=job" + jobDateFlags + " --interval=60",
+		method: "UpsertDataHistoryJob",
+		want: &gctrpc.UpsertDataHistoryJobRequest{
+			Exchange: "Binance", Asset: "spot", Pair: btcUSD, Nickname: "job", StartDate: startDate, EndDate: endDate, Interval: int64(time.Minute),
+			RequestSizeLimit: 500, MaxRetryAttempts: 3, BatchSize: 3, InsertOnly: true,
+		},
+		serverChecks: []string{"start after end"},
+	},
+}
+
+func TestUpsertDataHistoryJob(t *testing.T) {
+	testCommands(t, upsertDataHistoryJobTests)
 }
 
 func TestGetDataHistoryJob(t *testing.T) {

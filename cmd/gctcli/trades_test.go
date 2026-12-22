@@ -15,35 +15,76 @@ var tradeCommandTests = []commandTest{
 		want:   &gctrpc.SetExchangeTradeProcessingRequest{Exchange: "Binance", Status: true},
 	},
 	{
+		name:   "trade setexchangetradeprocessing turned off",
+		args:   "trade setexchangetradeprocessing --exchange=Binance --status=false",
+		method: "SetExchangeTradeProcessing",
+		want:   &gctrpc.SetExchangeTradeProcessingRequest{Exchange: "Binance"},
+	},
+	{
 		args:   "trade getrecent --exchange=Binance --asset=spot --pair=BTC-USD",
 		method: "GetRecentTrades",
 		want:   &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
 	},
-	{
-		args:    "trade gethistoric --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
-		method:  "GetHistoricTrades",
-		want:    &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
-		replies: []proto.Message{&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: startDate}}}, &gctrpc.SavedTradesResponse{}},
-		prints:  []string{"Processed 1 trades"},
-	},
-	{
-		args:   "trade getsaved --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
-		method: "GetSavedTrades",
-		want:   &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
-	},
+}
+
+func TestTradeCommand(t *testing.T) {
+	testCommands(t, tradeCommandTests)
+}
+
+var findMissingSavedTradeIntervalsTests = []commandTest{
 	{
 		args:         "trade findmissingsavedtradeintervals --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
 		method:       "FindMissingSavedTradeIntervals",
 		want:         &gctrpc.FindMissingTradePeriodsRequest{ExchangeName: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
 		serverChecks: []string{"start after end"},
 	},
+}
+
+func TestFindMissingSavedTradeIntervals(t *testing.T) {
+	testCommands(t, findMissingSavedTradeIntervalsTests)
+}
+
+var getSavedTradesTests = []commandTest{
+	{
+		args:   "trade getsaved --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
+		method: "GetSavedTrades",
+		want:   &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
+	},
+}
+
+func TestGetSavedTrades(t *testing.T) {
+	testCommands(t, getSavedTradesTests)
+}
+
+var getHistoricTradesTests = []commandTest{
+	{
+		args:    "trade gethistoric --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
+		method:  "GetHistoricTrades",
+		want:    &gctrpc.GetSavedTradesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate},
+		replies: []proto.Message{&gctrpc.SavedTradesResponse{Trades: []*gctrpc.SavedTrades{{Timestamp: startDate}}}, &gctrpc.SavedTradesResponse{}},
+		prints:  []string{"from " + startDate + " to " + endDate, "Processed 1 trades"},
+	},
+}
+
+func TestGetHistoricTrades(t *testing.T) {
+	testCommands(t, getHistoricTradesTests)
+}
+
+var convertSavedTradesToCandlesTests = []commandTest{
 	{
 		args:   "trade convertsavedtradestocandles --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60 --sync --force",
 		method: "ConvertTradesToCandles",
 		want:   &gctrpc.ConvertTradesToCandlesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, TimeInterval: int64(time.Minute), Sync: true, Force: true},
+		needs:  map[string]string{"--sync": "without sync"},
+	},
+	{
+		name:   "trade convertsavedtradestocandles without force",
+		args:   "trade convertsavedtradestocandles --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60 --sync",
+		method: "ConvertTradesToCandles",
+		want:   &gctrpc.ConvertTradesToCandlesRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, TimeInterval: int64(time.Minute), Sync: true},
 	},
 }
 
-func TestTradeCommand(t *testing.T) {
-	testCommands(t, tradeCommandTests)
+func TestConvertSavedTradesToCandles(t *testing.T) {
+	testCommands(t, convertSavedTradesToCandlesTests)
 }

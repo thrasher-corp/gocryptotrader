@@ -18,11 +18,53 @@ var futuresCommandTests = []commandTest{
 		want: &gctrpc.GetManagedPositionRequest{
 			Exchange: "Binance", Asset: "futures", Pair: btcUSD, IncludeFullOrderData: true, GetFundingPayments: true, IncludeFullFundingRates: true, IncludePredictedRate: true,
 		},
+		needs: map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
+	},
+	{
+		name:   "futures getmanagedposition without funding data",
+		args:   "futures getmanagedposition --exchange=Binance --asset=futures --pair=BTC-USD --includeorderdetails --getfundingdata=false",
+		method: "GetManagedPosition",
+		want:   &gctrpc.GetManagedPositionRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, IncludeFullOrderData: true},
+	},
+	{
+		name:   "futures getmanagedposition with funding entries",
+		args:   "futures getmanagedposition --exchange=Binance --asset=futures --pair=BTC-USD --getfundingdata --includefundingentries",
+		method: "GetManagedPosition",
+		want:   &gctrpc.GetManagedPositionRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, GetFundingPayments: true, IncludeFullFundingRates: true},
+		needs:  map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
+	},
+	{
+		name:   "futures getmanagedposition with the predicted rate",
+		args:   "futures getmanagedposition --exchange=Binance --asset=futures --pair=BTC-USD --getfundingdata --includepredictedrate",
+		method: "GetManagedPosition",
+		want:   &gctrpc.GetManagedPositionRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, GetFundingPayments: true, IncludePredictedRate: true},
+		needs:  map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
 	},
 	{
 		args:   "futures getallmanagedpositions --includeorderdetails --getfundingdata --includefundingentries --includepredictedrate",
 		method: "GetAllManagedPositions",
 		want:   &gctrpc.GetAllManagedPositionsRequest{IncludeFullOrderData: true, GetFundingPayments: true, IncludeFullFundingRates: true, IncludePredictedRate: true},
+		needs:  map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
+	},
+	{
+		name:   "futures getallmanagedpositions without funding data",
+		args:   "futures getallmanagedpositions --includeorderdetails --getfundingdata=false",
+		method: "GetAllManagedPositions",
+		want:   &gctrpc.GetAllManagedPositionsRequest{IncludeFullOrderData: true},
+	},
+	{
+		name:   "futures getallmanagedpositions with funding entries",
+		args:   "futures getallmanagedpositions --getfundingdata --includefundingentries",
+		method: "GetAllManagedPositions",
+		want:   &gctrpc.GetAllManagedPositionsRequest{GetFundingPayments: true, IncludeFullFundingRates: true},
+		needs:  map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
+	},
+	{
+		name:   "futures getallmanagedpositions with the predicted rate",
+		args:   "futures getallmanagedpositions --getfundingdata --includepredictedrate",
+		method: "GetAllManagedPositions",
+		want:   &gctrpc.GetAllManagedPositionsRequest{GetFundingPayments: true, IncludePredictedRate: true},
+		needs:  map[string]string{"--getfundingdata": "getfundingdata is a prerequisite"},
 	},
 	{
 		args:   "futures getcollateral --exchange=Binance --asset=futures --calculateoffline --includebreakdown --includezerovalues",
@@ -30,12 +72,16 @@ var futuresCommandTests = []commandTest{
 		want:   &gctrpc.GetCollateralRequest{Exchange: "Binance", Asset: "futures", CalculateOffline: true, IncludeBreakdown: true, IncludeZeroValues: true},
 	},
 	{
-		args:   "futures getfundingrates --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --paymentcurrency=USDT --includepredicted --includepayments --respecthistorylimits",
-		method: "GetFundingRates",
-		want: &gctrpc.GetFundingRatesRequest{
-			Exchange: "Binance", Asset: "futures", Pair: btcUSD, StartDate: startDate, EndDate: endDate, PaymentCurrency: "USDT",
-			IncludePredicted: true, IncludePayments: true, RespectHistoryLimits: true,
-		},
+		name:   "futures getcollateral calculated offline",
+		args:   "futures getcollateral --exchange=Binance --asset=futures --calculateoffline",
+		method: "GetCollateral",
+		want:   &gctrpc.GetCollateralRequest{Exchange: "Binance", Asset: "futures", CalculateOffline: true},
+	},
+	{
+		name:   "futures getcollateral with a breakdown",
+		args:   "futures getcollateral --exchange=Binance --asset=futures --includebreakdown",
+		method: "GetCollateral",
+		want:   &gctrpc.GetCollateralRequest{Exchange: "Binance", Asset: "futures", IncludeBreakdown: true},
 	},
 	{
 		args:   "futures getlatestfundingrate --exchange=Binance --asset=futures --pair=BTC-USD --includepredicted",
@@ -75,6 +121,86 @@ var futuresCommandTests = []commandTest{
 		want:   &gctrpc.GetFuturesPositionsSummaryRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, UnderlyingPair: ethUSDT},
 	},
 	{
+		args:   "futures setmargintype --exchange=Binance --asset=futures --pair=BTC-USD --margintype=isolated",
+		method: "SetMarginType",
+		want:   &gctrpc.SetMarginTypeRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, MarginType: "isolated"},
+	},
+}
+
+func TestFuturesCommands(t *testing.T) {
+	testCommands(t, futuresCommandTests)
+}
+
+var getFundingRatesTests = []commandTest{
+	{
+		args:   "futures getfundingrates --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --paymentcurrency=USDT --includepredicted --includepayments --respecthistorylimits",
+		method: "GetFundingRates",
+		want: &gctrpc.GetFundingRatesRequest{
+			Exchange: "Binance", Asset: "futures", Pair: btcUSD, StartDate: startDate, EndDate: endDate, PaymentCurrency: "USDT",
+			IncludePredicted: true, IncludePayments: true, RespectHistoryLimits: true,
+		},
+	},
+	{
+		name:   "futures getfundingrates with payments",
+		args:   "futures getfundingrates --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --paymentcurrency=USDT --includepayments",
+		method: "GetFundingRates",
+		want: &gctrpc.GetFundingRatesRequest{
+			Exchange: "Binance", Asset: "futures", Pair: btcUSD, StartDate: startDate, EndDate: endDate, PaymentCurrency: "USDT", IncludePayments: true,
+		},
+	},
+	{
+		name:   "futures getfundingrates with history limits",
+		args:   "futures getfundingrates --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --paymentcurrency=USDT --respecthistorylimits",
+		method: "GetFundingRates",
+		want: &gctrpc.GetFundingRatesRequest{
+			Exchange: "Binance", Asset: "futures", Pair: btcUSD, StartDate: startDate, EndDate: endDate, PaymentCurrency: "USDT", RespectHistoryLimits: true,
+		},
+	},
+}
+
+func TestGetFundingRates(t *testing.T) {
+	testCommands(t, getFundingRatesTests)
+}
+
+var getOpenInterestTests = []commandTest{
+	{
+		args:   "futures getopeninterest --exchange=Binance --asset=futures --pair=BTC-USD",
+		method: "GetOpenInterest",
+		want:   &gctrpc.GetOpenInterestRequest{Exchange: "Binance", Data: []*gctrpc.OpenInterestDataRequest{{Asset: "futures", Pair: btcUSD}}},
+	},
+	{
+		name:   "futures getopeninterest with an empty pair",
+		args:   "futures getopeninterest --exchange=Binance --asset=futures --pair=-",
+		method: "GetOpenInterest",
+		want:   &gctrpc.GetOpenInterestRequest{Exchange: "Binance", Data: []*gctrpc.OpenInterestDataRequest{{Asset: "futures", Pair: &gctrpc.CurrencyPair{Delimiter: "-"}}}},
+	},
+	{
+		name:   "futures getopeninterest for every pair",
+		args:   "futures getopeninterest --exchange=Binance",
+		method: "GetOpenInterest",
+		want:   &gctrpc.GetOpenInterestRequest{Exchange: "Binance"},
+	},
+}
+
+func TestGetOpenInterest(t *testing.T) {
+	t.Run("request", func(t *testing.T) {
+		testCommands(t, getOpenInterestTests)
+	})
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
+	for _, tc := range []struct{ name, flag, value string }{
+		{name: "asset without a pair", flag: "--asset", value: "futures"},
+		{name: "pair without an asset", flag: "--pair", value: "BTC-USD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &cli.App{Commands: []*cli.Command{futuresCommands}}
+			err := app.Run([]string{"gctcli", "futures", "getopeninterest", "--exchange", "Binance", tc.flag, tc.value})
+			assert.ErrorIs(t, err, errOpenInterestAssetPairIncomplete, "getOpenInterest should need both an asset and a pair")
+		})
+	}
+}
+
+var getFuturePositionOrdersTests = []commandTest{
+	{
 		args:   "futures getfuturepositionorders --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --underlyingpair=ETH-USDT --respectorderhistorylimits --syncwithordermanager",
 		method: "GetFuturesPositionsOrders",
 		want: &gctrpc.GetFuturesPositionsOrdersRequest{
@@ -83,22 +209,20 @@ var futuresCommandTests = []commandTest{
 		},
 	},
 	{
-		args:   "futures setmargintype --exchange=Binance --asset=futures --pair=BTC-USD --margintype=isolated",
-		method: "SetMarginType",
-		want:   &gctrpc.SetMarginTypeRequest{Exchange: "Binance", Asset: "futures", Pair: btcUSD, MarginType: "isolated"},
+		name:   "futures getfuturepositionorders without the order manager",
+		args:   "futures getfuturepositionorders --exchange=Binance --asset=futures --pair=BTC-USD" + dateFlags + " --underlyingpair=ETH-USDT --respectorderhistorylimits",
+		method: "GetFuturesPositionsOrders",
+		want: &gctrpc.GetFuturesPositionsOrdersRequest{
+			Exchange: "Binance", Asset: "futures", Pair: btcUSD, UnderlyingPair: ethUSDT, StartDate: startDate, EndDate: endDate, RespectOrderHistoryLimits: true,
+		},
 	},
-	{
-		args:   "futures getopeninterest --exchange=Binance --asset=futures --pair=BTC-USD",
-		method: "GetOpenInterest",
-		want:   &gctrpc.GetOpenInterestRequest{Exchange: "Binance", Data: []*gctrpc.OpenInterestDataRequest{{Asset: "futures", Pair: btcUSD}}},
-	},
-}
-
-func TestFuturesCommands(t *testing.T) {
-	testCommands(t, futuresCommandTests)
 }
 
 func TestGetFuturePositionOrders(t *testing.T) {
+	t.Run("request", func(t *testing.T) {
+		testCommands(t, getFuturePositionOrdersTests)
+	})
+
 	// pairDelimiter is a process-wide CLI setting, so these cases run sequentially.
 	originalDelimiter := pairDelimiter
 	pairDelimiter = "-"

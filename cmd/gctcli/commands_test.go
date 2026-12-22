@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// year is a candle interval long enough for every candle to start on the same date throughout a test
 const year = 365 * 24 * time.Hour
 
 var systemCommandTests = []commandTest{
@@ -63,11 +63,6 @@ var systemCommandTests = []commandTest{
 		want:   &gctrpc.SetLoggerDetailsRequest{Logger: "log", Level: "INFO|WARN"},
 	},
 	{
-		args:   "getauditevent" + dateFlags + " --order=desc --limit=8",
-		method: "GetAuditEvent",
-		want:   &gctrpc.GetAuditEventRequest{StartDate: startDate, EndDate: endDate, OrderBy: "desc", Limit: 8},
-	},
-	{
 		args:   "shutdown",
 		method: "Shutdown",
 		want:   &gctrpc.ShutdownRequest{},
@@ -76,6 +71,18 @@ var systemCommandTests = []commandTest{
 
 func TestSystemCommands(t *testing.T) {
 	testCommands(t, systemCommandTests)
+}
+
+var getAuditEventTests = []commandTest{
+	{
+		args:   "getauditevent" + dateFlags + " --order=desc --limit=8",
+		method: "GetAuditEvent",
+		want:   &gctrpc.GetAuditEventRequest{StartDate: startDate, EndDate: endDate, OrderBy: "desc", Limit: 8},
+	},
+}
+
+func TestGetAuditEvent(t *testing.T) {
+	testCommands(t, getAuditEventTests)
 }
 
 var exchangeCommandTests = []commandTest{
@@ -135,12 +142,32 @@ var marketDataCommandTests = []commandTest{
 		prints:  []string{`"last": 5`},
 	},
 	{
+		name:    "gettickerstream with a price it can't print",
+		args:    "gettickerstream --exchange=Binance --asset=spot --pair=BTC-USD",
+		method:  "GetTickerStream",
+		want:    &gctrpc.GetTickerStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		wantErr: errPrintResponse,
+		replies: []proto.Message{&gctrpc.TickerResponse{Last: 5}, &gctrpc.TickerResponse{Last: 6}, &gctrpc.TickerResponse{Last: math.NaN()}, &gctrpc.TickerResponse{Last: 7}},
+		prints:  []string{`"last": 5`, `"last": 6`},
+		omits:   []string{`"last": 7`},
+	},
+	{
 		args:    "getexchangetickerstream --exchange=Binance",
 		method:  "GetExchangeTickerStream",
 		want:    &gctrpc.GetExchangeTickerStreamRequest{Exchange: "Binance"},
 		wantErr: io.EOF,
 		replies: []proto.Message{&gctrpc.TickerResponse{Last: 5}},
 		prints:  []string{`"last": 5`},
+	},
+	{
+		name:    "getexchangetickerstream with a price it can't print",
+		args:    "getexchangetickerstream --exchange=Binance",
+		method:  "GetExchangeTickerStream",
+		want:    &gctrpc.GetExchangeTickerStreamRequest{Exchange: "Binance"},
+		wantErr: errPrintResponse,
+		replies: []proto.Message{&gctrpc.TickerResponse{Last: 5}, &gctrpc.TickerResponse{Last: 6}, &gctrpc.TickerResponse{Last: math.NaN()}, &gctrpc.TickerResponse{Last: 7}},
+		prints:  []string{`"last": 5`, `"last": 6`},
+		omits:   []string{`"last": 7`},
 	},
 	{
 		args:   "getforexproviders",
@@ -153,13 +180,35 @@ var marketDataCommandTests = []commandTest{
 		want:   &gctrpc.GetForexRatesRequest{},
 	},
 	{
+		args:   "getcurrencytradeurl --exchange=Binance --asset=spot --pair=BTC-USD",
+		method: "GetCurrencyTradeURL",
+		want:   &gctrpc.GetCurrencyTradeURLRequest{Exchange: "Binance", Asset: "spot", Pair: btcUSD},
+	},
+}
+
+func TestMarketDataCommands(t *testing.T) {
+	testCommands(t, marketDataCommandTests)
+}
+
+var getHistoricCandlesTests = []commandTest{
+	{
 		args:   "gethistoriccandles --exchange=Binance --asset=spot --pair=BTC-USD --rangesize=2 --granularity=31536000 --fillmissingdatawithtrades",
 		method: "GetHistoricCandles",
-		want: &gctrpc.GetHistoricCandlesRequest{
-			Exchange: "Binance", Pair: btcUSD, AssetType: "spot", TimeInterval: int64(year), FillMissingWithTrades: true,
-			Start: time.Now().Truncate(year).Add(-2 * year).Format(common.SimpleTimeFormatWithTimezone), End: time.Now().Truncate(year).Format(common.SimpleTimeFormatWithTimezone),
+		wantAt: func(now time.Time) proto.Message {
+			end := now.UTC().Truncate(year)
+			return &gctrpc.GetHistoricCandlesRequest{
+				Exchange: "Binance", Pair: btcUSD, AssetType: "spot", TimeInterval: int64(year), FillMissingWithTrades: true,
+				Start: end.Add(-2 * year).Format(common.SimpleTimeFormatWithTimezone), End: end.Format(common.SimpleTimeFormatWithTimezone),
+			}
 		},
 	},
+}
+
+func TestGetHistoricCandles(t *testing.T) {
+	testCommands(t, getHistoricCandlesTests)
+}
+
+var getHistoricCandlesExtendedTests = []commandTest{
 	{
 		args:   "gethistoriccandlesextended --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60 --sync --force --db --fillmissingdatawithtrades",
 		method: "GetHistoricCandles",
@@ -167,12 +216,44 @@ var marketDataCommandTests = []commandTest{
 			Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, TimeInterval: int64(time.Minute),
 			ExRequest: true, Sync: true, Force: true, UseDb: true, FillMissingWithTrades: true,
 		},
+		needs: map[string]string{"--sync": "without sync"},
 	},
+	{
+		name:   "gethistoriccandlesextended with sync and force",
+		args:   "gethistoriccandlesextended --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60 --sync --force",
+		method: "GetHistoricCandles",
+		want: &gctrpc.GetHistoricCandlesRequest{
+			Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, TimeInterval: int64(time.Minute), ExRequest: true, Sync: true, Force: true,
+		},
+		needs: map[string]string{"--sync": "without sync"},
+	},
+	{
+		name:   "gethistoriccandlesextended with sync and db",
+		args:   "gethistoriccandlesextended --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60 --sync --db",
+		method: "GetHistoricCandles",
+		want: &gctrpc.GetHistoricCandlesRequest{
+			Exchange: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, TimeInterval: int64(time.Minute), ExRequest: true, Sync: true, UseDb: true,
+		},
+	},
+}
+
+func TestGetHistoricCandlesExtended(t *testing.T) {
+	testCommands(t, getHistoricCandlesExtendedTests)
+}
+
+var findMissingSavedCandleIntervalsTests = []commandTest{
 	{
 		args:   "findmissingsavedcandleintervals --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags + " --interval=60",
 		method: "FindMissingSavedCandleIntervals",
 		want:   &gctrpc.FindMissingCandlePeriodsRequest{ExchangeName: "Binance", Pair: btcUSD, AssetType: "spot", Start: startDate, End: endDate, Interval: int64(time.Minute)},
 	},
+}
+
+func TestFindMissingSavedCandleIntervals(t *testing.T) {
+	testCommands(t, findMissingSavedCandleIntervalsTests)
+}
+
+var getMarginRatesHistoryTests = []commandTest{
 	{
 		args:   "getmarginrateshistory --exchange=Binance --asset=spot" + dateFlags + " --currency=USDT --getpredictedrate --getlendingpayments --getborrowrates --getborrowcosts --includeallrates",
 		method: "GetMarginRatesHistory",
@@ -182,14 +263,33 @@ var marketDataCommandTests = []commandTest{
 		},
 	},
 	{
-		args:   "getcurrencytradeurl --exchange=Binance --asset=spot --pair=BTC-USD",
-		method: "GetCurrencyTradeURL",
-		want:   &gctrpc.GetCurrencyTradeURLRequest{Exchange: "Binance", Asset: "spot", Pair: btcUSD},
+		name:   "getmarginrateshistory with lending payments",
+		args:   "getmarginrateshistory --exchange=Binance --asset=spot" + dateFlags + " --currency=USDT --getlendingpayments --includeallrates",
+		method: "GetMarginRatesHistory",
+		want: &gctrpc.GetMarginRatesHistoryRequest{
+			Exchange: "Binance", Asset: "spot", Currency: "USDT", StartDate: startDate, EndDate: endDate, GetLendingPayments: true, IncludeAllRates: true,
+		},
+	},
+	{
+		name:   "getmarginrateshistory with borrow rates",
+		args:   "getmarginrateshistory --exchange=Binance --asset=spot" + dateFlags + " --currency=USDT --getborrowrates --includeallrates",
+		method: "GetMarginRatesHistory",
+		want: &gctrpc.GetMarginRatesHistoryRequest{
+			Exchange: "Binance", Asset: "spot", Currency: "USDT", StartDate: startDate, EndDate: endDate, GetBorrowRates: true, IncludeAllRates: true,
+		},
+	},
+	{
+		name:   "getmarginrateshistory with borrow costs",
+		args:   "getmarginrateshistory --exchange=Binance --asset=spot" + dateFlags + " --currency=USDT --getborrowcosts",
+		method: "GetMarginRatesHistory",
+		want: &gctrpc.GetMarginRatesHistoryRequest{
+			Exchange: "Binance", Asset: "spot", Currency: "USDT", StartDate: startDate, EndDate: endDate, GetBorrowCosts: true,
+		},
 	},
 }
 
-func TestMarketDataCommands(t *testing.T) {
-	testCommands(t, marketDataCommandTests)
+func TestGetMarginRatesHistory(t *testing.T) {
+	testCommands(t, getMarginRatesHistoryTests)
 }
 
 var accountCommandTests = []commandTest{
@@ -239,11 +339,6 @@ func TestAccountCommands(t *testing.T) {
 
 var orderCommandTests = []commandTest{
 	{
-		args:   "getorders --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
-		method: "GetOrders",
-		want:   &gctrpc.GetOrdersRequest{Exchange: "Binance", AssetType: "spot", Pair: btcUSD, StartDate: startDate, EndDate: endDate},
-	},
-	{
 		args:   "getmanagedorders --exchange=Binance --asset=spot --pair=BTC-USD",
 		method: "GetManagedOrders",
 		want:   &gctrpc.GetOrdersRequest{Exchange: "Binance", AssetType: "spot", Pair: btcUSD},
@@ -289,6 +384,18 @@ func TestOrderCommands(t *testing.T) {
 	testCommands(t, orderCommandTests)
 }
 
+var getOrdersTests = []commandTest{
+	{
+		args:   "getorders --exchange=Binance --asset=spot --pair=BTC-USD" + dateFlags,
+		method: "GetOrders",
+		want:   &gctrpc.GetOrdersRequest{Exchange: "Binance", AssetType: "spot", Pair: btcUSD, StartDate: startDate, EndDate: endDate},
+	},
+}
+
+func TestGetOrders(t *testing.T) {
+	testCommands(t, getOrdersTests)
+}
+
 var eventCommandTests = []commandTest{
 	{
 		args:   "getevents",
@@ -304,14 +411,36 @@ var eventCommandTests = []commandTest{
 		},
 	},
 	{
-		args:   "removeevent --event_id=7",
-		method: "RemoveEvent",
-		want:   &gctrpc.RemoveEventRequest{Id: 7},
+		name:   "addevent for bids",
+		args:   "addevent --exchange=Binance --asset=spot --pair=BTC-USD --item=ORDERBOOK --condition=> --price=3 --check_bids --orderbook_amount=4 --action=SMS",
+		method: "AddEvent",
+		want: &gctrpc.AddEventRequest{
+			Exchange: "Binance", Item: "ORDERBOOK", Pair: btcUSD, AssetType: "spot", Action: "SMS",
+			ConditionParams: &gctrpc.ConditionParams{Condition: ">", Price: 3, CheckBids: true, OrderbookAmount: 4},
+		},
 	},
 }
 
 func TestEventCommands(t *testing.T) {
 	testCommands(t, eventCommandTests)
+}
+
+var removeEventTests = []commandTest{
+	{
+		args:   "removeevent --event_id=7",
+		method: "RemoveEvent",
+		want:   &gctrpc.RemoveEventRequest{Id: 7},
+	},
+	{
+		name:   "removeevent for the first event",
+		args:   "removeevent --event_id=0",
+		method: "RemoveEvent",
+		want:   &gctrpc.RemoveEventRequest{Id: 0},
+	},
+}
+
+func TestRemoveEvent(t *testing.T) {
+	testCommands(t, removeEventTests)
 }
 
 var transferCommandTests = []commandTest{
@@ -355,11 +484,6 @@ var transferCommandTests = []commandTest{
 		method: "WithdrawalEventsByExchange",
 		want:   &gctrpc.WithdrawalEventsByExchangeRequest{Exchange: "Binance", Limit: 8, Currency: "USDT", AssetType: "spot"},
 	},
-	{
-		args:   "withdrawalrequesthistory bydate --exchange=Binance" + dateFlags + " --limit=8",
-		method: "WithdrawalEventsByDate",
-		want:   &gctrpc.WithdrawalEventsByDateRequest{Exchange: "Binance", Start: startDate, End: endDate, Limit: 8},
-	},
 }
 
 func TestTransferCommands(t *testing.T) {
@@ -384,7 +508,18 @@ func TestWithdrawalRequestByExchangeID(t *testing.T) {
 	}
 }
 
+var withdrawalRequestByDateTests = []commandTest{
+	{
+		args:   "withdrawalrequesthistory bydate --exchange=Binance" + dateFlags + " --limit=8",
+		method: "WithdrawalEventsByDate",
+		want:   &gctrpc.WithdrawalEventsByDateRequest{Exchange: "Binance", Start: startDate, End: endDate, Limit: 8},
+	},
+}
+
 func TestWithdrawalRequestByDate(t *testing.T) {
+	t.Run("request", func(t *testing.T) {
+		testCommands(t, withdrawalRequestByDateTests)
+	})
 	for _, tc := range []struct {
 		limit   string
 		wantErr error

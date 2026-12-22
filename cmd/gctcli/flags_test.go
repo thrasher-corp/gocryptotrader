@@ -3,11 +3,14 @@ package main
 import (
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/urfave/cli/v2"
 )
 
@@ -37,10 +40,10 @@ func TestCommandFlagValues(t *testing.T) {
 			values:   map[string]any{"exchange": "Binance", "pair": "BTC-USDT", "asset": "futures"},
 		},
 		{
-			name: "cancel optional pair and side", command: cancelOrderCommand,
-			baseArgs: []string{"--exchange=Binance", "--asset=spot", "--order_id=123"},
-			args:     []string{"--pair=BTC-USDT", "--side=buy"},
-			defaults: map[string]any{"pair": "", "side": ""},
+			name: "cancel required side and optional pair", command: cancelOrderCommand,
+			baseArgs: []string{"--exchange=Binance", "--asset=spot", "--order_id=123", "--side=buy"},
+			args:     []string{"--pair=BTC-USDT"},
+			defaults: map[string]any{"pair": ""},
 			values:   map[string]any{"pair": "BTC-USDT", "side": "buy"},
 		},
 		{
@@ -216,4 +219,40 @@ func TestCommandFlagValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommandFlagUsage(t *testing.T) {
+	commands := leafCommands("", testApp().Commands)
+
+	t.Run("dates", func(t *testing.T) {
+		var dates int
+		for path, command := range commands {
+			for _, f := range command.Flags {
+				name := f.Names()[0]
+				if !slices.Contains([]string{startFlagName, endFlagName, startDateFlagName, endDateFlagName}, name) {
+					continue
+				}
+				dates++
+				assert.Containsf(t, f.String(), "in local time", "%s should say which zone --%s is in", path, name)
+			}
+		}
+		assert.NotZero(t, dates, "commands should have date flags")
+	})
+
+	t.Run("conversion interval", func(t *testing.T) {
+		command := commands["datahistory addjob convertcandles"]
+		require.NotNil(t, command, "leafCommands must return the convertcandles command")
+		help := make(map[string]string)
+		for _, f := range command.Flags {
+			help[f.Names()[0]] = f.String()
+		}
+		assert.Contains(t, help["conversion_interval"], "Must be a longer whole multiple of --interval, and neither can be a calendar interval", "help should say which intervals the server accepts")
+		for days := range 366 {
+			if interval := kline.Interval(days) * kline.OneDay; interval.IsCalendar() {
+				seconds := `\b` + strconv.FormatInt(int64(interval.Duration()/time.Second), 10) + `\b`
+				assert.Regexp(t, seconds, help["conversion_interval"], "help should list each calendar interval, which the server refuses")
+				assert.NotRegexp(t, seconds, help[intervalFlagName], "help should not offer a calendar interval to convert from")
+			}
+		}
+	})
 }

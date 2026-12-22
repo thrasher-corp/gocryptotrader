@@ -812,8 +812,8 @@ func getOrders(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-		EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+		StartDate: formatDate(s),
+		EndDate:   formatDate(e),
 	})
 	if err != nil {
 		return err
@@ -1052,10 +1052,7 @@ var cancelOrderCommand = &cli.Command{
 			Usage: pairUsage,
 		},
 		requiredAssetFlag,
-		&cli.StringFlag{
-			Name:  sideFlagName,
-			Usage: sideUsage,
-		},
+		requiredSideFlag,
 	},
 }
 
@@ -1132,10 +1129,7 @@ var cancelBatchOrdersCommand = &cli.Command{
 			Usage: pairUsage,
 		},
 		requiredAssetFlag,
-		&cli.StringFlag{
-			Name:  sideFlagName,
-			Usage: sideUsage,
-		},
+		requiredSideFlag,
 	},
 }
 
@@ -1408,7 +1402,7 @@ var removeEventCommand = &cli.Command{
 	Usage:  "removes an event",
 	Action: removeEvent,
 	Flags: []cli.Flag{
-		&cli.StringFlag{
+		&cli.Int64Flag{
 			Name:     "event_id",
 			Required: true,
 			Usage:    "the event id to remove",
@@ -1417,12 +1411,6 @@ var removeEventCommand = &cli.Command{
 }
 
 func removeEvent(c *cli.Context) error {
-	eventID := c.Int64("event_id")
-
-	if eventID == 0 {
-		return errors.New("event id must be specified")
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1431,7 +1419,7 @@ func removeEvent(c *cli.Context) error {
 
 	client := gctrpc.NewGoCryptoTraderServiceClient(conn)
 	result, err := client.RemoveEvent(c.Context,
-		&gctrpc.RemoveEventRequest{Id: eventID})
+		&gctrpc.RemoveEventRequest{Id: c.Int64("event_id")})
 	if err != nil {
 		return err
 	}
@@ -1818,8 +1806,8 @@ func withdrawalRequestByDate(c *cli.Context) error {
 	result, err := client.WithdrawalEventsByDate(c.Context,
 		&gctrpc.WithdrawalEventsByDateRequest{
 			Exchange: c.String(exchangeFlagName),
-			Start:    s.Format(common.SimpleTimeFormatWithTimezone),
-			End:      e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:    formatDate(s),
+			End:      formatDate(e),
 			Limit:    int32(limit),
 		},
 	)
@@ -2076,8 +2064,8 @@ func getAuditEvent(c *cli.Context) error {
 
 	result, err := client.GetAuditEvent(c.Context,
 		&gctrpc.GetAuditEventRequest{
-			StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate: formatDate(s),
+			EndDate:   formatDate(e),
 			Limit:     int32(c.Int(limitFlagName)), //nolint:gosec // TODO: SQL boiler's QueryMode limit only accepts the int type
 			OrderBy:   c.String("order"),
 		})
@@ -2157,8 +2145,8 @@ func getHistoricCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 s.Format(common.SimpleTimeFormatWithTimezone),
-			End:                   e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:                 formatDate(s),
+			End:                   formatDate(e),
 			TimeInterval:          int64(candleInterval),
 			FillMissingWithTrades: c.Bool(fillMissingDataWithTradesFlagName),
 		})
@@ -2268,8 +2256,8 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 s.Format(common.SimpleTimeFormatWithTimezone),
-			End:                   e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:                 formatDate(s),
+			End:                   formatDate(e),
 			TimeInterval:          int64(candleInterval),
 			ExRequest:             true,
 			Sync:                  sync,
@@ -2359,8 +2347,8 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatDate(s),
+			End:       formatDate(e),
 			Interval:  int64(candleInterval),
 		})
 	if err != nil {
@@ -2480,8 +2468,8 @@ func getMarginRatesHistory(c *cli.Context) error {
 			Exchange:           c.String(exchangeFlagName),
 			Asset:              assetType,
 			Currency:           c.String(currencyFlagName),
-			StartDate:          s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:            e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate:          formatDate(s),
+			EndDate:            formatDate(e),
 			GetPredictedRate:   c.Bool("getpredictedrate"),
 			GetLendingPayments: c.Bool("getlendingpayments"),
 			GetBorrowRates:     c.Bool("getborrowrates"),

@@ -38,7 +38,10 @@ const (
 	commandArgsUsage = "<command>"
 )
 
-var errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+var (
+	errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+	errPrintResponse      = errors.New("error printing response")
+)
 
 func rejectPositionalArguments(commands []*cli.Command) {
 	for _, command := range commands {
@@ -59,9 +62,11 @@ func rejectPositionalArguments(commands []*cli.Command) {
 func jsonOutput(in any) error {
 	j, err := json.MarshalIndent(in, "", " ")
 	if err != nil {
-		return fmt.Errorf("error printing response: %w", err)
+		return fmt.Errorf("%w: %w", errPrintResponse, err)
 	}
-	fmt.Print(string(j))
+	if _, err := fmt.Print(string(j)); err != nil {
+		return fmt.Errorf("%w: %w", errPrintResponse, err)
+	}
 	return nil
 }
 

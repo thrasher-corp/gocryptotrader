@@ -54,7 +54,7 @@ var tradeCommand = &cli.Command{
 				},
 				&cli.StringFlag{
 					Name:  endFlagName,
-					Usage: endUsage + " WARNING: large date ranges may take considerable time",
+					Usage: endUsage + ". WARNING: large date ranges may take considerable time",
 					Value: time.Now().Format(time.DateTime),
 				},
 			},
@@ -181,8 +181,8 @@ func findMissingSavedTradeIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatDate(s),
+			End:       formatDate(e),
 		})
 	if err != nil {
 		return err
@@ -258,8 +258,8 @@ func getSavedTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatDate(s),
+			End:       formatDate(e),
 		})
 	if err != nil {
 		return err
@@ -357,16 +357,16 @@ func getHistoricTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatDate(s),
+			End:       formatDate(e),
 		})
 	if err != nil {
 		return err
 	}
 	fmt.Printf("%v\t| Beginning stream retrieving trades in 1 hour batches from %v to %v\n",
 		time.Now().Format(time.Kitchen),
-		s.UTC().Format(common.SimpleTimeFormatWithTimezone),
-		e.UTC().Format(common.SimpleTimeFormatWithTimezone))
+		formatDate(s),
+		formatDate(e))
 	fmt.Printf("%v\t| If you have provided a large time range, please be patient\n\n",
 		time.Now().Format(time.Kitchen))
 	for {
@@ -446,8 +446,8 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:    assetType,
-			Start:        s.Format(common.SimpleTimeFormatWithTimezone),
-			End:          e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:        formatDate(s),
+			End:          formatDate(e),
 			TimeInterval: int64(candleInterval),
 			Sync:         sync,
 			Force:        force,

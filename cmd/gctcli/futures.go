@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/urfave/cli/v2"
 )
+
+var errOpenInterestAssetPairIncomplete = errors.New("set both an asset and a pair, or neither")
 
 // futuresCommands contains all commands related to futures
 // position data, funding rates, collateral, pnl etc
@@ -525,8 +528,8 @@ func getFundingRates(c *cli.Context) error {
 				Base:      p.Base.String(),
 				Quote:     p.Quote.String(),
 			},
-			StartDate:            s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:              e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate:            formatDate(s),
+			EndDate:              formatDate(e),
 			IncludePredicted:     c.Bool(includePredictedFlagName),
 			IncludePayments:      c.Bool("includepayments"),
 			RespectHistoryLimits: c.Bool("respecthistorylimits"),
@@ -915,8 +918,8 @@ func getFuturePositionOrders(c *cli.Context) error {
 				Base:      pair.Base.String(),
 				Quote:     pair.Quote.String(),
 			},
-			StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate: formatDate(s),
+			EndDate:   formatDate(e),
 			UnderlyingPair: &gctrpc.CurrencyPair{
 				Delimiter: underlying.Delimiter,
 				Base:      underlying.Base.Upper().String(),
@@ -980,28 +983,23 @@ func setMarginType(c *cli.Context) error {
 
 func getOpenInterest(c *cli.Context) error {
 	assetType := c.String(assetFlagName)
+	currencyPair := c.String(pairFlagName)
+	if (assetType == "") != (currencyPair == "") {
+		return errOpenInterestAssetPairIncomplete
+	}
 
+	var data []*gctrpc.OpenInterestDataRequest
 	if assetType != "" {
 		if err := isFuturesAsset(assetType); err != nil {
 			return err
 		}
-	}
-
-	currencyPair := c.String(pairFlagName)
-	var pair currency.Pair
-	if currencyPair != "" {
 		if !validPair(currencyPair) {
 			return fmt.Errorf("%w currencypair:%v", errInvalidPair, currencyPair)
 		}
-		var err error
-		pair, err = currency.NewPairDelimiter(currencyPair, pairDelimiter)
+		pair, err := currency.NewPairDelimiter(currencyPair, pairDelimiter)
 		if err != nil {
 			return err
 		}
-	}
-
-	data := make([]*gctrpc.OpenInterestDataRequest, 0, 1)
-	if !pair.IsEmpty() {
 		data = append(data, &gctrpc.OpenInterestDataRequest{
 			Asset: assetType,
 			Pair: &gctrpc.CurrencyPair{

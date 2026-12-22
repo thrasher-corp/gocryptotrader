@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -24,7 +25,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
@@ -39,12 +39,16 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
-// dateFlags are the start and end flags of a command, which sends them as startDate and endDate
-const dateFlags = " --start=2026-01-02 03:04:05 --end=2026-02-03 04:05:06"
+const (
+	// dateFlags are the start and end flags of a command, which reads them in localZone, and startDate and endDate the same times as sent in a request
+	dateFlags = " --start=2026-01-02 03:04:05 --end=2026-02-03 04:05:06"
+	startDate = "2026-01-01 16:04:05 UTC"
+	endDate   = "2026-02-02 17:05:06 UTC"
+)
 
 var (
-	startTime, endTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local), time.Date(2026, 2, 3, 4, 5, 6, 0, time.Local)
-	startDate, endDate = startTime.Format(common.SimpleTimeFormatWithTimezone), endTime.Format(common.SimpleTimeFormatWithTimezone)
+	localZone          = time.FixedZone("AEDT", 11*60*60)
+	startTime, endTime = time.Date(2026, 1, 2, 3, 4, 5, 0, localZone), time.Date(2026, 2, 3, 4, 5, 6, 0, localZone)
 
 	btcUSD  = &gctrpc.CurrencyPair{Delimiter: "-", Base: "BTC", Quote: "USD"}
 	ethUSDT = &gctrpc.CurrencyPair{Delimiter: "-", Base: "ETH", Quote: "USDT"}
@@ -59,16 +63,25 @@ var (
 	})
 )
 
-// commandTest is a command line and the request it should send
+func TestMain(m *testing.M) {
+	// On a machine set to UTC, as CI is, a date sent in local time is the same as one sent in UTC
+	time.Local = localZone
+	os.Exit(m.Run())
+}
+
+// commandTest is a command line and the request it should send, given by wantAt if the request depends on the time
 type commandTest struct {
 	name         string // defaults to the command
 	args         string // the command and its flags, as given after gctcli
 	method       string
 	want         proto.Message
+	wantAt       func(now time.Time) proto.Message
 	replies      []proto.Message // defaults to one response with every field set, which the command should print as JSON
 	prints       []string        // text from the replies which the command should print, in order
+	omits        []string        // text from the replies which the command should not print
 	wantErr      error
-	serverChecks []string // the invalid values which the command leaves the server to reject
+	serverChecks []string          // the invalid values which the command leaves the server to reject
+	needs        map[string]string // the switches which the command refuses to run without, and why
 }
 
 // split returns the command, such as "trade getsaved", and its flags
@@ -98,20 +111,29 @@ func testCommands(t *testing.T, tests []commandTest) {
 		tc := &tests[i]
 		command, flags := tc.split()
 		t.Run(cmp.Or(tc.name, command), func(t *testing.T) {
+			start := time.Now()
+			wantAt := tc.wantAt
+			if wantAt == nil {
+				wantAt = func(time.Time) proto.Message { return tc.want }
+			}
+			expected := func(request proto.Message) bool {
+				// The dates can change while the command runs, so accept those from either side of it
+				return proto.Equal(wantAt(start), request) || proto.Equal(wantAt(time.Now()), request)
+			}
 			checkRequest := func(t *testing.T) {
 				t.Helper()
 				requests := server.take()
 				require.Len(t, requests, 1, "command must send one request")
 				require.Equal(t, tc.method, requests[0].method, "command must call the expected RPC")
-				assert.Truef(t, proto.Equal(tc.want, requests[0].message), "command should send %v, not %v", tc.want, requests[0].message)
+				assert.Truef(t, expected(requests[0].message), "command should send %v, not %v", wantAt(start), requests[0].message)
 			}
 			t.Run("sends the request and prints the reply", func(t *testing.T) {
 				server.answer(tc.replies, nil)
 				printed, err := runCommand(t, server.address, server.certFile, command, flags)
 				if tc.wantErr != nil {
-					require.ErrorIs(t, err, tc.wantErr, "command must return the expected error")
+					assert.ErrorIs(t, err, tc.wantErr, "command should return the expected error")
 				} else {
-					require.NoError(t, err, "command must not error")
+					assert.NoError(t, err, "command should not error")
 				}
 				checkRequest(t)
 				if tc.replies == nil {
@@ -121,35 +143,76 @@ func testCommands(t *testing.T, tests []commandTest) {
 					require.NoError(t, err, "MarshalIndent must not error")
 					assert.Equal(t, string(want), printed, "command should print the reply")
 				}
+				for _, text := range tc.omits {
+					assert.NotContains(t, printed, text, "command should not print this part of the replies")
+				}
 				for _, text := range tc.prints {
 					_, rest, found := strings.Cut(printed, text)
 					assert.Truef(t, found, "command should print %q next in %q", text, printed)
 					printed = rest
 				}
 			})
+			if tc.replies == nil {
+				t.Run("returns an error if it can't print the reply", func(t *testing.T) {
+					server.answer(nil, nil)
+					err := runCommandTo(t, closedFile(t), server.address, server.certFile, command, flags)
+					assert.ErrorIs(t, err, errPrintResponse, "command should return the printing error")
+					checkRequest(t)
+				})
+			}
 			t.Run("returns a rejection from the server", func(t *testing.T) {
 				server.answer(nil, errRejected)
 				_, err := runCommand(t, server.address, server.certFile, command, flags)
 				assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 				checkRequest(t)
 			})
-			for _, invalid := range []struct{ name, flag, value string }{
-				{name: "asset", flag: "--asset", value: "bogus"},
-				{name: "pair", flag: "--pair", value: "X"},
-				{name: "pairs", flag: "--pairs", value: "X"},
-				{name: "comparison asset", flag: "--comparisonasset", value: "bogus"},
-				{name: "comparison pair", flag: "--comparisonpair", value: "X"},
-				{name: "underlying pair", flag: "--underlyingpair", value: "X"},
-				{name: "margin type", flag: "--margintype", value: "bogus"},
-				{name: "collateral mode", flag: "--collateralmode", value: "bogus"},
-				{name: "order side", flag: "--orderside", value: "bogus"},
-				{name: "moving average type", flag: "--movingaveragetype", value: "bogus"},
-				{name: "start", flag: "--start", value: "bogus"},
-				{name: "start", flag: "--start_date", value: "bogus"},
-				{name: "end", flag: "--end", value: "bogus"},
-				{name: "end", flag: "--end_date", value: "bogus"},
-				{name: "start after end", flag: "--start", value: "2026-02-03 05:05:06"},
-				{name: "start after end", flag: "--start_date", value: "2026-02-03 05:05:06"},
+			for i, f := range flags {
+				// --exchangestyle only changes how an order book is printed, and --status can be false but not omitted
+				if strings.Contains(f, "=") || f == "--"+exchangeStyleFlagName || f == "--status" {
+					continue
+				}
+				omitted := slices.Delete(slices.Clone(flags), i, i+1)
+				switchedOff := [][]string{omitted, append(omitted, f+"=false")}
+				if reason, ok := tc.needs[f]; ok {
+					t.Run("needs "+f, func(t *testing.T) {
+						for _, off := range switchedOff {
+							server.answer(nil, errRejected)
+							_, err := runCommand(t, server.address, server.certFile, command, off)
+							assert.ErrorContainsf(t, err, reason, "command should say what is missing from %q", off)
+							assert.Emptyf(t, server.take(), "command should not send a request for %q", off)
+						}
+					})
+					continue
+				}
+				t.Run("depends on "+f, func(t *testing.T) {
+					for _, off := range switchedOff {
+						server.answer(nil, errRejected)
+						_, err := runCommand(t, server.address, server.certFile, command, off)
+						assert.ErrorIs(t, err, errRejected, "command should return the server's error")
+						requests := server.take()
+						require.Len(t, requests, 1, "command must send one request")
+						assert.Falsef(t, expected(requests[0].message), "command should not send the same request for %q", off)
+					}
+				})
+			}
+			for _, invalid := range []struct{ name, flag, value, reason string }{
+				{name: "asset", flag: "--asset", value: "bogus", reason: "asset"},
+				{name: "pair", flag: "--pair", value: "X", reason: "pair"},
+				{name: "pairs", flag: "--pairs", value: "X", reason: "pair"},
+				{name: "comparison asset", flag: "--comparisonasset", value: "bogus", reason: "asset"},
+				{name: "comparison pair", flag: "--comparisonpair", value: "X", reason: "pair"},
+				{name: "underlying pair", flag: "--underlyingpair", value: "X", reason: "pair"},
+				{name: "margin type", flag: "--margintype", value: "bogus", reason: "margin type"},
+				{name: "collateral mode", flag: "--collateralmode", value: "bogus", reason: "collateral mode"},
+				{name: "order side", flag: "--orderside", value: "bogus", reason: "order side"},
+				{name: "moving average type", flag: "--movingaveragetype", value: "bogus", reason: "moving average type"},
+				{name: "start", flag: "--start", value: "bogus", reason: "format for start"},
+				{name: "start", flag: "--start_date", value: "bogus", reason: "format for start"},
+				{name: "end", flag: "--end", value: "bogus", reason: "format for end"},
+				{name: "end", flag: "--end_date", value: "bogus", reason: "format for end"},
+				{name: "start after end", flag: "--start", value: "2026-02-03 05:05:06", reason: "start date after end date"},
+				{name: "start after end", flag: "--start_date", value: "2026-02-03 05:05:06", reason: "start date after end date"},
+				{name: "event ID", flag: "--event_id", value: "bogus", reason: "event_id"},
 			} {
 				i := slices.IndexFunc(flags, func(f string) bool { return strings.HasPrefix(f, invalid.flag+"=") })
 				if i < 0 {
@@ -169,7 +232,7 @@ func testCommands(t *testing.T, tests []commandTest) {
 				t.Run("rejects an invalid "+invalid.name, func(t *testing.T) {
 					server.answer(nil, errRejected)
 					_, err := runCommand(t, server.address, server.certFile, command, invalidFlags)
-					assert.Error(t, err, "command should return an error")
+					assert.ErrorContains(t, err, invalid.reason, "command should say what is invalid")
 					assert.Empty(t, server.take(), "command should not send a request")
 				})
 			}
@@ -187,14 +250,19 @@ func runCommand(t *testing.T, address, certFile, command string, flags []string)
 	t.Helper()
 	output, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
 	require.NoError(t, err, "Create must not error")
-	stdout := os.Stdout
-	os.Stdout = output
-	defer func() { os.Stdout = stdout }()
-	runErr := testApp().RunContext(t.Context(), slices.Concat([]string{"gctcli", "--rpchost", address, "--cert", certFile, "--timeout", "10s"}, strings.Fields(command), flags))
+	runErr := runCommandTo(t, output, address, certFile, command, flags)
 	require.NoError(t, output.Close(), "Close must not error")
 	printed, err := os.ReadFile(output.Name())
 	require.NoError(t, err, "ReadFile must not error")
 	return string(printed), runErr
+}
+
+func runCommandTo(t *testing.T, output *os.File, address, certFile, command string, flags []string) error {
+	t.Helper()
+	stdout := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = stdout }()
+	return testApp().RunContext(t.Context(), slices.Concat([]string{"gctcli", "--rpchost", address, "--cert", certFile, "--timeout", "10s"}, strings.Fields(command), flags))
 }
 
 type recordedRequest struct {
@@ -227,7 +295,10 @@ func newRPCServer(t *testing.T) *rpcServer {
 	go func() { served <- server.Serve(listener) }()
 	t.Cleanup(func() {
 		server.Stop()
-		assert.NoError(t, <-served, "Serve should not error")
+		if err := <-served; err != nil {
+			// Stop can come before Serve when -run selects none of the test's commands
+			assert.ErrorIs(t, err, grpc.ErrServerStopped, "Serve should only error if stopped before it starts")
+		}
 	})
 	return s
 }
@@ -343,13 +414,35 @@ func newProtoMessage(d protoreflect.MessageDescriptor) (proto.Message, error) {
 }
 
 func TestJSONOutput(t *testing.T) {
-	// VWAP is NaN until the first trade
-	assert.ErrorContains(t, jsonOutput(math.NaN()), "NaN", "jsonOutput should name a value which JSON can't hold")
+	// The failed write test replaces os.Stdout, so these tests run in order
+	t.Run("value which JSON can't hold", func(t *testing.T) {
+		// VWAP is NaN until the first trade
+		err := jsonOutput(math.NaN())
+		assert.ErrorIs(t, err, errPrintResponse, "jsonOutput should return the printing error")
+		assert.ErrorContains(t, err, "NaN", "jsonOutput should name a value which JSON can't hold")
+	})
+	t.Run("failed write", func(t *testing.T) {
+		stdout := os.Stdout
+		defer func() { os.Stdout = stdout }()
+		os.Stdout = closedFile(t)
+		err := jsonOutput("reply")
+		assert.ErrorIs(t, err, errPrintResponse, "jsonOutput should return the printing error")
+		assert.ErrorIs(t, err, fs.ErrClosed, "jsonOutput should return the write error")
+	})
 }
 
-// leafCommands returns the path of every command which has an action of its own
-func leafCommands(prefix string, commands []*cli.Command) []string {
-	var paths []string
+// closedFile stands in for a full disk, as every write to it fails
+func closedFile(t *testing.T) *os.File {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "closed"))
+	require.NoError(t, err, "Create must not error")
+	require.NoError(t, file.Close(), "Close must not error")
+	return file
+}
+
+// leafCommands returns every command which has no subcommands, by its path
+func leafCommands(prefix string, commands []*cli.Command) map[string]*cli.Command {
+	leaves := make(map[string]*cli.Command)
 	for _, command := range commands {
 		// urfave/cli adds a help subcommand to each command it runs, so one with no others is still a leaf
 		if command.Name == "help" {
@@ -357,12 +450,12 @@ func leafCommands(prefix string, commands []*cli.Command) []string {
 		}
 		name := strings.TrimSpace(prefix + " " + command.Name)
 		if subcommands := leafCommands(name, command.Subcommands); len(subcommands) > 0 {
-			paths = append(paths, subcommands...)
+			maps.Copy(leaves, subcommands)
 		} else {
-			paths = append(paths, name)
+			leaves[name] = command
 		}
 	}
-	return paths
+	return leaves
 }
 
 func TestNewApp(t *testing.T) {
@@ -371,6 +464,9 @@ func TestNewApp(t *testing.T) {
 		systemCommandTests, exchangeCommandTests, marketDataCommandTests, accountCommandTests, orderCommandTests, eventCommandTests, transferCommandTests,
 		currencyStateManagementCommandTests, dataHistoryCommandTests, exchangePairManagerCommandTests, futuresCommandTests, orderbookCommandTests,
 		technicalAnalysisCommandTests, tradeCommandTests, websocketManagerCommandTests,
+		getOrdersTests, removeEventTests, withdrawalRequestByDateTests, getAuditEventTests, getHistoricCandlesTests, getHistoricCandlesExtendedTests,
+		findMissingSavedCandleIntervalsTests, getMarginRatesHistoryTests, getDataHistoryJobsBetweenTests, upsertDataHistoryJobTests, getFundingRatesTests,
+		getFuturePositionOrdersTests, getOpenInterestTests, findMissingSavedTradeIntervalsTests, getSavedTradesTests, getHistoricTradesTests, convertSavedTradesToCandlesTests,
 	} {
 		for i := range tests {
 			command, _ := tests[i].split()
@@ -379,7 +475,7 @@ func TestNewApp(t *testing.T) {
 	}
 	commands := leafCommands("", testApp().Commands)
 	require.NotEmpty(t, commands, "newApp must return its commands")
-	for _, command := range commands {
+	for command := range commands {
 		assert.Truef(t, tested[command], "command %q should have a test", command)
 	}
 }
@@ -490,6 +586,10 @@ func TestRequiredCommandFlags(t *testing.T) {
 		{name: "submit margin optional", command: submitOrderCommand, flagName: "margintype"},
 		{name: "submit client ID optional", command: submitOrderCommand, flagName: "client_id"},
 		{name: "submit client order ID optional", command: submitOrderCommand, flagName: "client_order_id"},
+		{name: "cancel side", command: cancelOrderCommand, flagName: "side", required: true},
+		{name: "cancel batch side", command: cancelBatchOrdersCommand, flagName: "side", required: true},
+		{name: "remove event ID", command: removeEventCommand, flagName: "event_id", required: true},
+		{name: "trade processing status", command: tradeCommand.Command("setexchangetradeprocessing"), flagName: "status", required: true},
 		{name: "cancel pair optional", command: cancelOrderCommand, flagName: "pair"},
 		{name: "open interest pair optional", command: futuresCommands.Command("getopeninterest"), flagName: "pair"},
 		{name: "set leverage margin type optional", command: futuresCommands.Command("setleverage"), flagName: "margintype"},

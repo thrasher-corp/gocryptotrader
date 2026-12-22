@@ -78,6 +78,12 @@ var testOrderbook = &gctrpc.OrderbookResponse{
 	Asks: []*gctrpc.OrderbookItem{{Price: 3, Amount: 4}},
 }
 
+var threeLevelOrderbook = &gctrpc.OrderbookResponse{
+	Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+	Bids: []*gctrpc.OrderbookItem{{Price: 12, Amount: 2}, {Price: 11, Amount: 2}, {Price: 10, Amount: 2}},
+	Asks: []*gctrpc.OrderbookItem{{Price: 13, Amount: 4}, {Price: 14, Amount: 4}, {Price: 15, Amount: 4}},
+}
+
 var orderbookCommandTests = []commandTest{
 	{
 		args:   "orderbook sell nominal --exchange=Binance --asset=spot --pair=BTC-USD --percent=5",
@@ -125,12 +131,36 @@ var orderbookCommandTests = []commandTest{
 		want:   &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
 	},
 	{
+		name:   "orderbook getorderbook with the exchange style turned off",
+		args:   "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle=false",
+		method: "GetOrderbook",
+		want:   &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+	},
+	{
 		name:    "orderbook getorderbook in the exchange style",
 		args:    "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle",
 		method:  "GetOrderbook",
 		want:    &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
 		replies: []proto.Message{testOrderbook},
 		prints:  []string{"BINANCE spot BTC-USD", "3            4", "1            2"},
+	},
+	{
+		name:    "orderbook getorderbook with a depth limit of 1",
+		args:    "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle --depthlimit=1",
+		method:  "GetOrderbook",
+		want:    &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		prints:  []string{"BINANCE spot BTC-USD", "13            4", "12            2"},
+		omits:   []string{"14            4", "11            2"},
+	},
+	{
+		name:    "orderbook getorderbook with a depth limit of 2",
+		args:    "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle --depthlimit=2",
+		method:  "GetOrderbook",
+		want:    &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		prints:  []string{"BINANCE spot BTC-USD", "14            4", "13            4", "12            2", "11            2"},
+		omits:   []string{"15            4", "10            2"},
 	},
 	{
 		args:   "orderbook getorderbooks",
@@ -153,6 +183,46 @@ var orderbookCommandTests = []commandTest{
 		replies: []proto.Message{testOrderbook},
 		wantErr: io.EOF,
 		prints:  []string{"BINANCE spot BTC-USD", "3            4", "1            2"},
+	},
+	{
+		name:    "orderbook getorderbookstream with a depth limit of 1",
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD --depthlimit=1",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"Binance BTC-USD", "12            2 |         13            4"},
+		omits:   []string{"14            4", "11            2"},
+	},
+	{
+		name:    "orderbook getorderbookstream with the exchange style turned off and a depth limit of 2",
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle=false --depthlimit=2",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"Binance BTC-USD", "12            2 |         13            4", "11            2 |         14            4"},
+		omits:   []string{"15            4", "10            2"},
+	},
+	{
+		name:    "orderbook getorderbookstream in the exchange style with a depth limit of 1",
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle --depthlimit=1",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"BINANCE spot BTC-USD", "13            4", "12            2"},
+		omits:   []string{"14            4", "11            2"},
+	},
+	{
+		name:    "orderbook getorderbookstream in the exchange style with a depth limit of 2",
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle --depthlimit=2",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{threeLevelOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"BINANCE spot BTC-USD", "14            4", "13            4", "12            2", "11            2"},
+		omits:   []string{"15            4", "10            2"},
 	},
 	{
 		args:    "orderbook getexchangeorderbookstream --exchange=Binance",
