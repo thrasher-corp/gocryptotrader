@@ -233,6 +233,7 @@ func TestReplaceSQL(t *testing.T) {
 	assert.NoError(t, first.PingContext(t.Context()), "replaceSQL should leave the same connection open")
 
 	failsToClose := sql.OpenDB(closeErrorConnector{})
+	t.Cleanup(func() { _ = failsToClose.Close() }) // Closes the pool if the test stops before replaceSQL does
 	inst.replaceSQL(failsToClose)
 	require.Same(t, failsToClose, inst.SQL, "replaceSQL must install the replacement")
 	assert.ErrorContains(t, first.PingContext(t.Context()), "database is closed", "replaceSQL should close the connection it replaces")

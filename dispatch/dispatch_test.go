@@ -275,6 +275,16 @@ func TestRelayer(t *testing.T) {
 	d.routes[markerID] = []chan any{marker}
 	d.wg.Add(1)
 	go d.relayer()
+	t.Cleanup(func() {
+		close(d.shutdown)
+		done := make(chan struct{})
+		go func() { d.wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			assert.Fail(t, "relayer and its pending delivery to a stalled subscriber should return on shutdown within 5 seconds")
+		}
+	})
 
 	d.jobs <- job{ID: uuid.Nil()}
 	d.jobs <- job{Data: "ignored", ID: uuid.NewV4()}
@@ -297,15 +307,6 @@ func TestRelayer(t *testing.T) {
 		assert.Equal(t, "data", got, "relayer should deliver the job to a subscriber once it reads")
 	case <-time.After(5 * time.Second):
 		assert.Fail(t, "relayer should deliver the job to a subscriber within 5 seconds of it reading")
-	}
-
-	close(d.shutdown)
-	done := make(chan struct{})
-	go func() { d.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		assert.Fail(t, "relayer and its pending delivery to a stalled subscriber should return on shutdown within 5 seconds")
 	}
 }
 
