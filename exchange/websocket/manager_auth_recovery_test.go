@@ -379,6 +379,54 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		assert.Equal(t, retried, generations.Load(), "a recovered setup should not be regenerated on later ticks")
 	})
 
+	t.Run("signed subscription refused on an open socket during a refresh is retried", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var refreshed, refused atomic.Bool
+		require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+			URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/account",
+			MessageFilter: "account",
+			Authenticated: true,
+			Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				subs := subscription.List{{Channel: "BTC orders", Authenticated: true}}
+				if refreshed.Load() {
+					subs = append(subs, &subscription.Subscription{Channel: "ETH orders", Authenticated: true})
+				}
+				return subs, nil
+			},
+			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				if refused.Load() {
+					return fmt.Errorf("orders: %w", request.ErrAuthRequestFailed)
+				}
+				return manager.AddSuccessfulSubscriptions(conn, subs...)
+			},
+			Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.RemoveSubscriptions(conn, subs...)
+			},
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+		}), "connection registration must succeed")
+		require.NoError(t, manager.Connect(t.Context()), "Connect must subscribe the first private channel")
+		socket, err := manager.GetConnection("account")
+		require.NoError(t, err, "private socket must be connected")
+		refreshed.Store(true)
+		refused.Store(true)
+		err = manager.FlushChannels(t.Context())
+		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "FlushChannels must report the refused signature")
+		require.ErrorIs(t, err, errFailedToAuthenticate, "a refused signature must be reported as a failed authentication")
+		assert.False(t, manager.CanUseAuthenticatedEndpoints(), "a refused signature should withdraw authenticated use until it is retried")
+		refused.Store(false)
+		require.NoError(t, manager.retryAuthentication(t.Context()), "the monitor must subscribe the refused channel once the venue accepts it")
+		eth := &subscription.Subscription{Channel: "ETH orders"}
+		assert.NotNil(t, manager.GetSubscription(eth), "the retry should subscribe the refused channel")
+		assert.NotNil(t, socket.Subscriptions().Get(eth), "the retry should subscribe the refused channel on the open socket")
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "a successful retry should restore authenticated use")
+		current, err := manager.GetConnection("account")
+		require.NoError(t, err, "private socket must stay connected")
+		assert.Same(t, socket, current, "the retry should keep the open socket")
+	})
+
 	t.Run("request socket recovers after refusal or a later disconnect", func(t *testing.T) {
 		t.Parallel()
 		for _, afterRetry := range []bool{false, true} {
@@ -1230,19 +1278,34 @@ func TestSweepClosedConnections(t *testing.T) {
 
 	t.Run("setup's last pending socket reports its outage", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
-		ws := &websocket{setup: &ConnectionSetup{MessageFilter: "pending"}, subscriptions: subscription.NewStore()}
-		m.connectionManager = []*websocket{ws}
-		pending := &connection{subscriptions: subscription.NewStore()}
-		ws.pendingAuthentication = map[Connection]bool{pending: true}
-		m.trackConnection(pending, ws)
-		closed, err := m.sweepClosedConnections(t.Context())
-		require.NoError(t, err, "sweep must handle the pending socket")
-		assert.False(t, closed, "a lost pending login should not count as an ordinary closure")
-		require.Len(t, m.DataHandler.C, 1, "sweep must report the outage")
-		lost := requireConnectionReport[ConnectionLost](t, m)
-		assert.Equal(t, "pending", lost.MessageFilter, "outage should name the swept setup")
-		assert.ErrorIs(t, lost.Err, errConnectionFault, "outage should carry a connection fault")
+		for _, tc := range []struct {
+			name   string
+			signed bool
+		}{
+			{name: "refused login"},
+			{name: "refused signed subscription", signed: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				ws := &websocket{setup: &ConnectionSetup{MessageFilter: "pending", Authenticated: tc.signed}, subscriptions: subscription.NewStore()}
+				m.connectionManager = []*websocket{ws}
+				pending := &connection{subscriptions: subscription.NewStore()}
+				if tc.signed {
+					ws.retryAuthentication.Store(true)
+				} else {
+					ws.pendingAuthentication = map[Connection]bool{pending: true}
+				}
+				m.trackConnection(pending, ws)
+				closed, err := m.sweepClosedConnections(t.Context())
+				require.NoError(t, err, "sweep must handle the pending socket")
+				assert.False(t, closed, "a lost socket awaiting authentication should not count as an ordinary closure")
+				require.Len(t, m.DataHandler.C, 1, "sweep must report the outage")
+				lost := requireConnectionReport[ConnectionLost](t, m)
+				assert.Equal(t, "pending", lost.MessageFilter, "outage should name the swept setup")
+				assert.ErrorIs(t, lost.Err, errConnectionFault, "outage should carry a connection fault")
+			})
+		}
 	})
 }
 
