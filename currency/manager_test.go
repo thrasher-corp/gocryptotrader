@@ -835,6 +835,16 @@ func TestCopyAssetPairsFrom(t *testing.T) {
 		assert.NoError(t, p.IsAssetEnabled(asset.Futures), "CopyAssetPairsFrom should enable a shared asset with enabled pairs, as StorePairs does")
 	})
 
+	t.Run("same manager without enabled pairs or an index", func(t *testing.T) {
+		t.Parallel()
+		p := &PairsManager{Pairs: FullStore{asset.Futures: {Available: Pairs{NewBTCUSD()}, Enabled: Pairs{}}}}
+		require.NoError(t, p.CopyAssetPairsFrom(p, asset.Futures), "CopyAssetPairsFrom must not error copying a manager onto itself")
+		assert.ErrorIs(t, p.IsAssetEnabled(asset.Futures), asset.ErrNotEnabled, "CopyAssetPairsFrom should leave a shared asset without enabled pairs disabled")
+		assert.Empty(t, p.Pairs[asset.Futures].Enabled, "CopyAssetPairsFrom should not enable a shared asset's available pairs")
+		_, err := p.Match("btcusd", asset.Futures)
+		assert.NoError(t, err, "Match should find a copied pair in a manager that had no index")
+	})
+
 	t.Run("copies pairs and enabled state, keeping formats", func(t *testing.T) {
 		t.Parallel()
 		src := initTest(t)
@@ -869,17 +879,56 @@ func TestCopyAssetPairsFrom(t *testing.T) {
 		assert.NoError(t, err, "CopyAssetPairsFrom should leave other assets' indexes")
 
 		src.Pairs[asset.Spot].Available[0] = NewPair(XRP, USD)
+		src.Pairs[asset.Spot].Enabled[0] = NewPair(XRP, USD)
 		available, err := dst.GetPairs(asset.Spot, false)
 		require.NoError(t, err, "GetPairs must not error")
 		assert.False(t, available.Contains(NewPair(XRP, USD), true), "CopyAssetPairsFrom should copy rather than share the pairs")
+		assert.False(t, dst.Pairs[asset.Spot].Enabled.Contains(NewPair(XRP, USD), true), "CopyAssetPairsFrom should copy rather than share the enabled pairs")
 	})
 
 	t.Run("copies a disabled asset as disabled", func(t *testing.T) {
 		t.Parallel()
-		src := initTest(t)
-		dst := new(PairsManager)
-		require.NoError(t, dst.CopyAssetPairsFrom(src, asset.Futures), "CopyAssetPairsFrom must not error")
-		assert.ErrorIs(t, dst.IsAssetEnabled(asset.Futures), asset.ErrNotEnabled, "CopyAssetPairsFrom should copy a disabled asset with enabled pairs as disabled")
+		for _, tc := range []struct {
+			name string
+			dst  *PairsManager
+		}{
+			{name: "asset new to the destination", dst: new(PairsManager)},
+			{name: "asset enabled in the destination", dst: &PairsManager{Pairs: FullStore{asset.Futures: {AssetEnabled: true}}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				require.NoError(t, tc.dst.CopyAssetPairsFrom(initTest(t), asset.Futures), "CopyAssetPairsFrom must not error")
+				assert.ErrorIs(t, tc.dst.IsAssetEnabled(asset.Futures), asset.ErrNotEnabled, "CopyAssetPairsFrom should copy a disabled asset with enabled pairs as disabled")
+			})
+		}
+	})
+
+	t.Run("replaces the destination's pairs and enabled state", func(t *testing.T) {
+		t.Parallel()
+		btc, xrp := Pairs{NewBTCUSD()}, Pairs{NewPair(XRP, USD)}
+		both := Pairs{NewBTCUSD(), NewPair(XRP, USD)}
+		for _, tc := range []struct {
+			name     string
+			src, dst *PairStore
+		}{
+			{name: "disabled asset with a different enabled pair", src: &PairStore{Available: both, Enabled: btc}, dst: &PairStore{AssetEnabled: true, Available: both, Enabled: xrp}},
+			{name: "enabled asset without pairs", src: &PairStore{AssetEnabled: true}, dst: &PairStore{Available: xrp, Enabled: xrp}},
+			{name: "pair added", src: &PairStore{AssetEnabled: true, Available: both, Enabled: both}, dst: &PairStore{AssetEnabled: true, Available: btc, Enabled: btc}},
+			{name: "pair removed", src: &PairStore{AssetEnabled: true, Available: btc, Enabled: btc}, dst: &PairStore{AssetEnabled: true, Available: both, Enabled: both}},
+			{name: "enabled pair no longer available", src: &PairStore{Available: xrp, Enabled: btc}, dst: &PairStore{Available: btc, Enabled: btc}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dst := &PairsManager{Pairs: FullStore{asset.Futures: tc.dst}, matcher: map[asset.Item]map[string]*Pair{}}
+				dst.indexAsset(asset.Futures)
+				require.NoError(t, dst.CopyAssetPairsFrom(&PairsManager{Pairs: FullStore{asset.Futures: tc.src}}, asset.Futures), "CopyAssetPairsFrom must not error")
+				assert.Equal(t, tc.src, dst.Pairs[asset.Futures], "CopyAssetPairsFrom should replace the destination's pairs and enabled state")
+				for _, pair := range both {
+					_, err := dst.Match(pair.String(), asset.Futures)
+					assert.Equalf(t, tc.src.Available.Contains(pair, true), err == nil, "Match should agree with the source on whether %s is available", pair)
+				}
+			})
+		}
 	})
 }
 
