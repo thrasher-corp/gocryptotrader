@@ -1609,11 +1609,15 @@ func TestSendCommandSubscriptions(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				// Real time first, as a request waiting for a mutex would stop a bubble's clock, which
-				// moves only while every goroutine waits and so measures the wait exactly
-				wait(t, websocketTestInstance(t), tc.newContext)
-				ex := websocketTestInstance(t)
+				// Real time first, beside another exchange's unanswered request: a request waiting for a mutex, or for a
+				// channel made outside the bubble, would stop the bubble's clock, which moves only while every goroutine
+				// waits and so measures the wait exactly
+				wait(t, websocketTestInstance(t), func(ctx context.Context) (context.Context, context.CancelFunc) {
+					wait(t, websocketTestInstance(t), tc.newContext)
+					return tc.newContext(ctx)
+				})
 				synctest.Test(t, func(t *testing.T) {
+					ex := websocketTestInstance(t)
 					for range 2 { // The second wait needs the turn the first gave back
 						assert.Equal(t, 100*time.Millisecond, wait(t, ex, tc.newContext), "sendCommandSubscriptions should stop waiting for the other request's reply as soon as its context ends")
 					}

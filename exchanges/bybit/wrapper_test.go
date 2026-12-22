@@ -995,6 +995,7 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
+		age      time.Duration
 		first    standin.Transport
 		send     func(context.Context, *Exchange) error
 		requests int64 // Requests sent: 1 if the first is not retried
@@ -1005,10 +1006,13 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 		{name: "GET timed out", first: stall, send: serverTime, requests: 2},
 		// Bybit applied no POST it turned away with 429
 		{name: "POST rate limited", first: rateLimited, send: placeOrder, requests: 2},
+		// The policy must not depend on the exchange's age
+		{name: "POST timed out a year after set-up", age: 365 * 24 * time.Hour, first: stall, send: placeOrder, requests: 1, timedOut: true},
+		{name: "GET timed out a year after set-up", age: 365 * 24 * time.Hour, first: stall, send: serverTime, requests: 2},
+		{name: "POST rate limited a year after set-up", age: 365 * 24 * time.Hour, first: rateLimited, send: placeOrder, requests: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {})
 			var requests atomic.Int64
 			client := standin.Client(func(r *http.Request) (standin.Reply, error) {
 				if requests.Add(1) == 1 {
@@ -1017,10 +1021,16 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 				return standin.Reply{Status: http.StatusOK, Body: `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`}, nil
 			})
 			client.Timeout = 50 * time.Millisecond
-			require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
 			var err error
-			// The bubble's clock moves only while the request waits, so a stall of the test cannot time out one that is answered
-			synctest.Test(t, func(t *testing.T) { err = tc.send(t.Context(), ex) })
+			// The bubble's clock moves only while every goroutine in it waits, so a stall of the test cannot time out a
+			// request that is answered. The exchange is made inside it, as a wait on a channel made outside would stop
+			// that clock
+			synctest.Test(t, func(t *testing.T) {
+				ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+				require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
+				time.Sleep(tc.age)
+				err = tc.send(t.Context(), ex)
+			})
 			if tc.timedOut {
 				var urlErr *url.Error
 				require.ErrorAs(t, err, &urlErr, "the request must return the HTTP client's error")

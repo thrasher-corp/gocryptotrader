@@ -36,20 +36,32 @@ var advancedEarnChannels = []string{
 
 func TestAdvancedEarnConnectionSetup(t *testing.T) {
 	t.Parallel()
-	cfg := &config.Exchange{WebsocketResponseCheckTimeout: 30 * time.Millisecond, WebsocketResponseMaxLimit: 7 * time.Second}
 	streamURL := "wss://stream-testnet.bybit.com" + advancedEarnPath
-	setup := e.AdvancedEarnConnectionSetup(cfg, streamURL)
-	require.NotNil(t, setup, "AdvancedEarnConnectionSetup must return a setup")
-	assert.Equal(t, streamURL, setup.URL, "AdvancedEarnConnectionSetup should connect to the URL given")
-	assert.Equal(t, 30*time.Millisecond, setup.ResponseCheckTimeout, "AdvancedEarnConnectionSetup should use the configured response check timeout")
-	assert.Equal(t, 7*time.Second, setup.ResponseMaxLimit, "AdvancedEarnConnectionSetup should use the configured response limit")
-	assert.Equal(t, &config.Exchange{WebsocketResponseCheckTimeout: 30 * time.Millisecond, WebsocketResponseMaxLimit: 7 * time.Second}, cfg, "AdvancedEarnConnectionSetup should leave the configuration as it was")
-	assert.Equal(t, AdvancedEarnOffersConnection, setup.MessageFilter, "AdvancedEarnConnectionSetup should set its message filter")
-	assert.NotNil(t, setup.Connector, "AdvancedEarnConnectionSetup should set a connector")
-	assert.NotNil(t, setup.GenerateSubscriptions, "AdvancedEarnConnectionSetup should set a subscription generator")
-	assert.NotNil(t, setup.Subscriber, "AdvancedEarnConnectionSetup should set a subscriber")
-	assert.NotNil(t, setup.Unsubscriber, "AdvancedEarnConnectionSetup should set an unsubscriber")
-	assert.NotNil(t, setup.Handler, "AdvancedEarnConnectionSetup should set a handler")
+	for _, tc := range []struct {
+		name         string
+		checkTimeout time.Duration
+		maxLimit     time.Duration
+	}{
+		{name: "default limits", checkTimeout: 30 * time.Millisecond, maxLimit: 7 * time.Second},
+		{name: "other limits", checkTimeout: 45 * time.Millisecond, maxLimit: 9 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Exchange{WebsocketResponseCheckTimeout: tc.checkTimeout, WebsocketResponseMaxLimit: tc.maxLimit}
+			setup := e.AdvancedEarnConnectionSetup(cfg, streamURL)
+			require.NotNil(t, setup, "AdvancedEarnConnectionSetup must return a setup")
+			assert.Equal(t, streamURL, setup.URL, "AdvancedEarnConnectionSetup should set the URL given")
+			assert.Equal(t, tc.checkTimeout, setup.ResponseCheckTimeout, "AdvancedEarnConnectionSetup should use the configured response check timeout")
+			assert.Equal(t, tc.maxLimit, setup.ResponseMaxLimit, "AdvancedEarnConnectionSetup should use the configured response limit")
+			assert.Equal(t, &config.Exchange{WebsocketResponseCheckTimeout: tc.checkTimeout, WebsocketResponseMaxLimit: tc.maxLimit}, cfg, "AdvancedEarnConnectionSetup should leave the configuration as it was")
+			assert.Equal(t, AdvancedEarnOffersConnection, setup.MessageFilter, "AdvancedEarnConnectionSetup should set its message filter")
+			assert.NotNil(t, setup.Connector, "AdvancedEarnConnectionSetup should set a connector")
+			assert.NotNil(t, setup.GenerateSubscriptions, "AdvancedEarnConnectionSetup should set a subscription generator")
+			assert.NotNil(t, setup.Subscriber, "AdvancedEarnConnectionSetup should set a subscriber")
+			assert.NotNil(t, setup.Unsubscriber, "AdvancedEarnConnectionSetup should set an unsubscriber")
+			assert.NotNil(t, setup.Handler, "AdvancedEarnConnectionSetup should set a handler")
+		})
+	}
 
 	var dials atomic.Int32
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
