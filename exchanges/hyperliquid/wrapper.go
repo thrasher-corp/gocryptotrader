@@ -1175,6 +1175,8 @@ func validateModifiableOrder(orderType order.Type, timeInForce order.TimeInForce
 }
 
 // CancelOrder cancels one order by order ID or client order ID
+// A cancel whose Type is Limit or Market is sent with the fast flag, without which Hyperliquid's mempool never prioritises
+// a cancel. Hyperliquid refuses a fast cancel of a trigger order, so leave Type unset when the order may be one
 func (e *Exchange) CancelOrder(ctx context.Context, cancel *order.Cancel) error {
 	if cancel == nil {
 		return order.ErrCancelOrderIsNil
@@ -1183,7 +1185,9 @@ func (e *Exchange) CancelOrder(ctx context.Context, cancel *order.Cancel) error 
 	return err
 }
 
-// CancelBatchOrders cancels a batch of orders by order ID or client order ID
+// CancelBatchOrders cancels a batch of orders by order ID, or by client order ID for an order without one
+// The order IDs are cancelled in one action and the client order IDs in another, and each action is sent with the fast
+// flag CancelOrder describes only when the Type of every order in it is Limit or Market
 func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel) (*order.CancelBatchResponse, error) {
 	statuses, err := e.cancelOrderBatch(ctx, cancels)
 	return &order.CancelBatchResponse{Status: statuses}, err
@@ -2826,6 +2830,7 @@ func (e *Exchange) cancelOrderBatch(ctx context.Context, cancels []order.Cancel)
 	var orderIDs []string
 	var byClientOrderID []CancelByClientOrderIDRequest
 	var clientOrderIDs []string
+	fastOrderIDs, fastClientOrderIDs := true, true
 	for i := range cancels {
 		mapping, err := e.getPairMapping(ctx, cancels[i].Pair, cancels[i].AssetType)
 		if err != nil {
@@ -2834,22 +2839,32 @@ func (e *Exchange) cancelOrderBatch(ctx context.Context, cancels []order.Cancel)
 		if ids[i] != 0 {
 			byOrderID = append(byOrderID, CancelRequest{Asset: mapping.assetID, OrderID: ids[i]})
 			orderIDs = append(orderIDs, cancels[i].OrderID)
+			fastOrderIDs = fastOrderIDs && canCancelFast(cancels[i].Type)
 			continue
 		}
 		byClientOrderID = append(byClientOrderID, CancelByClientOrderIDRequest{Asset: mapping.assetID, ClientOrderID: cancels[i].ClientOrderID})
 		clientOrderIDs = append(clientOrderIDs, cancels[i].ClientOrderID)
+		fastClientOrderIDs = fastClientOrderIDs && canCancelFast(cancels[i].Type)
 	}
 	statuses := make(map[string]string, len(cancels))
 	var errs error
 	if len(byOrderID) != 0 {
-		results, err := e.CancelOrders(ctx, &CancelOrdersRequest{Cancels: byOrderID})
+		results, err := e.CancelOrders(ctx, &CancelOrdersRequest{Cancels: byOrderID, Fast: fastOrderIDs})
 		errs = common.AppendError(errs, common.AppendError(err, recordCancelStatuses(statuses, orderIDs, results)))
 	}
 	if len(byClientOrderID) != 0 {
-		results, err := e.CancelOrdersByClientOrderID(ctx, &CancelOrdersByClientOrderIDRequest{Cancels: byClientOrderID})
+		results, err := e.CancelOrdersByClientOrderID(ctx, &CancelOrdersByClientOrderIDRequest{Cancels: byClientOrderID, Fast: fastClientOrderIDs})
 		errs = common.AppendError(errs, common.AppendError(err, recordCancelStatuses(statuses, clientOrderIDs, results)))
 	}
 	return statuses, errs
+}
+
+// canCancelFast reports whether an order of this type can be cancelled with the fast flag, which Hyperliquid refuses for a
+// trigger order. Only Limit and Market qualify: parseOrderType gives a trigger order a stop, take profit or trailing stop
+// type, which it keeps once it has triggered, and an order without a type, such as one only openOrders lists, may be a
+// trigger order
+func canCancelFast(orderType order.Type) bool {
+	return orderType == order.Limit || orderType == order.Market
 }
 
 // recordCancelStatuses maps each identifier to success or its error, and returns the failed cancels as errors

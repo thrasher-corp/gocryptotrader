@@ -85,6 +85,13 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   the position they close.
 + HIP-4 outcome orders, which the first perpetual DEX lists beside spot and perpetual orders, are skipped by
   `GetActiveOrders` and `GetOrderHistory` and left open by `CancelAllOrders`, as no supported asset type covers them.
++ Hyperliquid prioritises a cancel in its mempool only when it is sent with the fast flag, and only for an account in
+  Standard abstraction, not one using a unified account or portfolio margin. It refuses a fast cancel of a trigger
+  order, so `CancelOrder` and `CancelBatchOrders` set the flag only when every order in an action has a `Type` of
+  `order.Limit` or `order.Market`. A trigger order is returned as a stop, take profit or trailing stop, even once it has
+  triggered, or without a type where Hyperliquid lists none, so cancel an order with the `Type` it was returned with, or
+  leave `Type` unset when it may be a trigger order. A batch cancels its order IDs in one action and its client order
+  IDs in another. `CancelAllOrders` never sets the flag, as `openOrders` lists no order type.
 + `CancelAllOrders` cancels the orders `openOrders` lists for the requested asset, pair and side, and as it lists no
   order type, time in force or margin mode, refuses a request that sets a `Type` other than `order.AnyType`, a
   `TimeInForce` or a `MarginType`.

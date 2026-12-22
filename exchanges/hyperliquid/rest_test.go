@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -508,6 +509,32 @@ func TestSendSignedAction(t *testing.T) {
 	require.NoError(t, err, "signL1Action must not error")
 	assert.Equal(t, exp, captured.Signature, "SendSignedAction should sign without a vault")
 
+	t.Run("a batch weighed by its length", func(t *testing.T) {
+		t.Parallel()
+		// Only the role lookup's limiter and the one a batch of 80 takes are defined, so an action that takes another fails
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			response := `{"role":"user"}`
+			if r.URL.Path == "/exchange" {
+				response = defaultActionResponse
+			}
+			_, err := w.Write([]byte(response))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		var err error
+		ex.Requester, err = request.New(ex.Name, server.Client(), request.WithLimiter(request.RateLimitDefinitions{
+			infoUserRoleEPL:                 request.NewRateLimitWithWeight(restRateLimitInterval, restRateLimitWeight, 1),
+			exchangeActionEndpointLimit(80): request.NewRateLimitWithWeight(restRateLimitInterval, restRateLimitWeight, 1),
+		}))
+		require.NoError(t, err, "request.New must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+		batch := CancelAction{Type: "cancel", Cancels: slices.Repeat(action.Cancels, 80)}
+		_, err = ex.SendSignedAction(t.Context(), batch, &L1ActionOptionsRequest{BatchLength: 80})
+		assert.NoError(t, err, "SendSignedAction should weigh an action by its batch length")
+	})
+
 	lastNonce := accepted.lastNonce.Load()
 	_, err = accepted.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, Nonce: 1700000000000})
 	require.NoError(t, err, "SendSignedAction must not error with an explicit nonce")
@@ -665,7 +692,6 @@ func TestGetFrontendOpenOrders(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases share e in order, so each also checks that a call keeps nothing from the last
 func TestGetUserFills(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetUserFills(t.Context(), "invalid", false)
@@ -690,6 +716,11 @@ func TestGetUserFills(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetUserFills(t.Context(), testTraderAddress, false)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserFills should return the request failure")
+	})
 }
 
 func TestGetUserFillsByTime(t *testing.T) {
@@ -1087,6 +1118,11 @@ func TestGetUserTWAPSliceFills(t *testing.T) {
 		}}
 		assert.Equal(t, exp, result, "GetUserTWAPSliceFills should decode the slice fill and its TWAP ID")
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetUserTWAPSliceFills(t.Context(), testTraderAddress)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTWAPSliceFills should return the request failure")
+	})
 }
 
 func TestGetSubAccounts(t *testing.T) {
@@ -1133,6 +1169,11 @@ func TestGetSubAccounts(t *testing.T) {
 	result, err = newResponseServerExchange(t, `null`).GetSubAccounts(t.Context(), testAccountAddress)
 	require.NoError(t, err, "GetSubAccounts must not error for an account without subaccounts")
 	assert.Empty(t, result, "GetSubAccounts should return no subaccounts for a null response")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetSubAccounts(t.Context(), testTraderAddress)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetSubAccounts should return the request failure")
+	})
 }
 
 //nolint:tparallel // The cases run in order before the requests after them, which call GetVaultDetails too
@@ -1685,6 +1726,11 @@ func TestGetTWAPHistory(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "GetTWAPHistory should decode every field")
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetTWAPHistory(t.Context(), testTraderAddress)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetTWAPHistory should return the request failure")
+	})
 }
 
 func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
@@ -1707,6 +1753,17 @@ func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "GetUserTWAPSliceFillsByTime must reject %+v", tc.arg)
 		})
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body InfoRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error")
+			assert.Equal(t, InfoRequest{Type: "userTwapSliceFillsByTime", User: testTraderAddress, StartTime: uint64(start.UnixMilli()), EndTime: uint64(end.UnixMilli())}, body, "GetUserTWAPSliceFillsByTime should ask for the range given")
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		_, err := ex.GetUserTWAPSliceFillsByTime(t.Context(), &UserTWAPSliceFillsByTimeRequest{User: testTraderAddress, StartTime: start, EndTime: end})
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTWAPSliceFillsByTime should return the request failure")
+	})
 
 	if mockTests && e.HTTPRecording {
 		t.Skip("The recorded TWAP slice fills exist only in the mock responses")

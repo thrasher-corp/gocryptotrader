@@ -56,6 +56,7 @@ func TestNormaliseAddress(t *testing.T) {
 
 	for _, address := range []string{
 		"1719884eb866cb12b2287399b15f7db5e7d775ea",
+		"001719884eb866cb12b2287399b15f7db5e7d775ea",
 		"0x17",
 		"0xzz19884eb866cb12b2287399b15f7db5e7d775ea",
 		"0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
@@ -77,7 +78,7 @@ func TestNormaliseRecipientAddress(t *testing.T) {
 	normalised, err := normaliseRecipientAddress("0x1719884EB866CB12B2287399B15F7DB5E7D775EA")
 	require.NoError(t, err, "normaliseRecipientAddress must not error for a valid address")
 	assert.Equal(t, "0x1719884eb866cb12b2287399b15f7db5e7d775ea", normalised, "normaliseRecipientAddress should lower-case the address")
-	for _, address := range []string{"0x17", testZeroAddress} {
+	for _, address := range []string{"0x17", testZeroAddress, "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"} {
 		t.Run(subtestName(address), func(t *testing.T) {
 			t.Parallel()
 			_, err := normaliseRecipientAddress(address)
@@ -88,7 +89,7 @@ func TestNormaliseRecipientAddress(t *testing.T) {
 
 func TestParsePrivateKey(t *testing.T) {
 	t.Parallel()
-	for name, secret := range map[string]string{"a 0x prefix": testPrivateKey, "no prefix": testPrivateKey[2:], "an upper-case 0X prefix": "0X" + testPrivateKey[2:]} {
+	for name, secret := range map[string]string{"a 0x prefix": testPrivateKey, "no prefix": testPrivateKey[2:], "an upper-case 0X prefix": "0X" + testPrivateKey[2:], "surrounding spaces": " " + testPrivateKey + "\n"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			key, err := parsePrivateKey(secret)
@@ -100,6 +101,7 @@ func TestParsePrivateKey(t *testing.T) {
 	// The errors quote no part of a key, as a mistyped key is mostly the account's real one
 	const notHexadecimal, outOfRange = "invalid EVM private key: expected 32-byte hexadecimal scalar", "invalid EVM private key: scalar is outside secp256k1 range"
 	for secret, exp := range map[string]string{
+		"0":    notHexadecimal,
 		"0x01": notHexadecimal,
 		"0xzz23456789012345678901234567890123456789012345678901234567890123": notHexadecimal,
 		"0xQ" + testPrivateKey[3:]: notHexadecimal,

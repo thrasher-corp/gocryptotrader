@@ -54,9 +54,7 @@ func setupMockExchange(ex *Exchange) error {
 	if err := testexch.Setup(ex); err != nil {
 		return err
 	}
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 	return testexch.MockHTTPInstance(ex)
 }
 

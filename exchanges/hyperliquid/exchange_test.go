@@ -107,6 +107,8 @@ func newActionServerExchange(t *testing.T, credentials *accounts.Credentials, ca
 				return
 			}
 		case "/exchange":
+			// capturedAction clears each action a test reads, so one still here means a second arrived before the test read the first
+			assert.Nil(t, captured.Action, "The exchange should receive each action once")
 			*captured = SignedActionRequest{}
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(captured), "Decoding the exchange request should not error") {
 				return
@@ -144,12 +146,25 @@ func agentCredentials() *accounts.Credentials {
 	return &accounts.Credentials{Key: testAccountAddress, Secret: testAgentPrivateKey}
 }
 
-// capturedAction returns a captured request's action as JSON
+// capturedAction returns a captured request's action as JSON, and clears it for the next one
 func capturedAction(t *testing.T, captured *SignedActionRequest) string {
 	t.Helper()
 	encoded, err := json.Marshal(captured.Action)
 	require.NoError(t, err, "Marshal must not error")
+	captured.Action = nil
 	return string(encoded)
+}
+
+func testRefusedAction(t *testing.T, send func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error) {
+	t.Helper()
+	t.Run("an expiring action refused", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, signingCredentials(), &captured, rejectedActionResponse)
+		expiresAfter := time.Now().Add(time.Hour)
+		assert.ErrorIs(t, send(t.Context(), ex, expiresAfter), errActionResponse, "The action should return Hyperliquid's refusal")
+		assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "The action should send its expiry")
+	})
 }
 
 // useFixtureNonce makes ex's next nonce mockUserSignedNonce, the one the user-signed action fixtures carry, when ex
@@ -853,6 +868,7 @@ func TestCancelOrdersInternal(t *testing.T) {
 		}{
 			{name: "nil request", err: common.ErrNilPointer},
 			{name: "empty batch", arg: &CancelOrdersRequest{}, err: errNoActionItems},
+			{name: "more cancels than one action takes", arg: &CancelOrdersRequest{Cancels: slices.Repeat([]CancelRequest{{OrderID: 1}}, maximumActionBatchSize+1)}, err: errActionBatchTooLarge},
 			{name: "invalid second order", arg: &CancelOrdersRequest{Cancels: []CancelRequest{{OrderID: 1}, {Asset: 1}}}, err: order.ErrOrderIDNotSet},
 			{name: "expired action", arg: &CancelOrdersRequest{Cancels: []CancelRequest{{OrderID: 1}}, ExpiresAfter: time.Unix(1, 0)}, err: errExpiresAfterPassed},
 		} {
@@ -911,6 +927,7 @@ func TestCancelOrdersByClientOrderIDInternal(t *testing.T) {
 		}{
 			{name: "nil request", err: common.ErrNilPointer},
 			{name: "empty batch", arg: &CancelOrdersByClientOrderIDRequest{}, err: errNoActionItems},
+			{name: "more cancels than one action takes", arg: &CancelOrdersByClientOrderIDRequest{Cancels: slices.Repeat([]CancelByClientOrderIDRequest{{ClientOrderID: testClientOrderID}}, maximumActionBatchSize+1)}, err: errActionBatchTooLarge},
 			{name: "invalid second identifier", arg: &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: testClientOrderID}, {ClientOrderID: "0x1"}}}, err: errClientOrderIDInvalid},
 			{name: "expired action", arg: &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: testClientOrderID}}, ExpiresAfter: time.Unix(1, 0)}, err: errExpiresAfterPassed},
 		} {
@@ -1036,6 +1053,7 @@ func TestModifyOrdersInternal(t *testing.T) {
 		}{
 			{name: "nil request", err: common.ErrNilPointer},
 			{name: "empty batch", arg: &ModifyOrdersRequest{}, err: errNoActionItems},
+			{name: "more replacements than one action takes", arg: &ModifyOrdersRequest{Modifies: slices.Repeat([]OrderModification{{OrderID: 1, Order: replacement}}, maximumActionBatchSize+1)}, err: errActionBatchTooLarge},
 			{name: "invalid second identifier", arg: &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: replacement}, {Order: replacement}}}, err: order.ErrOrderIDNotSet},
 			{name: "invalid second replacement", arg: &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: replacement}, {OrderID: 2}}}, err: order.ErrAmountIsInvalid},
 			{name: "a limit replacement without a size", arg: &ModifyOrdersRequest{AlwaysPlace: true, Modifies: []OrderModification{{OrderID: 1, Order: OrderRequest{Price: 79500, ReduceOnly: true, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}}}}, err: order.ErrAmountIsInvalid},
@@ -1162,6 +1180,7 @@ func TestPlaceOrdersInternal(t *testing.T) {
 			{name: "unknown grouping", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, Grouping: "unknown"}, err: errInvalidGrouping},
 			{name: "invalid priority", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, PriorityRate: maximumPriorityRate + 1}, err: errPriorityRateInvalid},
 			{name: "invalid second order", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit, {Price: 1}}}, err: order.ErrAmountIsInvalid},
+			{name: "more orders than one action takes", arg: &PlaceOrdersRequest{Orders: slices.Repeat([]OrderRequest{limit}, maximumActionBatchSize+1)}, err: errActionBatchTooLarge},
 			{name: "invalid builder", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, Builder: &BuilderFee{Builder: "invalid"}}, err: errInvalidAddress},
 			{name: "excessive builder fee", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, Builder: &BuilderFee{Builder: testBuilderAddress, Fee: maximumPerpetualBuilderFee + 1}}, err: errBuilderFeeInvalid},
 			{name: "expired action", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, ExpiresAfter: time.Unix(1, 0)}, err: errExpiresAfterPassed},
@@ -1287,6 +1306,9 @@ func TestUpdateIsolatedMargin(t *testing.T) {
 	require.NoError(t, ex.UpdateIsolatedMargin(t.Context(), &UpdateIsolatedMarginRequest{Asset: 1, SignedNotional: -1000000}), "UpdateIsolatedMargin must not error")
 	assert.JSONEq(t, `{"type":"updateIsolatedMargin","asset":1,"isBuy":true,"ntli":-1000000}`, capturedAction(t, &captured), "UpdateIsolatedMargin should send a signed margin change")
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "UpdateIsolatedMargin should act for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.UpdateIsolatedMargin(ctx, &UpdateIsolatedMarginRequest{Asset: 1, SignedNotional: 1000000, ExpiresAfter: expiresAfter})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
@@ -1301,7 +1323,6 @@ func TestUpdateIsolatedMargin(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases must run in order, before the later TopUpIsolatedOnlyMargin calls
 func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.TopUpIsolatedOnlyMargin(t.Context(), nil), common.ErrNilPointer, "TopUpIsolatedOnlyMargin must reject a nil request")
@@ -1317,6 +1338,9 @@ func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 	require.NoError(t, ex.TopUpIsolatedOnlyMargin(t.Context(), &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 0.5}), "TopUpIsolatedOnlyMargin must not error")
 	assert.JSONEq(t, `{"type":"topUpIsolatedOnlyMargin","asset":3,"leverage":"0.5"}`, capturedAction(t, &captured), "TopUpIsolatedOnlyMargin should send the target leverage as a decimal string")
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "TopUpIsolatedOnlyMargin should act for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.TopUpIsolatedOnlyMargin(ctx, &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 0.5, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 1.5}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1831,7 +1855,6 @@ func TestDelegateStake(t *testing.T) {
 	assertUserSignedNonce(t, userSigned, nonce)
 }
 
-//nolint:tparallel // The cases must run in order, before the later TransferVaultUSDC calls
 func TestTransferVaultUSDC(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the TransferVaultUSDC calls below
@@ -1860,6 +1883,9 @@ func TestTransferVaultUSDC(t *testing.T) {
 	require.NoError(t, ex.TransferVaultUSDC(t.Context(), &VaultTransferRequest{VaultAddress: testVaultAddress, AmountInMicroUSDC: 1000000}), "TransferVaultUSDC must not error")
 	assert.JSONEq(t, `{"type":"vaultTransfer","vaultAddress":"`+testVaultAddress+`","isDeposit":false,"usd":1000000}`, capturedAction(t, &captured), "TransferVaultUSDC should send the vault inside the action")
 	assert.Empty(t, captured.VaultAddress, "TransferVaultUSDC should not act for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.TransferVaultUSDC(ctx, &VaultTransferRequest{VaultAddress: testVaultAddress, AmountInMicroUSDC: 1000000, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &VaultTransferRequest{VaultAddress: testVaultAddress, IsDeposit: true, AmountInMicroUSDC: 5000000}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1873,7 +1899,6 @@ func TestTransferVaultUSDC(t *testing.T) {
 	assert.NoError(t, e.TransferVaultUSDC(t.Context(), arg), "TransferVaultUSDC should not error")
 }
 
-//nolint:tparallel // The cases must run in order, before the later TransferHIP3BackstopLiquidator calls
 func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the TransferHIP3BackstopLiquidator calls below
@@ -1900,6 +1925,9 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 	require.NoError(t, ex.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: 2 * liquidatorTransferStep}), "TransferHIP3BackstopLiquidator must not error")
 	assert.JSONEq(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":2000000000,"isDeposit":false}`, capturedAction(t, &captured), "TransferHIP3BackstopLiquidator should send the transfer")
 	assert.Empty(t, captured.VaultAddress, "TransferHIP3BackstopLiquidator should not act for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep, ExpiresAfter: expiresAfter})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
@@ -2000,7 +2028,6 @@ func TestApproveBuilderFee(t *testing.T) {
 	assertUserSignedNonce(t, userSigned, nonce)
 }
 
-//nolint:tparallel // The cases must run in order, before the later PlaceTWAPOrder calls
 func TestPlaceTWAPOrder(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the PlaceTWAPOrder calls below
@@ -2049,6 +2076,7 @@ func TestPlaceTWAPOrder(t *testing.T) {
 		{name: "five minutes and reduce only", arg: &TWAPOrderRequest{Asset: 1, Size: 2, ReduceOnly: true, Minutes: 5}, action: `{"type":"twapOrder","twap":{"a":1,"b":false,"s":"2","r":true,"m":5,"t":false}}`},
 		{name: "seven days", arg: &TWAPOrderRequest{Asset: 1, Size: 2, Minutes: 10080}, action: `{"type":"twapOrder","twap":{"a":1,"b":false,"s":"2","r":false,"m":10080,"t":false}}`},
 		{name: "any whole number of minutes", arg: &TWAPOrderRequest{Asset: 1, Size: 2, Minutes: 4067}, action: `{"type":"twapOrder","twap":{"a":1,"b":false,"s":"2","r":false,"m":4067,"t":false}}`},
+		{name: "a buy that is not randomised", arg: &TWAPOrderRequest{Asset: 1, IsBuy: true, Size: 2, Minutes: 30}, action: `{"type":"twapOrder","twap":{"a":1,"b":true,"s":"2","r":false,"m":30,"t":false}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, err := ex.PlaceTWAPOrder(ctx, tc.arg)
@@ -2058,6 +2086,10 @@ func TestPlaceTWAPOrder(t *testing.T) {
 			assert.Equalf(t, testSubAccountAddress, captured.VaultAddress, "PlaceTWAPOrder should act for the configured subaccount with %d minutes", tc.arg.Minutes)
 		})
 	}
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		_, err := ex.PlaceTWAPOrder(ctx, &TWAPOrderRequest{Size: 1, Minutes: 30, ExpiresAfter: expiresAfter})
+		return err
+	})
 
 	arg := &TWAPOrderRequest{Asset: 0, IsBuy: true, Size: 0.01, Minutes: 30, Randomise: true}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2099,6 +2131,9 @@ func TestCancelTWAPOrder(t *testing.T) {
 	exp, err := signL1Action(testPrivateKey, TWAPCancelAction{Type: "twapCancel", Asset: 1, TWAPID: 2}, testSubAccountAddress, captured.Nonce, nil, true)
 	require.NoError(t, err, "signL1Action must not error")
 	assert.Equal(t, exp, captured.Signature, "CancelTWAPOrder should sign for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.CancelTWAPOrder(ctx, &TWAPCancelRequest{TWAPID: 1, ExpiresAfter: expiresAfter})
+	})
 
 	t.Run("a TWAP order cancelled", func(t *testing.T) {
 		t.Parallel()
@@ -2126,7 +2161,6 @@ func TestCancelTWAPOrder(t *testing.T) {
 	})
 }
 
-//nolint:tparallel // The cases must run in order, before the later PlaceTrailingStopOrder calls
 func TestPlaceTrailingStopOrder(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the PlaceTrailingStopOrder calls below
@@ -2171,6 +2205,19 @@ func TestPlaceTrailingStopOrder(t *testing.T) {
 	assert.Equal(t, uint64(1), orderID, "PlaceTrailingStopOrder should return the order ID")
 	assert.JSONEq(t, `{"type":"trailingStop","asset":1,"isBuy":true,"sz":"2","reduceOnly":false,"retracement":{"px":"500"},"activationPx":null}`, capturedAction(t, &captured), "PlaceTrailingStopOrder should send a null activation price when tracking starts immediately")
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "PlaceTrailingStopOrder should act for the configured subaccount")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		_, err := ex.PlaceTrailingStopOrder(ctx, &TrailingStopRequest{Size: 1, RetracementPrice: 1, ExpiresAfter: expiresAfter})
+		return err
+	})
+	t.Run("a percentage tracked immediately", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, signingCredentials(), &captured, `{"status":"ok","response":{"type":"trailingStop","data":{"oid":1}}}`)
+		_, err := ex.PlaceTrailingStopOrder(t.Context(), &TrailingStopRequest{Asset: 1, Size: 2, RetracementPercent: 0.5})
+		require.NoError(t, err, "PlaceTrailingStopOrder must not error")
+		exp := `{"type":"trailingStop","asset":1,"isBuy":false,"sz":"2","reduceOnly":false,"retracement":{"pct":"0.5%"},"activationPx":null}`
+		assert.JSONEq(t, exp, capturedAction(t, &captured), "PlaceTrailingStopOrder should send a retracement percentage without an activation price")
+	})
 
 	arg := &TrailingStopRequest{Asset: 0, Size: 0.001, ReduceOnly: true, RetracementPercent: 1.5, ActivationPrice: 90000}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2193,7 +2240,6 @@ func TestPlaceTrailingStopOrder(t *testing.T) {
 	assert.Empty(t, statuses[0].Error, "CancelOrders should cancel the live test's trailing stop order")
 }
 
-//nolint:tparallel // The cases must run in order, before the later ReserveRequestWeight calls
 func TestReserveRequestWeight(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the ReserveRequestWeight calls below
@@ -2216,6 +2262,16 @@ func TestReserveRequestWeight(t *testing.T) {
 	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).ReserveRequestWeight(t.Context(), &ReserveRequestWeightRequest{Weight: 10}), "ReserveRequestWeight must not error")
 	assert.JSONEq(t, `{"type":"reserveRequestWeight","weight":10}`, capturedAction(t, &captured), "ReserveRequestWeight should omit an unset destination")
 	assert.Empty(t, captured.VaultAddress, "ReserveRequestWeight should not act for the configured subaccount")
+	t.Run("weight for another user", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
+		require.NoError(t, ex.ReserveRequestWeight(t.Context(), &ReserveRequestWeightRequest{Weight: 10, Destination: testWithdrawalAddress}), "ReserveRequestWeight must not error")
+		assert.JSONEq(t, `{"type":"reserveRequestWeight","weight":10,"destination":"`+testWithdrawalAddress+`"}`, capturedAction(t, &captured), "ReserveRequestWeight should send the user it pays for")
+	})
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.ReserveRequestWeight(ctx, &ReserveRequestWeightRequest{Weight: 10, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &ReserveRequestWeightRequest{Weight: 1000, Destination: testWithdrawalAddress}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2327,7 +2383,6 @@ func TestSetUserAbstraction(t *testing.T) {
 	assertUserSignedNonce(t, userSigned, nonce)
 }
 
-//nolint:tparallel // The cases share ex and captured in turn
 func TestAgentSetUserAbstraction(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.AgentSetUserAbstraction(t.Context(), AccountAbstractionDEXAbstraction), errAccountAbstractionInvalid, "AgentSetUserAbstraction must reject an abstraction it cannot set")
@@ -2342,6 +2397,11 @@ func TestAgentSetUserAbstraction(t *testing.T) {
 			assert.Emptyf(t, captured.VaultAddress, "AgentSetUserAbstraction should not act for the configured subaccount for %s", abstraction)
 		})
 	}
+	t.Run("a refused action", func(t *testing.T) {
+		t.Parallel()
+		ex := newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse)
+		assert.ErrorIs(t, ex.AgentSetUserAbstraction(t.Context(), AccountAbstractionDisabled), errActionResponse, "AgentSetUserAbstraction should return Hyperliquid's refusal")
+	})
 
 	abstraction := AccountAbstractionPortfolioMargin
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2353,7 +2413,6 @@ func TestAgentSetUserAbstraction(t *testing.T) {
 	assert.NoError(t, e.AgentSetUserAbstraction(t.Context(), abstraction), "AgentSetUserAbstraction should not error")
 }
 
-//nolint:tparallel // The cases must run in order, before the later SplitOutcome calls
 func TestSplitOutcome(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.SplitOutcome(t.Context(), nil), common.ErrNilPointer, "SplitOutcome must reject a nil request")
@@ -2370,6 +2429,9 @@ func TestSplitOutcome(t *testing.T) {
 	assert.JSONEq(t, `{"type":"userOutcome","splitOutcome":{"outcome":3,"amount":"4"}}`, capturedAction(t, &captured), "SplitOutcome should send the split")
 	assert.Empty(t, captured.VaultAddress, "SplitOutcome should not act for the configured subaccount")
 	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "SplitOutcome should send the expiry")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.SplitOutcome(ctx, &SplitOutcomeRequest{Outcome: 3, Amount: 4, ExpiresAfter: expiresAfter})
+	})
 
 	outcome := uint64(9015)
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2395,6 +2457,16 @@ func TestMergeOutcome(t *testing.T) {
 	assert.JSONEq(t, `{"type":"userOutcome","mergeOutcome":{"outcome":1,"amount":null}}`, capturedAction(t, &captured), "MergeOutcome should send a null amount to merge the maximum")
 	assert.Empty(t, captured.VaultAddress, "MergeOutcome should not act for the configured subaccount")
 	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "MergeOutcome should send the expiry")
+	t.Run("a set amount", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
+		require.NoError(t, ex.MergeOutcome(t.Context(), &MergeOutcomeRequest{Outcome: 1, Amount: 4}), "MergeOutcome must not error")
+		assert.JSONEq(t, `{"type":"userOutcome","mergeOutcome":{"outcome":1,"amount":"4"}}`, capturedAction(t, &captured), "MergeOutcome should send the amount to merge")
+	})
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.MergeOutcome(ctx, &MergeOutcomeRequest{Outcome: 1, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &MergeOutcomeRequest{Outcome: 9015}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2419,6 +2491,9 @@ func TestMergeQuestion(t *testing.T) {
 	assert.JSONEq(t, `{"type":"userOutcome","mergeQuestion":{"question":2,"amount":"3"}}`, capturedAction(t, &captured), "MergeQuestion should send the merge")
 	assert.Empty(t, captured.VaultAddress, "MergeQuestion should not act for the configured subaccount")
 	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "MergeQuestion should send the expiry")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.MergeQuestion(ctx, &MergeQuestionRequest{Question: 2, Amount: 3, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &MergeQuestionRequest{Question: 198, Amount: 5}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2434,7 +2509,6 @@ func TestMergeQuestion(t *testing.T) {
 	assert.NoError(t, e.MergeQuestion(t.Context(), arg), "MergeQuestion should not error")
 }
 
-//nolint:tparallel // The cases must run in order, before the later NegateOutcome calls
 func TestNegateOutcome(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.NegateOutcome(t.Context(), nil), common.ErrNilPointer, "NegateOutcome must reject a nil request")
@@ -2451,6 +2525,9 @@ func TestNegateOutcome(t *testing.T) {
 	assert.JSONEq(t, `{"type":"userOutcome","negateOutcome":{"question":5,"outcome":6,"amount":"7"}}`, capturedAction(t, &captured), "NegateOutcome should send the negation")
 	assert.Empty(t, captured.VaultAddress, "NegateOutcome should not act for the configured subaccount")
 	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "NegateOutcome should send the expiry")
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.NegateOutcome(ctx, &NegateOutcomeRequest{Question: 5, Outcome: 6, Amount: 7, ExpiresAfter: expiresAfter})
+	})
 
 	arg := &NegateOutcomeRequest{Question: 198, Outcome: 1473, Amount: 2}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2473,6 +2550,11 @@ func TestClaimRewards(t *testing.T) {
 	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).ClaimRewards(t.Context()), "ClaimRewards must not error")
 	assert.JSONEq(t, `{"type":"claimRewards"}`, capturedAction(t, &captured), "ClaimRewards should send the action")
 	assert.Empty(t, captured.VaultAddress, "ClaimRewards should not act for the configured subaccount")
+	t.Run("a refused action", func(t *testing.T) {
+		t.Parallel()
+		ex := newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse)
+		assert.ErrorIs(t, ex.ClaimRewards(t.Context()), errActionResponse, "ClaimRewards should return Hyperliquid's refusal")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
@@ -2514,6 +2596,9 @@ func TestBidGossipPriority(t *testing.T) {
 		var thirdSlot SignedActionRequest
 		require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &thirdSlot, defaultActionResponse).BidGossipPriority(t.Context(), &GossipPriorityBidRequest{SlotID: 2, IP: ip, MaxGasInWei: 10000000}), "BidGossipPriority must accept slot 2")
 		assert.JSONEq(t, `{"type":"gossipPriorityBid","slotId":2,"ip":"203.0.113.7","maxGas":10000000}`, capturedAction(t, &thirdSlot), "BidGossipPriority should send slot 2")
+	})
+	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.BidGossipPriority(ctx, &GossipPriorityBidRequest{IP: ip, MaxGasInWei: 10000000, ExpiresAfter: expiresAfter})
 	})
 
 	// 10000000 wei is the auction's 0.1 HYPE minimum price
@@ -2743,6 +2828,12 @@ func TestCancelActionStatusResponseUnmarshalJSON(t *testing.T) {
 	assert.Error(t, json.Unmarshal([]byte(`{"error":1}`), &status), "CancelActionStatus should reject a mistyped error")
 	// Unmarshal rejects an unterminated string before calling the method, so the method is called directly
 	assert.Error(t, new(CancelActionStatusResponse).UnmarshalJSON([]byte(`"`)), "CancelActionStatus should reject an unterminated string")
+	t.Run("success after an error", func(t *testing.T) {
+		t.Parallel()
+		status := CancelActionStatusResponse{Error: "refused"}
+		require.NoError(t, json.Unmarshal([]byte(`"success"`), &status), "Unmarshal must not error for success")
+		assert.Empty(t, status, "CancelActionStatus should clear an earlier error when it decodes success")
+	})
 }
 
 func TestTWAPOrderStatusResponseUnmarshalJSON(t *testing.T) {
@@ -3395,7 +3486,6 @@ func TestResolveTransferDEX(t *testing.T) {
 	assert.Error(t, err, "resolveTransferDEX should return a registry failure")
 }
 
-//nolint:tparallel // The cases share e in order, before the later validateSendAssetRoute calls
 func TestValidateSendAssetRoute(t *testing.T) {
 	t.Parallel()
 	// The cases share e in order, and parallel cases would start only after the validateSendAssetRoute calls below
@@ -3428,6 +3518,7 @@ func TestValidateSendAssetRoute(t *testing.T) {
 		{name: "an unregistered destination DEX", destination: "notadex", token: currency.USDC, err: errTransferDEXInvalid},
 		{name: "an unknown token", token: currency.NewCode("NOTATOKEN"), err: errTransferTokenInvalid},
 		{name: "a token that is not the DEX's collateral", destination: "xyz", token: currency.HYPE, err: errTransferTokenInvalid},
+		{name: "a spot token that is not the DEX's collateral", source: "spot", destination: "xyz", token: currency.HYPE, err: errTransferTokenInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sourceDEX, destinationDEX, token, tokenMetadata, err := e.validateSendAssetRoute(t.Context(), tc.source, tc.destination, tc.token)
@@ -3441,6 +3532,12 @@ func TestValidateSendAssetRoute(t *testing.T) {
 	assert.Error(t, err, "validateSendAssetRoute should return a metadata failure")
 	assert.Equal(t, [3]string{}, [3]string{sourceDEX, destinationDEX, token}, "validateSendAssetRoute should return no route after a metadata failure")
 	assert.Nil(t, tokenMetadata, "validateSendAssetRoute should return no token after a metadata failure")
+	t.Run("a DEX with another collateral", func(t *testing.T) {
+		t.Parallel()
+		ex := newInfoServerExchange(t, map[string]string{"perpDexs": `[null,{"name":"xyz"}]`, "spotMeta": `{"tokens":[{"name":"USDC","index":0}]}`, "meta:": `{"universe":[],"collateralToken":0}`, "meta:xyz": `{"universe":[],"collateralToken":150}`}, nil)
+		_, _, _, _, err := ex.validateSendAssetRoute(t.Context(), "", "xyz", currency.USDC)
+		assert.ErrorIs(t, err, errTransferTokenInvalid, "validateSendAssetRoute should check the token against each DEX's own collateral")
+	})
 }
 
 func TestValidateTransferAmount(t *testing.T) {

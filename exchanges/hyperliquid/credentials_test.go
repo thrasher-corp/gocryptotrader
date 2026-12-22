@@ -585,6 +585,7 @@ func TestNextNonce(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	first := ex.nextNonce()
+	assert.InDelta(t, time.Now().UnixMilli(), first, float64(time.Minute.Milliseconds()), "nextNonce should follow the clock in milliseconds")
 	assert.Greater(t, ex.nextNonce(), first, "nextNonce should strictly increase")
 
 	ex.lastNonce.Store(1 << 62)

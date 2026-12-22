@@ -83,6 +83,9 @@ func TestGetPerpetualDEXs(t *testing.T) {
 				AssetToFundingClamp:             []AssetValue{{Coin: "flx:TSLA", Value: 0.0005}},
 			},
 		}
+		for _, dex := range exp[1:] {
+			dex.AssetToExternalPerpetualPriceBound, dex.AssetToFundingPremiumFormula = []AssetValue{}, []AssetFundingPremiumFormula{}
+		}
 		assert.Equal(t, exp, result, "GetPerpetualDEXs should decode every field")
 	} else {
 		assert.Greater(t, len(result), 1, "GetPerpetualDEXs should list builder DEXs")
@@ -678,6 +681,41 @@ func TestAssetValueUnmarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`["xyz:XYZ100","25000000.0"]`), &value), "Unmarshal must not error")
 	assert.Equal(t, AssetValue{Coin: "xyz:XYZ100", Value: 25000000}, value, "AssetValue should decode its coin and value")
 	assert.ErrorIs(t, json.Unmarshal([]byte(`["xyz:XYZ100"]`), &value), errInvalidTupleLength, "AssetValue should reject a short tuple")
+}
+
+func TestAssetFundingPremiumFormulaUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("a DEX's registry entry", func(t *testing.T) {
+		t.Parallel()
+		// Testnet's registry lists these formulas; the bound follows its deployer action's documentation
+		var dex PerpetualDEXResponse
+		require.NoError(t, json.Unmarshal([]byte(`{"assetToFundingPremiumFormula":[["stt:ETH","m"],["stt:SOL","s"]],"assetToExternalPerpPxBound":[["stt:ETH","0.05"]]}`), &dex), "Unmarshal must not error")
+		exp := PerpetualDEXResponse{
+			AssetToExternalPerpetualPriceBound: []AssetValue{{Coin: "stt:ETH", Value: 0.05}},
+			AssetToFundingPremiumFormula:       []AssetFundingPremiumFormula{{Coin: "stt:ETH", Formula: "m"}, {Coin: "stt:SOL", Formula: "s"}},
+		}
+		assert.Equal(t, exp, dex, "PerpetualDEXResponse should decode each coin's price bound and premium formula")
+	})
+	for _, tc := range []struct {
+		name, data string
+		exp        AssetFundingPremiumFormula
+		err        error
+	}{
+		{name: "a formula Hyperliquid does not document", data: `["stt:kPEPE","x"]`, exp: AssetFundingPremiumFormula{Coin: "stt:kPEPE", Formula: "x"}},
+		{name: "a short tuple", data: `["stt:ETH"]`, err: errInvalidTupleLength},
+		{name: "a long tuple", data: `["stt:ETH","m","s"]`, err: errInvalidTupleLength},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var formula AssetFundingPremiumFormula
+			require.ErrorIs(t, json.Unmarshal([]byte(tc.data), &formula), tc.err, "Unmarshal must return the expected error")
+			assert.Equal(t, tc.exp, formula, "AssetFundingPremiumFormula should keep its coin's case and its formula as sent")
+		})
+	}
+	t.Run("a formula that is not a string", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, json.Unmarshal([]byte(`["stt:ETH",1]`), new(AssetFundingPremiumFormula)), "AssetFundingPremiumFormula should reject a formula that is not a string")
+	})
 }
 
 //nolint:tparallel // The cases decode into one deployer in turn

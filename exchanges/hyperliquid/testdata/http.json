@@ -42,7 +42,9 @@
          "xyz:XYZ100",
          "0.0003"
         ]
-       ]
+       ],
+       "assetToFundingPremiumFormula": [],
+       "assetToExternalPerpPxBound": []
       },
       {
        "name": "flx",
@@ -82,7 +84,9 @@
          "flx:TSLA",
          "0.0005"
         ]
-       ]
+       ],
+       "assetToFundingPremiumFormula": [],
+       "assetToExternalPerpPxBound": []
       }
      ],
      "queryString": "",

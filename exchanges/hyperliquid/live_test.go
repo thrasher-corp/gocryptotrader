@@ -31,9 +31,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("Hyperliquid Setup error: %s", err)
 	}
 	if apiCredentials.Key != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(e, apiCredentials)
 	}
 	log.Printf(sharedtestvalues.LiveTesting, e.Name)
 	os.Exit(m.Run())

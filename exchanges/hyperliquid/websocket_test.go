@@ -2001,6 +2001,13 @@ func TestWebsocketHandleOrderUpdates(t *testing.T) {
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(outcome)), "wsHandleData must not error for an outcome order, which no supported asset holds")
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"orderUpdates","data":[]}`)), "wsHandleData must not error for an empty batch")
 	assertNoWebsocketData(t, ex)
+	t.Run("orders listed after an outcome order", func(t *testing.T) {
+		t.Parallel()
+		mixed := newWebsocketTestExchange(t)
+		rows := strings.TrimPrefix(frame, `{"channel":"orderUpdates","data":[`)
+		require.NoError(t, mixed.wsHandleData(t.Context(), accountConn(t, mixed), []byte(strings.TrimSuffix(outcome, `]}`)+`,`+rows)), "wsHandleData must not error for orders listed after an outcome order")
+		assert.Len(t, receiveWebsocketData(t, mixed), len(exp), "wsHandleOrderUpdates should relay the orders listed after an outcome order")
+	})
 
 	// Hyperliquid marks a reduce-only order's rows with reduceOnly and omits it from other rows, as in this row of 26 October
 	hype := pairMapping{pair: currency.NewPair(currency.HYPE, currency.USDC), coin: "HYPE", sizeDecimals: 2, maxLeverage: 10}
@@ -2826,6 +2833,18 @@ func TestApplyWebsocketOrderRow(t *testing.T) {
 	unfilled := order.Detail{Price: 85000, Amount: 0.02, RemainingAmount: 0.02, OrderID: "1", Status: order.Cancelled, Date: placed}
 	assert.Equal(t, unfilled, apply(1, unfilled), "applyWebsocketOrderRow should relay the final row of an unrecorded order that executed nothing as converted")
 	assert.Empty(t, orders.byOrderID, "applyWebsocketOrderRow should not record an order whose final row executed nothing")
+	t.Run("an unrecorded order that executed nothing at the record limit", func(t *testing.T) {
+		t.Parallel()
+		full := new(Exchange)
+		records := &full.websocketWatermarks.orders
+		for orderID := range uint64(maximumWebsocketOrders) {
+			records.touch(orderID+1, now)
+		}
+		row := unfilled
+		row.OrderID = strconv.Itoa(maximumWebsocketOrders + 1)
+		full.applyWebsocketOrderRow(maximumWebsocketOrders+1, &row, now)
+		assert.NotNil(t, records.byOrderID[1], "applyWebsocketOrderRow should evict no record for an unrecorded order that executed nothing")
+	})
 
 	assert.Equal(t, opened, apply(1, opened), "applyWebsocketOrderRow should relay an order's first row as converted")
 	record := orders.byOrderID[1]
@@ -3170,6 +3189,7 @@ func TestWebsocketOrdersFinish(t *testing.T) {
 	assert.Len(t, orders.finishedTrades, maximumFinishedTrades, "finish should keep at most maximumFinishedTrades trade IDs")
 	assert.NotContains(t, orders.finishedTrades, oldest, "finish should replace the oldest trade kept")
 	assert.Contains(t, orders.finishedTrades, websocketFinishedTrade{orderID: 1, tradeID: 99999}, "finish should keep the newest trade")
+	assert.Equal(t, websocketFinishedTrade{orderID: 1, tradeID: 99999}, orders.finishedTradeOrder[0], "finish should keep the newest trade in the oldest's place")
 	assert.Equal(t, 1, orders.finishedTradeNext, "finish should move on to the next oldest trade ID")
 }
 
@@ -3220,12 +3240,29 @@ func TestWebsocketOrdersUnlink(t *testing.T) {
 	orders.unlink(third)
 	assert.Nil(t, orders.oldest, "unlink should leave no oldest record once the last is unlinked")
 	assert.Nil(t, orders.newest, "unlink should leave no newest record once the last is unlinked")
+	t.Run("the newest of two records", func(t *testing.T) {
+		t.Parallel()
+		var orders websocketOrders
+		older, newest := orders.touch(1, now), orders.touch(2, now)
+		orders.unlink(newest)
+		assert.Same(t, older, orders.newest, "unlink should move the newest end back past an unlinked newest record")
+	})
 }
 
 func TestWebsocketHandleUserEvent(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandleUserEvent(t.Context(), []byte(`"invalid"`)), "wsHandleUserEvent should reject invalid data")
+	unmapped := strings.Replace(websocketFillJSON, `"coin":"BTC"`, `"coin":"ETH"`, 1)
+	for name, data := range map[string]string{
+		"a fill of an unmapped market":            `{"fills":[` + unmapped + `]}`,
+		"a TWAP slice fill of an unmapped market": `{"twapSliceFills":[{"fill":` + unmapped + `,"twapId":7}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserEvent(t.Context(), []byte(data)), errPairMappingNotFound, "wsHandleUserEvent should report a market that is not mapped")
+		})
+	}
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"user","data":{"fills":[`+websocketFillJSON+`]}}`)), "wsHandleData must not error for fills")
 	assert.Equal(t, []order.Detail{testWebsocketFillUpdate(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserEvent should relay fills to the order stream")
 	assert.Equal(t, []fill.Data{testWebsocketFillData(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserEvent should relay fills to the fills feed")
@@ -3304,6 +3341,14 @@ func TestWebsocketHandleUserFills(t *testing.T) {
 	require.NoError(t, unheld.wsHandleData(t.Context(), account, []byte(`{"channel":"userFills","data":{"user":"`+testAccountAddress+`","fills":[`+websocketFillJSON+`]}}`)), "wsHandleData must not error for an aggregated fill")
 	assert.Equal(t, []fill.Data{testWebsocketFillData(unheld.Name)}, receiveWebsocketData(t, unheld), "wsHandleUserFills should relay the fills of an aggregated feed acknowledged late only to the fills feed")
 	assertNoWebsocketData(t, unheld)
+
+	t.Run("a fill before its order's row", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketOrderEventsExchange(t)
+		require.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}), "Subscribe must not error for orderUpdates")
+		require.NoError(t, ex.wsHandleUserFills(t.Context(), []byte(`{"user":"`+testAccountAddress+`","fills":[`+websocketFillJSON+`]}`)), "wsHandleUserFills must not error")
+		assertNoWebsocketData(t, ex)
+	})
 }
 
 // acknowledgeUserFillsLate returns an exchange whose userFills subscribe with the options in params timed out, and
@@ -3819,6 +3864,11 @@ func TestWebsocketHandleUserTWAPSliceFills(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandleUserTWAPSliceFills(t.Context(), []byte(`"invalid"`)), "wsHandleUserTWAPSliceFills should reject invalid data")
+	t.Run("a slice fill of an unmapped market", func(t *testing.T) {
+		t.Parallel()
+		unmapped := strings.Replace(websocketFillJSON, `"coin":"BTC"`, `"coin":"ETH"`, 1)
+		assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserTWAPSliceFills(t.Context(), []byte(`{"user":"`+testAccountAddress+`","twapSliceFills":[{"fill":`+unmapped+`,"twapId":7}]}`)), errPairMappingNotFound, "wsHandleUserTWAPSliceFills should report a market that is not mapped")
+	})
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":[{"fill":`+websocketSpotFillJSON+`,"twapId":2278664}]}}`)), "wsHandleData must not error for the snapshot")
 	assertNoWebsocketData(t, ex)
 
@@ -5376,6 +5426,7 @@ func TestReserveAccountFeeds(t *testing.T) {
 		{name: "an invalid option", configured: subscription.List{myOrders.Clone(), {Enabled: true, Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": "bad"}}}, exp: []string{wsChannelOrderUpdates}},
 		{name: "a market feed set authenticated", configured: subscription.List{myOrders.Clone(), {Enabled: true, Channel: wsChannelAllMids, Authenticated: true}}, exp: []string{wsChannelOrderUpdates}},
 		{name: "an empty pair", configured: subscription.List{myOrders.Clone(), {Enabled: true, Channel: wsChannelActiveAssetData, Authenticated: true, Asset: asset.PerpetualContract, Pairs: currency.Pairs{currency.EMPTYPAIR}}}, exp: []string{wsChannelOrderUpdates}},
+		{name: "a feed after a refused and a repeated one", configured: subscription.List{{Enabled: true, Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": "bad"}}, myOrders.Clone(), {Enabled: true, Channel: wsChannelOrderUpdates, Authenticated: true}, {Enabled: true, Channel: wsChannelOpenOrders, Authenticated: true}}, exp: []string{wsChannelOrderUpdates, wsChannelOpenOrders}},
 		{name: "an unsupported channel", configured: subscription.List{myOrders.Clone(), {Enabled: true, Channel: "bogus", Authenticated: true}}, exp: []string{}},
 		{name: "exclusive variants", configured: subscription.List{myOrders.Clone(), {Enabled: true, Channel: wsChannelUserFills, Authenticated: true}, {Enabled: true, Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": true}}}, exp: []string{}},
 	} {

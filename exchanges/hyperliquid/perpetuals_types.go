@@ -22,6 +22,10 @@ type PerpetualDEXResponse struct {
 	AssetToFundingMultiplier        []AssetValue  `json:"assetToFundingMultiplier"`
 	AssetToFundingInterestRate      []AssetValue  `json:"assetToFundingInterestRate"`
 	AssetToFundingClamp             []AssetValue  `json:"assetToFundingClamp"`
+	// AssetToExternalPerpetualPriceBound lists how far past its external perpetual price, as a fraction of it, a coin's new
+	// orders may rest or trade; a bound wider than Hyperliquid's default has no effect
+	AssetToExternalPerpetualPriceBound []AssetValue                 `json:"assetToExternalPerpPxBound"`
+	AssetToFundingPremiumFormula       []AssetFundingPremiumFormula `json:"assetToFundingPremiumFormula"`
 }
 
 // AssetValue contains a numeric setting for one coin
@@ -34,6 +38,19 @@ type AssetValue struct {
 // UnmarshalJSON decodes a [coin, value] tuple
 func (a *AssetValue) UnmarshalJSON(data []byte) error {
 	return unmarshalTuple(data, &a.Coin, &a.Value)
+}
+
+// AssetFundingPremiumFormula contains the formula that measures one coin's funding premium
+type AssetFundingPremiumFormula struct {
+	// Coin is the perpetual's case-sensitive market name, such as BTC, kPEPE or xyz:XYZ100, rather than a currency code
+	Coin string
+	// Formula is m for the impact mid, the default for a coin without an entry, or s for the impact spread
+	Formula string
+}
+
+// UnmarshalJSON decodes a [coin, formula] tuple
+func (a *AssetFundingPremiumFormula) UnmarshalJSON(data []byte) error {
+	return unmarshalTuple(data, &a.Coin, &a.Formula)
 }
 
 // SubDeployer contains the addresses a DEX deployer has delegated one deployer action to

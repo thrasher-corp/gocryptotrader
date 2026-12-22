@@ -1101,6 +1101,7 @@ func TestLoadPairMappings(t *testing.T) {
 		name          string
 		cached, empty []asset.Item
 		disabled      []asset.Item
+		unsupported   []asset.Item
 		requests      map[string]int
 		loaded        []string
 	}{
@@ -1110,6 +1111,7 @@ func TestLoadPairMappings(t *testing.T) {
 		{name: "everything cached", cached: []asset.Item{asset.Spot, asset.PerpetualContract}, requests: map[string]int{}},
 		{name: "spot cached and an empty perpetual list", cached: []asset.Item{asset.Spot}, empty: []asset.Item{asset.PerpetualContract}, requests: map[string]int{"perpDexs:": 1, "meta:": 1}, loaded: []string{"BTC"}},
 		{name: "perpetual contracts disabled", disabled: []asset.Item{asset.PerpetualContract}, requests: map[string]int{"perpDexs:": 1, "meta:": 1, "spotMeta:": 1}, loaded: []string{"BTC", "@107"}},
+		{name: "spot unsupported", unsupported: []asset.Item{asset.Spot}, requests: map[string]int{"perpDexs:": 1, "meta:": 1}, loaded: []string{"BTC"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1125,6 +1127,9 @@ func TestLoadPairMappings(t *testing.T) {
 			ex.pairMappingsMu.Unlock()
 			for _, a := range tc.disabled {
 				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+			}
+			for _, a := range tc.unsupported {
+				ex.CurrencyPairs.Delete(a)
 			}
 			require.NoErrorf(t, ex.loadPairMappings(t.Context()), "loadPairMappings must not error with %s", tc.name)
 			assert.Equalf(t, tc.requests, requests(), "loadPairMappings should load only the markets of the assets with none cached with %s", tc.name)
@@ -1350,11 +1355,9 @@ func TestLookupPairMappingByCoin(t *testing.T) {
 	assert.ErrorIs(t, err, errAmbiguousCoinMapping, "lookupPairMappingByCoin should reject a coin mapped by both assets")
 }
 
-//nolint:tparallel // The subtests share ex, whose fetches the test counts, in order
 func TestFetchPairMappingByCoin(t *testing.T) {
 	t.Parallel()
-	cached := new(Exchange)
-	cached.SetDefaults()
+	cached := newUnavailableServerExchange(t)
 	cached.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	mapping, a, err := cached.fetchPairMappingByCoin(t.Context(), "BTC")
 	require.NoError(t, err, "fetchPairMappingByCoin must not error for a coin cached while waiting")
@@ -1364,59 +1367,88 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 	_, _, err = new(Exchange).fetchPairMappingByCoin(t.Context(), "BTC")
 	require.ErrorIs(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report a coin when no asset is supported")
 
-	var fetches atomic.Int32
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
-		fetches.Add(1)
-		var response string
-		switch body.Type {
-		case "perpDexs":
-			response = `[null]`
-		case "meta":
-			response = `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`
-		case "spotMeta":
-			response = `{"universe":[{"tokens":[150,0],"name":"@107","index":107}],"tokens":[{"name":"USDC","index":0},{"name":"HYPE","index":150,"szDecimals":2}]}`
-		}
-		_, err := w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	mapping, a, err = ex.fetchPairMappingByCoin(t.Context(), "BTC")
-	require.NoError(t, err, "fetchPairMappingByCoin must not error")
-	assert.Equal(t, testPerpetualMapping, mapping, "fetchPairMappingByCoin should fetch the coin's mapping")
-	assert.Equal(t, asset.PerpetualContract, a, "fetchPairMappingByCoin should return the fetched coin's asset")
+	t.Run("coins missing until a refetch is due", func(t *testing.T) {
+		t.Parallel()
+		var fetches atomic.Int32
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body InfoRequest
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
+				return
+			}
+			fetches.Add(1)
+			var response string
+			switch body.Type {
+			case "perpDexs":
+				response = `[null]`
+			case "meta":
+				response = `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`
+			case "spotMeta":
+				response = `{"universe":[{"tokens":[150,0],"name":"@107","index":107}],"tokens":[{"name":"USDC","index":0},{"name":"HYPE","index":150,"szDecimals":2}]}`
+			}
+			_, err := w.Write([]byte(response))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		mapping, a, err := ex.fetchPairMappingByCoin(t.Context(), "BTC")
+		require.NoError(t, err, "fetchPairMappingByCoin must not error")
+		assert.Equal(t, testPerpetualMapping, mapping, "fetchPairMappingByCoin should fetch the coin's mapping")
+		assert.Equal(t, asset.PerpetualContract, a, "fetchPairMappingByCoin should return the fetched coin's asset")
 
-	// Each refetch maps every coin, so coins missing within a minute of it wait for the next one
-	fetched := fetches.Load()
-	coins := []string{"MISSING", "#90700", "OTHER"}
-	// The cases share ex in order, and the checks that follow read the fetches and misses they leave
-	for _, coin := range coins {
-		t.Run(subtestName(coin), func(t *testing.T) {
-			_, _, err = ex.fetchPairMappingByCoin(t.Context(), coin)
-			require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s", coin)
-		})
-	}
-	assert.Equal(t, fetched, fetches.Load(), "fetchPairMappingByCoin should not refetch for coins missing within a minute of a refetch")
-	assert.Equal(t, ex.pairMappingsRefreshed.Add(pairMappingMissCacheDuration), ex.pairMappingMisses["coin:missing"], "fetchPairMappingByCoin should cache a miss until the next refetch is due")
-	ex.pairMappingMisses["coin:missing"] = time.Now().Add(-time.Second)
-	_, _, err = ex.fetchPairMappingByCoin(t.Context(), "MISSING")
-	require.ErrorIs(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report a missing coin after its miss expires")
-	assert.Equal(t, fetched, fetches.Load(), "fetchPairMappingByCoin should not refetch within a minute of a refetch once a miss expires")
-	ex.pairMappingsRefreshed = time.Now().Add(-pairMappingMissCacheDuration)
-	clear(ex.pairMappingMisses)
-	// The cases share ex in order, and the check that follows counts the fetches they make
-	for _, coin := range coins {
-		t.Run(subtestName(coin)+" once a refetch is due", func(t *testing.T) {
-			_, _, err = ex.fetchPairMappingByCoin(t.Context(), coin)
-			require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s once a refetch is due", coin)
-		})
-	}
-	assert.Equal(t, fetched+3, fetches.Load(), "fetchPairMappingByCoin should refetch the registry, perpetual and spot metadata once for every missing coin")
+		// Each refetch maps every coin, so coins missing within a minute of it wait for the next one
+		fetched := fetches.Load()
+		coins := []string{"MISSING", "#90700", "OTHER"}
+		// The cases share ex in order, and the checks that follow read the fetches and misses they leave
+		for _, coin := range coins {
+			t.Run(subtestName(coin), func(t *testing.T) {
+				_, _, err := ex.fetchPairMappingByCoin(t.Context(), coin)
+				require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s", coin)
+			})
+		}
+		assert.Equal(t, fetched, fetches.Load(), "fetchPairMappingByCoin should not refetch for coins missing within a minute of a refetch")
+		assert.Equal(t, ex.pairMappingsRefreshed.Add(pairMappingMissCacheDuration), ex.pairMappingMisses["coin:missing"], "fetchPairMappingByCoin should cache a miss until the next refetch is due")
+		ex.pairMappingMisses["coin:missing"] = time.Now().Add(-time.Second)
+		_, _, err = ex.fetchPairMappingByCoin(t.Context(), "MISSING")
+		require.ErrorIs(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report a missing coin after its miss expires")
+		assert.Equal(t, fetched, fetches.Load(), "fetchPairMappingByCoin should not refetch within a minute of a refetch once a miss expires")
+		ex.pairMappingsRefreshed = time.Now().Add(-pairMappingMissCacheDuration)
+		clear(ex.pairMappingMisses)
+		// The cases share ex in order, and the check that follows counts the fetches they make
+		for _, coin := range coins {
+			t.Run(subtestName(coin)+" once a refetch is due", func(t *testing.T) {
+				_, _, err := ex.fetchPairMappingByCoin(t.Context(), coin)
+				require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s once a refetch is due", coin)
+			})
+		}
+		assert.Equal(t, fetched+3, fetches.Load(), "fetchPairMappingByCoin should refetch the registry, perpetual and spot metadata once for every missing coin")
+	})
 
 	_, _, err = newUnavailableServerExchange(t).fetchPairMappingByCoin(t.Context(), "BTC")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "fetchPairMappingByCoin should return a metadata failure")
+	t.Run("a coin cached while waiting before Setup", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
+		mapping, a, err := ex.fetchPairMappingByCoin(t.Context(), "BTC")
+		require.NoError(t, err, "fetchPairMappingByCoin must not error for a coin cached before Setup")
+		assert.Equal(t, testPerpetualMapping, mapping, "fetchPairMappingByCoin should return a coin cached before Setup")
+		assert.Equal(t, asset.PerpetualContract, a, "fetchPairMappingByCoin should return the asset of a coin cached before Setup")
+	})
+	t.Run("an ambiguous coin cached while waiting", func(t *testing.T) {
+		t.Parallel()
+		ex := newUnavailableServerExchange(t)
+		ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
+		ex.setPairMappings(asset.Spot, []pairMapping{{pair: spotPair, coin: "BTC"}})
+		_, _, err := ex.fetchPairMappingByCoin(t.Context(), "BTC")
+		assert.ErrorIs(t, err, errAmbiguousCoinMapping, "fetchPairMappingByCoin should reject an ambiguous coin without fetching")
+	})
+	t.Run("an exchange without spot", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newCountingServerExchange(t, map[string]string{"meta:": `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`})
+		ex.CurrencyPairs.Delete(asset.Spot)
+		mapping, _, err := ex.fetchPairMappingByCoin(t.Context(), "BTC")
+		require.NoError(t, err, "fetchPairMappingByCoin must not error without the spot asset")
+		assert.Equal(t, testPerpetualMapping, mapping, "fetchPairMappingByCoin should fetch the perpetual markets without the spot asset")
+	})
 }
 
 func TestIsCachedPairMappingMiss(t *testing.T) {
@@ -2408,6 +2440,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	}{
 		{name: "abstraction failure", responses: map[string]string{"userAbstraction": `"unknown"`}, err: errAccountAbstractionInvalid},
 		{name: "registry failure", responses: map[string]string{"userAbstraction": `"default"`, "perpDexs": `{`}},
+		{name: "registry failure beside readable metadata", responses: map[string]string{"userAbstraction": `"default"`, "perpDexs": `{`, "spotMeta": `{"tokens":[{"name":"USDC","index":0}]}`, "allPerpMetas": `[{"universe":[{"name":"BTC"}],"collateralToken":0}]`}},
 		{name: "spot metadata failure", responses: map[string]string{"userAbstraction": `"default"`, "spotMeta": `{`}},
 		{name: "duplicate token index", responses: map[string]string{"userAbstraction": `"default"`, "spotMeta": `{"tokens":[{"name":"USDC","index":0},{"name":"HYPE","index":0}]}`}, err: errMalformedResponse},
 		{name: "metadata failure", responses: map[string]string{"userAbstraction": `"default"`, "spotMeta": `{"tokens":[{"name":"USDC","index":0}]}`, "allPerpMetas": `{`}},
@@ -2421,6 +2454,32 @@ func TestUpdateAccountBalances(t *testing.T) {
 				return
 			}
 			assert.ErrorIsf(t, err, tc.err, "UpdateAccountBalances should return a %s", tc.name)
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		a            asset.Item
+		mode         AccountAbstraction
+		spotDisabled bool
+	}{
+		{name: "unsaved spot balances", a: asset.Spot, mode: AccountAbstractionDefault},
+		{name: "unsaved shared balances with spot disabled", a: asset.PerpetualContract, mode: AccountAbstractionUnifiedAccount, spotDisabled: true},
+		{name: "unsaved DEX balances with spot disabled", a: asset.PerpetualContract, mode: AccountAbstractionDefault, spotDisabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newInfoServerExchange(t, map[string]string{
+				"userAbstraction":        `"` + string(tc.mode) + `"`,
+				"spotClearinghouseState": `{"balances":[]}`,
+				"spotMeta":               `{"tokens":[{"name":"USDC","index":0}]}`,
+				"allPerpMetas":           `[{"universe":[{"name":"BTC"}],"collateralToken":0}]`,
+				"clearinghouseState":     `{"withdrawable":"1"}`,
+			}, nil)
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, !tc.spotDisabled), "SetAssetEnabled must not error")
+			// Accounts cannot save for an exchange without credentials
+			ex.Accounts = accounts.MustNewAccounts(unconfigured)
+			_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+			assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "UpdateAccountBalances should return a failed save")
 		})
 	}
 	// Serial, so the cases run before the UpdateAccountBalances calls that follow
@@ -3184,15 +3243,43 @@ func respondWith(body string) func(map[string]any) string {
 	return func(map[string]any) string { return body }
 }
 
-// captureAction returns an exchange action handler that stores each action as JSON and answers it with the body
+// captureAction returns an exchange action handler that stores an action as JSON and answers it with the body; the test
+// clears the stored action before it sends another
 func captureAction(t *testing.T, captured *string, body string) func(map[string]any) string {
 	t.Helper()
 	return func(action map[string]any) string {
 		encoded, err := json.Marshal(action)
 		assert.NoError(t, err, "Encoding the action should not error")
+		assert.Empty(t, *captured, "The exchange should receive each action once")
 		*captured = string(encoded)
 		return body
 	}
+}
+
+// newCancelServerExchange returns an exchange with the BTC, xyz:XYZ100 and HYPE spot markets mapped that signs as the
+// mock signing account, and whose signed cancels are each added to sent and answered as successful
+func newCancelServerExchange(t *testing.T, sent *[]SignedActionRequest) *Exchange {
+	t.Helper()
+	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := `{"role":"user"}` // Answers the check of the signer, the only info request a cancel makes
+		if r.URL.Path == "/exchange" {
+			var signed SignedActionRequest
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&signed), "Decoding the exchange request should not error") {
+				return
+			}
+			*sent = append(*sent, signed)
+			action, _ := signed.Action.(map[string]any)
+			cancels, _ := action["cancels"].([]any)
+			response = statusesResponse("cancel", slices.Repeat([]string{`"success"`}, len(cancels))...)
+		}
+		_, err := w.Write([]byte(response))
+		assert.NoError(t, err, "Writing the response should not error")
+	}))
+	ex.Name = t.Name()
+	sharedtestvalues.SetTestCredentials(ex, signingCredentials())
+	ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping, testBuilderMapping})
+	ex.setPairMappings(asset.Spot, []pairMapping{testSpotMapping})
+	return ex
 }
 
 // listsMarket reports whether mappings hold a market under its pair, coin and asset ID, leaving out its leverage cap and
@@ -3446,10 +3533,19 @@ func TestSubmitOrder(t *testing.T) {
 	assert.Equal(t, exp, result, "SubmitOrder should return the resting trigger order")
 	stopEntry := *stopMarket
 	stopEntry.ReduceOnly = false
+	action = ""
 	result, err = trigger.SubmitOrder(t.Context(), &stopEntry)
 	require.NoError(t, err, "SubmitOrder must not error for a trigger order that may open a position")
 	assert.JSONEq(t, `{"type":"order","orders":[{"a":0,"b":false,"p":"80","s":"0.1","r":false,"t":{"trigger":{"isMarket":true,"triggerPx":"90","tpsl":"sl"}}}],"grouping":"na"}`, action, "SubmitOrder should send a trigger order that is not reduce-only")
 	assert.False(t, result.ReduceOnly, "SubmitOrder should return a trigger order that is not reduce-only")
+	timed := *stopMarket
+	timed.TimeInForce = order.GoodTillCancel
+	t.Run("a trigger order given a time in force", func(t *testing.T) {
+		t.Parallel()
+		submitted, err := newTradingServerExchange(t, nil, respondWith(statusesResponse("order", `{"resting":{"oid":9}}`))).SubmitOrder(t.Context(), &timed)
+		require.NoError(t, err, "SubmitOrder must not error for a trigger order given a time in force")
+		assert.Equal(t, order.UnknownTIF, submitted.TimeInForce, "SubmitOrder should return no time in force for a trigger order, which has none")
+	})
 
 	t.Run("stop direction the trigger follows", func(t *testing.T) {
 		t.Parallel()
@@ -3543,6 +3639,7 @@ func TestSubmitOrder(t *testing.T) {
 		TakeProfit: order.RiskManagement{Enabled: true, TriggerPriceType: order.MarkPrice, Price: 90000},
 		StopLoss:   order.RiskManagement{Enabled: true, TriggerPriceType: order.MarkPrice, Price: 80000, LimitPrice: 79000, OrderType: order.Limit},
 	}
+	action = ""
 	grouped := newTradingServerExchange(t, nil, captureAction(t, &action, statusesResponse("order", `{"resting":{"oid":10}}`, `"waitingForFill"`, `"waitingForFill"`)))
 	result, err = grouped.SubmitOrder(t.Context(), &bracket)
 	require.NoError(t, err, "SubmitOrder must not error for a bracket order")
@@ -3553,6 +3650,16 @@ func TestSubmitOrder(t *testing.T) {
 		action, "SubmitOrder should send the parent with its take-profit and stop-loss children")
 	assert.Equal(t, "10", result.OrderID, "SubmitOrder should return the parent's order ID")
 	assert.NoError(t, result.SubmissionError, "SubmitOrder should accept children that wait for their parent's fill")
+	t.Run("both children rejected", func(t *testing.T) {
+		t.Parallel()
+		submission := bracket
+		submitted, err := newTradingServerExchange(t, nil, respondWith(statusesResponse("order", `{"resting":{"oid":11}}`, `{"error":"bad TP"}`, `{"error":"bad SL"}`))).SubmitOrder(t.Context(), &submission)
+		require.NoError(t, err, "SubmitOrder must not error for an accepted parent")
+		assert.ErrorIs(t, submitted.SubmissionError, errGroupedOrderChildFailure, "SubmitOrder should return the rejected children as such")
+		for _, refusal := range []string{"child 1: bad TP", "child 2: bad SL"} {
+			assert.ErrorContains(t, submitted.SubmissionError, refusal, "SubmitOrder should report every rejected child")
+		}
+	})
 
 	// The cases pass the test's submissions to SubmitOrder by pointer, like the calls that follow, so they run in order
 	for _, tc := range []struct {
@@ -3563,10 +3670,13 @@ func TestSubmitOrder(t *testing.T) {
 		status     order.Status
 		remaining  float64
 		submission error
+		refusal    string
 		err        error
 	}{
 		{name: "partial GTC fill", submit: limit, statuses: []string{`{"filled":{"oid":7,"totalSz":"0.0004","avgPx":"85000"}}`}, status: order.PartiallyFilledCancelled, remaining: 0.0006},
-		{name: "rejected child", submit: &bracket, statuses: []string{`{"resting":{"oid":11}}`, `{"error":"bad TP"}`, `"waitingForFill"`}, status: order.New, remaining: 0.001, submission: errGroupedOrderChildFailure},
+		{name: "rejected take profit", submit: &bracket, statuses: []string{`{"resting":{"oid":11}}`, `{"error":"bad TP"}`, `"waitingForFill"`}, status: order.New, remaining: 0.001, submission: errGroupedOrderChildFailure, refusal: "child 1: bad TP"},
+		{name: "rejected stop loss", submit: &bracket, statuses: []string{`{"resting":{"oid":11}}`, `"waitingForFill"`, `{"error":"bad SL"}`}, status: order.New, remaining: 0.001, submission: errGroupedOrderChildFailure, refusal: "child 2: bad SL"},
+		{name: "filled bracket", submit: &bracket, statuses: []string{`{"filled":{"oid":11,"totalSz":"0.001","avgPx":"85000"}}`, `"waitingForTrigger"`, `"waitingForTrigger"`}, status: order.Filled},
 		{name: "partial ALO fill", submit: func() *order.Submit { s := *limit; s.TimeInForce = order.PostOnly; return &s }(), statuses: []string{`{"filled":{"oid":7,"totalSz":"0.0004","avgPx":"85000"}}`}, err: errActionStatusMalformed},
 		{name: "partial trigger fill", submit: stopMarket, statuses: []string{`{"filled":{"oid":9,"totalSz":"0.04","avgPx":"90"}}`}, err: errActionStatusMalformed},
 		{name: "rejected batch", submit: &bracket, statuses: []string{`{"error":"batch rejected"}`}, err: order.ErrUnableToPlaceOrder},
@@ -3586,6 +3696,9 @@ func TestSubmitOrder(t *testing.T) {
 			assert.Equalf(t, tc.status, submitted.Status, "SubmitOrder should return the status of a %s", tc.name)
 			assert.InDeltaf(t, tc.remaining, submitted.RemainingAmount, 1e-12, "SubmitOrder should return the remaining amount of a %s", tc.name)
 			assert.ErrorIsf(t, submitted.SubmissionError, tc.submission, "SubmitOrder should return the submission error of a %s", tc.name)
+			if tc.refusal != "" {
+				assert.ErrorContains(t, submitted.SubmissionError, tc.refusal, "SubmitOrder should report which child was rejected")
+			}
 		})
 	}
 	_, err = newTradingServerExchange(t, nil, respondWith(`{"status":"err","response":"Insufficient margin to place order."}`)).SubmitOrder(t.Context(), limit)
@@ -3684,6 +3797,7 @@ func TestModifyOrder(t *testing.T) {
 		{name: "invalid order ID", modify: &order.Modify{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: order.ErrOrderIDNotSet},
 		{name: "zero order ID", modify: &order.Modify{OrderID: "0", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: order.ErrOrderIDNotSet},
 		{name: "invalid client order ID", modify: &order.Modify{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: errClientOrderIDInvalid},
+		{name: "client order ID that reads as an order ID", modify: &order.Modify{ClientOrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: errClientOrderIDInvalid},
 		{name: "market order", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Type: order.Market}, err: order.ErrUnsupportedOrderType},
 		{name: "stop market order", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Type: order.StopMarket}, err: errModifyOrderTypeUnsupported},
 		{name: "immediate or cancel", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, TimeInForce: order.ImmediateOrCancel}, err: order.ErrUnsupportedTimeInForce},
@@ -3756,6 +3870,23 @@ func TestModifyOrder(t *testing.T) {
 	})
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": `{"status":"unknownOid"}`, "frontendOpenOrders": `[]`}, nil).ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract})
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report an unknown order")
+	for _, tc := range []struct {
+		name, status string
+		pair         currency.Pair
+		a            asset.Item
+		err          error
+	}{
+		{name: "an order of another pair", status: openOrderStatus, pair: testBuilderPair, a: asset.PerpetualContract, err: order.ErrOrderNotFound},
+		{name: "an order of another asset", status: openOrderStatus, pair: perpetualPair, a: asset.Spot, err: order.ErrOrderNotFound},
+		{name: "a cancelled order with size left", status: strings.Replace(openOrderStatus, `"status":"open"`, `"status":"canceled"`, 1), pair: perpetualPair, a: asset.PerpetualContract, err: errOrderNotModifiable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingServerExchange(t, map[string]string{"orderStatus": tc.status, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, nil)
+			_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: tc.pair, AssetType: tc.a})
+			assert.ErrorIsf(t, err, tc.err, "ModifyOrder should refuse %s", tc.name)
+		})
+	}
 	filledOrder := strings.Replace(strings.Replace(openOrderStatus, `"sz":"1"`, `"sz":"0"`, 1), `"status":"open"`, `"status":"filled"`, 1)
 	filled, requests := newCountingServerExchange(t, map[string]string{"orderStatus": filledOrder})
 	sharedtestvalues.SetTestCredentials(filled, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
@@ -3796,6 +3927,7 @@ func TestModifyOrder(t *testing.T) {
 		LastUpdated:     result.LastUpdated,
 	}
 	assert.Equal(t, exp, result, "ModifyOrder should return the resting replacement")
+	assert.WithinDuration(t, time.Now(), result.LastUpdated, time.Hour, "ModifyOrder should time the replacement")
 
 	for _, tc := range []struct {
 		name, original, remaining string
@@ -3877,6 +4009,7 @@ func TestModifyOrder(t *testing.T) {
 		})
 	}
 
+	action = ""
 	inherited := newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, captureAction(t, &action, statusesResponse("order", `{"resting":{"oid":8}}`)))
 	result, err = inherited.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: "0X00000000000000000000000000000001", Pair: perpetualPair, AssetType: asset.PerpetualContract})
 	require.NoError(t, err, "ModifyOrder must not error by client order ID")
@@ -3909,6 +4042,13 @@ func TestModifyOrder(t *testing.T) {
 			assert.InDeltaf(t, tc.remaining, modified.RemainingAmount, 1e-12, "ModifyOrder should derive the remaining amount of %s", tc.status)
 		})
 	}
+	t.Run("a replacement filled at once", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, respondWith(statusesResponse("order", `{"filled":{"oid":8,"totalSz":"1","avgPx":"100"}}`)))
+		modified, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract})
+		require.NoError(t, err, "ModifyOrder must not error for a replacement filled at once")
+		assert.Equal(t, "8", modified.OrderID, "ModifyOrder should return the order ID of a replacement filled at once")
+	})
 	// A rejected replacement can leave the order cancelled. The cases assign the test's err and run before the
 	// ModifyOrder calls that follow, so they run in order
 	for _, rejection := range []string{"Post only order would have immediately matched, bbo was 99.9@100.", "Cannot modify canceled or filled order"} {
@@ -3940,6 +4080,7 @@ func TestModifyOrder(t *testing.T) {
 	assert.ErrorIs(t, err, errActionResponse, "ModifyOrder should return a rejected action")
 
 	// The engine fills a price-only amendment's amount with the order's total, of which only what is left is replaced
+	action = ""
 	partlyFilled := newTradingServerExchange(t, map[string]string{"orderStatus": partlyFilledOrderStatus, "frontendOpenOrders": partlyFilledOpenOrders}, captureAction(t, &action, statusesResponse("order", `{"resting":{"oid":590283728885}}`)))
 	result, err = partlyFilled.ModifyOrder(t.Context(), &order.Modify{OrderID: "590283728884", Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 77549, Amount: 0.10316})
 	require.NoError(t, err, "ModifyOrder must not error for a partly filled order")
@@ -4029,6 +4170,8 @@ func TestCancelOrder(t *testing.T) {
 	}{
 		{name: "an order ID Hyperliquid does not know", cancel: order.Cancel{OrderID: "1", Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancel","cancels":[{"a":0,"o":1}]}`},
 		{name: "a client order ID Hyperliquid does not know", cancel: order.Cancel{ClientOrderID: unusedClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"` + unusedClientOrderID + `"}]}`},
+		{name: "a limit order's ID Hyperliquid does not know", cancel: order.Cancel{OrderID: "1", Type: order.Limit, Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancel","cancels":[{"a":0,"o":1}],"f":true}`},
+		{name: "a limit order's client order ID Hyperliquid does not know", cancel: order.Cancel{ClientOrderID: unusedClientOrderID, Type: order.Limit, Pair: perpetualPair, AssetType: asset.PerpetualContract}, action: `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"` + unusedClientOrderID + `"}],"f":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4044,8 +4187,39 @@ func TestCancelOrder(t *testing.T) {
 			require.ErrorIs(t, err, errActionResponse, "CancelOrder must return Hyperliquid's refusal")
 			assertRefusedFor(t, []string{err.Error()}, []string{unknownOrderRefusal}, "CancelOrder")
 			if mockTests {
-				assert.JSONEq(t, tc.action, action, "CancelOrder should send the identifier")
+				assert.JSONEq(t, tc.action, action, "CancelOrder should send the identifier, with the fast flag only for a limit order")
 			}
+		})
+	}
+
+	// The fields Hyperliquid gives a trigger order, and those it gives one that has triggered and rests on the book
+	const untriggered = `"isTrigger":true,"triggerPx":"90","triggerCondition":"Price below 90","tif":null`
+	const triggered = `"isTrigger":false,"triggerPx":"0.0","triggerCondition":"Triggered","tif":"Gtc"`
+	for _, tc := range []struct {
+		name, orderType, fields string
+		exp                     string
+	}{
+		{name: "a limit order", orderType: "Limit", fields: `"isTrigger":false,"triggerPx":"0.0","triggerCondition":"N/A","tif":"Gtc"`, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}],"f":true}`},
+		{name: "a stop market order", orderType: "Stop Market", fields: untriggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a stop limit order", orderType: "Stop Limit", fields: untriggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a take profit market order", orderType: "Take Profit Market", fields: untriggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a take profit limit order", orderType: "Take Profit Limit", fields: untriggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a trailing stop order", orderType: "Trailing Stop Market", fields: untriggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a triggered stop limit order", orderType: "Stop Limit", fields: triggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+		{name: "a triggered take profit limit order", orderType: "Take Profit Limit", fields: triggered, exp: `{"type":"cancel","cancels":[{"a":0,"o":7}]}`},
+	} {
+		t.Run(tc.name+" GetActiveOrders returned", func(t *testing.T) {
+			t.Parallel()
+			var action string
+			listed := `[{"coin":"BTC","side":"A","limitPx":"80","sz":"1","origSz":"1","oid":7,"cloid":"` + testClientOrderID + `","timestamp":1791275926947,"orderType":"` + tc.orderType + `",` + tc.fields + `}]`
+			ex := newTradingServerExchange(t, map[string]string{"frontendOpenOrders": listed}, captureAction(t, &action, statusesResponse("cancel", `"success"`)))
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Side: order.AnySide, Type: order.AnyType})
+			require.NoError(t, err, "GetActiveOrders must not error")
+			require.Len(t, orders, 1, "GetActiveOrders must return the order")
+			cancel, err := orders[0].DeriveCancel()
+			require.NoError(t, err, "DeriveCancel must not error")
+			require.NoError(t, ex.CancelOrder(t.Context(), cancel), "CancelOrder must not error")
+			assert.JSONEqf(t, tc.exp, action, "CancelOrder should cancel %s fast only when it cannot be a trigger order", tc.name)
 		})
 	}
 }
@@ -4160,6 +4334,20 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":0,"o":2}]}`, actions[0], "CancelBatchOrders should cancel the order IDs")
 		assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}]}`, actions[1], "CancelBatchOrders should cancel the client order IDs")
 	})
+	t.Run("limit orders beside a stop order", func(t *testing.T) {
+		t.Parallel()
+		var sent []SignedActionRequest
+		result, err := newCancelServerExchange(t, &sent).CancelBatchOrders(t.Context(), []order.Cancel{
+			{OrderID: "1", Type: order.Limit, Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{ClientOrderID: unusedClientOrderID, Type: order.Limit, Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			{ClientOrderID: secondUnusedClientOrderID, Type: order.StopMarket, Pair: perpetualPair, AssetType: asset.PerpetualContract},
+		})
+		require.NoError(t, err, "CancelBatchOrders must not error")
+		assert.Equal(t, map[string]string{"1": "success", unusedClientOrderID: "success", secondUnusedClientOrderID: "success"}, result.Status, "CancelBatchOrders should return each cancel's status")
+		require.Len(t, sent, 2, "CancelBatchOrders must send one cancel by order ID and one by client order ID")
+		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1}],"f":true}`, capturedAction(t, &sent[0]), "CancelBatchOrders should send an action of limit orders fast")
+		assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+unusedClientOrderID+`"},{"asset":0,"cloid":"`+secondUnusedClientOrderID+`"}]}`, capturedAction(t, &sent[1]), "CancelBatchOrders should not send an action holding a stop order fast")
+	})
 }
 
 func TestCancelOrderBatch(t *testing.T) {
@@ -4189,6 +4377,7 @@ func TestCancelOrderBatch(t *testing.T) {
 		{name: "unmapped pair", cancels: []order.Cancel{{OrderID: "1", Pair: currency.NewPair(currency.ETH, currency.USDC), AssetType: asset.PerpetualContract}}, err: errPairMappingNotFound},
 		{name: "invalid order ID", cancels: []order.Cancel{{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: order.ErrOrderIDNotSet},
 		{name: "zero order ID", cancels: []order.Cancel{{OrderID: "0", Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: order.ErrOrderIDNotSet},
+		{name: "order ID past 64 bits", cancels: []order.Cancel{{OrderID: "18446744073709551616", Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: order.ErrOrderIDNotSet},
 		{name: "invalid client order ID", cancels: []order.Cancel{{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: errClientOrderIDInvalid},
 		{name: "missing identifier", cancels: []order.Cancel{{Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: order.ErrOrderIDNotSet},
 		{name: "order ID beside an invalid client order ID", cancels: []order.Cancel{{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract}, {ClientOrderID: "0x" + strings.Repeat("z", 32), Pair: perpetualPair, AssetType: asset.PerpetualContract}}, err: errClientOrderIDInvalid},
@@ -4256,6 +4445,119 @@ func TestCancelOrderBatch(t *testing.T) {
 	}
 	_, err = newTradingServerExchange(t, nil, respondWith(statusesResponse("cancel"))).cancelOrderBatch(t.Context(), []order.Cancel{{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract}})
 	assert.ErrorIs(t, err, errActionStatusCount, "cancelOrderBatch should reject a response without a status")
+
+	for _, tc := range []struct {
+		name                             string
+		orderIDTypes, clientOrderIDTypes []order.Type
+		fastOrderIDs, fastClientOrderIDs bool
+		oneMarket                        bool // Puts every order on one market, where checking only its first would miss a later trigger order
+	}{
+		{name: "a limit order by order ID", orderIDTypes: []order.Type{order.Limit}, fastOrderIDs: true},
+		{name: "a market order by order ID", orderIDTypes: []order.Type{order.Market}, fastOrderIDs: true},
+		{name: "a limit order by client order ID", clientOrderIDTypes: []order.Type{order.Limit}, fastClientOrderIDs: true},
+		{name: "a market order by client order ID", clientOrderIDTypes: []order.Type{order.Market}, fastClientOrderIDs: true},
+		{name: "limit and market orders", orderIDTypes: []order.Type{order.Limit, order.Market, order.Limit}, clientOrderIDTypes: []order.Type{order.Market, order.Limit}, fastOrderIDs: true, fastClientOrderIDs: true},
+		{name: "a stop first by order ID", orderIDTypes: []order.Type{order.StopMarket, order.Limit, order.Limit}, clientOrderIDTypes: []order.Type{order.Limit, order.Market}, fastClientOrderIDs: true},
+		{name: "a stop between others by order ID", orderIDTypes: []order.Type{order.Limit, order.StopLimit, order.Market}, clientOrderIDTypes: []order.Type{order.Limit}, fastClientOrderIDs: true},
+		{name: "a stop last by order ID", orderIDTypes: []order.Type{order.Limit, order.Market, order.Stop}, clientOrderIDTypes: []order.Type{order.Limit}, fastClientOrderIDs: true},
+		{name: "a take profit first by client order ID", orderIDTypes: []order.Type{order.Limit}, clientOrderIDTypes: []order.Type{order.TakeProfit, order.Limit, order.Limit}, fastOrderIDs: true},
+		{name: "a take profit between others by client order ID", orderIDTypes: []order.Type{order.Market, order.Limit}, clientOrderIDTypes: []order.Type{order.Limit, order.TakeProfitMarket, order.Limit}, fastOrderIDs: true},
+		{name: "a take profit last by client order ID", orderIDTypes: []order.Type{order.Limit}, clientOrderIDTypes: []order.Type{order.Limit, order.Market, order.TakeProfitLimit}, fastOrderIDs: true},
+		{name: "a stop by each identifier", orderIDTypes: []order.Type{order.Limit, order.TrailingStop}, clientOrderIDTypes: []order.Type{order.StopMarket, order.Limit}},
+		{name: "an order without a type by order ID", orderIDTypes: []order.Type{order.Limit, order.UnknownType}, clientOrderIDTypes: []order.Type{order.Limit}, fastClientOrderIDs: true},
+		{name: "an order without a type by client order ID", orderIDTypes: []order.Type{order.Limit}, clientOrderIDTypes: []order.Type{order.UnknownType, order.Limit}, fastOrderIDs: true},
+		{name: "an order of any type by order ID", orderIDTypes: []order.Type{order.AnyType, order.Limit}, clientOrderIDTypes: []order.Type{order.Limit}, fastClientOrderIDs: true},
+		{name: "an order of any type by client order ID", orderIDTypes: []order.Type{order.Limit}, clientOrderIDTypes: []order.Type{order.Limit, order.AnyType}, fastOrderIDs: true},
+		{name: "orders without types", orderIDTypes: []order.Type{order.UnknownType}, clientOrderIDTypes: []order.Type{order.UnknownType}},
+		{name: "a stop after a limit order of its market by order ID", orderIDTypes: []order.Type{order.Limit, order.StopLimit}, clientOrderIDTypes: []order.Type{order.Limit, order.Market}, fastClientOrderIDs: true, oneMarket: true},
+		{name: "a take profit after a limit order of its market by client order ID", orderIDTypes: []order.Type{order.Limit, order.Market}, clientOrderIDTypes: []order.Type{order.Limit, order.TakeProfit}, fastOrderIDs: true, oneMarket: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			markets := []order.Cancel{{Pair: perpetualPair, AssetType: asset.PerpetualContract}, {Pair: spotPair, AssetType: asset.Spot}, {Pair: testBuilderPair, AssetType: asset.PerpetualContract}}
+			assetIDs := []uint64{0, 10107, 110000}
+			if tc.oneMarket {
+				markets, assetIDs = markets[:1], assetIDs[:1]
+			}
+			// The two kinds of cancel alternate, and each by order ID also names a client order ID, as DeriveCancel's can
+			var cancels []order.Cancel
+			var byOrderID []CancelRequest
+			var byClientOrderID []CancelByClientOrderIDRequest
+			for i := range max(len(tc.orderIDTypes), len(tc.clientOrderIDTypes)) {
+				if i < len(tc.orderIDTypes) {
+					cancel := markets[i%len(markets)]
+					cancel.OrderID, cancel.ClientOrderID, cancel.Type = strconv.Itoa(i+1), unusedClientOrderID, tc.orderIDTypes[i]
+					cancels = append(cancels, cancel)
+					byOrderID = append(byOrderID, CancelRequest{Asset: assetIDs[i%len(markets)], OrderID: uint64(i + 1)})
+				}
+				if i < len(tc.clientOrderIDTypes) {
+					cancel := markets[(i+1)%len(markets)]
+					cancel.ClientOrderID, cancel.Type = fmt.Sprintf("0x%032x", i+1), tc.clientOrderIDTypes[i]
+					cancels = append(cancels, cancel)
+					byClientOrderID = append(byClientOrderID, CancelByClientOrderIDRequest{Asset: assetIDs[(i+1)%len(markets)], ClientOrderID: cancel.ClientOrderID})
+				}
+			}
+			var exp []any
+			if len(byOrderID) != 0 {
+				exp = append(exp, CancelAction{Type: "cancel", Cancels: byOrderID, Fast: tc.fastOrderIDs})
+			}
+			if len(byClientOrderID) != 0 {
+				exp = append(exp, CancelByClientOrderIDAction{Type: "cancelByCloid", Cancels: byClientOrderID, Fast: tc.fastClientOrderIDs})
+			}
+
+			// Neither a side nor a time in force says whether an order is a trigger order
+			for name, details := range map[string]order.Cancel{"no side or time in force": {}, "a side and a time in force": {Side: order.Sell, TimeInForce: order.GoodTillCancel}} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					batch := slices.Clone(cancels)
+					for i := range batch {
+						batch[i].Side, batch[i].TimeInForce = details.Side, details.TimeInForce
+					}
+					var sent []SignedActionRequest
+					_, err := newCancelServerExchange(t, &sent).cancelOrderBatch(t.Context(), batch)
+					require.NoError(t, err, "cancelOrderBatch must not error")
+					require.Len(t, sent, len(exp), "cancelOrderBatch must send one action for each kind of identifier")
+					for i, action := range exp {
+						encoded, err := json.Marshal(action)
+						require.NoError(t, err, "Marshal must not error")
+						assert.JSONEq(t, string(encoded), capturedAction(t, &sent[i]), "cancelOrderBatch should send an action fast only when no order in it can be a trigger order")
+						signature, err := signL1Action(testPrivateKey, action, "", sent[i].Nonce, nil, true)
+						require.NoError(t, err, "signL1Action must not error")
+						assert.Equal(t, SignedActionRequest{Nonce: sent[i].Nonce, Signature: signature}, sent[i], "cancelOrderBatch should send the action's signature, with no vault or expiry")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCanCancelFast(t *testing.T) {
+	t.Parallel()
+	for orderType, exp := range map[string]bool{
+		"Limit": true, "Market": true,
+		"Stop Market": false, "Stop Limit": false, "Take Profit Market": false, "Take Profit Limit": false, "Trailing Stop Market": false,
+	} {
+		t.Run("Hyperliquid's "+orderType, func(t *testing.T) {
+			t.Parallel()
+			parsed, err := parseOrderType(orderType)
+			require.NoError(t, err, "parseOrderType must not error")
+			assert.Equalf(t, exp, canCancelFast(parsed), "canCancelFast should report whether a %s order is never a trigger order", orderType)
+		})
+	}
+
+	others := []order.Type{order.UnknownType, order.Bracket, order.Limit | order.Market}
+	for flag := order.Type(1); flag != 0; flag <<= 1 {
+		if flag != order.Limit && flag != order.Market {
+			// Types combine, as StopLimit and StopMarket do, so each is tried beside Limit and Market too
+			others = append(others, flag, flag|order.Limit, flag|order.Market)
+		}
+	}
+	for _, orderType := range others {
+		t.Run(fmt.Sprintf("type %d %s", uint64(orderType), orderType), func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, canCancelFast(orderType), "canCancelFast should refuse a type a trigger order may have")
+		})
+	}
 }
 
 func TestRecordCancelStatuses(t *testing.T) {
@@ -4283,6 +4585,7 @@ func TestCancelAllOrders(t *testing.T) {
 	require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "CancelAllOrders must require credentials")
 
 	successes := func(action map[string]any) string {
+		assert.NotContains(t, action, "f", "CancelAllOrders should send no fast cancel, as openOrders lists trigger orders without a type")
 		cancels, _ := action["cancels"].([]any)
 		return statusesResponse("cancel", slices.Repeat([]string{`"success"`}, len(cancels))...)
 	}
@@ -4414,6 +4717,15 @@ func TestCancelAllOrders(t *testing.T) {
 			})
 		}
 	})
+	t.Run("an order listed after ones it leaves", func(t *testing.T) {
+		t.Parallel()
+		var action string
+		listed := `[{"coin":"#90700","oid":1},{"coin":"MISSING","oid":2},{"coin":"@107","oid":3},{"coin":"BTC","oid":4}]`
+		cancelled, err := newTradingServerExchange(t, map[string]string{"openOrders": listed}, captureAction(t, &action, statusesResponse("cancel", `"success"`))).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
+		assert.ErrorIs(t, err, errPairMappingNotFound, "CancelAllOrders should report an order without a market")
+		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"4": "success"}}, cancelled, "CancelAllOrders should cancel an order listed after ones it leaves")
+		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":4}]}`, action, "CancelAllOrders should send only the orders it cancels")
+	})
 	unknownSide := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"X","oid":1},{"coin":"BTC","side":"B","oid":2}]`}, successes)
 	result, err = unknownSide.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: order.Buy})
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "CancelAllOrders should report an order whose side it cannot read")
@@ -4431,6 +4743,18 @@ func TestCancelAllOrders(t *testing.T) {
 	result, err = chunked.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
 	require.NoError(t, err, "CancelAllOrders must not error beyond one action's batch")
 	assert.Len(t, result.Status, maximumActionBatchSize+1, "CancelAllOrders should cancel every order across batches")
+	t.Run("a batch after a refused one", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{"openOrders": `[` + strings.Join(orders, ",") + `]`}, func(action map[string]any) string {
+			if cancels, _ := action["cancels"].([]any); len(cancels) == maximumActionBatchSize {
+				return rejectedActionResponse
+			}
+			return successes(action)
+		})
+		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
+		assert.ErrorIs(t, err, errActionResponse, "CancelAllOrders should report a refused batch")
+		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{strconv.Itoa(len(orders)): "success"}}, cancelled, "CancelAllOrders should send the batches after a refused one")
+	})
 	// Serial, so the cases run before the CancelAllOrders calls that follow
 	for _, a := range []asset.Item{asset.Spot, asset.PerpetualContract} {
 		t.Run(a.String()+" open orders failure", func(t *testing.T) {
@@ -4617,6 +4941,13 @@ func TestGetOrderInfo(t *testing.T) {
 	rejected, err := newTradingServerExchange(t, map[string]string{"orderStatus": strings.Replace(openOrderStatus, `"status":"open"`, `"status":"rejected"`, 1)}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
 	require.NoError(t, err, "GetOrderInfo must not read the open orders for a rejected order")
 	assert.Equal(t, order.Rejected, rejected.Status, "GetOrderInfo should return a rejected order's record")
+	t.Run("an open order with nothing filled", func(t *testing.T) {
+		t.Parallel()
+		record := strings.Replace(openOrderStatus, `"sz":"1"`, `"sz":"2"`, 1)
+		unfilled, err := newTradingServerExchange(t, map[string]string{"orderStatus": record, "frontendOpenOrders": listedOpenOrder(record)}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
+		require.NoError(t, err, "GetOrderInfo must not error for an open order with nothing filled")
+		assert.Equal(t, order.Open, unfilled.Status, "GetOrderInfo should return an order with nothing filled as open")
+	})
 	// One size unit filled of a BTC order still makes it partly filled
 	unitRecord := strings.NewReplacer(`"sz":"1"`, `"sz":"0.01"`, `"origSz":"2"`, `"origSz":"0.01"`).Replace(openOrderStatus)
 	unitFilled, err := newTradingServerExchange(t, map[string]string{"orderStatus": unitRecord, "frontendOpenOrders": listedOpenOrder(strings.Replace(unitRecord, `"sz":"0.01"`, `"sz":"0.00999"`, 1))}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
@@ -4869,6 +5200,7 @@ func TestFindOpenOrder(t *testing.T) {
 		{name: "order ID of another pair", identifier: &OrderStatusRequest{OrderID: 7}, pair: spotPair, err: order.ErrOrderNotFound},
 		{name: "order ID of the reversed pair", identifier: &OrderStatusRequest{OrderID: 7}, pair: perpetualPair.Swap(), err: order.ErrOrderNotFound},
 		{name: "unlisted order ID", identifier: &OrderStatusRequest{OrderID: 9}, err: order.ErrOrderNotFound},
+		{name: "unlisted client order ID", identifier: &OrderStatusRequest{ClientOrderID: testClientOrderID}, err: order.ErrOrderNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := ex.findOpenOrder(t.Context(), tc.identifier, tc.pair, tc.a)
@@ -5061,6 +5393,22 @@ func TestGetActiveOrders(t *testing.T) {
 	assert.ErrorIs(t, err, errPositionSizesUnread, "GetActiveOrders should report a positions failure as such")
 	require.Len(t, orders, 1, "GetActiveOrders must still return a position TP/SL order whose position cannot be read")
 	assert.Zero(t, orders[0].Amount, "GetActiveOrders should leave a position TP/SL order unsized when its position cannot be read")
+	for unread, first := range map[string]map[string]string{
+		"open orders":           {"frontendOpenOrders:": `{`},
+		"orders past the limit": {"frontendOpenOrders:": `[` + strings.Join(frontendOrders, ",") + `]`, "openOrders:": `{`},
+		"positions":             {"frontendOpenOrders:": `[` + positionOrder + `]`},
+	} {
+		t.Run("a DEX past the limit after one whose "+unread+" cannot be read", func(t *testing.T) {
+			t.Parallel()
+			responses := maps.Clone(first)
+			responses["frontendOpenOrders:xyz"] = `[` + strings.ReplaceAll(strings.Join(frontendOrders, ","), "BTC", testBuilderMapping.coin) + `]`
+			responses["openOrders:xyz"] = `[` + outcomeOrders + `,` + basicOrders[maximumFrontendOpenOrders+1] + `,` + strings.Replace(basicOrders[maximumFrontendOpenOrders], "BTC", testBuilderMapping.coin, 1) + `]`
+			active, err := newTradingServerExchange(t, responses, nil).GetActiveOrders(t.Context(), perpetualRequest)
+			assert.ErrorIs(t, err, errPairMappingNotFound, "GetActiveOrders should report an order past the limit without a market")
+			require.NotEmpty(t, active, "GetActiveOrders must return the later DEX's orders")
+			assert.Equal(t, "101", active[len(active)-1].OrderID, "GetActiveOrders should return the later DEX's last order past the limit")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err = e.GetActiveOrders(t.Context(), perpetualRequest)
@@ -5452,6 +5800,7 @@ func TestAddOrderExecution(t *testing.T) {
 		{name: "fills unread", detail: filled, sourceStatus: "filled", amount: 0.5, executed: 0.5, status: order.Filled, err: request.ErrBadStatus},
 		{name: "a reduce-only order cut to its fills", detail: cut, sourceStatus: "filled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.25, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.Filled},
 		{name: "a cancelled reduce-only order cut to its fills", detail: cutCancelled, sourceStatus: "canceled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.375, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.PartiallyFilledCancelled},
+		{name: "a cut reduce-only order that ended filled with a rest", detail: cutCancelled, sourceStatus: "filled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.375, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.PartiallyFilledCancelled},
 		{name: "a cancelled reduce-only order that executed nothing", detail: cutCancelled, sourceStatus: "canceled", fills: `[]`, earlier: `[` + other + `]`, amount: 0.5, status: order.Cancelled},
 		{name: "a cut reduce-only order whose earlier fills were dropped", detail: cut, sourceStatus: "filled", fills: `[` + first + `]`, earlier: `[]`, amount: 0.5, executed: 0.5, status: order.Filled},
 		{name: "a cut reduce-only order whose earlier fills are unread", detail: cut, sourceStatus: "filled", fills: `[` + first + `]`, amount: 0.5, executed: 0.5, status: order.Filled, err: request.ErrBadStatus},
@@ -5737,6 +6086,11 @@ func TestLatestOrderStatuses(t *testing.T) {
 			assert.Equal(t, []HistoricalOrderResponse{triggerChange("filled", triggeredAt, placed, 5.3257)}, latestOrderStatuses(changes), "latestOrderStatuses should keep the final change with the trigger price and placement time of the earlier ones")
 		})
 	}
+	t.Run("trailing stop whose trigger price moved", func(t *testing.T) {
+		t.Parallel()
+		moved := triggerChange("triggered", triggeredAt, placed, 5.4)
+		assert.Equal(t, []HistoricalOrderResponse{triggerChange("filled", triggeredAt, placed, 5.4)}, latestOrderStatuses([]HistoricalOrderResponse{filled, moved, opened}), "latestOrderStatuses should keep the latest trigger price")
+	})
 }
 
 func TestOrderStatusRank(t *testing.T) {
@@ -5790,6 +6144,7 @@ func TestActiveOrderDEXes(t *testing.T) {
 	}{
 		{name: "spot", filter: &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotPair}}, exp: []string{""}},
 		{name: "pairs of two DEXs", filter: &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{testBuilderPair, perpetualPair, testBuilderPair}}, exp: []string{"xyz", ""}},
+		{name: "a builder DEX's pair after the first DEX's", filter: &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair, testBuilderPair}}, exp: []string{"", "xyz"}},
 		{name: "no pairs", filter: &order.MultiOrderRequest{AssetType: asset.PerpetualContract}, exp: []string{"", "xyz", "flx"}, registry: 1},
 		{name: "an uncached pair", filter: &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair, currency.NewPair(currency.SOL, currency.USDC)}}, exp: []string{"", "xyz", "flx"}, registry: 1},
 	} {
@@ -6222,6 +6577,7 @@ func TestSetLeverage(t *testing.T) {
 		{name: "builder DEX market", pair: testBuilderPair, marginType: margin.Multi, amount: 30, exp: `{"type":"updateLeverage","asset":110000,"isCross":true,"leverage":30}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			action = ""
 			require.NoErrorf(t, ex.SetLeverage(t.Context(), asset.PerpetualContract, tc.pair, tc.marginType, tc.amount, order.UnknownSide), "SetLeverage must not error for %s %s", tc.pair, tc.marginType)
 			assert.JSONEqf(t, tc.exp, action, "SetLeverage should send the leverage of %s %s", tc.pair, tc.marginType)
 		})
@@ -6270,6 +6626,7 @@ func TestGetLeverage(t *testing.T) {
 		{name: "cross leverage as cross", leverage: `{"type":"cross","value":20}`, marginType: margin.Multi, exp: 20},
 		{name: "cross leverage as isolated", leverage: `{"type":"cross","value":20}`, marginType: margin.Isolated, err: margin.ErrMarginTypeUnsupported},
 		{name: "isolated leverage as isolated", leverage: `{"type":"isolated","value":5,"rawUsd":"-95.06"}`, marginType: margin.Isolated, exp: 5},
+		{name: "isolated leverage without a margin type", leverage: `{"type":"isolated","value":5,"rawUsd":"-95.06"}`, marginType: margin.Unset, exp: 5},
 		{name: "isolated leverage as cross", leverage: `{"type":"isolated","value":5,"rawUsd":"-95.06"}`, marginType: margin.Multi, err: margin.ErrMarginTypeUnsupported},
 		{name: "portfolio margin", leverage: `{"type":"portfolio","value":5}`, marginType: margin.Unset, err: margin.ErrMarginTypeUnsupported},
 		{name: "zero leverage", leverage: `{"type":"cross","value":0}`, marginType: margin.Unset, err: errInvalidLeverage},
@@ -6654,8 +7011,16 @@ func TestBuildOrderRequest(t *testing.T) {
 			exp: OrderRequest{Price: 88.9, Size: 0.1, ReduceOnly: true, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 90, TakeProfitStopLoss: TriggerStopLoss}, ClientOrderID: testClientOrderID},
 		},
 		{
+			name: "stop market buy between ticks", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.StopMarket, side: order.Buy, amount: 0.1, triggerPrice: 110, slippage: 0.0123,
+			exp: OrderRequest{IsBuy: true, Price: 111.3, Size: 0.1, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 110, TakeProfitStopLoss: TriggerStopLoss}, ClientOrderID: testClientOrderID},
+		},
+		{
 			name: "stop market that may open a position", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.StopMarket, side: order.Buy, amount: 0.1, triggerPrice: 110, slippage: 0.1,
 			exp: OrderRequest{IsBuy: true, Price: 121, Size: 0.1, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 110, TakeProfitStopLoss: TriggerStopLoss}, ClientOrderID: testClientOrderID},
+		},
+		{
+			name: "stop market with a price bound", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.StopMarket, side: order.Buy, amount: 0.1, price: 120, triggerPrice: 110,
+			exp: OrderRequest{IsBuy: true, Price: 120, Size: 0.1, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 110, TakeProfitStopLoss: TriggerStopLoss}, ClientOrderID: testClientOrderID},
 		},
 		{
 			name: "take profit limit", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.TakeProfit, side: order.Buy, amount: 0.1, price: 111, triggerPrice: 110, reduceOnly: true,
@@ -6958,6 +7323,12 @@ func TestRiskManagementChildren(t *testing.T) {
 	require.NoError(t, err, "riskManagementChildren must not error with a slippage tolerance")
 	exp = []riskManagementChild{{settings: takeProfit, takeProfit: true, orderType: order.TakeProfitMarket, slippage: 0.05}}
 	assert.Equal(t, exp, children, "riskManagementChildren should bound a market child by the submission's slippage tolerance")
+	t.Run("a stop loss alone", func(t *testing.T) {
+		t.Parallel()
+		children, err := riskManagementChildren(&order.Submit{Type: order.Limit, Side: order.Buy, Pair: perpetualPair, AssetType: asset.PerpetualContract, Amount: 0.1, Price: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: stopLoss}})
+		require.NoError(t, err, "riskManagementChildren must not error for a stop loss without a take profit")
+		assert.Equal(t, []riskManagementChild{{settings: stopLoss, orderType: order.StopLimit}}, children, "riskManagementChildren should return a stop loss without a take profit")
+	})
 
 	for _, tc := range []struct {
 		name   string
@@ -7260,16 +7631,35 @@ func TestParseSide(t *testing.T) {
 func TestParseOrderStatus(t *testing.T) {
 	t.Parallel()
 	for status, exp := range map[string]order.Status{
-		"open":                    order.Open,
-		"filled":                  order.Filled,
-		"triggered":               order.Open,
-		"canceled":                order.Cancelled,
-		"scheduledCancel":         order.Cancelled,
-		"marginCanceled":          order.Cancelled,
-		"liquidatedCanceled":      order.Cancelled,
-		"rejected":                order.Rejected,
-		"perpMarginRejected":      order.Rejected,
-		"perpMaxPositionRejected": order.Rejected,
+		"open":                           order.Open,
+		"filled":                         order.Filled,
+		"triggered":                      order.Open,
+		"canceled":                       order.Cancelled,
+		"scheduledCancel":                order.Cancelled,
+		"marginCanceled":                 order.Cancelled,
+		"vaultWithdrawalCanceled":        order.Cancelled,
+		"openInterestCapCanceled":        order.Cancelled,
+		"selfTradeCanceled":              order.Cancelled,
+		"reduceOnlyCanceled":             order.Cancelled,
+		"siblingFilledCanceled":          order.Cancelled,
+		"delistedCanceled":               order.Cancelled,
+		"liquidatedCanceled":             order.Cancelled,
+		"rejected":                       order.Rejected,
+		"tickRejected":                   order.Rejected,
+		"minTradeNtlRejected":            order.Rejected,
+		"perpMarginRejected":             order.Rejected,
+		"reduceOnlyRejected":             order.Rejected,
+		"badAloPxRejected":               order.Rejected,
+		"iocCancelRejected":              order.Rejected,
+		"badTriggerPxRejected":           order.Rejected,
+		"marketOrderNoLiquidityRejected": order.Rejected,
+		"positionIncreaseAtOpenInterestCapRejected": order.Rejected,
+		"positionFlipAtOpenInterestCapRejected":     order.Rejected,
+		"tooAggressiveAtOpenInterestCapRejected":    order.Rejected,
+		"openInterestIncreaseRejected":              order.Rejected,
+		"insufficientSpotBalanceRejected":           order.Rejected,
+		"oracleRejected":                            order.Rejected,
+		"perpMaxPositionRejected":                   order.Rejected,
 	} {
 		t.Run(subtestName(status), func(t *testing.T) {
 			t.Parallel()
