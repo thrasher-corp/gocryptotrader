@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -818,6 +820,247 @@ func TestFlushChannels(t *testing.T) {
 		return currySimpleUnsubConn(w)(ctx, c, s)
 	}
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
+
+	errLaterGeneration := errors.New("later generation failed")
+	for _, tc := range []struct {
+		name                 string
+		holdsConnection      bool
+		generationError      error
+		connector            func(context.Context, Connection) error
+		failsLogin           bool
+		subscriber           func(context.Context, Connection, subscription.List) error
+		cancelsFlush         bool
+		laterGenerationError error
+		wantErrs             []error
+		flushesLaterSetups   bool
+	}{
+		{
+			name:               "subscription error carries on to later setups",
+			holdsConnection:    true,
+			subscriber:         func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+			wantErrs:           []error{errDastardlyReason},
+			flushesLaterSetups: true,
+		},
+		{
+			name:               "failed login carries on to later setups",
+			generationError:    ErrSubscriptionPartial,
+			failsLogin:         true,
+			wantErrs:           []error{ErrSubscriptionPartial, errDastardlyReason, errFailedToAuthenticate},
+			flushesLaterSetups: true,
+		},
+		{
+			name:            "fatal connection error stops later setups",
+			generationError: ErrSubscriptionPartial,
+			connector:       func(context.Context, Connection) error { return errDastardlyReason },
+			wantErrs:        []error{ErrSubscriptionPartial, errDastardlyReason, common.ErrFatal},
+		},
+		{
+			name:                 "failed generation keeps earlier errors",
+			generationError:      ErrSubscriptionPartial,
+			failsLogin:           true,
+			laterGenerationError: errLaterGeneration,
+			wantErrs:             []error{ErrSubscriptionPartial, errDastardlyReason, errFailedToAuthenticate, errLaterGeneration},
+		},
+		{
+			name:            "cancelled flush stops later setups after a failed subscription",
+			holdsConnection: true,
+			generationError: ErrSubscriptionPartial,
+			subscriber:      func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+			cancelsFlush:    true,
+			wantErrs:        []error{ErrSubscriptionPartial, errDastardlyReason, context.Canceled},
+		},
+		{
+			name:            "cancelled flush stops later setups after a successful subscription",
+			holdsConnection: true,
+			cancelsFlush:    true,
+			wantErrs:        []error{context.Canceled},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			m := NewManager()
+			m.setEnabled(true)
+			m.setState(connectedState)
+			m.useMultiConnectionManagement = true
+			m.features.Subscribe = true
+			m.features.Unsubscribe = true
+			m.SetCanUseAuthenticatedEndpoints(true)
+
+			failingSub := &subscription.Subscription{Channel: "failing"}
+			healthySub := &subscription.Subscription{Channel: "healthy"}
+
+			failingWS := &websocket{
+				setup: &ConnectionSetup{
+					URL: "wss://failing.example/ws",
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{failingSub}, tc.generationError
+					},
+					Connector:  tc.connector,
+					Subscriber: tc.subscriber,
+				},
+				subscriptions: subscription.NewStore(),
+			}
+			wsURL, dialer, openConnections := newConnectionCountingServer(t)
+			if tc.failsLogin {
+				failingWS.setup.URL = wsURL
+				failingWS.setup.Handler = func(context.Context, Connection, []byte) error { return nil }
+				failingWS.setup.Connector = func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
+				failingWS.setup.Authenticate = func(context.Context, Connection) error { return errDastardlyReason }
+			}
+			if tc.cancelsFlush {
+				failingWS.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+					cancel()
+					if tc.subscriber != nil {
+						return tc.subscriber(ctx, conn, subs)
+					}
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				}
+			}
+			healthyWS := &websocket{
+				setup: &ConnectionSetup{
+					URL: "wss://healthy.example/ws",
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{healthySub}, tc.laterGenerationError
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(conn, subs...)
+					},
+				},
+				subscriptions: subscription.NewStore(),
+			}
+			m.connectionManager = []*websocket{failingWS, healthyWS}
+
+			if tc.holdsConnection {
+				m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, failingWS)
+			}
+			healthyConn := &fakeConnection{subscriptions: subscription.NewStore()}
+			m.trackConnection(healthyConn, healthyWS)
+
+			err := m.FlushChannels(ctx)
+			var readersDone atomic.Bool
+			go func() {
+				m.Wg.Wait()
+				readersDone.Store(true)
+			}()
+			require.Eventually(t, func() bool {
+				return openConnections.Load() == 0 && readersDone.Load()
+			}, 5*time.Second, 10*time.Millisecond, "FlushChannels must close a failed login's connection and stop its reader")
+			if tc.flushesLaterSetups {
+				require.NotNil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels must continue through healthy setups after a failure")
+				require.NotNil(t, healthyConn.Subscriptions().Get(healthySub), "healthy connection must record the subscribed channel")
+			} else {
+				assert.Nil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels should not flush later setups")
+			}
+			for _, want := range tc.wantErrs {
+				assert.ErrorIsf(t, err, want, "FlushChannels should return an error wrapping %v", want)
+			}
+		})
+	}
+
+	t.Run("reports a lost setup restored when a flush connects it", func(t *testing.T) {
+		t.Parallel()
+		// The error rows fail the flush after it has reconnected "dropped", so its report must still go out
+		for _, tc := range []struct {
+			name          string
+			otherGenErr   error // Returned by the later setup's generator during the flush
+			droppedGenErr error // Returned with the reconnected setup's subscriptions during the flush
+			droppedSubErr error // Returned by the reconnected setup's subscriber during the flush
+			errIs         error
+		}{
+			{name: "clean flush"},
+			{name: "a later setup's partial generation error", otherGenErr: ErrSubscriptionPartial, errIs: ErrSubscriptionPartial},
+			{name: "a later setup's fatal generation error", otherGenErr: errDastardlyReason, errIs: errDastardlyReason},
+			{name: "the reconnected setup's own partial generation error", droppedGenErr: ErrSubscriptionPartial, errIs: ErrSubscriptionPartial},
+			{name: "the reconnected setup's subscriber error", droppedSubErr: errDastardlyReason, errIs: errDastardlyReason},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+					}))
+					wsURL := "ws" + mock.URL[len("http"):] + "/ws"
+					ws := NewManager()
+					t.Cleanup(func() { cleanupManagerMonitors(t, ws) })
+					setup := newDefaultSetup()
+					setup.UseMultiConnectionManagement = true
+					setup.ExchangeConfig.ConnectionMonitorDelay = time.Second
+					require.NoError(t, ws.Setup(setup), "Setup must not error")
+					ws.trafficTimeout = time.Hour
+					var dropped, flushing atomic.Bool
+					for _, filter := range []string{"kept", "dropped", "other"} {
+						require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
+							URL:           wsURL,
+							MessageFilter: filter,
+							Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+							GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+								if filter == "dropped" && dropped.Load() {
+									return nil, nil
+								}
+								if flushing.Load() {
+									switch filter {
+									case "other":
+										return subscription.List{{Channel: filter}}, tc.otherGenErr
+									case "dropped":
+										return subscription.List{{Channel: filter}}, tc.droppedGenErr
+									}
+								}
+								return subscription.List{{Channel: filter}}, nil
+							},
+							Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+								if filter == "dropped" && flushing.Load() && tc.droppedSubErr != nil {
+									return tc.droppedSubErr
+								}
+								return ws.AddSuccessfulSubscriptions(conn, subs...)
+							},
+							Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+								return ws.RemoveSubscriptions(conn, subs...)
+							},
+							Handler: func(context.Context, Connection, []byte) error { return nil },
+						}), "SetupNewConnection must not error")
+					}
+					reports := func() (lost, restored []any) {
+						synctest.Wait()
+						for len(ws.DataHandler.C) != 0 {
+							switch report := (<-ws.DataHandler.C).Data.(type) {
+							case ConnectionLost:
+								lost = append(lost, report.MessageFilter)
+							case ConnectionRestored:
+								restored = append(restored, report.MessageFilter)
+							}
+						}
+						return lost, restored
+					}
+
+					require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
+					dropped.Store(true) // Its next connect generates no subscriptions, so the reconnect leaves it without a connection
+					ws.ReadMessageErrors <- fmt.Errorf("%w: first fault", errConnectionFault)
+					lost, restored := reports()
+					require.ElementsMatch(t, []any{"kept", "dropped", "other"}, lost, "every setup must be reported lost")
+					require.ElementsMatch(t, []any{"kept", "other"}, restored, "only the setups holding a connection must be reported restored")
+
+					time.Sleep(10 * time.Second)
+					dropped.Store(false)
+					flushing.Store(true)
+					require.ErrorIs(t, ws.FlushChannels(t.Context()), tc.errIs, "FlushChannels must return the expected error")
+					flushing.Store(false)
+					require.Len(t, ws.DataHandler.C, 1, "one restore must be queued straight after the flush")
+					up := requireConnectionReport[ConnectionRestored](t, ws)
+					assert.Equal(t, "dropped", up.MessageFilter, "the flush should report the setup it reconnected")
+					assert.Equal(t, 10*time.Second, up.Downtime, "the restore should count the time the setup was down")
+
+					ws.ReadMessageErrors <- fmt.Errorf("%w: second fault", errConnectionFault)
+					lost, restored = reports()
+					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, lost, "every setup should be reported lost again")
+					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, restored, "every setup should be reported restored again")
+				})
+			})
+		}
+	})
 }
 
 // fakeConnection is a minimal Connection implementation used in cleanup tests.

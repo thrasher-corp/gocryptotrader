@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -210,6 +211,51 @@ func MockHTTPInstance(e exchange.IBotExchange, optionalPathPostfix ...string) er
 	return nil
 }
 
+var errRecordingRequestRefused = errors.New("request refused while recording")
+
+// refusingTransport refuses every request, so that one sent while recording never reaches the recorder, and keeps each
+// request's method and escaped path
+type refusingTransport struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, req.Method+" "+req.URL.EscapedPath())
+	r.mu.Unlock()
+	if req.Body == nil {
+		return nil, errRecordingRequestRefused
+	}
+	// A RoundTripper closes the request body, even when it refuses the request
+	return nil, errors.Join(errRecordingRequestRefused, req.Body.Close())
+}
+
+// RequestsWhileRecording runs tests as subtests of t with HTTPRecording set on e, as the mock README's recording lines
+// set it, and returns the requests they send through e as "METHOD /path", in the order sent. Each one is refused before
+// it leaves, so nothing is sent or recorded. It changes e, so no other test, and no other call of it, may use e until t
+// ends; then HTTPRecording is cleared and MockHTTPInstance reinstalls e's mock HTTP client with optionalPathPostfix
+func RequestsWhileRecording(t *testing.T, e exchange.IBotExchange, tests map[string]func(*testing.T), optionalPathPostfix ...string) []string {
+	t.Helper()
+	b := e.GetBase()
+	refuse := new(refusingTransport)
+	require.NoError(t, b.SetHTTPClient(&http.Client{Transport: refuse}), "SetHTTPClient must not error")
+	b.HTTPRecording = true
+	t.Cleanup(func() {
+		b.HTTPRecording = false
+		assert.NoError(t, MockHTTPInstance(e, optionalPathPostfix...), "MockHTTPInstance should reinstall the mock HTTP client")
+	})
+	// Not parallel, as the requests are read once every test, parallel ones included, has finished
+	t.Run("while recording", func(t *testing.T) {
+		for _, name := range slices.Sorted(maps.Keys(tests)) {
+			t.Run(name, tests[name])
+		}
+	})
+	refuse.mu.Lock()
+	defer refuse.mu.Unlock()
+	return slices.Clone(refuse.sent)
+}
+
 // MockWebsocketInstance creates a new Exchange instance with a mock websocket instance and HTTP server
 // It accepts an exchange package type argument and a http.HandlerFunc
 // See CurryWsMockUpgrader for a convenient way to curry t and a ws mock function
@@ -223,7 +269,14 @@ func MockWebsocketInstance[T any, PT interface {
 	tb.Helper()
 
 	e := PT(new(T))
-	require.NoError(tb, Setup(e, verbose...), "Test exchange Setup must not error")
+	err := SetupWithConfig(e, func(exchConf *config.Exchange) {
+		// Some exchanges' test configs leave the websocket disabled, which would stop the mock from connecting
+		exchConf.Features.Enabled.Websocket = true
+		if len(verbose) > 0 {
+			exchConf.Verbose = verbose[0]
+		}
+	})
+	require.NoError(tb, err, "Test exchange Setup must not error")
 
 	var handlers mockHandlers
 	s := httptest.NewTestServer(tb, handlers.track(tb, h))
@@ -233,7 +286,7 @@ func MockWebsocketInstance[T any, PT interface {
 	b.SkipAuthCheck = true
 	// Mock sockets exercise authenticated requests on both legacy and managed connections.
 	b.API.AuthenticatedWebsocketSupport = true
-	err := b.API.Endpoints.SetRunningURL("RestSpotURL", s.URL)
+	err = b.API.Endpoints.SetRunningURL("RestSpotURL", s.URL)
 	require.NoError(tb, err, "Endpoints.SetRunningURL must not error for RestSpotURL")
 
 	wsURL := "ws" + strings.TrimPrefix(s.URL, "http")
