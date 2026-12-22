@@ -172,7 +172,7 @@ func TestStreamConnectionSetup(t *testing.T) {
 	assert.Equal(t, asset.Spot, setup.MessageFilter, "MessageFilter should be spot")
 	assert.Equal(t, time.Second, setup.ResponseCheckTimeout, "ResponseCheckTimeout should be the configured one")
 	assert.Equal(t, 2*time.Second, setup.ResponseMaxLimit, "ResponseMaxLimit should be the configured one")
-	assert.NotNil(t, setup.RateLimit, "RateLimit should hold the connection to its message rate")
+	assert.InDelta(t, 4, float64(setup.RateLimit.Limit())/float64(setup.RateLimit.Weight()), 1e-9, "RateLimit should be 4 messages a second")
 	for name, f := range map[string]any{"Connector": setup.Connector, "Subscriber": setup.Subscriber, "Unsubscriber": setup.Unsubscriber, "Handler": setup.Handler, "GenerateSubscriptions": setup.GenerateSubscriptions} {
 		assert.NotNilf(t, f, "%s should be set", name)
 	}
@@ -1408,7 +1408,8 @@ func TestManageSubs(t *testing.T) {
 			{name: "answered", stream: "btcusdt@depth@100ms", invalidated: true},
 			{name: "refused", stream: "fail@depth@100ms", err: websocket.ErrSubscriptionFailure},
 			{name: "unanswered", stream: "silent@depth@100ms", setup: func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit = 2 * time.Second }, err: websocket.ErrSignatureTimeout, invalidated: true},
-			{name: "wait for the answer ended", stream: "silent@depth@100ms", setup: func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit = time.Minute }, ctxTimeout: time.Second, err: context.DeadlineExceeded, invalidated: true},
+			// No rate limit, as waiting for one could use up the context before the request is sent
+			{name: "wait for the answer ended", stream: "silent@depth@100ms", setup: func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit, s.RateLimit = time.Minute, nil }, ctxTimeout: time.Second, err: context.DeadlineExceeded, invalidated: true},
 			{name: "wait to send refused for its deadline", stream: "btcusdt@depth@100ms", setup: hourLimit, ctxTimeout: time.Minute, err: context.DeadlineExceeded},
 			{name: "cancelled before sending", stream: "btcusdt@depth@100ms", setup: hourLimit, cancelled: true, err: context.Canceled},
 		} {

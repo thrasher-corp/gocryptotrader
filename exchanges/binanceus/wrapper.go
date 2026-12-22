@@ -1582,13 +1582,12 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 // recent orders, and the orders that adds go before the span's others. Each page starts where the previous one ended,
 // or when paging back ends where it started, inclusive, so orders sharing that millisecond are kept, and orders already
 // fetched are dropped by ID; only orders beyond a full page within one millisecond, or within a span's first or last
-// two, cannot be reached. Spans stop once the next would start after now, which holds no orders yet and fails the
-// requests' validation. Without a time window one request returns Binance.US's default, its most recent orders. A
-// request from an order ID is one request without a window, which returns the orders from that ID on: the endpoints
-// let a window override the ID, or refuse the two together, so the window is applied to the orders returned, either
-// bound alone included. Each page is put in time order first, as the order list history lists its most recent order
-// lists first. Without an order ID, a lone start is paged up to now, unless it is after now, and a lone end is refused,
-// as it gives no start to page from
+// two, cannot be reached. No further span is requested if it would start after now. Without a window or an order ID,
+// one request leaves the time range to Binance.US. A request from an order ID is one request without a window, which
+// returns the orders from that ID on: the endpoints let a window override the ID, or refuse the two together, so the
+// window is applied to the orders returned, either bound alone included. Each page is put in time order first, as the
+// order list history lists its most recent order lists first. Without an order ID, a lone start is paged up to now,
+// unless it is after now, and a lone end is refused, as it gives no start to page from
 func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.Duration, limit int, fetchPage func(start, end time.Time) ([]T, error), timeOf func(*T) time.Time, idOf func(*T) uint64) ([]T, error) {
 	fetch := func(start, end time.Time) ([]T, error) {
 		page, err := fetchPage(start, end)
@@ -1674,8 +1673,8 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 				next = next.Add(time.Millisecond)
 			}
 			if !next.Before(spanEnd) {
-				// A window must start before it ends, so the span's last millisecond gets one more page from the
-				// millisecond before it
+				// This full page may lack orders of the span's last millisecond, so a page from the millisecond before it
+				// asks for them, unless this page already started there
 				last := spanEnd.Add(-time.Millisecond)
 				if !pageStart.Before(last) {
 					break
@@ -1687,7 +1686,7 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 		if !earliest.IsZero() {
 			for pageEnd := earliest; ; {
 				if !spanStart.Before(pageEnd) {
-					// A window must start before it ends, so the span's first millisecond gets a page with the one after it
+					// The span's first millisecond may hold orders the pages left out, so it gets a page with the one after it
 					pageEnd = spanStart.Add(time.Millisecond)
 				}
 				page, err := fetch(spanStart, pageEnd)

@@ -439,7 +439,7 @@ func rejectKey(tb testing.TB, msg []byte, w *gws.Conn) error {
 	if err := w.WriteMessage(gws.TextMessage, []byte(`{"id":"`+req.ID+`","status":401,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`)); err != nil {
 		return err
 	}
-	if err := w.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.ClosePolicyViolation, "disconnected"), time.Now().Add(time.Second)); err != nil {
+	if err := w.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(gws.ClosePolicyViolation, "disconnected"), time.Now().Add(5*time.Second)); err != nil {
 		return err
 	}
 	return w.Close()
@@ -1392,16 +1392,45 @@ func TestSendAPIKeyWebsocketAPIRequest(t *testing.T) {
 		assert.Equal(t, websocketAPIFixtureResult[*ListenKeyResponse](t, "userDataStream.start", 0), resp, "SendAPIKeyWebsocketAPIRequest should decode the result")
 	})
 
-	ex := newWebsocketAPITestExchange(t, true)
-	var resp *ListenKeyResponse
-	require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error")
-	require.NotNil(t, resp, "SendAPIKeyWebsocketAPIRequest must decode the result")
-	assert.NotEmpty(t, resp.ListenKey, "SendAPIKeyWebsocketAPIRequest should decode the listen key")
+	t.Run("sends the API key and decodes the listen key", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketAPITestExchange(t, true)
+		var resp *ListenKeyResponse
+		require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error")
+		require.NotNil(t, resp, "SendAPIKeyWebsocketAPIRequest must decode the result")
+		assert.NotEmpty(t, resp.ListenKey, "SendAPIKeyWebsocketAPIRequest should decode the listen key")
+	})
 
-	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{})
-	ex.SkipAuthCheck = false
-	err = ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, nil)
-	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAPIKeyWebsocketAPIRequest should error without credentials")
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+	}{
+		{name: "errors once the credentials are cleared without authenticated websocket use"},
+		{name: "errors once the credentials are cleared with authenticated websocket use", authenticated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newLocalTestExchange(t)
+			ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+			var received atomic.Int32
+			useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+				tb.Helper()
+				received.Add(1)
+				return websocketAPIMock(tb, msg, w)
+			})
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			var resp *ListenKeyResponse
+			require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error with credentials")
+			require.EqualValues(t, 1, received.Load(), "SendAPIKeyWebsocketAPIRequest must send one request")
+
+			ex.SetCredentials(&accounts.Credentials{})
+			ex.SkipAuthCheck = false
+			err := ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, nil)
+			assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAPIKeyWebsocketAPIRequest should error without credentials")
+			assert.EqualValues(t, 1, received.Load(), "SendAPIKeyWebsocketAPIRequest should send no request without credentials")
+		})
+	}
 
 	t.Run("a refused key sends the wrapper's requests over REST", func(t *testing.T) {
 		t.Parallel()
@@ -1730,8 +1759,8 @@ func TestRateLimitAndSignWebsocketAPIParams(t *testing.T) {
 
 	t.Run("signs the request as its rate limit admits it", func(t *testing.T) {
 		t.Parallel()
-		ex := newWebsocketTestExchange(t)
 		synctest.Test(t, func(t *testing.T) {
+			ex := newWebsocketTestExchange(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			params := map[string]string{"symbol": "BTCUSDT", "timestamp": "1"}

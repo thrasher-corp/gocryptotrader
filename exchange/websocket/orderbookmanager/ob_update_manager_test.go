@@ -916,6 +916,7 @@ func newSyncFixture(t *testing.T, base string) *syncFixture {
 	t.Helper()
 	f := &syncFixture{snapshots: make(chan int64)}
 	tp := newTestParams()
+	tp.FetchDeadline = 10 * time.Second // allow for a stall before synchronise starts its five-second wait
 	tp.Orderbook.exchangeName = uniqueTestExchange(t)
 	tp.FetchOrderbook = func(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 		f.fetches.Add(1)

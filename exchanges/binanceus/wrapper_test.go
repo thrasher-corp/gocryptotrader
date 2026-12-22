@@ -3829,6 +3829,20 @@ func TestGetActiveOrders(t *testing.T) {
 	require.Len(t, orders, 2, "GetActiveOrders must return every symbol's open orders without pairs")
 	assert.True(t, orders[1].Pair.Equal(currency.NewPair(currency.ETH, currency.USDT)), "GetActiveOrders should give each order its symbol's pair")
 
+	t.Run("one pair's open orders of the requested side and type", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/openOrders": reply(t, url.Values{"symbol": {"BTCUSDT"}}, `[`+
+				`{"symbol":"BTCUSDT","orderId":5,"price":"70000","origQty":"1","executedQty":"0","status":"NEW","type":"LIMIT","side":"SELL","timeInForce":"GTC"},`+
+				`{"symbol":"BTCUSDT","orderId":6,"price":"60000","origQty":"1","executedQty":"0","status":"NEW","type":"LIMIT","side":"BUY","timeInForce":"GTC"},`+
+				`{"symbol":"BTCUSDT","orderId":7,"price":"59000","stopPrice":"60000","origQty":"1","executedQty":"0","status":"NEW","type":"STOP_LOSS_LIMIT","side":"SELL","timeInForce":"GTC"}]`),
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Pairs: currency.Pairs{currency.NewBTCUSDT()}})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, orders, 1, "GetActiveOrders must return the open orders of the requested side and type alone")
+		assert.Equal(t, "5", orders[0].OrderID, "GetActiveOrders should return the open order of the requested side and type")
+	})
+
 	t.Run("an open order of a requested pair the available pairs lack, among pairs enough to list every symbol", func(t *testing.T) {
 		t.Parallel()
 		ex := routedTestExchange(t, map[string]http.HandlerFunc{
@@ -4008,6 +4022,31 @@ func TestFilterOrders(t *testing.T) {
 			kept := ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: tc.typ, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, mixed)
 			require.Len(t, kept, 1, "filterOrders must keep only the order of the requested type, side and pair")
 			assert.Equal(t, tc.exp, kept[0].OrderID, "filterOrders should keep the order of the requested type, side and pair")
+		})
+	}
+
+	forms := []order.Detail{
+		{Exchange: "test", OrderID: "8", Type: order.StopLimit, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "9", Type: order.StopMarket, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "10", Type: order.TakeProfitLimit, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "11", Type: order.TakeProfitMarket, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "12", Type: order.Market, Side: order.Sell, AssetType: asset.Spot},
+	}
+	for _, tc := range []struct {
+		typ order.Type
+		exp []string
+	}{
+		{typ: order.Stop, exp: []string{"8", "9"}},
+		{typ: order.TakeProfit, exp: []string{"10", "11"}},
+	} {
+		t.Run("a bare "+tc.typ.String()+" type keeps its limit and market orders", func(t *testing.T) {
+			t.Parallel()
+			kept := ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: tc.typ}, forms)
+			ids := make([]string, len(kept))
+			for i := range kept {
+				ids[i] = kept[i].OrderID
+			}
+			assert.Equal(t, tc.exp, ids, "filterOrders should keep the limit and market orders of a bare type alone")
 		})
 	}
 }
@@ -4328,16 +4367,31 @@ func TestPagedOrderHistory(t *testing.T) {
 	assert.Equal(t, records, got, "pagedOrderHistory should collect every record over spans and full pages once each")
 	assert.Greater(t, len(windows), 2, "pagedOrderHistory should page within spans and across them")
 
-	windows = nil
-	got, err = pagedOrderHistory(base.Add(time.Hour), base.Add(2*time.Hour), 1, 24*time.Hour, 2, capped(func(start, end time.Time) ([]record, error) {
-		assert.True(t, start.IsZero() && end.IsZero(), "a request from an order ID should send no window")
-		return slices.Clone(records), nil
-	}), timeOf, idOf)
-	require.NoError(t, err, "pagedOrderHistory must not error from an order ID")
-	assert.Equal(t, []record{records[1], records[2]}, got, "a request from an order ID should apply the window to the records returned")
-
 	_, err = pagedOrderHistory(base.Add(time.Hour), base, 1, 24*time.Hour, 2, capped(fetch(records)), timeOf, idOf)
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "pagedOrderHistory should reject a reversed window")
+
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		exp        []record
+	}{
+		{name: "a window", start: base.Add(time.Hour), end: base.Add(2 * time.Hour), exp: records[1:3]},
+		{name: "a start alone", start: base.Add(time.Hour), exp: records[1:]},
+		{name: "an end alone", end: base.Add(time.Hour), exp: records[:2]},
+	} {
+		t.Run("a request from an order ID applies "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests int
+			kept, err := pagedOrderHistory(tc.start, tc.end, 1, 24*time.Hour, len(records), func(start, end time.Time) ([]record, error) {
+				requests++
+				require.Equal(t, 1, requests, "a request from an order ID must not be paged")
+				assert.True(t, start.IsZero() && end.IsZero(), "a request from an order ID should send no window")
+				return slices.Clone(records), nil
+			}, timeOf, idOf)
+			require.NoError(t, err, "pagedOrderHistory must not error from an order ID")
+			assert.Equal(t, tc.exp, kept, "a request from an order ID should apply the window to the records returned")
+		})
+	}
 
 	// The order list history lists its most recent order lists first
 	windows = nil
@@ -4456,6 +4510,7 @@ func TestPagedOrderHistory(t *testing.T) {
 			var requests int
 			got, err := pagedOrderHistory(now, time.Time{}, 0, 24*time.Hour, 2, func(time.Time, time.Time) ([]record, error) {
 				requests++
+				require.LessOrEqual(t, requests, 100, "pagedOrderHistory must not request more pages than the window needs")
 				return []record{{1, now}}, nil
 			}, timeOf, idOf)
 			require.NoError(t, err, "pagedOrderHistory must not error for a start at the current time")
@@ -4477,6 +4532,7 @@ func TestPagedOrderHistory(t *testing.T) {
 			var requests int
 			got, err := pagedOrderHistory(start, time.Time{}, 0, 24*time.Hour, 2, func(time.Time, time.Time) ([]record, error) {
 				requests++
+				require.LessOrEqual(t, requests, 100, "pagedOrderHistory must not request more pages than the window needs")
 				return []record{{1, start}}, nil
 			}, timeOf, idOf)
 			require.NoError(t, err, "pagedOrderHistory must not error for a start earlier in the current millisecond")
@@ -4491,8 +4547,11 @@ func TestPagedOrderHistory(t *testing.T) {
 			time.Sleep(750*time.Millisecond + 123*time.Microsecond)
 			now := time.Now()
 			start, end := now.Add(-25*time.Hour).Truncate(time.Millisecond), now.Add(time.Hour).Truncate(time.Millisecond)
+			var requests int
 			var latestEnd time.Time
 			_, err := pagedOrderHistory(start, end, 0, 24*time.Hour, 2, func(_, to time.Time) ([]record, error) {
+				requests++
+				require.LessOrEqual(t, requests, 100, "pagedOrderHistory must not request more pages than the window needs")
 				if to.After(latestEnd) {
 					latestEnd = to
 				}
