@@ -1049,6 +1049,7 @@ func TestHasDataAtDate(t *testing.T) {
 		{name: "partial final second", start: start, interval: HundredMilliseconds, slots: 15, withData: []int{2, 12}},
 		{name: "start and end within one second", start: start.Add(300 * time.Millisecond), interval: HundredMilliseconds, slots: 4, withData: []int{0, 2}},
 		{name: "ranges split within a second", start: start, interval: HundredMilliseconds, slots: 20, limit: 7, withData: []int{3, 6, 7, 19}},
+		{name: "data on one side of each split", start: start, interval: HundredMilliseconds, slots: 20, limit: 7, withData: []int{6, 14}},
 		{name: "interval of a second and a half", start: start, interval: Interval(1500 * time.Millisecond), slots: 4, withData: []int{1, 2}},
 		{name: "whole-second interval", start: start, interval: OneMin, slots: 5, limit: 2, withData: []int{1, 4}},
 	} {
