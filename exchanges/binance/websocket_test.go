@@ -1351,6 +1351,7 @@ type spotDepthServer struct {
 	fetches    map[string]int
 	hold       chan struct{}
 	held       int
+	released   map[string][]byte // the snapshots held requests are answered with
 }
 
 // spotDepthConn is a connection's subscribed symbols
@@ -1442,6 +1443,10 @@ func (s *spotDepthServer) handleRequest(tb testing.TB, msg []byte, w *gws.Conn) 
 			continue
 		}
 		if s.subscribed.CheckAndRecord(symbol) {
+			// The earlier connection stops streaming the symbol, as its next frame would take update IDs from this one's stream
+			for _, earlier := range s.conns {
+				earlier.symbols = slices.DeleteFunc(earlier.symbols, func(s string) bool { return s == symbol })
+			}
 			s.streams.skip(symbol, 1000)
 		}
 		c.symbols = append(c.symbols, symbol)
@@ -1492,14 +1497,16 @@ func (s *spotDepthServer) serveSnapshot(w http.ResponseWriter, r *http.Request) 
 	if hold != nil {
 		select {
 		case <-hold:
+			_, _ = w.Write(s.released[symbol])
 		case <-r.Context().Done():
-			return
 		}
+		return
 	}
 	_, _ = w.Write(s.streams.snapshotJSON(symbol))
 }
 
-// holdSnapshots makes snapshot requests wait, as they do behind a busy rate limiter, until the returned func is called
+// holdSnapshots makes snapshot requests wait, as they do behind a busy rate limiter, until the returned func is called.
+// That func takes the snapshots, so one written late holds nothing from the frames made after the release
 func (s *spotDepthServer) holdSnapshots() (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1508,6 +1515,10 @@ func (s *spotDepthServer) holdSnapshots() (release func()) {
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.released = make(map[string][]byte, len(s.fetches))
+		for symbol := range s.fetches {
+			s.released[symbol] = s.streams.snapshotJSON(symbol)
+		}
 		s.hold = nil
 		close(hold)
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,7 @@ func TestCaptureLogs(t *testing.T) {
 	}
 
 	t.Run("collects messages logged at the same time", func(t *testing.T) {
+		EndWithin(t, time.Minute)
 		logged := CaptureLogs(t, "captured")
 		want := make([]string, 64)
 		var wg sync.WaitGroup

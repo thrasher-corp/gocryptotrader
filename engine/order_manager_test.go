@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -767,9 +768,11 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 }
 
 func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
+	t.Parallel()
 	// An order the WS stored before processSubmittedOrder, from an update without the values submitted, as an order
 	// list's updates are, takes them from the submission while keeping its own status, fills and times
 	t.Run("streamed without submitted values", func(t *testing.T) {
+		t.Parallel()
 		streamedAt := time.Date(2026, 10, 16, 1, 2, 3, 0, time.UTC)
 		submitted := &order.SubmitResponse{
 			Exchange:      testExchange,
@@ -929,6 +932,7 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				m := OrdersSetup(t)
 				require.NoError(t, m.orderStore.add(tc.streamed), "add must not error")
 				resp, err := m.processSubmittedOrder(submitted)
@@ -951,6 +955,7 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 	// can label an order with another asset, leaves that order as it is stored and returns it, as the order manager did
 	// before submissions filled in streamed orders
 	t.Run("stored for another asset or pair", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name  string
 			asset asset.Item
@@ -960,6 +965,7 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 			{name: "another pair", asset: asset.Spot, pair: currency.NewPair(currency.ETH, currency.USD)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				m := OrdersSetup(t)
 				streamed := &order.Detail{Exchange: testExchange, OrderID: "77", ClientOrderID: "spot-list", Type: order.OCO, Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}
 				require.NoError(t, m.orderStore.add(streamed.CopyToPointer()), "add must not error")
@@ -981,6 +987,8 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 	// A submission filling in an order a websocket update stored first leaves the order the websocket handler added
 	// alone, as the handler reads it after storing it
 	t.Run("streamed first", func(t *testing.T) {
+		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		m := OrdersSetup(t)
 		wr, err := setupWebsocketRoutineManager(m.orderStore.exchangeManager, m, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
 		require.NoError(t, err, "setupWebsocketRoutineManager must not error")
@@ -1006,6 +1014,8 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 
 // TestStoreFillSubmitted ensures that a submission fills the stored order under the store's lock, as updates do
 func TestStoreFillSubmitted(t *testing.T) {
+	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	m := OrdersSetup(t)
 	require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, OrderID: "1930", Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}), "add must not error")
 	start := make(chan struct{})

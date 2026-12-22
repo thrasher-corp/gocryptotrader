@@ -4750,6 +4750,7 @@ func TestManagerCreateConnection(t *testing.T) {
 
 	t.Run("authentication switched off by the dial of an authenticated only setup keeps no connection", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		wsURL, dialer, openConnections := newConnectionCountingServer(t)
 		m := NewManager()
 		m.SetCanUseAuthenticatedEndpoints(true)
@@ -5125,6 +5126,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 
 	t.Run("authentication switched off by the dial of an authenticated only setup subscribes nothing", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		m := NewManager()
 		wsURL, dialer, openConnections := newConnectionCountingServer(t)
 		m.SetCanUseAuthenticatedEndpoints(true)

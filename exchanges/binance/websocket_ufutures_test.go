@@ -10927,6 +10927,7 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 
 func TestBalanceEventsRecorded(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	ex := new(Exchange)
 	assert.Zero(t, ex.balanceEventsRecorded(), "no event should be counted before one is recorded")
 	ex.recordBalanceEvent(asset.USDTMarginedFutures, time.UnixMilli(1791300000000), currency.USDT, currency.BNB)

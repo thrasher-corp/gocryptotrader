@@ -505,6 +505,12 @@ func TestApplyFirstUpdate(t *testing.T) {
 	skipHeld := func(lastUpdateID, _ int64, update *orderbook.Update) (bool, error) {
 		return update.UpdateID <= lastUpdateID, nil
 	}
+	refuseGap := func(lastUpdateID, firstUpdateID int64, _ *orderbook.Update) (bool, error) {
+		if firstUpdateID > lastUpdateID+1 {
+			return false, ErrOrderbookSnapshotOutdated
+		}
+		return false, nil
+	}
 	snapshotBids := orderbook.Levels{{Price: 1, Amount: 1}}
 	snapshotAsks := orderbook.Levels{{Price: 3, Amount: 1}}
 	updateBids := orderbook.Levels{{Price: 2, Amount: 2}}
@@ -518,6 +524,7 @@ func TestApplyFirstUpdate(t *testing.T) {
 		lastUpdateID  int64
 		written       bool
 		queuedUpdates int
+		withdrawnID   int64
 	}{
 		{
 			name:          "ending at the snapshot",
@@ -540,8 +547,18 @@ func TestApplyFirstUpdate(t *testing.T) {
 		{
 			name:          "following the snapshot",
 			base:          "FIRSTNEXT",
-			check:         func(int64, int64, *orderbook.Update) (bool, error) { return false, nil },
+			check:         refuseGap,
 			firstUpdateID: 1337,
+			update:        orderbook.Update{UpdateID: 1340, Bids: updateBids},
+			state:         cacheStateSynced,
+			lastUpdateID:  1340,
+			written:       true,
+		},
+		{
+			name:          "overlapping the snapshot",
+			base:          "FIRSTOVERLAP",
+			check:         refuseGap,
+			firstUpdateID: 1335,
 			update:        orderbook.Update{UpdateID: 1340, Bids: updateBids},
 			state:         cacheStateSynced,
 			lastUpdateID:  1340,
@@ -550,65 +567,95 @@ func TestApplyFirstUpdate(t *testing.T) {
 		{
 			name:          "after a gap",
 			base:          "FIRSTGAP",
-			check:         func(int64, int64, *orderbook.Update) (bool, error) { return false, ErrOrderbookSnapshotOutdated },
+			check:         refuseGap,
 			firstUpdateID: 1338,
 			update:        orderbook.Update{UpdateID: 1340, Bids: updateBids},
 			state:         cacheStateQueuing,
 			queuedUpdates: 1,
+			withdrawnID:   1336,
 		},
 		{
 			name:          "failing to apply",
 			base:          "FIRSTFAIL",
-			check:         func(int64, int64, *orderbook.Update) (bool, error) { return false, nil },
+			check:         refuseGap,
 			firstUpdateID: 1337,
 			update:        orderbook.Update{UpdateID: 1340},
 			state:         cacheStateQueuing,
 			queuedUpdates: 1,
+			withdrawnID:   1336,
+		},
+		{
+			name:          "overlapping the snapshot and failing to apply",
+			base:          "FIRSTOVERLAPFAIL",
+			check:         refuseGap,
+			firstUpdateID: 1335,
+			update:        orderbook.Update{UpdateID: 1340},
+			state:         cacheStateQueuing,
+			queuedUpdates: 1,
+			withdrawnID:   1336,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tp := newTestParams()
-			tp.LoadSnapshotsAtOnce = true
-			m := NewUpdateManager(&tp)
-			m.delay = time.Hour
-			m.checkPendingUpdate = tc.check
-			pair, err := currency.NewPairFromStrings(tc.base, "USDT")
-			require.NoError(t, err, "NewPairFromStrings must not error")
-			snapshotTime := time.Now()
-			require.NoError(t, m.ob.LoadSnapshot(t.Context(), &orderbook.Book{Pair: pair, Asset: asset.Spot, Exchange: m.ob.exchangeName, Bids: slices.Clone(snapshotBids), Asks: slices.Clone(snapshotAsks), LastUpdated: snapshotTime, LastUpdateID: 1336}), "LoadSnapshot must not error")
-			cache, err := m.loadCache(pair, asset.Spot)
-			require.NoError(t, err, "loadCache must not error")
-			cache.m.Lock()
-			cache.state = cacheStateSnapshotLoaded
-			cache.m.Unlock()
+			synctest.Test(t, func(t *testing.T) {
+				tp := newTestParams()
+				tp.FetchDelay = time.Hour
+				tp.LoadSnapshotsAtOnce = true
+				var fetches int
+				tp.FetchOrderbook = func(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
+					fetches++
+					return fetchOrderbookNotFoundError(ctx, p, a)
+				}
+				m := NewUpdateManager(&tp)
+				pair, err := currency.NewPairFromStrings(tc.base, "USDT")
+				require.NoError(t, err, "NewPairFromStrings must not error")
+				snapshotTime := time.Now()
+				require.NoError(t, m.ob.LoadSnapshot(t.Context(), &orderbook.Book{Pair: pair, Asset: asset.Spot, Exchange: m.ob.exchangeName, Bids: slices.Clone(snapshotBids), Asks: slices.Clone(snapshotAsks), LastUpdated: snapshotTime, LastUpdateID: 1336}), "LoadSnapshot must not error")
+				cache, err := m.loadCache(pair, asset.Spot)
+				require.NoError(t, err, "loadCache must not error")
+				cache.m.Lock()
+				cache.state = cacheStateSnapshotLoaded
+				cache.m.Unlock()
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			update := tc.update
-			update.Bids = slices.Clone(tc.update.Bids)
-			update.Pair, update.Asset, update.UpdateTime = pair, asset.Spot, snapshotTime.Add(time.Second)
-			require.NoError(t, m.ProcessOrderbookUpdate(ctx, tc.firstUpdateID, &update), "ProcessOrderbookUpdate must not error")
-			cache.m.Lock()
-			assert.Equal(t, tc.state, cache.state, "ProcessOrderbookUpdate should leave the expected state")
-			assert.Len(t, cache.updates, tc.queuedUpdates, "ProcessOrderbookUpdate should queue the update for a new snapshot only after invalidating")
-			cache.m.Unlock()
-			lastUpdateID, err := m.ob.LastUpdateID(pair, asset.Spot)
-			if tc.lastUpdateID == 0 {
-				assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "ProcessOrderbookUpdate should invalidate a book the update does not follow")
-				return
-			}
-			require.NoError(t, err, "LastUpdateID must not error")
-			assert.Equal(t, tc.lastUpdateID, lastUpdateID, "ProcessOrderbookUpdate should apply only an update following the snapshot")
-			book, err := m.ob.GetOrderbook(pair, asset.Spot)
-			require.NoError(t, err, "GetOrderbook must not error")
-			expBids, expTime := snapshotBids, snapshotTime
-			if tc.written {
-				expBids, expTime = slices.Concat(updateBids, snapshotBids), update.UpdateTime
-			}
-			assert.Equal(t, expBids, book.Bids, "ProcessOrderbookUpdate should write only an update following the snapshot to the bids")
-			assert.Equal(t, snapshotAsks, book.Asks, "ProcessOrderbookUpdate should leave the asks as the snapshot holds them")
-			assert.WithinDuration(t, expTime, book.LastUpdated, 0, "ProcessOrderbookUpdate should take the update time of only an update following the snapshot")
+				update := tc.update
+				update.Bids = slices.Clone(tc.update.Bids)
+				update.Pair, update.Asset, update.UpdateTime = pair, asset.Spot, snapshotTime.Add(time.Second)
+				m.checkPendingUpdate = func(lastUpdateID, firstUpdateID int64, checked *orderbook.Update) (bool, error) {
+					assert.Equal(t, int64(1336), lastUpdateID, "ProcessOrderbookUpdate should check the update against the snapshot's update ID")
+					assert.Equal(t, tc.firstUpdateID, firstUpdateID, "ProcessOrderbookUpdate should check the update by its first update ID")
+					require.Same(t, &update, checked, "ProcessOrderbookUpdate must check the update it is given")
+					return tc.check(lastUpdateID, firstUpdateID, checked)
+				}
+				require.NoError(t, m.ProcessOrderbookUpdate(t.Context(), tc.firstUpdateID, &update), "ProcessOrderbookUpdate must not error")
+				cache.m.Lock()
+				assert.Equal(t, tc.state, cache.state, "ProcessOrderbookUpdate should leave the expected state")
+				assert.Len(t, cache.updates, tc.queuedUpdates, "ProcessOrderbookUpdate should queue the update for a new snapshot only after invalidating")
+				for _, queued := range cache.updates {
+					assert.Equal(t, tc.firstUpdateID, queued.firstUpdateID, "ProcessOrderbookUpdate should queue the update with its first update ID")
+				}
+				assert.Equal(t, tc.withdrawnID, cache.withdrawnUpdateID, "ProcessOrderbookUpdate should keep the update ID of a book it invalidates")
+				cache.m.Unlock()
+				lastUpdateID, err := m.ob.LastUpdateID(pair, asset.Spot)
+				if tc.lastUpdateID == 0 {
+					assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "ProcessOrderbookUpdate should invalidate a book the update does not follow")
+				} else {
+					require.NoError(t, err, "LastUpdateID must not error")
+					assert.Equal(t, tc.lastUpdateID, lastUpdateID, "ProcessOrderbookUpdate should apply only an update following the snapshot")
+					book, err := m.ob.GetOrderbook(pair, asset.Spot)
+					require.NoError(t, err, "GetOrderbook must not error")
+					expBids, expTime := snapshotBids, snapshotTime
+					if tc.written {
+						expBids, expTime = slices.Concat(updateBids, snapshotBids), update.UpdateTime
+					}
+					assert.Equal(t, expBids, book.Bids, "ProcessOrderbookUpdate should write only an update following the snapshot to the bids")
+					assert.Equal(t, snapshotAsks, book.Asks, "ProcessOrderbookUpdate should leave the asks as the snapshot holds them")
+					assert.WithinDuration(t, expTime, book.LastUpdated, 0, "ProcessOrderbookUpdate should take the update time of only an update following the snapshot")
+				}
+
+				time.Sleep(tp.FetchDelay)
+				synctest.Wait()
+				assert.Equal(t, tc.queuedUpdates, fetches, "ProcessOrderbookUpdate should fetch a new snapshot only after invalidating")
+			})
 		})
 	}
 }
@@ -831,6 +878,18 @@ func TestSyncKeepsWithdrawnBook(t *testing.T) {
 		f.process(t, 1330, 1330)
 		f.synchronise(t, 1336)
 		f.requireLastUpdateID(t, 0)
+		f.requireWithdrawnAt(t, 1337)
+	})
+
+	t.Run("queued update failing to apply", func(t *testing.T) {
+		t.Parallel()
+		// It invalidates the book the synchronisation has just published, and its update ID with it
+		f := newSyncFixture(t, "FAILQUEUED")
+		f.process(t, 1330, 1337)
+		f.processFailing(t, 1338, 1338)
+		f.synchronise(t, 1336)
+		f.requireLastUpdateID(t, 0)
+		f.requireWithdrawnAt(t, 1337)
 	})
 
 	t.Run("update ending at the snapshot", func(t *testing.T) {
@@ -870,6 +929,7 @@ func TestSyncKeepsWithdrawnBook(t *testing.T) {
 		f.process(t, 1335, 1335)
 		f.synchronise(t, 1337)
 		f.requireLastUpdateID(t, 0)
+		f.requireWithdrawnAt(t, 1338)
 	})
 
 	t.Run("replayed update published before its delivery failed", func(t *testing.T) {
@@ -884,6 +944,7 @@ func TestSyncKeepsWithdrawnBook(t *testing.T) {
 		f.process(t, 1330, 1330)
 		f.synchronise(t, 1336)
 		f.requireLastUpdateID(t, 0)
+		f.requireWithdrawnAt(t, 1337)
 	})
 
 	t.Run("snapshot published before its delivery failed", func(t *testing.T) {
@@ -946,6 +1007,7 @@ func newSyncFixture(t *testing.T, base string) *syncFixture {
 	t.Helper()
 	f := &syncFixture{snapshots: make(chan int64)}
 	tp := newTestParams()
+	tp.FetchDeadline = DefaultWSOrderbookUpdateDeadline // A fetch waits for the test to serve its snapshot
 	tp.Orderbook.exchangeName = uniqueTestExchange(t)
 	tp.FetchOrderbook = func(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 		f.fetches.Add(1)
@@ -1032,6 +1094,18 @@ func (f *syncFixture) requireLastUpdateID(t *testing.T, exp int64) {
 	}
 	require.NoError(t, err, "LastUpdateID must not error for a synchronised book")
 	require.Equal(t, exp, lastUpdateID, "the book must be synchronised to the expected update")
+}
+
+// requireWithdrawnAt checks the update ID kept of a withdrawn book: a snapshot behind it leaves the book withdrawn, and
+// one level with it loads
+func (f *syncFixture) requireWithdrawnAt(t *testing.T, updateID int64) {
+	t.Helper()
+	f.process(t, updateID-1, updateID-1)
+	f.synchronise(t, updateID-1)
+	f.requireLastUpdateID(t, 0)
+	f.process(t, updateID-1, updateID-1)
+	f.synchronise(t, updateID)
+	f.requireLastUpdateID(t, updateID)
 }
 
 var testExchangeRuns atomic.Int64

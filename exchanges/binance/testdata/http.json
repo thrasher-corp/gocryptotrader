@@ -4366,7 +4366,7 @@
        "tpOrderType": ""
       }
      ],
-     "queryString": "limit=100\u0026recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "queryString": "limit=1000\u0026recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }

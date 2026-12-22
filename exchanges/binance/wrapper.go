@@ -4483,11 +4483,10 @@ func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *ord
 	return orders, nil
 }
 
-// coinMarginedFuturesOrderHistory returns COIN-M orders and algo orders up to 100 a request each; algo orders are
+// coinMarginedFuturesOrderHistory returns COIN-M orders up to 100 a request and algo orders up to 1000; algo orders are
 // numbered apart, so fromID applies to orders alone and algoFromID, from an algo order ID, to algo orders alone. Orders
 // are listed whatever type is requested, as COIN-M conditional orders placed before Binance's move to algo orders are
-// among them. Binance documents no page size for COIN-M algo orders, so they are paged as COIN-M orders are, since a
-// page shorter than requested ends a span
+// among them
 func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID, algoFromID uint64) ([]order.Detail, error) {
 	var orders []order.Detail
 	for _, p := range req.Pairs {
@@ -4504,8 +4503,8 @@ func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *ord
 			})
 		}
 		if req.Type == order.AnyType || isConditionalOrderType(req.Type) {
-			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 100, func(start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
-				return e.CoinMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: algoFromID, StartTime: start, EndTime: end, Limit: 100})
+			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 1000, func(start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
+				return e.CoinMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: algoFromID, StartTime: start, EndTime: end, Limit: 1000})
 			}, func(o *USDTMarginedFuturesAlgoOrderResponse) time.Time { return o.CreateTime.Time() }, func(o *USDTMarginedFuturesAlgoOrderResponse) uint64 { return o.AlgoID })
 			if err != nil {
 				return nil, err

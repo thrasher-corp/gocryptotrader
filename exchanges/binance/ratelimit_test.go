@@ -843,14 +843,15 @@ func TestSendOnShare(t *testing.T) {
 	free := func(*testing.T) *request.RateLimiterWithWeight {
 		return request.GetRateLimiterWithWeight(rate.NewLimiter(rate.Inf, 1), 1)
 	}
-	heldFor := func(d time.Duration) func(*testing.T) *request.RateLimiterWithWeight {
+	heldForEach := func(d time.Duration, weight request.Weight) func(*testing.T) *request.RateLimiterWithWeight {
 		return func(t *testing.T) *request.RateLimiterWithWeight {
 			t.Helper()
-			limiter := request.NewRateLimitWithWeight(d, 1, 1)
-			require.NoError(t, limiter.RateLimit(t.Context()), "RateLimit must take the limiter's only token")
-			return limiter
+			limiter := request.NewRateLimit(d, 1)
+			require.True(t, limiter.Allow(), "Allow must take the limiter's only token")
+			return request.GetRateLimiterWithWeight(limiter, weight)
 		}
 	}
+	heldFor := func(d time.Duration) func(*testing.T) *request.RateLimiterWithWeight { return heldForEach(d, 1) }
 	neverRefilled := func(*testing.T) *request.RateLimiterWithWeight {
 		return request.GetRateLimiterWithWeight(rate.NewLimiter(0, 0), 1)
 	}
@@ -894,12 +895,15 @@ func TestSendOnShare(t *testing.T) {
 				// The minute exceeds the deadline, so the wait on the pool held for it fails at once
 				{"held overflow admits the request sooner", heldFor(time.Hour), heldFor(time.Minute), nil, []attempt{{share, false}, {overflow, true}}, context.DeadlineExceeded},
 				{"held overflow admits the request less than a second sooner", heldFor(55900 * time.Millisecond), heldFor(55600 * time.Millisecond), nil, []attempt{{share, false}, {overflow, true}}, context.DeadlineExceeded},
+				{"held overflow admits the request sooner for its weight on the share", heldForEach(50*time.Second, 2), heldFor(time.Minute), nil, []attempt{{share, false}, {overflow, true}}, context.DeadlineExceeded},
 				{"share admits the request sooner", heldFor(time.Minute), heldFor(time.Hour), nil, []attempt{{share, false}, {share, true}}, context.DeadlineExceeded},
+				{"share admits the request sooner for its weight on the overflow", heldFor(time.Minute), heldForEach(50*time.Second, 2), nil, []attempt{{share, false}, {share, true}}, context.DeadlineExceeded},
 				{"share and overflow admit the request equally late", neverRefilled, neverRefilled, nil, []attempt{{share, false}, {share, true}}, context.DeadlineExceeded},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
-					r, err := request.New(t.Name(), new(http.Client), request.WithLimiter(request.RateLimitDefinitions{share: tc.share(t), overflow: tc.overflow(t)}))
+					// The overflow is held first, so time passing before the share is held cannot make the share the sooner of the two
+					r, err := request.New(t.Name(), new(http.Client), request.WithLimiter(request.RateLimitDefinitions{overflow: tc.overflow(t), share: tc.share(t)}))
 					require.NoError(t, err, "request.New must not error")
 					ex := new(Exchange)
 					require.NoError(t, ex.SetRequester(r), "SetRequester must not error")

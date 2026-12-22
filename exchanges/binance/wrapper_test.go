@@ -3384,7 +3384,7 @@ func TestGetOrderHistory(t *testing.T) {
 			{"USDⓈ-M orders", asset.USDTMarginedFutures, currency.NewBTCUSDT(), "BTCUSDT", "/fapi/v1/allOrders", order.Limit, 1000},
 			{"USDⓈ-M algo orders", asset.USDTMarginedFutures, currency.NewBTCUSDT(), "BTCUSDT", "/fapi/v1/allAlgoOrders", order.StopMarket, 1000},
 			{"COIN-M orders", asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "BTCUSD_PERP", "/dapi/v1/allOrders", order.Limit, 100},
-			{"COIN-M algo orders", asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "BTCUSD_PERP", "/dapi/v1/allAlgoOrders", order.StopMarket, 100},
+			{"COIN-M algo orders", asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "BTCUSD_PERP", "/dapi/v1/allAlgoOrders", order.StopMarket, 1000},
 			{"options orders", asset.Options, testOptionsPair, "BTC-261030-85000-C", "/eapi/v1/historyOrders", order.Limit, 1000},
 		} {
 			t.Run(route.name, func(t *testing.T) {
@@ -3880,36 +3880,36 @@ func TestCoinMarginedFuturesOrderHistory(t *testing.T) {
 	}
 	listing.checkWarnings(t, &listingCase{
 		req:     order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual}},
-		queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 7).unconvertible()), algoHistory("limit=100&symbol=BTCUSD_PERP", algoOrder(perpetual, 11).unconvertible())},
+		queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 7).unconvertible()), algoHistory("limit=1000&symbol=BTCUSD_PERP", algoOrder(perpetual, 11).unconvertible())},
 	}, "coinmarginedfutures order 7", "coinmarginedfutures order algo-11")
 	t.Parallel()
 
 	start, end := time.UnixMilli(1764547200123), time.UnixMilli(1764550800456)
-	const window = "endTime=1764550800456&limit=100&startTime=1764547200123&symbol="
+	const window, algoWindow = "endTime=1764550800456&limit=100&startTime=1764547200123&symbol=", "endTime=1764550800456&limit=1000&startTime=1764547200123&symbol="
 	listing.run(t, []listingCase{
 		{name: "each pair", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual, delivery}}, queries: []listingQuery{
-			history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 9), futuresOrder(perpetual, 12)), algoHistory("limit=100&symbol=BTCUSD_PERP", algoOrder(perpetual, 5), algoOrder(perpetual, 12)),
-			history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 9)), algoHistory("limit=100&symbol=BTCUSD_261225", algoOrder(delivery, 5)),
+			history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 9), futuresOrder(perpetual, 12)), algoHistory("limit=1000&symbol=BTCUSD_PERP", algoOrder(perpetual, 5), algoOrder(perpetual, 12)),
+			history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 9)), algoHistory("limit=1000&symbol=BTCUSD_261225", algoOrder(delivery, 5)),
 		}},
 		{name: "pairs whose orders share an ID", req: order.MultiOrderRequest{Type: order.Limit, Pairs: currency.Pairs{perpetual, delivery}}, queries: []listingQuery{
 			history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 9)), history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 9)),
 		}},
 		{name: "a pair without an order before one with some", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual, delivery}}, queries: []listingQuery{
-			history("limit=100&symbol=BTCUSD_PERP"), algoHistory("limit=100&symbol=BTCUSD_PERP"),
-			history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory("limit=100&symbol=BTCUSD_261225", algoOrder(delivery, 4)),
+			history("limit=100&symbol=BTCUSD_PERP"), algoHistory("limit=1000&symbol=BTCUSD_PERP"),
+			history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory("limit=1000&symbol=BTCUSD_261225", algoOrder(delivery, 4)),
 		}},
 		{name: "orders from an ID and algo orders of the window", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual, delivery}, StartTime: start, EndTime: end}, fromID: 6, queries: []listingQuery{
-			history("limit=100&orderId=6&symbol=BTCUSD_PERP", futuresOrder(perpetual, 6), futuresOrder(perpetual, 9)), algoHistory(window+"BTCUSD_PERP", algoOrder(perpetual, 5)),
-			history("limit=100&orderId=6&symbol=BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory(window+"BTCUSD_261225", algoOrder(delivery, 4)),
+			history("limit=100&orderId=6&symbol=BTCUSD_PERP", futuresOrder(perpetual, 6), futuresOrder(perpetual, 9)), algoHistory(algoWindow+"BTCUSD_PERP", algoOrder(perpetual, 5)),
+			history("limit=100&orderId=6&symbol=BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory(algoWindow+"BTCUSD_261225", algoOrder(delivery, 4)),
 		}},
 		{name: "algo orders from an ID and orders of the window", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual, delivery}, StartTime: start, EndTime: end}, algoFromID: 5, queries: []listingQuery{
-			history(window+"BTCUSD_PERP", futuresOrder(perpetual, 6)), algoHistory("algoId=5&limit=100&symbol=BTCUSD_PERP", algoOrder(perpetual, 5), algoOrder(perpetual, 8)),
-			history(window+"BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory("algoId=5&limit=100&symbol=BTCUSD_261225", algoOrder(delivery, 9)),
+			history(window+"BTCUSD_PERP", futuresOrder(perpetual, 6)), algoHistory("algoId=5&limit=1000&symbol=BTCUSD_PERP", algoOrder(perpetual, 5), algoOrder(perpetual, 8)),
+			history(window+"BTCUSD_261225", futuresOrder(delivery, 7)), algoHistory("algoId=5&limit=1000&symbol=BTCUSD_261225", algoOrder(delivery, 9)),
 		}},
 		{name: "orders alone from an ID", req: order.MultiOrderRequest{Type: order.Limit, Pairs: currency.Pairs{perpetual, delivery}}, fromID: 6, queries: []listingQuery{
 			history("limit=100&orderId=6&symbol=BTCUSD_PERP", futuresOrder(perpetual, 6)), history("limit=100&orderId=6&symbol=BTCUSD_261225", futuresOrder(delivery, 7)),
 		}},
-		{name: "refused algo orders", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual}}, queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 9)), algoHistory("limit=100&symbol=BTCUSD_PERP")}, refused: true},
+		{name: "refused algo orders", req: order.MultiOrderRequest{Type: order.AnyType, Pairs: currency.Pairs{perpetual}}, queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 9)), algoHistory("limit=1000&symbol=BTCUSD_PERP")}, refused: true},
 		{name: "refused orders of the second pair", req: order.MultiOrderRequest{Type: order.Limit, Pairs: currency.Pairs{delivery, perpetual}}, queries: []listingQuery{history("limit=100&symbol=BTCUSD_261225", futuresOrder(delivery, 7)), history("limit=100&symbol=BTCUSD_PERP")}, refused: true},
 	}...)
 	for _, orderType := range []order.Type{order.Limit, order.Market, order.Liquidation} {
@@ -3917,7 +3917,7 @@ func TestCoinMarginedFuturesOrderHistory(t *testing.T) {
 	}
 	// Conditional orders placed before Binance moved them to algo orders are among the orders
 	for _, orderType := range []order.Type{order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop} {
-		listing.run(t, listingCase{name: orderType.String() + " orders and algo orders", req: order.MultiOrderRequest{Type: orderType, Pairs: currency.Pairs{perpetual}}, queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 6)), algoHistory("limit=100&symbol=BTCUSD_PERP", algoOrder(perpetual, 9))}})
+		listing.run(t, listingCase{name: orderType.String() + " orders and algo orders", req: order.MultiOrderRequest{Type: orderType, Pairs: currency.Pairs{perpetual}}, queries: []listingQuery{history("limit=100&symbol=BTCUSD_PERP", futuresOrder(perpetual, 6)), algoHistory("limit=1000&symbol=BTCUSD_PERP", algoOrder(perpetual, 9))}})
 	}
 	t.Run("pages of orders", func(t *testing.T) {
 		t.Parallel()
@@ -3934,7 +3934,7 @@ func TestCoinMarginedFuturesOrderHistory(t *testing.T) {
 		listing.testPages(t, &orderPages{
 			// The orders, listed from an ID so that they take one request, come before the pages
 			call: listingCase{req: order.MultiOrderRequest{Type: order.StopMarket, Pairs: currency.Pairs{perpetual}}, fromID: 7, queries: []listingQuery{history("limit=100&orderId=7&symbol=BTCUSD_PERP")}},
-			path: "/dapi/v1/allAlgoOrders", query: "limit=100&symbol=BTCUSD_PERP", idParam: "algoId", limit: coinMarginedFuturesAllAlgoOrdersRate, size: 100, span: 7*24*time.Hour - time.Millisecond,
+			path: "/dapi/v1/allAlgoOrders", query: "limit=1000&symbol=BTCUSD_PERP", idParam: "algoId", limit: coinMarginedFuturesAllAlgoOrdersRate, size: 1000, span: 7*24*time.Hour - time.Millisecond,
 			order: func(id uint64, created time.Time) listedOrder {
 				return listedAlgoOrder(asset.CoinMarginedFutures, perpetual, id, created)
 			},
@@ -4018,7 +4018,7 @@ func TestOptionsOrderHistory(t *testing.T) {
 	postOnly := optionsOrder(call, 7)
 	postOnly.reply = strings.Replace(postOnly.reply, "{", `{"postOnly":true,`, 1)
 	postOnly.detail.TimeInForce = order.PostOnly
-	start := time.UnixMilli(1764547200123)
+	start := time.UnixMilli(1764547200123).UTC()
 	for _, tc := range []listingCase{
 		{name: "100 days of each pair in one request", req: order.MultiOrderRequest{Pairs: currency.Pairs{put, call}, StartTime: start, EndTime: start.AddDate(0, 0, 100)}, queries: []listingQuery{
 			history("endTime=1773187200123&limit=1000&startTime=1764547200123&symbol=ETH-270326-3000-P", optionsOrder(put, 9), optionsOrder(put, 12)),
@@ -12465,7 +12465,7 @@ func TestCoinMarginedAlgoOrders(t *testing.T) {
 			{http.MethodGet, "/dapi/v1/openOrders", map[string]string{"symbol": "BTCUSD_PERP"}, plainStop},
 			{http.MethodGet, "/dapi/v1/openAlgoOrders", map[string]string{"symbol": "BTCUSD_PERP"}, `[` + algo("BTCUSD_PERP", 3100001) + `]`},
 			{http.MethodGet, "/dapi/v1/allOrders", map[string]string{"symbol": "BTCUSD_PERP", "limit": "100"}, plainStop},
-			{http.MethodGet, "/dapi/v1/allAlgoOrders", map[string]string{"symbol": "BTCUSD_PERP", "limit": "100"}, `[` + algo("BTCUSD_PERP", 3100001) + `]`},
+			{http.MethodGet, "/dapi/v1/allAlgoOrders", map[string]string{"symbol": "BTCUSD_PERP", "limit": "1000"}, `[` + algo("BTCUSD_PERP", 3100001) + `]`},
 		})
 		req := &order.MultiOrderRequest{AssetType: asset.CoinMarginedFutures, Pairs: currency.Pairs{pair}, Type: order.StopMarket, Side: order.AnySide}
 		active, err := ex.GetActiveOrders(t.Context(), req)
@@ -21891,6 +21891,7 @@ func (v *positionModeVenue) serve(t *testing.T) http.HandlerFunc {
 
 func TestFuturesPositionModeLookups(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	// The position mode is looked up once per account, as context credentials can switch accounts per call, and again
 	// after the account changes its mode
 	venue := &positionModeVenue{hedge: map[string]bool{"hedge-key": true, "one-way-key": false}}

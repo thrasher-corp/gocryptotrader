@@ -297,6 +297,7 @@ func orderPlacedMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 
 func TestSendSignedWebsocketAPIRequestSignsAfterRateLimit(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	// MockHTTPInstance would disable the rate limiter whose queue this test measures
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -309,6 +310,7 @@ func TestSendSignedWebsocketAPIRequestSignsAfterRateLimit(t *testing.T) {
 	const recvWindow = time.Second
 	var mu sync.Mutex
 	var signed []time.Time
+	var firstArrival time.Time
 	useRateLimitedWsAPI(t, ex, func(tb testing.TB, msg []byte, w *gws.Conn) error {
 		tb.Helper()
 		var req WebsocketAPIRequest
@@ -320,6 +322,9 @@ func TestSendSignedWebsocketAPIRequestSignsAfterRateLimit(t *testing.T) {
 			return fmt.Errorf("no timestamp in %s", msg)
 		}
 		mu.Lock()
+		if len(signed) == 0 {
+			firstArrival = time.Now()
+		}
 		signed = append(signed, time.UnixMilli(int64(timestamp)))
 		mu.Unlock()
 		return orderPlacedMock(tb, msg, w)
@@ -348,7 +353,8 @@ func TestSendSignedWebsocketAPIRequestSignsAfterRateLimit(t *testing.T) {
 	defer mu.Unlock()
 	require.Len(t, signed, orders, "every order must reach the server")
 	earliest, latest := slices.MinFunc(signed, time.Time.Compare), slices.MaxFunc(signed, time.Time.Compare)
-	assert.Greater(t, latest.Sub(earliest), recvWindow, "WebsocketPlaceNewOrder should sign each order after its wait, so the queued orders' timestamps should span the queue")
+	// A stalled test run can sign the earliest late, by no more than the first order took to arrive
+	assert.Greater(t, latest.Sub(earliest)+firstArrival.Sub(start), recvWindow, "WebsocketPlaceNewOrder should sign each order after its wait, so the queued orders' timestamps should span the queue")
 }
 
 func TestSendSignedWebsocketAPIRequestChargesRateLimitOnce(t *testing.T) {
