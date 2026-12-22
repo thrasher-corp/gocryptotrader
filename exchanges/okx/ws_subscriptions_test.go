@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -16,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 )
 
 func TestGetSpotMarginEvaluator(t *testing.T) {
@@ -558,5 +560,49 @@ func TestHandleSubscription(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestGenerateDefaultBusinessSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	spreads := currency.Pairs{spreadPair, currency.NewPairWithDelimiter("ETH", "USDT_ETH-USDT-SWAP", currency.DashDelimiter)}
+	swaps := currency.Pairs{perpetualSwapPair, currency.NewPairWithDelimiter("ETH", "USD-SWAP", currency.DashDelimiter)}
+	for _, authenticated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("authenticated %t", authenticated), func(t *testing.T) {
+			t.Parallel()
+
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			for a, pairs := range map[asset.Item]currency.Pairs{asset.Spread: spreads, asset.PerpetualSwap: swaps} {
+				require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, false), "StorePairs must not error for available %s pairs", a)
+				require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, true), "StorePairs must not error for enabled %s pairs", a)
+			}
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+
+			subs, err := ex.GenerateDefaultBusinessSubscriptions(t.Context())
+			require.NoError(t, err, "GenerateDefaultBusinessSubscriptions must not error")
+			_, err = subscription.NewExpandedList(subs)
+			require.NoError(t, err, "GenerateDefaultBusinessSubscriptions must return subscriptions the websocket manager accepts")
+
+			spreadChannels := []string{"sprd-public-trades", "sprd-books5", "sprd-tickers"}
+			if authenticated {
+				spreadChannels = append(spreadChannels, "sprd-orders", "sprd-trades")
+			}
+			exp := make(subscription.List, 0, 15)
+			exp = append(exp, &subscription.Subscription{Channel: "public-struc-block-trades", QualifiedChannel: "public-struc-block-trades"})
+			for i, id := range []string{"BTC-USDT_BTC-USDT-SWAP", "ETH-USDT_ETH-USDT-SWAP"} {
+				for _, channel := range spreadChannels {
+					exp = append(exp, &subscription.Subscription{Channel: channel, QualifiedChannel: channel + ":" + id, Asset: asset.Spread, Pairs: spreads[i : i+1]})
+				}
+			}
+			for i, id := range []string{"BTC-USDT-SWAP", "ETH-USD-SWAP"} {
+				for _, channel := range []string{"public-block-trades", "block-tickers"} {
+					exp = append(exp, &subscription.Subscription{Channel: channel, QualifiedChannel: channel + ":" + id, Asset: asset.PerpetualSwap, Pairs: swaps[i : i+1]})
+				}
+			}
+			assert.Len(t, subs, len(exp), "GenerateDefaultBusinessSubscriptions should return each subscription once")
+			testsubs.EqualLists(t, exp, subs)
+		})
 	}
 }
