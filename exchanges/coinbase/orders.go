@@ -25,7 +25,7 @@ var (
 	errOrderConfigurationRequired        = errors.New("order configuration required")
 	errInvalidAttachedOrderConfiguration = errors.New("ineligible attached order configuration")
 	errAttachedOrderSizeSet              = errors.New("attached order size must be unset, as it takes its parent's")
-	errInvalidOrderLeverage              = errors.New("order leverage must not be negative")
+	errInvalidOrderLeverage              = errors.New("invalid order leverage")
 	errInvalidOrderMarginType            = errors.New("invalid order margin type")
 	errInvalidStopDirection              = errors.New("invalid stop direction")
 	errInvalidSORPreference              = errors.New("invalid smart order routing preference")
@@ -290,8 +290,8 @@ func (r *PreviewOrderRequest) body() (*OrderWireRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Leverage < 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidOrderLeverage, r.Leverage)
+	if err := checkOrderNumbers(errInvalidOrderLeverage, r.Leverage); err != nil {
+		return nil, err
 	}
 	if err := checkOrderEnum(r.MarginType, errInvalidOrderMarginType, orderMarginTypes); err != nil {
 		return nil, err
@@ -327,11 +327,11 @@ func (r *EditOrderRequest) body() (*EditOrderWireRequest, error) {
 	if r.OrderID == "" {
 		return nil, errOrderIDRequired
 	}
-	if r.Price <= 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidPrice, r.Price)
+	if err := checkPositiveNumber(errInvalidPrice, r.Price); err != nil {
+		return nil, err
 	}
-	if r.Size <= 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidAmount, r.Size)
+	if err := checkPositiveNumber(errInvalidAmount, r.Size); err != nil {
+		return nil, err
 	}
 	if err := checkOrderNumbers(errInvalidPrice, r.StopPrice, r.AverageEntryPrice); err != nil {
 		return nil, err
@@ -615,6 +615,12 @@ func (r *ScaledLimitGTCRequest) orderConfiguration() (string, *OrderConfiguratio
 	if err := checkOrderNumbers(errInvalidPrice, r.MinimumPrice, r.MaximumPrice); err != nil {
 		return "", nil, err
 	}
+	// Coinbase documents no range for these, and a size difference can be negative, so NaN and infinities alone are refused
+	for _, v := range []float64{r.SizeDifference, r.SizeRatio} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return "", nil, fmt.Errorf("%w: %v", errInvalidAmount, v)
+		}
+	}
 	if err := checkOrderEnum(r.PriceDistribution, errInvalidScaledPriceDistribution, scaledPriceDistributions); err != nil {
 		return "", nil, err
 	}
@@ -803,8 +809,7 @@ func checkOrderEnums(values []string, sentinel error, valid []string) error {
 	return nil
 }
 
-// checkOrderNumbers returns the sentinel wrapped with the first negative, NaN or infinite amount or price; zero leaves
-// one unset
+// checkOrderNumbers returns the sentinel wrapped with the first negative, NaN or infinite number; zero leaves one unset
 func checkOrderNumbers(sentinel error, values ...float64) error {
 	for _, v := range values {
 		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -812,6 +817,14 @@ func checkOrderNumbers(sentinel error, values ...float64) error {
 		}
 	}
 	return nil
+}
+
+// checkPositiveNumber returns the sentinel wrapped with a required number that is not positive and finite
+func checkPositiveNumber(sentinel error, v float64) error {
+	if v == 0 {
+		return fmt.Errorf("%w: 0", sentinel)
+	}
+	return checkOrderNumbers(sentinel, v)
 }
 
 // orderDecimalParam formats an optional amount or price as the decimal string Coinbase takes; zero formats as empty,

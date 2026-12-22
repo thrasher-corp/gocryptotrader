@@ -15,8 +15,7 @@ import (
 const (
 	// maximumCandles is the most candles a candles request's window may span
 	maximumCandles = 350
-	// maximumMarketTradesLimit is the largest market trades limit Coinbase accepts; it returns at most 100 trades
-	// whatever the limit
+	// maximumMarketTradesLimit is the largest market trades limit Coinbase accepts
 	maximumMarketTradesLimit = 1000
 )
 
@@ -27,8 +26,8 @@ var (
 	errCandleWindowTooLong = errors.New("candle window spans more than 350 candles")
 )
 
-// GetPublicMarketTrades returns a product's latest trades, at most 100, and its best bid and ask; Coinbase caches
-// public responses for a second
+// GetPublicMarketTrades returns a product's latest trades, at most 100 when the request has no start or end, and its
+// best bid and ask; Coinbase caches public responses for a second
 func (e *Exchange) GetPublicMarketTrades(ctx context.Context, req *MarketTradesRequest) (*MarketTradesResponse, error) {
 	params, err := marketTradesParams(req)
 	if err != nil {
@@ -141,8 +140,8 @@ func productBookParams(req *ProductBookRequest) (url.Values, error) {
 	if req.ProductID == "" {
 		return nil, errProductIDRequired
 	}
-	if req.AggregationPriceIncrement < 0 {
-		return nil, fmt.Errorf("%w: aggregation price increment %v", errInvalidPrice, req.AggregationPriceIncrement)
+	if err := checkOrderNumbers(errInvalidPrice, req.AggregationPriceIncrement); err != nil {
+		return nil, fmt.Errorf("aggregation price increment: %w", err)
 	}
 	params := url.Values{}
 	params.Set("product_id", req.ProductID)

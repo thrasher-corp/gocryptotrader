@@ -296,9 +296,6 @@ func (e *Exchange) instrumentName(p currency.Pair, a asset.Item) (string, error)
 
 // formattedSymbol returns a pair as its asset's requests name it
 func (e *Exchange) formattedSymbol(p currency.Pair, a asset.Item) (string, error) {
-	if p.IsEmpty() {
-		return "", currency.ErrCurrencyPairEmpty
-	}
 	formatted, err := e.FormatExchangeCurrency(p, a)
 	if err != nil {
 		return "", err
@@ -1288,14 +1285,15 @@ func (e *Exchange) historicMarketTrades(ctx context.Context, p currency.Pair, a 
 	return e.marketTrades(trades, p, a)
 }
 
-// pageMarketTrades returns a product's trades between two times, which Coinbase sends newest first, a page at a time
-// paging back from the end. Coinbase bounds a window by whole seconds, so each page ends a second after the oldest
-// trade of the last, and the trades both hold are kept once; a page of trades all from its last second cannot reach
-// the trades before them
+// pageMarketTrades returns a product's trades in the seconds a window covers, which Coinbase sends newest first, a page
+// at a time paging back from the end. Coinbase bounds a window by whole seconds and leaves out the end's own second, so
+// the first page ends at the end rounded up and each later one at the whole second after the oldest trade so far, and
+// the trades two pages hold are kept once; a full page of trades all from its last second cannot reach the trades
+// before them
 func pageMarketTrades(start, end time.Time, fetch func(pageEnd time.Time) ([]MarketTrade, error)) ([]MarketTrade, error) {
 	var resp []MarketTrade
 	seen := make(map[string]struct{})
-	for pageEnd := end; ; {
+	for pageEnd := end.Add(time.Second - time.Nanosecond).Truncate(time.Second); ; {
 		page, err := fetch(pageEnd)
 		if err != nil {
 			return nil, err
@@ -1523,7 +1521,7 @@ func (e *Exchange) namesAnotherOrder(a asset.Item, p currency.Pair, req *CreateO
 			return true
 		}
 	}
-	if created.OrderConfiguration == nil || req.OrderConfiguration == nil {
+	if created.OrderConfiguration == nil || !isOrderConfigurationSet(req.OrderConfiguration) {
 		return false
 	}
 	_, leg, err := req.OrderConfiguration.orderConfiguration()
@@ -2294,9 +2292,15 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 				if !derivativesCancelTypeMatches(c.Type, open[i].Type) {
 					continue
 				}
+				if err := ctx.Err(); err != nil {
+					return resp, err
+				}
 				cancelled, err := e.cancelDerivativesOrder(ctx, open[i].OrderID, open[i].MarginType == margin.Isolated, overWebsocket)
 				if err != nil {
 					resp.Status[open[i].OrderID] = err.Error()
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return resp, ctxErr
+					}
 					continue
 				}
 				resp.Status[open[i].OrderID] = derivativesOrderStatusString(cancelled)
@@ -2724,13 +2728,21 @@ func (e *Exchange) advancedTradeOrders(ctx context.Context, req *order.MultiOrde
 	if req.AssetType == asset.Futures {
 		productType = ProductTypeFuture
 	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
+	end := req.EndTime
+	if !end.IsZero() {
+		// Coinbase takes whole seconds and leaves out the orders of the end's own second, which the shared filter keeps
+		end = end.Add(time.Second)
+	}
 	listed := e.orderSizes.stamp()
 	orders, err := e.listOrders(ctx, &ListOrdersRequest{
 		ProductIDs:    productIDs,
 		ProductType:   productType,
 		OrderStatuses: statuses,
 		StartDate:     req.StartTime,
-		EndDate:       req.EndTime,
+		EndDate:       end,
 	})
 	if err != nil {
 		return nil, err
@@ -2796,7 +2808,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 // advancedTradeLiveOrders returns an Advanced Trade asset's live orders from one list of every live status, as an order
 // moving between statuses, such as an edit's OPEN, EDIT_QUEUED and OPEN again, would be missing from separate lists
 // taken either side of its move. Coinbase's earlier documentation refused OPEN listed with other statuses, so when
-// Coinbase refuses the list as an invalid argument the open orders are listed apart from the others, an order moving
+// Coinbase refuses the list as an invalid argument the open orders are listed apart from the others, an order leaving OPEN
 // between those lists being missed
 func (e *Exchange) advancedTradeLiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	details, err := e.advancedTradeOrders(ctx, req, []string{OrderStatusOpen, OrderStatusPending, OrderStatusQueued, OrderStatusEditQueued, OrderStatusCancelQueued})
@@ -2806,8 +2818,8 @@ func (e *Exchange) advancedTradeLiveOrders(ctx context.Context, req *order.Multi
 	if details, err = e.advancedTradeOrders(ctx, req, []string{OrderStatusPending, OrderStatusQueued, OrderStatusEditQueued, OrderStatusCancelQueued}); err != nil {
 		return nil, err
 	}
-	// The open orders are listed last, so an order accepted, or edited, between the lists is in one of them; one in both
-	// takes the later list's newer state
+	// The open orders are listed last, so an order that opens between the lists, once accepted or edited, is in one of them;
+	// one in both takes the later list's newer state
 	open, err := e.advancedTradeOrders(ctx, req, []string{OrderStatusOpen})
 	if err != nil {
 		return nil, err
@@ -2867,13 +2879,15 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		if details, err = e.derivativesOrderDetails(history, req.AssetType); err != nil {
 			return nil, err
 		}
+		// The gateway's history includes partly filled orders, and its docs do not say whether open ones are among them
+		details = slices.DeleteFunc(details, func(d order.Detail) bool { return isLiveOrderStatus(d.Status) })
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
 	}
 	return e.filterOrders(req, details), nil
 }
 
-// derivativesOrderHistory returns the gateway's closed orders of the request's instruments, or of the currencies its
+// derivativesOrderHistory returns the gateway's order history of the request's instruments, or of the currencies its
 // asset settles in when it names none, newest first, back to the request's start, keeping each order's latest state
 func (e *Exchange) derivativesOrderHistory(ctx context.Context, req *order.MultiOrderRequest) ([]DerivativesOrderResponse, error) {
 	latest := make(map[string]DerivativesOrderResponse)
@@ -2966,9 +2980,10 @@ func (e *Exchange) walkDerivativesOrderHistory(ctx context.Context, req *order.M
 			if len(resp.Orders) == 0 || resp.Continuation == "" || resp.Continuation == derivativesNoContinuation {
 				return nil
 			}
-			// An order updates after it is created, so once a page's last update is before the start, every earlier order
-			// was created before it, whichever time the gateway sorts its history by
-			if !req.StartTime.IsZero() && resp.Orders[len(resp.Orders)-1].LastUpdateTimestamp.Time().Before(req.StartTime) {
+			// An order updates after it is created, so once a page's last update is before the start's second, all of which
+			// the shared filter keeps, every earlier order was created before it, whichever time the gateway sorts its
+			// history by
+			if !req.StartTime.IsZero() && resp.Orders[len(resp.Orders)-1].LastUpdateTimestamp.Time().Unix() < req.StartTime.Unix() {
 				return nil
 			}
 			if continuations.seen(resp.Continuation) {
@@ -3952,14 +3967,19 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 	resp := make([]futures.PositionResponse, len(r.Pairs))
 	for i, p := range r.Pairs {
 		req := &order.MultiOrderRequest{AssetType: r.Asset, Pairs: currency.Pairs{p}, StartTime: r.StartDate, EndTime: r.EndDate, Side: order.AnySide, Type: order.AnyType}
-		closed, err := e.GetOrderHistory(ctx, req)
-		if err != nil {
-			return nil, err
-		}
+		// The open orders are listed first, so an order closing between the lists is in one of them; one in both takes the
+		// history's later state
 		open, err := e.GetActiveOrders(ctx, req)
 		if err != nil {
 			return nil, err
 		}
+		closed, err := e.GetOrderHistory(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		open = slices.DeleteFunc(open, func(o order.Detail) bool {
+			return slices.ContainsFunc(closed, func(c order.Detail) bool { return c.OrderID == o.OrderID })
+		})
 		resp[i] = futures.PositionResponse{
 			Pair:                   p,
 			Asset:                  r.Asset,

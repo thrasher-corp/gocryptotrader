@@ -1,6 +1,8 @@
 package coinbase
 
 import (
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -236,6 +238,20 @@ func TestProductBookParams(t *testing.T) {
 	params, err := productBookParams(&ProductBookRequest{ProductID: testSpotProductID, Limit: 3, AggregationPriceIncrement: 0.00001})
 	require.NoError(t, err, "productBookParams must not error")
 	assert.Equal(t, "aggregation_price_increment=0.00001&limit=3&product_id=BTC-USD", params.Encode(), "productBookParams should send every field, the increment without exponent notation")
+	t.Run("a product ID alone", func(t *testing.T) {
+		t.Parallel()
+		params, err := productBookParams(&ProductBookRequest{ProductID: testSpotProductID})
+		require.NoError(t, err, "productBookParams must not error without a limit or increment")
+		assert.Equal(t, "product_id=BTC-USD", params.Encode(), "productBookParams should leave out an unset limit and increment")
+	})
+	for _, increment := range []float64{-1, math.NaN(), math.Inf(1)} {
+		t.Run("refuses an aggregation increment of "+strconv.FormatFloat(increment, 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := productBookParams(&ProductBookRequest{ProductID: testSpotProductID, AggregationPriceIncrement: increment})
+			assert.ErrorIsf(t, err, errInvalidPrice, "productBookParams should refuse an aggregation increment of %v", increment)
+			assert.ErrorContains(t, err, "aggregation price increment: ", "productBookParams should name the field it refuses")
+		})
+	}
 }
 
 func TestGetPublicProductCandles(t *testing.T) {

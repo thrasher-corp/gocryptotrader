@@ -118,8 +118,8 @@ func (e *Exchange) MovePortfolioFunds(ctx context.Context, req *MovePortfolioFun
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
-	if req.Amount <= 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidAmount, req.Amount)
+	if err := checkPositiveNumber(errInvalidAmount, req.Amount); err != nil {
+		return nil, err
 	}
 	body := &MovePortfolioFundsWireRequest{
 		Funds:               PortfolioFunds{Value: formatFloat(req.Amount), Currency: req.Currency.Upper().String()},

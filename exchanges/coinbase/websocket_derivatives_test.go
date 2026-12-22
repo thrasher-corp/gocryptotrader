@@ -790,6 +790,14 @@ func TestWebsocketDerivativesAuthenticate(t *testing.T) {
 		assert.Len(t, conn.requests, 1, "a refused gateway authentication should be sent once")
 		assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "a refused gateway authentication should leave the connection without a session")
 	})
+	t.Run("authenticates a connection after another is refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), &requestConnection{err: errors.New("refused")}), "a failed gateway authentication must not fail the connection")
+		conn := &requestConnection{result: json.RawMessage(`{"access_token":"t","expires_in":0}`)}
+		require.NoError(t, ex.wsDerivativesAuthenticate(t.Context(), conn), "wsDerivativesAuthenticate must not error")
+		assert.Equal(t, testAPIKey, ex.derivativesSessions.authenticatedKey(conn), "a refused connection should not stop another's authentication")
+	})
 	t.Run("forgets the last session of a connection refused another", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)

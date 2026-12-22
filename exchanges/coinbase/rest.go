@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,19 +106,20 @@ type APIError struct {
 	Details []json.RawMessage `json:"details"`
 }
 
-// Error returns the error's type and message, followed by its details when they add to the message
+// Error returns those the error has of its type, code and message, followed by its details when they add to the message
 func (a *APIError) Error() string {
-	msg := a.ErrorType
+	name, details := a.ErrorType, a.ErrorDetails
 	if a.Code != 0 {
-		msg += " (" + strconv.FormatUint(a.Code, 10) + ")"
+		if name != "" {
+			name += " "
+		}
+		name += "(" + strconv.FormatUint(a.Code, 10) + ")"
 	}
-	if a.Message != "" {
-		msg += ": " + a.Message
+	if details == a.Message {
+		details = ""
 	}
-	if a.ErrorDetails != "" && a.ErrorDetails != a.Message {
-		msg += ": " + a.ErrorDetails
-	}
-	return msg
+	parts := slices.DeleteFunc([]string{name, a.Message, details}, func(part string) bool { return part == "" })
+	return strings.Join(parts, ": ")
 }
 
 // AppError is an error the Coinbase App API reports, an id naming the failure and a message describing it

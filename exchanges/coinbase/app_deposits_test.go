@@ -3,6 +3,7 @@ package coinbase
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"testing"
@@ -122,6 +123,8 @@ func testAppFiatTransferRequestErrors(t *testing.T, name string, create func(con
 		{"no account ID", &AppFiatTransferRequest{Amount: 10, Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID}, errAccountIDRequired},
 		{"no amount", &AppFiatTransferRequest{AccountID: testAppAccountID, Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID}, errInvalidAmount},
 		{"negative amount", &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: -1, Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID}, errInvalidAmount},
+		{"an amount that is not a number", &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: math.NaN(), Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID}, errInvalidAmount},
+		{"infinite amount", &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: math.Inf(1), Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID}, errInvalidAmount},
 		{"no currency", &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: 10, PaymentMethodID: testAppPaymentMethodID}, currency.ErrCurrencyCodeEmpty},
 		{"no payment method", &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: 10, Currency: currency.USD}, errAppPaymentMethodRequired},
 	} {

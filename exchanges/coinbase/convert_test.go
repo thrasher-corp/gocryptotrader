@@ -2,7 +2,9 @@ package coinbase
 
 import (
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -218,7 +220,7 @@ func TestCommitConvertTrade(t *testing.T) { //nolint:tparallel // the live case 
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CommitConvertTrade should return the request failure")
 }
 
-func TestCreateConvertQuote(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestCreateConvertQuote(t *testing.T) {
 	t.Parallel()
 	_, err := e.CreateConvertQuote(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateConvertQuote must reject a nil request")
@@ -226,8 +228,13 @@ func TestCreateConvertQuote(t *testing.T) { //nolint:tparallel // the live case 
 	require.ErrorIs(t, err, errConvertAccountRequired, "CreateConvertQuote must require the account converted from")
 	_, err = e.CreateConvertQuote(t.Context(), &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, Amount: testConvertAmount})
 	require.ErrorIs(t, err, errConvertAccountRequired, "CreateConvertQuote must require the account converted to")
-	_, err = e.CreateConvertQuote(t.Context(), &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount})
-	require.ErrorIs(t, err, errInvalidAmount, "CreateConvertQuote must require an amount")
+	for _, amount := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		t.Run("refuses an amount of "+strconv.FormatFloat(amount, 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.CreateConvertQuote(t.Context(), &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: amount})
+			assert.ErrorIsf(t, err, errInvalidAmount, "CreateConvertQuote should refuse an amount of %v", amount)
+		})
+	}
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates a quote", func(t *testing.T) {
@@ -246,16 +253,30 @@ func TestCreateConvertQuote(t *testing.T) { //nolint:tparallel // the live case 
 		}
 	})
 
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if assert.NoError(t, err, "Reading the request body should not error") {
-			assert.JSONEq(t, `{"from_account":"USD","to_account":"USDC","amount":"0.5","trade_incentive_metadata":{"user_incentive_id":"incentive","code_val":"PROMO"}}`, string(body), "CreateConvertQuote should send the trade incentive")
-		}
-		_, err = w.Write([]byte(`{"trade":{"id":"quote"}}`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	_, err = ex.CreateConvertQuote(t.Context(), &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: 0.5, UserIncentiveID: "incentive", CodeValue: "PROMO"})
-	assert.NoError(t, err, "CreateConvertQuote should not error with a trade incentive")
+	for _, tc := range []struct {
+		name            string
+		userIncentiveID string
+		codeValue       string
+		exp             string
+	}{
+		{name: "an incentive ID and a code", userIncentiveID: "incentive", codeValue: "PROMO", exp: `{"user_incentive_id":"incentive","code_val":"PROMO"}`},
+		{name: "an incentive ID alone", userIncentiveID: "incentive", exp: `{"user_incentive_id":"incentive"}`},
+		{name: "a code alone", codeValue: "PROMO", exp: `{"code_val":"PROMO"}`},
+	} {
+		t.Run("sends "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if assert.NoError(t, err, "Reading the request body should not error") {
+					assert.JSONEq(t, `{"from_account":"USD","to_account":"USDC","amount":"0.5","trade_incentive_metadata":`+tc.exp+`}`, string(body), "CreateConvertQuote should send the trade incentive")
+				}
+				_, err = w.Write([]byte(`{"trade":{"id":"quote"}}`))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			_, err := ex.CreateConvertQuote(t.Context(), &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: 0.5, UserIncentiveID: tc.userIncentiveID, CodeValue: tc.codeValue})
+			assert.NoError(t, err, "CreateConvertQuote should not error with a trade incentive")
+		})
+	}
 
 	req := &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: testConvertAmount}
 	_, err = newResponseServerExchange(t, `null`).CreateConvertQuote(t.Context(), req)

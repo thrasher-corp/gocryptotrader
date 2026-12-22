@@ -2,7 +2,9 @@ package coinbase
 
 import (
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 // testAppTransactionID is the transaction the docs' Show Transaction example returns
 const testAppTransactionID = "57ffb4ae-0c59-5430-bcd3-3f98f797a66c"
 
-func TestAppSendMoney(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestAppSendMoney(t *testing.T) {
 	t.Parallel()
 	_, err := e.App().SendMoney(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SendMoney must reject a nil request")
@@ -27,12 +29,19 @@ func TestAppSendMoney(t *testing.T) { //nolint:tparallel // the live case runs b
 	require.ErrorIs(t, err, errAppSendRecipientRequired, "SendMoney must require a recipient")
 	_, err = e.App().SendMoney(t.Context(), &AppSendMoneyRequest{AccountID: testAppAccountID, To: "1AUJ8z5RuHRTqD1eikyfUUetzGmdWLGkpT"})
 	require.ErrorIs(t, err, errInvalidAmount, "SendMoney must require an amount")
+	for _, amount := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		t.Run("refuses an amount of "+strconv.FormatFloat(amount, 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.App().SendMoney(t.Context(), &AppSendMoneyRequest{AccountID: testAppAccountID, To: "1AUJ8z5RuHRTqD1eikyfUUetzGmdWLGkpT", Amount: amount, Currency: currency.BTC})
+			assert.ErrorIsf(t, err, errInvalidAmount, "SendMoney should refuse an amount of %v", amount)
+		})
+	}
 	_, err = e.App().SendMoney(t.Context(), &AppSendMoneyRequest{AccountID: testAppAccountID, To: "1AUJ8z5RuHRTqD1eikyfUUetzGmdWLGkpT", Amount: 0.1})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SendMoney must require a currency")
 	_, err = e.App().SendMoney(t.Context(), &AppSendMoneyRequest{AccountID: testAppAccountID, To: "1AUJ8z5RuHRTqD1eikyfUUetzGmdWLGkpT", Amount: 0.1, Currency: currency.BTC, TravelRuleData: &AppTravelRuleData{IsSelf: "yes"}})
 	require.ErrorIs(t, err, errAppInvalidTravelRuleIsSelf, "SendMoney must refuse invalid travel rule data")
 
-	// The live case runs first, as the cases on local servers after it call the same method
+	// The mock's case runs first, as the cases on local servers after it call the same method
 	t.Run("sends money", func(t *testing.T) {
 		if !mockTests || e.HTTPRecording {
 			t.Skip("a send cannot be undone, so SendMoney is tested against its documented response only")

@@ -77,11 +77,12 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		maps.Copy(ownExchanges, map[string]func(*testing.T){
 			"TestCancelAllOrders":                      TestCancelAllOrders,
 			"TestGetDepositAddress":                    TestGetDepositAddress,
+			"TestSubmitDerivativesOrder":               TestSubmitDerivativesOrder,
 			"TestSubmitOrder":                          TestSubmitOrder,
 			"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
 			"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
 			"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
-			// TestGetDepositAddress and TestLeverage skip before these while recording, so each runs alone too
+			// TestGetDepositAddress and TestSetLeverage skip before these while recording, so each runs alone too
 			"testCreateDepositAddress": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 				testCreateDepositAddress(t, newWrapperTestExchange(t))
 			},
@@ -119,17 +120,22 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 func TestSkipPrivateDerivativesWhileRecording(t *testing.T) {
 	// Their own exchanges record first, as RequestsWhileRecording leaves e recording until t ends
 	sent := requestsWhileTestExchangesRecord(t, map[string]func(*testing.T){
-		"TestCancelAllOrders":           TestCancelAllOrders,
-		"TestCancelOrder":               TestCancelOrder,
-		"TestGetActiveOrders":           TestGetActiveOrders,
-		"TestGetFuturesPositionOrders":  TestGetFuturesPositionOrders,
-		"TestGetFuturesPositionSummary": TestGetFuturesPositionSummary,
-		"TestGetOrderHistory":           TestGetOrderHistory,
-		"TestGetOrderInfo":              TestGetOrderInfo,
-		"TestLeverage":                  TestLeverage,
-		"TestModifyOrder":               TestModifyOrder,
-		"TestSubmitOrder":               TestSubmitOrder,
-		"TestUpdateAccountBalances":     TestUpdateAccountBalances,
+		"TestCancelAllOrders":             TestCancelAllOrders,
+		"TestCancelOrder":                 TestCancelOrder,
+		"TestDerivativesClosedOrder":      TestDerivativesClosedOrder,
+		"TestGetActiveOrders":             TestGetActiveOrders,
+		"TestGetFuturesPositionOrders":    TestGetFuturesPositionOrders,
+		"TestGetFuturesPositionSummary":   TestGetFuturesPositionSummary,
+		"TestGetLeverage":                 TestGetLeverage,
+		"TestGetOrderHistory":             TestGetOrderHistory,
+		"TestGetOrderInfo":                TestGetOrderInfo,
+		"TestModifyOrder":                 TestModifyOrder,
+		"TestPageDerivativesOrderHistory": TestPageDerivativesOrderHistory,
+		"TestSetLeverage":                 TestSetLeverage,
+		"TestSubmitDerivativesOrder":      TestSubmitDerivativesOrder,
+		"TestSubmitOrder":                 TestSubmitOrder,
+		"TestUpdateAccountBalances":       TestUpdateAccountBalances,
+		"TestWalkDerivativesOrderHistory": TestWalkDerivativesOrderHistory,
 	})
 	assert.Empty(t, sent, "These tests should send no request through their own exchanges while they record")
 	sent = testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){

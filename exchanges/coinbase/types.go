@@ -1,7 +1,6 @@
 package coinbase
 
 import (
-	"maps"
 	"slices"
 	"sync"
 
@@ -63,13 +62,6 @@ func (a *pairAliases) GetAlias(p currency.Pair) currency.Pairs {
 	a.m.RLock()
 	defer a.m.RUnlock()
 	return slices.Clone(a.associatedAliases[aliasKey(p)])
-}
-
-// GetAliases returns every pair's aliases
-func (a *pairAliases) GetAliases() map[currency.Pair]currency.Pairs {
-	a.m.RLock()
-	defer a.m.RUnlock()
-	return maps.Clone(a.associatedAliases)
 }
 
 // canonical returns the pair whose product a pair streams as: the USD pair a USDC alias shares its book with, or the

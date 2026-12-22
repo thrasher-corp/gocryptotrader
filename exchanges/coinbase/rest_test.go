@@ -44,7 +44,7 @@ import (
 const (
 	// canManipulateRealOrders lets live tests with credentials change the account they act for: place orders priced to
 	// rest away from the market and try to cancel them, move funds and change settings, which they may leave changed, as
-	// TestLeverage asks for an isolated leverage of 50 on the SOL perpetual and does not restore the previous one. The
+	// TestSetLeverage asks for an isolated leverage of 50 on the SOL perpetual and does not restore the previous one. The
 	// cancel-all cases go ahead only once a listing finds none of the account's open orders in their scope, and those
 	// closing a position once a position read shows it holds none, a US future's read also letting the close go ahead on a
 	// missing position or NOT_FOUND, so an order or position opened between that check and the request or its retry, or
@@ -854,24 +854,23 @@ func TestAPIErrorError(t *testing.T) {
 		err *APIError
 		exp string
 	}{
-		"details matching the message":         {&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "Product NOPE-USD not supported", ErrorDetails: "Product NOPE-USD not supported"}, "NOT_FOUND (5): Product NOPE-USD not supported"},
-		"details that differ from the message": {&APIError{ErrorType: "INVALID_ARGUMENT", Message: "bad", ErrorDetails: "limit"}, "INVALID_ARGUMENT: bad: limit"},
-		"details without a message":            {&APIError{ErrorType: "INVALID_ARGUMENT", ErrorDetails: "limit"}, "INVALID_ARGUMENT: limit"},
-		"a message without details":            {&APIError{ErrorType: "NOT_FOUND", Message: "missing"}, "NOT_FOUND: missing"},
-		"a code without a message":             {&APIError{ErrorType: "UNAUTHENTICATED", Code: 16}, "UNAUTHENTICATED (16)"},
-		"a type alone":                         {&APIError{ErrorType: "unknown"}, "unknown"},
+		"details matching the message":          {&APIError{ErrorType: "NOT_FOUND", Code: 5, Message: "Product NOPE-USD not supported", ErrorDetails: "Product NOPE-USD not supported"}, "NOT_FOUND (5): Product NOPE-USD not supported"},
+		"details that differ from the message":  {&APIError{ErrorType: "INVALID_ARGUMENT", Message: "bad", ErrorDetails: "limit"}, "INVALID_ARGUMENT: bad: limit"},
+		"details without a message":             {&APIError{ErrorType: "INVALID_ARGUMENT", ErrorDetails: "limit"}, "INVALID_ARGUMENT: limit"},
+		"a message without details":             {&APIError{ErrorType: "NOT_FOUND", Message: "missing"}, "NOT_FOUND: missing"},
+		"a code without a message":              {&APIError{ErrorType: "UNAUTHENTICATED", Code: 16}, "UNAUTHENTICATED (16)"},
+		"a type alone":                          {&APIError{ErrorType: "unknown"}, "unknown"},
+		"no type":                               {&APIError{Code: 5, Message: "missing", ErrorDetails: "no such order"}, "(5): missing: no such order"},
+		"a code alone":                          {&APIError{Code: 5}, "(5)"},
+		"a message alone":                       {&APIError{Message: "missing"}, "missing"},
+		"details alone":                         {&APIError{ErrorDetails: "limit"}, "limit"},
+		"a type and message holding separators": {&APIError{ErrorType: " :TYPE", Message: ": missing: "}, " :TYPE: : missing: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, tc.err.Error(), "APIError should name its type with the code, message and details it has, without repeating the message")
+			assert.Equal(t, tc.exp, tc.err.Error(), "APIError should name those it has of its type, code, message and details as they are, without repeating the message")
 		})
 	}
-	t.Run("no type", func(t *testing.T) {
-		t.Parallel()
-		err := &APIError{Code: 5, Message: "missing", ErrorDetails: "no such order"}
-		assert.ErrorContains(t, err, "(5): missing: no such order", "APIError should add its code, message and details without a type")
-		assert.Equal(t, 1, strings.Count(err.Error(), "missing"), "APIError should give its message once")
-	})
 }
 
 func TestAppErrorsError(t *testing.T) {

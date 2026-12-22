@@ -46,8 +46,8 @@ func (e *Exchange) CreateConvertQuote(ctx context.Context, req *CreateConvertQuo
 	if err := checkConvertAccounts(req.FromAccount, req.ToAccount); err != nil {
 		return nil, err
 	}
-	if req.Amount <= 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidAmount, req.Amount)
+	if err := checkPositiveNumber(errInvalidAmount, req.Amount); err != nil {
+		return nil, err
 	}
 	body := &CreateConvertQuoteWireRequest{FromAccount: req.FromAccount, ToAccount: req.ToAccount, Amount: formatFloat(req.Amount)}
 	if req.UserIncentiveID != "" || req.CodeValue != "" {

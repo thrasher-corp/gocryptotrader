@@ -1049,6 +1049,8 @@ func TestPreviewOrderRequestBody(t *testing.T) {
 		}, err: errInvalidPrice},
 		{name: "ineligible attached configuration", modify: func(r *PreviewOrderRequest) { r.AttachedOrderConfiguration = &LimitLimitGTCRequest{LimitPrice: 1} }, err: errInvalidAttachedOrderConfiguration},
 		{name: "negative leverage", modify: func(r *PreviewOrderRequest) { r.Leverage = -1 }, err: errInvalidOrderLeverage},
+		{name: "a leverage that is not a number", modify: func(r *PreviewOrderRequest) { r.Leverage = math.NaN() }, err: errInvalidOrderLeverage},
+		{name: "an infinite leverage", modify: func(r *PreviewOrderRequest) { r.Leverage = math.Inf(1) }, err: errInvalidOrderLeverage},
 		{name: "unknown margin type", modify: func(r *PreviewOrderRequest) { r.MarginType = "MARGIN_TYPE_CROSS" }, err: errInvalidOrderMarginType},
 		{name: "unknown cost basis method", modify: func(r *PreviewOrderRequest) { r.CostBasisMethod = "FIFO" }, err: errInvalidCostBasisMethod},
 		{name: "unknown equity session", modify: func(r *PreviewOrderRequest) {
@@ -1106,7 +1108,11 @@ func TestEditOrderRequestBody(t *testing.T) {
 	}{
 		{name: "no order ID", modify: func(r *EditOrderRequest) { r.OrderID = "" }, err: errOrderIDRequired},
 		{name: "no price", modify: func(r *EditOrderRequest) { r.Price = 0 }, err: errInvalidPrice},
+		{name: "a price that is not a number", modify: func(r *EditOrderRequest) { r.Price = math.NaN() }, err: errInvalidPrice},
+		{name: "an infinite price", modify: func(r *EditOrderRequest) { r.Price = math.Inf(1) }, err: errInvalidPrice},
 		{name: "no size", modify: func(r *EditOrderRequest) { r.Size = 0 }, err: errInvalidAmount},
+		{name: "a size that is not a number", modify: func(r *EditOrderRequest) { r.Size = math.NaN() }, err: errInvalidAmount},
+		{name: "an infinite size", modify: func(r *EditOrderRequest) { r.Size = math.Inf(1) }, err: errInvalidAmount},
 		{name: "negative stop price", modify: func(r *EditOrderRequest) { r.StopPrice = -1 }, err: errInvalidPrice},
 		{name: "negative average entry price", modify: func(r *EditOrderRequest) { r.AverageEntryPrice = -1 }, err: errInvalidPrice},
 		{name: "ineligible attached configuration", modify: func(r *EditOrderRequest) { r.AttachedOrderConfiguration = &TriggerBracketGTDRequest{LimitPrice: 1} }, err: errInvalidAttachedOrderConfiguration},
@@ -1525,6 +1531,11 @@ func TestScaledLimitGTCRequestOrderConfiguration(t *testing.T) {
 		{name: "an order with a negative limit price", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 1}, {LimitPrice: -1}}}, err: errInvalidPrice},
 		{name: "an order with a negative base size", configuration: &ScaledLimitGTCRequest{Orders: []LimitLimitGTCRequest{{BaseSize: 1, LimitPrice: 1}, {BaseSize: -1}}}, err: errInvalidAmount, errText: "scaled order child 1"},
 		{name: "a negative size difference", configuration: &ScaledLimitGTCRequest{SizeDifference: -0.25}, body: `{"size_diff":"-0.25"}`},
+		{name: "a size difference that is not a number", configuration: &ScaledLimitGTCRequest{SizeDifference: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite negative size difference", configuration: &ScaledLimitGTCRequest{SizeDifference: math.Inf(-1)}, err: errInvalidAmount, errText: "-Inf"},
+		{name: "a negative size ratio", configuration: &ScaledLimitGTCRequest{SizeRatio: -1.5}, body: `{"size_ratio":"-1.5"}`},
+		{name: "a size ratio that is not a number", configuration: &ScaledLimitGTCRequest{SizeRatio: math.NaN()}, err: errInvalidAmount},
+		{name: "an infinite size ratio", configuration: &ScaledLimitGTCRequest{SizeRatio: math.Inf(1)}, err: errInvalidAmount},
 	})
 }
 
@@ -1692,6 +1703,20 @@ func TestCheckOrderNumbers(t *testing.T) {
 		t.Run("value "+strconv.FormatFloat(v, 'g', -1, 64), func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIsf(t, checkOrderNumbers(errInvalidAmount, v), errInvalidAmount, "checkOrderNumbers should refuse %v", v)
+		})
+	}
+}
+
+func TestCheckPositiveNumber(t *testing.T) {
+	t.Parallel()
+	t.Run("the smallest positive value", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, checkPositiveNumber(errInvalidAmount, math.SmallestNonzeroFloat64), "checkPositiveNumber should accept any positive number")
+	})
+	for _, v := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		t.Run("value "+strconv.FormatFloat(v, 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, checkPositiveNumber(errInvalidPrice, v), errInvalidPrice, "checkPositiveNumber should refuse %v with the sentinel given", v)
 		})
 	}
 }

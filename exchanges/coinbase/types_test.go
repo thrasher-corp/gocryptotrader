@@ -1,9 +1,12 @@
 package coinbase
 
 import (
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 )
 
@@ -24,6 +27,68 @@ func TestAliasKey(t *testing.T) {
 		t.Parallel()
 		assert.NotContains(t, aliases, aliasKey(currency.NewPair(currency.BTC, currency.USDC)), "aliasKey should tell pairs apart by their quote currency")
 		assert.NotContains(t, aliases, aliasKey(testETHUSD), "aliasKey should tell pairs apart by their base currency")
+	})
+}
+
+func TestPairAliasesGetAlias(t *testing.T) {
+	t.Parallel()
+	btcUSDC := currency.NewPairWithDelimiter("BTC", "USDC", "-")
+	aliases := &pairAliases{associatedAliases: map[currency.Pair]currency.Pairs{aliasKey(currency.NewBTCUSD()): {currency.NewBTCUSD(), btcUSDC}}}
+	t.Run("before product data loads", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, new(pairAliases).GetAlias(currency.NewBTCUSD()), "GetAlias should return no aliases before product data loads")
+	})
+	t.Run("a pair product data lacks", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, aliases.GetAlias(testETHUSD), "GetAlias should return no aliases for a pair product data lacks")
+	})
+	for name, p := range map[string]currency.Pair{"a pair": currency.NewBTCUSD(), "a pair in another format": currency.NewPairWithDelimiter("btc", "usd", "_")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Each call returns a copy, so changing one leaves the aliases held as they were
+			for range 2 {
+				got := aliases.GetAlias(p)
+				assert.Equalf(t, currency.Pairs{currency.NewBTCUSD(), btcUSDC}, got, "GetAlias should return the pairs that are the same product as %s", p)
+				clear(got)
+			}
+		})
+	}
+}
+
+func TestPairAliasesLoad(t *testing.T) {
+	t.Parallel()
+	btcUSDC := currency.NewPairWithDelimiter("BTC", "USDC", "-")
+	t.Run("adds to the aliases each pair already has", func(t *testing.T) {
+		t.Parallel()
+		var aliases pairAliases
+		aliases.Load(map[currency.Pair]currency.Pairs{currency.NewBTCUSD(): {currency.NewBTCUSD()}, testETHUSD: {testETHUSD}})
+		aliases.Load(map[currency.Pair]currency.Pairs{currency.NewPairWithDelimiter("btc", "usd", "_"): {currency.NewBTCUSD(), btcUSDC}})
+		aliases.Load(map[currency.Pair]currency.Pairs{currency.NewBTCUSD(): {currency.NewBTCUSD()}})
+		assert.Equal(t, map[currency.Pair]currency.Pairs{
+			{Base: currency.BTC, Quote: currency.USD}: {currency.NewBTCUSD(), btcUSDC},
+			{Base: currency.ETH, Quote: currency.USD}: {testETHUSD},
+		}, aliases.associatedAliases, "Load should add to the aliases each pair already has, once each, whatever the pair's format")
+	})
+	t.Run("while the aliases are read", func(t *testing.T) {
+		t.Parallel()
+		var aliases pairAliases
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() { aliases.Load(map[currency.Pair]currency.Pairs{currency.NewBTCUSD(): {btcUSDC}}) })
+			wg.Go(func() { aliases.GetAlias(currency.NewBTCUSD()) })
+			wg.Go(func() { aliases.canonical(btcUSDC) })
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			require.FailNow(t, "every load and read of the aliases must return")
+		}
+		assert.Equal(t, currency.Pairs{btcUSDC}, aliases.GetAlias(currency.NewBTCUSD()), "Load should add an alias loaded at the same time by several callers once")
 	})
 }
 

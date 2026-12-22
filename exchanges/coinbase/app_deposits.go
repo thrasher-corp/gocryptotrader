@@ -3,7 +3,6 @@ package coinbase
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -45,8 +44,8 @@ func (a AppAPI) createFiatTransfer(ctx context.Context, kind string, req *AppFia
 	if req.AccountID == "" {
 		return nil, errAccountIDRequired
 	}
-	if req.Amount <= 0 {
-		return nil, fmt.Errorf("%w: %v", errInvalidAmount, req.Amount)
+	if err := checkPositiveNumber(errInvalidAmount, req.Amount); err != nil {
+		return nil, err
 	}
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty

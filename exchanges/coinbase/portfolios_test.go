@@ -2,6 +2,7 @@ package coinbase
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -415,7 +416,7 @@ func TestMovePortfolioFunds(t *testing.T) { //nolint:tparallel // the refusals a
 	_, err = e.MovePortfolioFunds(t.Context(), req)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "MovePortfolioFunds must require a currency")
 	// The refusals run in order before the moves below, as one loop ran them
-	for _, amount := range []float64{0, -1} {
+	for _, amount := range []float64{0, -1, math.NaN(), math.Inf(1)} {
 		t.Run("amount "+strconv.FormatFloat(amount, 'g', -1, 64), func(t *testing.T) {
 			_, err := e.MovePortfolioFunds(t.Context(), &MovePortfolioFundsRequest{SourcePortfolioUUID: testSandboxDefaultPortfolioUUID, TargetPortfolioUUID: testSandboxINTXPortfolioUUID, Currency: testMovePortfolioFundsCurrency, Amount: amount})
 			require.ErrorIsf(t, err, errInvalidAmount, "MovePortfolioFunds must refuse an amount of %v", amount)

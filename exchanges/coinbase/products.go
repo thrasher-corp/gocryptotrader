@@ -22,8 +22,8 @@ func (e *Exchange) GetBestBidAsk(ctx context.Context, productIDs []string) ([]Pr
 	return resp.PriceBooks, nil
 }
 
-// GetMarketTrades returns a product's latest trades, at most 100 whatever the limit, and its best bid and ask; it is
-// GetPublicMarketTrades authenticated, so it counts against the API key's rate limit instead of the IP's
+// GetMarketTrades returns a product's latest trades and its best bid and ask; it is GetPublicMarketTrades
+// authenticated, so it counts against the API key's rate limit instead of the IP's
 func (e *Exchange) GetMarketTrades(ctx context.Context, req *MarketTradesRequest) (*MarketTradesResponse, error) {
 	params, err := marketTradesParams(req)
 	if err != nil {
