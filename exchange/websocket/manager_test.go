@@ -1280,6 +1280,119 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
+
+	removeProxy := func(m *Manager, ctx context.Context) error { return m.SetProxyAddress(ctx, "") }
+	for _, tc := range []struct {
+		name     string
+		open     func(*Manager, context.Context) error
+		expires  bool
+		tracked  bool
+		initial  bool
+		replaced bool // has the monitor replace the connection, under the context given to Connect
+	}{
+		{name: "flush context cancelled", open: (*Manager).FlushChannels, tracked: true},
+		{name: "flush context expired", open: (*Manager).FlushChannels, expires: true},
+		{name: "proxy change context cancelled", open: removeProxy},
+		{name: "proxy change context expired", open: removeProxy, expires: true, tracked: true},
+		{name: "connect context cancelled", open: (*Manager).Connect, initial: true},
+		{name: "connect context cancelled after a flush", open: (*Manager).FlushChannels, replaced: true},
+		{name: "connect context cancelled after a proxy change", open: removeProxy, replaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.invalidateOrderbooksOnShutdown = tc.tracked
+				ws := m.connectionManager[0]
+				var desired subscription.List
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+				type setupCall struct {
+					err      func() error
+					deadline time.Time
+				}
+				calls := make(map[string]setupCall)
+				record := func(name string, ctx context.Context) {
+					deadline, _ := ctx.Deadline()
+					calls[name] = setupCall{err: ctx.Err, deadline: deadline}
+				}
+				ws.setup.Connector = func(ctx context.Context, conn Connection) error {
+					record("dial", ctx)
+					return conn.Dial(ctx, dialer, nil, nil)
+				}
+				ws.setup.Authenticate = func(ctx context.Context, _ Connection) error {
+					record("login", ctx)
+					return nil
+				}
+				ws.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+					record("subscribe", ctx)
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				}
+				pair := currency.NewBTCUSDT()
+				readers := make(chan context.Context, 1)
+				ws.setup.Handler = func(ctx context.Context, _ Connection, _ []byte) error {
+					readers <- ctx
+					return m.Orderbook.LoadSnapshot(ctx, &orderbook.Book{Exchange: t.Name(), Pair: pair, Asset: asset.Spot, LastUpdated: time.Now(), LastUpdateID: 41, Bids: orderbook.Levels{{Price: 100, Amount: 1}}})
+				}
+				type valueKey struct{}
+				ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), valueKey{}, tc.name), time.Minute)
+				defer cancel()
+				connectCtx, openCtx := t.Context(), ctx
+				if tc.replaced {
+					connectCtx, openCtx = openCtx, connectCtx
+				}
+				if !tc.initial {
+					require.NoError(t, m.Connect(connectCtx), "the manager must connect without a subscription")
+				}
+				desired = subscription.List{{Channel: "book"}}
+				require.NoError(t, tc.open(m, openCtx), "the call must open a connection")
+				conns := m.snapshotManagedConnections(ws)
+				require.Len(t, conns, 1, "one connection must be open")
+				if tc.replaced {
+					require.NoError(t, conns[0].Shutdown(), "the connection must close")
+					time.Sleep(m.connectionMonitorDelay)
+					synctest.Wait()
+					conns = m.snapshotManagedConnections(ws)
+					require.Len(t, conns, 1, "the monitor must replace the connection")
+				}
+				if tc.expires {
+					time.Sleep(time.Minute)
+				} else {
+					cancel()
+				}
+				require.NoError(t, conns[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("book")), "the client must send the book frame")
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.Len(t, readers, 1, "the reader must handle the frame")
+				reader := <-readers
+				want, _ := ctx.Deadline()
+				for _, name := range []string{"dial", "login", "subscribe"} {
+					call, ok := calls[name]
+					require.Truef(t, ok, "%s must run", name)
+					assert.ErrorIsf(t, call.err(), ctx.Err(), "%s should end with the caller", name)
+					assert.Equalf(t, want, call.deadline, "%s should keep the caller's deadline", name)
+				}
+				assert.Equal(t, tc.name, reader.Value(valueKey{}), "the reader should keep the caller's values")
+				if tc.initial || tc.replaced {
+					assert.ErrorIs(t, reader.Err(), context.Canceled, "the reader's context should end with the one given to Connect")
+					return
+				}
+				require.NoError(t, reader.Err(), "the reader's context must outlive the call's")
+				_, hasDeadline := reader.Deadline()
+				assert.False(t, hasDeadline, "the reader should outlive the setup deadline")
+				id, err := m.Orderbook.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "the book must load")
+				assert.Equal(t, int64(41), id, "the book should hold the snapshot")
+
+				require.NoError(t, conns[0].Shutdown(), "the connection must close")
+				assert.ErrorIs(t, reader.Err(), context.Canceled, "closing the connection should end its reader's context")
+				if tc.tracked {
+					_, err = m.Orderbook.LastUpdateID(pair, asset.Spot)
+					assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "closing the connection should invalidate its book")
+				}
+			})
+		})
+	}
 }
 
 func TestConnect(t *testing.T) {

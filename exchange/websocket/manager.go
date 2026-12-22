@@ -89,6 +89,7 @@ type Manager struct {
 	verbose                       bool
 	canUseAuthenticatedEndpoints  atomic.Bool
 	connectionMonitorRunning      atomic.Bool
+	detachReaders                 bool // guarded by m, set while opening connections that outlive the caller's context
 	trafficTimeout                time.Duration
 	connectionMonitorDelay        time.Duration
 	proxyAddr                     string
@@ -967,13 +968,21 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	conn := m.createConnectionFromSetup(ws.setup)
 	ctx, cancel := context.WithCancel(ctx)
+	readerCtx := ctx
+	var stopReader context.CancelFunc
+	if m.detachReaders {
+		readerCtx, stopReader = context.WithCancel(context.WithoutCancel(ctx))
+	}
 	conn.shutdown = make(chan struct{})
 	conn.readerStopped = make(chan struct{})
 	var invalidateBooks func()
 	if m.invalidateOrderbooksOnShutdown {
-		invalidateBooks = m.Orderbook.TrackConnection(ctx)
+		invalidateBooks = m.Orderbook.TrackConnection(readerCtx)
 	}
 	conn.cancel = sync.OnceFunc(func() {
+		if stopReader != nil {
+			stopReader()
+		}
 		cancel()
 		if invalidateBooks != nil {
 			invalidateBooks()
@@ -1014,7 +1023,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	m.Wg.Add(1)
 	go func() {
 		defer close(conn.readerStopped)
-		m.Reader(ctx, conn, ws.setup.Handler)
+		m.Reader(readerCtx, conn, ws.setup.Handler)
 	}()
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
@@ -1078,7 +1087,7 @@ func (m *Manager) Disable() error {
 	return nil
 }
 
-// Enable enables the exchange websocket protocol
+// Enable enables the exchange websocket protocol and calls Connect. Keep ctx live for the lifetime of the websocket.
 func (m *Manager) Enable(ctx context.Context) error {
 	if m.IsConnected() || m.IsEnabled() {
 		return fmt.Errorf("%s %w", m.exchangeName, ErrWebsocketAlreadyEnabled)
@@ -1418,6 +1427,8 @@ func (m *Manager) SetProxyAddress(ctx context.Context, proxyAddr string) error {
 	if err := m.shutdown(); err != nil {
 		return err
 	}
+	m.detachReaders = true
+	defer func() { m.detachReaders = false }()
 	return m.connect(ctx)
 }
 

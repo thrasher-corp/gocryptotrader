@@ -377,6 +377,8 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 func (m *Manager) FlushChannels(ctx context.Context) error {
 	m.m.Lock()
 	defer m.m.Unlock()
+	m.detachReaders = true
+	defer func() { m.detachReaders = false }()
 	return m.flushChannels(ctx)
 }
 
