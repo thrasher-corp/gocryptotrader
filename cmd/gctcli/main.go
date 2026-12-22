@@ -69,6 +69,9 @@ func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := grpcclient.CheckCertificateAlgorithm(certPath); err != nil {
+		_, _ = fmt.Fprintln(c.App.ErrWriter, "Warning:", err)
+	}
 
 	var cancel context.CancelFunc
 	if !ignoreTimeout {

@@ -20,6 +20,19 @@ func TestCache(t *testing.T) {
 	assert.Nil(t, lruCache.Get("hello"), "Get should return nil after the key is removed")
 }
 
+func TestPeek(t *testing.T) {
+	t.Parallel()
+	lruCache := New(2)
+	assert.Nil(t, lruCache.Peek("a"), "Peek should return nil for a missing key")
+	lruCache.Add("a", 1)
+	lruCache.Add("b", 2)
+	require.Equal(t, 1, lruCache.Peek("a"), "Peek must return the stored value")
+	lruCache.Add("c", 3)
+	assert.False(t, lruCache.Contains("a"), "Peek should leave the key it read least recently used")
+	assert.True(t, lruCache.Contains("b"), "Peek should leave a key added after the one it read in the cache")
+	assert.Equal(t, 3, lruCache.Peek("c"), "Peek should return the value of the latest key")
+}
+
 func TestContainsOrAdd(t *testing.T) {
 	t.Parallel()
 	lruCache := New(5)
