@@ -104,8 +104,8 @@ func (a AppAPI) getFiatTransfer(ctx context.Context, kind string, req *AppFiatTr
 	return resp.Data, nil
 }
 
-// sendTransferRequest posts a deposit or withdrawal request and returns the transfer, which its response holds
-// outside the data envelope the Coinbase App API's other responses use
+// sendTransferRequest posts a deposit or withdrawal request and returns the transfer, which its response holds in an
+// envelope of its own rather than AppResponse's
 func (a AppAPI) sendTransferRequest(ctx context.Context, path string, body any) (*AppTransfer, error) {
 	var resp *AppTransferResponse
 	if err := a.e.SendAuthenticatedHTTPRequest(ctx, appEPL, http.MethodPost, appPath+path, nil, body, &resp); err != nil {

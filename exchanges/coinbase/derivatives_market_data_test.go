@@ -3,6 +3,7 @@ package coinbase
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -1081,7 +1082,7 @@ func TestGlobalDerivativesGetInstruments(t *testing.T) {
 
 // testMarketDataLastSettlementsByCurrencyRequest requests USDC's last 3 settlements before 2026-10-18
 func testMarketDataLastSettlementsByCurrencyRequest() *DerivativesLastSettlementsByCurrencyRequest {
-	return &DerivativesLastSettlementsByCurrencyRequest{Currency: currency.USDC, Type: DerivativesSettlementTypeSettlement, Count: 3, SearchStartTime: testMarketDataRangeStart}
+	return &DerivativesLastSettlementsByCurrencyRequest{Currency: currency.USDC, Type: DerivativesSettlementTypeSettlement, Count: 3, SearchStartTime: testMarketDataRangeStart.Add(900 * time.Microsecond)}
 }
 
 // mockMarketDataCurrencySettlements are the mock settlements of USDC perpetuals
@@ -1151,7 +1152,7 @@ func TestGlobalDerivativesGetLastSettlementsByCurrency(t *testing.T) {
 // testMarketDataLastSettlementsByInstrumentRequest requests testMarketDataPerpetual's last 2 settlements before
 // 2026-10-18
 func testMarketDataLastSettlementsByInstrumentRequest() *DerivativesLastSettlementsByInstrumentRequest {
-	return &DerivativesLastSettlementsByInstrumentRequest{InstrumentName: testMarketDataPerpetual, Type: DerivativesSettlementTypeSettlement, Count: 2, SearchStartTime: testMarketDataRangeStart}
+	return &DerivativesLastSettlementsByInstrumentRequest{InstrumentName: testMarketDataPerpetual, Type: DerivativesSettlementTypeSettlement, Count: 2, SearchStartTime: testMarketDataRangeStart.Add(900 * time.Microsecond)}
 }
 
 // mockMarketDataPerpetualSettlements are the mock settlements of testMarketDataPerpetual
@@ -1672,24 +1673,10 @@ func TestCheckDerivativesLastTradesWindow(t *testing.T) {
 	}
 }
 
-func TestDerivativesUnixMilli(t *testing.T) {
-	t.Parallel()
-	milli, err := derivativesUnixMilli(time.Time{})
-	require.NoError(t, err, "derivativesUnixMilli must not error for an unset time")
-	assert.Zero(t, milli, "derivativesUnixMilli should return zero for an unset time")
-	milli, err = derivativesUnixMilli(mockMarketDataTradesWindowStart)
-	require.NoError(t, err, "derivativesUnixMilli must not error for a time after 1970")
-	assert.Equal(t, uint64(1792368000000), milli, "derivativesUnixMilli should return the time in Unix milliseconds")
-	milli, err = derivativesUnixMilli(time.Unix(0, 0))
-	require.NoError(t, err, "derivativesUnixMilli must not error for the epoch")
-	assert.Zero(t, milli, "derivativesUnixMilli should return the epoch as zero")
-	_, err = derivativesUnixMilli(time.Unix(0, 0).Add(-time.Millisecond))
-	assert.ErrorIs(t, err, errDerivativesTimeBeforeEpoch, "derivativesUnixMilli should refuse a time before 1970")
-}
-
 func TestDerivativesUnixMilliRange(t *testing.T) {
 	t.Parallel()
-	windowEnd, before := mockMarketDataTradesWindowStart.Add(time.Hour), time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)
+	windowEnd, before := mockMarketDataTradesWindowStart.Add(time.Hour), time.UnixMilli(-1)
+	tooLate := time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
 	for _, tc := range []struct {
 		name                 string
 		start, end           time.Time
@@ -1702,13 +1689,16 @@ func TestDerivativesUnixMilliRange(t *testing.T) {
 		{name: "a start alone", start: mockMarketDataTradesWindowStart, startMilli: 1792368000000},
 		{name: "an end alone", end: windowEnd, endMilli: 1792371600000},
 		{name: "neither end"},
-		{name: "a start before 1970", start: before, end: mockMarketDataTradesWindowStart, err: errDerivativesTimeBeforeEpoch},
-		{name: "an end before 1970", start: mockMarketDataTradesWindowStart, end: before, err: errDerivativesTimeBeforeEpoch},
+		{name: "the epoch", start: time.Unix(0, 0), end: windowEnd, endMilli: 1792371600000},
+		{name: "a start before 1970", start: before, end: mockMarketDataTradesWindowStart, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "an end before 1970", start: mockMarketDataTradesWindowStart, end: before, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "a start too late for a timestamp", start: tooLate, end: windowEnd, err: common.ErrTimeTooLate},
+		{name: "an end too late for a timestamp", start: mockMarketDataTradesWindowStart, end: tooLate, err: common.ErrTimeTooLate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			startMilli, endMilli, err := derivativesUnixMilliRange(tc.start, tc.end)
-			require.ErrorIsf(t, err, tc.err, "derivativesUnixMilliRange must refuse only an end before 1970, given %s to %s", tc.start, tc.end)
+			require.ErrorIsf(t, err, tc.err, "derivativesUnixMilliRange must refuse only an end no timestamp can hold, given %s to %s", tc.start, tc.end)
 			assert.Equal(t, tc.startMilli, startMilli, "derivativesUnixMilliRange should return the start in Unix milliseconds, zero when unset or with an error")
 			assert.Equal(t, tc.endMilli, endMilli, "derivativesUnixMilliRange should return the end in Unix milliseconds, zero when unset or with an error")
 		})

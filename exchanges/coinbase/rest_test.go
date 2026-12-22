@@ -16,7 +16,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -38,7 +37,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
 const (
@@ -96,72 +95,24 @@ func testCredentials(tb testing.TB) *accounts.Credentials {
 	return creds
 }
 
-// testExchangeConfig is Coinbase's configuration from testdata/configtest.json, loaded once
-var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
-	root, err := testutils.RootPathFromCWD()
-	if err != nil {
-		return nil, err
-	}
-	cfg := &config.Config{}
-	if err := cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true); err != nil {
-		return nil, err
-	}
-	exchCfg, err := cfg.GetExchangeConfig("Coinbase")
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(exchCfg)
-})
-
-// newTestExchangeConfig returns a copy of testExchangeConfig for a test to change
-func newTestExchangeConfig(t *testing.T) *config.Exchange {
-	t.Helper()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
-	exchCfg := new(config.Exchange)
-	require.NoError(t, json.Unmarshal(raw, exchCfg), "the test configuration must decode")
-	return exchCfg
-}
-
-// setupTestExchange sets an exchange up as testexch.Setup does, from its own copy of Coinbase's test configuration
+// setupTestExchange sets an exchange up with rate limit budgets of its own, as tests run exchanges side by side against
+// local servers and mock venues, and would otherwise wait on the ones every instance shares
 func setupTestExchange(ex *Exchange) error {
-	raw, err := testExchangeConfig()
-	if err != nil {
-		return err
-	}
-	var exchCfg config.Exchange
-	if err := json.Unmarshal(raw, &exchCfg); err != nil {
-		return err
-	}
-	ex.SetDefaults()
-	// Tests run exchanges side by side against local servers and mock venues, so each takes rate limit budgets of its own
-	// rather than waiting on the ones every instance shares
-	ex.rateLimits = newRateLimits()
-	request.WithLimiter(ex.rateLimits)(ex.Requester)
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store, which never
-	// releases it
-	ex.Accounts = accounts.MustNewAccounts(ex)
-	return ex.Setup(&exchCfg)
+	return testexch.SetupWithConfig(ex, func(*config.Exchange) {
+		ex.rateLimits = newRateLimits()
+		request.WithLimiter(ex.rateLimits)(ex.Requester)
+	})
 }
 
 // setupDerivativesWebsocket gives an exchange a websocket holding only the gateway's connections, so tests connecting
 // every connection without subscriptions leave out Advanced Trade's, which Coinbase closes when nothing is subscribed
 // within 5 seconds; the manager answers a closed connection by reconnecting every connection
 func setupDerivativesWebsocket(ex *Exchange) error {
-	raw, err := testExchangeConfig()
-	if err != nil {
-		return err
-	}
-	var exchCfg config.Exchange
-	if err := json.Unmarshal(raw, &exchCfg); err != nil {
-		return err
-	}
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	if err := ex.Websocket.Setup(ex.websocketManagerSetup(&exchCfg)); err != nil {
+	if err := ex.Websocket.Setup(ex.websocketManagerSetup(ex.Config)); err != nil {
 		return err
 	}
-	setups, err := ex.websocketConnectionSetups(&exchCfg)
+	setups, err := ex.websocketConnectionSetups(ex.Config)
 	if err != nil {
 		return err
 	}

@@ -810,15 +810,17 @@ func TestGlobalDerivativesPlaceOrder(t *testing.T) {
 		}
 		assert.Equal(t, methods, requested, "placeOrder should call the method it is given")
 	})
-	beforeEpoch := *valid
+	beforeEpoch, tooLate := *valid, *valid
 	beforeEpoch.ValidUntil = time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)
+	tooLate.ValidUntil = time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
 	for name, tc := range map[string]struct {
 		req *DerivativesOrderRequest
 		err error
 	}{
-		"a nil request":                  {nil, common.ErrNilPointer},
-		"an invalid request":             {&DerivativesOrderRequest{Amount: 1}, errInstrumentNameRequired},
-		"a valid until before the epoch": {&beforeEpoch, errDerivativesTimeBeforeEpoch},
+		"a nil request":                          {nil, common.ErrNilPointer},
+		"an invalid request":                     {&DerivativesOrderRequest{Amount: 1}, errInstrumentNameRequired},
+		"a valid until before the epoch":         {&beforeEpoch, common.ErrTimeBeforeUnixEpoch},
+		"a valid until too late for a timestamp": {&tooLate, common.ErrTimeTooLate},
 	} {
 		t.Run("sends no order for "+name, func(t *testing.T) {
 			t.Parallel()
@@ -1166,7 +1168,7 @@ func TestGlobalDerivativesEditOrder(t *testing.T) {
 		Contracts:       15,
 		Price:           50000,
 		TriggerOffset:   10,
-		ValidUntil:      time.UnixMilli(1792368000000),
+		ValidUntil:      time.UnixMilli(1792368000123).Add(900 * time.Microsecond),
 		DisplayAmount:   5,
 		Isolated:        true,
 		AllocatedMargin: 12.5,
@@ -1174,7 +1176,7 @@ func TestGlobalDerivativesEditOrder(t *testing.T) {
 	require.NoError(t, err, "EditOrder must not error")
 	sent := lastRequest()
 	assert.Equal(t, "private/edit", sent.Method, "EditOrder should call private/edit")
-	exp := `{"order_id":"94166","contracts":15,"price":50000,"post_only":false,"trigger_offset":10,"valid_until":1792368000000,"display_amount":5,"isolated":true,"allocated_margin":12.5}`
+	exp := `{"order_id":"94166","contracts":15,"price":50000,"post_only":false,"trigger_offset":10,"valid_until":1792368000123,"display_amount":5,"isolated":true,"allocated_margin":12.5}`
 	assert.JSONEq(t, exp, string(sent.Params), "EditOrder should always send post_only and leave an unset market maker protection flag out, which the gateway refuses changing")
 
 	t.Run("reprices the order", func(t *testing.T) {
@@ -1226,11 +1228,11 @@ func TestGlobalDerivativesEditOrderByLabel(t *testing.T) {
 	require.ErrorIs(t, err, errDerivativesRejectPostOnlyWithoutPostOnly, "EditOrderByLabel must refuse reject post only without post only")
 
 	ex, lastRequest := newDerivativesTradingParamsServer(t, derivativesTradingOrderResult)
-	_, err = ex.GlobalDerivatives().EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{InstrumentName: "BTC-PERPETUAL", Label: "gct", Amount: 20, PostOnly: true, ValidUntil: time.UnixMilli(1792368000000), Isolated: true, AllocatedMargin: 3})
+	_, err = ex.GlobalDerivatives().EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{InstrumentName: "BTC-PERPETUAL", Label: "gct", Amount: 20, PostOnly: true, ValidUntil: time.UnixMilli(1792368000123).Add(900 * time.Microsecond), Isolated: true, AllocatedMargin: 3})
 	require.NoError(t, err, "EditOrderByLabel must not error")
 	sent := lastRequest()
 	assert.Equal(t, "private/edit_by_label", sent.Method, "EditOrderByLabel should call private/edit_by_label")
-	assert.JSONEq(t, `{"instrument_name":"BTC-PERPETUAL","label":"gct","amount":20,"post_only":true,"valid_until":1792368000000,"isolated":true,"allocated_margin":3}`, string(sent.Params), "EditOrderByLabel should send the valid until time in Unix milliseconds")
+	assert.JSONEq(t, `{"instrument_name":"BTC-PERPETUAL","label":"gct","amount":20,"post_only":true,"valid_until":1792368000123,"isolated":true,"allocated_margin":3}`, string(sent.Params), "EditOrderByLabel should send the valid until time in Unix milliseconds")
 
 	t.Run("reprices the order with the label", func(t *testing.T) {
 		t.Parallel()
@@ -1719,9 +1721,9 @@ func TestGlobalDerivativesGetSettlementHistoryByCurrency(t *testing.T) { //nolin
 	require.ErrorIs(t, err, errDerivativesInvalidTradingCount, "GetSettlementHistoryByCurrency must refuse a count over 1000")
 
 	ex, lastRequest := newDerivativesTradingParamsServer(t, `{"jsonrpc":"2.0","result":{"settlements":[]}}`)
-	_, err = ex.GlobalDerivatives().GetSettlementHistoryByCurrency(t.Context(), &DerivativesSettlementHistoryByCurrencyRequest{Currency: currency.NewCode("usdc"), Type: "delivery", SearchStartTime: time.UnixMilli(1792368000000)})
+	_, err = ex.GlobalDerivatives().GetSettlementHistoryByCurrency(t.Context(), &DerivativesSettlementHistoryByCurrencyRequest{Currency: currency.NewCode("usdc"), Type: "delivery", SearchStartTime: time.UnixMilli(1792368000123).Add(900 * time.Microsecond)})
 	require.NoError(t, err, "GetSettlementHistoryByCurrency must not error")
-	assert.JSONEq(t, `{"currency":"USDC","type":"delivery","search_start_timestamp":1792368000000}`, string(lastRequest().Params), "GetSettlementHistoryByCurrency should send the search start time in Unix milliseconds")
+	assert.JSONEq(t, `{"currency":"USDC","type":"delivery","search_start_timestamp":1792368000123}`, string(lastRequest().Params), "GetSettlementHistoryByCurrency should send the search start time in Unix milliseconds")
 
 	req := mockDerivativesSettlementHistoryByCurrencyRequest()
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
@@ -1758,9 +1760,9 @@ func TestGlobalDerivativesGetSettlementHistoryByInstrument(t *testing.T) { //nol
 	require.ErrorIs(t, err, errDerivativesInvalidTradingCount, "GetSettlementHistoryByInstrument must refuse a count over 1000")
 
 	ex, lastRequest := newDerivativesTradingParamsServer(t, `{"jsonrpc":"2.0","result":{"settlements":[]}}`)
-	_, err = ex.GlobalDerivatives().GetSettlementHistoryByInstrument(t.Context(), &DerivativesSettlementHistoryByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Continuation: "next", SearchStartTime: time.UnixMilli(1792368000000)})
+	_, err = ex.GlobalDerivatives().GetSettlementHistoryByInstrument(t.Context(), &DerivativesSettlementHistoryByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Continuation: "next", SearchStartTime: time.UnixMilli(1792368000123).Add(900 * time.Microsecond)})
 	require.NoError(t, err, "GetSettlementHistoryByInstrument must not error")
-	assert.JSONEq(t, `{"instrument_name":"BTC_USDC-PERPETUAL","continuation":"next","search_start_timestamp":1792368000000}`, string(lastRequest().Params), "GetSettlementHistoryByInstrument should send the search start time in Unix milliseconds")
+	assert.JSONEq(t, `{"instrument_name":"BTC_USDC-PERPETUAL","continuation":"next","search_start_timestamp":1792368000123}`, string(lastRequest().Params), "GetSettlementHistoryByInstrument should send the search start time in Unix milliseconds")
 
 	req := mockDerivativesSettlementHistoryByInstrumentRequest()
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
@@ -2689,7 +2691,7 @@ func TestDerivativesUserTradesTimeRange(t *testing.T) {
 		{name: "range", start: start, end: end, expStart: 1792368000000, expEnd: 1792371600000},
 		{name: "same start and end", start: end, end: end, err: common.ErrStartEqualsEnd},
 		{name: "start after end", start: end, end: start, err: common.ErrStartAfterEnd},
-		{name: "start before 1970", start: time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC), end: end, err: errDerivativesTimeBeforeEpoch},
+		{name: "start before 1970", start: time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC), end: end, err: common.ErrTimeBeforeUnixEpoch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

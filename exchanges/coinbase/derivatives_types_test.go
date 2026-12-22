@@ -29,6 +29,13 @@ func TestDerivativesOrderPriceUnmarshalJSON(t *testing.T) {
 			assert.ErrorIsf(t, price.UnmarshalJSON([]byte(input)), errInvalidDerivativesOrderPrice, "UnmarshalJSON should refuse %s", input)
 		})
 	}
+
+	t.Run("null leaves a price unchanged", func(t *testing.T) {
+		t.Parallel()
+		price := DerivativesOrderPrice{Value: 65000.5}
+		require.NoError(t, price.UnmarshalJSON([]byte(`null`)), "UnmarshalJSON must not error for null")
+		assert.Equal(t, DerivativesOrderPrice{Value: 65000.5}, price, "UnmarshalJSON should leave the price unchanged")
+	})
 }
 
 func TestUnmarshalTuple(t *testing.T) {

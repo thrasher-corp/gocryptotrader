@@ -1,7 +1,6 @@
 package coinbase
 
 import (
-	"bytes"
 	"fmt"
 	"time"
 
@@ -54,10 +53,6 @@ type Duration time.Duration
 
 // UnmarshalJSON decodes a duration such as "3600s"; null or an empty string leaves it zero
 func (d *Duration) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
-		*d = 0
-		return nil
-	}
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
 		return fmt.Errorf("%w: %s", errInvalidDuration, data)
@@ -107,7 +102,7 @@ type ListProductsRequest struct {
 	ProductVenue string
 	// Expired returns recently expired instruments instead of active ones, for ProductVenue DERIBIT
 	Expired bool
-	// GetTradabilityStatus sets a spot product's ViewOnly to whether the account can trade it; ListProducts only
+	// GetTradabilityStatus sets a spot product's ViewOnly when the account cannot trade it; ListProducts only
 	GetTradabilityStatus bool
 }
 

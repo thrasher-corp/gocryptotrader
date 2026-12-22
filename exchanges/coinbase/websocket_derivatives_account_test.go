@@ -429,7 +429,7 @@ func TestDerivativesOrderType(t *testing.T) {
 	t.Parallel()
 	for orderType, exp := range map[string]order.Type{
 		"": order.UnknownType, DerivativesOrderTypeLimit: order.Limit, DerivativesOrderTypeMarket: order.Market, DerivativesOrderTypeMarketLimit: order.Market,
-		DerivativesOrderTypeStopLimit: order.StopLimit, DerivativesOrderTypeStopMarket: order.StopMarket, DerivativesOrderTypeTakeLimit: order.TakeProfit,
+		DerivativesOrderTypeStopLimit: order.StopLimit, DerivativesOrderTypeStopMarket: order.StopMarket, DerivativesOrderTypeTakeLimit: order.TakeProfitLimit,
 		DerivativesOrderTypeTakeMarket: order.TakeProfitMarket, DerivativesOrderTypeTrailingStop: order.TrailingStop, "liquidation": order.Liquidation,
 	} {
 		t.Run(subtestName(orderType), func(t *testing.T) {

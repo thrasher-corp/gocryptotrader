@@ -1916,100 +1916,114 @@ func TestGlobalDerivativesAPIAccessToken(t *testing.T) {
 	})
 }
 
-func TestDerivativesTimesBeforeEpochRefused(t *testing.T) { //nolint:tparallel // the cases share g, its server and timeRange in order
+func TestDerivativesTimesRefused(t *testing.T) { //nolint:tparallel // the cases share their times, g, its server and timeRange in order
 	t.Parallel()
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Failf(t, "a request with a time before 1970 should not be sent", "requested %s", r.URL.Path)
+		assert.Failf(t, "a request with a time no timestamp param can hold should not be sent", "requested %s", r.URL.Path)
 		http.NotFound(w, r)
 	}))
 	g := ex.GlobalDerivatives()
-	before, after := time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	timeRange := &DerivativesInstrumentTimeRangeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after}
-	// The cases share g, its server and timeRange one at a time, so each also checks that a call keeps nothing from the last
-	for name, call := range map[string]func() error{
+	// start and end are a window's times and at the only time of a call that takes one
+	var start, end, at time.Time
+	timeRange := &DerivativesInstrumentTimeRangeRequest{InstrumentName: "BTC-PERPETUAL"}
+	calls := map[string]func() error{
 		"GetFundingRateHistory": func() error { _, err := g.GetFundingRateHistory(t.Context(), timeRange); return err },
 		"GetFundingRateValue":   func() error { _, err := g.GetFundingRateValue(t.Context(), timeRange); return err },
 		"GetMarkPriceHistory":   func() error { _, err := g.GetMarkPriceHistory(t.Context(), timeRange); return err },
 		"GetLastSettlementsByCurrency": func() error {
-			_, err := g.GetLastSettlementsByCurrency(t.Context(), &DerivativesLastSettlementsByCurrencyRequest{Currency: currency.BTC, SearchStartTime: before})
+			_, err := g.GetLastSettlementsByCurrency(t.Context(), &DerivativesLastSettlementsByCurrencyRequest{Currency: currency.BTC, SearchStartTime: at})
 			return err
 		},
 		"GetLastSettlementsByInstrument": func() error {
-			_, err := g.GetLastSettlementsByInstrument(t.Context(), &DerivativesLastSettlementsByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", SearchStartTime: before})
+			_, err := g.GetLastSettlementsByInstrument(t.Context(), &DerivativesLastSettlementsByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", SearchStartTime: at})
 			return err
 		},
 		"GetLastTradesByCurrency": func() error {
-			_, err := g.GetLastTradesByCurrency(t.Context(), &DerivativesLastTradesByCurrencyRequest{Currency: currency.BTC, StartTime: before, EndTime: after})
+			_, err := g.GetLastTradesByCurrency(t.Context(), &DerivativesLastTradesByCurrencyRequest{Currency: currency.BTC, StartTime: start, EndTime: end})
 			return err
 		},
 		"GetLastTradesByCurrencyAndTime": func() error {
-			_, err := g.GetLastTradesByCurrencyAndTime(t.Context(), &DerivativesLastTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: before, EndTime: after})
+			_, err := g.GetLastTradesByCurrencyAndTime(t.Context(), &DerivativesLastTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: start, EndTime: end})
 			return err
 		},
 		"GetLastTradesByInstrument": func() error {
-			_, err := g.GetLastTradesByInstrument(t.Context(), &DerivativesLastTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after})
+			_, err := g.GetLastTradesByInstrument(t.Context(), &DerivativesLastTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartTime: start, EndTime: end})
 			return err
 		},
 		"GetLastTradesByInstrumentAndTime": func() error {
-			_, err := g.GetLastTradesByInstrumentAndTime(t.Context(), &DerivativesLastTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after})
+			_, err := g.GetLastTradesByInstrumentAndTime(t.Context(), &DerivativesLastTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: start, EndTime: end})
 			return err
 		},
 		"GetTradingViewChartData": func() error {
-			_, err := g.GetTradingViewChartData(t.Context(), &DerivativesTradingViewChartDataRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after, Resolution: kline.OneHour})
+			_, err := g.GetTradingViewChartData(t.Context(), &DerivativesTradingViewChartDataRequest{InstrumentName: "BTC-PERPETUAL", StartTime: start, EndTime: end, Resolution: kline.OneHour})
 			return err
 		},
 		"GetVolatilityIndexData": func() error {
-			_, err := g.GetVolatilityIndexData(t.Context(), &DerivativesVolatilityIndexDataRequest{Currency: currency.BTC, StartTime: before, EndTime: after, Resolution: kline.OneHour})
+			_, err := g.GetVolatilityIndexData(t.Context(), &DerivativesVolatilityIndexDataRequest{Currency: currency.BTC, StartTime: start, EndTime: end, Resolution: kline.OneHour})
 			return err
 		},
 		"GetTransactionLog": func() error {
-			_, err := g.GetTransactionLog(t.Context(), &DerivativesGetTransactionLogRequest{Currency: currency.BTC, StartTime: before, EndTime: after})
+			_, err := g.GetTransactionLog(t.Context(), &DerivativesGetTransactionLogRequest{Currency: currency.BTC, StartTime: start, EndTime: end})
 			return err
 		},
 		"GetAnnouncements": func() error {
-			_, err := g.GetAnnouncements(t.Context(), &DerivativesGetAnnouncementsRequest{StartTime: before})
+			_, err := g.GetAnnouncements(t.Context(), &DerivativesGetAnnouncementsRequest{StartTime: at})
 			return err
 		},
 		"Buy": func() error {
-			_, err := g.Buy(t.Context(), &DerivativesOrderRequest{InstrumentName: "BTC-PERPETUAL", Amount: 10, Type: DerivativesOrderTypeLimit, Price: 80000, ValidUntil: before})
+			_, err := g.Buy(t.Context(), &DerivativesOrderRequest{InstrumentName: "BTC-PERPETUAL", Amount: 10, Type: DerivativesOrderTypeLimit, Price: 80000, ValidUntil: at})
 			return err
 		},
 		"EditOrder": func() error {
-			_, err := g.EditOrder(t.Context(), &DerivativesEditOrderRequest{OrderID: "1", Amount: 10, Price: 80000, ValidUntil: before})
+			_, err := g.EditOrder(t.Context(), &DerivativesEditOrderRequest{OrderID: "1", Amount: 10, Price: 80000, ValidUntil: at})
 			return err
 		},
 		"EditOrderByLabel": func() error {
-			_, err := g.EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{Label: "l", InstrumentName: "BTC-PERPETUAL", Amount: 10, Price: 80000, ValidUntil: before})
+			_, err := g.EditOrderByLabel(t.Context(), &DerivativesEditOrderByLabelRequest{Label: "l", InstrumentName: "BTC-PERPETUAL", Amount: 10, Price: 80000, ValidUntil: at})
 			return err
 		},
 		"GetSettlementHistoryByCurrency": func() error {
-			_, err := g.GetSettlementHistoryByCurrency(t.Context(), &DerivativesSettlementHistoryByCurrencyRequest{Currency: currency.BTC, SearchStartTime: before})
+			_, err := g.GetSettlementHistoryByCurrency(t.Context(), &DerivativesSettlementHistoryByCurrencyRequest{Currency: currency.BTC, SearchStartTime: at})
 			return err
 		},
 		"GetSettlementHistoryByInstrument": func() error {
-			_, err := g.GetSettlementHistoryByInstrument(t.Context(), &DerivativesSettlementHistoryByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", SearchStartTime: before})
+			_, err := g.GetSettlementHistoryByInstrument(t.Context(), &DerivativesSettlementHistoryByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", SearchStartTime: at})
 			return err
 		},
 		"GetUserTradesByCurrency": func() error {
-			_, err := g.GetUserTradesByCurrency(t.Context(), &DerivativesUserTradesByCurrencyRequest{Currency: currency.BTC, StartTime: before, EndTime: after})
+			_, err := g.GetUserTradesByCurrency(t.Context(), &DerivativesUserTradesByCurrencyRequest{Currency: currency.BTC, StartTime: start, EndTime: end})
 			return err
 		},
 		"GetUserTradesByCurrencyAndTime": func() error {
-			_, err := g.GetUserTradesByCurrencyAndTime(t.Context(), &DerivativesUserTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: before, EndTime: after})
+			_, err := g.GetUserTradesByCurrencyAndTime(t.Context(), &DerivativesUserTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: start, EndTime: end})
 			return err
 		},
 		"GetUserTradesByInstrument": func() error {
-			_, err := g.GetUserTradesByInstrument(t.Context(), &DerivativesUserTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after})
+			_, err := g.GetUserTradesByInstrument(t.Context(), &DerivativesUserTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartTime: start, EndTime: end})
 			return err
 		},
 		"GetUserTradesByInstrumentAndTime": func() error {
-			_, err := g.GetUserTradesByInstrumentAndTime(t.Context(), &DerivativesUserTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: before, EndTime: after})
+			_, err := g.GetUserTradesByInstrumentAndTime(t.Context(), &DerivativesUserTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: start, EndTime: end})
 			return err
 		},
+	}
+	valid, before, tooLate := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.UnixMilli(-1), time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
+	// Each case sets the times its calls share, so the calls run one at a time
+	for _, tc := range []struct {
+		name           string
+		start, end, at time.Time
+		err            error
+	}{
+		{"before 1970", before, valid, before, common.ErrTimeBeforeUnixEpoch},
+		{"too late for a timestamp", valid, tooLate, tooLate, common.ErrTimeTooLate},
 	} {
-		t.Run(subtestName(name), func(t *testing.T) {
-			assert.ErrorIsf(t, call(), errDerivativesTimeBeforeEpoch, "%s should refuse a time before 1970", name)
-		})
+		start, end, at = tc.start, tc.end, tc.at
+		timeRange.StartTime, timeRange.EndTime = start, end
+		for name, call := range calls {
+			t.Run(subtestName(name)+" "+tc.name, func(t *testing.T) {
+				assert.ErrorIsf(t, call(), tc.err, "%s should refuse a time %s", name, tc.name)
+			})
+		}
 	}
 }
 

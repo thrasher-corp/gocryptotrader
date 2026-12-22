@@ -72,7 +72,7 @@ func testDerivativesSimulatePortfolioRequest() *DerivativesSimulatePortfolioRequ
 
 // testDerivativesAnnouncementsRequest selects the recorded announcement
 func testDerivativesAnnouncementsRequest() *DerivativesGetAnnouncementsRequest {
-	return &DerivativesGetAnnouncementsRequest{StartTime: time.UnixMilli(testDerivativesAnnouncementsStart), Count: testDerivativesAnnouncementsCount}
+	return &DerivativesGetAnnouncementsRequest{StartTime: time.UnixMilli(testDerivativesAnnouncementsStart).Add(900 * time.Microsecond), Count: testDerivativesAnnouncementsCount}
 }
 
 // newDerivativesAccountParamsServer returns an exchange whose gateway requests are answered with a result, and a
@@ -1266,9 +1266,14 @@ func TestDerivativesLeveragesUnmarshalJSON(t *testing.T) {
 			assert.Equalf(t, tc.exp, leverages, "UnmarshalJSON should decode %s", tc.input)
 		})
 	}
-	leverages := DerivativesLeverages{{InstrumentName: "kept"}}
-	require.NoError(t, leverages.UnmarshalJSON([]byte(`null`)), "UnmarshalJSON must not error for null")
-	assert.Equal(t, DerivativesLeverages{{InstrumentName: "kept"}}, leverages, "UnmarshalJSON should leave the leverages unchanged for null")
+	for name, input := range map[string]string{"null": `null`, "null after whitespace": ` null`} {
+		t.Run("leaves the leverages unchanged for "+name, func(t *testing.T) {
+			t.Parallel()
+			leverages := DerivativesLeverages{{InstrumentName: "kept"}}
+			require.NoError(t, leverages.UnmarshalJSON([]byte(input)), "UnmarshalJSON must not error for null")
+			assert.Equal(t, DerivativesLeverages{{InstrumentName: "kept"}}, leverages, "UnmarshalJSON should leave the leverages unchanged for null")
+		})
+	}
 	for _, input := range []string{`"leverage"`, `[1]`, `{"max_leverage":"high"}`} {
 		t.Run(subtestName(input), func(t *testing.T) {
 			t.Parallel()

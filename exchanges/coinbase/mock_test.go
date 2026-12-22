@@ -36,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -214,7 +215,7 @@ func TestTestAppPrice(t *testing.T) {
 
 // recordingTestExchanges holds, while requestsWhileTestExchangesRecord runs, the transport every exchange
 // newTestExchange makes records through
-var recordingTestExchanges atomic.Pointer[refusingTransport]
+var recordingTestExchanges atomic.Pointer[standin.Transport]
 
 // requestsWhileTestExchangesRecord runs tests as subtests of t while every exchange newTestExchange makes records, as the
 // mock README's recording lines set up the exchange a test sends through, and returns the requests the tests send
@@ -222,8 +223,15 @@ var recordingTestExchanges atomic.Pointer[refusingTransport]
 // or recorded
 func requestsWhileTestExchangesRecord(t *testing.T, tests map[string]func(*testing.T)) []string {
 	t.Helper()
-	refuse := new(refusingTransport)
-	recordingTestExchanges.Store(refuse)
+	var mu sync.Mutex
+	var sent []string
+	refuse := standin.Transport(func(r *http.Request) (standin.Reply, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, r.Method+" "+r.URL.EscapedPath())
+		return standin.Reply{}, errors.New("request refused while recording")
+	})
+	recordingTestExchanges.Store(&refuse)
 	defer recordingTestExchanges.Store(nil)
 	// Not parallel, as the requests are read once every test, parallel ones included, has finished
 	t.Run("while their exchanges record", func(t *testing.T) {
@@ -231,27 +239,9 @@ func requestsWhileTestExchangesRecord(t *testing.T, tests map[string]func(*testi
 			t.Run(name, tests[name])
 		}
 	})
-	refuse.mu.Lock()
-	defer refuse.mu.Unlock()
-	return slices.Clone(refuse.sent)
-}
-
-// refusingTransport refuses every request, keeping each as "METHOD /path"
-type refusingTransport struct {
-	mu   sync.Mutex
-	sent []string
-}
-
-// RoundTrip refuses the request, closing its body as a RoundTripper must
-func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.mu.Lock()
-	r.sent = append(r.sent, req.Method+" "+req.URL.EscapedPath())
-	r.mu.Unlock()
-	refused := errors.New("request refused while recording")
-	if req.Body == nil {
-		return nil, refused
-	}
-	return nil, errors.Join(refused, req.Body.Close())
+	mu.Lock()
+	defer mu.Unlock()
+	return sent
 }
 
 // captureServer is the URL of a server answering with testdata/http.json's responses, as the one every mock exchange
@@ -309,7 +299,7 @@ func captureTestRequests(t *testing.T, ex *Exchange) func() []string {
 	require.NoError(t, err, "the capture server must start")
 	transport := &captureTransport{next: server.client.Transport}
 	if refuse := recordingTestExchanges.Load(); refuse != nil {
-		transport.next = refuse
+		transport.next = *refuse
 	}
 	require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport}), "SetHTTPClient must not error")
 	for ep := range ex.API.Endpoints.GetURLMap() {
@@ -339,7 +329,7 @@ func newTestExchange(tb testing.TB) *Exchange {
 	require.NoError(tb, setupMockExchange(ex, testCredentials(tb)), "setupMockExchange must not error")
 	ex.Name = tb.Name()
 	if refuse := recordingTestExchanges.Load(); refuse != nil {
-		require.NoError(tb, ex.SetHTTPClient(&http.Client{Transport: refuse}), "SetHTTPClient must not error")
+		require.NoError(tb, ex.SetHTTPClient(standin.Client(*refuse)), "SetHTTPClient must not error")
 		ex.HTTPRecording = true
 	}
 	return ex
@@ -729,7 +719,7 @@ func recordedDerivativesResponse(method string, params json.RawMessage) (json.Ra
 // decodeDerivativesParams decodes params for comparison, treating absent params as empty
 func decodeDerivativesParams(params json.RawMessage) (map[string]any, error) {
 	decoded := map[string]any{}
-	if len(params) == 0 || string(params) == "null" {
+	if len(params) == 0 || string(params) == json.Null {
 		return decoded, nil
 	}
 	return decoded, json.Unmarshal(params, &decoded)

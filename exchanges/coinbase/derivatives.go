@@ -49,7 +49,6 @@ var (
 	errInstrumentNameRequired      = errors.New("instrument name required")
 	errDerivativesUnexpectedResult = errors.New("unexpected result")
 	errDerivativesAccessToken      = errors.New("gateway issued no access token")
-	errDerivativesTimeBeforeEpoch  = errors.New("time before the Unix epoch")
 )
 
 // derivativesQueryMethods are the gateway methods that only answer an HTTP GET request with their params in the query
@@ -75,32 +74,19 @@ func (e *Exchange) derivativesRequestID() uint64 {
 	return uint64(e.MessageSequence()) //nolint:gosec // The message sequence counts up from one
 }
 
-// derivativesUnixMilli returns a time in Unix milliseconds, as the gateway's timestamps are, or zero for an unset time,
-// which leaves an optional timestamp out of a request; a time before 1970 has no timestamp, so it is refused
-func derivativesUnixMilli(t time.Time) (uint64, error) {
-	if t.IsZero() {
-		return 0, nil
-	}
-	milli := t.UnixMilli()
-	if milli < 0 {
-		return 0, fmt.Errorf("%w: %s", errDerivativesTimeBeforeEpoch, t)
-	}
-	return uint64(milli), nil
-}
-
-// derivativesUnixMilliRange returns a time range's ends in Unix milliseconds, as derivativesUnixMilli does
+// derivativesUnixMilliRange returns a time range's ends as the gateway's timestamps, each as common.UnixMilliParam does
 func derivativesUnixMilliRange(start, end time.Time) (startMilli, endMilli uint64, err error) {
-	if startMilli, err = derivativesUnixMilli(start); err != nil {
+	if startMilli, err = common.UnixMilliParam(start); err != nil {
 		return 0, 0, err
 	}
-	if endMilli, err = derivativesUnixMilli(end); err != nil {
+	if endMilli, err = common.UnixMilliParam(end); err != nil {
 		return 0, 0, err
 	}
 	return startMilli, endMilli, nil
 }
 
-// JSONRPCRequest is the envelope of every gateway request; requests sent over HTTP leave the ID out, as each HTTP
-// response answers its own request
+// JSONRPCRequest is the envelope of a gateway request. Requests sent over HTTP leave the ID out, as each HTTP response
+// answers its own request, and have no envelope for public/get_tradingview_chart_data, which only answers a GET request
 type JSONRPCRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      uint64 `json:"id,omitempty"`
@@ -130,8 +116,8 @@ type DerivativesError struct {
 // Error returns the error's code and message, followed by its details when the gateway sent any
 func (d *DerivativesError) Error() string {
 	msg := "code " + strconv.FormatInt(d.Code, 10) + ": " + d.Message
-	if data := bytes.TrimSpace(d.Data); len(data) > 0 && !bytes.Equal(data, []byte("null")) {
-		msg += " " + string(data)
+	if data := string(bytes.TrimSpace(d.Data)); data != "" && data != json.Null {
+		msg += " " + data
 	}
 	return msg
 }
@@ -465,8 +451,9 @@ func derivativesRetry(ctx context.Context, send func() error) error {
 	}
 }
 
-// WebsocketAPI calls the Global Derivatives gateway's JSON-RPC methods over its private websocket connection; a method
-// with an HTTP form takes that form's name and arguments
+// WebsocketAPI calls the Global Derivatives gateway's JSON-RPC methods over its private websocket connection, apart from
+// Subscribe, Unsubscribe and UnsubscribeAll, which go over its public streams. A method with an HTTP form takes that
+// form's name and arguments, and GetCancelOnDisconnect a scope as well
 type WebsocketAPI struct {
 	e *Exchange
 }

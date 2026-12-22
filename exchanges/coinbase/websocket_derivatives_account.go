@@ -171,7 +171,7 @@ func derivativesOrderType(orderType string) (order.Type, error) {
 	case DerivativesOrderTypeStopMarket:
 		return order.StopMarket, nil
 	case DerivativesOrderTypeTakeLimit:
-		return order.TakeProfit, nil
+		return order.TakeProfitLimit, nil
 	case DerivativesOrderTypeTakeMarket:
 		return order.TakeProfitMarket, nil
 	case DerivativesOrderTypeTrailingStop:

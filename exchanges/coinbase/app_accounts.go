@@ -34,7 +34,7 @@ func (a AppAPI) GetPersonalDetails(ctx context.Context) (*AppPersonalDetailsResp
 }
 
 // ListAccounts returns a page of the accounts the credentials can access: wallets, fiat accounts, vaults and loan
-// collateral accounts
+// collateral accounts, and with FetchAll self-custody wallets and the perpetuals portfolio's accounts
 func (a AppAPI) ListAccounts(ctx context.Context, req *AppListAccountsRequest) (*AppListResponse[AppAccountResponse], error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -45,6 +45,9 @@ func (a AppAPI) ListAccounts(ctx context.Context, req *AppListAccountsRequest) (
 	}
 	if req.IncludeAvailableToSend {
 		params.Set("include_available_to_send", "true")
+	}
+	if req.FetchAll {
+		params.Set("fetch_all", "true")
 	}
 	resp, err := sendAppRequest[[]AppAccountResponse](ctx, a, http.MethodGet, "accounts", params, nil)
 	if err != nil {

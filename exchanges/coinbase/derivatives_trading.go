@@ -68,7 +68,7 @@ func (g GlobalDerivativesAPI) placeOrder(ctx context.Context, overWebsocket bool
 		return nil, err
 	}
 	params := &DerivativesOrderWireRequest{DerivativesOrderRequest: req}
-	validUntil, err := derivativesUnixMilli(req.ValidUntil)
+	validUntil, err := common.UnixMilliParam(req.ValidUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +258,7 @@ func (g GlobalDerivativesAPI) editOrder(ctx context.Context, overWebsocket bool,
 		return nil, err
 	}
 	params := &DerivativesEditOrderWireRequest{DerivativesEditOrderRequest: req}
-	validUntil, err := derivativesUnixMilli(req.ValidUntil)
+	validUntil, err := common.UnixMilliParam(req.ValidUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func (g GlobalDerivativesAPI) editOrderByLabel(ctx context.Context, overWebsocke
 		return nil, err
 	}
 	params := &DerivativesEditOrderByLabelWireRequest{DerivativesEditOrderByLabelRequest: req}
-	validUntil, err := derivativesUnixMilli(req.ValidUntil)
+	validUntil, err := common.UnixMilliParam(req.ValidUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +548,7 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByCurrency(ctx context.Context
 		return nil, err
 	}
 	params := &DerivativesSettlementHistoryByCurrencyWireRequest{DerivativesSettlementHistoryByCurrencyRequest: req, Currency: req.Currency.Upper().String()}
-	searchStart, err := derivativesUnixMilli(req.SearchStartTime)
+	searchStart, err := common.UnixMilliParam(req.SearchStartTime)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +579,7 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByInstrument(ctx context.Conte
 		return nil, err
 	}
 	params := &DerivativesSettlementHistoryByInstrumentWireRequest{DerivativesSettlementHistoryByInstrumentRequest: req}
-	searchStart, err := derivativesUnixMilli(req.SearchStartTime)
+	searchStart, err := common.UnixMilliParam(req.SearchStartTime)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,7 +1067,7 @@ func derivativesKindOrTypeCurrencies(codes []currency.Code) (any, error) {
 }
 
 // derivativesUserTradesTimeRange returns a trade query's bounds in Unix milliseconds, zero for an unset bound,
-// refusing a window common.StartEndTimeCheckSkipZero refuses and a bound before 1970, which has no timestamp
+// refusing a window common.StartEndTimeCheckSkipZero refuses and a bound common.UnixMilliParam refuses
 func derivativesUserTradesTimeRange(start, end time.Time) (startTimestamp, endTimestamp uint64, err error) {
 	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
 		return 0, 0, err

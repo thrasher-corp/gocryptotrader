@@ -285,7 +285,8 @@ func (g GlobalDerivativesAPI) getInstrument(ctx context.Context, overWebsocket b
 }
 
 // GetInstruments returns a settlement currency's instruments, optionally of one kind; the gateway lists Deribit's whole
-// catalogue, although Coinbase accounts only trade its perpetuals, and limits the method to a request a second
+// catalogue, although Coinbase has yet to make its dated futures and options available, and limits the method to a
+// request a second
 func (g GlobalDerivativesAPI) GetInstruments(ctx context.Context, req *DerivativesInstrumentsRequest) ([]DerivativesInstrumentResponse, error) {
 	return g.getInstruments(ctx, false, req)
 }
@@ -329,7 +330,7 @@ func (g GlobalDerivativesAPI) getLastSettlementsByCurrency(ctx context.Context, 
 	if err := validateDerivativesMarketDataCount(req.Count); err != nil {
 		return nil, err
 	}
-	searchStart, err := derivativesUnixMilli(req.SearchStartTime)
+	searchStart, err := common.UnixMilliParam(req.SearchStartTime)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +364,7 @@ func (g GlobalDerivativesAPI) getLastSettlementsByInstrument(ctx context.Context
 	if err := validateDerivativesMarketDataCount(req.Count); err != nil {
 		return nil, err
 	}
-	searchStart, err := derivativesUnixMilli(req.SearchStartTime)
+	searchStart, err := common.UnixMilliParam(req.SearchStartTime)
 	if err != nil {
 		return nil, err
 	}

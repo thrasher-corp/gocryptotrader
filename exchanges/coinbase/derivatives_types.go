@@ -94,7 +94,7 @@ type DerivativesOrderPrice struct {
 
 // UnmarshalJSON decodes a price number, or the market_price string of an open trigger market order
 func (o *DerivativesOrderPrice) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if len(data) > 0 && data[0] == '"' {
@@ -252,7 +252,7 @@ type DerivativesInstrumentNameWireRequest struct {
 // unmarshalTuple decodes a JSON array into exactly as many targets as are supplied; null leaves the targets unchanged,
 // as the json package does
 func unmarshalTuple(data []byte, targets ...any) error {
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if string(bytes.TrimSpace(data)) == json.Null {
 		return nil
 	}
 	var elements []json.RawMessage

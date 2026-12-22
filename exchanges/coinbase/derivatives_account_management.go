@@ -133,7 +133,8 @@ func (g GlobalDerivativesAPI) getAccountSummaries(ctx context.Context, overWebso
 
 // GetAccountSummary returns the account's or a subaccount's summary in one currency: its cash balance, equity,
 // margins, profit and loss, greeks and rate limits. Under standard margin the margin balance is the equity less the
-// options' value, under portfolio margin the equity; the session fields reset at each daily settlement
+// options' value, under portfolio margin the equity, less any outstanding loan on a cross account; the session fields
+// reset at each daily settlement
 func (g GlobalDerivativesAPI) GetAccountSummary(ctx context.Context, req *DerivativesGetAccountSummaryRequest) (*DerivativesAccountSummaryResponse, error) {
 	return g.getAccountSummary(ctx, false, req)
 }
@@ -394,7 +395,7 @@ func (g GlobalDerivativesAPI) getAnnouncements(ctx context.Context, overWebsocke
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	startTimestamp, err := derivativesUnixMilli(req.StartTime)
+	startTimestamp, err := common.UnixMilliParam(req.StartTime)
 	if err != nil {
 		return nil, err
 	}

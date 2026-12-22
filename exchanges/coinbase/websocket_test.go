@@ -3968,7 +3968,7 @@ func TestSetupWebsocket(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
 		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		require.NoError(t, ex.setupWebsocket(newTestExchangeConfig(t)), "setupWebsocket must not error")
+		require.NoError(t, ex.setupWebsocket(ex.Config), "setupWebsocket must not error")
 		for filter, exp := range map[string]string{
 			websocketMarketDataConnection: marketDataWebsocketURL,
 			websocketUserConnection:       userWebsocketURL,
@@ -3998,9 +3998,9 @@ func TestSetupWebsocket(t *testing.T) {
 			t.Parallel()
 			ex := newWebsocketTestExchange(t)
 			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			exchCfg := newTestExchangeConfig(t)
-			tc.spoil(ex, exchCfg)
-			err := ex.setupWebsocket(exchCfg)
+			exchCfg := *ex.Config
+			tc.spoil(ex, &exchCfg)
+			err := ex.setupWebsocket(&exchCfg)
 			require.Error(t, err, "setupWebsocket must return the error of the step that failed")
 			if tc.err != nil {
 				assert.ErrorIs(t, err, tc.err, "setupWebsocket should return the error of the step that failed")
@@ -4017,15 +4017,15 @@ func TestWebsocketManagerSetup(t *testing.T) {
 			t.Parallel()
 			ex := newWebsocketTestExchange(t)
 			ex.Features.Enabled.TradeFeed, ex.Features.Enabled.FillsFeed = feeds.trades, feeds.fills
-			setup := ex.websocketManagerSetup(newTestExchangeConfig(t))
+			setup := ex.websocketManagerSetup(ex.Config)
 			assert.Equal(t, feeds.trades, setup.TradeFeed, "websocketManagerSetup should leave the trade feed as it is enabled")
 			assert.Equal(t, feeds.fills, setup.FillsFeed, "websocketManagerSetup should leave the fills feed as it is enabled")
 		})
 	}
 	ex := newWebsocketTestExchange(t)
-	exchCfg := newTestExchangeConfig(t)
-	setup := ex.websocketManagerSetup(exchCfg)
-	assert.Same(t, exchCfg, setup.ExchangeConfig, "websocketManagerSetup should give the manager the exchange's configuration")
+	exchCfg := *ex.Config
+	setup := ex.websocketManagerSetup(&exchCfg)
+	assert.Same(t, &exchCfg, setup.ExchangeConfig, "websocketManagerSetup should give the manager the exchange's configuration")
 	assert.Same(t, &ex.Features.Supports.WebsocketCapabilities, setup.Features, "websocketManagerSetup should give the manager the exchange's websocket capabilities")
 	assert.True(t, setup.UseMultiConnectionManagement, "websocketManagerSetup should have the manager run each connection apart")
 	assert.Equal(t, 30, setup.MaxWebsocketSubscriptionsPerConnection, "websocketManagerSetup should limit a connection to the products its level2 channel takes")
@@ -4086,12 +4086,12 @@ func checkRequestLocks(t *testing.T, ex *Exchange, conn *payloadConnection) {
 func TestWebsocketConnectionSetups(t *testing.T) {
 	t.Parallel()
 	ex := newSubscriptionsTestExchange(t)
-	exchCfg := newTestExchangeConfig(t)
+	exchCfg := *ex.Config
 	exchCfg.WebsocketResponseCheckTimeout, exchCfg.WebsocketResponseMaxLimit = 2*time.Second, 3*time.Second
 	for _, ep := range []exchange.URL{exchange.WebsocketSpot, exchange.WebsocketPrivate, exchange.WebsocketFutures, exchange.WebsocketFuturesPrivate} {
 		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), "wss://"+ep.String()), "SetRunningURL must not error for %s", ep)
 	}
-	setups, err := ex.websocketConnectionSetups(exchCfg)
+	setups, err := ex.websocketConnectionSetups(&exchCfg)
 	require.NoError(t, err, "websocketConnectionSetups must not error")
 	exps := []struct {
 		filter string
@@ -4175,7 +4175,7 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
 		ex.API.Endpoints = ex.NewEndpoints()
-		setups, err := ex.websocketConnectionSetups(newTestExchangeConfig(t))
+		setups, err := ex.websocketConnectionSetups(ex.Config)
 		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "websocketConnectionSetups should error for an endpoint without a URL")
 		assert.Nil(t, setups, "websocketConnectionSetups should return no setups with an error")
 	})
@@ -4349,6 +4349,24 @@ func TestGenerateSubscriptions(t *testing.T) {
 	ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.CandlesChannel, Interval: kline.OneHour}}
 	_, err := ex.generateMarketDataSubscriptions(t.Context())
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generating subscriptions should error for Advanced Trade candles other than five minutes")
+
+	t.Run("each subscription to a channel its interval or parameters qualify", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
+			{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+			{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: ChannelDerivativesUserPortfolio, Authenticated: true, Params: map[string]any{"currency": "usdc"}},
+			{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: ChannelDerivativesUserPortfolio, Authenticated: true, Params: map[string]any{"currency": "btc"}},
+		}
+		streams, err := ex.generateDerivativesStreamsSubscriptions(t.Context())
+		require.NoError(t, err, "generating the gateway's public subscriptions must not error")
+		assert.ElementsMatch(t, []string{"chart.trades.BTC_USDC-PERPETUAL.1", "chart.trades.BTC_USDC-PERPETUAL.60"}, streams.QualifiedChannels(), "generating subscriptions should keep a pair's candles at each interval")
+		private, err := ex.generateDerivativesPrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generating the gateway's private subscriptions must not error")
+		assert.ElementsMatch(t, []string{"user.portfolio.USDC", "user.portfolio.BTC"}, private.QualifiedChannels(), "generating subscriptions should keep the portfolio channel of each currency")
+	})
 
 	t.Run("errors from each subscription", func(t *testing.T) {
 		t.Parallel()
@@ -5187,10 +5205,10 @@ func TestWebsocketRequestTimeoutReconnects(t *testing.T) { //nolint:tparallel //
 	venue := &advancedTradeVenue{delayOnce: map[string]time.Duration{wsChannelLevel2: 3 * time.Second}}
 	server := serveAdvancedTradeVenue(t, venue)
 	ex := newWebsocketTestExchange(t)
-	exchCfg := newTestExchangeConfig(t)
+	exchCfg := *ex.Config
 	exchCfg.WebsocketResponseMaxLimit = time.Second
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.setupWebsocket(exchCfg), "setupWebsocket must not error")
+	require.NoError(t, ex.setupWebsocket(&exchCfg), "setupWebsocket must not error")
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 	for _, a := range []asset.Item{asset.Futures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)

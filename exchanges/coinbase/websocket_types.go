@@ -146,8 +146,8 @@ type WebsocketMarketTrade struct {
 	Time time.Time `json:"time"`
 }
 
-// WebsocketUserEvent holds the account's orders and positions, all of them in a snapshot and the changed ones in an
-// update
+// WebsocketUserEvent holds the account's orders and positions: in a snapshot its open orders, up to 50 to a message,
+// and its positions, and in an update those that changed
 type WebsocketUserEvent struct {
 	Type      string                 `json:"type"`
 	Orders    []WebsocketUserOrder   `json:"orders"`

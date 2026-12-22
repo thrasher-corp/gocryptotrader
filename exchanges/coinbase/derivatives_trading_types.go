@@ -223,7 +223,8 @@ type DerivativesUserTradeResponse struct {
 	MarketMakerProtection bool          `json:"mmp"`
 	RiskReducing          bool          `json:"risk_reducing"`
 	API                   bool          `json:"api"`
-	// Legs holds a combo trade's leg trades, which the gateway includes only when combo trades alone are requested
+	// Legs holds a combo trade's leg trades, which the gateway includes when combo trades alone are requested and in
+	// the user.combo_trades channel
 	Legs             []DerivativesUserTradeResponse `json:"legs"`
 	ComboID          string                         `json:"combo_id"`
 	ComboTradeID     string                         `json:"combo_trade_id"`

@@ -14,6 +14,8 @@ const (
 	AppAccountTypeVault  = "vault"
 	// AppAccountTypeCollateral is a loan collateral account, listed even when it holds nothing
 	AppAccountTypeCollateral = "collateral"
+	// AppAccountTypeSelfCustody is a self-custody wallet's account, listed only when asked for
+	AppAccountTypeSelfCustody = "dex_wallet"
 )
 
 // AppMoney is an amount of a currency as the Coinbase App API sends it
@@ -104,6 +106,8 @@ type AppPersonalAddress struct {
 type AppListAccountsRequest struct {
 	// IncludeAvailableToSend sets AvailableToSend on each eligible account; only USDC accounts are eligible for now
 	IncludeAvailableToSend bool
+	// FetchAll lists self-custody wallet accounts and the accounts of the user's perpetuals portfolio as well
+	FetchAll bool
 	// Page selects the page; nil selects the first
 	Page *AppPageRequest
 }

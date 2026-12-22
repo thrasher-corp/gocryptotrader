@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -131,6 +132,17 @@ func TestSendPublicAppRequest(t *testing.T) {
 		assert.Equal(t, &APIError{ErrorType: "NOT_FOUND", Message: "missing"}, apiErr, "sendPublicAppRequest should return the error the API answered with")
 		assert.Nil(t, resp, "sendPublicAppRequest should return no response with an error")
 	})
+
+	for name, status := range map[string]int{
+		"returns no response for a null body": http.StatusOK,
+		"returns no response for no content":  http.StatusNoContent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := sendPublicAppRequest[[]string](t.Context(), newNoResponseServerExchange(t, status).App(), "currencies", nil)
+			assert.ErrorIs(t, err, common.ErrNoResponse, "sendPublicAppRequest should return no response")
+		})
+	}
 }
 
 func TestSendAppRequest(t *testing.T) {
@@ -193,4 +205,15 @@ func TestSendAppRequest(t *testing.T) {
 		assert.Equal(t, AppErrors{{ID: "not_found", Message: "missing"}}, appErrs, "sendAppRequest should return the errors the API answered with")
 		assert.Nil(t, resp, "sendAppRequest should return no response with an error")
 	})
+
+	for name, status := range map[string]int{
+		"returns no response for a null body": http.StatusOK,
+		"returns no response for no content":  http.StatusNoContent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := sendAppRequest[[]string](t.Context(), newNoResponseServerExchange(t, status).App(), http.MethodGet, "accounts", nil, nil)
+			assert.ErrorIs(t, err, common.ErrNoResponse, "sendAppRequest should return no response")
+		})
+	}
 }

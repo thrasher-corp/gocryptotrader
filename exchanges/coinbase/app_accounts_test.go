@@ -1,6 +1,7 @@
 package coinbase
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -113,14 +114,14 @@ func TestAppGetPersonalDetails(t *testing.T) { //nolint:tparallel // the live ca
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPersonalDetails should return the request failure")
 }
 
-func TestAppListAccounts(t *testing.T) { //nolint:tparallel // the live case runs before the case on a local server
+func TestAppListAccounts(t *testing.T) {
 	t.Parallel()
 	_, err := e.App().ListAccounts(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ListAccounts must reject a nil request")
 	_, err = e.App().ListAccounts(t.Context(), &AppListAccountsRequest{Page: &AppPageRequest{Limit: appMaximumPageLimit + 1}})
 	require.ErrorIs(t, err, errInvalidLimit, "ListAccounts must refuse an invalid page")
 
-	// The live case runs first, as the case on a local server after it calls the same method
+	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the accounts", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListAccounts(t.Context(), &AppListAccountsRequest{IncludeAvailableToSend: true})
@@ -205,6 +206,46 @@ func TestAppListAccounts(t *testing.T) { //nolint:tparallel // the live case run
 			assert.NotEmpty(t, resp.Data, "ListAccounts should return accounts")
 		}
 	})
+
+	selfCustody := []AppAccountResponse{{
+		ID:           "6f2e1c3a-9b4d-5e7f-8a1b-2c3d4e5f6a7b",
+		Name:         "USDC Wallet",
+		Type:         AppAccountTypeSelfCustody,
+		Currency:     AppCurrencyResponse{AssetID: "2b92315d-eab7-5bef-84fa-089a131333f5", Code: currency.USDC, Name: "USDC", Exponent: 6, Type: "crypto"},
+		Balance:      AppMoney{Amount: 25, Currency: currency.USDC},
+		CreatedAt:    time.Date(2026, 10, 15, 16, 0, 0, 0, time.UTC),
+		UpdatedAt:    time.Date(2026, 10, 15, 16, 0, 0, 0, time.UTC),
+		Resource:     "account",
+		ResourcePath: "/v2/accounts/6f2e1c3a-9b4d-5e7f-8a1b-2c3d4e5f6a7b",
+	}}
+	for _, tc := range []struct {
+		name  string
+		req   AppListAccountsRequest
+		query string
+		limit string
+		exp   []AppAccountResponse
+	}{
+		{name: "asks for no optional account or field unless told to", limit: "25", exp: []AppAccountResponse{}},
+		{name: "asks for self-custody and perpetuals portfolio accounts", req: AppListAccountsRequest{FetchAll: true}, query: "fetch_all=true", limit: "25", exp: selfCustody},
+		{name: "asks for them a page at a time with what each can send", req: AppListAccountsRequest{FetchAll: true, IncludeAvailableToSend: true, Page: &AppPageRequest{Limit: 50}}, query: "fetch_all=true&include_available_to_send=true&limit=50", limit: "50", exp: selfCustody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v2/accounts", r.URL.Path, "ListAccounts should request the accounts")
+				assert.Equal(t, tc.query, r.URL.RawQuery, "ListAccounts should send the options set alone")
+				var listed string
+				if r.URL.Query().Get("fetch_all") == "true" {
+					listed = `{"id":"6f2e1c3a-9b4d-5e7f-8a1b-2c3d4e5f6a7b","name":"USDC Wallet","primary":false,"type":"dex_wallet","currency":{"asset_id":"2b92315d-eab7-5bef-84fa-089a131333f5","code":"USDC","exponent":6,"name":"USDC","type":"crypto"},"balance":{"amount":"25.000000","currency":"USDC"},"created_at":"2026-10-15T16:00:00Z","updated_at":"2026-10-15T16:00:00Z","resource":"account","resource_path":"/v2/accounts/6f2e1c3a-9b4d-5e7f-8a1b-2c3d4e5f6a7b"}`
+				}
+				_, err := w.Write([]byte(`{"pagination":{"ending_before":null,"starting_after":null,"limit":` + tc.limit + `,"order":"desc","previous_uri":null,"next_uri":null},"data":[` + listed + `]}`))
+				assert.NoError(t, err, "writing the response should not error")
+			}))
+			resp, err := ex.App().ListAccounts(t.Context(), &tc.req)
+			require.NoError(t, err, "ListAccounts must not error")
+			assert.Equal(t, tc.exp, resp.Data, "ListAccounts should return the accounts Coinbase lists")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).App().ListAccounts(t.Context(), &AppListAccountsRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ListAccounts should return the request failure")

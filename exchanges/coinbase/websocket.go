@@ -209,7 +209,7 @@ func (e *Exchange) websocketConnectionSetups(exch *config.Exchange) ([]*websocke
 // another asset can go unconfirmed or take the product's stream under the wrong asset
 func (e *Exchange) generateSubscriptions(keep func(*subscription.Subscription) bool) (subscription.List, error) {
 	subs := subscription.List{}
-	streams := make(map[string]bool)
+	streams := make(common.Seen[string])
 	var errs error
 	for _, configured := range e.Features.Subscriptions {
 		expanded, err := subscription.List{configured}.ExpandTemplates(e)
@@ -224,11 +224,9 @@ func (e *Exchange) generateSubscriptions(keep func(*subscription.Subscription) b
 			}
 			if !subscriptionPerPair(s, s.Asset) {
 				s.Asset, s.Pairs = asset.Empty, nil
-				if streams[s.QualifiedChannel] {
-					continue
+				if !streams.CheckAndRecord(s.QualifiedChannel) {
+					subs = append(subs, s)
 				}
-				streams[s.QualifiedChannel] = true
-				subs = append(subs, s)
 				continue
 			}
 			if pairsNamedForAllAssets {
@@ -236,12 +234,9 @@ func (e *Exchange) generateSubscriptions(keep func(*subscription.Subscription) b
 					continue
 				}
 			}
-			stream := s.QualifiedChannel + " " + e.websocketStreamProduct(s.Asset, s.Pairs[0])
-			if streams[stream] {
-				continue
+			if !streams.CheckAndRecord(s.QualifiedChannel + " " + e.websocketStreamProduct(s.Asset, s.Pairs[0])) {
+				subs = append(subs, s)
 			}
-			streams[stream] = true
-			subs = append(subs, s)
 		}
 	}
 	if errs != nil {

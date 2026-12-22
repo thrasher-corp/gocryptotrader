@@ -423,7 +423,7 @@ type DerivativesLeverages []DerivativesLeverageResponse
 // custom leverage, or the empty object it returns a regular subaccount, from which isolated leverage is hidden
 func (d *DerivativesLeverages) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
+	if string(trimmed) == json.Null {
 		return nil
 	}
 	if len(trimmed) > 0 && trimmed[0] == '[' {

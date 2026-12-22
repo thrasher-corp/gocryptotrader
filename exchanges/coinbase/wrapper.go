@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,6 +99,7 @@ var (
 	errTradesPageFull            = errors.New("trades from one second fill a whole page")
 	errCandleFieldsMismatch      = errors.New("candle fields differ in length")
 	errTrailingStopDistance      = errors.New("a trailing stop needs a distance tracking value")
+	errTriggerPriceRequired      = errors.New("trigger price required")
 	errOrderLabelNotUnique       = errors.New("label does not identify one open order")
 	errReduceOnlyNotSupported    = errors.New("reduce only orders are not supported")
 	errQuoteAmountNotSupported   = errors.New("quote amounts are not supported")
@@ -382,9 +384,8 @@ func (e *Exchange) listProducts(ctx context.Context, a asset.Item) ([]ProductRes
 		req = &ListProductsRequest{ProductType: ProductTypeFuture, ProductVenue: ProductVenueFCM}
 	}
 	var products []ProductResponse
-	cursors := pageCursors{}
+	cursors := make(common.Seen[string])
 	for {
-		cursors.visit(req.Cursor)
 		resp, err := e.ListPublicProducts(ctx, req)
 		if err != nil {
 			return nil, err
@@ -393,7 +394,7 @@ func (e *Exchange) listProducts(ctx context.Context, a asset.Item) ([]ProductRes
 		if !resp.Pagination.HasNext || resp.Pagination.NextCursor == "" {
 			break
 		}
-		if cursors.seen(resp.Pagination.NextCursor) {
+		if cursors.CheckAndRecord(resp.Pagination.NextCursor) {
 			return nil, fmt.Errorf("%w: products cursor %q", errListPagingStalled, resp.Pagination.NextCursor)
 		}
 		req.Cursor = resp.Pagination.NextCursor
@@ -858,9 +859,8 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	switch {
 	case isAdvancedTradeAsset(a):
 		req := &ListAccountsRequest{Limit: accountsPageLimit}
-		cursors := pageCursors{}
+		cursors := make(common.Seen[string])
 		for {
-			cursors.visit(req.Cursor)
 			resp, err := e.ListAccounts(ctx, req)
 			if err != nil {
 				return nil, err
@@ -881,7 +881,7 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 			if !resp.HasNext || resp.Cursor == "" {
 				break
 			}
-			if cursors.seen(resp.Cursor) {
+			if cursors.CheckAndRecord(resp.Cursor) {
 				return nil, fmt.Errorf("%w: accounts cursor %q", errListPagingStalled, resp.Cursor)
 			}
 			req.Cursor = resp.Cursor
@@ -984,9 +984,10 @@ func accountAsset(acct *Account) asset.Item {
 	return asset.Empty
 }
 
-// GetAccountFundingHistory returns the deposits and withdrawals of every Coinbase account: crypto sent and received,
-// and fiat deposited and withdrawn. It lists each account's transactions in full, a page at a time, which takes a
-// request a page of every account, trades included
+// GetAccountFundingHistory returns the deposits and withdrawals of every Coinbase account the API key can see, apart
+// from self-custody wallets and the perpetuals portfolio's, which Coinbase lists only on request: crypto sent and
+// received, and fiat deposited and withdrawn. It lists each account's transactions in full, a page at a time, which
+// takes a request a page of every account, trades included
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
 	appAccounts, err := e.appAccounts(ctx)
 	if err != nil {
@@ -1007,8 +1008,8 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 	return resp, nil
 }
 
-// GetWithdrawalsHistory returns the withdrawals of a currency's accounts, or of every account when it is empty: crypto
-// sent and fiat withdrawn
+// GetWithdrawalsHistory returns the withdrawals of the accounts GetAccountFundingHistory covers, or of a currency's
+// alone when it is given: crypto sent and fiat withdrawn
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _ asset.Item) ([]exchange.WithdrawalHistory, error) {
 	appAccounts, err := e.appAccounts(ctx)
 	if err != nil {
@@ -1107,9 +1108,8 @@ func (e *Exchange) fundingHistory(t *AppTransactionResponse, transferType string
 // reports it has what it needs
 func appPages[T any](list func(*AppPageRequest) (*AppListResponse[T], error), id func(*T) string, visit func(*T) bool) error {
 	page := &AppPageRequest{Limit: appMaximumPageLimit}
-	cursors := pageCursors{}
+	cursors := common.Seen[string]{page.StartingAfter: true}
 	for {
-		cursors.visit(page.StartingAfter)
 		resp, err := list(page)
 		if err != nil {
 			return err
@@ -1119,34 +1119,30 @@ func appPages[T any](list func(*AppPageRequest) (*AppListResponse[T], error), id
 				return nil
 			}
 		}
-		if resp.Pagination.NextURI == "" || len(resp.Data) == 0 {
+		if resp.Pagination.NextURI == "" {
 			return nil
 		}
 		next := resp.Pagination.NextStartingAfter
-		if next == "" {
+		if next == "" && len(resp.Data) != 0 {
 			next = id(&resp.Data[len(resp.Data)-1])
 		}
-		if cursors.seen(next) {
+		if next == "" {
+			// Coinbase leaves out the records an API key cannot see, so a page before the last can come back empty
+			nextURI, err := url.Parse(resp.Pagination.NextURI)
+			if err != nil {
+				return fmt.Errorf("error parsing the next page's URI: %w", err)
+			}
+			next = nextURI.Query().Get("starting_after")
+		}
+		if cursors.CheckAndRecord(next) {
 			return fmt.Errorf("%w: starting after %q", errListPagingStalled, next)
 		}
 		page = &AppPageRequest{Limit: appMaximumPageLimit, StartingAfter: next}
 	}
 }
 
-// pageCursors holds the cursors a list has been paged by, so that a cursor the venue sends again, which would page the
-// list in a loop, stops it
-type pageCursors map[string]struct{}
-
-// visit records a cursor a page is requested by
-func (c pageCursors) visit(cursor string) { c[cursor] = struct{}{} }
-
-// seen reports whether a page was already requested by a cursor
-func (c pageCursors) seen(cursor string) bool {
-	_, ok := c[cursor]
-	return ok
-}
-
-// appAccounts returns every Coinbase App account the API key can see
+// appAccounts returns the Coinbase App accounts the API key can see, apart from self-custody wallets and the perpetuals
+// portfolio's, which Coinbase lists only on request
 func (e *Exchange) appAccounts(ctx context.Context) ([]AppAccountResponse, error) {
 	var resp []AppAccountResponse
 	err := appPages(func(page *AppPageRequest) (*AppListResponse[AppAccountResponse], error) {
@@ -1292,7 +1288,7 @@ func (e *Exchange) historicMarketTrades(ctx context.Context, p currency.Pair, a 
 // before them
 func pageMarketTrades(start, end time.Time, fetch func(pageEnd time.Time) ([]MarketTrade, error)) ([]MarketTrade, error) {
 	var resp []MarketTrade
-	seen := make(map[string]struct{})
+	seen := make(common.Seen[string])
 	for pageEnd := end.Add(time.Second - time.Nanosecond).Truncate(time.Second); ; {
 		page, err := fetch(pageEnd)
 		if err != nil {
@@ -1303,11 +1299,9 @@ func pageMarketTrades(start, end time.Time, fetch func(pageEnd time.Time) ([]Mar
 			if page[i].Time.Before(oldest) {
 				oldest = page[i].Time
 			}
-			if _, ok := seen[page[i].TradeID]; ok {
-				continue
+			if !seen.CheckAndRecord(page[i].TradeID) {
+				resp = append(resp, page[i])
 			}
-			seen[page[i].TradeID] = struct{}{}
-			resp = append(resp, page[i])
 		}
 		if len(page) < maximumMarketTradesLimit {
 			return resp, nil
@@ -1373,18 +1367,16 @@ func (e *Exchange) historicDerivativesTrades(ctx context.Context, p currency.Pai
 // of trades all from its first time cannot reach the trades after them
 func pageDerivativesTrades(start time.Time, fetch func(pageStart time.Time) (*DerivativesLastTradesResponse, error)) ([]DerivativesPublicTrade, error) {
 	var resp []DerivativesPublicTrade
-	seen := make(map[string]struct{})
+	seen := make(common.Seen[string])
 	for {
 		page, err := fetch(start)
 		if err != nil {
 			return nil, err
 		}
 		for i := range page.Trades {
-			if _, ok := seen[page.Trades[i].TradeID]; ok {
-				continue
+			if !seen.CheckAndRecord(page.Trades[i].TradeID) {
+				resp = append(resp, page.Trades[i])
 			}
-			seen[page.Trades[i].TradeID] = struct{}{}
-			resp = append(resp, page.Trades[i])
 		}
 		if !page.HasMore || len(page.Trades) == 0 {
 			return resp, nil
@@ -1621,6 +1613,12 @@ func orderConfigurationRequest(s *order.Submit) (OrderConfigurationRequest, erro
 		if s.QuoteAmount != 0 {
 			return nil, fmt.Errorf("%w: a %s order is sized in the base currency", errQuoteAmountNotSupported, s.Type)
 		}
+		if s.Price <= 0 {
+			return nil, fmt.Errorf("%w: a %s order takes a limit price", order.ErrPriceMustBeSetIfLimitOrder, s.Type)
+		}
+		if s.TriggerPrice <= 0 {
+			return nil, fmt.Errorf("%w: a %s order takes a trigger price", errTriggerPriceRequired, s.Type)
+		}
 	}
 	switch s.Type {
 	case order.Market:
@@ -1797,11 +1795,17 @@ func derivativesOrderRequest(s *order.Submit, instrumentName string) (*Derivativ
 		Isolated:       isolated,
 	}
 	switch s.Type {
-	case order.Limit, order.StopLimit, order.TakeProfit:
+	case order.Limit, order.StopLimit, order.TakeProfit, order.TakeProfitLimit:
+		if s.Price <= 0 {
+			return nil, fmt.Errorf("%w: a %s order takes a limit price", order.ErrPriceMustBeSetIfLimitOrder, s.Type)
+		}
 		req.Price = s.Price
 	}
 	switch s.Type {
-	case order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket, order.TrailingStop:
+	case order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop:
+		if s.TriggerPrice < 0 {
+			return nil, fmt.Errorf("%w: a %s order cannot trigger at a negative price", errDerivativesTriggerPriceRequired, s.Type)
+		}
 		if req.Trigger, err = derivativesTriggerParam(s.TriggerPriceType); err != nil {
 			return nil, err
 		}
@@ -1816,7 +1820,8 @@ func derivativesOrderRequest(s *order.Submit, instrumentName string) (*Derivativ
 	return req, nil
 }
 
-// derivativesOrderTypeParam returns an order type as the gateway names it
+// derivativesOrderTypeParam returns an order type as the gateway names it; a take profit order is a take profit limit
+// order
 func derivativesOrderTypeParam(t order.Type) (string, error) {
 	switch t {
 	case order.Limit:
@@ -1827,7 +1832,7 @@ func derivativesOrderTypeParam(t order.Type) (string, error) {
 		return DerivativesOrderTypeStopLimit, nil
 	case order.StopMarket:
 		return DerivativesOrderTypeStopMarket, nil
-	case order.TakeProfit:
+	case order.TakeProfit, order.TakeProfitLimit:
 		return DerivativesOrderTypeTakeLimit, nil
 	case order.TakeProfitMarket:
 		return DerivativesOrderTypeTakeMarket, nil
@@ -2384,7 +2389,7 @@ func derivativesCancelType(t order.Type) (category string, exact bool, err error
 		return DerivativesCancelOrderTypeStop, true, nil
 	case order.StopLimit, order.StopMarket:
 		return DerivativesCancelOrderTypeStop, false, nil
-	case order.TakeProfit, order.TakeProfitMarket:
+	case order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
 		return DerivativesCancelOrderTypeTake, false, nil
 	case order.TrailingStop:
 		return DerivativesCancelOrderTypeTrailingStop, true, nil
@@ -2393,13 +2398,15 @@ func derivativesCancelType(t order.Type) (category string, exact bool, err error
 }
 
 // derivativesCancelTypeMatches reports whether an open gateway order is of the type a cancel all request names, stop
-// naming the stop limit and stop market orders
+// naming the stop limit and stop market orders, and take profit the take profit limit orders it is placed as
 func derivativesCancelTypeMatches(t, orderType order.Type) bool {
 	switch t {
 	case order.AnyType, order.UnknownType:
 		return true
 	case order.Stop:
 		return orderType == order.StopLimit || orderType == order.StopMarket
+	case order.TakeProfit:
+		return orderType == order.TakeProfitLimit
 	}
 	return orderType == t
 }
@@ -2635,9 +2642,8 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail, contractSiz
 	req := &ListFillsRequest{OrderIDs: []string{d.OrderID}, Limit: fillsPageLimit}
 	var trades []order.TradeHistory
 	reversed := make(map[string]bool)
-	cursors := pageCursors{}
+	cursors := make(common.Seen[string])
 	for {
-		cursors.visit(req.Cursor)
 		resp, err := e.ListFills(ctx, req)
 		if err != nil {
 			return nil, err
@@ -2682,7 +2688,7 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail, contractSiz
 			// A reversal can be listed on another page than the fill it undoes
 			return slices.DeleteFunc(trades, func(t order.TradeHistory) bool { return reversed[t.TID] }), nil
 		}
-		if cursors.seen(resp.Cursor) {
+		if cursors.CheckAndRecord(resp.Cursor) {
 			return nil, fmt.Errorf("%w: fills cursor %q", errListPagingStalled, resp.Cursor)
 		}
 		req.Cursor = resp.Cursor
@@ -2693,9 +2699,8 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail, contractSiz
 func (e *Exchange) listOrders(ctx context.Context, req *ListOrdersRequest) ([]Order, error) {
 	req.Limit = ordersPageLimit
 	var orders []Order
-	cursors := pageCursors{}
+	cursors := common.Seen[string]{req.Cursor: true}
 	for {
-		cursors.visit(req.Cursor)
 		resp, err := e.ListOrders(ctx, req)
 		if err != nil {
 			return nil, err
@@ -2707,7 +2712,7 @@ func (e *Exchange) listOrders(ctx context.Context, req *ListOrdersRequest) ([]Or
 		if !resp.HasNext || resp.Cursor == "" {
 			return orders, nil
 		}
-		if cursors.seen(resp.Cursor) {
+		if cursors.CheckAndRecord(resp.Cursor) {
 			return nil, fmt.Errorf("%w: orders cursor %q", errListPagingStalled, resp.Cursor)
 		}
 		req.Cursor = resp.Cursor
@@ -2854,6 +2859,10 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, details []order.De
 	case req.Side.IsShort():
 		filter.Side = order.Sell
 	}
+	// The gateway places a take profit order as a take profit limit order, which it then reports
+	if isDerivativesAsset(req.AssetType) && req.Type == order.TakeProfit {
+		filter.Type = order.TakeProfitLimit
+	}
 	return filter.Filter(e.Name, details)
 }
 
@@ -2967,9 +2976,8 @@ func (e *Exchange) walkDerivativesOrderHistory(ctx context.Context, req *order.M
 	}
 	page := func(fetch func(continuation string) (*DerivativesOrderHistoryResponse, error)) error {
 		var continuation string
-		continuations := pageCursors{}
+		continuations := make(common.Seen[string])
 		for {
-			continuations.visit(continuation)
 			resp, err := fetch(continuation)
 			if err != nil {
 				return err
@@ -2986,7 +2994,7 @@ func (e *Exchange) walkDerivativesOrderHistory(ctx context.Context, req *order.M
 			if !req.StartTime.IsZero() && resp.Orders[len(resp.Orders)-1].LastUpdateTimestamp.Time().Unix() < req.StartTime.Unix() {
 				return nil
 			}
-			if continuations.seen(resp.Continuation) {
+			if continuations.CheckAndRecord(resp.Continuation) {
 				return fmt.Errorf("%w: order history continuation %q", errListPagingStalled, resp.Continuation)
 			}
 			continuation = resp.Continuation
@@ -3043,8 +3051,9 @@ func (e *Exchange) walkDerivativesOrderHistory(ctx context.Context, req *order.M
 }
 
 // GetDepositAddress returns an address depositing a currency into a Coinbase account, the account ID given or else the
-// currency's primary account, on the network given or else the currency's default network, which Coinbase Exchange
-// names: the account's newest address on that network, or a new one when it has none
+// currency's primary account, or another of its accounts without one, on the network given or else the currency's
+// default network, which Coinbase Exchange names: the account's newest address on that network, or a new one when it
+// has none
 func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, accountID, chain string) (*deposit.Address, error) {
 	accountID, err := e.appAccountID(ctx, c, accountID)
 	if err != nil {
@@ -3080,8 +3089,8 @@ func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, accou
 }
 
 // WithdrawCryptocurrencyFunds sends a cryptocurrency from a Coinbase account, the request's wallet ID or else the
-// currency's primary account, to an address on the request's chain, or else the currency's default network, with the
-// travel rule details the request holds
+// currency's primary account, or another of its accounts without one, to an address on the request's chain, or else the
+// currency's default network, with the travel rule details the request holds
 func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, w *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := w.Validate(); err != nil {
 		return nil, err
@@ -3139,7 +3148,8 @@ func withdrawalTravelRule(t *withdraw.TravelRule) *AppTravelRuleData {
 }
 
 // WithdrawFiatFunds withdraws fiat from a Coinbase account, the request's wallet ID or else the currency's primary
-// account, to the payment method named as the request's bank, committing the withdrawal at once
+// account, or another of its accounts without one, to the payment method named as the request's bank, committing the
+// withdrawal at once
 func (e *Exchange) WithdrawFiatFunds(ctx context.Context, w *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := w.Validate(); err != nil {
 		return nil, err
@@ -3532,7 +3542,7 @@ func derivativesSettlementType(instrumentType string) futures.ContractSettlement
 
 // GetLatestFundingRates returns the latest funding rates of a futures asset's perpetual, or of its enabled perpetuals
 // when no pair is given: a perpetual style US derivative's hourly rate, as its product reports it, or a gateway
-// perpetual's latest hourly funding record. Neither venue predicts the next rate
+// perpetual's latest hourly funding record. A request for predicted rates is refused
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -3654,7 +3664,7 @@ func (e *Exchange) derivativesLatestFundingRates(ctx context.Context, a asset.It
 
 // GetHistoricalFundingRates returns a gateway perpetual's hourly funding rates within a time range. The gateway returns
 // the latest page of a range, oldest first, so earlier pages end before the first record of the last. US derivatives
-// have no funding history, and neither venue reports payments or predicts rates
+// have no funding history, and a request for payments or predicted rates is refused
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -3749,8 +3759,9 @@ func (e *Exchange) GetCollateralCurrencyForContract(a asset.Item, p currency.Pai
 	return currency.EMPTYCODE, asset.Empty, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, a)
 }
 
-// GetOpenInterest returns the open interest of the futures pairs given, or of every futures pair the venues list: a
-// US derivative's in contracts, and a gateway perpetual's in its base currency, or USD for an inverse perpetual
+// GetOpenInterest returns the open interest of the futures pairs given, or of every US derivative and gateway perpetual
+// listed: a US derivative's in contracts, and a gateway perpetual's in its base currency, or USD for an inverse
+// perpetual
 func (e *Exchange) GetOpenInterest(ctx context.Context, keys ...key.PairAsset) ([]futures.OpenInterest, error) {
 	for i := range keys {
 		if keys[i].Asset != asset.Futures && !isDerivativesAsset(keys[i].Asset) {

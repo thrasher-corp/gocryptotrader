@@ -190,6 +190,13 @@ func TestUpdateTradablePairs(t *testing.T) {
 
 func TestSetup(t *testing.T) {
 	t.Parallel()
+	// newConfig returns another exchange's own copy of the test configuration, for a case to change
+	newConfig := func(t *testing.T) *config.Exchange {
+		t.Helper()
+		ex := new(Exchange)
+		require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+		return ex.Config
+	}
 	newExchange := func(t *testing.T) (*Exchange, *config.Exchange) {
 		t.Helper()
 		ex := new(Exchange)
@@ -199,7 +206,7 @@ func TestSetup(t *testing.T) {
 		t.Cleanup(func() {
 			assert.NoError(t, ex.Shutdown(), "Shutdown should not error")
 		})
-		return ex, newTestExchangeConfig(t)
+		return ex, newConfig(t)
 	}
 	requireConnections := func(t *testing.T, ex *Exchange) {
 		t.Helper()
@@ -217,7 +224,7 @@ func TestSetup(t *testing.T) {
 		assert.True(t, ex.Websocket.IsInitialised(), "Setup should set the websocket up")
 		assert.True(t, ex.Websocket.IsEnabled(), "Setup should enable the websocket")
 		requireConnections(t, ex)
-		assert.ErrorContains(t, ex.Setup(newTestExchangeConfig(t)), "websocket already initialised", "Setup should return the error of a websocket it cannot set up")
+		assert.ErrorContains(t, ex.Setup(newConfig(t)), "websocket already initialised", "Setup should return the error of a websocket it cannot set up")
 	})
 	t.Run("sets a disabled websocket up without enabling it", func(t *testing.T) {
 		t.Parallel()
@@ -760,47 +767,82 @@ func TestUpdateTickers(t *testing.T) {
 	})
 }
 
-func TestListProductsPages(t *testing.T) {
-	t.Parallel()
-	product := func(id string) string {
-		return `{"product_id":"` + id + `","price":"1","base_increment":"0.01","quote_increment":"0.01","base_min_size":"0.01","base_max_size":"100","quote_min_size":"1","quote_max_size":"1000","status":"online","product_type":"SPOT"}`
-	}
-	var cursors []string
+// newPagesServerExchange returns an exchange whose server answers a list request with the page its cursor names, and a
+// function returning the queries it was asked with. It refuses a list paged in a loop, whose test then fails at once
+func newPagesServerExchange(t *testing.T, pages map[string]string) (ex *Exchange, asked func() []url.Values) {
+	t.Helper()
+	var queries []url.Values
 	var mu sync.Mutex
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cursor := r.URL.Query().Get("cursor")
+	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
 		mu.Lock()
-		cursors = append(cursors, cursor)
+		queries = append(queries, query)
+		requests := len(queries)
 		mu.Unlock()
-		body := `{"products":[` + product("BTC-USD") + `],"num_products":2,"pagination":{"next_cursor":"page-2","has_next":true}}`
-		if cursor == "page-2" {
-			body = `{"products":[` + product("ETH-USD") + `],"num_products":2,"pagination":{"has_next":false}}`
-		}
-		_, err := w.Write([]byte(body))
-		assert.NoError(t, err, "writing the response should not error")
-	}))
-	products, err := ex.listProducts(t.Context(), asset.Spot)
-	require.NoError(t, err, "listProducts must not error")
-	ids := make([]string, len(products))
-	for i := range products {
-		ids[i] = products[i].ProductID
-	}
-	assert.Equal(t, []string{"BTC-USD", "ETH-USD"}, ids, "listProducts should list every page's products")
-	assert.Equal(t, []string{"", "page-2"}, cursors, "listProducts should page by the next cursor")
-
-	var cyclingRequests atomic.Int32
-	cycling := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// A list paging its cycle forever is stopped, failing the test
-		if cyclingRequests.Add(1) > 10 {
-			assert.Fail(t, "listProducts should stop paging once a cursor repeats")
+		if requests > 10 {
 			http.Error(w, `{"error":"INTERNAL","message":"paged in a loop"}`, http.StatusInternalServerError)
 			return
 		}
-		_, err := w.Write([]byte(`{"products":[` + product("BTC-USD") + `],"pagination":{"next_cursor":"same","has_next":true}}`))
+		_, err := w.Write([]byte(pages[query.Get("cursor")]))
 		assert.NoError(t, err, "writing the response should not error")
 	}))
-	_, err = cycling.listProducts(t.Context(), asset.Spot)
-	assert.ErrorIs(t, err, errListPagingStalled, "listProducts should stop a list whose cursor repeats")
+	return ex, func() []url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(queries)
+	}
+}
+
+func TestListProductsPages(t *testing.T) {
+	t.Parallel()
+	page := func(id, next string, more bool) string {
+		return `{"products":[{"product_id":"` + id + `","price":"1","base_increment":"0.01","quote_increment":"0.01","base_min_size":"0.01","base_max_size":"100","quote_min_size":"1","quote_max_size":"1000","status":"online","product_type":"SPOT"}],` +
+			`"num_products":4,"pagination":{"next_cursor":"` + next + `","has_next":` + strconv.FormatBool(more) + `}}`
+	}
+	const spacedCursor = "page-2 "
+	for _, tc := range []struct {
+		name    string
+		pages   map[string]string
+		ids     []string
+		cursors []string
+		err     error
+	}{
+		{
+			name: "lists every page's products, telling cursors apart by case and spacing",
+			pages: map[string]string{
+				"":       page("BTC-USD", "page-2", true),
+				"page-2": page("ETH-USD", "PAGE-2", true),
+				"PAGE-2": page("SOL-USD", spacedCursor, true),
+				// The last page can still name a cursor, which has_next false leaves unused
+				spacedCursor: page("XRP-USD", spacedCursor, false),
+			},
+			ids:     []string{"BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"},
+			cursors: []string{"", "page-2", "PAGE-2", spacedCursor},
+		},
+		{
+			name:    "stops at a page that names its own cursor",
+			pages:   map[string]string{"": page("BTC-USD", "page-2", true), "page-2": page("ETH-USD", "page-2", true)},
+			cursors: []string{"", "page-2"},
+			err:     errListPagingStalled,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, asked := newPagesServerExchange(t, tc.pages)
+			products, err := ex.listProducts(t.Context(), asset.Spot)
+			require.ErrorIs(t, err, tc.err, "listProducts must error only when a list with more pages repeats a cursor")
+			require.Len(t, products, len(tc.ids), "listProducts must return every page's products, and none beside an error")
+			for i := range products {
+				assert.Equal(t, tc.ids[i], products[i].ProductID, "listProducts should list the products in the pages' order")
+			}
+			queries := asked()
+			cursors := make([]string, len(queries))
+			for i := range queries {
+				cursors[i] = queries[i].Get("cursor")
+			}
+			assert.Equal(t, tc.cursors, cursors, "listProducts should ask for each page once, by the cursor before it")
+		})
+	}
 }
 
 func TestDerivativesBookSummaries(t *testing.T) {
@@ -1438,9 +1480,9 @@ func TestUpdateAccountBalances(t *testing.T) {
 			mu.Unlock()
 			body := `{"accounts":[` + account("BTC", "1", "0.5") + `,` + account("ETH", "2", "0") + `],"has_next":true,"cursor":"page-2"}`
 			if cursor == "page-2" {
-				// The last page can still name a cursor, which has_next false leaves unused, and an account's whole balance
-				// can be held, as by its open orders
-				body = `{"accounts":[` + account("USDC", "0", "25") + `],"has_next":false,"cursor":"page-3"}`
+				// The last page can still name a cursor, even its own, which has_next false leaves unused, and an account's
+				// whole balance can be held, as by its open orders
+				body = `{"accounts":[` + account("USDC", "0", "25") + `],"has_next":false,"cursor":"page-2"}`
 			}
 			_, err := w.Write([]byte(body))
 			assert.NoError(t, err, "writing the response should not error")
@@ -1946,27 +1988,128 @@ func TestAppPages(t *testing.T) {
 		assert.Equal(t, []string{"", "a"}, requested, "appPages should list the next page after the first")
 		assert.Equal(t, []string{"a"}, visited, "appPages should visit the first page's records before the error")
 	})
-}
-
-func TestPageCursorsVisit(t *testing.T) {
-	t.Parallel()
-	c := pageCursors{}
-	for _, cursor := range []string{"", "page-2", "page-2", "PAGE-2 "} {
-		c.visit(cursor)
-	}
-	assert.ElementsMatch(t, []string{"", "page-2", "PAGE-2 "}, slices.Collect(maps.Keys(c)), "visit should record each cursor a page was requested by as it is, the first page's empty one too")
-}
-
-func TestPageCursorsSeen(t *testing.T) {
-	t.Parallel()
-	c := pageCursors{"": {}, "page-2": {}}
+	// Coinbase leaves out the records an API key cannot see, so only an empty next URI ends a list
 	for _, tc := range []struct {
-		cursor string
-		exp    bool
-	}{{"", true}, {"page-2", true}, {"page-3", false}, {"PAGE-2", false}, {"page-2 ", false}} {
-		t.Run(subtestName(tc.cursor), func(t *testing.T) {
+		name      string
+		pages     []AppListResponse[AppAccountResponse]
+		requested []string
+		visited   []string
+		err       error
+	}{
+		{
+			name: "pages past a page without records",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+				{Pagination: AppPagination{NextURI: "/v2/accounts?&limit=100&starting_after=m%2Fn&order=desc"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "a", "m/n"},
+			visited:   []string{"a", "z"},
+		},
+		{
+			name: "pages past a first page without records",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=m"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "m"},
+			visited:   []string{"z"},
+		},
+		{
+			name: "pages past a page without records by the cursor sent beside its next URI",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=m", NextStartingAfter: "n"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "n"},
+			visited:   []string{"z"},
+		},
+		{
+			name: "pages past a page without records by the cursor sent beside a next URI that has none",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Pagination: AppPagination{NextURI: "/v2/accounts?limit=100", NextStartingAfter: "n"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "n"},
+			visited:   []string{"z"},
+		},
+		{
+			name: "ends at a page without a next URI, even one beside which its own cursor is sent",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+				{Data: []AppAccountResponse{{ID: "z"}}, Pagination: AppPagination{NextStartingAfter: "a"}},
+			},
+			requested: []string{"", "a"},
+			visited:   []string{"a", "z"},
+		},
+		{
+			name: "pages by the cursor sent beside its next URI over the last record's ID",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=n", NextStartingAfter: "n"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "n"},
+			visited:   []string{"a", "z"},
+		},
+		{
+			name: "tells cursors apart by case and spacing",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+				{Data: []AppAccountResponse{{ID: "A"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=A"}},
+				{Data: []AppAccountResponse{{ID: "a "}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a+"}},
+				{Data: []AppAccountResponse{{ID: "z"}}},
+			},
+			requested: []string{"", "a", "A", "a "},
+			visited:   []string{"a", "A", "a ", "z"},
+		},
+		{
+			name: "ends at a last page without records",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+				{},
+			},
+			requested: []string{"", "a"},
+			visited:   []string{"a"},
+		},
+		{
+			name: "refuses a page without records whose next URI repeats a cursor",
+			pages: []AppListResponse[AppAccountResponse]{
+				{Data: []AppAccountResponse{{ID: "a"}}, Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+				{Pagination: AppPagination{NextURI: "/v2/accounts?starting_after=a"}},
+			},
+			requested: []string{"", "a"},
+			visited:   []string{"a"},
+			err:       errListPagingStalled,
+		},
+		{
+			name:      "refuses a page without records whose next URI has no cursor",
+			pages:     []AppListResponse[AppAccountResponse]{{Pagination: AppPagination{NextURI: "/v2/accounts?limit=100"}}},
+			requested: []string{""},
+			err:       errListPagingStalled,
+		},
+		{
+			name:      "refuses a page without records whose next URI it cannot parse",
+			pages:     []AppListResponse[AppAccountResponse]{{Pagination: AppPagination{NextURI: "/v2/accounts%zz?starting_after=m"}}},
+			requested: []string{""},
+			err:       url.EscapeError("%zz"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, tc.exp, c.seen(tc.cursor), "seen should report whether a page was requested by %q", tc.cursor)
+			var requested, visited []string
+			err := appPages(func(page *AppPageRequest) (*AppListResponse[AppAccountResponse], error) {
+				requested = append(requested, page.StartingAfter)
+				require.LessOrEqual(t, len(requested), len(tc.pages), "appPages must not ask for more pages than the list has")
+				resp := tc.pages[len(requested)-1]
+				resp.Pagination.StartingAfter = page.StartingAfter
+				return &resp, nil
+			}, id, func(a *AppAccountResponse) bool {
+				visited = append(visited, a.ID)
+				return false
+			})
+			require.ErrorIs(t, err, tc.err, "appPages must error only when it cannot ask for the next page")
+			assert.Equal(t, tc.requested, requested, "appPages should ask for each page by the cursor the page before gives")
+			assert.Equal(t, tc.visited, visited, "appPages should visit the records of every page it asked for")
 		})
 	}
 }
@@ -2069,6 +2212,14 @@ func TestAppAccountID(t *testing.T) {
 	assert.Equal(t, "given", id, "appAccountID should return the account given")
 	_, err = ex.appAccountID(t.Context(), currency.EMPTYCODE, "")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "appAccountID must refuse an empty currency without an account")
+	t.Run("returns another account of a currency without a primary one", func(t *testing.T) {
+		t.Parallel()
+		withoutPrimary := newResponseServerExchange(t, `{"pagination":{"limit":100,"order":"desc"},"data":[{"id":"btc","primary":true,"type":"wallet","currency":{"code":"BTC"}},`+
+			`{"id":"eth-1","primary":false,"type":"wallet","currency":{"code":"ETH"}},{"id":"eth-2","primary":false,"type":"vault","currency":{"code":"ETH"}}]}`)
+		accountID, err := withoutPrimary.appAccountID(t.Context(), currency.ETH, "")
+		require.NoError(t, err, "appAccountID must not error for a currency without a primary account")
+		assert.Equal(t, "eth-1", accountID, "appAccountID should return the first account listed of a currency without a primary one")
+	})
 	if !mockTests {
 		return
 	}
@@ -2917,7 +3068,7 @@ func TestSubmitOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses a stop limit or bracket order given a quote amount", func(t *testing.T) {
+	t.Run("refuses a stop limit or bracket order given a quote amount, or without a limit or trigger price", func(t *testing.T) {
 		t.Parallel()
 		var creates atomic.Int32
 		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -2935,6 +3086,10 @@ func TestSubmitOrder(t *testing.T) {
 			{"bracket order", order.Submit{Type: order.Bracket, Side: order.Sell, QuoteAmount: 100, Price: 90000, TriggerPrice: 80000}, order.ErrAmountMustBeSet},
 			{"stop limit order also given a base size", order.Submit{Type: order.StopLimit, Side: order.Buy, Amount: 1, QuoteAmount: 100, Price: 90000, TriggerPrice: 89000, StopDirection: order.StopUp}, errQuoteAmountNotSupported},
 			{"bracket order also given a base size", order.Submit{Type: order.Bracket, Side: order.Sell, Amount: 1, QuoteAmount: 100, Price: 90000, TriggerPrice: 80000}, errQuoteAmountNotSupported},
+			{"stop limit order without a limit price", order.Submit{Type: order.StopLimit, Side: order.Buy, Amount: 1, TriggerPrice: 89000, StopDirection: order.StopUp}, order.ErrPriceMustBeSetIfLimitOrder},
+			{"bracket order with a negative limit price", order.Submit{Type: order.Bracket, Side: order.Sell, Amount: 1, Price: -0.25, TriggerPrice: 80000}, order.ErrPriceMustBeSetIfLimitOrder},
+			{"stop limit order without a trigger price", order.Submit{Type: order.StopLimit, Side: order.Buy, Amount: 1, Price: 90000, StopDirection: order.StopUp}, errTriggerPriceRequired},
+			{"bracket order with a negative trigger price", order.Submit{Type: order.Bracket, Side: order.Sell, Amount: 1, Price: 90000, TriggerPrice: -0.25}, errTriggerPriceRequired},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				s := tc.s
@@ -2943,7 +3098,7 @@ func TestSubmitOrder(t *testing.T) {
 				assert.ErrorIsf(t, err, tc.err, "SubmitOrder should refuse the %s", tc.name)
 			})
 		}
-		assert.Zero(t, creates.Load(), "SubmitOrder should not send a stop limit or bracket order given a quote amount")
+		assert.Zero(t, creates.Load(), "SubmitOrder should not send a stop limit or bracket order it refuses")
 	})
 
 	t.Run("sends both sizes of an Advanced Trade market or limit order given both", func(t *testing.T) {
@@ -3589,7 +3744,7 @@ func TestOrdersRefuseRiskControls(t *testing.T) { //nolint:tparallel // the case
 			for a, p := range pairs {
 				t.Run(a.String(), func(t *testing.T) {
 					// Every order type either venue places, on either side
-					for _, orderType := range []order.Type{order.Market, order.Limit, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket, order.TrailingStop, order.Bracket} {
+					for _, orderType := range []order.Type{order.Market, order.Limit, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop, order.Bracket} {
 						t.Run(orderType.String(), func(t *testing.T) {
 							for _, side := range []order.Side{order.Buy, order.Sell} {
 								t.Run(side.String(), func(t *testing.T) {
@@ -3708,6 +3863,8 @@ func TestOrderConfigurationRequest(t *testing.T) {
 		{"stop limit with an end time", order.Submit{Type: order.StopLimit, Amount: 1, Price: 2, TriggerPrice: 3, EndTime: end}, &StopLimitStopLimitGTDRequest{BaseSize: 1, LimitPrice: 2, StopPrice: 3, EndTime: end, StopDirection: StopDirectionStopDown}},
 		{"bracket", order.Submit{Type: order.Bracket, Amount: 1, Price: 2, TriggerPrice: 3}, &TriggerBracketGTCRequest{BaseSize: 1, LimitPrice: 2, StopTriggerPrice: 3}},
 		{"GTT bracket", order.Submit{Type: order.Bracket, Amount: 1, Price: 2, TriggerPrice: 3, TimeInForce: order.GoodTillTime, EndTime: end}, &TriggerBracketGTDRequest{BaseSize: 1, LimitPrice: 2, StopTriggerPrice: 3, EndTime: end}},
+		{"stop limit priced under 1", order.Submit{Type: order.StopLimit, Amount: 1, Price: 0.6125, TriggerPrice: 0.6075, StopDirection: order.StopUp}, &StopLimitStopLimitGTCRequest{BaseSize: 1, LimitPrice: 0.6125, StopPrice: 0.6075, StopDirection: StopDirectionStopUp}},
+		{"bracket priced under 1", order.Submit{Type: order.Bracket, Amount: 1, Price: 0.6125, TriggerPrice: 0.5125}, &TriggerBracketGTCRequest{BaseSize: 1, LimitPrice: 0.6125, StopTriggerPrice: 0.5125}},
 		{"market given both sizes", order.Submit{Type: order.Market, Amount: 2, QuoteAmount: 50}, &MarketMarketIOCRequest{BaseSize: 2, QuoteSize: 50}},
 		{"FOK market given both sizes", order.Submit{Type: order.Market, Amount: 2, QuoteAmount: 50, TimeInForce: order.FillOrKill}, &MarketMarketFOKRequest{BaseSize: 2, QuoteSize: 50}},
 		{"FOK market buy given both sizes", order.Submit{Type: order.Market, Side: order.Buy, Amount: 2, QuoteAmount: 50, TimeInForce: order.FillOrKill}, &MarketMarketFOKRequest{BaseSize: 2, QuoteSize: 50}},
@@ -3730,6 +3887,24 @@ func TestOrderConfigurationRequest(t *testing.T) {
 		})
 	}
 	for _, orderType := range []order.Type{order.StopLimit, order.Bracket} {
+		for _, tc := range []struct {
+			name           string
+			price, trigger float64
+			err            error
+		}{
+			{"without a limit price", 0, 3, order.ErrPriceMustBeSetIfLimitOrder},
+			{"with a negative limit price", -0.25, 3, order.ErrPriceMustBeSetIfLimitOrder},
+			{"without a trigger price", 2, 0, errTriggerPriceRequired},
+			{"with a negative trigger price", 2, -0.25, errTriggerPriceRequired},
+		} {
+			for expiry, endTime := range map[string]time.Time{"": {}, ", given an end time": end} {
+				t.Run("refuses a "+orderType.String()+" order "+tc.name+expiry, func(t *testing.T) {
+					t.Parallel()
+					_, err := orderConfigurationRequest(&order.Submit{Type: orderType, Side: order.Buy, Amount: 1, Price: tc.price, TriggerPrice: tc.trigger, EndTime: endTime})
+					assert.ErrorIsf(t, err, tc.err, "orderConfigurationRequest should refuse a %s order %s", orderType, tc.name)
+				})
+			}
+		}
 		for _, a := range []asset.Item{asset.Spot, asset.Futures} {
 			t.Run("refuses a quote amount beside the base size of a "+a.String()+" "+orderType.String()+" order", func(t *testing.T) {
 				t.Parallel()
@@ -3848,6 +4023,19 @@ func TestSubmitDerivativesOrder(t *testing.T) {
 		assert.Equal(t, currency.BTC, resp.FeeAsset, "submitDerivativesOrder should return the currency the gateway charged the fee in")
 		assert.Equal(t, []string{`private/sell {"instrument_name":"BTC-PERPETUAL","amount":10,"type":"limit","price":80000,"post_only":false}`}, describedRequests(sent()), "submitDerivativesOrder should sell to open a short")
 	})
+	for _, orderType := range []order.Type{order.TakeProfit, order.TakeProfitLimit} {
+		t.Run("places a "+orderType.String()+" order as a take profit limit order", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newDerivativesMethodServer(t, func(receivedJSONRPC) string {
+				return `{"jsonrpc":"2.0","result":{"order":{"order_id":"USDC-43","order_state":"untriggered","order_type":"take_limit","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"sell","price":96100,"trigger":"mark_price","trigger_price":96000,"amount":1,"creation_timestamp":1792281600000,"last_update_timestamp":1792281600000},"trades":[]}}`
+			})
+			resp, err := ex.submitDerivativesOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Side: order.Sell, Type: orderType, Amount: 1, Price: 96100, TriggerPrice: 96000, TriggerPriceType: order.MarkPrice})
+			require.NoError(t, err, "submitDerivativesOrder must not error")
+			assert.Equal(t, "USDC-43", resp.OrderID, "submitDerivativesOrder should return the order's ID")
+			assert.Equal(t, orderType, resp.Type, "submitDerivativesOrder should return the type submitted")
+			assert.Equal(t, []string{`private/sell {"instrument_name":"BTC_USDC-PERPETUAL","amount":1,"type":"take_limit","price":96100,"post_only":false,"trigger_price":96000,"trigger":"mark_price"}`}, describedRequests(sent()), "submitDerivativesOrder should place a take profit limit order with its limit price and its trigger")
+		})
+	}
 	for _, tc := range []struct {
 		name  string
 		edit  func(*order.Submit)
@@ -3857,6 +4045,9 @@ func TestSubmitDerivativesOrder(t *testing.T) {
 	}{
 		{"refuses an asset the gateway does not trade", func(s *order.Submit) { s.AssetType, s.Pair = asset.Spot, currency.NewBTCUSD() }, placement("USDC-40", DerivativesOrderStateOpen), asset.ErrNotSupported, 0},
 		{"refuses an order the gateway cannot take", func(s *order.Submit) { s.Leverage = 2 }, placement("USDC-40", DerivativesOrderStateOpen), order.ErrSubmitLeverageNotSupported, 0},
+		{"refuses a take profit limit order without a limit price", func(s *order.Submit) { s.Type, s.Price, s.TriggerPrice = order.TakeProfitLimit, 0, 96000 }, placement("USDC-40", DerivativesOrderStateOpen), order.ErrPriceMustBeSetIfLimitOrder, 0},
+		{"refuses a take profit limit order without a trigger price", func(s *order.Submit) { s.Type = order.TakeProfitLimit }, placement("USDC-40", DerivativesOrderStateOpen), errDerivativesTriggerPriceRequired, 0},
+		{"refuses a take profit limit order with a negative trigger price", func(s *order.Submit) { s.Type, s.TriggerPrice = order.TakeProfitLimit, -0.25 }, placement("USDC-40", DerivativesOrderStateOpen), errDerivativesTriggerPriceRequired, 0},
 		{"returns the gateway's refusal", nil, `{"jsonrpc":"2.0","error":{"code":10009,"message":"not_enough_funds"}}`, request.ErrAuthRequestFailed, 1},
 		{"reports an order in a state it does not know", nil, placement("USDC-40", "lost"), errDerivativesUnknownOrderState, 1},
 		{"reports an order without an ID", nil, placement("", DerivativesOrderStateOpen), order.ErrOrderIDNotSet, 1},
@@ -3884,6 +4075,7 @@ func TestDerivativesOrderRequest(t *testing.T) {
 		Side:             order.Sell,
 		Type:             order.TrailingStop,
 		Amount:           1,
+		Price:            90,
 		TriggerPrice:     100,
 		TriggerPriceType: order.MarkPrice,
 		TrackingMode:     order.Distance,
@@ -3914,6 +4106,73 @@ func TestDerivativesOrderRequest(t *testing.T) {
 		RejectPostOnly: true,
 		Isolated:       true,
 	}, req, "derivativesOrderRequest should reject a post only order that would take liquidity, and accept no extra leverage")
+	limited := DerivativesOrderRequest{InstrumentName: "XRP_USDC-PERPETUAL", Amount: 1, Price: 0.6125}
+	triggered := DerivativesOrderRequest{InstrumentName: "XRP_USDC-PERPETUAL", Amount: 1, Trigger: DerivativesTriggerLastPrice, TriggerPrice: 0.6075}
+	triggeredLimit := triggered
+	triggeredLimit.Price = 0.6125
+	for _, tc := range []struct {
+		orderType order.Type
+		sent      string
+		exp       DerivativesOrderRequest
+	}{
+		{order.Limit, DerivativesOrderTypeLimit, limited},
+		{order.Market, DerivativesOrderTypeMarket, DerivativesOrderRequest{InstrumentName: "XRP_USDC-PERPETUAL", Amount: 1}},
+		{order.StopLimit, DerivativesOrderTypeStopLimit, triggeredLimit},
+		{order.StopMarket, DerivativesOrderTypeStopMarket, triggered},
+		{order.TakeProfit, DerivativesOrderTypeTakeLimit, triggeredLimit},
+		{order.TakeProfitLimit, DerivativesOrderTypeTakeLimit, triggeredLimit},
+		{order.TakeProfitMarket, DerivativesOrderTypeTakeMarket, triggered},
+	} {
+		exp := tc.exp
+		exp.Type = tc.sent
+		t.Run("gives a "+tc.orderType.String()+" order only the prices it takes", func(t *testing.T) {
+			t.Parallel()
+			req, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: tc.orderType, Amount: 1, Price: 0.6125, TriggerPrice: 0.6075}, "XRP_USDC-PERPETUAL")
+			require.NoError(t, err, "derivativesOrderRequest must not error")
+			assert.Equal(t, &exp, req, "derivativesOrderRequest should send a limit order's price and a trigger order's trigger")
+		})
+		if exp.Trigger != "" {
+			for priceType, trigger := range map[order.PriceType]string{order.IndexPrice: DerivativesTriggerIndexPrice, order.MarkPrice: DerivativesTriggerMarkPrice} {
+				t.Run("triggers a "+tc.orderType.String()+" order by its "+priceType.String(), func(t *testing.T) {
+					t.Parallel()
+					req, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: tc.orderType, Amount: 1, Price: 0.6125, TriggerPrice: 0.6075, TriggerPriceType: priceType}, "XRP_USDC-PERPETUAL")
+					require.NoError(t, err, "derivativesOrderRequest must not error")
+					want := exp
+					want.Trigger = trigger
+					assert.Equal(t, &want, req, "derivativesOrderRequest should send the price the order triggers by")
+				})
+			}
+		}
+		if exp.Price == 0 {
+			t.Run("takes a "+tc.orderType.String()+" order without a limit price", func(t *testing.T) {
+				t.Parallel()
+				req, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: tc.orderType, Amount: 1, TriggerPrice: 0.6075}, "XRP_USDC-PERPETUAL")
+				require.NoError(t, err, "derivativesOrderRequest must not error")
+				assert.Equal(t, &exp, req, "derivativesOrderRequest should send the order as it does one given a price")
+			})
+			continue
+		}
+		for name, price := range map[string]float64{"without a limit price": 0, "with a negative limit price": -0.25} {
+			t.Run("refuses a "+tc.orderType.String()+" order "+name, func(t *testing.T) {
+				t.Parallel()
+				_, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: tc.orderType, Amount: 1, Price: price, TriggerPrice: 0.6075}, "XRP_USDC-PERPETUAL")
+				assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "derivativesOrderRequest should refuse a limit price that is not positive")
+			})
+		}
+	}
+	for _, orderType := range []order.Type{order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop} {
+		t.Run("refuses a "+orderType.String()+" order with a negative trigger price", func(t *testing.T) {
+			t.Parallel()
+			_, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: orderType, Amount: 1, Price: 0.6125, TriggerPrice: -0.25, TrackingMode: order.Distance, TrackingValue: 0.01}, "XRP_USDC-PERPETUAL")
+			assert.ErrorIs(t, err, errDerivativesTriggerPriceRequired, "derivativesOrderRequest should refuse a negative trigger price")
+		})
+	}
+	t.Run("takes a trailing stop without a trigger price", func(t *testing.T) {
+		t.Parallel()
+		req, err := derivativesOrderRequest(&order.Submit{Side: order.Sell, Type: order.TrailingStop, Amount: 1, TrackingMode: order.Distance, TrackingValue: 0.01}, "XRP_USDC-PERPETUAL")
+		require.NoError(t, err, "derivativesOrderRequest must not error for a trailing stop, which triggers at its distance")
+		assert.Equal(t, &DerivativesOrderRequest{InstrumentName: "XRP_USDC-PERPETUAL", Amount: 1, Type: DerivativesOrderTypeTrailingStop, Trigger: DerivativesTriggerLastPrice, TriggerOffset: 0.01}, req, "derivativesOrderRequest should send the trailing stop's distance alone")
+	})
 	for _, tc := range []struct {
 		name string
 		s    order.Submit
@@ -3943,7 +4202,7 @@ func TestDerivativesOrderRequest(t *testing.T) {
 		name string
 		a    asset.Item
 	}{{"BTC_USDC-PERPETUAL", asset.USDCMarginedFutures}, {"BTC-PERPETUAL", asset.CoinMarginedFutures}} {
-		for _, orderType := range []order.Type{order.Market, order.Limit, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket, order.TrailingStop} {
+		for _, orderType := range []order.Type{order.Market, order.Limit, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop} {
 			t.Run("refuses a quote amount on a "+instrument.name+" "+orderType.String()+" order", func(t *testing.T) {
 				t.Parallel()
 				for _, side := range longAndShortSides {
@@ -3972,7 +4231,7 @@ func TestDerivativesOrderTypeParam(t *testing.T) {
 	t.Parallel()
 	for orderType, exp := range map[order.Type]string{
 		order.Limit: DerivativesOrderTypeLimit, order.Market: DerivativesOrderTypeMarket, order.StopLimit: DerivativesOrderTypeStopLimit,
-		order.StopMarket: DerivativesOrderTypeStopMarket, order.TakeProfit: DerivativesOrderTypeTakeLimit,
+		order.StopMarket: DerivativesOrderTypeStopMarket, order.TakeProfit: DerivativesOrderTypeTakeLimit, order.TakeProfitLimit: DerivativesOrderTypeTakeLimit,
 		order.TakeProfitMarket: DerivativesOrderTypeTakeMarket, order.TrailingStop: DerivativesOrderTypeTrailingStop,
 	} {
 		t.Run(orderType.String(), func(t *testing.T) {
@@ -5810,17 +6069,36 @@ func TestWalkDerivativesOrderHistory(t *testing.T) {
 			err:     errDerivativesHistoryPagingStopped,
 		},
 		{
-			name:  "stops at a continuation it has already asked for",
+			name:  "stops at a continuation it has already asked for, telling them apart by case and spacing",
 			a:     asset.USDCMarginedFutures,
 			pairs: currency.Pairs{testUSDCPerpetual},
 			pages: map[string]string{
-				historyByInstrument(btc, "", false):       historyOf("page-2", map[string]int{"USDC-3": 3}),
-				historyByInstrument(btc, "page-2", false): historyOf("page-3", map[string]int{"USDC-2": 2}),
-				historyByInstrument(btc, "page-3", false): historyOf("page-2", map[string]int{"USDC-1": 1}),
+				historyByInstrument(btc, "", false):        historyOf("page-2", map[string]int{"USDC-4": 4}),
+				historyByInstrument(btc, "page-2", false):  historyOf("PAGE-2", map[string]int{"USDC-3": 3}),
+				historyByInstrument(btc, "PAGE-2", false):  historyOf("page-2 ", map[string]int{"USDC-2": 2}),
+				historyByInstrument(btc, "page-2 ", false): historyOf("page-2", map[string]int{"USDC-1": 1}),
 			},
-			visited: []string{"USDC-3", "USDC-2", "USDC-1"},
-			sent:    []string{listSubaccounts, historyByInstrument(btc, "", false), historyByInstrument(btc, "page-2", false), historyByInstrument(btc, "page-3", false)},
-			err:     errListPagingStalled,
+			visited: []string{"USDC-4", "USDC-3", "USDC-2", "USDC-1"},
+			sent: []string{
+				listSubaccounts,
+				historyByInstrument(btc, "", false), historyByInstrument(btc, "page-2", false), historyByInstrument(btc, "PAGE-2", false), historyByInstrument(btc, "page-2 ", false),
+			},
+			err: errListPagingStalled,
+		},
+		{
+			name:  "leaves a store at a page without orders, even one that names its own continuation",
+			a:     asset.USDCMarginedFutures,
+			pairs: currency.Pairs{testUSDCPerpetual},
+			pages: map[string]string{
+				historyByInstrument(btc, "", false):       historyOf("page-2", map[string]int{"USDC-4": 4}),
+				historyByInstrument(btc, "page-2", false): historyOf("page-2", nil),
+			},
+			visited: []string{"USDC-4"},
+			sent: []string{
+				listSubaccounts,
+				historyByInstrument(btc, "", false), historyByInstrument(btc, "page-2", false), historyByCurrency("USDC", "123456", "", false),
+				historyByInstrument(btc, "", true), historyByCurrency("USDC", "123456", "", true),
+			},
 		},
 		{
 			name:  "refuses a pair it cannot name before asking for anything",
@@ -5995,40 +6273,72 @@ func TestAdvancedTradeProofTokenRequired(t *testing.T) {
 
 func TestListOrdersPages(t *testing.T) {
 	t.Parallel()
-	var queries []url.Values
-	var mu sync.Mutex
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		mu.Lock()
-		queries = append(queries, query)
-		mu.Unlock()
-		body := `{"orders":[{"order_id":"o-1"},{"order_id":"o-2"}],"has_next":true,"cursor":"page-2"}`
-		if query.Get("cursor") == "page-2" {
-			// The last page can still name a cursor, which has_next false leaves unused
-			body = `{"orders":[{"order_id":"o-3"}],"has_next":false,"cursor":"page-3"}`
-		}
-		_, err := w.Write([]byte(body))
-		assert.NoError(t, err, "writing the response should not error")
-	}))
 	start := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 	filtered := func(cursor string) *ListOrdersRequest {
 		return &ListOrdersRequest{ProductIDs: []string{"BTC-USD"}, ProductType: ProductTypeSpot, OrderStatuses: []string{OrderStatusOpen}, StartDate: start, EndDate: start.Add(time.Hour), Cursor: cursor}
 	}
-	orders, err := ex.listOrders(t.Context(), filtered(""))
-	require.NoError(t, err, "listOrders must not error")
-	ids := make([]string, len(orders))
-	for i := range orders {
-		ids[i] = orders[i].OrderID
+	for _, tc := range []struct {
+		name  string
+		pages map[string]string
+		// cursors are the ones pages are asked for by, starting with the request's own
+		cursors []string
+		ids     []string
+		err     error
+	}{
+		{
+			name: "lists every page's orders",
+			pages: map[string]string{
+				"": `{"orders":[{"order_id":"o-1"},{"order_id":"o-2"}],"has_next":true,"cursor":"page-2"}`,
+				// The last page can still name a cursor, which has_next false leaves unused
+				"page-2": `{"orders":[{"order_id":"o-3"}],"has_next":false,"cursor":"page-3"}`,
+			},
+			cursors: []string{"", "page-2"},
+			ids:     []string{"o-1", "o-2", "o-3"},
+		},
+		{
+			name: "ends at a last page that names its own cursor",
+			pages: map[string]string{
+				"":       `{"orders":[{"order_id":"o-1"}],"has_next":true,"cursor":"page-2"}`,
+				"page-2": `{"orders":[{"order_id":"o-2"}],"has_next":false,"cursor":"page-2"}`,
+			},
+			cursors: []string{"", "page-2"},
+			ids:     []string{"o-1", "o-2"},
+		},
+		{
+			name:    "stops at a page before the last that names its own cursor",
+			pages:   map[string]string{"PAGE-2": `{"orders":[{"order_id":"o-3"}],"has_next":true,"cursor":"PAGE-2"}`},
+			cursors: []string{"PAGE-2"},
+			err:     errListPagingStalled,
+		},
+		{
+			name: "stops at a page that names the cursor the request started at",
+			pages: map[string]string{
+				"PAGE-2": `{"orders":[{"order_id":"o-3"}],"has_next":true,"cursor":"page-3"}`,
+				"page-3": `{"orders":[{"order_id":"o-4"}],"has_next":true,"cursor":"PAGE-2"}`,
+			},
+			cursors: []string{"PAGE-2", "page-3"},
+			err:     errListPagingStalled,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, asked := newPagesServerExchange(t, tc.pages)
+			orders, err := ex.listOrders(t.Context(), filtered(tc.cursors[0]))
+			require.ErrorIs(t, err, tc.err, "listOrders must error only when a list with more pages repeats a cursor")
+			require.Len(t, orders, len(tc.ids), "listOrders must return every page's orders, and none beside an error")
+			for i := range orders {
+				assert.Equal(t, tc.ids[i], orders[i].OrderID, "listOrders should list the orders in the pages' order")
+			}
+			exp := make([]url.Values, len(tc.cursors))
+			for i, cursor := range tc.cursors {
+				req := filtered(cursor)
+				req.Limit = ordersPageLimit
+				exp[i], err = listOrdersParams(req)
+				require.NoError(t, err, "listOrdersParams must not error")
+			}
+			assert.Equal(t, exp, asked(), "listOrders should ask for each page once, by the cursor before it, with the request's filters")
+		})
 	}
-	assert.Equal(t, []string{"o-1", "o-2", "o-3"}, ids, "listOrders should list every page's orders")
-	exp := make([]url.Values, 2)
-	for i, cursor := range []string{"", "page-2"} {
-		req := filtered(cursor)
-		req.Limit = ordersPageLimit
-		exp[i], err = listOrdersParams(req)
-		require.NoError(t, err, "listOrdersParams must not error")
-	}
-	assert.Equal(t, exp, queries, "listOrders should ask for every page with the request's filters, paging by the cursor")
 }
 
 func TestAdvancedTradeOrders(t *testing.T) {
@@ -6260,45 +6570,81 @@ func TestAdvancedTradeLiveOrders(t *testing.T) {
 
 func TestAdvancedTradeCursorCycles(t *testing.T) {
 	t.Parallel()
-	// Each list sends its cursors in a cycle: a, then b, then a again
-	next := func(r *http.Request) string {
-		if r.URL.Query().Get("cursor") == "a" {
-			return "b"
+	const spacedCursor = "a "
+	for _, list := range []struct {
+		name string
+		path string
+		// page holds what each page of the list sends beside its cursor
+		page string
+		walk func(ctx context.Context, ex *Exchange) error
+	}{
+		{
+			"UpdateAccountBalances", "/api/v3/brokerage/accounts", `"accounts":[],"has_next":true`,
+			func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+				return err
+			},
+		},
+		{
+			"GetActiveOrders", "/api/v3/brokerage/orders/historical/batch", `"orders":[],"has_next":true`,
+			func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+				return err
+			},
+		},
+		{
+			"GetOrderInfo", "/api/v3/brokerage/orders/historical/fills",
+			`"fills":[{"entry_id":"e","trade_id":"t","order_id":"o","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"1","size":"1","commission":"0","product_id":"BTC-USD","liquidity_indicator":"TAKER","side":"BUY"}]`,
+			func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderInfo(ctx, "o", currency.NewBTCUSD(), asset.Spot)
+				return err
+			},
+		},
+	} {
+		for _, tc := range []struct {
+			name string
+			// next is the cursor each page sends, by the cursor that asks for the page
+			next    map[string]string
+			cursors []string
+		}{
+			{"a page that names its own cursor", map[string]string{"": "a", "a": "a"}, []string{"", "a"}},
+			{"a cycle of cursors that differ by case and spacing alone", map[string]string{"": "a", "a": "A", "A": spacedCursor, spacedCursor: "a"}, []string{"", "a", "A", spacedCursor}},
+		} {
+			t.Run(list.name+" stops at "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				var cursors []string
+				var mu sync.Mutex
+				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body string
+					switch r.URL.Path {
+					case list.path:
+						cursor := r.URL.Query().Get("cursor")
+						mu.Lock()
+						cursors = append(cursors, cursor)
+						requests := len(cursors)
+						mu.Unlock()
+						// A list paging its cycle forever is stopped, failing the test
+						if requests > 10 {
+							assert.Fail(t, "the list should stop paging once a cursor repeats")
+							http.Error(w, `{"error":"INTERNAL","message":"paged in a loop"}`, http.StatusInternalServerError)
+							return
+						}
+						body = `{` + list.page + `,"cursor":"` + tc.next[cursor] + `"}`
+					case "/api/v3/brokerage/orders/historical/o":
+						body = `{"order":{"order_id":"o","product_id":"BTC-USD","product_type":"SPOT","side":"BUY","status":"FILLED","order_type":"MARKET","time_in_force":"IMMEDIATE_OR_CANCEL","filled_size":"1","order_configuration":{"market_market_ioc":{"base_size":"1"}}}}`
+					default:
+						assert.Failf(t, "the list should only page its own endpoint", "requested %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					_, err := w.Write([]byte(body))
+					assert.NoError(t, err, "writing the response should not error")
+				}))
+				assert.ErrorIsf(t, list.walk(t.Context(), ex), errListPagingStalled, "%s should refuse a list whose cursors repeat", list.name)
+				assert.Equalf(t, tc.cursors, cursors, "%s should ask for each page until a cursor repeats", list.name)
+			})
 		}
-		return "a"
 	}
-	var requests atomic.Int32
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A list paging its cycle forever is stopped, failing the test
-		if requests.Add(1) > 20 {
-			assert.Fail(t, "the lists should stop paging once a cursor repeats")
-			http.Error(w, `{"error":"INTERNAL","message":"paged in a loop"}`, http.StatusInternalServerError)
-			return
-		}
-		var body string
-		switch r.URL.Path {
-		case "/api/v3/brokerage/accounts":
-			body = `{"accounts":[],"has_next":true,"cursor":"` + next(r) + `"}`
-		case "/api/v3/brokerage/orders/historical/batch":
-			body = `{"orders":[],"has_next":true,"cursor":"` + next(r) + `"}`
-		case "/api/v3/brokerage/orders/historical/fills":
-			body = `{"fills":[{"entry_id":"e","trade_id":"t","order_id":"o","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"1","size":"1","commission":"0","product_id":"BTC-USD","liquidity_indicator":"TAKER","side":"BUY"}],"cursor":"` + next(r) + `"}`
-		case "/api/v3/brokerage/orders/historical/o":
-			body = `{"order":{"order_id":"o","product_id":"BTC-USD","product_type":"SPOT","side":"BUY","status":"FILLED","order_type":"MARKET","time_in_force":"IMMEDIATE_OR_CANCEL","filled_size":"1","order_configuration":{"market_market_ioc":{"base_size":"1"}}}}`
-		default:
-			assert.Failf(t, "the lists should only page their own endpoints", "requested %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		_, err := w.Write([]byte(body))
-		assert.NoError(t, err, "writing the response should not error")
-	}))
-	_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
-	assert.ErrorIs(t, err, errListPagingStalled, "UpdateAccountBalances should stop an account list whose cursors cycle")
-	_, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
-	assert.ErrorIs(t, err, errListPagingStalled, "GetActiveOrders should stop an order list whose cursors cycle")
-	_, err = ex.GetOrderInfo(t.Context(), "o", currency.NewBTCUSD(), asset.Spot)
-	assert.ErrorIs(t, err, errListPagingStalled, "GetOrderInfo should stop a fill list whose cursors cycle")
 }
 
 func TestDerivativesOrderLookup(t *testing.T) {
@@ -6990,6 +7336,12 @@ func skipLiveSpotCancelUnlessNoneActive(t *testing.T, ex *Exchange, pair currenc
 	}
 }
 
+// testDerivativesTakeProfitOrders are open orders of testUSDCPerpetual: a limit order, a take profit limit order and a
+// take profit market order
+const testDerivativesTakeProfitOrders = `[{"order_id":"USDC-9","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"sell","price":96100,"amount":0.001,"creation_timestamp":1792281600000,"last_update_timestamp":1792281600000},` +
+	`{"order_id":"USDC-12","order_state":"untriggered","order_type":"take_limit","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"sell","price":96100,"trigger":"mark_price","trigger_price":96000,"amount":0.001,"creation_timestamp":1792281600000,"last_update_timestamp":1792281600000},` +
+	`{"order_id":"USDC-13","order_state":"untriggered","order_type":"take_market","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"sell","price":"market_price","trigger":"mark_price","trigger_price":96000,"amount":0.001,"creation_timestamp":1792281600000,"last_update_timestamp":1792281600000}]`
+
 func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case runs serially, and the cases on local servers in parallel
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
@@ -7123,6 +7475,29 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case run
 			})
 		}
 	})
+	for _, tc := range []struct {
+		orderType    order.Type
+		id, reported string
+	}{
+		// The gateway places a take profit order as a take profit limit order
+		{order.TakeProfit, "USDC-12", DerivativesOrderTypeTakeLimit},
+		{order.TakeProfitLimit, "USDC-12", DerivativesOrderTypeTakeLimit},
+		{order.TakeProfitMarket, "USDC-13", DerivativesOrderTypeTakeMarket},
+	} {
+		t.Run("cancels "+tc.orderType.String()+" orders alone", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newDerivativesMethodServer(t, func(req receivedJSONRPC) string {
+				if req.Method == "private/get_open_orders" {
+					return `{"jsonrpc":"2.0","result":` + testDerivativesTakeProfitOrders + `}`
+				}
+				return `{"jsonrpc":"2.0","result":{"order_id":"` + tc.id + `","order_state":"cancelled","order_type":"` + tc.reported + `","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"sell","trigger":"mark_price","trigger_price":96000,"amount":0.001}}`
+			})
+			resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.USDCMarginedFutures, Pair: testUSDCPerpetual, Type: tc.orderType})
+			require.NoErrorf(t, err, "CancelAllOrders must not error for %s orders", tc.orderType)
+			assert.Equalf(t, []string{`private/get_open_orders {"kind":"future","include_isolated":true}`, `private/cancel {"order_id":"` + tc.id + `"}`}, describedRequests(sent()), "CancelAllOrders should cancel the %s order alone", tc.orderType)
+			assert.Equalf(t, map[string]string{tc.id: order.Cancelled.String()}, resp.Status, "CancelAllOrders should report the %s order cancelled", tc.orderType)
+		})
+	}
 	t.Run("leaves a market order's remainder when cancelling limit orders", func(t *testing.T) {
 		t.Parallel()
 		// A market limit order's unfilled remainder rests as a limit order, which the gateway lists as the market order placed
@@ -8104,6 +8479,7 @@ func TestDerivativesCancelType(t *testing.T) {
 		order.StopLimit:        {DerivativesCancelOrderTypeStop, false},
 		order.StopMarket:       {DerivativesCancelOrderTypeStop, false},
 		order.TakeProfit:       {DerivativesCancelOrderTypeTake, false},
+		order.TakeProfitLimit:  {DerivativesCancelOrderTypeTake, false},
 		order.TakeProfitMarket: {DerivativesCancelOrderTypeTake, false},
 		order.TrailingStop:     {DerivativesCancelOrderTypeTrailingStop, true},
 	} {
@@ -8132,11 +8508,16 @@ func TestDerivativesCancelTypeMatches(t *testing.T) {
 		{"stop market for an unknown type", order.UnknownType, order.StopMarket, true},
 		{"stop limit for stop", order.Stop, order.StopLimit, true},
 		{"stop market for stop", order.Stop, order.StopMarket, true},
-		{"take profit for stop", order.Stop, order.TakeProfit, false},
+		{"take profit limit for stop", order.Stop, order.TakeProfitLimit, false},
 		{"stop limit for stop limit", order.StopLimit, order.StopLimit, true},
 		{"stop market for stop limit", order.StopLimit, order.StopMarket, false},
 		{"limit for stop limit", order.StopLimit, order.Limit, false},
+		{"take profit limit for take profit", order.TakeProfit, order.TakeProfitLimit, true},
 		{"take profit market for take profit", order.TakeProfit, order.TakeProfitMarket, false},
+		{"limit for take profit", order.TakeProfit, order.Limit, false},
+		{"take profit limit for take profit limit", order.TakeProfitLimit, order.TakeProfitLimit, true},
+		{"take profit market for take profit limit", order.TakeProfitLimit, order.TakeProfitMarket, false},
+		{"take profit limit for take profit market", order.TakeProfitMarket, order.TakeProfitLimit, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -9096,8 +9477,12 @@ func TestOrderTrades(t *testing.T) {
 			page := pages[served]
 			served++
 			var next string
-			if served < len(pages) {
+			switch {
+			case served < len(pages):
 				next = cursor(served)
+			case page == "":
+				// A page without fills ends the list, even one that names its own cursor
+				next = cursor(served - 1)
 			}
 			_, err = w.Write([]byte(`{"fills":[` + page + `],"cursor":"` + next + `"}`))
 			assert.NoError(t, err, "writing the response should not error")
@@ -9151,6 +9536,14 @@ func TestOrderTrades(t *testing.T) {
 				fill(spotOrderID, "BTC-USDC", "e3", "t3", tradeTypeFill, "60200", "0.25", LiquidityIndicatorTaker, "BUY", false),
 			},
 			want: []fillTotal{{"t1", 30000}, {"t2", 15025}, {"t3", 15050}},
+		},
+		{
+			name:     "a spot market sell's only fill totals its price and amount, with a page without fills after it",
+			orderID:  spotOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewPair(currency.BTC, currency.USDC), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, Amount: 0.5, ExecutedAmount: 0.5, AverageExecutedPrice: 60000, Cost: 30000, Fee: 0.2},
+			pages:    []string{fill(spotOrderID, "BTC-USDC", "e1", "t1", tradeTypeFill, "60000", "0.5", LiquidityIndicatorTaker, "SELL", false), ""},
+			want:     []fillTotal{{"t1", 30000}},
 		},
 		{
 			// testdata's open order c6981abf, 0.01 of its 0.05 BTC filled in one fill, rebuilt here from the order's figures,
@@ -9518,6 +9911,25 @@ func TestGetActiveOrders(t *testing.T) {
 			assert.Equalf(t, exp, o.MarginType, "GetActiveOrders should report order %s's margin type", o.OrderID)
 		}
 	})
+	for _, tc := range []struct {
+		orderType order.Type
+		exp       string
+	}{
+		// The gateway places a take profit order as a take profit limit order
+		{order.TakeProfit, "USDC-12"},
+		{order.TakeProfitLimit, "USDC-12"},
+		{order.TakeProfitMarket, "USDC-13"},
+	} {
+		t.Run("returns the gateway's "+tc.orderType.String()+" orders alone", func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newDerivativesMethodServer(t, func(receivedJSONRPC) string {
+				return `{"jsonrpc":"2.0","result":` + testDerivativesTakeProfitOrders + `}`
+			})
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDCMarginedFutures, Side: order.AnySide, Type: tc.orderType})
+			require.NoErrorf(t, err, "GetActiveOrders must not error for %s orders", tc.orderType)
+			assert.Equalf(t, []string{tc.exp}, orderIDs(orders), "GetActiveOrders should return the %s order alone", tc.orderType)
+		})
+	}
 	t.Run("reports Advanced Trade orders whose cancellation is queued", func(t *testing.T) {
 		t.Parallel()
 		advancedTradeOrder := func(id, status string) string {
@@ -10389,6 +10801,49 @@ func TestFilterOrders(t *testing.T) {
 		got := ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, TimeInForce: order.GoodTillDay}, placed)
 		require.Len(t, got, 1, "filterOrders must match the order a good till day submission placed")
 		assert.Equal(t, "gtd", got[0].OrderID, "filterOrders should match a good till day request to the good till time order Coinbase reports")
+	})
+	t.Run("matches a take profit request to a gateway take profit limit order", func(t *testing.T) {
+		t.Parallel()
+		ex := newWrapperTestExchange(t)
+		const sell, buy = "SELL TAKE PROFIT LIMIT", "BUY TAKE PROFIT LIMIT"
+		for _, tc := range []struct {
+			a         asset.Item
+			side      order.Side
+			orderType order.Type
+			exp       []string
+		}{
+			{asset.USDCMarginedFutures, order.AnySide, order.TakeProfit, []string{sell, buy}},
+			{asset.USDCMarginedFutures, order.Buy, order.TakeProfit, []string{buy}},
+			{asset.USDCMarginedFutures, order.Bid, order.TakeProfit, []string{buy}},
+			{asset.USDCMarginedFutures, order.Long, order.TakeProfit, []string{buy}},
+			{asset.USDCMarginedFutures, order.Sell, order.TakeProfit, []string{sell}},
+			{asset.USDCMarginedFutures, order.Ask, order.TakeProfit, []string{sell}},
+			{asset.USDCMarginedFutures, order.Short, order.TakeProfit, []string{sell}},
+			{asset.USDCMarginedFutures, order.AnySide, order.TakeProfitLimit, []string{sell, buy}},
+			{asset.USDCMarginedFutures, order.AnySide, order.TakeProfitMarket, []string{"SELL TAKE PROFIT MARKET", "BUY TAKE PROFIT MARKET"}},
+			{asset.CoinMarginedFutures, order.AnySide, order.TakeProfit, []string{sell, buy}},
+			{asset.CoinMarginedFutures, order.Long, order.TakeProfit, []string{buy}},
+			{asset.CoinMarginedFutures, order.Short, order.TakeProfit, []string{sell}},
+			// Advanced Trade places no order as another type
+			{asset.Spot, order.AnySide, order.TakeProfit, []string{}},
+			{asset.Futures, order.AnySide, order.TakeProfit, []string{}},
+		} {
+			t.Run(tc.a.String()+" "+tc.side.String()+" "+tc.orderType.String(), func(t *testing.T) {
+				t.Parallel()
+				sides := []order.Side{order.Sell, order.Buy}
+				orderTypes := []order.Type{order.Limit, order.TakeProfitLimit, order.TakeProfitMarket}
+				listed := make([]order.Detail, 0, len(sides)*len(orderTypes))
+				for _, side := range sides {
+					for _, orderType := range orderTypes {
+						listed = append(listed, order.Detail{Exchange: ex.Name, OrderID: side.String() + " " + orderType.String(), Pair: currency.NewBTCUSD(), AssetType: tc.a, Side: side, Type: orderType, Status: order.Open})
+					}
+				}
+				req := order.MultiOrderRequest{AssetType: tc.a, Side: tc.side, Type: tc.orderType}
+				got := ex.filterOrders(&req, listed)
+				assert.Equalf(t, tc.exp, orderIDs(got), "filterOrders should match a %s request to the %s side's %s orders the venue places it as", tc.orderType, tc.side, tc.a)
+				assert.Equal(t, tc.orderType, req.Type, "filterOrders should leave the request as given")
+			})
+		}
 	})
 	t.Run("matches a long or short side to the buys and sells listed", func(t *testing.T) {
 		t.Parallel()

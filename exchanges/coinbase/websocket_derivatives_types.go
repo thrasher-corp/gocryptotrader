@@ -71,8 +71,8 @@ type DerivativesWebsocketGroupedOrderbook struct {
 
 // DerivativesWebsocketIncrementalTicker is an incremental_ticker notification. The first for an instrument is a
 // snapshot carrying the whole ticker, and each change after it carries only the fields that moved. A change clears a
-// field by sending it as null, which would leave a plain float64 as it was, so every field a change can leave out is a
-// pointer, nil where a notification leaves it out or sends null
+// field by sending it as null, which would leave a plain float64 as it was, so every value a change can leave out,
+// those in Stats and Greeks among them, is a pointer, nil where a notification leaves it out or sends null
 type DerivativesWebsocketIncrementalTicker struct {
 	// Type is snapshot or change
 	Type                   string                                      `json:"type"`
