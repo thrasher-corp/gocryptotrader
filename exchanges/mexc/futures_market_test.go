@@ -21,10 +21,15 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// futuresWindow returns a fixed window of futures market history. Mock responses are matched on the full request
-// URL, so the window must not move, and the venue serves candles of any age
+// futuresWindow returns six hours of futures market history from midnight UTC. Under the mock it is the recorded
+// window, as responses are matched on the times sent. Live it is yesterday's, as MEXC stops serving five minute
+// candles and funding rates once they are old
 func futuresWindow() (start, end time.Time) {
-	return time.Unix(1792800000, 0), time.Unix(1792821600, 0)
+	start = time.Unix(1792800000, 0)
+	if !mockTests {
+		start = time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	}
+	return start, start.Add(6 * time.Hour)
 }
 
 // assertLiveFuturesPage checks a live page of the first page asked for agrees with its request and its own totals
@@ -109,11 +114,10 @@ func TestGetFuturesContracts(t *testing.T) {
 	if mockTests {
 		assert.Equal(t, futuresRecordedContracts(), all, "every recorded contract should be decoded, each as it is alone")
 	} else {
-		symbols := make(map[string]bool, len(all))
+		symbols := make(common.Seen[string], len(all))
 		for _, c := range all {
 			assertLiveFuturesContract(t, c)
-			assert.Falsef(t, symbols[c.Symbol], "contract %s should be listed once", c.Symbol)
-			symbols[c.Symbol] = true
+			assert.Falsef(t, symbols.CheckAndRecord(c.Symbol), "contract %s should be listed once", c.Symbol)
 		}
 		assert.True(t, symbols[futuresTradablePair.String()], "every contract should include BTC_USDT")
 	}
@@ -783,11 +787,10 @@ func TestGetFuturesTransferableCurrencies(t *testing.T) {
 	result, err := e.GetFuturesTransferableCurrencies(t.Context())
 	require.NoError(t, err, "GetFuturesTransferableCurrencies must not error")
 	if !mockTests {
-		codes := make(map[string]bool, len(result))
+		codes := make(common.Seen[string], len(result))
 		for _, c := range result {
 			assert.False(t, c.IsEmpty(), "each currency should be named")
-			assert.Falsef(t, codes[c.Upper().String()], "%s should be listed once", c)
-			codes[c.Upper().String()] = true
+			assert.Falsef(t, codes.CheckAndRecord(c.Upper().String()), "%s should be listed once", c)
 		}
 		assert.True(t, slices.ContainsFunc(result, currency.USDT.Equal), "USDT should be transferable, as it settles the linear contracts")
 		return
@@ -812,14 +815,14 @@ func TestGetFuturesOrderbook(t *testing.T) {
 	require.NoError(t, err, "GetFuturesOrderbook must not error")
 	if mockTests {
 		exp := &FuturesOrderbookResponse{
-			Asks: FuturesOrderbookLevels{
+			Asks: orderbook.LevelsArrayPriceAmountOrderCount{
 				{Price: 80564.3, Amount: 738, OrderCount: 2},
 				{Price: 80564.5, Amount: 184, OrderCount: 1},
 				{Price: 80564.8, Amount: 306, OrderCount: 1},
 				{Price: 80565.1, Amount: 10000, OrderCount: 1},
 				{Price: 80565.2, Amount: 306, OrderCount: 1},
 			},
-			Bids: FuturesOrderbookLevels{
+			Bids: orderbook.LevelsArrayPriceAmountOrderCount{
 				{Price: 80564.2, Amount: 14875, OrderCount: 6},
 				{Price: 80564.1, Amount: 184, OrderCount: 1},
 				{Price: 80564, Amount: 184, OrderCount: 1},
@@ -863,8 +866,28 @@ func TestGetFuturesOrderbook(t *testing.T) {
 		}), liveUnavailable)
 		result, err := ex.GetFuturesOrderbook(t.Context(), futuresTradablePair, math.MaxUint64)
 		require.NoError(t, err, "GetFuturesOrderbook must send the limit's exact decimal")
-		exp := &FuturesOrderbookResponse{Asks: FuturesOrderbookLevels{}, Bids: FuturesOrderbookLevels{}, Version: 42904905215, Timestamp: types.Time(time.UnixMilli(1792843037369))}
+		exp := &FuturesOrderbookResponse{Asks: orderbook.LevelsArrayPriceAmountOrderCount{}, Bids: orderbook.LevelsArrayPriceAmountOrderCount{}, Version: 42904905215, Timestamp: types.Time(time.UnixMilli(1792843037369))}
 		assert.Equal(t, exp, result, "GetFuturesOrderbook should decode the reply to the limit sent")
+	})
+
+	t.Run("the matching engine's time", func(t *testing.T) {
+		t.Parallel()
+		// The recorded replies send this time as null here, and as a quoted number with each trade
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/depth/BTC_USDT",
+			data:   `{"cts":"1792843037337","asks":[[80565.9,8159,1]],"bids":[],"version":42904905215,"timestamp":1792843037369}`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesOrderbook(t.Context(), futuresTradablePair, 0)
+		require.NoError(t, err, "GetFuturesOrderbook must not error")
+		exp := &FuturesOrderbookResponse{
+			Asks:               orderbook.LevelsArrayPriceAmountOrderCount{{Price: 80565.9, Amount: 8159, OrderCount: 1}},
+			Bids:               orderbook.LevelsArrayPriceAmountOrderCount{},
+			Version:            42904905215,
+			Timestamp:          types.Time(time.UnixMilli(1792843037369)),
+			MatchingEngineTime: types.Time(time.UnixMilli(1792843037337)),
+		}
+		assert.Equal(t, exp, result, "GetFuturesOrderbook should decode the time")
 	})
 }
 
@@ -884,9 +907,9 @@ func TestGetFuturesDepthSnapshots(t *testing.T) {
 	if mockTests {
 		// A level of no contracts removes the price from the book
 		exp := []*FuturesDepthSnapshotResponse{
-			{Asks: FuturesOrderbookLevels{}, Bids: FuturesOrderbookLevels{{Price: 80560.5, Amount: 4137, OrderCount: 1}}, Version: 42904905213},
-			{Asks: FuturesOrderbookLevels{}, Bids: FuturesOrderbookLevels{{Price: 80563}}, Version: 42904905212},
-			{Asks: FuturesOrderbookLevels{{Price: 80565.9, Amount: 8159, OrderCount: 1}}, Bids: FuturesOrderbookLevels{}, Version: 42904905211},
+			{Asks: orderbook.LevelsArrayPriceAmountOrderCount{}, Bids: orderbook.LevelsArrayPriceAmountOrderCount{{Price: 80560.5, Amount: 4137, OrderCount: 1}}, Version: 42904905213},
+			{Asks: orderbook.LevelsArrayPriceAmountOrderCount{}, Bids: orderbook.LevelsArrayPriceAmountOrderCount{{Price: 80563}}, Version: 42904905212},
+			{Asks: orderbook.LevelsArrayPriceAmountOrderCount{{Price: 80565.9, Amount: 8159, OrderCount: 1}}, Bids: orderbook.LevelsArrayPriceAmountOrderCount{}, Version: 42904905211},
 		}
 		assert.Equal(t, exp, result, "GetFuturesDepthSnapshots should decode every change")
 	} else {
@@ -917,6 +940,25 @@ func TestGetFuturesDepthSnapshots(t *testing.T) {
 		if mockTests {
 			assert.Len(t, requests, 1, "the limit of 1000 should go in one request, and that of 1001 in none")
 		}
+	})
+
+	t.Run("the matching engine's time", func(t *testing.T) {
+		t.Parallel()
+		// As in TestGetFuturesOrderbook, the recorded replies send this time as null
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/depth_commits/BTC_USDT/1",
+			data:   `[{"cts":"1792843037337","asks":[[80565.9,8159,1]],"bids":[],"version":42904905211}]`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesDepthSnapshots(t.Context(), futuresTradablePair, 1)
+		require.NoError(t, err, "GetFuturesDepthSnapshots must not error")
+		exp := []*FuturesDepthSnapshotResponse{{
+			Asks:               orderbook.LevelsArrayPriceAmountOrderCount{{Price: 80565.9, Amount: 8159, OrderCount: 1}},
+			Bids:               orderbook.LevelsArrayPriceAmountOrderCount{},
+			Version:            42904905211,
+			MatchingEngineTime: types.Time(time.UnixMilli(1792843037337)),
+		}}
+		assert.Equal(t, exp, result, "GetFuturesDepthSnapshots should decode the time")
 	})
 }
 
@@ -1076,6 +1118,7 @@ var futuresIntervalNames = []struct {
 
 func TestFuturesIntervalString(t *testing.T) {
 	t.Parallel()
+	assert.Len(t, futuresIntervals, len(futuresIntervalNames), "the futures interval and expected name tables should have the same number of rows")
 	for _, i := range futuresIntervalNames {
 		t.Run(i.interval.Short(), func(t *testing.T) {
 			t.Parallel()
@@ -1126,7 +1169,7 @@ func TestGetFuturesCandles(t *testing.T) {
 	testFuturesCandleRateLimit(t, "contract/kline/BTC_USDT", futuresCandlesEPL, (*Exchange).GetFuturesCandles, exp)
 }
 
-// futuresCandleHours returns the opening times of the recorded hourly candles of futuresWindow
+// futuresCandleHours returns the opening times of the hourly candles of futuresWindow
 func futuresCandleHours() []types.Time {
 	start, _ := futuresWindow()
 	hours := make([]types.Time, 7)
@@ -1160,7 +1203,8 @@ func testFuturesCandles(t *testing.T, get func(*FuturesCandlesRequest) (*Futures
 }
 
 // testFuturesCandleQueries checks a candle request, which get sends through the exchange it is given, asks prefix
-// followed by the contract's symbol for the interval and times set and leaves out any unset, for the venue to default
+// followed by the contract's symbol for the interval and times set, leaves out any unset, for the venue to default, and
+// is refused with a time out of range
 func testFuturesCandleQueries(t *testing.T, prefix string, get func(*Exchange, context.Context, *FuturesCandlesRequest) (*FuturesCandlesResponse, error)) {
 	t.Helper()
 	start, end := futuresWindow()
@@ -1196,6 +1240,10 @@ func testFuturesCandleQueries(t *testing.T, prefix string, get func(*Exchange, c
 			assert.Equal(t, exp, result, "the candle sent should be decoded")
 		})
 	}
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := get(ex, ctx, &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
+		return err
+	})
 }
 
 // testFuturesCandleRateLimit checks a candle request, which get sends through the exchange it is given, names the rate
@@ -1280,6 +1328,8 @@ func Test_getFuturesCandles(t *testing.T) {
 		{name: "the raw interval", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.Raw}, err: kline.ErrUnsupportedInterval, context: "-1ns"},
 		{name: "a window ending before it starts", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
 		{name: "a window ending as it starts", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: start}, err: common.ErrStartEqualsEnd},
+		{name: "a window starting before 1970", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: time.UnixMilli(-1), EndTime: end}, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "a window ending before it starts and an interval the venue doesn't serve", req: &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.TenMin, StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1295,22 +1345,60 @@ func Test_getFuturesCandles(t *testing.T) {
 		})
 	}
 
-	t.Run("the path and rate limit given", func(t *testing.T) {
-		t.Parallel()
-		const reply = `{"time":[1792800000],"open":[2370.1],"close":[2371.2],"high":[2372.3],"low":[2369.4],"vol":[0],"amount":[0],` +
-			`"realOpen":[2370],"realClose":[2371],"realHigh":[2372],"realLow":[2369]}`
-		ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
-		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/kline/fair_price/ETH_USDT", query: "interval=Min60", data: reply}), liveUnavailable)
-		request.WithLimiter(request.RateLimitDefinitions{futuresFairPriceCandlesEPL: rateLimits[futuresFairPriceCandlesEPL]})(ex.Requester)
-		result, err := ex.getFuturesCandles(t.Context(), futuresFairPriceCandlesEPL, "contract/kline/fair_price/", &FuturesCandlesRequest{Symbol: ethUSDT, Interval: kline.OneHour})
-		require.NoError(t, err, "getFuturesCandles must not error")
-		exp := &FuturesCandlesResponse{
-			Time: []types.Time{types.Time(time.Unix(1792800000, 0))}, Open: []float64{2370.1}, Close: []float64{2371.2},
-			High: []float64{2372.3}, Low: []float64{2369.4}, Volume: []float64{0}, Amount: []float64{0},
-			RealOpen: []float64{2370}, RealClose: []float64{2371}, RealHigh: []float64{2372}, RealLow: []float64{2369},
-		}
-		assert.Equal(t, exp, result, "getFuturesCandles should decode the candles read from the path given, under the rate limit given")
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		query      string
+	}{
+		{name: "the path and rate limit given", query: "interval=Min60"},
+		{name: "the window given", start: start, end: end, query: "end=1792821600&interval=Min60&start=1792800000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const reply = `{"time":[1792800000],"open":[2370.1],"close":[2371.2],"high":[2372.3],"low":[2369.4],"vol":[0],"amount":[0],` +
+				`"realOpen":[2370],"realClose":[2371],"realHigh":[2372],"realLow":[2369]}`
+			ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/kline/fair_price/ETH_USDT", query: tc.query, data: reply}), liveUnavailable)
+			request.WithLimiter(request.RateLimitDefinitions{futuresFairPriceCandlesEPL: rateLimits[futuresFairPriceCandlesEPL]})(ex.Requester)
+			result, err := ex.getFuturesCandles(t.Context(), futuresFairPriceCandlesEPL, "contract/kline/fair_price/", &FuturesCandlesRequest{Symbol: ethUSDT, Interval: kline.OneHour, StartTime: tc.start, EndTime: tc.end})
+			require.NoError(t, err, "getFuturesCandles must not error")
+			exp := &FuturesCandlesResponse{
+				Time: []types.Time{types.Time(time.Unix(1792800000, 0))}, Open: []float64{2370.1}, Close: []float64{2371.2},
+				High: []float64{2372.3}, Low: []float64{2369.4}, Volume: []float64{0}, Amount: []float64{0},
+				RealOpen: []float64{2370}, RealClose: []float64{2371}, RealHigh: []float64{2372}, RealLow: []float64{2369},
+			}
+			assert.Equal(t, exp, result, "getFuturesCandles should decode the candles read from the path given, under the rate limit given")
+		})
+	}
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.getFuturesCandles(ctx, futuresCandlesEPL, "contract/kline/", &FuturesCandlesRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
+		return err
 	})
+}
+
+func TestUnixSecondParam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		t    time.Time
+		exp  uint64
+		err  error
+	}{
+		{name: "the zero time"},
+		{name: "the epoch", t: time.Unix(0, 0)},
+		{name: "a whole second", t: time.Unix(1792800000, 0), exp: 1792800000},
+		{name: "a nanosecond before the next second", t: time.Unix(1792800000, 999999999), exp: 1792800000},
+		{name: "a time past the last nanosecond an int64 holds", t: time.Unix(10413792000, 0), exp: 10413792000},
+		{name: "a nanosecond before the epoch", t: time.Unix(0, -1), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "after the last millisecond an int64 holds", t: lateTime, err: common.ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seconds, err := unixSecondParam(tc.t)
+			require.ErrorIsf(t, err, tc.err, "unixSecondParam must return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, seconds, "unixSecondParam should give %s in whole Unix seconds", tc.name)
+		})
+	}
 }
 
 // assertLiveFuturesCandles checks live hourly candles open an hour apart inside the window, each within its range
@@ -1460,11 +1548,10 @@ func TestGetFuturesTickers(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "every recorded ticker should be decoded without a symbol")
 	} else {
-		symbols := make(map[string]bool, len(result))
+		symbols := make(common.Seen[string], len(result))
 		for _, r := range result {
 			assertLiveFuturesTicker(t, r)
-			assert.Falsef(t, symbols[r.Symbol], "%s's ticker should be listed once", r.Symbol)
-			symbols[r.Symbol] = true
+			assert.Falsef(t, symbols.CheckAndRecord(r.Symbol), "%s's ticker should be listed once", r.Symbol)
 		}
 		assert.True(t, symbols[futuresTradablePair.String()], "every contract's ticker should include BTC_USDT's")
 	}
@@ -1788,61 +1875,4 @@ func TestPagedListUnmarshalJSON(t *testing.T) {
 	var list pagedList[*FuturesFundingFeeResponse]
 	require.NoError(t, json.Unmarshal([]byte(`[{"id":8},{"id":9}]`), &list), "Unmarshal must not error for a list")
 	assert.Equal(t, pagedList[*FuturesFundingFeeResponse]{{ID: 8}, {ID: 9}}, list, "a list should decode as its items")
-}
-
-func TestFuturesOrderbookLevelsUnmarshalJSON(t *testing.T) {
-	t.Parallel()
-	var levels FuturesOrderbookLevels
-	require.NoError(t, json.Unmarshal([]byte(`[[80654.3,4963,1],[80654.4,7584]]`), &levels), "Unmarshal must not error")
-	assert.Equal(t, FuturesOrderbookLevels{{Price: 80654.3, Amount: 4963, OrderCount: 1}, {Price: 80654.4, Amount: 7584}}, levels,
-		"every level should be decoded, with no order count where the venue sends none")
-	assert.ErrorIs(t, json.Unmarshal([]byte(`[[80654.3]]`), &levels), errInvalidOrderbookLevel, "a level without its contracts should be refused")
-}
-
-func TestFuturesOrderbookLevelsLevels(t *testing.T) {
-	t.Parallel()
-	deep, deepExp := make(FuturesOrderbookLevels, 1000), make(orderbook.Levels, 1000)
-	for i := range deep {
-		deep[i] = orderbook.Level{Price: float64(100 + i), Amount: float64(i + 1), OrderCount: 1}
-		deepExp[i] = orderbook.Level{Price: float64(100 + i), Amount: float64(i + 1), OrderCount: 1}
-	}
-	for _, tc := range []struct {
-		name   string
-		levels FuturesOrderbookLevels
-		exp    orderbook.Levels
-	}{
-		{
-			name:   "asks",
-			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 738, OrderCount: 2}, {Price: 80564.5, Amount: 184.5, OrderCount: 1}, {Price: 80564.8, Amount: 306}},
-			exp:    orderbook.Levels{{Price: 80564.3, Amount: 738, OrderCount: 2}, {Price: 80564.5, Amount: 184.5, OrderCount: 1}, {Price: 80564.8, Amount: 306}},
-		},
-		{
-			name:   "bids, with a level an update empties",
-			levels: FuturesOrderbookLevels{{Price: 80564.2, Amount: 412, OrderCount: 3}, {Price: 80564.1}, {Price: 80563.9, Amount: 1207, OrderCount: 5}},
-			exp:    orderbook.Levels{{Price: 80564.2, Amount: 412, OrderCount: 3}, {Price: 80564.1}, {Price: 80563.9, Amount: 1207, OrderCount: 5}},
-		},
-		{
-			name:   "a single level, priced below one",
-			levels: FuturesOrderbookLevels{{Price: 0.1234, Amount: 5, OrderCount: 1}},
-			exp:    orderbook.Levels{{Price: 0.1234, Amount: 5, OrderCount: 1}},
-		},
-		{
-			name:   "a level of more contracts than a float32 holds exactly",
-			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 16777217, OrderCount: 40}},
-			exp:    orderbook.Levels{{Price: 80564.3, Amount: 16777217, OrderCount: 40}},
-		},
-		{
-			name:   "a level of more orders than an int32 holds",
-			levels: FuturesOrderbookLevels{{Price: 80564.3, Amount: 2147483648, OrderCount: 2147483648}},
-			exp:    orderbook.Levels{{Price: 80564.3, Amount: 2147483648, OrderCount: 2147483648}},
-		},
-		{name: "a side a thousand levels deep", levels: deep, exp: deepExp},
-		{name: "an empty side", levels: FuturesOrderbookLevels{}, exp: orderbook.Levels{}},
-		{name: "no levels"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.exp, tc.levels.Levels(), "Levels should keep every level as sent, in order")
-		})
-	}
 }

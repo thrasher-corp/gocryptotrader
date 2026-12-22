@@ -338,16 +338,10 @@ func (e *Exchange) GetAllOrders(ctx context.Context, symbol currency.Pair, start
 	if symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
-	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
-	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if limit > 0 {
@@ -366,19 +360,13 @@ func (e *Exchange) GetAccountTradeList(ctx context.Context, req *AccountTradeLis
 	if req.Symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol.String())
 	if req.OrderID != "" {
 		params.Set("orderId", req.OrderID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.Limit > 0 {

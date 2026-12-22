@@ -733,6 +733,55 @@ func TestUnixNanoParam(t *testing.T) {
 	}
 }
 
+func TestSetTimeWindowParams(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 24, 0, 0, 0, 123456789, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		toParam    func(time.Time) (uint64, error)
+		exp        url.Values
+		err        error
+	}{
+		{name: "no bounds", toParam: UnixMilliParam, exp: url.Values{}},
+		{name: "start only", start: start, toParam: UnixMilliParam, exp: url.Values{"from": {"1792800000123"}}},
+		{name: "end only", end: start, toParam: UnixNanoParam, exp: url.Values{"to": {"1792800000123456789"}}},
+		{name: "both in milliseconds", start: start, end: start.Add(time.Hour), toParam: UnixMilliParam, exp: url.Values{"from": {"1792800000123"}, "to": {"1792803600123"}}},
+		{name: "both in nanoseconds", start: start, end: start.Add(time.Hour), toParam: UnixNanoParam, exp: url.Values{"from": {"1792800000123456789"}, "to": {"1792803600123456789"}}},
+		{name: "start at the epoch", start: time.Unix(0, 0), toParam: UnixMilliParam, exp: url.Values{"from": {"0"}}},
+		{name: "end at the epoch", end: time.Unix(0, 0), toParam: UnixMilliParam, exp: url.Values{"to": {"0"}}},
+		{name: "start within the epoch's millisecond", start: time.Unix(0, 1), toParam: UnixMilliParam, exp: url.Values{"from": {"0"}}},
+		{name: "end within the epoch's millisecond", end: time.Unix(0, 999999), toParam: UnixMilliParam, exp: url.Values{"to": {"0"}}},
+		{name: "end converted to more than an int64 holds", end: start, toParam: func(time.Time) (uint64, error) { return math.MaxUint64, nil }, exp: url.Values{"to": {"18446744073709551615"}}},
+		{name: "both within one millisecond", start: start, end: start.Add(time.Nanosecond), toParam: UnixMilliParam, exp: url.Values{"from": {"1792800000123"}, "to": {"1792800000123"}}},
+		{name: "the zero time in another time zone", start: time.Time{}.In(time.FixedZone("UTC+1", 3600)), end: start, toParam: UnixMilliParam, exp: url.Values{"to": {"1792800000123"}}},
+		{name: "start after end", start: start.Add(time.Nanosecond), end: start, toParam: UnixNanoParam, exp: url.Values{}, err: ErrStartAfterEnd},
+		{name: "start equals end", start: start, end: start, toParam: UnixNanoParam, exp: url.Values{}, err: ErrStartEqualsEnd},
+		{name: "start ahead of now with an end after it", start: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), toParam: UnixMilliParam, exp: url.Values{}, err: ErrStartAfterTimeNow},
+		{name: "start at the epoch with an end", start: time.Unix(0, 0), end: start, toParam: UnixMilliParam, exp: url.Values{}, err: ErrDateUnset},
+		{name: "start before the epoch", start: time.Unix(0, -1), toParam: UnixNanoParam, exp: url.Values{}, err: ErrTimeBeforeUnixEpoch},
+		{name: "end before the epoch", end: time.UnixMilli(-1), toParam: UnixMilliParam, exp: url.Values{}, err: ErrTimeBeforeUnixEpoch},
+		{name: "start before the epoch with an end after it", start: time.UnixMilli(-1), end: start, toParam: UnixMilliParam, exp: url.Values{}, err: ErrTimeBeforeUnixEpoch},
+		{name: "start past the last nanosecond an int64 holds", start: time.Unix(0, math.MaxInt64).Add(1), toParam: UnixNanoParam, exp: url.Values{}, err: ErrTimeTooLate},
+		{name: "end past the last nanosecond an int64 holds", start: start, end: time.Unix(0, math.MaxInt64).Add(1), toParam: UnixNanoParam, exp: url.Values{}, err: ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			err := SetTimeWindowParams(params, "from", tc.start, "to", tc.end, tc.toParam)
+			require.ErrorIsf(t, err, tc.err, "SetTimeWindowParams must return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, params, "SetTimeWindowParams should set the bounds expected for %s", tc.name)
+		})
+	}
+
+	t.Run("params set before", func(t *testing.T) {
+		t.Parallel()
+		params := url.Values{"from": {"1"}, "limit": {"2"}}
+		require.NoError(t, SetTimeWindowParams(params, "from", start, "to", time.Time{}, UnixMilliParam), "SetTimeWindowParams must not error")
+		assert.Equal(t, url.Values{"from": {"1792800000123"}, "limit": {"2"}}, params, "SetTimeWindowParams should replace only the bound given")
+	})
+}
+
 func TestGenerateRandomString(t *testing.T) {
 	t.Parallel()
 	sample, err := GenerateRandomString(5, NumberCharacters)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,16 +28,39 @@ import (
 func TestSetFuturesTimeWindow(t *testing.T) {
 	t.Parallel()
 	start := time.UnixMilli(1761000000000)
-	params := make(map[string][]string)
-	require.NoError(t, setFuturesTimeWindow(params, start, start.Add(futuresHistoryWindow)), "a 90 day window must be accepted")
-	assert.Equal(t, map[string][]string{"start_time": {"1761000000000"}, "end_time": {"1768776000000"}}, params, "the window should be sent in milliseconds")
-
-	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(futuresHistoryWindow+time.Millisecond)), errHistoryWindowTooWide, "a window wider than 90 days should be refused")
-	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(-time.Second)), common.ErrStartAfterEnd, "a window ending before it starts should be refused")
-
-	params = make(map[string][]string)
-	require.NoError(t, setFuturesTimeWindow(params, time.Time{}, start), "an open start must be accepted")
-	assert.Equal(t, map[string][]string{"end_time": {"1761000000000"}}, params, "only the set end should be sent")
+	sydney, err := time.LoadLocation("Australia/Sydney")
+	require.NoError(t, err, "LoadLocation must not error")
+	august := time.Date(2025, time.August, 1, 0, 0, 0, 0, sydney)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		exp        url.Values
+		err        error
+	}{
+		{name: "a 90 day window", start: start, end: start.Add(futuresHistoryWindow), exp: url.Values{"start_time": {"1761000000000"}, "end_time": {"1768776000000"}}},
+		{name: "a 90 day window in which clocks go forward an hour", start: august, end: august.Add(futuresHistoryWindow), exp: url.Values{"start_time": {"1753970400000"}, "end_time": {"1761746400000"}}},
+		{name: "an open start", end: start, exp: url.Values{"end_time": {"1761000000000"}}},
+		{name: "an open end", start: start, exp: url.Values{"start_time": {"1761000000000"}}},
+		{name: "a window within one millisecond", start: start, end: start.Add(time.Nanosecond), exp: url.Values{"start_time": {"1761000000000"}, "end_time": {"1761000000000"}}},
+		{name: "a window wider than 90 days", start: start, end: start.Add(futuresHistoryWindow + time.Millisecond), exp: url.Values{}, err: errHistoryWindowTooWide},
+		{name: "a window a nanosecond wider than 90 days", start: start, end: start.Add(futuresHistoryWindow + time.Nanosecond), exp: url.Values{}, err: errHistoryWindowTooWide},
+		{name: "a window wider than 90 days from before 1970", start: time.UnixMilli(-1), end: start, exp: url.Values{}, err: errHistoryWindowTooWide},
+		{name: "a window wider than 90 days from the epoch", start: time.UnixMilli(0), end: start, exp: url.Values{}, err: errHistoryWindowTooWide},
+		{name: "a window wider than 90 days from a time to come", start: time.Now().Add(time.Hour), end: time.Now().Add(2*time.Hour + futuresHistoryWindow), exp: url.Values{}, err: errHistoryWindowTooWide},
+		{name: "a window ending before it starts", start: start, end: start.Add(-time.Second), exp: url.Values{}, err: common.ErrStartAfterEnd},
+		{name: "a window ending more than 90 days before it starts", start: start, end: start.Add(-futuresHistoryWindow - time.Hour), exp: url.Values{}, err: common.ErrStartAfterEnd},
+		{name: "a start before 1970", start: time.UnixMilli(-1), exp: url.Values{}, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "an end before 1970", end: time.UnixMilli(-1), exp: url.Values{}, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "a start too late", start: lateTime, exp: url.Values{}, err: common.ErrTimeTooLate},
+		{name: "an end too late", end: lateTime, exp: url.Values{}, err: common.ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.ErrorIs(t, setFuturesTimeWindow(params, tc.start, tc.end), tc.err, "setFuturesTimeWindow must return the expected error")
+			assert.Equal(t, tc.exp, params, "setFuturesTimeWindow should set the window's bounds in milliseconds, and nothing when it refuses the window")
+		})
+	}
 }
 
 func TestValidPositionType(t *testing.T) {
@@ -56,11 +80,10 @@ func TestGetFuturesAccountAssets(t *testing.T) {
 	result, err := ex.GetFuturesAccountAssets(t.Context())
 	require.NoError(t, err, "GetFuturesAccountAssets must not error")
 	if !mockTests {
-		currencies := make(map[string]bool, len(result))
+		currencies := make(common.Seen[string], len(result))
 		for _, a := range result {
 			assertLiveFuturesAsset(t, a)
-			assert.Falsef(t, currencies[a.Currency.Upper().String()], "%s should be listed once", a.Currency)
-			currencies[a.Currency.Upper().String()] = true
+			assert.Falsef(t, currencies.CheckAndRecord(a.Currency.Upper().String()), "%s should be listed once", a.Currency)
 		}
 		return
 	}
@@ -356,6 +379,10 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesFeeDeductionDetails must refuse a window wider than 90 days")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesFeeDeductionDetails must refuse a page size above 2^63")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -475,6 +502,21 @@ func TestFuturesPositionsParams(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidLimit, "futuresPositionsParams must refuse a page size over 100")
 	_, err = futuresPositionsParams(&FuturesPositionsRequest{PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "futuresPositionsParams must refuse a page size above 2^63")
+	for name, tc := range map[string]struct {
+		req *FuturesPositionsRequest
+		err error
+	}{
+		"a start before 1970": {&FuturesPositionsRequest{StartTime: time.UnixMilli(-1)}, common.ErrTimeBeforeUnixEpoch},
+		"an end before 1970":  {&FuturesPositionsRequest{EndTime: time.UnixMilli(-1)}, common.ErrTimeBeforeUnixEpoch},
+		"a start too late":    {&FuturesPositionsRequest{StartTime: lateTime}, common.ErrTimeTooLate},
+		"an end too late":     {&FuturesPositionsRequest{EndTime: lateTime}, common.ErrTimeTooLate},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := futuresPositionsParams(tc.req)
+			assert.ErrorIsf(t, err, tc.err, "futuresPositionsParams should refuse %s", name)
+		})
+	}
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -500,6 +542,10 @@ func TestGetFuturesHistoricalPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesHistoricalPositions(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesHistoricalPositions must refuse a nil request")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesHistoricalPositions(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -632,6 +678,10 @@ func TestGetFuturesFundingFees(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{PositionType: 9})
 	require.ErrorIs(t, err, errInvalidPositionType, "GetFuturesFundingFees must refuse an unknown position type")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesFundingFees(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("the venue's example", func(t *testing.T) {
 		t.Parallel()
@@ -924,13 +974,11 @@ func TestGetFuturesLeverage(t *testing.T) {
 	if !mockTests {
 		require.NotEmpty(t, result, "the leverage of each position side must be returned")
 		type sideKey struct{ positionType, openType uint8 }
-		sides := make(map[sideKey]bool, len(result))
+		sides := make(common.Seen[sideKey], len(result))
 		for _, side := range result {
 			require.NotNil(t, side, "each position side must be returned")
 			assertLiveFuturesLeverage(t, side)
-			key := sideKey{side.PositionType, side.OpenType}
-			assert.Falsef(t, sides[key], "position side %d should be returned once for margin type %d", side.PositionType, side.OpenType)
-			sides[key] = true
+			assert.Falsef(t, sides.CheckAndRecord(sideKey{side.PositionType, side.OpenType}), "position side %d should be returned once for margin type %d", side.PositionType, side.OpenType)
 		}
 		return
 	}

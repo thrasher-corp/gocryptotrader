@@ -458,8 +458,7 @@ func TestProcessFuturesAsset(t *testing.T) {
 	t.Parallel()
 	ex := newFuturesWebsocketTestExchange(t)
 	// Balances are stored by the account's credentials
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresAssetFrame)), "WebsocketFuturesHandleData must not error")
 	requireNothingRelayed(t, ex)
 
@@ -2955,8 +2954,7 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 	t.Run("orders subscribed on a logged-in connection beside a flagged interval the venue doesn't serve", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		venue := new(futuresVenue)
 		err := connectFuturesVenue(t, ex, venue, subscription.List{
@@ -2972,8 +2970,7 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 	t.Run("31 rows share one logged-in connection, which relays each push once", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		venue := new(futuresVenue)
 		require.NoError(t, connectFuturesVenue(t, ex, venue, append(futuresAccountRows(30), orders.Clone())), "Connect must not error")
@@ -4653,8 +4650,7 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
 	t.Run("logs in once and relays the pushes of the channels subscribed", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		venue := new(futuresVenue)
 		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
@@ -4673,8 +4669,7 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
 	t.Run("relays a push that comes with the login's reply", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		// The venue pushes the private channels once a login is accepted, so a push can come no later than its reply
 		venue := &futuresVenue{beforeLogin: futuresOrderFrame}
@@ -4707,8 +4702,7 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
 	t.Run("refuses a subscription already held", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		venue := new(futuresVenue)
 		conn := dialFuturesTestVenue(t, ex, venue.handle)
@@ -4724,8 +4718,7 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
 	t.Run("keeps the public subscriptions when the login is refused", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.API.AuthenticatedWebsocketSupport = true
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		err := connectFuturesVenue(t, ex, &futuresVenue{refuse: "test-key"}, subscription.List{
 			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},

@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -154,9 +155,7 @@ func newLiveWebsocketExchange(t *testing.T, access liveAccess) *Exchange {
 	} else {
 		creds, err := shared.GetCredentials(t.Context())
 		require.NoError(t, err, "GetCredentials must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(creds)
+		sharedtestvalues.SetTestCredentials(ex, creds)
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		// testexch.SetupWebsocket's steps, reporting a failed connect without its URL's listen key
 		if !ex.Websocket.IsEnabled() {
@@ -355,14 +354,13 @@ func TestWebsocketDial(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Name = t.Name()
-		ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 		ex.SkipAuthCheck = true
 		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
 		// budget the other tests wait on
 		require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
-		ex.API.AuthenticatedWebsocketSupport = true
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 		ex.Features.Subscriptions = subscription.List{
@@ -437,14 +435,13 @@ func TestWebsocketDial(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Name = t.Name()
-		ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 		ex.SkipAuthCheck = true
 		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
 		// budget the other tests wait on
 		require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
-		ex.API.AuthenticatedWebsocketSupport = true
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 		ex.Features.Subscriptions = subscription.List{
@@ -748,7 +745,7 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
-	ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
 	// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the budget
 	// the other tests wait on, behind which a listen key release, bounded at 5 seconds, can time out unsent
@@ -756,7 +753,6 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), srv.URL+"/futures"), "SetRunningURL must not error")
-	ex.API.AuthenticatedWebsocketSupport = true
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 	t.Cleanup(func() {

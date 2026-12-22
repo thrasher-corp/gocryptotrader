@@ -514,6 +514,10 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetSubAccountDepositHistory(t.Context(), &SubAccountDepositHistoryRequest{Coin: currency.ETH, Status: "1", StartTime: endTime, EndTime: startTime, Page: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountDepositHistory must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetSubAccountDepositHistory(ctx, &SubAccountDepositHistoryRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -655,6 +659,10 @@ func TestGetAllRecentSubAccountDepositHistory(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetAllRecentSubAccountDepositHistory(t.Context(), &SubAccountDepositHistoryRequest{Coin: currency.ETH, Status: "1", StartTime: endTime, EndTime: startTime, Limit: 1, Page: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllRecentSubAccountDepositHistory must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAllRecentSubAccountDepositHistory(ctx, &SubAccountDepositHistoryRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -697,6 +705,10 @@ func TestGetSubAccountDepositList(t *testing.T) {
 		startTime, endTime := recentWindow()
 		_, err := e.getSubAccountDepositList(t.Context(), &SubAccountDepositHistoryRequest{StartTime: endTime, EndTime: startTime}, "broker/capital/deposit/subHisrec")
 		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "getSubAccountDepositList should refuse a start after the end")
+	})
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.getSubAccountDepositList(ctx, &SubAccountDepositHistoryRequest{StartTime: start, EndTime: end}, "broker/capital/deposit/subHisrec")
+		return err
 	})
 	for _, path := range []string{"broker/capital/deposit/subHisrec", "broker/capital/deposit/subHisrec/getall"} {
 		t.Run(path, func(t *testing.T) {
@@ -798,6 +810,10 @@ func TestGetBrokerUniversalTransferHistory(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetBrokerUniversalTransferHistory should refuse the request before sending it")
 		})
 	}
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetBrokerUniversalTransferHistory(ctx, &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Futures, ToAccountType: asset.Spot, StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()

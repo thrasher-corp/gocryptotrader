@@ -165,8 +165,10 @@ func (e *Exchange) GetFuturesFundingRates(ctx context.Context, symbol currency.P
 	return resp, e.SendFuturesHTTPRequest(ctx, futuresFundingRateEPL, http.MethodGet, path, nil, nil, &resp, false)
 }
 
-// GetFuturesCandles returns a contract's candles. At most 2000 are returned: from the start time when only it is set,
-// and the latest ones up to the end time otherwise
+// GetFuturesCandles returns a contract's candles. A reply spans at most 2000 intervals, both ends included, so it can
+// hold 2001 candles. The span runs forwards from the start time when only it is set, and otherwise back from the end
+// time, even one ahead of now, or back from now without one. On some contracts, such as stocks, MEXC can send flat
+// candles with no volume, for intervals ahead of now and in place of the candle an unaligned start falls in
 func (e *Exchange) GetFuturesCandles(ctx context.Context, req *FuturesCandlesRequest) (*FuturesCandlesResponse, error) {
 	return e.getFuturesCandles(ctx, futuresCandlesEPL, "contract/kline/", req)
 }
@@ -188,10 +190,10 @@ func (e *Exchange) getFuturesCandles(ctx context.Context, epl request.EndpointLi
 	if req.Symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+	params := url.Values{}
+	if err := common.SetTimeWindowParams(params, "start", req.StartTime, "end", req.EndTime, unixSecondParam); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
 	if req.Interval != 0 {
 		interval, err := futuresIntervalString(req.Interval)
 		if err != nil {
@@ -199,14 +201,15 @@ func (e *Exchange) getFuturesCandles(ctx context.Context, epl request.EndpointLi
 		}
 		params.Set("interval", interval)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("start", strconv.FormatInt(req.StartTime.Unix(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("end", strconv.FormatInt(req.EndTime.Unix(), 10))
-	}
 	var resp *FuturesCandlesResponse
 	return resp, e.SendFuturesHTTPRequest(ctx, epl, http.MethodGet, path+req.Symbol.String(), params, nil, &resp, false)
+}
+
+// unixSecondParam returns a time as the whole Unix seconds a request param takes, refusing the times
+// common.UnixMilliParam does
+func unixSecondParam(t time.Time) (uint64, error) {
+	ms, err := common.UnixMilliParam(t)
+	return ms / 1000, err
 }
 
 // GetFuturesRecentTrades returns a contract's latest trades, newest first; limit is at most 100 and 0 asks for 100

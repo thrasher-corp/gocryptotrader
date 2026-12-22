@@ -79,9 +79,6 @@ func (e *Exchange) GetFundDepositHistory(ctx context.Context, req *FundDepositHi
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
 		params.Set("coin", req.Coin.String())
@@ -89,11 +86,8 @@ func (e *Exchange) GetFundDepositHistory(ctx context.Context, req *FundDepositHi
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.Limit > 0 {
@@ -109,9 +103,6 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
 		params.Set("coin", req.Coin.String())
@@ -119,11 +110,8 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 	if req.Status != 0 {
 		params.Set("status", strconv.FormatUint(req.Status, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.Limit > 0 {
@@ -214,17 +202,11 @@ func (e *Exchange) GetUniversalTransferHistory(ctx context.Context, req *Univers
 	if err := req.ToAccountType.validate(); err != nil {
 		return nil, fmt.Errorf("toAccountType: %w", err)
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("fromAccountType", string(req.FromAccountType))
 	params.Set("toAccountType", string(req.ToAccountType))
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.Page > 0 {
@@ -282,7 +264,8 @@ func (e *Exchange) DustConvert(ctx context.Context, assets []currency.Code) (*Du
 
 // DustLog retrieves a dust conversion history
 func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, page, limit uint64) (*DustLogDetail, error) {
-	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+	params := url.Values{}
+	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
 		return nil, err
 	}
 	// MEXC documents limit as optional (default 1), but this wrapper requires the caller to state it
@@ -291,14 +274,6 @@ func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, pa
 	if limit == 0 {
 		return nil, errPaginationLimitIsRequired
 	}
-	params := url.Values{}
-	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
-	}
-
 	if page > 0 {
 		params.Set("page", strconv.FormatUint(page, 10))
 	}
@@ -342,9 +317,6 @@ func (e *Exchange) GetInternalTransferHistory(ctx context.Context, req *Internal
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.TransferID != "" {
 		params.Set("tranId", req.TransferID)
@@ -355,11 +327,8 @@ func (e *Exchange) GetInternalTransferHistory(ctx context.Context, req *Internal
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	var resp *InternalTransferDetail

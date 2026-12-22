@@ -42,7 +42,7 @@ func (f FuturesID) Is(id uint64) bool {
 // UnmarshalJSON decodes an identifier from a JSON string or number. The venue sends an ID of zero where there is
 // none, such as the order of an untriggered plan order, so zero and null decode as an empty ID
 func (f *FuturesID) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		*f = ""
 		return nil
 	}
@@ -203,7 +203,8 @@ type FuturesContractResponse struct {
 	FeeRateMode                string                   `json:"feeRateMode"`
 	LeverageFeeRates           []FuturesLeverageFeeRate `json:"leverageFeeRates"`
 	TieredFeeRates             []FuturesTieredFeeRate   `json:"tieredFeeRates"`
-	// PairType is 1 for a normal pair and 2 for a suspended one
+	// PairType is 2 for most traditional finance contracts, such as stocks, funds and stock indices, and 1 for the rest.
+	// MEXC's docs call type 2 suspended, but its contracts trade; State says whether a contract is paused
 	PairType                    uint8      `json:"type"`
 	StopOnlyFair                bool       `json:"stopOnlyFair"`
 	PreMarket                   bool       `json:"preMarket"`
@@ -252,49 +253,21 @@ type FuturesTieredFeeRate struct {
 	RealMakerFee        float64 `json:"realMakerFee"`
 }
 
-// FuturesOrderbookLevels decodes futures order book levels sent as [price, contracts, order count]
-type FuturesOrderbookLevels orderbook.Levels
-
-// UnmarshalJSON decodes the levels of an order book side
-func (l *FuturesOrderbookLevels) UnmarshalJSON(data []byte) error {
-	var levels [][]float64
-	if err := json.Unmarshal(data, &levels); err != nil {
-		return err
-	}
-	*l = make(FuturesOrderbookLevels, len(levels))
-	for i, level := range levels {
-		if len(level) < 2 {
-			return fmt.Errorf("%w: %v", errInvalidOrderbookLevel, level)
-		}
-		(*l)[i].Price = level[0]
-		(*l)[i].Amount = level[1]
-		if len(level) > 2 {
-			(*l)[i].OrderCount = int64(level[2])
-		}
-	}
-	return nil
-}
-
-// Levels returns the levels as order book levels
-func (l FuturesOrderbookLevels) Levels() orderbook.Levels {
-	return orderbook.Levels(l)
-}
-
 // FuturesOrderbookResponse holds a futures order book; amounts are in contracts
 type FuturesOrderbookResponse struct {
-	Asks               FuturesOrderbookLevels `json:"asks"`
-	Bids               FuturesOrderbookLevels `json:"bids"`
-	Version            uint64                 `json:"version"`
-	Timestamp          types.Time             `json:"timestamp"`
-	MatchingEngineTime types.Time             `json:"cts"`
+	Asks               orderbook.LevelsArrayPriceAmountOrderCount `json:"asks"`
+	Bids               orderbook.LevelsArrayPriceAmountOrderCount `json:"bids"`
+	Version            uint64                                     `json:"version"`
+	Timestamp          types.Time                                 `json:"timestamp"`
+	MatchingEngineTime types.Time                                 `json:"cts"`
 }
 
 // FuturesDepthSnapshotResponse holds one of the latest order book changes; amounts are in contracts
 type FuturesDepthSnapshotResponse struct {
-	Asks               FuturesOrderbookLevels `json:"asks"`
-	Bids               FuturesOrderbookLevels `json:"bids"`
-	Version            uint64                 `json:"version"`
-	MatchingEngineTime types.Time             `json:"cts"`
+	Asks               orderbook.LevelsArrayPriceAmountOrderCount `json:"asks"`
+	Bids               orderbook.LevelsArrayPriceAmountOrderCount `json:"bids"`
+	Version            uint64                                     `json:"version"`
+	MatchingEngineTime types.Time                                 `json:"cts"`
 }
 
 // FuturesIndexPriceResponse holds a contract's index price

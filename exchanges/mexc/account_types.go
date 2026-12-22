@@ -50,7 +50,7 @@ func (a *APIKeyInfo) UnmarshalJSON(data []byte) error {
 		a.AccessKey = chil.APIKey
 	}
 	a.CreateTime = time.Time{}
-	if len(chil.CreateTime) == 0 || string(chil.CreateTime) == "null" {
+	if len(chil.CreateTime) == 0 || string(chil.CreateTime) == json.Null {
 		return nil
 	}
 	var s string

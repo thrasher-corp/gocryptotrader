@@ -554,8 +554,8 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, pair currency.Pair, asse
 		if err != nil {
 			return book, err
 		}
-		book.Bids = result.Bids.Levels()
-		book.Asks = result.Asks.Levels()
+		book.Bids = orderbook.Levels(result.Bids)
+		book.Asks = orderbook.Levels(result.Asks)
 		book.LastUpdated = result.Timestamp.Time()
 		book.LastUpdateID = int64(min(result.Version, math.MaxInt64))
 		if err := book.Process(); err != nil {
@@ -2734,6 +2734,11 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 	if fair.FairPrice <= 0 {
 		return nil, fmt.Errorf("%w: %v for %s", errInvalidFairPrice, fair.FairPrice, fPair)
 	}
+	notional := futuresCost(contract, pos.HoldVolume, fair.FairPrice)
+	if math.IsInf(notional, 0) {
+		// A decimal can't hold an infinite value
+		return nil, fmt.Errorf("%w: %v contracts of %s at %v", errPositionValueOverflow, pos.HoldVolume, fPair, fair.FairPrice)
+	}
 	size := decimal.MustFromFloat(pos.HoldVolume)
 	if pos.PositionType == FuturesPositionTypeShort {
 		size = size.Neg()
@@ -2747,7 +2752,7 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 		Asset:                     r.Asset,
 		MarginType:                futuresMarginType(pos.OpenType),
 		Currency:                  contract.SettleCoin,
-		NotionalSize:              decimal.MustFromFloat(futuresCost(contract, pos.HoldVolume, fair.FairPrice)),
+		NotionalSize:              decimal.MustFromFloat(notional),
 		Leverage:                  decimal.NewFromInt(int64(min(pos.Leverage, math.MaxInt64))),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(pos.LiquidatePrice),
 		CollateralUsed:            decimal.MustFromFloat(pos.InitialMargin),

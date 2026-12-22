@@ -146,9 +146,6 @@ func (e *Exchange) getSubAccountDepositList(ctx context.Context, req *SubAccount
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
 		params.Set("coin", req.Coin.String())
@@ -156,11 +153,8 @@ func (e *Exchange) getSubAccountDepositList(ctx context.Context, req *SubAccount
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -183,9 +177,6 @@ func (e *Exchange) GetBrokerUniversalTransferHistory(ctx context.Context, req *B
 	if !req.ToAccountType.IsValid() {
 		return nil, fmt.Errorf("%w, toAccountType is required", asset.ErrInvalidAsset)
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.ClientTransactionID != "" {
 		params.Set("clientTranId", req.ClientTransactionID)
@@ -198,11 +189,8 @@ func (e *Exchange) GetBrokerUniversalTransferHistory(ctx context.Context, req *B
 	if req.ToAccount != "" {
 		params.Set("toAccount", req.ToAccount)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 	if req.Page > 0 {
 		params.Set("page", strconv.FormatUint(req.Page, 10))

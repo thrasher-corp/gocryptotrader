@@ -19,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // The listen key replies below, and the pushes of the cases named "the documented push", are the venue's documented
@@ -367,9 +368,7 @@ func TestWebsocketHandlePrivateAccount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newSpotWebsocketTestExchange(t)
-			ex.API.AuthenticatedSupport = true
-			ex.API.AuthenticatedWebsocketSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 			require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{{
 				AssetType: asset.Spot,
 				Balances:  accounts.CurrencyBalances{currency.USDT: {Currency: currency.USDT, Total: 50, Free: 50}},

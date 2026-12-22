@@ -974,6 +974,10 @@ func TestGetFuturesOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesOrderHistory must refuse a window wider than 90 days")
 	_, err = e.GetFuturesOrderHistory(t.Context(), &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesOrderHistory must refuse a page size above 2^63")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -1017,6 +1021,21 @@ func TestFuturesDealsParams(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidLimit, "futuresDealsParams must refuse a page size over 1000")
 	_, err = futuresDealsParams(&FuturesOrderDealsRequest{Symbol: futuresTradablePair, PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "futuresDealsParams must refuse a page size above 2^63")
+	for name, tc := range map[string]struct {
+		req *FuturesOrderDealsRequest
+		err error
+	}{
+		"a start before 1970": {&FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: time.UnixMilli(-1)}, common.ErrTimeBeforeUnixEpoch},
+		"an end before 1970":  {&FuturesOrderDealsRequest{Symbol: futuresTradablePair, EndTime: time.UnixMilli(-1)}, common.ErrTimeBeforeUnixEpoch},
+		"a start too late":    {&FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: lateTime}, common.ErrTimeTooLate},
+		"an end too late":     {&FuturesOrderDealsRequest{Symbol: futuresTradablePair, EndTime: lateTime}, common.ErrTimeTooLate},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := futuresDealsParams(tc.req)
+			assert.ErrorIsf(t, err, tc.err, "futuresDealsParams should refuse %s", name)
+		})
+	}
 	params, err := futuresDealsParams(&FuturesOrderDealsRequest{Symbol: futuresTradablePair, PageSize: futuresDealsPageSizeLimit})
 	require.NoError(t, err, "a page of 1000 deals must be accepted")
 	assert.Equal(t, "page_num=1&page_size=1000&symbol=BTC_USDT", params.Encode(), "the page should be sent")
@@ -1046,6 +1065,11 @@ func assertLiveFuturesDeal(t *testing.T, d *FuturesOrderDealResponse) {
 
 func TestGetFuturesOrderDeals(t *testing.T) {
 	t.Parallel()
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesOrderDeals(ctx, &FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
+		return err
+	})
+
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/order/list/order_deals/v3",
@@ -1160,6 +1184,10 @@ func TestGetFuturesClosedOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesClosedOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesClosedOrders must refuse a nil request")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesClosedOrders(ctx, &FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -1216,6 +1244,23 @@ func TestGetFuturesPlanOrders(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidOrderSide, "GetFuturesPlanOrders must refuse an unknown side")
 	_, err = e.GetFuturesPlanOrders(t.Context(), &FuturesPlanOrdersRequest{StartTime: start, EndTime: start.Add(time.Hour), PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesPlanOrders must refuse a page size above 2^63")
+	for name, tc := range map[string]struct {
+		start, end time.Time
+		err        error
+	}{
+		"a window wider than 90 days": {start: start, end: lateTime, err: errHistoryWindowTooWide},
+		"a start ahead of now":        {start: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := newUnsentTestExchange(t).GetFuturesPlanOrders(t.Context(), &FuturesPlanOrdersRequest{StartTime: tc.start, EndTime: tc.end})
+			assert.ErrorIs(t, err, tc.err, "GetFuturesPlanOrders should refuse the window before sending it")
+		})
+	}
+	testWindowBefore1970Refused(t, "futures", func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesPlanOrders(ctx, &FuturesPlanOrdersRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -1878,6 +1923,10 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidPositionType, "GetFuturesTakeProfitStopLossOrders must refuse an unknown position type")
 	_, err = e.GetFuturesTakeProfitStopLossOrders(t.Context(), &FuturesTakeProfitStopLossOrdersRequest{PageSize: math.MaxUint64})
 	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesTakeProfitStopLossOrders must refuse a page size above 2^63")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, &FuturesTakeProfitStopLossOrdersRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -2154,6 +2203,10 @@ func TestGetFuturesTrailingOrders(t *testing.T) {
 	require.ErrorIs(t, err, errOrderStatesRequired, "GetFuturesTrailingOrders must refuse a request without order states")
 	_, err = e.GetFuturesTrailingOrders(t.Context(), &FuturesTrailingOrdersRequest{States: []uint8{0}, Side: 7})
 	require.ErrorIs(t, err, errInvalidOrderSide, "GetFuturesTrailingOrders must refuse an unknown side")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesTrailingOrders(ctx, &FuturesTrailingOrdersRequest{States: []uint8{0}, StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("a page index and size above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()

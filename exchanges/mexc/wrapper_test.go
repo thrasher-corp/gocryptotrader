@@ -3464,12 +3464,10 @@ func TestGetOrderHistory(t *testing.T) {
 	// across symbols
 	assertLiveSpotOrders := func(t *testing.T, orders []order.Detail, before time.Time, pairs ...currency.Pair) {
 		t.Helper()
-		listed := make(map[string]bool, len(orders))
+		listed := make(common.Seen[string], len(orders))
 		for i := range orders {
 			o := &orders[i]
-			key := o.Pair.String() + " " + o.OrderID
-			assert.Falsef(t, listed[key], "order %s should be listed once for %s", o.OrderID, o.Pair)
-			listed[key] = true
+			assert.Falsef(t, listed.CheckAndRecord(o.Pair.String()+" "+o.OrderID), "order %s should be listed once for %s", o.OrderID, o.Pair)
 			assert.Equalf(t, "MEXC", o.Exchange, "order %s should name the exchange", o.OrderID)
 			assert.Equalf(t, asset.Spot, o.AssetType, "order %s should be a spot order", o.OrderID)
 			assert.Truef(t, slices.ContainsFunc(pairs, o.Pair.Equal), "order %s should be on a pair asked for, not %s", o.OrderID, o.Pair)
@@ -3729,11 +3727,10 @@ func TestGetOrderHistory(t *testing.T) {
 			EndTime:   end,
 		})
 		require.NoError(t, err, "GetOrderHistory must not error for the futures pair's last seven days")
-		listed := make(map[string]bool, len(orders))
+		listed := make(common.Seen[string], len(orders))
 		for i := range orders {
 			o := &orders[i]
-			assert.Falsef(t, listed[o.OrderID], "order %s should be listed once", o.OrderID)
-			listed[o.OrderID] = true
+			assert.Falsef(t, listed.CheckAndRecord(o.OrderID), "order %s should be listed once", o.OrderID)
 			assert.Equalf(t, "MEXC", o.Exchange, "order %s should name the exchange", o.OrderID)
 			assert.Equalf(t, asset.Futures, o.AssetType, "order %s should be a futures order", o.OrderID)
 			assert.Truef(t, o.Pair.Equal(futuresTradablePair), "order %s should be on the pair asked for", o.OrderID)
@@ -3898,6 +3895,13 @@ func TestGetOrderHistory(t *testing.T) {
 		require.NoError(t, err, "GetOrderHistory must not error")
 		assert.Equal(t, order.FilteredOrders(futuresOrderPageDetails(5000, 1, 80000)), orders, "an order read for each form of a pair should be returned once, as first listed")
 	})
+
+	for a, pair := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.Futures: futuresTradablePair} {
+		testWindowBefore1970Refused(t, a.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+			_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: a, Pairs: currency.Pairs{pair}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end})
+			return err
+		})
+	}
 }
 
 // orderRevision is the state an order is listed in. The order is priced 1, so its quantity executed is also the quote
@@ -4117,10 +4121,9 @@ func TestSpotOrderHistory(t *testing.T) {
 	}
 	requireDistinctWindows := func(t *testing.T, windows [][2]int64) {
 		t.Helper()
-		seen := make(map[[2]int64]bool, len(windows))
+		seen := make(common.Seen[[2]int64], len(windows))
 		for _, w := range windows {
-			require.Falsef(t, seen[w], "window %v must be asked for once", w)
-			seen[w] = true
+			require.Falsef(t, seen.CheckAndRecord(w), "window %v must be asked for once", w)
 		}
 	}
 
@@ -4459,6 +4462,10 @@ func TestSpotOrderHistory(t *testing.T) {
 		filled.QuoteAmount, filled.Cost = 1, 1
 		requireDetails(t, want, details)
 	})
+
+	testWindowBefore1970Refused(t, asset.Spot.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		return ex.spotOrderHistory(ctx, spotTradablePair, start, end, make(common.Seen[string]), new([]order.Detail))
+	})
 }
 
 func TestSetLeverage(t *testing.T) {
@@ -4693,6 +4700,40 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct {
+		name, symbol, position, fairPrice string
+		pair                              currency.Pair
+		value                             float64
+		err                               error
+	}{
+		{name: "BTC_USDT value too large", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":20000,`, 1), fairPrice: "1e308", err: errPositionValueOverflow},
+		{name: "BTC_USD value too large", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "1e-308", err: errPositionValueOverflow},
+		{name: "BTC_USD value too far below zero", symbol: "BTC_USD", pair: futuresInversePair, position: strings.Replace(inverseHeld, `"holdVol":5,`, `"holdVol":-5,`, 1), fairPrice: "1e-308", err: errPositionValueOverflow},
+		{name: "BTC_USD price and value of many digits", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "44761.4375", value: 0.011170329371124419},
+		{name: "BTC_USDT value of all contracts held", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":5,"frozenVol":2,"closeVol":2,`, 1), fairPrice: "110000", value: 55},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			priced := testExchangeFor(t, futuresHandler(t, futuresContractsRoute, futuresRoute{
+				method: http.MethodGet,
+				path:   "contract/fair_price/" + tc.symbol,
+				data:   `{"symbol":"` + tc.symbol + `","fairPrice":` + tc.fairPrice + `,"timestamp":1761887140000}`,
+			}, futuresRoute{
+				method: http.MethodGet,
+				path:   "private/position/open_positions",
+				query:  "symbol=" + tc.symbol,
+				data:   "[" + tc.position + "]",
+			}), liveUnavailable)
+			summary, err := priced.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: tc.pair})
+			require.ErrorIs(t, err, tc.err, "GetFuturesPositionSummary must refuse only a position whose value a float64 can't hold")
+			if err != nil {
+				assert.Nil(t, summary, "no summary should be returned with the refusal")
+				return
+			}
+			assert.Equal(t, decimal.MustFromFloat(tc.value), summary.NotionalSize, "the position's value should not be rounded")
+		})
+	}
+
 	ex = testExchangeFor(t, futuresHandler(t, futuresContractsRoute, fairPrice, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/position/open_positions",
@@ -4825,6 +4866,11 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		Orders:                 []order.Detail{*futuresFilledOrderDetail(ex.Name)},
 	}}
 	assert.Equal(t, exp, resp, "the contract's orders should be mapped")
+
+	testWindowBefore1970Refused(t, asset.Futures.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.Futures, Pairs: currency.Pairs{futuresTradablePair}, StartDate: start, EndDate: end})
+		return err
+	})
 }
 
 func TestChangePositionMargin(t *testing.T) {
@@ -5629,6 +5675,11 @@ func TestFuturesCandles(t *testing.T) {
 			assert.Nil(t, candles, "no candles should be returned with the refusal")
 		})
 	}
+
+	testWindowBefore1970Refused(t, asset.Futures.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.futuresCandles(ctx, futuresTradablePair, kline.OneHour, start, end)
+		return err
+	})
 }
 
 func TestFetchTradablePairs(t *testing.T) {
@@ -6384,6 +6435,26 @@ func TestUpdateOrderbook(t *testing.T) {
 		assert.Equal(t, exp, result, "the futures book should be loaded")
 	})
 
+	t.Run("every level of a futures book", func(t *testing.T) {
+		t.Parallel()
+		// MEXC sends more levels than a spot book's 1,000, and not as many of each side
+		asks := make(orderbook.Levels, 1500)
+		sent := make([]string, len(asks))
+		for i := range asks {
+			asks[i] = orderbook.Level{Price: 80564 + float64(i), Amount: 10, OrderCount: 1}
+			sent[i] = "[" + strconv.Itoa(80564+i) + ",10,1]"
+		}
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/depth/BTC_USDT",
+			data:   `{"asks":[` + strings.Join(sent, ",") + `],"bids":[[80563,20,2]],"version":42904904540,"timestamp":1792843031070}`,
+		}), liveUnavailable)
+		result, err := ex.UpdateOrderbook(t.Context(), futuresTradablePair, asset.Futures)
+		require.NoError(t, err, "UpdateOrderbook must not error for futures")
+		assert.Equal(t, asks, result.Asks, "every ask should be loaded")
+		assert.Equal(t, orderbook.Levels{{Price: 80563, Amount: 20, OrderCount: 2}}, result.Bids, "every bid should be loaded")
+	})
+
 	for name, data := range map[string]string{"absent": "", "null": "null"} {
 		t.Run("a futures book reply with "+name+" data", func(t *testing.T) {
 			t.Parallel()
@@ -6590,6 +6661,20 @@ func TestGetHistoricCandles(t *testing.T) {
 			assertWrapperLiveCandles(t, result, p, asset.Futures, kline.OneHour, start, end)
 		})
 	}
+
+	for a, pair := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.Futures: futuresTradablePair} {
+		testWindowBefore1970Refused(t, a.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+			_, err := ex.GetHistoricCandles(ctx, pair, a, kline.OneHour, start, end)
+			return err
+		})
+		t.Run(a.String()+" first candle opening before 1970 is refused", func(t *testing.T) {
+			t.Parallel()
+			// 2 January 1970 falls in the week from Monday 29 December 1969
+			start := time.Date(1970, time.January, 2, 0, 0, 0, 0, time.UTC)
+			_, err := newUnsentTestExchange(t).GetHistoricCandles(t.Context(), pair, a, kline.OneWeek, start, start.AddDate(0, 1, 0))
+			assert.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetHistoricCandles should refuse the window before sending it")
+		})
+	}
 }
 
 // assertWrapperLiveCandles checks candles read from the live venue are the pair's, one an interval apart from the start of the
@@ -6734,6 +6819,20 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		}
 		assert.Equal(t, futuresInverseCandles(), result, "the futures candles should be mapped")
 	})
+
+	for a, pair := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.Futures: futuresTradablePair} {
+		testWindowBefore1970Refused(t, a.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+			_, err := ex.GetHistoricCandlesExtended(ctx, pair, a, kline.OneHour, start, end)
+			return err
+		})
+		t.Run(a.String()+" first candle opening before 1970 is refused", func(t *testing.T) {
+			t.Parallel()
+			// 2 January 1970 falls in the week from Monday 29 December 1969
+			start := time.Date(1970, time.January, 2, 0, 0, 0, 0, time.UTC)
+			_, err := newUnsentTestExchange(t).GetHistoricCandlesExtended(t.Context(), pair, a, kline.OneWeek, start, start.AddDate(50, 0, 0))
+			assert.ErrorIs(t, err, common.ErrTimeBeforeUnixEpoch, "GetHistoricCandlesExtended should refuse the window before sending any of it")
+		})
+	}
 }
 
 // TestKlineGlobalResultLimit pins the kline page size. MEXC's /api/v3/klines returns at most 500 rows
@@ -7519,6 +7618,11 @@ func TestGetHistoricTrades(t *testing.T) {
 			recorded(order.Buy, 87644.58, 0.61162371, 1767204403000),
 		}
 		assert.Equal(t, exp, result, "the aggregated trades in the window should be mapped, oldest first")
+	})
+
+	testWindowBefore1970Refused(t, asset.Spot.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetHistoricTrades(ctx, spotTradablePair, asset.Spot, start, end)
+		return err
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -2086,6 +2087,40 @@ func newUnsentTestExchange(t *testing.T) *Exchange {
 	return newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		assert.Fail(t, "no request should reach the venue")
 	}))
+}
+
+// lateTime is after the last millisecond an int64 holds
+var lateTime = time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
+
+// testTimeOutOfRangeRefused checks that call, given a start or an end before 1970 or at lateTime, is refused before it
+// is sent
+func testTimeOutOfRangeRefused(t *testing.T, call func(ctx context.Context, ex *Exchange, start, end time.Time) error) {
+	t.Helper()
+	for name, tc := range map[string]struct {
+		start, end time.Time
+		err        error
+	}{
+		"a start before 1970": {start: time.UnixMilli(-1), err: common.ErrTimeBeforeUnixEpoch},
+		"an end before 1970":  {end: time.UnixMilli(-1), err: common.ErrTimeBeforeUnixEpoch},
+		"a start too late":    {start: lateTime, err: common.ErrTimeTooLate},
+		"an end too late":     {end: lateTime, err: common.ErrTimeTooLate},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			err := call(t.Context(), newUnsentTestExchange(t), tc.start, tc.end)
+			assert.ErrorIsf(t, err, tc.err, "the request should be refused for %s before it is sent", name)
+		})
+	}
+}
+
+// testWindowBefore1970Refused checks that call, given a window that ends before 1970, is refused before it is sent
+func testWindowBefore1970Refused(t *testing.T, name string, call func(ctx context.Context, ex *Exchange, start, end time.Time) error) {
+	t.Helper()
+	t.Run(name+" window before 1970 is refused", func(t *testing.T) {
+		t.Parallel()
+		err := call(t.Context(), newUnsentTestExchange(t), time.Unix(-7200, 0), time.Unix(-3600, 0))
+		assert.ErrorIsf(t, err, common.ErrTimeBeforeUnixEpoch, "the %s window should be refused before it is sent", name)
+	})
 }
 
 // The window the request field tests send, from 1 November 2026 UTC, with milliseconds so that a bound sent rounded

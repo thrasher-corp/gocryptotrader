@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -74,7 +73,7 @@ func (e *Exchange) GetCandlestick(ctx context.Context, req *CandlestickRequest) 
 		params.Set("count", strconv.FormatUint(req.Count, 10))
 	}
 	// Crypto.com reads candle bounds as milliseconds whatever their length, so a nanosecond bound finds nothing
-	if err := setTimeWindowParams(params, req.StartTime, req.EndTime, common.UnixMilliParam); err != nil {
+	if err := common.SetTimeWindowParams(params, "start_ts", req.StartTime, "end_ts", req.EndTime, common.UnixMilliParam); err != nil {
 		return nil, err
 	}
 	var resp *CandlestickResponse
@@ -95,7 +94,7 @@ func (e *Exchange) GetTrades(ctx context.Context, req *TradesRequest) ([]TradeRe
 	if req.Count > 0 {
 		params.Set("count", strconv.FormatUint(req.Count, 10))
 	}
-	if err := setTimeWindowParams(params, req.StartTime, req.EndTime, common.UnixNanoParam); err != nil {
+	if err := common.SetTimeWindowParams(params, "start_ts", req.StartTime, "end_ts", req.EndTime, common.UnixNanoParam); err != nil {
 		return nil, err
 	}
 	var resp dataResponse[TradeResponse]
@@ -135,7 +134,7 @@ func (e *Exchange) GetValuations(ctx context.Context, req *ValuationsRequest) (*
 	if req.Count > 0 {
 		params.Set("count", strconv.FormatUint(req.Count, 10))
 	}
-	if err := setTimeWindowParams(params, req.StartTime, req.EndTime, common.UnixMilliParam); err != nil {
+	if err := common.SetTimeWindowParams(params, "start_ts", req.StartTime, "end_ts", req.EndTime, common.UnixMilliParam); err != nil {
 		return nil, err
 	}
 	var resp *ValuationsResponse
@@ -179,33 +178,11 @@ func (e *Exchange) GetInsurance(ctx context.Context, req *InsuranceRequest) (*In
 	if req.Count > 0 {
 		params.Set("count", strconv.FormatUint(req.Count, 10))
 	}
-	if err := setTimeWindowParams(params, req.StartTime, req.EndTime, common.UnixMilliParam); err != nil {
+	if err := common.SetTimeWindowParams(params, "start_ts", req.StartTime, "end_ts", req.EndTime, common.UnixMilliParam); err != nil {
 		return nil, err
 	}
 	var resp *InsuranceResponse
 	return resp, e.SendHTTPRequest(ctx, publicEPL, "public/get-insurance", params, &resp)
-}
-
-// setTimeWindowParams sets the start_ts and end_ts of a time window, each converted by toParam and left out when unset
-func setTimeWindowParams(params url.Values, start, end time.Time, toParam func(time.Time) (uint64, error)) error {
-	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
-		return err
-	}
-	startTS, err := toParam(start)
-	if err != nil {
-		return err
-	}
-	endTS, err := toParam(end)
-	if err != nil {
-		return err
-	}
-	if startTS > 0 {
-		params.Set("start_ts", strconv.FormatUint(startTS, 10))
-	}
-	if endTS > 0 {
-		params.Set("end_ts", strconv.FormatUint(endTS, 10))
-	}
-	return nil
 }
 
 // intervalToTimeframe returns the candlestick timeframe Crypto.com names an interval by

@@ -94,11 +94,8 @@ func (e *Exchange) GetAggregatedTrades(ctx context.Context, symbol currency.Pair
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
-	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
@@ -168,17 +165,11 @@ func (e *Exchange) GetCandlestick(ctx context.Context, req *CandlestickRequest) 
 	if req.Interval == "" {
 		return nil, kline.ErrUnsupportedInterval
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol.String())
 	params.Set("interval", req.Interval)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.Limit > 0 {

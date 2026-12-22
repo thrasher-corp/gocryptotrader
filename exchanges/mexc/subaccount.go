@@ -151,15 +151,9 @@ func (e *Exchange) GetSubAccountUniversalTransferHistory(ctx context.Context, re
 	if !e.SupportsAsset(req.ToAccountType) {
 		return nil, fmt.Errorf("%w toAccountType %v", asset.ErrNotSupported, req.ToAccountType)
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+		return nil, err
 	}
 
 	if req.ClientTransactionID != "" {

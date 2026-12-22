@@ -1,6 +1,7 @@
 package mexc
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -269,6 +270,10 @@ func TestGetFundDepositHistory(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := newUnsentTestExchange(t).GetFundDepositHistory(t.Context(), &FundDepositHistoryRequest{Coin: currency.BTC, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundDepositHistory must refuse a start after the end before sending it")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetFundDepositHistory(ctx, &FundDepositHistoryRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,
@@ -359,6 +364,10 @@ func TestGetWithdrawalHistory(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := newUnsentTestExchange(t).GetWithdrawalHistory(t.Context(), &WithdrawalHistoryRequest{Coin: currency.USDT, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWithdrawalHistory must refuse a start after the end before sending it")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetWithdrawalHistory(ctx, &WithdrawalHistoryRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,
@@ -783,6 +792,10 @@ func TestGetUniversalTransferHistory(t *testing.T) {
 			}
 		})
 	}
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetUniversalTransferHistory(ctx, &UniversalTransferHistoryRequest{FromAccountType: TransferAccountSpot, ToAccountType: TransferAccountFutures, StartTime: start, EndTime: end})
+		return err
+	})
 
 	// The documented example wraps the page in an array; the method decodes the page alone, the shape of ccxt's example
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
@@ -1043,6 +1056,10 @@ func TestDustLog(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "DustLog should refuse a request with %s before sending it", tc.name)
 		})
 	}
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.DustLog(ctx, start, end, 0, 10)
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,
@@ -1258,6 +1275,10 @@ func TestGetInternalTransferHistory(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := newUnsentTestExchange(t).GetInternalTransferHistory(t.Context(), &InternalTransferHistoryRequest{TransferID: "11945860693", StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInternalTransferHistory must refuse a start after the end before sending it")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetInternalTransferHistory(ctx, &InternalTransferHistoryRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,

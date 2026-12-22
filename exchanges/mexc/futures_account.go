@@ -25,19 +25,10 @@ const (
 // setFuturesTimeWindow sets a futures history request's window in Unix milliseconds after checking it; either bound
 // may be left unset, and the venue serves at most 90 days at a time
 func setFuturesTimeWindow(params url.Values, start, end time.Time) error {
-	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
-		return err
-	}
 	if !start.IsZero() && !end.IsZero() && end.Sub(start) > futuresHistoryWindow {
 		return fmt.Errorf("%w: %s to %s", errHistoryWindowTooWide, start, end)
 	}
-	if !start.IsZero() {
-		params.Set("start_time", strconv.FormatInt(start.UnixMilli(), 10))
-	}
-	if !end.IsZero() {
-		params.Set("end_time", strconv.FormatInt(end.UnixMilli(), 10))
-	}
-	return nil
+	return common.SetTimeWindowParams(params, "start_time", start, "end_time", end, common.UnixMilliParam)
 }
 
 // validPositionType reports whether a position type is long or short; 0 selects both where a filter is optional

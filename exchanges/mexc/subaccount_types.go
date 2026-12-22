@@ -59,7 +59,7 @@ func (a *AssetTransferResponse) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	a.TransferID = ""
-	if len(resp.TransferID) == 0 || string(resp.TransferID) == "null" {
+	if len(resp.TransferID) == 0 || string(resp.TransferID) == json.Null {
 		return nil
 	}
 	if resp.TransferID[0] == '"' {

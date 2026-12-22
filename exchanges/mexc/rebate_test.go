@@ -30,6 +30,10 @@ func TestGetRebateHistoryRecords(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetRebateHistoryRecords(t.Context(), endTime, startTime, 100)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRebateHistoryRecords must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetRebateHistoryRecords(ctx, start, end, 1)
+		return err
+	})
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
@@ -84,6 +88,10 @@ func TestGetRebateRecordsDetail(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetRebateRecordsDetail(t.Context(), endTime, startTime, 1000)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRebateRecordsDetail must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetRebateRecordsDetail(ctx, start, end, 1)
+		return err
+	})
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
@@ -150,6 +158,10 @@ func TestGetSelfRebateRecordsDetail(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetSelfRebateRecordsDetail(t.Context(), endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSelfRebateRecordsDetail must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetSelfRebateRecordsDetail(ctx, start, end, 1)
+		return err
+	})
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
@@ -347,6 +359,10 @@ func TestGetAffiliateCommissionRecord(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetAffiliateCommissionRecord(t.Context(), &AffiliateCommissionRecordRequest{StartTime: endTime, EndTime: startTime, InviteCode: "abcdef", Page: 1, PageSize: 100})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateCommissionRecord must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAffiliateCommissionRecord(ctx, &AffiliateCommissionRecordRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -423,6 +439,10 @@ func TestGetAffiliateWithdrawRecord(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetAffiliateWithdrawRecord(t.Context(), endTime, startTime, 0, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateWithdrawRecord must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAffiliateWithdrawRecord(ctx, start, end, 1, 10)
+		return err
+	})
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
@@ -568,6 +588,10 @@ func TestGetAffiliateCommissionDetailRecord(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: endTime, EndTime: startTime, Type: 1, PageSize: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateCommissionDetailRecord must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAffiliateCommissionDetailRecord(ctx, &AffiliateCommissionDetailRecordRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -674,6 +698,10 @@ func TestGetAffiliateCampaignData(t *testing.T) {
 
 	_, err := e.GetAffiliateCampaignData(t.Context(), endTime, startTime, 0, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateCampaignData must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAffiliateCampaignData(ctx, start, end, 1, 10)
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -811,6 +839,10 @@ func TestGetAffiliateReferralData(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetAffiliateReferralData(t.Context(), &AffiliateReferralDataRequest{StartTime: endTime, EndTime: startTime, Page: 1, PageSize: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateReferralData must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAffiliateReferralData(ctx, &AffiliateReferralDataRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -947,6 +979,10 @@ func TestGetSubAffiliateData(t *testing.T) {
 	startTime, endTime := recentWindow()
 	_, err := e.GetSubAffiliateData(t.Context(), &SubAffiliateDataRequest{StartTime: endTime, EndTime: startTime, Page: 1, PageSize: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAffiliateData must refuse a start after the end")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetSubAffiliateData(ctx, &SubAffiliateDataRequest{StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()

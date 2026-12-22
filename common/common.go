@@ -660,6 +660,29 @@ func UnixNanoParam(t time.Time) (uint64, error) {
 	return uint64(t.UnixNano()), nil
 }
 
+// SetTimeWindowParams checks a request's optional start and end times and sets each under its param name, converted by
+// toParam, such as UnixMilliParam. The zero time is left unset, and a window it refuses sets neither
+func SetTimeWindowParams(params url.Values, startName string, start time.Time, endName string, end time.Time, toParam func(time.Time) (uint64, error)) error {
+	if err := StartEndTimeCheckSkipZero(start, end); err != nil {
+		return err
+	}
+	startParam, err := toParam(start)
+	if err != nil {
+		return err
+	}
+	endParam, err := toParam(end)
+	if err != nil {
+		return err
+	}
+	if !start.IsZero() {
+		params.Set(startName, strconv.FormatUint(startParam, 10))
+	}
+	if !end.IsZero() {
+		params.Set(endName, strconv.FormatUint(endParam, 10))
+	}
+	return nil
+}
+
 // GenerateRandomString generates a random string provided a length and list of Character types { SmallLetters, CapitalLetters, NumberCharacters}.
 // if no characters are provided, the function uses a NumberCharacters(string of numeric characters).
 func GenerateRandomString(length uint, characters ...string) (string, error) {

@@ -1,6 +1,7 @@
 package mexc
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -407,16 +408,21 @@ func TestGetAggregatedTrades(t *testing.T) {
 		name       string
 		pair       currency.Pair
 		start, end time.Time
+		limit      uint64
 		err        error
 	}{
 		{name: "empty pair", start: startTime, end: endTime, err: currency.ErrSymbolStringEmpty},
 		{name: "start after end", pair: spotTradablePair, start: endTime, end: startTime, err: common.ErrStartAfterEnd},
 		{name: "start without an end", pair: spotTradablePair, start: startTime, err: common.ErrDateUnset},
 		{name: "end without a start", pair: spotTradablePair, end: endTime, err: common.ErrDateUnset},
+		{name: "start before 1970", pair: spotTradablePair, start: time.UnixMilli(-1), end: endTime, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "start before 1970 with a limit", pair: spotTradablePair, start: time.UnixMilli(-1), end: endTime, limit: 50, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "end too late", pair: spotTradablePair, start: startTime, end: lateTime, err: common.ErrTimeTooLate},
+		{name: "start ahead of now", pair: spotTradablePair, start: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
 	} {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
 			t.Parallel()
-			_, err := newUnsentTestExchange(t).GetAggregatedTrades(t.Context(), tc.pair, tc.start, tc.end, 0)
+			_, err := newUnsentTestExchange(t).GetAggregatedTrades(t.Context(), tc.pair, tc.start, tc.end, tc.limit)
 			assert.ErrorIs(t, err, tc.err, "GetAggregatedTrades should refuse the request before sending it")
 		})
 	}
@@ -596,6 +602,10 @@ func TestGetCandlestick(t *testing.T) {
 		t.Parallel()
 		_, err := newUnsentTestExchange(t).GetCandlestick(t.Context(), &CandlestickRequest{Symbol: spotTradablePair, Interval: "5m", StartTime: endTime, EndTime: startTime})
 		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCandlestick should refuse a start after the end")
+	})
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetCandlestick(ctx, &CandlestickRequest{Symbol: spotTradablePair, Interval: "5m", StartTime: start, EndTime: end})
+		return err
 	})
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()

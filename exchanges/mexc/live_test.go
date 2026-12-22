@@ -11,6 +11,7 @@ import (
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -30,9 +31,7 @@ func TestMain(m *testing.M) {
 		key, secret = os.Getenv("MEXC_API_KEY"), os.Getenv("MEXC_API_SECRET")
 	}
 	if key != "" && secret != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(&accounts.Credentials{Key: key, Secret: secret})
+		sharedtestvalues.SetTestCredentials(e, &accounts.Credentials{Key: key, Secret: secret})
 		e.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	}
 	// The pair is pinned rather than read from the venue, so the tests start without an API call. An illiquid pair can

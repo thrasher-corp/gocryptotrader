@@ -137,7 +137,7 @@ func (f *FuturesDiscountTiers) UnmarshalJSON(data []byte) error {
 		}
 		data = []byte(encoded)
 	}
-	if data = bytes.TrimSpace(data); len(data) == 0 || bytes.Equal(data, []byte("null")) {
+	if data = bytes.TrimSpace(data); len(data) == 0 || string(data) == json.Null {
 		*f = nil
 		return nil
 	}

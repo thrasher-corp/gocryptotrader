@@ -1360,6 +1360,10 @@ func TestGetAllOrders(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetAllOrders must refuse an empty symbol")
 	_, err = e.GetAllOrders(t.Context(), spotTradablePair, endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllOrders must refuse a window ending before it starts")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAllOrders(ctx, spotTradablePair, start, end, 10)
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,
@@ -1481,6 +1485,10 @@ func TestGetAccountTradeList(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetAccountTradeList must refuse an empty symbol")
 	_, err = e.GetAccountTradeList(t.Context(), &AccountTradeListRequest{Symbol: spotTradablePair, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountTradeList must refuse a window ending before it starts")
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetAccountTradeList(ctx, &AccountTradeListRequest{Symbol: spotTradablePair, StartTime: start, EndTime: end})
+		return err
+	})
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
 		method: http.MethodGet,

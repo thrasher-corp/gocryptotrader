@@ -518,6 +518,10 @@ func TestGetSubAccountUniversalTransferHistory(t *testing.T) {
 		_, err := newUnsentTestExchange(t).GetSubAccountUniversalTransferHistory(t.Context(), &SubAccountUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, StartTime: requestFieldsEnd, EndTime: requestFieldsStart})
 		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountUniversalTransferHistory should refuse a start after the end")
 	})
+	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetSubAccountUniversalTransferHistory(ctx, &SubAccountUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, StartTime: start, EndTime: end})
+		return err
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
