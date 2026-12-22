@@ -180,17 +180,6 @@ func TestFetchTradablePairs(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NotNil(t, result)
 	}
-
-	t.Run("caches the listed spreads' currencies", func(t *testing.T) {
-		t.Parallel()
-		ex := newQueryPinExchange(t, "/sprd/spreads", url.Values{"state": {instrumentStateLive}}, []map[string]string{linearSpreadRow, inverseSpreadRow})
-		_, err := ex.FetchTradablePairs(t.Context(), asset.Spread)
-		require.NoError(t, err, "FetchTradablePairs must not error")
-		assert.Equal(t, map[string]spreadCurrencies{
-			"BTC-USDT_BTC-USDT-SWAP":      {base: currency.BTC, size: currency.BTC, quote: currency.USDT},
-			"BTC-USD-SWAP_BTC-USD-261225": {base: currency.BTC, size: currency.USD, quote: currency.USD},
-		}, ex.spreads, "FetchTradablePairs should cache each listed spread's currencies")
-	})
 }
 
 func TestUpdateTradablePairs(t *testing.T) {
@@ -243,7 +232,6 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			AmountStepIncrementSize: 0.0001,
 		}
 		assert.Equal(t, exp, got, "the spread's tick size should step the price, its minimum and lot sizes the amount")
-		assert.Equal(t, map[string]spreadCurrencies{"BTC-USDT_BTC-USDT-SWAP": {base: currency.BTC, size: currency.BTC, quote: currency.USDT}}, ex.spreads, "the listed spread's currencies should be cached")
 	})
 	t.Run("a listing answered after a newer one leaves the newer listing's limits", func(t *testing.T) {
 		t.Parallel()
@@ -4441,6 +4429,24 @@ func TestPendingOrdersToCancel(t *testing.T) {
 		})
 	}
 
+	t.Run("names each order listed for another instrument type", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeOKXData(t, w, []map[string]string{
+				{"instType": instTypeMargin, "instId": mainPair.String(), "ordId": "9002", "ordType": orderLimit, "side": "buy"},
+				{"instType": instTypeMargin, "instId": mainPair.String(), "ordId": "9003", "ordType": orderLimit, "side": "sell"},
+			})
+		}))
+		scope, err := ex.newCancelAllScope(&order.Cancel{AssetType: asset.Spot, Pair: mainPair})
+		require.NoError(t, err, "newCancelAllScope must not error")
+		pending, err := ex.pendingOrdersToCancel(t.Context(), scope)
+		require.ErrorIs(t, err, errListedOtherInstrumentType, "pendingOrdersToCancel must report orders of another instrument type than it listed")
+		for _, id := range []string{"9002", "9003"} {
+			assert.ErrorContains(t, err, `order "`+id+`" is MARGIN`, "the error should name each order left alone")
+		}
+		assert.Empty(t, pending, "pendingOrdersToCancel should select no order of another instrument type")
+	})
+
 	t.Run("leaves an order listed for another instrument type", func(t *testing.T) {
 		t.Parallel()
 		rows := []map[string]string{
@@ -4683,6 +4689,21 @@ func TestRecordCancelOutcomes(t *testing.T) {
 			assert.Equal(t, tc.exp, status, "recordCancelOutcomes should record each accounted order by its exchange order ID")
 		})
 	}
+
+	t.Run("every order without an outcome", func(t *testing.T) {
+		t.Parallel()
+		status := map[string]string{}
+		err := recordCancelOutcomes(status,
+			[]cancelTarget{{orderID: "1001"}, {orderID: "1002"}, {clientOrderID: "c3"}, {clientOrderID: "c4"}, {clientOrderID: "c5"}, {orderID: "1006"}, {orderID: "1007"}},
+			[]cancelOutcome{{clientOrderID: "c4", err: errFilled, message: "filled"}, {clientOrderID: "c5"}, {orderID: "1006", err: errMissingStatusCode}, {orderID: "1007"}}, false)
+		for _, text := range []string{
+			`no cancel result for order ID "1001"`, `no cancel result for order ID "1002"`, `no cancel result for client order ID "c3"`,
+			`cancelling client order ID "c4": order filled`, `the cancel result for client order ID "c5" names no order ID`, `cancelling order ID "1006": ` + errMissingStatusCode.Error(),
+		} {
+			assert.ErrorContains(t, err, text, "the error should name every order whose outcome cannot be recorded")
+		}
+		assert.Equal(t, map[string]string{"1007": pending}, status, "recordCancelOutcomes should record the accounted order alone")
+	})
 }
 
 func TestRecordOrderCancels(t *testing.T) {
@@ -5480,6 +5501,36 @@ func TestPendingAlgoOrdersToCancel(t *testing.T) {
 			{InstrumentID: mainPair.String(), AlgoID: "smart_iceberg-1"},
 		}
 		assert.Equal(t, exp, pending, "the other listings' orders should still be selected")
+	})
+
+	t.Run("reports each listing's failure", func(t *testing.T) {
+		t.Parallel()
+		repeated := pagerRows(func(i int) map[string]string {
+			return map[string]string{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": fmt.Sprintf("ORD-%03d", i), "ordType": orderTWAP, "side": "buy"}
+		}, 0, orderListPageSize)
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Query().Get("ordType") {
+			case orderConditional + "," + orderOCO, orderTrigger:
+				_, _ = w.Write([]byte(`{"code":"51000","msg":"Parameter ordType error","data":[]}`))
+			case orderMoveOrderStop:
+				writeOKXData(t, w, []map[string]string{{"instType": instTypeMargin, "instId": mainPair.String(), "algoId": "9002", "ordType": orderMoveOrderStop, "side": "buy"}})
+			case orderTWAP:
+				writeOKXData(t, w, repeated)
+			default:
+				writeOKXData(t, w, []map[string]string{})
+			}
+		}))
+		scope, err := ex.newCancelAllScope(&order.Cancel{AssetType: asset.Spot, Pair: mainPair})
+		require.NoError(t, err, "newCancelAllScope must not error")
+		pending, err := ex.pendingAlgoOrdersToCancel(t.Context(), scope)
+		for _, text := range []string{"listing conditional,oco algo orders", "listing trigger algo orders", `order "9002" is MARGIN`, "listing twap algo orders: " + errListingStalled.Error()} {
+			assert.ErrorContains(t, err, text, "the error should report every listing's failure")
+		}
+		ids := make([]string, len(pending))
+		for i := range pending {
+			ids[i] = pending[i].AlgoID
+		}
+		assert.Equal(t, pagerIDs(orderListPageSize), ids, "the orders the listings returned should still be selected")
 	})
 
 	t.Run("a dead context stops the listing", func(t *testing.T) {
@@ -6311,6 +6362,27 @@ func TestCancelAllOrders(t *testing.T) {
 				assert.Equal(t, []string{"1001"}, cancelled, "the other instrument type's order should not be cancelled")
 			})
 		}
+	})
+
+	t.Run("reports a partly cancelled batch of algo orders", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/trade/orders-algo-pending":
+				writeOKXData(t, w, []map[string]string{
+					{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": "2001", "ordType": orderTrigger, "side": "buy"},
+					{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": "2002", "ordType": orderTrigger, "side": "buy"},
+				})
+			case "/trade/cancel-algos":
+				_, _ = w.Write([]byte(`{"code":"2","msg":"Bulk operation partially succeeded.","data":[{"algoId":"2001","sCode":"0","sMsg":""},{"algoId":"2002","sCode":"51000","sMsg":"The algo order does not exist"}]}`))
+			default:
+				t.Errorf("unexpected request path %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger})
+		require.ErrorIs(t, err, errPartialSuccess, "CancelAllOrders must report a batch of algo orders OKX cancelled in part")
+		assert.Equal(t, map[string]string{"2001": order.PendingCancel.String(), "2002": "The algo order does not exist"}, resp.Status, "CancelAllOrders should report every algo order's result")
 	})
 
 	t.Run("reports an algo order listing which stops advancing", func(t *testing.T) {
@@ -8963,6 +9035,30 @@ func TestGetActiveOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("names each algo order listing which stops advancing", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rows := []map[string]string{}
+			switch ordType := r.URL.Query().Get("ordType"); ordType {
+			case orderTrigger, orderConditional + "," + orderOCO:
+				kind, _, _ := strings.Cut(ordType, ",")
+				rows = pagerRows(func(i int) map[string]string {
+					return map[string]string{
+						"instType": instTypeSpot, "instId": mainPair.String(), "algoId": fmt.Sprintf("%s-%03d", kind, i), "ordType": kind, "side": "buy", "sz": "1", "state": "live",
+						"slTriggerPx": "45000", "slOrdPx": "-1", "triggerPx": "50000", "ordPx": "49000", "cTime": "1795409000000",
+					}
+				}, 0, orderListPageSize)
+			}
+			writeOKXData(t, w, rows)
+		}))
+		active, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Type: order.AnyType, Side: order.AnySide})
+		require.ErrorIs(t, err, errListingStalled, "GetActiveOrders must report the listings which stop advancing")
+		for _, listing := range []string{"listing trigger algo orders", "listing conditional,oco algo orders"} {
+			assert.ErrorContains(t, err, listing, "the error should name each listing which stops advancing")
+		}
+		assert.Len(t, active, 2*orderListPageSize, "GetActiveOrders should return the orders each listing read beside the error")
+	})
+
 	t.Run("reports each order as OKX states it", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range statedOrderCases("partially_filled", order.PartiallyFilled) {
@@ -10324,48 +10420,58 @@ func TestGetHistoricCandles(t *testing.T) {
 		})
 	}
 
-	for _, tc := range spreadCandleVolumeCases {
+	for _, tc := range historicCandleWindows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newSpreadCandlesExchange(t, tc.pair)
-			result, err := ex.GetHistoricCandles(t.Context(), tc.pair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			ex := newQueryPinExchange(t, tc.path, tc.query, tc.rows)
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, tc.a, tc.pair)
+			result, err := ex.GetHistoricCandles(t.Context(), tc.pair, tc.a, tc.interval, tc.start, tc.end)
 			require.NoError(t, err, "GetHistoricCandles must not error")
-			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandles should give the volume in the spread's size currency")
+			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandles should return the window's candles")
 		})
 	}
 
-	t.Run("returns the error of a spread listing it cannot read", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread's listing should be read before its candles")
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		}))
-		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, spreadPair)
-		_, err := ex.GetHistoricCandles(t.Context(), spreadPair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
-		assert.ErrorContains(t, err, "reading the listing of spread BTC-USDT_BTC-USDT-SWAP", "GetHistoricCandles should return the listing error")
-	})
+	for _, tc := range historicCandleRefusals {
+		t.Run("returns OKX's error for "+tc.a.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newHistoricCandleRefusalExchange(t, tc.a, tc.pair, tc.path)
+			_, err := ex.GetHistoricCandles(t.Context(), tc.pair, tc.a, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			var respErr *ResponseError
+			require.ErrorAs(t, err, &respErr, "GetHistoricCandles must return OKX's error")
+			assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
+		})
+	}
 }
 
-// linearSpreadRow and inverseSpreadRow are OKX's listings of a spread sized in
-// its base currency and of one sized in USD, its quote currency
-var (
-	linearSpreadRow  = map[string]string{"sprdId": "BTC-USDT_BTC-USDT-SWAP", "sprdType": "linear", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "BTC", "quoteCcy": "USDT"}
-	inverseSpreadRow = map[string]string{"sprdId": "BTC-USD-SWAP_BTC-USD-261225", "sprdType": "inverse", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "USD", "quoteCcy": "USD"}
-)
-
-// inverseSpreadPair is the spread inverseSpreadRow lists
+// inverseSpreadPair is a spread OKX sizes in USD, its quote currency
 var inverseSpreadPair = currency.NewPairWithDelimiter("BTC", "USD-SWAP_BTC-USD-261225", currency.DashDelimiter)
 
-// spreadCandleVolumeCases are the candles newSpreadCandlesExchange answers
-// for each spread, their volume in the spread's size currency
-var spreadCandleVolumeCases = []struct {
-	name    string
-	pair    currency.Pair
-	candles []kline.Candle
+// historicCandleWindows are windows of candles with the one request each needs, OKX's answer and the candles it makes
+var historicCandleWindows = []struct {
+	name       string
+	a          asset.Item
+	pair       currency.Pair
+	interval   kline.Interval
+	start, end time.Time
+	path       string
+	query      url.Values
+	rows       [][]string
+	candles    []kline.Candle
 }{
 	{
-		name: "gives a linear spread's volume in its base currency",
-		pair: spreadPair,
+		name:     "a linear spread's volume is in its base currency",
+		a:        asset.Spread,
+		pair:     spreadPair,
+		interval: kline.OneMin,
+		start:    mockCandlesStart,
+		end:      mockCandlesEnd,
+		path:     "/market/sprd-history-candles",
+		query:    url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}, "bar": {"1m"}, "before": {"1795409999999"}, "after": {"1795410180000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1795410120000", "-30.5", "-30.5", "-30.5", "-30.5", "2", "1"},
+			{"1795410060000", "-30", "-30", "-30.5", "-30.5", "0.5", "1"},
+			{"1795410000000", "-30.5", "-30", "-31", "-30", "1.25", "1"},
+		},
 		candles: []kline.Candle{
 			{Time: time.UnixMilli(1795410000000), Open: -30.5, High: -30, Low: -31, Close: -30, Volume: 1.25},
 			{Time: time.UnixMilli(1795410060000), Open: -30, High: -30, Low: -30.5, Close: -30.5, Volume: 0.5},
@@ -10373,39 +10479,204 @@ var spreadCandleVolumeCases = []struct {
 		},
 	},
 	{
-		name: "gives an inverse spread's volume in its quote currency",
-		pair: inverseSpreadPair,
+		name:     "an inverse spread's volume is in USD",
+		a:        asset.Spread,
+		pair:     inverseSpreadPair,
+		interval: kline.OneHour,
+		start:    time.UnixMilli(1797606000000),
+		end:      time.UnixMilli(1797616800000),
+		path:     "/market/sprd-history-candles",
+		query:    url.Values{"sprdId": {"BTC-USD-SWAP_BTC-USD-261225"}, "bar": {"1H"}, "before": {"1797605999999"}, "after": {"1797616800000"}, "limit": {"100"}},
+		rows:     inverseSpreadHourRows,
 		candles: []kline.Candle{
-			{Time: time.UnixMilli(1795410000000), Open: -30.5, High: -30, Low: -31, Close: -30, QuoteVolume: 1.25},
-			{Time: time.UnixMilli(1795410060000), Open: -30, High: -30, Low: -30.5, Close: -30.5, QuoteVolume: 0.5},
-			{Time: time.UnixMilli(1795410120000), Open: -30.5, High: -30.5, Low: -30.5, Close: -30.5, QuoteVolume: 2},
+			{Time: time.UnixMilli(1797606000000), Open: 53, High: 53, Low: 52, Close: 52, Volume: 640000},
+			{Time: time.UnixMilli(1797609600000), Open: 52.5, High: 52.5, Low: 52, Close: 52, Volume: 60000},
+			{Time: time.UnixMilli(1797613200000), Open: 50, High: 50, Low: 49, Close: 49, Volume: 70000},
 		},
+	},
+	{
+		name:     "an inverse spread's candle is built from smaller ones",
+		a:        asset.Spread,
+		pair:     inverseSpreadPair,
+		interval: kline.ThreeHour,
+		start:    time.UnixMilli(1797606000000),
+		end:      time.UnixMilli(1797616800000),
+		path:     "/market/sprd-history-candles",
+		query:    url.Values{"sprdId": {"BTC-USD-SWAP_BTC-USD-261225"}, "bar": {"1H"}, "before": {"1797605999999"}, "after": {"1797616800000"}, "limit": {"100"}},
+		rows:     inverseSpreadHourRows,
+		candles:  []kline.Candle{{Time: time.UnixMilli(1797606000000), Open: 53, High: 53, Low: 49, Close: 49, Volume: 770000}},
+	},
+	{
+		name:     "a spread's window which starts and ends within a candle holds it whole",
+		a:        asset.Spread,
+		pair:     inverseSpreadPair,
+		interval: kline.ThreeHour,
+		start:    time.Date(2026, 12, 18, 15, 30, 0, 0, time.UTC),
+		end:      time.Date(2026, 12, 18, 17, 30, 0, 0, time.UTC),
+		path:     "/market/sprd-history-candles",
+		query:    url.Values{"sprdId": {"BTC-USD-SWAP_BTC-USD-261225"}, "bar": {"1H"}, "before": {"1797605999999"}, "after": {"1797616800000"}, "limit": {"100"}},
+		rows:     inverseSpreadHourRows,
+		candles:  []kline.Candle{{Time: time.UnixMilli(1797606000000), Open: 53, High: 53, Low: 49, Close: 49, Volume: 770000}},
+	},
+	{
+		name:     "a future's candle is built from hours whose currency volume is zero",
+		a:        asset.Futures,
+		pair:     currency.NewPairWithDelimiter("BTC", "USD_UM-261225", currency.DashDelimiter),
+		interval: kline.ThreeHour,
+		start:    time.UnixMilli(1797789600000),
+		end:      time.UnixMilli(1797800400000),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USD_UM-261225"}, "bar": {"1H"}, "before": {"1797789599999"}, "after": {"1797800400000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1797796800000", "46864", "46912", "46600", "46600", "0.14", "0", "65.4178", "1"},
+			{"1797793200000", "46816.1", "46912", "46768", "46912", "1.66", "0.01", "777.0253", "1"},
+			{"1797789600000", "46720", "46960", "46720", "46864", "0.64", "0", "299.5049", "1"},
+		},
+		candles: []kline.Candle{{Time: time.UnixMilli(1797789600000), Open: 46720, High: 46960, Low: 46600, Close: 46600, Volume: 2.44}},
+	},
+	{
+		name:     "an option's volume is in contracts",
+		a:        asset.Options,
+		pair:     currency.NewPairWithDelimiter("BTC", "USD-261225-50000-C", currency.DashDelimiter),
+		interval: kline.OneHour,
+		start:    time.UnixMilli(1797926400000),
+		end:      time.UnixMilli(1797937200000),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USD-261225-50000-C"}, "bar": {"1H"}, "before": {"1797926399999"}, "after": {"1797937200000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1797933600000", "0.0013", "0.0013", "0.0013", "0.0013", "646", "6.46", "0.008398", "1"},
+			{"1797930000000", "0.0012", "0.0013", "0.0012", "0.0012", "2650", "26.5", "0.03348", "1"},
+			{"1797926400000", "0.0007", "0.001", "0.0007", "0.001", "3841", "38.41", "0.031188", "1"},
+		},
+		candles: []kline.Candle{
+			{Time: time.UnixMilli(1797926400000), Open: 0.0007, High: 0.001, Low: 0.0007, Close: 0.001, Volume: 3841},
+			{Time: time.UnixMilli(1797930000000), Open: 0.0012, High: 0.0013, Low: 0.0012, Close: 0.0012, Volume: 2650},
+			{Time: time.UnixMilli(1797933600000), Open: 0.0013, High: 0.0013, Low: 0.0013, Close: 0.0013, Volume: 646},
+		},
+	},
+	{
+		name:     "a window which starts and ends within a candle holds both whole",
+		a:        asset.Spot,
+		pair:     mainPair,
+		interval: kline.OneHour,
+		start:    time.Date(2026, 12, 21, 16, 30, 0, 0, time.UTC),
+		end:      time.Date(2026, 12, 21, 18, 30, 0, 0, time.UTC),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USDT"}, "bar": {"1H"}, "before": {"1797868799999"}, "after": {"1797879600000"}, "limit": {"100"}},
+		rows:     spotHourRows[5:8],
+		candles: []kline.Candle{
+			{Time: time.UnixMilli(1797868800000), Open: 45191.4, High: 45477.6, Low: 44966.3, Close: 45240, Volume: 389.09980115},
+			{Time: time.UnixMilli(1797872400000), Open: 45245.8, High: 45269.3, Low: 44826.6, Close: 44870.9, Volume: 196.77751919},
+			{Time: time.UnixMilli(1797876000000), Open: 44868.7, High: 44922.9, Low: 44746.6, Close: 44827.2, Volume: 149.63700365},
+		},
+	},
+	{
+		name:     "a window which starts and ends within a candle built from smaller ones holds both whole",
+		a:        asset.Spot,
+		pair:     mainPair,
+		interval: kline.ThreeHour,
+		start:    time.Date(2026, 12, 21, 16, 30, 0, 0, time.UTC),
+		end:      time.Date(2026, 12, 21, 22, 30, 0, 0, time.UTC),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USDT"}, "bar": {"1H"}, "before": {"1797865199999"}, "after": {"1797897600000"}, "limit": {"100"}},
+		rows:     spotHourRows,
+		candles: []kline.Candle{
+			{Time: time.UnixMilli(1797865200000), Open: 45067.4, High: 45477.6, Low: 44826.6, Close: 44870.9, Volume: 1260.05907271},
+			{Time: time.UnixMilli(1797876000000), Open: 44868.7, High: 44922.9, Low: 44464.2, Close: 44709.5, Volume: 643.62543909},
+			{Time: time.UnixMilli(1797886800000), Open: 44708.4, High: 45256.7, Low: 44670.6, Close: 45047.6, Volume: 523.82010942},
+		},
+	},
+	{
+		name:     "a three day candle is built from daily ones",
+		a:        asset.Spot,
+		pair:     mainPair,
+		interval: kline.ThreeDay,
+		start:    time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC),
+		end:      time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USDT"}, "bar": {"1Dutc"}, "before": {"1797379199999"}, "after": {"1797638400000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1797552000000", "44844.3", "46233.7", "43826.1", "45740.8", "11128.32456311", "500843010.238048022", "500843010.238048022", "1"},
+			{"1797465600000", "44040.7", "46497.2", "43862.8", "44844.4", "11291.8847369", "512674527.958364771", "512674527.958364771", "1"},
+			{"1797379200000", "44306.4", "45241.6", "42511.6", "44040.3", "15152.32714928", "663738411.252959871", "663738411.252959871", "1"},
+		},
+		candles: []kline.Candle{{Time: time.UnixMilli(1797379200000), Open: 44306.4, High: 46497.2, Low: 42511.6, Close: 45740.8, Volume: 37572.53644929}},
+	},
+	{
+		name:     "a five day candle is built from daily ones",
+		a:        asset.Spot,
+		pair:     mainPair,
+		interval: kline.FiveDay,
+		start:    time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+		end:      time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USDT"}, "bar": {"1Dutc"}, "before": {"1796947199999"}, "after": {"1797379200000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1797292800000", "45738", "46184.6", "43678.3", "44304", "16043.52979339", "720069817.586463839", "720069817.586463839", "1"},
+			{"1797206400000", "47599.7", "48029.4", "45050", "45742.2", "9811.56496637", "459445916.704393171", "459445916.704393171", "1"},
+			{"1797120000000", "47626.1", "48747.6", "47442.6", "47599.7", "4945.13672831", "237436735.413220666", "237436735.413220666", "1"},
+			{"1797033600000", "46966.4", "48300", "46942.5", "47626.1", "5236.513379", "249720376.055287511", "249720376.055287511", "1"},
+			{"1796947200000", "46923.7", "47472.8", "45650", "46966.4", "10477.59521546", "488384751.357876026", "488384751.357876026", "1"},
+		},
+		candles: []kline.Candle{{Time: time.UnixMilli(1796947200000), Open: 46923.7, High: 48747.6, Low: 43678.3, Close: 44304, Volume: 46514.34008253}},
+	},
+	{
+		name:     "a six month candle is built from quarterly ones",
+		a:        asset.Spot,
+		pair:     mainPair,
+		interval: kline.SixMonth,
+		start:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		end:      time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC),
+		path:     "/market/history-candles",
+		query:    url.Values{"instId": {"BTC-USDT"}, "bar": {"3Mutc"}, "before": {"1767225599999"}, "after": {"1782864000000"}, "limit": {"100"}},
+		rows: [][]string{
+			{"1775001600000", "68277.9", "82842", "58110", "58628", "664522.63975506", "46597428451.39094628", "46597428451.39094628", "1"},
+			{"1767225600000", "87638.8", "97925.4", "60000", "68278", "710101.99398599", "53024713691.83868585", "53024713691.83868585", "1"},
+		},
+		candles: []kline.Candle{{Time: time.UnixMilli(1767225600000), Open: 87638.8, High: 97925.4, Low: 58110, Close: 58628, Volume: 1374624.63374105}},
 	},
 }
 
-// newSpreadCandlesExchange returns a mock exchange with pair enabled as a
-// spread, which lists linearSpreadRow and inverseSpreadRow as the live spreads
-// and answers each spread candle request with the same three candles
-func newSpreadCandlesExchange(t *testing.T, pair currency.Pair) *Exchange {
+// inverseSpreadHourRows are inverseSpreadPair's one hour candles from 15:00 to 18:00 UTC on 18 December 2026
+var inverseSpreadHourRows = [][]string{
+	{"1797613200000", "50", "50", "49", "49", "70000", "1"},
+	{"1797609600000", "52.5", "52.5", "52", "52", "60000", "1"},
+	{"1797606000000", "53", "53", "52", "52", "640000", "1"},
+}
+
+// spotHourRows are BTC-USDT's one hour candles from 15:00 to 24:00 UTC on 21 December 2026
+var spotHourRows = [][]string{
+	{"1797894000000", "45120.2", "45121.7", "44860", "45047.6", "220.30359065", "9915944.984072616", "9915944.984072616", "1"},
+	{"1797890400000", "44922", "45256.7", "44906.5", "45126.9", "159.7707263", "7196260.038665641", "7196260.038665641", "1"},
+	{"1797886800000", "44708.4", "44959.8", "44670.6", "44922", "143.74579247", "6446311.411945749", "6446311.411945749", "1"},
+	{"1797883200000", "44812.9", "44840.5", "44464.2", "44709.5", "316.39798511", "14119449.650322113", "14119449.650322113", "1"},
+	{"1797879600000", "44827.6", "44896.9", "44707.4", "44813.5", "177.59045033", "7957177.127129733", "7957177.127129733", "1"},
+	{"1797876000000", "44868.7", "44922.9", "44746.6", "44827.2", "149.63700365", "6709791.07717194", "6709791.07717194", "1"},
+	{"1797872400000", "45245.8", "45269.3", "44826.6", "44870.9", "196.77751919", "8864096.668059224", "8864096.668059224", "1"},
+	{"1797868800000", "45191.4", "45477.6", "44966.3", "45240", "389.09980115", "17592806.579865212", "17592806.579865212", "1"},
+	{"1797865200000", "45067.4", "45312.1", "44947.3", "45186", "674.18175237", "30433444.907182039", "30433444.907182039", "1"},
+}
+
+// historicCandleRefusals are the candle endpoints a historic candle request can be refused by
+var historicCandleRefusals = []struct {
+	a    asset.Item
+	pair currency.Pair
+	path string
+}{
+	{asset.Spot, mainPair, "/market/history-candles"},
+	{asset.Spread, spreadPair, "/market/sprd-history-candles"},
+}
+
+// newHistoricCandleRefusalExchange returns a mock exchange with pair enabled for a, which answers each candle request
+// to path as OKX does for an instrument it does not list
+func newHistoricCandleRefusalExchange(t *testing.T, a asset.Item, pair currency.Pair, path string) *Exchange {
 	t.Helper()
 	ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/sprd/spreads":
-			assert.Equal(t, url.Values{"state": {instrumentStateLive}}, r.URL.Query(), "the live spreads should be read")
-			writeOKXData(t, w, []map[string]string{linearSpreadRow, inverseSpreadRow})
-		case "/market/sprd-history-candles":
-			assert.Equal(t, pair.String(), r.URL.Query().Get("sprdId"), "the spread's candles should be requested")
-			writeOKXData(t, w, [][]string{
-				{"1795410120000", "-30.5", "-30.5", "-30.5", "-30.5", "2", "1"},
-				{"1795410060000", "-30", "-30", "-30.5", "-30.5", "0.5", "1"},
-				{"1795410000000", "-30.5", "-30", "-31", "-30", "1.25", "1"},
-			})
-		default:
-			t.Errorf("unexpected request for %s", r.URL)
-			http.NotFound(w, r)
-		}
+		assert.Equal(t, path, r.URL.Path, "the candles should be requested")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":"51001","msg":"Instrument ID, Instrument ID code, or Spread ID doesn't exist.","data":[]}`))
 	}))
-	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, pair)
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, a, pair)
 	return ex
 }
 
@@ -10420,11 +10691,11 @@ var mockSpotCandles = []kline.Candle{
 }
 
 // mockInverseSwapCandles are the BTC-USD-SWAP one minute candles recorded between mockCandlesStart and
-// mockCandlesEnd, whose volume is volCcy, in BTC, rather than vol's count of 100 USD contracts
+// mockCandlesEnd, whose volume is a count of 100 USD contracts
 var mockInverseSwapCandles = []kline.Candle{
-	{Time: time.UnixMilli(1795410000000), Open: 61126.5, High: 61146.5, Low: 61110, Close: 61146.5, Volume: 0.8091},
-	{Time: time.UnixMilli(1795410060000), Open: 61158.6, High: 61234.7, Low: 61158.6, Close: 61192.6, Volume: 1.1593},
-	{Time: time.UnixMilli(1795410120000), Open: 61201.4, High: 61242, Low: 61201.4, Close: 61217.4, Volume: 1.1038},
+	{Time: time.UnixMilli(1795410000000), Open: 61126.5, High: 61146.5, Low: 61110, Close: 61146.5, Volume: 494.7},
+	{Time: time.UnixMilli(1795410060000), Open: 61158.6, High: 61234.7, Low: 61158.6, Close: 61192.6, Volume: 709.8},
+	{Time: time.UnixMilli(1795410120000), Open: 61201.4, High: 61242, Low: 61201.4, Close: 61217.4, Volume: 676},
 }
 
 func TestGetHistoricCandlesExtended(t *testing.T) {
@@ -10447,234 +10718,125 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
 			if mockTests && !e.HTTPRecording {
 				exp := &kline.Item{Exchange: e.Name, Pair: tc.pair, Asset: tc.a, Interval: kline.OneMin, Candles: tc.candles}
-				assert.Equal(t, exp, result, "GetHistoricCandlesExtended should map the recorded candles with their base currency volume")
+				assert.Equal(t, exp, result, "GetHistoricCandlesExtended should map the recorded candles")
 			} else {
 				assert.NotNil(t, result, "GetHistoricCandlesExtended should return candles")
 			}
 		})
 	}
 
-	for _, tc := range spreadCandleVolumeCases {
+	for _, tc := range historicCandleWindows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newSpreadCandlesExchange(t, tc.pair)
-			result, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			ex := newQueryPinExchange(t, tc.path, tc.query, tc.rows)
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, tc.a, tc.pair)
+			result, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.a, tc.interval, tc.start, tc.end)
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandlesExtended should give the volume in the spread's size currency")
+			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandlesExtended should return the window's candles")
 		})
 	}
 
-	t.Run("returns the error of a spread listing it cannot read", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread's listing should be read before its candles")
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		}))
-		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, spreadPair)
-		_, err := ex.GetHistoricCandlesExtended(t.Context(), spreadPair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
-		assert.ErrorContains(t, err, "reading the listing of spread BTC-USDT_BTC-USDT-SWAP", "GetHistoricCandlesExtended should return the listing error")
-	})
-}
-
-func TestCandleVolume(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		a   asset.Item
-		exp float64
-	}{
-		{asset.Spot, 1000},
-		{asset.Margin, 1000},
-		{asset.PerpetualSwap, 10},
-		{asset.Futures, 10},
-		{asset.Options, 10},
-	} {
-		t.Run(tc.a.String(), func(t *testing.T) {
+	for _, tc := range historicCandleRefusals {
+		t.Run("returns OKX's error for "+tc.a.String(), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, candleVolume(1000, 10, tc.a), "candleVolume should return the base currency volume: vol on spot and margin, volCcy on derivatives")
-		})
-	}
-}
-
-func TestSpreadCurrenciesCandleVolume(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name              string
-		currencies        spreadCurrencies
-		expBase, expQuote float64
-	}{
-		{"a spread sized in its base currency", spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}, 5, 0},
-		{"a spread sized in its quote currency", spreadCurrencies{base: currency.BTC, size: currency.USD, quote: currency.USD}, 0, 5},
-		{"a spread sized in neither", spreadCurrencies{base: currency.BTC, size: currency.ETH, quote: currency.USDT}, 0, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			base, quote := tc.currencies.candleVolume(5)
-			assert.Equal(t, tc.expBase, base, "candleVolume should give the base currency volume")
-			assert.Equal(t, tc.expQuote, quote, "candleVolume should give the quote currency volume")
-		})
-	}
-}
-
-func TestCacheSpreads(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	ex.cacheSpreads(nil)
-	assert.Empty(t, ex.spreads, "an empty listing should cache nothing")
-	ex.cacheSpreads([]SpreadInstrumentResponse{
-		{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT},
-		{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USD},
-	})
-	ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.USD, QuoteCurrency: currency.USD}})
-	assert.Equal(t, map[string]spreadCurrencies{
-		"BTC-USDT_BTC-USDT-SWAP":      {base: currency.BTC, size: currency.BTC, quote: currency.USDT},
-		"BTC-USD-SWAP_BTC-USD-261225": {base: currency.BTC, size: currency.USD, quote: currency.USD},
-	}, ex.spreads, "cacheSpreads should keep every listed spread, a later listing replacing a spread's currencies")
-}
-
-func TestCachedSpread(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	_, ok := ex.cachedSpread("BTC-USDT_BTC-USDT-SWAP")
-	assert.False(t, ok, "cachedSpread should report a spread not cached")
-	ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT}})
-	got, ok := ex.cachedSpread("BTC-USDT_BTC-USDT-SWAP")
-	require.True(t, ok, "cachedSpread must report a cached spread")
-	assert.Equal(t, spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}, got, "cachedSpread should return the spread's currencies")
-}
-
-func TestLookupSpreadCurrencies(t *testing.T) {
-	t.Parallel()
-	inverse := spreadCurrencies{base: currency.BTC, size: currency.USD, quote: currency.USD}
-	linear := spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}
-	expiredInverseRow := maps.Clone(inverseSpreadRow)
-	expiredInverseRow["state"] = spreadStateExpired
-
-	t.Run("a cached spread needs no request", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("unexpected request for %s", r.URL)
-			http.NotFound(w, r)
-		}))
-		ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.USD, QuoteCurrency: currency.USD}})
-		got, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
-		require.NoError(t, err, "lookupSpreadCurrencies must not error")
-		assert.Equal(t, inverse, got, "lookupSpreadCurrencies should return the cached currencies")
-	})
-
-	for _, tc := range []struct {
-		name     string
-		replies  map[string][]map[string]string
-		exp      spreadCurrencies
-		expErr   error
-		expQuery []string
-	}{
-		{
-			name:     "reads the live spreads on a miss",
-			replies:  map[string][]map[string]string{"state=live": {linearSpreadRow, inverseSpreadRow}},
-			exp:      inverse,
-			expQuery: []string{"state=live"},
-		},
-		{
-			name: "reads the spread's own listing as suspended when it is not live",
-			replies: map[string][]map[string]string{
-				"state=live": {linearSpreadRow},
-				"sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend": {inverseSpreadRow},
-			},
-			exp:      inverse,
-			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend"},
-		},
-		{
-			name: "reads the spread's own listing as expired when it is neither live nor suspended",
-			replies: map[string][]map[string]string{
-				"state=live": {linearSpreadRow},
-				"sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired": {expiredInverseRow},
-			},
-			exp:      inverse,
-			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired"},
-		},
-		{
-			name:     "a spread OKX lists in no state is refused",
-			replies:  map[string][]map[string]string{"state=live": {linearSpreadRow}},
-			expErr:   errSpreadNotListed,
-			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var mu sync.Mutex
-			var queries []string
-			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread listings should be read")
-				mu.Lock()
-				queries = append(queries, r.URL.RawQuery)
-				mu.Unlock()
-				rows := tc.replies[r.URL.RawQuery]
-				if rows == nil {
-					rows = []map[string]string{}
-				}
-				writeOKXData(t, w, rows)
-			}))
-			got, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
-			require.ErrorIs(t, err, tc.expErr, "lookupSpreadCurrencies must return the expected error")
-			assert.Equal(t, tc.exp, got, "lookupSpreadCurrencies should return the spread's currencies")
-			mu.Lock()
-			assert.Equal(t, tc.expQuery, queries, "lookupSpreadCurrencies should read the live spreads, then the spread as suspended and as expired, until one lists it")
-			mu.Unlock()
+			ex := newHistoricCandleRefusalExchange(t, tc.a, tc.pair, tc.path)
+			_, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.a, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			var respErr *ResponseError
+			require.ErrorAs(t, err, &respErr, "GetHistoricCandlesExtended must return OKX's error")
+			assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
 		})
 	}
 
-	t.Run("a miss caches every live spread", func(t *testing.T) {
-		t.Parallel()
-		var requests atomic.Int64
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			requests.Add(1)
-			writeOKXData(t, w, []map[string]string{linearSpreadRow, inverseSpreadRow})
-		}))
-		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
-		require.NoError(t, err, "lookupSpreadCurrencies must not error")
-		got, err := ex.lookupSpreadCurrencies(t.Context(), spreadPair.String())
-		require.NoError(t, err, "lookupSpreadCurrencies must not error for a spread the first listing held")
-		assert.Equal(t, linear, got, "lookupSpreadCurrencies should return the other spread's currencies")
-		assert.Equal(t, int64(1), requests.Load(), "the second lookup should be answered from the cache")
-	})
-
-	t.Run("returns a listing error", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"code":"51001","msg":"Instrument ID, Instrument ID code, or Spread ID doesn't exist.","data":[]}`))
-		}))
-		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
-		var respErr *ResponseError
-		require.ErrorAs(t, err, &respErr, "lookupSpreadCurrencies must return OKX's error")
-		assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
-		assert.ErrorContains(t, err, "reading the listing of spread BTC-USD-SWAP_BTC-USD-261225", "the error should name the spread")
-		assert.NotErrorIs(t, err, errSpreadNotListed, "a failed listing of the live spreads should not be reported as a spread OKX does not list")
-	})
-
-	t.Run("reports a spread OKX does not know as not listed", func(t *testing.T) {
-		t.Parallel()
-		var mu sync.Mutex
-		var queries []string
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			queries = append(queries, r.URL.RawQuery)
-			mu.Unlock()
-			if r.URL.Query().Has("sprdId") {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"code":"51001","msg":"Instrument ID, Instrument ID code, or Spread ID doesn't exist.","data":[]}`))
-				return
+	// answerCandles answers a candle request as OKX does: with the candles opened by now between the request's bounds,
+	// which are not included, the latest first and no more than its limit. Each candle has values, then whether it is complete
+	answerCandles := func(t *testing.T, w http.ResponseWriter, query url.Values, interval time.Duration, values []string) {
+		t.Helper()
+		before, err := strconv.ParseInt(query.Get("before"), 10, 64)
+		assert.NoError(t, err, "the request should have a start")
+		after, err := strconv.ParseInt(query.Get("after"), 10, 64)
+		assert.NoError(t, err, "the request should have an end")
+		limit, err := strconv.Atoi(query.Get("limit"))
+		assert.NoError(t, err, "the request should have a limit")
+		rows := [][]string{}
+		for open := time.UnixMilli(min(after-1, time.Now().UnixMilli())).Truncate(interval); open.UnixMilli() > before && len(rows) < limit; open = open.Add(-interval) {
+			complete := "1"
+			if open.Add(interval).After(time.Now()) {
+				complete = "0"
 			}
-			writeOKXData(t, w, []map[string]string{linearSpreadRow})
+			rows = append(rows, slices.Concat([]string{strconv.FormatInt(open.UnixMilli(), 10)}, values, []string{complete}))
+		}
+		writeOKXData(t, w, rows)
+	}
+
+	for _, tc := range []struct {
+		a        asset.Item
+		pair     currency.Pair
+		path, id string
+		values   []string
+	}{
+		{asset.Spot, mainPair, "/market/history-candles", "instId", []string{"101", "106", "100", "105", "4", "402", "402"}},
+		{asset.Spread, spreadPair, "/market/sprd-history-candles", "sprdId", []string{"101", "106", "100", "105", "4"}},
+	} {
+		// The last three hour candle of each window ends at 03:00, so its 201 one hour candles are two pages of 100 and a
+		// last page which starts at 02:00
+		lastPage := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC)
+		start := lastPage.Add(-200 * time.Hour)
+		for _, page := range []struct {
+			name     string
+			now      time.Time
+			answer   time.Duration
+			requests int64
+			candles  int
+		}{
+			{name: "leaves out a last page which starts after now", now: lastPage.Add(-500 * time.Millisecond), requests: 2, candles: 66},
+			{name: "asks for a last page which starts now", now: lastPage, requests: 3, candles: 67},
+			{name: "asks for a last page which starts while the page before it is answered", now: lastPage.Add(-750 * time.Millisecond), answer: 500 * time.Millisecond, requests: 3, candles: 67},
+		} {
+			t.Run(tc.a.String()+" "+page.name, func(t *testing.T) {
+				t.Parallel()
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					time.Sleep(time.Until(page.now))
+					var requests atomic.Int64
+					ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						requests.Add(1)
+						assert.Equal(t, tc.path, r.URL.Path, "the candles should be requested")
+						assert.Equal(t, tc.pair.String(), r.URL.Query().Get(tc.id), "the candles should be the pair's")
+						assert.Equal(t, "1H", r.URL.Query().Get("bar"), "the candles should be hourly, as OKX has no three hour ones")
+						time.Sleep(page.answer)
+						answerCandles(t, w, r.URL.Query(), time.Hour, tc.values)
+					}))
+					sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, tc.a, tc.pair)
+					result, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.a, kline.ThreeHour, start, page.now)
+					require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+					exp := make([]kline.Candle, page.candles)
+					for i := range exp {
+						exp[i] = kline.Candle{Time: start.Add(time.Duration(3*i) * time.Hour).Local(), Open: 101, High: 106, Low: 100, Close: 105, Volume: 12}
+					}
+					if page.requests == 3 {
+						exp[len(exp)-1].ValidationIssues = kline.PartialCandle
+					}
+					assert.Equal(t, exp, result.Candles, "GetHistoricCandlesExtended should return every candle whose hours have opened")
+					assert.Equal(t, page.requests, requests.Load(), "GetHistoricCandlesExtended should ask for the pages which have started")
+				})
+			})
+		}
+	}
+
+	t.Run("a one year candle is built from pages of daily ones", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		var requests atomic.Int64
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			assert.Equal(t, "/market/history-candles", r.URL.Path, "the candles should be requested")
+			assert.Equal(t, "1Dutc", r.URL.Query().Get("bar"), "the candles should be daily, as OKX has no yearly ones")
+			answerCandles(t, w, r.URL.Query(), kline.OneDay.Duration(), []string{"101", "106", "100", "105", "4", "402", "402"})
 		}))
-		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
-		require.ErrorIs(t, err, errSpreadNotListed, "lookupSpreadCurrencies must report a spread OKX does not know")
-		var respErr *ResponseError
-		require.ErrorAs(t, err, &respErr, "lookupSpreadCurrencies must keep OKX's error")
-		assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
-		mu.Lock()
-		assert.Equal(t, []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend"}, queries, "lookupSpreadCurrencies should stop at OKX's answer for a spread it does not know")
-		mu.Unlock()
+		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, mainPair)
+		result, err := ex.GetHistoricCandlesExtended(t.Context(), mainPair, asset.Spot, kline.OneYear, start, start.AddDate(1, 0, 0))
+		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		assert.Equal(t, []kline.Candle{{Time: start.Local(), Open: 101, High: 106, Low: 100, Close: 105, Volume: 4 * 365}}, result.Candles, "GetHistoricCandlesExtended should return the year's candle")
+		assert.Equal(t, int64(4), requests.Load(), "the year's 365 days should take four pages")
 	})
 }
 
@@ -14542,6 +14704,36 @@ func TestBatchPlacementReplyRows(t *testing.T) {
 			assert.Equal(t, tc.exp, got, "batchPlacementReplyRows should pair each order with its own row alone")
 		})
 	}
+
+	t.Run("reports every order and row left unpaired", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			rows []*OrderActionResponse
+			exp  []string
+		}{
+			{name: "no order's row", rows: []*OrderActionResponse{other, plain}, exp: []string{
+				`no reply row echoes client order ID "clientOne" of order 1`, `no reply row echoes client order ID "clientTwo" of order 2`,
+				`no order takes reply row 1 naming order ID "5005" client order ID "clientX"`, `no order takes reply row 2 naming order ID "3003" client order ID ""`,
+			}},
+			{name: "one order's row twice", rows: []*OrderActionResponse{rowB, rowBThird}, exp: []string{
+				`no reply row echoes client order ID "clientOne" of order 1`, `2 reply rows echo client order ID "clientTwo" of order 2`,
+			}},
+			{name: "one order ID in a row no order takes", rows: []*OrderActionResponse{rowA, otherNamingA}, exp: []string{
+				`no reply row echoes client order ID "clientTwo" of order 2`, `no order takes reply row 2 naming order ID "1001" client order ID "clientX"`,
+				`reply rows give order ID "1001" to client order IDs ["clientOne" "clientX"]`,
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := batchPlacementReplyRows([]PlaceOrderRequest{{ClientOrderID: "clientOne"}, {ClientOrderID: "clientTwo"}}, tc.rows)
+				for _, text := range tc.exp {
+					assert.ErrorContains(t, err, text, "the error should report every order and row left unpaired")
+				}
+				assert.Equal(t, []*OrderActionResponse{nil, nil}, got, "batchPlacementReplyRows should pair no order")
+			})
+		}
+	})
 }
 
 func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
@@ -18394,6 +18586,41 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("reports each error of a reply", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			code string
+			data []map[string]string
+			exp  []string
+		}{
+			{
+				name: "a partial success with fewer rows than orders", code: "2", data: []map[string]string{{"ordId": "1001", "clOrdId": "clientOne", "sCode": "0", "sMsg": ""}},
+				exp: []string{errPartialSuccess.Error(), "1 results for 2 orders"},
+			},
+			{
+				name: "rows without order IDs", code: "0", data: []map[string]string{{"ordId": "", "clOrdId": "clientOne", "sCode": "0", "sMsg": ""}, {"ordId": "", "clOrdId": "clientTwo", "sCode": "0", "sMsg": ""}},
+				exp: []string{"order 1: ", "order 2: "},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				e := newMockWebsocketExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					t.Errorf("unexpected REST request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}, func(string, json.RawMessage) (string, any) { return tc.code, tc.data })
+				_, err := e.WebsocketSubmitOrders(t.Context(), []*order.Submit{
+					{Exchange: e.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, ClientOrderID: "clientOne"},
+					{Exchange: e.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Sell, Type: order.Limit, Amount: 1, Price: 110, ClientOrderID: "clientTwo"},
+				})
+				require.ErrorIs(t, err, common.ErrInvalidResponse, "WebsocketSubmitOrders must refuse the reply")
+				for _, text := range tc.exp {
+					assert.ErrorContains(t, err, text, "WebsocketSubmitOrders should report every error of the reply")
+				}
+			})
+		}
+	})
+
 	t.Run("reports no order an order ID another order's repeated rows name", func(t *testing.T) {
 		t.Parallel()
 		e := newMockWebsocketExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -18746,11 +18973,13 @@ func TestWebsocketCancelAllOrders(t *testing.T) {
 
 	t.Run("skips uncached instruments", func(t *testing.T) {
 		t.Parallel()
-		pending := make([]map[string]string, 0, 26)
+		uncached := []string{"UNCACHED-0", "UNCACHED-1"} // Listed before and after the addressable orders
+		pending := make([]map[string]string, 0, 27)
+		pending = append(pending, map[string]string{"instId": "XRP-USDT", "ordId": uncached[0], "side": "buy", "ordType": orderLimit, "state": "live", "cTime": "1700000000000"})
 		for i := range 25 {
 			pending = append(pending, map[string]string{"instId": mainPair.String(), "ordId": strconv.Itoa(i), "side": "buy", "ordType": orderLimit, "state": "live", "cTime": "1700000000000"})
 		}
-		pending = append(pending, map[string]string{"instId": "XRP-USDT", "ordId": "UNCACHED-1", "side": "buy", "ordType": orderLimit, "state": "live", "cTime": "1700000000000"})
+		pending = append(pending, map[string]string{"instId": "XRP-USDT", "ordId": uncached[1], "side": "buy", "ordType": orderLimit, "state": "live", "cTime": "1700000000000"})
 		var mu sync.Mutex
 		var batches [][]CancelOrderRequest
 		e := newMockWebsocketExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -18779,10 +19008,12 @@ func TestWebsocketCancelAllOrders(t *testing.T) {
 		})
 
 		resp, err := e.WebsocketCancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot})
-		require.ErrorIs(t, err, errMissingInstrumentIDCode, "WebsocketCancelAllOrders must report the order it cannot address")
-		assert.ErrorContains(t, err, "UNCACHED-1", "the error should name the order left open")
+		require.ErrorIs(t, err, errMissingInstrumentIDCode, "WebsocketCancelAllOrders must report the orders it cannot address")
 		assert.Len(t, resp.Status, 25, "every addressable order should be cancelled")
-		assert.NotContains(t, resp.Status, "UNCACHED-1", "the unaddressable order should not be reported cancelled")
+		for _, id := range uncached {
+			assert.ErrorContains(t, err, id, "the error should name each order left open")
+			assert.NotContains(t, resp.Status, id, "an unaddressable order should not be reported cancelled")
+		}
 
 		mu.Lock()
 		defer mu.Unlock()
@@ -18982,6 +19213,29 @@ func TestWebsocketCancelAllOrders(t *testing.T) {
 			"/trade/orders-pending instId=BTC-USDT&instType=SPOT&ordType=ioc%2Coptimal_limit_ioc",
 			"/trade/orders-algo-pending instId=BTC-USDT&instType=SPOT&ordType=trigger",
 		}, listings, "WebsocketCancelAllOrders should list the trigger orders beside the ordinary orders")
+	})
+
+	t.Run("reports a failed cancel beside a failed listing and the algo orders it cannot cancel", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockWebsocketExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path + " " + r.URL.Query().Get("ordType") {
+			case "/trade/orders-pending ":
+				writeOKXData(t, w, []map[string]string{{"instId": mainPair.String(), "ordId": "1001", "ordType": orderLimit, "side": "buy"}})
+			case "/trade/orders-algo-pending " + orderTrigger:
+				writeOKXData(t, w, []map[string]string{{"instId": mainPair.String(), "algoId": "2001", "ordType": orderTrigger, "side": "buy"}})
+			case "/trade/orders-algo-pending " + orderTWAP:
+				_, _ = w.Write([]byte(`{"code":"51000","msg":"Parameter ordType error","data":[]}`))
+			default:
+				writeOKXData(t, w, []map[string]string{})
+			}
+		}, func(string, json.RawMessage) (string, any) {
+			return "1", []map[string]string{{"ordId": "1001", "sCode": "51400", "sMsg": "Cancellation failed as the order does not exist."}}
+		})
+		resp, err := ex.WebsocketCancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: mainPair})
+		require.ErrorIs(t, err, errWebsocketAlgoCancelUnsupported, "WebsocketCancelAllOrders must report the algo order it leaves open")
+		assert.ErrorContains(t, err, "Cancellation failed as the order does not exist.", "the error should report the failed cancel")
+		assert.ErrorContains(t, err, "listing twap algo orders", "the error should name the failed listing")
+		assert.Empty(t, resp.Status, "no order should be reported cancelled")
 	})
 
 	t.Run("leaves orders listed for another instrument type", func(t *testing.T) {
@@ -20341,6 +20595,17 @@ func TestGetAlgoOrderHistoryDetails(t *testing.T) {
 			assert.Equal(t, tc.requests, requests, "getAlgoOrderHistoryDetails should read each order type's history in each state")
 		})
 	}
+
+	t.Run("names each listing which stops advancing", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeOKXData(t, w, stalledPage) }))
+		details, err := ex.getAlgoOrderHistoryDetails(t.Context(), &order.MultiOrderRequest{AssetType: asset.Margin}, []string{orderTrigger})
+		require.ErrorIs(t, err, errListingStalled, "getAlgoOrderHistoryDetails must report the listings which stop advancing")
+		for _, state := range algoOrderHistoryStates {
+			assert.ErrorContains(t, err, "listing trigger algo orders in the "+state+" state", "the error should name each listing which stops advancing")
+		}
+		assert.Equal(t, stalledIDs, detailOrderIDs(details), "getAlgoOrderHistoryDetails should return each order the listings read once")
+	})
 }
 
 func TestContractOrdersLeaveCostUnset(t *testing.T) {

@@ -343,6 +343,23 @@ func TestPlaceMultipleOrders(t *testing.T) {
 		assert.Equal(t, exp, result, "PlaceMultipleOrders should decode every order's result")
 	})
 
+	t.Run("reports each rejected order", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"1","msg":"All operations failed","data":[{"ordId":"","sCode":"51008","sMsg":"Order failed. Insufficient USDT balance in account."},{"ordId":"","sCode":"51000","sMsg":"Parameter sz error"}]}`))
+		}))
+		placed, err := ex.PlaceMultipleOrders(t.Context(), slices.Repeat([]PlaceOrderRequest{{InstrumentID: mainPair.String(), TradeMode: TradeModeCash, Side: order.Buy.Lower(), OrderType: orderLimit, Size: 1, Price: 1}}, 2))
+		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "PlaceMultipleOrders must fail a rejected batch")
+		for _, message := range []string{"Insufficient USDT balance in account", "Parameter sz error"} {
+			assert.ErrorContains(t, err, message, "PlaceMultipleOrders should report each rejected order's status message")
+		}
+		exp := []OrderActionResponse{
+			{StatusCode: 51008, StatusMessage: "Order failed. Insufficient USDT balance in account."},
+			{StatusCode: 51000, StatusMessage: "Parameter sz error"},
+		}
+		assert.Equal(t, exp, placed, "PlaceMultipleOrders should return every row beside the error")
+	})
+
 	t.Run("partial success returns every row beside the error", func(t *testing.T) {
 		t.Parallel()
 		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -478,6 +495,24 @@ func TestCancelMultipleOrders(t *testing.T) {
 		require.NoError(t, err, "CancelMultipleOrders must not error")
 		require.Equal(t, int32(2), requests.Load(), "the batch must be sent again after the venue refused it")
 		assert.Equal(t, map[request.EndpointLimit]float64{cancelMultipleOrdersEPL: 6}, takenTokens(pools), "CancelMultipleOrders should take a token per order on every attempt")
+	})
+
+	t.Run("partial success reports each failed cancel", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"2","msg":"Bulk operation partially succeeded.","data":[{"ordId":"1","sCode":"0","sMsg":""},{"ordId":"2","sCode":"51400","sMsg":"Cancellation failed as the order does not exist."},{"ordId":"3","sCode":"51402","sMsg":"Cancellation failed as the order is already completed."}]}`))
+		}))
+		cancelled, err := ex.CancelMultipleOrders(t.Context(), []CancelOrderRequest{{InstrumentID: mainPair.String(), OrderID: "1"}, {InstrumentID: mainPair.String(), OrderID: "2"}, {InstrumentID: mainPair.String(), OrderID: "3"}})
+		require.ErrorIs(t, err, errPartialSuccess, "CancelMultipleOrders must return the partial success")
+		for _, message := range []string{"the order does not exist", "the order is already completed"} {
+			assert.ErrorContains(t, err, message, "CancelMultipleOrders should report each failed cancel's status message")
+		}
+		exp := []*OrderActionResponse{
+			{OrderID: "1"},
+			{OrderID: "2", StatusCode: 51400, StatusMessage: "Cancellation failed as the order does not exist."},
+			{OrderID: "3", StatusCode: 51402, StatusMessage: "Cancellation failed as the order is already completed."},
+		}
+		assert.Equal(t, exp, cancelled, "CancelMultipleOrders should return every row beside the error")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -999,8 +1034,10 @@ func TestGet7DayOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.Get7DayOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "Get7DayOrderHistory must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/trade/orders-history", url.Values{"instType": {"MARGIN"}, "begin": {"1708587373362"}, "end": {"1708587373362"}}, []map[string]string{{"ordId": "680800019749904384"}})
+		result, err := ex.Get7DayOrderHistory(t.Context(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.NoError(t, err, "Get7DayOrderHistory must accept a window which ends as it starts")
+		assert.Equal(t, []OrderDetailResponse{{OrderID: "680800019749904384"}}, result, "Get7DayOrderHistory should return the orders at that time")
 	})
 
 	t.Run("request query", func(t *testing.T) {
@@ -1101,8 +1138,10 @@ func TestGet3MonthOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.Get3MonthOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "Get3MonthOrderHistory must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/trade/orders-history-archive", url.Values{"instType": {"MARGIN"}, "begin": {"1708587373362"}, "end": {"1708587373362"}}, []map[string]string{{"ordId": "680800019749904385"}})
+		result, err := ex.Get3MonthOrderHistory(t.Context(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.NoError(t, err, "Get3MonthOrderHistory must accept a window which ends as it starts")
+		assert.Equal(t, []OrderDetailResponse{{OrderID: "680800019749904385"}}, result, "Get3MonthOrderHistory should return the orders at that time")
 	})
 
 	t.Run("request query", func(t *testing.T) {
@@ -1185,7 +1224,7 @@ func TestGetOrderHistoryFrom(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument type", arg: &OrderHistoryRequest{InstrumentID: mainPair.String()}, err: errInvalidInstrumentType},
 		{name: "a window which begins after it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: begin}, err: common.ErrStartAfterEnd},
-		{name: "a window which begins as it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: end}, err: common.ErrStartEqualsEnd},
+		{name: "a window still to come", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)}, err: common.ErrStartAfterTimeNow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1201,6 +1240,10 @@ func TestGetOrderHistoryFrom(t *testing.T) {
 		query url.Values
 	}{
 		{name: "instrument type sent upper case", arg: &OrderHistoryRequest{InstrumentType: "spot"}, route: "trade/orders-history", query: url.Values{"instType": {"SPOT"}}},
+		{
+			name: "a window which begins as it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: end}, route: "trade/orders-history",
+			query: url.Values{"instType": {"SPOT"}, "begin": {"1708587373362"}, "end": {"1708587373362"}},
+		},
 		{
 			name: "every parameter",
 			arg: &OrderHistoryRequest{
@@ -1244,8 +1287,10 @@ func TestGetTransactionDetailsLast3Days(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetTransactionDetailsLast3Days(contextGenerate(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetTransactionDetailsLast3Days must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/trade/fills", url.Values{"begin": {"1708587373362"}, "end": {"1708587373362"}}, []map[string]string{{"tradeId": "744876980"}})
+		result, err := ex.GetTransactionDetailsLast3Days(t.Context(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.NoError(t, err, "GetTransactionDetailsLast3Days must accept a window which ends as it starts")
+		assert.Equal(t, []TransactionDetailResponse{{TradeID: "744876980"}}, result, "GetTransactionDetailsLast3Days should return the transactions at that time")
 	})
 
 	t.Run("forwards the order and transaction type filters", func(t *testing.T) {
@@ -1352,8 +1397,10 @@ func TestGetTransactionDetailsLast3Months(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetTransactionDetailsLast3Months(contextGenerate(), &TransactionDetailRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetTransactionDetailsLast3Months must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/trade/fills-history", url.Values{"instType": {"MARGIN"}, "begin": {"1708587373362"}, "end": {"1708587373362"}}, []map[string]string{{"tradeId": "744876981"}})
+		result, err := ex.GetTransactionDetailsLast3Months(t.Context(), &TransactionDetailRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.NoError(t, err, "GetTransactionDetailsLast3Months must accept a window which ends as it starts")
+		assert.Equal(t, []TransactionDetailResponse{{TradeID: "744876981"}}, result, "GetTransactionDetailsLast3Months should return the transactions at that time")
 	})
 
 	for _, tc := range []struct {
@@ -1436,10 +1483,10 @@ func TestGetTransactionDetails(t *testing.T) {
 	t.Parallel()
 	_, err := e.getTransactionDetails(t.Context(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)}, "trade/fills-history", getTransactionDetail3MonthsEPL)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "getTransactionDetails must reject a window that begins after it ends")
-	t.Run("a window which ends as it starts", func(t *testing.T) {
+	t.Run("a window still to come", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.getTransactionDetails(t.Context(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373361), End: time.UnixMilli(1708587373361)}, "trade/fills-history", getTransactionDetail3MonthsEPL)
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "getTransactionDetails must reject a window that begins as it ends")
+		_, err := e.getTransactionDetails(t.Context(), &TransactionDetailRequest{Begin: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)}, "trade/fills-history", getTransactionDetail3MonthsEPL)
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "getTransactionDetails must reject a window still to come")
 	})
 
 	begin, end := time.UnixMilli(1708587373361), time.UnixMilli(1708587373362)
@@ -1463,6 +1510,7 @@ func TestGetTransactionDetails(t *testing.T) {
 		{name: "before", arg: &TransactionDetailRequest{Before: "744876979"}, query: url.Values{"before": {"744876979"}}},
 		{name: "begin", arg: &TransactionDetailRequest{Begin: begin}, query: url.Values{"begin": {"1708587373361"}}},
 		{name: "end", arg: &TransactionDetailRequest{End: end}, query: url.Values{"end": {"1708587373362"}}},
+		{name: "a window which ends as it starts", arg: &TransactionDetailRequest{Begin: begin, End: begin}, query: url.Values{"begin": {"1708587373361"}, "end": {"1708587373361"}}},
 		{name: "limit", arg: &TransactionDetailRequest{Limit: 100}, query: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter",

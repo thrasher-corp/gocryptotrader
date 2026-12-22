@@ -1795,10 +1795,17 @@ func TestGetBuySellTradeHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBuySellTradeHistory must reject a nil request")
 	_, err = e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646188000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBuySellTradeHistory must reject a start after the end")
+	t.Run("a window still to come", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetBuySellTradeHistory must reject a window still to come")
+	})
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646189000000)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBuySellTradeHistory must reject a start equal to the end")
+		ex := newQueryPinExchange(t, "/fiat/buy-sell/history", url.Values{"begin": {"1646189000000"}, "end": {"1646189000000"}}, []map[string]string{{"ordId": "1234"}})
+		result, err := ex.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646189000000)})
+		require.NoError(t, err, "GetBuySellTradeHistory must accept a window which ends as it starts")
+		assert.Equal(t, []BuySellTradeHistoryResponse{{OrderID: "1234"}}, result, "GetBuySellTradeHistory should return the trades at that time")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)

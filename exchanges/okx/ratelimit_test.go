@@ -133,7 +133,7 @@ func TestRateLimit_LimitStatic(t *testing.T) {
 				assert.Equal(t, request.RateLimitNotRequired, limiter, "websocket requests should be left to the connection's own limiter")
 				return
 			}
-			require.NoError(t, rl.InitiateRateLimit(t.Context(), epl), "InitiateRateLimit must not error")
+			require.NoError(t, rl.InitiateRateLimit(chargeContext(t), epl), "InitiateRateLimit must not error")
 		})
 	}
 }
@@ -290,8 +290,8 @@ func takenTokens(pools map[request.EndpointLimit]*rate.Limiter) map[request.Endp
 	return taken
 }
 
-// chargeContext bounds a call charged to counting pools, which refuse at once a
-// token they no longer hold when the context has a deadline
+// chargeContext bounds a call charged to a rate limiter, which refuses at once a
+// token it cannot give before the context's deadline
 func chargeContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

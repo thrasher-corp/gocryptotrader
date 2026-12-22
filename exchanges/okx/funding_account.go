@@ -733,7 +733,7 @@ func (e *Exchange) GetBuySellTradeHistory(ctx context.Context, req *BuySellTrade
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	if err := setTimeWindowParams(params, "begin", req.StartTime, "end", req.EndTime); err != nil {
+	if err := setTimeWindowParams(params, "begin", req.StartTime, "end", req.EndTime, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if req.Limit > 0 {

@@ -709,7 +709,7 @@ type AccountBalanceDetail struct {
 }
 
 // billTypeFundingFee filters account bills down to funding fee entries,
-// bill type 8 per the BillsDetailQueryParameter.BillType mapping
+// bill type 8 per the BillsDetailRequest.BillType mapping
 const billTypeFundingFee = 8
 
 // TradeFeeRateResponse holds trade fee rate information for a given instrument type.

@@ -801,7 +801,7 @@ func (e *Exchange) wsProcessCandles(ctx context.Context, respRaw []byte) error {
 					High:   resp.Data[i].HighestPrice.Float64(),
 					Low:    resp.Data[i].LowestPrice.Float64(),
 					Close:  resp.Data[i].ClosePrice.Float64(),
-					Volume: candleVolume(resp.Data[i].Volume, resp.Data[i].VolumeCurrency, a),
+					Volume: resp.Data[i].Volume.Float64(),
 				}},
 			}); err != nil {
 				return err
@@ -976,7 +976,7 @@ func orderBookChecksum(b *orderbook.Book) uint32 {
 }
 
 // orderBookLevels converts order book levels of price, size, a deprecated or
-// RPI size, and order count
+// non-RPI size, and order count
 func orderBookLevels(levels [][4]types.Number) orderbook.Levels {
 	l := make(orderbook.Levels, len(levels))
 	for i := range levels {
@@ -1597,10 +1597,7 @@ func (e *Exchange) wsProcessSpreadTickers(ctx context.Context, respRaw []byte) e
 	return common.AppendError(err, e.Websocket.DataHandler.Send(ctx, processed))
 }
 
-// wsProcessSpreadCandles relays each candlestick of a spread candlestick push.
-// The volume is in the spread's size currency, which the spread's listing read
-// when its candles were subscribed gives, so the candles of a spread whose
-// listing was not read are not relayed.
+// wsProcessSpreadCandles relays each candlestick of a spread candlestick push
 func (e *Exchange) wsProcessSpreadCandles(ctx context.Context, respRaw []byte) error {
 	var resp WebsocketSpreadCandlesticksPush
 	if err := json.Unmarshal(respRaw, &resp); err != nil {
@@ -1613,25 +1610,20 @@ func (e *Exchange) wsProcessSpreadCandles(ctx context.Context, respRaw []byte) e
 	if err != nil {
 		return err
 	}
-	currencies, ok := e.cachedSpread(resp.Argument.SpreadID.String())
-	if !ok {
-		return fmt.Errorf("%w: %s", errSpreadListingNotRead, resp.Argument.SpreadID)
-	}
 	for i := range resp.Data {
-		candle := kline.Candle{
-			Time:  resp.Data[i].Timestamp.Time(),
-			Open:  resp.Data[i].OpenPrice.Float64(),
-			High:  resp.Data[i].HighestPrice.Float64(),
-			Low:   resp.Data[i].LowestPrice.Float64(),
-			Close: resp.Data[i].ClosePrice.Float64(),
-		}
-		candle.Volume, candle.QuoteVolume = currencies.candleVolume(resp.Data[i].Volume.Float64())
 		if err := e.Websocket.DataHandler.Send(ctx, kline.Item{
 			Pair:     resp.Argument.SpreadID,
 			Asset:    asset.Spread,
 			Exchange: e.Name,
 			Interval: interval,
-			Candles:  []kline.Candle{candle},
+			Candles: []kline.Candle{{
+				Time:   resp.Data[i].Timestamp.Time(),
+				Open:   resp.Data[i].OpenPrice.Float64(),
+				High:   resp.Data[i].HighestPrice.Float64(),
+				Low:    resp.Data[i].LowestPrice.Float64(),
+				Close:  resp.Data[i].ClosePrice.Float64(),
+				Volume: resp.Data[i].Volume.Float64(),
+			}},
 		}); err != nil {
 			return err
 		}

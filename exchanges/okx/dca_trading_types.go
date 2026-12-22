@@ -155,9 +155,8 @@ type AddDCAInvestmentResponse struct {
 	AlgoOrderType     string       `json:"algoOrdType"`
 	Tag               string       `json:"tag"`
 	DiffAmount        types.Number `json:"diffAmount"`
-	// StatusCode is never negative on the wire; it stays int64 to match getStatusError
-	StatusCode    uint64 `json:"sCode,string"`
-	StatusMessage string `json:"sMsg"`
+	StatusCode        uint64       `json:"sCode,string"`
+	StatusMessage     string       `json:"sMsg"`
 }
 
 // AmendDCAReinvestmentRequest holds whether a contract DCA algo order reinvests its profit
@@ -178,7 +177,6 @@ type AmendDCATakeProfitRequest struct {
 type DCASettingResponse struct {
 	AlgoID        string `json:"algoId"`
 	AlgoOrderType string `json:"algoOrdType"`
-	// StatusCode is never negative on the wire; it stays int64 to match getStatusError
 	StatusCode    uint64 `json:"sCode,string"`
 	StatusMessage string `json:"sMsg"`
 }

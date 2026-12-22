@@ -76,6 +76,14 @@ func TestWebsocketAPIPlaceSpreadOrder(t *testing.T) {
 		require.ErrorIs(t, err, errOperationFailed, "PlaceSpreadOrder must report the rejected order")
 		assert.ErrorContains(t, err, "Parameter sz error", "PlaceSpreadOrder should report the row's message")
 	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().PlaceSpreadOrder(t.Context(), &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: "limit", Price: 1, Size: 2})
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "PlaceSpreadOrder must reject a success reply with a null row")
+	})
 }
 
 func TestWebsocketAPIAmendSpreadOrder(t *testing.T) {
@@ -144,6 +152,14 @@ func TestWebsocketAPIAmendSpreadOrder(t *testing.T) {
 		frame := requireOneOperation(t, srv, "sprd-amend-order", "/ws/v5/business")
 		assert.JSONEq(t, `[{"ordId":"2510789768709120","newPx":"0"}]`, string(frame.arguments), "AmendSpreadOrder should send a zero price rather than leave it out")
 	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().AmendSpreadOrder(t.Context(), &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: 2})
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "AmendSpreadOrder must reject a success reply with a null row")
+	})
 }
 
 func TestWebsocketAPICancelSpreadOrder(t *testing.T) {
@@ -187,6 +203,14 @@ func TestWebsocketAPICancelSpreadOrder(t *testing.T) {
 		require.ErrorIs(t, err, errWebsocketOtherAccount, "CancelSpreadOrder must refuse a cancel for another account than the connection logged in as")
 		assert.Empty(t, srv.requests("sprd-cancel-order"), "no cancel should be sent")
 	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().CancelSpreadOrder(t.Context(), "2510789768709120", "")
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "CancelSpreadOrder must reject a success reply with a null row")
+	})
 }
 
 func TestWebsocketAPICancelAllSpreadOrders(t *testing.T) {
@@ -219,4 +243,11 @@ func TestWebsocketAPICancelAllSpreadOrders(t *testing.T) {
 			assert.JSONEq(t, tc.expArgs, string(frame.arguments), "CancelAllSpreadOrders should send the spread given")
 		})
 	}
+
+	t.Run("mock websocket rejection", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("60013", []map[string]bool{})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		assert.ErrorContains(t, ex.WebsocketAPI().CancelAllSpreadOrders(t.Context(), spreadPair.String()), "60013", "CancelAllSpreadOrders should report the rejection's code")
+	})
 }

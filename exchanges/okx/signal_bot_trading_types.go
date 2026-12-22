@@ -182,7 +182,6 @@ type CancelSignalBotSubOrderRequest struct {
 // CancelSignalBotSubOrderResponse holds the result of cancelling a signal bot sub order
 type CancelSignalBotSubOrderResponse struct {
 	SignalOrderID string `json:"signalOrdId"`
-	// StatusCode is never negative on the wire; it stays int64 to match getStatusError
 	StatusCode    uint64 `json:"sCode,string"`
 	StatusMessage string `json:"sMsg"`
 }

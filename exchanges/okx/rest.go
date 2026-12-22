@@ -101,11 +101,6 @@ type Exchange struct {
 	// holds the channel each was loaded from and the recoveries waiting for a
 	// push of their channel
 	orderBookStates orderBookStates
-	// spreads holds the currencies of each spread whose listing was read, by
-	// spread ID, as a spread candle gives its volume in the spread's size
-	// currency
-	spreadsMu sync.RWMutex
-	spreads   map[string]spreadCurrencies
 }
 
 const baseURL = "https://www.okx.com/"

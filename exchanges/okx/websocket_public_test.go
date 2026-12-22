@@ -8,7 +8,6 @@ import (
 	"hash/crc32"
 	"maps"
 	"math"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -520,20 +519,46 @@ func TestWebsocketProcessCandles(t *testing.T) {
 		assert.Equal(t, exp, relayed(ex), "the candlestick should be relayed for the argument's instrument type")
 	})
 
-	t.Run("a derivative candlestick reports its base currency volume", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		require.NoError(t, ex.wsProcessCandles(t.Context(), []byte(`{"arg":{"channel":"candle1H","instType":"SWAP","instId":"BTC-USD-SWAP"},"data":[["1795410000000","61126.5","61717.8","60989","61563.7","172262.8","280.4185","17226280","1"]]}`)), "wsProcessCandles must not error")
-		exp := []any{kline.Item{
-			Pair:     btcUSDSwapPair,
-			Asset:    asset.PerpetualSwap,
-			Exchange: ex.Name,
-			Interval: kline.OneHour,
-			Candles:  []kline.Candle{{Time: time.UnixMilli(1795410000000), Open: 61126.5, High: 61717.8, Low: 60989, Close: 61563.7, Volume: 280.4185}},
-		}}
-		assert.Equal(t, exp, relayed(ex), "the candlestick should report volCcy, the base currency volume, rather than its contract count")
-	})
+	for _, tc := range []struct {
+		a       asset.Item
+		pair    currency.Pair
+		push    string
+		candles []kline.Candle
+	}{
+		{
+			a:       asset.PerpetualSwap,
+			pair:    btcUSDSwapPair,
+			push:    `{"arg":{"channel":"candle1H","instType":"SWAP","instId":"BTC-USD-SWAP"},"data":[["1795410000000","61126.5","61717.8","60989","61563.7","172262.8","280.4185","17226280","1"]]}`,
+			candles: []kline.Candle{{Time: time.UnixMilli(1795410000000), Open: 61126.5, High: 61717.8, Low: 60989, Close: 61563.7, Volume: 172262.8}},
+		},
+		{
+			a:       asset.Futures,
+			pair:    currency.NewPairWithDelimiter("BTC", "USD_UM-261225", currency.DashDelimiter),
+			push:    `{"arg":{"channel":"candle1H","instType":"FUTURES","instId":"BTC-USD_UM-261225"},"data":[["1797789600000","46720","46960","46720","46864","0.64","0","299.5049","1"]]}`,
+			candles: []kline.Candle{{Time: time.UnixMilli(1797789600000), Open: 46720, High: 46960, Low: 46720, Close: 46864, Volume: 0.64}},
+		},
+		{
+			a:    asset.Options,
+			pair: currency.NewPairWithDelimiter("BTC", "USD-261225-50000-C", currency.DashDelimiter),
+			push: `{"arg":{"channel":"candle1H","instType":"OPTION","instId":"BTC-USD-261225-50000-C"},"data":[["1797930000000","0.0012","0.0013","0.0012","0.0012","2650","26.5","0.03348","1"],["1797933600000","0.0013","0.0013","0.0013","0.0013","646","6.46","0.008398","1"]]}`,
+			candles: []kline.Candle{
+				{Time: time.UnixMilli(1797930000000), Open: 0.0012, High: 0.0013, Low: 0.0012, Close: 0.0012, Volume: 2650},
+				{Time: time.UnixMilli(1797933600000), Open: 0.0013, High: 0.0013, Low: 0.0013, Close: 0.0013, Volume: 646},
+			},
+		},
+	} {
+		t.Run(tc.a.String()+" candlestick reports its contract count", func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.wsProcessCandles(t.Context(), []byte(tc.push)), "wsProcessCandles must not error")
+			exp := make([]any, len(tc.candles))
+			for i := range tc.candles {
+				exp[i] = kline.Item{Exchange: ex.Name, Pair: tc.pair, Asset: tc.a, Interval: kline.OneHour, Candles: tc.candles[i : i+1]}
+			}
+			assert.Equal(t, exp, relayed(ex), "each candlestick should report vol, its contract count, as volCcy can be zero for a future which traded")
+		})
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -581,6 +606,7 @@ func TestRelayTrades(t *testing.T) {
 		{name: "trade feed", feed: true, trades: trades, expRelayed: []any{trades[0]}, expBuffered: []bool{false}},
 		{name: "neither feed nor saving", trades: trades, expBuffered: []bool{false}},
 		{name: "saving", save: true, trades: unsaveable, expErrContains: []string{"received invalid trade data"}, expBuffered: []bool{false}},
+		{name: "a full relay without saving", feed: true, fullRelay: true, trades: trades, expRelayed: []any{struct{}{}}, expErrContains: []string{"channel buffer is full"}, expBuffered: []bool{false}},
 		{name: "trade feed and saving relay the trades as received", feed: true, save: true, trades: unnormalised, expRelayed: []any{unnormalised[0]}, expBuffered: []bool{true}},
 		{
 			name: "a relay filling during the trades still saves them all", feed: true, save: true, relayRoom: 1,
@@ -3841,6 +3867,25 @@ func TestTakeEquivalentOrderbooks(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("returns the relay failure of each book taken", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		pair := currency.NewPairWithDelimiter("TAKE", "USDT", currency.DashDelimiter)
+		// The margin book the spot book takes has no update ID, so it is taken back from the spot book
+		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+			Exchange: ex.Name, Pair: pair, Asset: asset.Margin, LastUpdated: pushed, Bids: orderbook.Levels{{Price: 1, Amount: 3}}, Asks: orderbook.Levels{{Price: 2, Amount: 4}},
+		}), "LoadSnapshot must not error")
+		ex.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{pair.String(): {asset.Margin: {channel: channelOrderBooks, push: 1, updated: pushed}}}
+		for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
+		}
+		err := ex.takeEquivalentOrderbooks(t.Context(), channelOrderBooks, pair, []asset.Item{asset.Spot, asset.Margin})
+		require.ErrorContains(t, err, "channel buffer is full", "takeEquivalentOrderbooks must return a taken book's relay failure")
+		assert.Equal(t, 2, strings.Count(err.Error(), "channel buffer is full"), "takeEquivalentOrderbooks should return each taken book's relay failure")
+	})
 }
 
 func TestMissOrderBooks(t *testing.T) {
@@ -5306,6 +5351,7 @@ func TestWebsocketProcessSpreadOrderBooks(t *testing.T) {
 		{"unknown action", `{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"partial","data":[]}`, orderbook.ErrInvalidAction},
 		{"action on a snapshot channel", `{"arg":{"channel":"sprd-books5","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"update","data":[]}`, orderbook.ErrInvalidAction},
 		{"no spread", `{"arg":{"channel":"sprd-books5"},"data":[]}`, currency.ErrCurrencyPairsEmpty},
+		{"a snapshot without a time", `{"arg":{"channel":"sprd-books5","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[{"asks":[["0.5","2","1"]],"bids":[["-1.5","3","2"]]}]}`, orderbook.ErrLastUpdatedNotSet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5733,10 +5779,12 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		for _, tc := range []struct {
 			name        string
 			next        *orderBookPush
+			dropped     bool
 			expRecovery bool
 		}{
 			{name: "when the push applies", next: &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 2}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 11}},
 			{name: "when the push leaves a gap", next: &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 3}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 12, sequenceID: 13}, expRecovery: true},
+			{name: "when the push leaves a gap no subscription can recover", next: &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 3}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 12, sequenceID: 13}, dropped: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -5757,7 +5805,18 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 				for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
 					require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
 				}
-				require.ErrorContains(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, tc.next, false), "channel buffer is full", "the margin book's relay failure must be reported")
+				if tc.dropped {
+					for _, s := range conn.Subscriptions().List() {
+						require.NoError(t, conn.Subscriptions().Remove(s), "the connection must drop the subscription")
+					}
+				}
+				err := ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, tc.next, false)
+				require.ErrorContains(t, err, "channel buffer is full", "the margin book's relay failure must be reported")
+				if tc.dropped {
+					assert.ErrorIs(t, err, errInvalidOrderbookSequence, "the gap should be reported beside it")
+					assert.ErrorIs(t, err, subscription.ErrNotFound, "the missing subscription to recover the books from should be reported beside it")
+					return
+				}
 				if tc.expRecovery {
 					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the gap should resubscribe the channel")
 					return
@@ -6298,6 +6357,36 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		assert.Empty(t, conn.Requests(), "the book should not be renewed")
 	})
 
+	t.Run("a snapshot which cannot replace another channel's reports that no subscription can recover the book", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		spot := []asset.Item{asset.Spot}
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), nil, channelOrderBooks, mainPair, spot, push, true), "the books snapshot must load")
+		untimed := &orderBookPush{asks: push.asks, bids: push.bids, sequenceID: 10}
+		err := ex.applyOrderBookPush(t.Context(), nil, channelOrderBooksRPI, mainPair, spot, untimed, true)
+		require.ErrorIs(t, err, orderbook.ErrLastUpdatedNotSet, "the books-rpi snapshot which cannot load must be reported")
+		assert.ErrorIs(t, err, subscription.ErrNotFound, "the missing subscription to recover the book from should be reported")
+	})
+
+	t.Run("a snapshot which cannot load is reported beside the failed relay of the book it gave an asset without one", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		ex.ValidateOrderbook = true
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), nil, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, true), "the spot snapshot must load")
+		for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
+		}
+		// The snapshot is older than the spot book, which the margin book takes, so only the futures book checks its levels
+		unpriced := &orderBookPush{asks: push.asks, bids: orderbook.Levels{{Price: 0, Amount: 1}}, updated: push.updated.Add(-time.Second), sequenceID: 9}
+		err := ex.applyOrderBookPush(t.Context(), nil, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin, asset.Futures}, unpriced, true)
+		require.ErrorIs(t, err, orderbook.ErrPriceZero, "the snapshot which cannot load must be reported")
+		assert.ErrorContains(t, err, "channel buffer is full", "the margin book's relay failure should be reported beside it")
+	})
+
 	t.Run("an update from another channel which cannot recover its book reports the handover", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -6573,6 +6662,7 @@ func TestWebsocketProcessSnapshotOrderBook(t *testing.T) {
 		dispatchErr, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channelOrderBooks, push, pair, []asset.Item{asset.Spot, asset.Margin})
 		require.NoError(t, err, "wsProcessSnapshotOrderBook must not report books which loaded as unloaded")
 		require.ErrorContains(t, dispatchErr, "channel buffer is full", "wsProcessSnapshotOrderBook must report the relay failure")
+		assert.Equal(t, 2, strings.Count(dispatchErr.Error(), "channel buffer is full"), "wsProcessSnapshotOrderBook should report each book's relay failure")
 		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 			assert.Equalf(t, exp, bookTop(t, tracked, pair, a, 1), "the %s snapshot should load despite the relay failure", a)
 		}
@@ -7162,6 +7252,7 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		}, pair, assets)
 		require.NoError(t, err, "a dispatch failure must not fail the update")
 		require.ErrorContains(t, dispatchErr, "channel buffer is full", "wsProcessUpdateOrderBook must return the dispatch failure")
+		assert.Equal(t, 2, strings.Count(dispatchErr.Error(), "channel buffer is full"), "wsProcessUpdateOrderBook should return each book's dispatch failure")
 		for _, a := range assets {
 			book, bookErr := tracked.Websocket.Orderbook.GetOrderbook(pair, a)
 			require.NoErrorf(t, bookErr, "The %s orderbook must remain valid after a dispatch failure", a)
@@ -7169,6 +7260,94 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		}
 		assert.Equal(t, map[string]map[asset.Item]orderBookRecord{pair.String(): {asset.Spot: {channel: channelOrderBooks, push: 2, updated: pushTime, unrelayed: true}, asset.Margin: {channel: channelOrderBooks, push: 2, updated: pushTime, unrelayed: true}}}, tracked.orderBookStates.records, "each book the update applied to should be recorded as unrelayed")
 		assert.Equal(t, map[string]orderBookChain{pair.String(): {pushed: time.UnixMilli(1659792392640), next: map[int64]int64{10: 11}, previous: map[int64]int64{11: 10}}}, tracked.orderBookStates.chains, "an update which applies beside a dispatch failure should be recorded at its push time")
+	})
+
+	t.Run("a failed relay of the book taken is returned beside the update's own error", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			other      asset.Item
+			loadedFrom string // the channel which loaded the other asset's book, empty when it has none
+			invalid    bool
+			expErr     error
+		}{
+			{name: "an asset which cannot have a book", other: asset.Empty, expErr: asset.ErrInvalidAsset},
+			{name: "an invalid book", other: asset.Futures, loadedFrom: channelOrderBooks, invalid: true, expErr: orderbook.ErrOrderbookInvalid},
+			{name: "a book loaded from another channel", other: asset.Futures, loadedFrom: channelOrderBooks5, expErr: errOrderbookSourceChanged},
+			{name: "a book awaiting its snapshot", other: asset.Futures, expErr: errOrderbookSnapshotPending},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tracked := new(Exchange)
+				require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
+				tracked.Name = t.Name()
+				pair := currency.NewPairWithDelimiter("TAKEN", "USDT", "-")
+				books := map[asset.Item]string{asset.Margin: channelOrderBooks}
+				if tc.loadedFrom != "" {
+					books[tc.other] = tc.loadedFrom
+				}
+				for a, channel := range books {
+					require.NoErrorf(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+						Exchange:     tracked.Name,
+						Pair:         pair,
+						Asset:        a,
+						LastUpdateID: 20,
+						LastUpdated:  snapshotTime,
+						Bids:         orderbook.Levels{{Price: 100.5, Amount: 1.25}},
+						Asks:         orderbook.Levels{{Price: 100.6, Amount: 0.75}},
+					}), "LoadSnapshot must not error for %s", a)
+					tracked.orderBookStates.loadBooks(pair.String(), channel, snapshotTime, []asset.Item{a}, nil)
+				}
+				if tc.invalid {
+					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, tc.other), "InvalidateOrderbook must not error")
+				}
+				for len(tracked.Websocket.DataHandler.C) < cap(tracked.Websocket.DataHandler.C) {
+					require.NoError(t, tracked.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
+				}
+				dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 20, sequenceID: 21}, pair, []asset.Item{asset.Spot, tc.other})
+				require.ErrorIs(t, err, tc.expErr, "wsProcessUpdateOrderBook must return the update's own error")
+				assert.ErrorContains(t, dispatchErr, "channel buffer is full", "wsProcessUpdateOrderBook should return the failure relaying the margin book the spot book took")
+			})
+		}
+	})
+
+	t.Run("a failure to load the book taken is returned when no book can take the update", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			invalid bool // the spot book is held, though invalid, rather than missing
+			expErr  error
+		}{
+			{name: "a missing book", expErr: orderbook.ErrDepthNotFound},
+			{name: "an invalid book", invalid: true, expErr: errOrderbookSnapshotPending},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tracked := new(Exchange)
+				require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
+				tracked.Name = t.Name()
+				pair := currency.NewPairWithDelimiter("REFUSED", "USDT", "-")
+				books := []*orderbook.Book{
+					// The margin book keeps its first snapshot's validation, which refuses a copy of the zero-priced bid its second loads unchecked
+					{Asset: asset.Margin, Bids: orderbook.Levels{{Price: 100.5, Amount: 1.25}}, ValidateOrderbook: true},
+					{Asset: asset.Margin, Bids: orderbook.Levels{{Price: 0, Amount: 1.25}}},
+				}
+				if tc.invalid {
+					books = append(books, &orderbook.Book{Asset: asset.Spot, Bids: orderbook.Levels{{Price: 100.5, Amount: 1.25}}})
+				}
+				for _, b := range books {
+					b.Exchange, b.Pair, b.LastUpdateID, b.LastUpdated = tracked.Name, pair, 20, snapshotTime
+					require.NoErrorf(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), b), "LoadSnapshot must not error for %s", b.Asset)
+				}
+				if tc.invalid {
+					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
+				}
+				tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, snapshotTime, []asset.Item{asset.Margin}, nil)
+				dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 20, sequenceID: 21}, pair, []asset.Item{asset.Spot})
+				require.ErrorIs(t, err, tc.expErr, "wsProcessUpdateOrderBook must return that no book takes the update")
+				assert.ErrorIs(t, dispatchErr, orderbook.ErrPriceZero, "wsProcessUpdateOrderBook should return the failure to load the margin book's copy")
+			})
+		}
 	})
 
 	t.Run("a book loaded from another channel's snapshot, or none recorded, takes its equivalent's or invalidates the books", func(t *testing.T) {
@@ -7981,7 +8160,9 @@ func TestRefreshRelayedOrderbooks(t *testing.T) {
 		for _, pair := range pairs {
 			subs = append(subs, &subscription.Subscription{Asset: asset.Margin, Pairs: currency.Pairs{pair}, Channel: channelOrderBooks5, QualifiedChannel: orderBookArgument(channelOrderBooks5, pair)})
 		}
-		require.ErrorContains(t, ex.refreshRelayedOrderbooks(t.Context(), subs, nil), "channel buffer is full", "refreshRelayedOrderbooks must return the error relaying a copy")
+		err := ex.refreshRelayedOrderbooks(t.Context(), subs, nil)
+		require.ErrorContains(t, err, "channel buffer is full", "refreshRelayedOrderbooks must return the error relaying a copy")
+		assert.Equal(t, 2, strings.Count(err.Error(), "channel buffer is full"), "refreshRelayedOrderbooks should return the error relaying each copy")
 		for _, pair := range pairs {
 			assert.Equalf(t, exp, bookTop(t, ex, pair, asset.Margin, 1), "the margin book of %s should hold the copy its relay failed to publish", pair)
 		}
@@ -8130,6 +8311,16 @@ func TestWebsocketProcessSpreadTickers(t *testing.T) {
 		assert.Empty(t, ex.Websocket.DataHandler.C, "a ticker which fails processing should not be relayed")
 	})
 
+	t.Run("relays a ticker which processes beside one which fails", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		require.ErrorContains(t, ex.wsProcessSpreadTickers(t.Context(), []byte(`{"arg":{"channel":"sprd-tickers"},"data":[{"sprdId":"","last":"1"},{"sprdId":"BTC-USDT_BTC-USDT-SWAP","last":"4","ts":"1715247061026"}]}`)), "ticker currency pair not set", "a ticker without a spread must be reported")
+		exp := []any{[]ticker.Price{{Last: 4, Pair: spreadPair, ExchangeName: ex.Name, AssetType: asset.Spread, LastUpdated: time.UnixMilli(1715247061026)}}}
+		assert.Equal(t, exp, relayed(ex), "the other ticker should be relayed")
+	})
+
 	t.Run("malformed push returns an error", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -8174,7 +8365,6 @@ func TestWebsocketProcessSpreadCandles(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT}})
 	handleFixture(t, ex, "sprd-candle1m")
 	exp := []any{kline.Item{
 		Exchange: ex.Name,
@@ -8188,58 +8378,40 @@ func TestWebsocketProcessSpreadCandles(t *testing.T) {
 	require.ErrorIs(t, ex.wsProcessSpreadCandles(t.Context(), []byte(`{"arg":{"channel":"sprd-candle1m","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[]}`)), kline.ErrNoTimeSeriesDataToConvert, "an empty push must error")
 	require.ErrorIs(t, ex.wsProcessSpreadCandles(t.Context(), []byte(`{"arg":{"channel":"sprd-candle1Y","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[["1795405200000","1","1","1","1","1","0"]]}`)), kline.ErrInvalidInterval, "an undocumented interval must error")
 
-	inversePush := []byte(`{"arg":{"channel":"sprd-candle1m","sprdId":"BTC-USD-SWAP_BTC-USD-261225"},"data":[["1795405200000","10","12","9","11","220040","0"]]}`)
-	inverseItem := kline.Item{
-		Exchange: ex.Name,
-		Pair:     inverseSpreadPair,
-		Asset:    asset.Spread,
-		Interval: kline.OneMin,
-		Candles:  []kline.Candle{{Time: time.UnixMilli(1795405200000), Open: 10, High: 12, Low: 9, Close: 11, QuoteVolume: 220040}},
-	}
-
-	t.Run("gives the volume in the spread's size currency", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name string
-			push []byte
-			exp  kline.Item
-		}{
-			{
-				name: "linear spread",
-				push: []byte(`{"arg":{"channel":"sprd-candle1m","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[["1795405200000","-30.5","-30","-31","-30","1.25","0"]]}`),
-				exp: kline.Item{
-					Exchange: ex.Name,
-					Pair:     spreadPair,
-					Asset:    asset.Spread,
-					Interval: kline.OneMin,
-					Candles:  []kline.Candle{{Time: time.UnixMilli(1795405200000), Open: -30.5, High: -30, Low: -31, Close: -30, Volume: 1.25}},
-				},
+	for _, tc := range []struct {
+		name    string
+		push    string
+		pair    currency.Pair
+		candles []kline.Candle
+	}{
+		{
+			name:    "a linear spread's volume is in its base currency",
+			push:    `{"arg":{"channel":"sprd-candle1m","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[["1795405200000","-30.5","-30","-31","-30","1.25","0"]]}`,
+			pair:    spreadPair,
+			candles: []kline.Candle{{Time: time.UnixMilli(1795405200000), Open: -30.5, High: -30, Low: -31, Close: -30, Volume: 1.25}},
+		},
+		{
+			name: "an inverse spread's volume is in USD, for each candle of the push",
+			push: `{"arg":{"channel":"sprd-candle1m","sprdId":"BTC-USD-SWAP_BTC-USD-261225"},"data":[["1795405200000","10","12","9","11","220040","1"],["1795405260000","11","11","10","10","5000","0"]]}`,
+			pair: inverseSpreadPair,
+			candles: []kline.Candle{
+				{Time: time.UnixMilli(1795405200000), Open: 10, High: 12, Low: 9, Close: 11, Volume: 220040},
+				{Time: time.UnixMilli(1795405260000), Open: 11, High: 11, Low: 10, Close: 10, Volume: 5000},
 			},
-			{name: "inverse spread", push: inversePush, exp: inverseItem},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.cacheSpreads([]SpreadInstrumentResponse{
-					{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT},
-					{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.USD, QuoteCurrency: currency.USD},
-				})
-				require.NoError(t, ex.wsProcessSpreadCandles(t.Context(), tc.push), "wsProcessSpreadCandles must not error")
-				assert.Equal(t, []any{tc.exp}, relayed(ex), "the candle should be relayed with its volume in the spread's size currency")
-			})
-		}
-	})
-
-	t.Run("relays no candle of a spread whose listing was not read", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			t.Errorf("unexpected request for %s", r.URL)
-			http.NotFound(w, r)
-		}))
-		assert.ErrorIs(t, ex.wsProcessSpreadCandles(t.Context(), inversePush), errSpreadListingNotRead, "wsProcessSpreadCandles should report a spread whose listing was not read")
-		assert.Empty(t, relayed(ex), "no candle should be relayed")
-	})
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.wsProcessSpreadCandles(t.Context(), []byte(tc.push)), "wsProcessSpreadCandles must not error")
+			var exp []any
+			for i := range tc.candles {
+				exp = append(exp, kline.Item{Exchange: ex.Name, Pair: tc.pair, Asset: asset.Spread, Interval: kline.OneMin, Candles: tc.candles[i : i+1]})
+			}
+			assert.Equal(t, exp, relayed(ex), "each candle should be relayed with its volume in the spread's size currency")
+		})
+	}
 
 	t.Run("malformed push returns an error", func(t *testing.T) {
 		t.Parallel()

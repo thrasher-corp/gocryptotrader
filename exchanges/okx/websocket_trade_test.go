@@ -165,6 +165,14 @@ func TestWebsocketAPIPlaceOrder(t *testing.T) {
 		require.ErrorIs(t, err, errAttachedOrderUnsupported, "PlaceOrder must refuse an attachment OKX's websocket order operation does not take")
 		assert.Empty(t, srv.requests("order"), "no order should be sent")
 	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().PlaceOrder(t.Context(), &PlaceOrderRequest{InstrumentIDCode: 12345, TradeMode: TradeModeCash, Side: "buy", OrderType: orderLimit, Size: 1, Price: 100})
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "PlaceOrder must reject a success reply with a null row")
+	})
 }
 
 func TestWebsocketAPIPlaceMultipleOrders(t *testing.T) {
@@ -370,6 +378,23 @@ func TestWebsocketAPICancelSingleOrder(t *testing.T) {
 		require.NoError(t, err, "CancelSingleOrder must cancel an order its instrument ID code alone names")
 		frame := requireOneOperation(t, srv, "cancel-order", "/ws/v5/private")
 		assert.JSONEq(t, `[{"instIdCode":12345,"ordId":"2510789768709120"}]`, string(frame.arguments), "CancelSingleOrder should send the cancellation with its instrument ID code alone")
+	})
+
+	t.Run("mock websocket rejection", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("1", []map[string]string{{"clOrdId": "", "ordId": "2510789768709120", "ts": "1695190491421", "sCode": "51400", "sMsg": "Cancellation failed as the order does not exist."}})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().CancelSingleOrder(t.Context(), &CancelOrderRequest{InstrumentIDCode: 12345, OrderID: "2510789768709120"})
+		require.ErrorIs(t, err, errOperationFailed, "CancelSingleOrder must report the rejected cancellation")
+		assert.ErrorContains(t, err, "Cancellation failed as the order does not exist.", "CancelSingleOrder should report the row's message")
+	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().CancelSingleOrder(t.Context(), &CancelOrderRequest{InstrumentIDCode: 12345, OrderID: "2510789768709120"})
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "CancelSingleOrder must reject a success reply with a null row")
 	})
 }
 
@@ -589,6 +614,23 @@ func TestWebsocketAPIAmendOrder(t *testing.T) {
 		require.ErrorIs(t, err, errConflictingAmendPrices, "AmendOrder must refuse an option repriced both in USD and as implied volatility")
 		assert.Empty(t, srv.requests("amend-order"), "no amendment should be sent")
 	})
+
+	t.Run("mock websocket rejection", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("1", []map[string]string{{"clOrdId": "", "ordId": "2510789768709120", "ts": "1695190491421", "reqId": "", "sCode": "51503", "sMsg": "order not exist", "subCode": ""}})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().AmendOrder(t.Context(), &AmendOrderRequest{InstrumentIDCode: 12345, OrderID: "2510789768709120", NewPrice: 21000})
+		require.ErrorIs(t, err, errOperationFailed, "AmendOrder must report the rejected amendment")
+		assert.ErrorContains(t, err, "order not exist", "AmendOrder should report the row's message")
+	})
+
+	t.Run("returns the error of a success reply with a null row", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("0", []any{nil})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		_, err := ex.WebsocketAPI().AmendOrder(t.Context(), &AmendOrderRequest{InstrumentIDCode: 12345, OrderID: "2510789768709120", NewPrice: 21000})
+		require.ErrorIs(t, err, common.ErrInvalidResponse, "AmendOrder must reject a success reply with a null row")
+	})
 }
 
 func TestWebsocketAPIAmendMultipleOrders(t *testing.T) {
@@ -798,4 +840,12 @@ func TestWebsocketAPICancelAllMMPOrders(t *testing.T) {
 			assert.JSONEq(t, `[{"instType":"OPTION","instFamily":"BTC-USD","lockInterval":"5000"}]`, string(frame.arguments), "CancelAllMMPOrders should send the instrument family and lock interval")
 		})
 	}
+
+	t.Run("mock websocket rejection", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reply: websocketOperationReply("60013", []map[string]bool{})}
+		ex := newWebsocketTestExchange(t, srv, true, nil)
+		err := ex.WebsocketAPI().CancelAllMMPOrders(t.Context(), &MassCancelOrderRequest{InstrumentType: instTypeOption, InstrumentFamily: "BTC-USD"})
+		assert.ErrorContains(t, err, "60013", "CancelAllMMPOrders should report the rejection's code")
+	})
 }

@@ -244,6 +244,17 @@ func TestCancelSpreadOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("rejected cancel reports its row", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"1","msg":"All operations failed","data":[{"ordId":"2510789768709120","clOrdId":"","sCode":"51400","sMsg":"Cancellation failed as the order does not exist."}]}`))
+		}))
+		_, err := ex.CancelSpreadOrder(t.Context(), &CancelSpreadOrderRequest{OrderID: "2510789768709120"})
+		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "CancelSpreadOrder must fail a rejected cancel")
+		assert.ErrorContains(t, err, "51400", "CancelSpreadOrder should report the rejected row's status code")
+		assert.ErrorContains(t, err, "Cancellation failed as the order does not exist.", "CancelSpreadOrder should report the rejected row's status message")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSpreadOrder(contextGenerate(), &CancelSpreadOrderRequest{OrderID: "12345"})
 	require.NoError(t, err, "CancelSpreadOrder must not error")
@@ -371,6 +382,17 @@ func TestAmendSpreadOrder(t *testing.T) {
 				assert.ErrorIs(t, err, tc.err, "AmendSpreadOrder should refuse a non-finite number")
 			})
 		}
+	})
+
+	t.Run("rejected amend reports its row", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"1","msg":"All operations failed","data":[{"ordId":"2510789768709120","clOrdId":"","sCode":"51503","sMsg":"Order modification failed as the order does not exist."}]}`))
+		}))
+		_, err := ex.AmendSpreadOrder(t.Context(), &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: 2})
+		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "AmendSpreadOrder must fail a rejected amend")
+		assert.ErrorContains(t, err, "51503", "AmendSpreadOrder should report the rejected row's status code")
+		assert.ErrorContains(t, err, "Order modification failed as the order does not exist.", "AmendSpreadOrder should report the rejected row's status message")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -623,7 +645,6 @@ func TestGetCompletedSpreadOrdersLast21Days(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetCompletedSpreadOrdersRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
-		{name: "begin equal to end", arg: &GetCompletedSpreadOrdersRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -631,6 +652,13 @@ func TestGetCompletedSpreadOrdersLast21Days(t *testing.T) {
 			require.ErrorIs(t, err, tc.err, "GetCompletedSpreadOrdersLast21Days must reject the request")
 		})
 	}
+	t.Run("begin equal to end", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/orders-history", url.Values{"begin": {"1795300000000"}, "end": {"1795300000000"}}, []map[string]string{{"ordId": "312269865356374016"}})
+		result, err := ex.GetCompletedSpreadOrdersLast21Days(t.Context(), &GetCompletedSpreadOrdersRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)})
+		require.NoError(t, err, "GetCompletedSpreadOrdersLast21Days must accept a window which ends as it starts")
+		assert.Equal(t, []SpreadOrderDetailResponse{{OrderID: "312269865356374016"}}, result, "GetCompletedSpreadOrdersLast21Days should return the orders at that time")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCompletedSpreadOrdersLast21Days(contextGenerate(), &GetCompletedSpreadOrdersRequest{
@@ -680,7 +708,6 @@ func TestGetCompletedSpreadOrdersLast3Months(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetCompletedSpreadOrdersArchiveRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
-		{name: "begin equal to end", arg: &GetCompletedSpreadOrdersArchiveRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -688,6 +715,13 @@ func TestGetCompletedSpreadOrdersLast3Months(t *testing.T) {
 			require.ErrorIs(t, err, tc.err, "GetCompletedSpreadOrdersLast3Months must reject the request")
 		})
 	}
+	t.Run("begin equal to end", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/orders-history-archive", url.Values{"begin": {"1795300000000"}, "end": {"1795300000000"}}, []map[string]string{{"ordId": "312269865356374016"}})
+		result, err := ex.GetCompletedSpreadOrdersLast3Months(t.Context(), &GetCompletedSpreadOrdersArchiveRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)})
+		require.NoError(t, err, "GetCompletedSpreadOrdersLast3Months must accept a window which ends as it starts")
+		assert.Equal(t, []SpreadOrderDetailResponse{{OrderID: "312269865356374016"}}, result, "GetCompletedSpreadOrdersLast3Months should return the orders at that time")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCompletedSpreadOrdersLast3Months(contextGenerate(), &GetCompletedSpreadOrdersArchiveRequest{
@@ -742,6 +776,7 @@ func TestSpreadOrderHistoryParams(t *testing.T) {
 		err                                        error
 	}{
 		{name: "begin after end", beginTime: end, endTime: begin, err: common.ErrStartAfterEnd},
+		{name: "begin still to come", beginTime: time.Now().Add(time.Hour), endTime: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
 		{name: "no filter", exp: url.Values{}},
 		{name: "spread ID", spreadID: spreadPair.String(), exp: url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}}},
 		{name: "order type", orderType: orderLimit, exp: url.Values{"ordType": {"limit"}}},
@@ -750,7 +785,7 @@ func TestSpreadOrderHistoryParams(t *testing.T) {
 		{name: "end ID", endID: "2510789768709121", exp: url.Values{"endId": {"2510789768709121"}}},
 		{name: "begin time", beginTime: begin, exp: url.Values{"begin": {"1795228800000"}}},
 		{name: "end time", endTime: end, exp: url.Values{"end": {"1795232100000"}}},
-		{name: "equal begin and end", beginTime: begin, endTime: begin, err: common.ErrStartEqualsEnd},
+		{name: "equal begin and end", beginTime: begin, endTime: begin, exp: url.Values{"begin": {"1795228800000"}, "end": {"1795228800000"}}},
 		{name: "limit", limit: 100, exp: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter", spreadID: spreadPair.String(), orderType: orderLimit, state: "canceled", beginID: "2510789768709120", endID: "2510789768709121", beginTime: begin, endTime: end, limit: 100,
@@ -778,7 +813,7 @@ func TestGetSpreadTradesOfLast7Days(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetSpreadTradesRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
-		{name: "begin equal to end", arg: &GetSpreadTradesRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
+		{name: "begin still to come", arg: &GetSpreadTradesRequest{BeginTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)}, err: common.ErrStartAfterTimeNow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -786,6 +821,13 @@ func TestGetSpreadTradesOfLast7Days(t *testing.T) {
 			require.ErrorIs(t, err, tc.err, "GetSpreadTradesOfLast7Days must reject the request")
 		})
 	}
+	t.Run("begin equal to end", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/trades", url.Values{"begin": {"1795300000000"}, "end": {"1795300000000"}}, []map[string]string{{"tradeId": "3647286779197095937"}})
+		result, err := ex.GetSpreadTradesOfLast7Days(t.Context(), &GetSpreadTradesRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)})
+		require.NoError(t, err, "GetSpreadTradesOfLast7Days must accept a window which ends as it starts")
+		assert.Equal(t, []SpreadTradeResponse{{TradeID: "3647286779197095937"}}, result, "GetSpreadTradesOfLast7Days should return the trades at that time")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpreadTradesOfLast7Days(contextGenerate(), &GetSpreadTradesRequest{

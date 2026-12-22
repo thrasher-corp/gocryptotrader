@@ -901,6 +901,19 @@ func TestWebsocketProcessFills(t *testing.T) {
 		assert.Equal(t, exp, relayed(ex), "the fills of enabled instruments should be relayed in one batch")
 	})
 
+	t.Run("names each fill of an instrument which is not enabled beside the error of a full relay", func(t *testing.T) {
+		t.Parallel()
+		ex := newFullRelayExchange(t)
+		enableFillsFeed(ex)
+		err := ex.wsProcessFills([]byte(`{"arg":{"channel":"fills","uid":"17"},"data":[` +
+			`{"instId":"XRP-USDT","fillSz":"1","fillPx":"1","side":"buy","ts":"1795413500000","ordId":"1","tradeId":"101"},` +
+			`{"instId":"XRP-USDT","fillSz":"2","fillPx":"1","side":"sell","ts":"1795413500001","ordId":"2","tradeId":"102"},` +
+			`{"instId":"BTC-USDT","fillSz":"1","fillPx":"50000","side":"buy","ts":"1795413500002","ordId":"3","tradeId":"103"}]}`))
+		for _, exp := range []string{"fill trade ID 101", "fill trade ID 102", "channel buffer is full"} {
+			assert.ErrorContains(t, err, exp, "wsProcessFills should return each error")
+		}
+	})
+
 	t.Run("malformed push", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1226,5 +1239,13 @@ func TestWebsocketProcessSpreadTrades(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		enableFillsFeed(ex)
 		require.Error(t, ex.wsProcessSpreadTrades([]byte(`{"data":`)), "a malformed push must error")
+	})
+
+	t.Run("returns the error of a full relay", func(t *testing.T) {
+		t.Parallel()
+		ex := newFullRelayExchange(t)
+		enableFillsFeed(ex)
+		err := ex.wsProcessSpreadTrades([]byte(`{"arg":{"channel":"sprd-trades","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"data":[{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"123","ordId":"123445","fillPx":"999","fillSz":"3","state":"filled","side":"buy","ts":"1597026383085"}]}`))
+		assert.ErrorContains(t, err, "channel buffer is full", "wsProcessSpreadTrades should return the relay's error")
 	})
 }

@@ -133,7 +133,7 @@ func (e *Exchange) GetDualInvestmentOrderHistory(ctx context.Context, arg *DualI
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {

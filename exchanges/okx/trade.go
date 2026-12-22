@@ -331,7 +331,7 @@ func (e *Exchange) getOrderHistoryFrom(ctx context.Context, arg *OrderHistoryReq
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {
@@ -384,7 +384,7 @@ func (e *Exchange) getTransactionDetails(ctx context.Context, arg *TransactionDe
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {

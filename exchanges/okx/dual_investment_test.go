@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -219,10 +220,17 @@ func TestGetDualInvestmentOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetDualInvestmentOrderHistory must reject a nil request")
 	_, err = e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDualInvestmentOrderHistory must reject a window that starts after it ends")
+	t.Run("a window still to come", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetDualInvestmentOrderHistory must reject a window still to come")
+	})
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773300000000)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetDualInvestmentOrderHistory must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/finance/sfp/dcd/order-history", url.Values{"begin": {"1773300000000"}, "end": {"1773300000000"}}, []map[string]string{{"ordId": "987654321"}})
+		result, err := ex.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773300000000)})
+		require.NoError(t, err, "GetDualInvestmentOrderHistory must accept a window which ends as it starts")
+		assert.Equal(t, []DualInvestmentOrderHistoryResponse{{OrderID: "987654321"}}, result, "GetDualInvestmentOrderHistory should return the orders at that time")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)

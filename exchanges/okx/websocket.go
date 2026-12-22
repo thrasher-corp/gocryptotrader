@@ -253,10 +253,10 @@ func init() {
 	for suffix := range candleIntervals {
 		websocketChannels[channelCandle+suffix] = websocketChannel{businessConnection, channelScopeInstrument, instrumentAssets}
 		websocketChannels[channelIndexCandle+suffix] = websocketChannel{businessConnection, channelScopeIndex, instrumentAssets}
-		if suffix == "1s" {
-			continue // OKX rejects mark price and spread candlesticks of one second
-		}
 		websocketChannels[channelMarkPriceCandle+suffix] = websocketChannel{businessConnection, channelScopeInstrument, instrumentAssets}
+		if suffix == "1s" {
+			continue // OKX's websocket rejects spread candlesticks of one second
+		}
 		websocketChannels[channelSpreadCandle+suffix] = websocketChannel{businessConnection, channelScopeSpread, spreadAssets}
 	}
 }
@@ -580,58 +580,9 @@ func singleItem[T any](resp []*T) (*T, error) {
 	return resp[0], nil
 }
 
-// Subscribe sends a websocket subscription request to several channels to
-// receive data. The listing of each spread whose candles are subscribed is read
-// first, as their volume is in the spread's size currency, and a subscription
-// whose spread's listing cannot be read is not subscribed.
+// Subscribe sends a websocket subscription request to several channels to receive data.
 func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, channelsToSubscribe subscription.List) error {
-	subs, err := e.readSpreadCandleListings(ctx, channelsToSubscribe, false)
-	return common.AppendError(err, e.handleSubscription(ctx, conn, operationSubscribe, subs))
-}
-
-// readSpreadCandleListings reads, once for each spread, the listing of the
-// spreads whose candles subs subscribe to, and returns the subscriptions whose
-// spread's listing is cached once they are read, or which subscribe to no
-// spread's candles, with an error naming the others. With keepTracked, a
-// subscription standing for one the manager tracks is returned whatever its
-// listing, so generating it leaves the subscription in place, and is named in
-// the error while its candles cannot be relayed. An argument is read as the
-// requests decode it.
-func (e *Exchange) readSpreadCandleListings(ctx context.Context, subs subscription.List, keepTracked bool) (subscription.List, error) {
-	spreadIDs := make([]string, len(subs))
-	listings := make(map[string]error)
-	for i, s := range subs {
-		var arg SubscriptionArgument
-		if json.Unmarshal([]byte(s.QualifiedChannel), &arg) == nil && isSpreadCandleChannel(arg.Channel) && !arg.SpreadID.IsEmpty() {
-			spreadIDs[i] = arg.SpreadID.String()
-			if _, looked := listings[spreadIDs[i]]; !looked {
-				_, listings[spreadIDs[i]] = e.lookupSpreadCurrencies(ctx, spreadIDs[i])
-			}
-		}
-	}
-	read := make(subscription.List, 0, len(subs))
-	var errs error
-	for i, s := range subs {
-		if err := listings[spreadIDs[i]]; err != nil {
-			// Another spread's listing, or another subscription's read meanwhile, can cache a spread whose own read failed
-			if _, cached := e.cachedSpread(spreadIDs[i]); !cached {
-				if !keepTracked || e.Websocket.GetSubscription(subscriptionKey{s}) == nil {
-					errs = common.AppendError(errs, fmt.Errorf("%w; not subscribed %s", err, s.QualifiedChannel))
-					continue
-				}
-				errs = common.AppendError(errs, fmt.Errorf("%w; candles not relayed %s", err, s.QualifiedChannel))
-			}
-		}
-		read = append(read, s)
-	}
-	return read, errs
-}
-
-// isSpreadCandleChannel returns whether a channel is one of the spread candle
-// channels the package describes
-func isSpreadCandleChannel(channel string) bool {
-	_, described := websocketChannels[channel]
-	return described && strings.HasPrefix(channel, channelSpreadCandle)
+	return e.handleSubscription(ctx, conn, operationSubscribe, channelsToSubscribe)
 }
 
 // Unsubscribe sends a websocket unsubscription request to several channels to receive data.
@@ -1720,13 +1671,11 @@ func (k subscriptionKey) GetQualifiedChannel() string {
 }
 
 // generateSubscriptions returns the configured subscriptions served by the
-// connection the message filter selects, each keyed by its argument. The
-// candles of a spread whose listing cannot be read are named in an error the
-// manager reports once it has subscribed the rest, and are left out unless
-// already subscribed with the key and argument generation gives them, to be
-// generated again by its next flush. A subscription generated again whose
-// argument is recorded as unanswered is subscribed again first, as
-// resubscribeUnanswered does, since the manager finds it held.
+// connection the message filter selects, each keyed by its argument. A
+// subscription generated again whose argument is recorded as unanswered is
+// subscribed again first, as resubscribeUnanswered does, since the manager
+// finds it held; an error doing so is one the manager reports once it has
+// subscribed the rest.
 func (e *Exchange) generateSubscriptions(ctx context.Context, connection string) (subscription.List, error) {
 	// A connect or flush dialling no connection retires the books a shutdown ended
 	e.retireOrderBooks(true)
@@ -1761,12 +1710,10 @@ func (e *Exchange) generateSubscriptions(ctx context.Context, connection string)
 			served = append(served, s)
 		}
 	}
-	read, err := e.readSpreadCandleListings(ctx, served, true)
-	err = common.AppendError(err, e.resubscribeUnanswered(ctx, read))
-	if err != nil {
-		err = fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, err)
+	if err := e.resubscribeUnanswered(ctx, served); err != nil {
+		return served, fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, err)
 	}
-	return read, err
+	return served, nil
 }
 
 // resubscribeUnanswered subscribes again, on each connection and in its turn,
@@ -1997,18 +1944,29 @@ func inverseSpotMarginSubscription(sub *subscription.Subscription) (*subscriptio
 	return inverse, true
 }
 
-// trackEquivalentSubscriptionsOnExistingConnection returns as tracked the spot and margin subscriptions whose argument
-// the connection keeps subscribed for a subscription the manager tracks, such as their inverse, as that subscription
-// serves them, and returns the others to be subscribed. A tracked subscription's order book is refreshed from the
-// inverse's unless its own book is as current. It decides in the connection's turn, once the outcomes of the
-// operations on the connection before it are tracked, and returns subs at once when they hold no spot or margin
-// subscription. An argument kept only for a subscription the manager no longer tracks is going off the connection, so
-// a subscription to it goes through the subscribe requests instead, as does one whose argument OKX would refuse.
+// sharesArgument returns whether subscriptions for other assets or instruments can have a subscription's argument: every
+// asset's on a channel subscribed with neither, those of all the instruments priced from an index on the index channels,
+// and a pair's spot and margin on the other channels subscribed per instrument
+func sharesArgument(s *subscription.Subscription) bool {
+	switch websocketChannels[subscriptionChannel(s)].scope {
+	case channelScopeNone, channelScopeIndex:
+		return true
+	case channelScopeAsset:
+		return false
+	}
+	return s.Asset == asset.Spot || s.Asset == asset.Margin
+}
+
+// trackEquivalentSubscriptionsOnExistingConnection returns as tracked the subscriptions whose argument the connection
+// keeps subscribed for another the manager tracks, such as a spot subscription's margin inverse, as that subscription
+// serves them, and returns the others to be subscribed. A tracked spot or margin subscription's order book is refreshed
+// from the inverse's unless its own book is as current. It decides in the connection's turn, once the outcomes of the
+// operations on the connection before it are tracked, and returns subs at once, without awaiting the turn, when none
+// can share its argument with another asset or instrument. An argument kept only for a subscription the manager no
+// longer tracks is going off the connection, so a subscription to it goes through the subscribe requests instead, as
+// does one whose argument OKX would refuse.
 func (e *Exchange) trackEquivalentSubscriptionsOnExistingConnection(ctx context.Context, conn websocket.Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
-	if conn == nil || !slices.ContainsFunc(subs, func(s *subscription.Subscription) bool {
-		_, ok := inverseSpotMarginSubscription(s)
-		return ok
-	}) {
+	if conn == nil || !slices.ContainsFunc(subs, sharesArgument) {
 		return subs, nil, nil
 	}
 	endTurn, err := e.subscriptionTurns.begin(ctx, conn)
@@ -2021,7 +1979,7 @@ func (e *Exchange) trackEquivalentSubscriptionsOnExistingConnection(ctx context.
 	remaining = make(subscription.List, 0, len(subs))
 	for _, sub := range subs {
 		var arg SubscriptionArgument
-		if _, ok := inverseSpotMarginSubscription(sub); ok && json.Unmarshal([]byte(sub.QualifiedChannel), &arg) == nil && served[arg] && checkSubscriptionArgument(&arg) == nil {
+		if json.Unmarshal([]byte(sub.QualifiedChannel), &arg) == nil && served[arg] && checkSubscriptionArgument(&arg) == nil {
 			tracked = append(tracked, sub)
 			continue
 		}

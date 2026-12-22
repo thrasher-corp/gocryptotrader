@@ -228,7 +228,7 @@ func (e *Exchange) getBillsDetail(ctx context.Context, arg *BillsDetailRequest, 
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime); err != nil {
+	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {

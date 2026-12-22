@@ -235,14 +235,13 @@ which reports the same changes with every amount, and its pushes are relayed as 
   perpetual swap, futures or option instrument which no type holds has no state, while event contracts and instruments
   pushed without a type, which no listing holds, keep the state last pushed.
 + `UpdateOrderbook` fetches 400 levels a side, and a spread's book keeps its zero and negative prices.
-+ Candles of six hours and longer use OKX's UTC opening times, and report their volume in the base currency, which for
-  contracts OKX gives beside the number of contracts. A spread's candles, from REST or the websocket, report their
-  volume in the spread's size currency: as base currency volume for a linear or hybrid spread, and as quote currency
-  volume, in USD, for an inverse spread. The spread's listing is read first when it is not cached from a listing of the
-  spreads: by the REST methods as they run, and before its websocket candles are subscribed. While the listing cannot be
-  read, the spread's candles are left out of the subscriptions unless already subscribed as generated, all its candles
-  are reported, those kept as not relayed, the other subscriptions are made, and the next subscription flush tries the
-  candles again.
++ Candles of six hours and longer use OKX's UTC opening times, apart from those of a websocket channel configured by its
+  UTC+8 name, such as `candle1D`. `GetHistoricCandles` and `GetHistoricCandlesExtended` build three, five and fifteen
+  day candles from daily ones, as OKX opens its three and five day ones on other days, and six month candles, which OKX
+  does not have, from quarterly ones. OKX has no one year candles either, and `GetHistoricCandlesExtended` alone builds
+  them, from daily ones. A candle's volume, from REST or the websocket, is in the base currency on spot and margin, in
+  contracts on perpetual swaps, futures and options, and in the spread's size currency on spreads: the base currency for
+  a linear or hybrid spread, and USD for an inverse one.
 + `GetRecentTrades` returns the latest 500 trades, OKX's limit; a margin pair's are its spot instrument's.
 
 ### Deposits and withdrawals

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2485,6 +2486,29 @@ func TestUnsubscribeFromConnectionReleasesPartialUnsubscriptions(t *testing.T) {
 	assert.Nil(t, conn.subscriptions.Get(removed), "removed subscription should be released from the connection")
 	assert.NotNil(t, conn.subscriptions.Get(kept), "subscription still held should remain on the connection")
 	assert.NotNil(t, ws.subscriptions.Get(kept), "subscription still held should remain in the websocket store")
+
+	t.Run("beside one whose channel the exchange ended meanwhile", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.subscriptions = subscription.NewStore()
+		store := subscription.NewStore()
+		ended := &subscription.Subscription{Channel: "ended"}
+		removed := &subscription.Subscription{Channel: "removed"}
+		for _, s := range []*subscription.Subscription{ended, removed} {
+			require.NoError(t, m.subscriptions.Add(s), "subscription must be added to the manager store")
+			require.NoError(t, store.Add(s), "subscription must be added to the connection store")
+		}
+		m.Unsubscriber = func(subscription.List) error {
+			if err := common.AppendError(m.RemoveSubscriptions(nil, ended, removed), store.Remove(ended)); err != nil {
+				return err
+			}
+			return errSubscriptionRejected
+		}
+
+		_, err := m.unsubscribeFromConnection(t.Context(), &connection{subscriptions: store}, subscription.List{ended, removed})
+		require.ErrorIs(t, err, errSubscriptionRejected, "unsubscribeFromConnection must return the unsubscriber error")
+		assert.Nil(t, store.Get(removed), "removed subscription should be released from the connection")
+	})
 }
 
 func TestUnsubscribeFromConnectionKeepsSubscriptionsOnFailure(t *testing.T) {
@@ -2616,6 +2640,17 @@ func TestReleaseConnectionSubscriptions(t *testing.T) {
 
 	err = releaseConnectionSubscriptions(subscription.NewStore(), subscription.NewStore(), subscription.List{sub})
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "releaseConnectionSubscriptions should return the connection store error")
+
+	t.Run("releases the rest beside ones the connection does not hold", func(t *testing.T) {
+		t.Parallel()
+		connStore := subscription.NewStore()
+		released := &subscription.Subscription{Channel: "released"}
+		require.NoError(t, connStore.Add(released), "subscription must be added to the connection store")
+		err := releaseConnectionSubscriptions(connStore, subscription.NewStore(), subscription.List{sub, released, {Channel: "other"}})
+		require.ErrorIs(t, err, subscription.ErrNotFound, "releaseConnectionSubscriptions must return the connection store error")
+		assert.Equal(t, 2, strings.Count(err.Error(), subscription.ErrNotFound.Error()), "releaseConnectionSubscriptions should return an error for each subscription the connection does not hold")
+		assert.Nil(t, connStore.Get(released), "releaseConnectionSubscriptions should release the one the connection holds")
+	})
 }
 
 func TestScaleConnectionsToSubscriptionsDuplicateAcrossBatches(t *testing.T) {

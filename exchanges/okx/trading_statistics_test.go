@@ -107,7 +107,6 @@ func TestGetTakerVolume(t *testing.T) {
 		{name: "missing instrument type", arg: &TakerVolumeRequest{Currency: currency.BTC, Period: kline.OneDay}, err: errInvalidInstrumentType},
 		{name: "missing currency", arg: &TakerVolumeRequest{InstrumentType: instTypeSpot, Period: kline.OneDay}, err: currency.ErrCurrencyCodeEmpty},
 		{name: "begin after end", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795276800000)}, err: common.ErrStartAfterEnd},
-		{name: "begin equal to end", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795363200000)}, err: common.ErrStartEqualsEnd},
 		{name: "unsupported period", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Period: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,6 +115,13 @@ func TestGetTakerVolume(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetTakerVolume should reject an invalid request")
 		})
 	}
+	t.Run("begin equal to end", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/rubik/stat/taker-volume", url.Values{"ccy": {"BTC"}, "instType": {"SPOT"}, "begin": {"1795363200000"}, "end": {"1795363200000"}}, [][]string{{"1795363200000", "3881.4043", "4035.2973"}})
+		result, err := ex.GetTakerVolume(t.Context(), &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795363200000)})
+		require.NoError(t, err, "GetTakerVolume must accept a window which ends as it starts")
+		assert.Equal(t, []TakerVolumeResponse{{Timestamp: types.Time(time.UnixMilli(1795363200000)), SellVolume: 3881.4043, BuyVolume: 4035.2973}}, result, "GetTakerVolume should return the volume of the bucket which starts then")
+	})
 
 	result, err := e.GetTakerVolume(contextGenerate(), &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Period: kline.OneDay})
 	require.NoError(t, err, "GetTakerVolume must not error")
@@ -887,11 +893,12 @@ func TestCurrencyStatisticsParams(t *testing.T) {
 	}{
 		{name: "empty currency", period: kline.OneDay, err: currency.ErrCurrencyCodeEmpty},
 		{name: "begin after end", ccy: currency.BTC, begin: end, end: begin, err: common.ErrStartAfterEnd},
+		{name: "begin still to come", ccy: currency.BTC, begin: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
 		{name: "unsupported period", ccy: currency.BTC, period: kline.TenMin, err: kline.ErrUnsupportedInterval},
 		{name: "currency only", ccy: currency.BTC, exp: url.Values{"ccy": {"BTC"}}},
 		{name: "begin", ccy: currency.BTC, begin: begin, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}}},
 		{name: "end", ccy: currency.BTC, end: end, exp: url.Values{"ccy": {"BTC"}, "end": {"1795406400000"}}},
-		{name: "equal begin and end", ccy: currency.BTC, begin: begin, end: begin, err: common.ErrStartEqualsEnd},
+		{name: "equal begin and end", ccy: currency.BTC, begin: begin, end: begin, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}, "end": {"1795320000000"}}},
 		{name: "daily period without the UTC variant", ccy: currency.BTC, period: kline.OneDay, exp: url.Values{"ccy": {"BTC"}, "period": {"1D"}}},
 		{
 			name: "every parameter", ccy: currency.BTC, begin: begin, end: end, period: kline.FiveMin,

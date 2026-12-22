@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -209,6 +210,20 @@ func TestStopRecurringBuyOrder(t *testing.T) {
 		ex := newRequestPinExchange(t, "/tradingBot/recurring/stop-order-algo", `[{"algoId":"1232323434234"},{"algoId":"560472804207104000"}]`, tradingBotAlgoIDData)
 		_, err := ex.StopRecurringBuyOrder(t.Context(), []string{"1232323434234", "560472804207104000"})
 		require.NoError(t, err, "StopRecurringBuyOrder must not error")
+	})
+
+	t.Run("partial failure returns the rows", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"2","msg":"Bulk operation partially succeeded.","data":[{"algoId":"1","sCode":"0","sMsg":""},{"algoId":"2","sCode":"51000","sMsg":"Parameter algoId error"},{"algoId":"3","sCode":"51291","sMsg":"The strategy does not exist"}]}`))
+		}))
+		result, err := ex.StopRecurringBuyOrder(t.Context(), []string{"1", "2", "3"})
+		require.ErrorIs(t, err, errPartialSuccess, "StopRecurringBuyOrder must return the partial success")
+		for _, message := range []string{"Parameter algoId error", "The strategy does not exist"} {
+			assert.ErrorContains(t, err, message, "StopRecurringBuyOrder should report each failed row's status message")
+		}
+		exp := []TradingBotOrderResponse{{AlgoID: "1"}, {AlgoID: "2", StatusCode: 51000, StatusMessage: "Parameter algoId error"}, {AlgoID: "3", StatusCode: 51291, StatusMessage: "The strategy does not exist"}}
+		assert.Equal(t, exp, result, "StopRecurringBuyOrder should return every row beside the error")
 	})
 
 	t.Run("stop order", func(t *testing.T) {

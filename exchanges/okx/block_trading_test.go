@@ -2,6 +2,7 @@ package okx
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -1074,7 +1075,7 @@ func TestGetRequestForQuoteTrades(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &RequestForQuoteTradesRequest{BeginTime: time.UnixMilli(1650970000000), EndTime: time.UnixMilli(1650960000000)}, err: common.ErrStartAfterEnd},
-		{name: "begin equal to end", arg: &RequestForQuoteTradesRequest{BeginTime: time.UnixMilli(1650970000000), EndTime: time.UnixMilli(1650970000000)}, err: common.ErrStartEqualsEnd},
+		{name: "begin still to come", arg: &RequestForQuoteTradesRequest{BeginTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)}, err: common.ErrStartAfterTimeNow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1082,6 +1083,13 @@ func TestGetRequestForQuoteTrades(t *testing.T) {
 			require.ErrorIs(t, err, tc.err, "GetRequestForQuoteTrades must reject the request")
 		})
 	}
+	t.Run("begin equal to end", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/rfq/trades", url.Values{"beginTs": {"1650970000000"}, "endTs": {"1650970000000"}}, []map[string]string{{"blockTdId": "439127542058958848"}})
+		result, err := ex.GetRequestForQuoteTrades(t.Context(), &RequestForQuoteTradesRequest{BeginTime: time.UnixMilli(1650970000000), EndTime: time.UnixMilli(1650970000000)})
+		require.NoError(t, err, "GetRequestForQuoteTrades must accept a window which ends as it starts")
+		assert.Equal(t, []RequestForQuoteTradeResponse{{BlockTradeID: "439127542058958848"}}, result, "GetRequestForQuoteTrades should return the trades at that time")
+	})
 
 	unsuccessful := false
 	for _, tc := range []struct {

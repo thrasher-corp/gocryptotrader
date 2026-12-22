@@ -221,7 +221,7 @@ func currencyStatisticsParams(ccy currency.Code, begin, end time.Time, period kl
 	}
 	params := url.Values{}
 	params.Set("ccy", ccy.String())
-	if err := setTimeWindowParams(params, "begin", begin, "end", end); err != nil {
+	if err := setTimeWindowParams(params, "begin", begin, "end", end, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if err := setStatisticsPeriod(params, period, false); err != nil {

@@ -1148,8 +1148,10 @@ func TestGetBillsDetailLast7Days(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBillsDetailLast7Days must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/account/bills", url.Values{"begin": {"1695033477000"}, "end": {"1695033477000"}}, []map[string]string{{"billId": "623950854533513219"}})
+		result, err := ex.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
+		require.NoError(t, err, "GetBillsDetailLast7Days must accept a window which ends as it starts")
+		assert.Equal(t, []BillsDetailResponse{{BillID: "623950854533513219"}}, result, "GetBillsDetailLast7Days should return the bills at that time")
 	})
 	_, err = e.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
@@ -1220,8 +1222,10 @@ func TestGetBillsDetail3Months(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	t.Run("a window which ends as it starts", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
-		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBillsDetail3Months must reject a window that starts as it ends")
+		ex := newQueryPinExchange(t, "/account/bills-archive", url.Values{"begin": {"1695033477000"}, "end": {"1695033477000"}}, []map[string]string{{"billId": "623950854533513219"}})
+		result, err := ex.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
+		require.NoError(t, err, "GetBillsDetail3Months must accept a window which ends as it starts")
+		assert.Equal(t, []BillsDetailResponse{{BillID: "623950854533513219"}}, result, "GetBillsDetail3Months should return the bills at that time")
 	})
 	_, err = e.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
@@ -1265,7 +1269,7 @@ func TestGetBillsDetail(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "window begins after it ends", arg: &BillsDetailRequest{BeginTime: time.UnixMilli(1708587373362), EndTime: time.UnixMilli(1708587373361)}, err: common.ErrStartAfterEnd},
-		{name: "window begins as it ends", arg: &BillsDetailRequest{BeginTime: time.UnixMilli(1708587373361), EndTime: time.UnixMilli(1708587373361)}, err: common.ErrStartEqualsEnd},
+		{name: "window still to come", arg: &BillsDetailRequest{BeginTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)}, err: common.ErrStartAfterTimeNow},
 		{name: "limit above 100", arg: &BillsDetailRequest{Limit: 101}, err: errLimitValueExceedsMaxOf100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1298,6 +1302,7 @@ func TestGetBillsDetail(t *testing.T) {
 		{name: "before", arg: &BillsDetailRequest{Before: "623950854533513218"}, query: url.Values{"before": {"623950854533513218"}}},
 		{name: "begin", arg: &BillsDetailRequest{BeginTime: begin}, query: url.Values{"begin": {"1708587373361"}}},
 		{name: "end", arg: &BillsDetailRequest{EndTime: end}, query: url.Values{"end": {"1708587373362"}}},
+		{name: "window begins as it ends", arg: &BillsDetailRequest{BeginTime: begin, EndTime: begin}, query: url.Values{"begin": {"1708587373361"}, "end": {"1708587373361"}}},
 		{name: "limit at 100", arg: &BillsDetailRequest{Limit: 100}, query: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter",

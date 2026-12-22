@@ -161,6 +161,28 @@ func TestSendHTTPRequest(t *testing.T) {
 		})
 	}
 
+	t.Run("a partly successful authenticated request reports its failure", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			result any
+			err    error
+		}{
+			{name: "rows which decode", result: new([]OrderActionResponse), err: errPartialSuccess},
+			{name: "rows which do not decode", result: new([]noResponseRow), err: errRowFieldMissing},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"code":"2","msg":"partial","data":[{"ordId":"42"}]}`))
+				}))
+				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, placeMultipleOrdersEPL, http.MethodPost, "trade/batch-orders", nil, tc.result, request.AuthenticatedRequest)
+				require.ErrorIs(t, err, tc.err, "SendHTTPRequest must report what the reply holds")
+				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should report that the authenticated request failed")
+			})
+		}
+	})
+
 	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {

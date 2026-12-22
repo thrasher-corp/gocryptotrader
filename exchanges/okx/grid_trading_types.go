@@ -28,14 +28,11 @@ type TradingBotOrderResponse struct {
 	AlgoID            string `json:"algoId"`
 	AlgoClientOrderID string `json:"algoClOrdId"`
 	Tag               string `json:"tag"`
-	// StatusCode is never negative on the wire; it stays int64 to match
-	// getStatusError and the package's other sCode declarations.
-	StatusCode    uint64 `json:"sCode,string"`
-	StatusMessage string `json:"sMsg"`
+	StatusCode        uint64 `json:"sCode,string"`
+	StatusMessage     string `json:"sMsg"`
 }
 
-// TradingBotTriggerParameter holds a condition that starts or stops a grid or DCA bot. OKX returns TriggerTime and
-// TriggerType; requests leave them unset.
+// TradingBotTriggerParameter holds a condition that starts or stops a grid or DCA bot
 type TradingBotTriggerParameter struct {
 	TriggerAction    string       `json:"triggerAction"`
 	TriggerStrategy  string       `json:"triggerStrategy"`
@@ -46,8 +43,6 @@ type TradingBotTriggerParameter struct {
 	TimePeriod       types.Number `json:"timePeriod,omitempty"`
 	TriggerPrice     types.Number `json:"triggerPx,omitempty"`
 	StopType         string       `json:"stopType,omitempty"`
-	TriggerTime      types.Time   `json:"triggerTime,omitzero"`
-	TriggerType      string       `json:"triggerType,omitempty"`
 }
 
 // TradingBotPositionResponse holds a position held by a contract grid or signal bot
@@ -199,66 +194,81 @@ type GridRebateTransfer struct {
 	RebateCurrency currency.Code `json:"rebateCcy"`
 }
 
+// GridTriggerParameters holds a condition which starts or stops a grid algo order
+type GridTriggerParameters struct {
+	TriggerAction    string                `json:"triggerAction"`
+	TriggerStrategy  string                `json:"triggerStrategy"`
+	Delay            types.DurationSeconds `json:"delaySeconds"`
+	TriggerTime      types.Time            `json:"triggerTime"`
+	TriggerType      string                `json:"triggerType"`
+	Timeframe        string                `json:"timeframe"`
+	Threshold        types.Number          `json:"thold"`
+	TriggerCondition string                `json:"triggerCond"`
+	TimePeriod       types.Number          `json:"timePeriod"`
+	TriggerPrice     types.Number          `json:"triggerPx"`
+	StopType         string                `json:"stopType"`
+}
+
 // GridAlgoOrderResponse holds a grid algo order; the details endpoint returns the fields the list endpoints omit
 type GridAlgoOrderResponse struct {
-	AlgoID                 string                       `json:"algoId"`
-	AlgoClientOrderID      string                       `json:"algoClOrdId"`
-	InstrumentType         string                       `json:"instType"`
-	InstrumentID           string                       `json:"instId"`
-	CreationTime           types.Time                   `json:"cTime"`
-	UpdateTime             types.Time                   `json:"uTime"`
-	AlgoOrderType          string                       `json:"algoOrdType"`
-	State                  string                       `json:"state"`
-	RebateTransfers        []GridRebateTransfer         `json:"rebateTrans"`
-	TriggerParameters      []TradingBotTriggerParameter `json:"triggerParams"`
-	MaxPrice               types.Number                 `json:"maxPx"`
-	MinPrice               types.Number                 `json:"minPx"`
-	GridNumber             types.Number                 `json:"gridNum"`
-	RunType                string                       `json:"runType"`
-	TakeProfitTriggerPrice types.Number                 `json:"tpTriggerPx"`
-	StopLossTriggerPrice   types.Number                 `json:"slTriggerPx"`
-	TradeNumber            types.Number                 `json:"tradeNum"`
-	ArbitrageNumber        types.Number                 `json:"arbitrageNum"`
-	SingleAmount           types.Number                 `json:"singleAmt"`
-	PerMinProfitRate       types.Number                 `json:"perMinProfitRate"`
-	PerMaxProfitRate       types.Number                 `json:"perMaxProfitRate"`
-	RunPrice               types.Number                 `json:"runPx"`
-	TotalPNL               types.Number                 `json:"totalPnl"`
-	PNLRatio               types.Number                 `json:"pnlRatio"`
-	Investment             types.Number                 `json:"investment"`
-	GridProfit             types.Number                 `json:"gridProfit"`
-	FloatProfit            types.Number                 `json:"floatProfit"`
-	TotalAnnualisedRate    types.Number                 `json:"totalAnnualizedRate"`
-	AnnualisedRate         types.Number                 `json:"annualizedRate"`
-	CancelType             string                       `json:"cancelType"`
-	StopType               string                       `json:"stopType"`
-	ActiveOrderNumber      types.Number                 `json:"activeOrdNum"`
-	QuoteSize              types.Number                 `json:"quoteSz"`
-	BaseSize               types.Number                 `json:"baseSz"`
-	CurrentQuoteSize       types.Number                 `json:"curQuoteSz"`
-	CurrentBaseSize        types.Number                 `json:"curBaseSz"`
-	Profit                 types.Number                 `json:"profit"`
-	StopResult             string                       `json:"stopResult"`
-	Direction              string                       `json:"direction"`
-	BasePosition           bool                         `json:"basePos"`
-	Size                   types.Number                 `json:"sz"`
-	Leverage               types.Number                 `json:"lever"`
-	ActualLeverage         types.Number                 `json:"actualLever"`
-	LiquidationPrice       types.Number                 `json:"liqPx"`
-	Underlying             string                       `json:"uly"`
-	InstrumentFamily       string                       `json:"instFamily"`
-	OrderFrozen            types.Number                 `json:"ordFrozen"`
-	AvailableEquity        types.Number                 `json:"availEq"`
-	Equity                 types.Number                 `json:"eq"`
-	Tag                    string                       `json:"tag"`
-	ProfitSharingRatio     types.Number                 `json:"profitSharingRatio"`
-	CopyType               string                       `json:"copyType"`
-	TakeProfitRatio        types.Number                 `json:"tpRatio"`
-	StopLossRatio          types.Number                 `json:"slRatio"`
-	Fee                    types.Number                 `json:"fee"`
-	FeeCurrency            currency.Code                `json:"feeCcy"`
-	FundingFee             types.Number                 `json:"fundingFee"`
-	TradeQuoteCurrency     currency.Code                `json:"tradeQuoteCcy"`
+	AlgoID                 string                  `json:"algoId"`
+	AlgoClientOrderID      string                  `json:"algoClOrdId"`
+	InstrumentType         string                  `json:"instType"`
+	InstrumentID           string                  `json:"instId"`
+	CreationTime           types.Time              `json:"cTime"`
+	UpdateTime             types.Time              `json:"uTime"`
+	AlgoOrderType          string                  `json:"algoOrdType"`
+	State                  string                  `json:"state"`
+	RebateTransfers        []GridRebateTransfer    `json:"rebateTrans"`
+	TriggerParameters      []GridTriggerParameters `json:"triggerParams"`
+	MaxPrice               types.Number            `json:"maxPx"`
+	MinPrice               types.Number            `json:"minPx"`
+	GridNumber             types.Number            `json:"gridNum"`
+	RunType                string                  `json:"runType"`
+	TakeProfitTriggerPrice types.Number            `json:"tpTriggerPx"`
+	StopLossTriggerPrice   types.Number            `json:"slTriggerPx"`
+	TradeNumber            types.Number            `json:"tradeNum"`
+	ArbitrageNumber        types.Number            `json:"arbitrageNum"`
+	SingleAmount           types.Number            `json:"singleAmt"`
+	PerMinProfitRate       types.Number            `json:"perMinProfitRate"`
+	PerMaxProfitRate       types.Number            `json:"perMaxProfitRate"`
+	RunPrice               types.Number            `json:"runPx"`
+	TotalPNL               types.Number            `json:"totalPnl"`
+	PNLRatio               types.Number            `json:"pnlRatio"`
+	Investment             types.Number            `json:"investment"`
+	GridProfit             types.Number            `json:"gridProfit"`
+	FloatProfit            types.Number            `json:"floatProfit"`
+	TotalAnnualisedRate    types.Number            `json:"totalAnnualizedRate"`
+	AnnualisedRate         types.Number            `json:"annualizedRate"`
+	CancelType             string                  `json:"cancelType"`
+	StopType               string                  `json:"stopType"`
+	ActiveOrderNumber      types.Number            `json:"activeOrdNum"`
+	QuoteSize              types.Number            `json:"quoteSz"`
+	BaseSize               types.Number            `json:"baseSz"`
+	CurrentQuoteSize       types.Number            `json:"curQuoteSz"`
+	CurrentBaseSize        types.Number            `json:"curBaseSz"`
+	Profit                 types.Number            `json:"profit"`
+	StopResult             string                  `json:"stopResult"`
+	Direction              string                  `json:"direction"`
+	BasePosition           bool                    `json:"basePos"`
+	Size                   types.Number            `json:"sz"`
+	Leverage               types.Number            `json:"lever"`
+	ActualLeverage         types.Number            `json:"actualLever"`
+	LiquidationPrice       types.Number            `json:"liqPx"`
+	Underlying             string                  `json:"uly"`
+	InstrumentFamily       string                  `json:"instFamily"`
+	OrderFrozen            types.Number            `json:"ordFrozen"`
+	AvailableEquity        types.Number            `json:"availEq"`
+	Equity                 types.Number            `json:"eq"`
+	Tag                    string                  `json:"tag"`
+	ProfitSharingRatio     types.Number            `json:"profitSharingRatio"`
+	CopyType               string                  `json:"copyType"`
+	TakeProfitRatio        types.Number            `json:"tpRatio"`
+	StopLossRatio          types.Number            `json:"slRatio"`
+	Fee                    types.Number            `json:"fee"`
+	FeeCurrency            currency.Code           `json:"feeCcy"`
+	FundingFee             types.Number            `json:"fundingFee"`
+	TradeQuoteCurrency     currency.Code           `json:"tradeQuoteCcy"`
 }
 
 // GridAlgoSubOrdersRequest holds the filters for listing a grid algo order's sub orders

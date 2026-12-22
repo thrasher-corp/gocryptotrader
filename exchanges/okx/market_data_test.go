@@ -591,8 +591,8 @@ func TestIntervalFromString(t *testing.T) {
 		{Description: "kline.FiveDay", Interval: kline.FiveDay, Expected: "5D"},
 		{Description: "kline.OneMonth", Interval: kline.OneMonth, Expected: "1M"},
 		{Description: "kline.ThreeMonth", Interval: kline.ThreeMonth, Expected: "3M"},
-		{Description: "kline.SixMonth", Interval: kline.SixMonth, Expected: "6M"},
-		{Description: "kline.OneYear", Interval: kline.OneYear, Expected: "1Y"},
+		{Description: "kline.SixMonth", Interval: kline.SixMonth, Expected: ""},
+		{Description: "kline.OneYear", Interval: kline.OneYear, Expected: ""},
 		{Description: "kline.SixHour + UTC", Interval: kline.SixHour, Expected: "6Hutc", AppendUTC: true},
 		{Description: "kline.TwelveHour + UTC", Interval: kline.TwelveHour, Expected: "12Hutc", AppendUTC: true},
 		{Description: "kline.OneDay + UTC", Interval: kline.OneDay, Expected: "1Dutc", AppendUTC: true},
@@ -602,8 +602,8 @@ func TestIntervalFromString(t *testing.T) {
 		{Description: "kline.OneWeek + UTC", Interval: kline.OneWeek, Expected: "1Wutc", AppendUTC: true},
 		{Description: "kline.OneMonth + UTC", Interval: kline.OneMonth, Expected: "1Mutc", AppendUTC: true},
 		{Description: "kline.ThreeMonth + UTC", Interval: kline.ThreeMonth, Expected: "3Mutc", AppendUTC: true},
-		{Description: "kline.SixMonth + UTC", Interval: kline.SixMonth, Expected: "6Mutc", AppendUTC: true},
-		{Description: "kline.OneYear + UTC", Interval: kline.OneYear, Expected: "1Yutc", AppendUTC: true},
+		{Description: "kline.SixMonth + UTC", Interval: kline.SixMonth, Expected: "", AppendUTC: true},
+		{Description: "kline.OneYear + UTC", Interval: kline.OneYear, Expected: "", AppendUTC: true},
 		{Description: "unsupported interval", Interval: kline.TenMin, Expected: "", AppendUTC: true},
 	}
 	for _, tt := range tests {

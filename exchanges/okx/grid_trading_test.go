@@ -455,7 +455,7 @@ func TestGetGridAlgoOrdersList(t *testing.T) {
 				AlgoOrderType:   AlgoOrdTypeGrid,
 				State:           "running",
 				RebateTransfers: []GridRebateTransfer{{RebateCurrency: currency.BTC}, {RebateCurrency: currency.USDT}},
-				TriggerParameters: []TradingBotTriggerParameter{
+				TriggerParameters: []GridTriggerParameters{
 					{TriggerAction: "start", TriggerStrategy: "instant", TriggerType: "auto"},
 					{TriggerAction: "stop", TriggerStrategy: "instant", TriggerPrice: 1000, StopType: "1", TriggerType: "manual"},
 				},
@@ -499,7 +499,7 @@ func TestGetGridAlgoOrderHistory(t *testing.T) {
 				AlgoOrderType:     AlgoOrdTypeContractGrid,
 				State:             "stopped",
 				RebateTransfers:   []GridRebateTransfer{{Rebate: 0.0012, RebateCurrency: currency.USDT}},
-				TriggerParameters: []TradingBotTriggerParameter{
+				TriggerParameters: []GridTriggerParameters{
 					{TriggerAction: "start", TriggerStrategy: "price", TriggerPrice: 27000, TriggerTime: types.Time(time.UnixMilli(1682418561497)), TriggerType: "manual"},
 					{TriggerAction: "stop", TriggerStrategy: "instant", StopType: "1", TriggerTime: types.Time(time.UnixMilli(1682492552250)), TriggerType: "manual"},
 				},
@@ -591,8 +591,8 @@ func TestGetGridAlgoOrderDetails(t *testing.T) {
 				AlgoOrderType:     AlgoOrdTypeGrid,
 				State:             "stopped",
 				RebateTransfers:   []GridRebateTransfer{{RebateCurrency: currency.BTC}, {RebateCurrency: currency.USDT}},
-				TriggerParameters: []TradingBotTriggerParameter{
-					{TriggerAction: "start", TriggerStrategy: "rsi", DelaySeconds: 60, Timeframe: "15m", Threshold: 30, TriggerCondition: "cross_up", TimePeriod: 14, TriggerTime: types.Time(time.UnixMilli(1681181114927)), TriggerType: "auto"},
+				TriggerParameters: []GridTriggerParameters{
+					{TriggerAction: "start", TriggerStrategy: "rsi", Delay: types.DurationSeconds(time.Minute), Timeframe: "15m", Threshold: 30, TriggerCondition: "cross_up", TimePeriod: 14, TriggerTime: types.Time(time.UnixMilli(1681181114927)), TriggerType: "auto"},
 					{TriggerAction: "stop", TriggerStrategy: "instant", StopType: "1", TriggerTime: types.Time(time.UnixMilli(1681181186484)), TriggerType: "manual"},
 				},
 				MaxPrice:            5000,
@@ -637,7 +637,7 @@ func TestGetGridAlgoOrderDetails(t *testing.T) {
 				AlgoOrderType:       AlgoOrdTypeContractGrid,
 				State:               "running",
 				RebateTransfers:     []GridRebateTransfer{{RebateCurrency: currency.USDT}},
-				TriggerParameters:   []TradingBotTriggerParameter{{TriggerAction: "start", TriggerStrategy: "price", TriggerPrice: 1, TriggerTime: types.Time(time.UnixMilli(1682418561497)), TriggerType: "manual"}},
+				TriggerParameters:   []GridTriggerParameters{{TriggerAction: "start", TriggerStrategy: "price", TriggerPrice: 1, TriggerTime: types.Time(time.UnixMilli(1682418561497)), TriggerType: "manual"}},
 				MaxPrice:            36437.3,
 				MinPrice:            26931.9,
 				GridNumber:          10,

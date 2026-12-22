@@ -724,6 +724,7 @@ func recordConnectionSubscriptions(connStore, managerStore *subscription.Store, 
 }
 
 // releaseConnectionSubscriptions removes the subscriptions in subs that the manager's store no longer holds from the connection's store
+// One the connection no longer holds either, as when the exchange ended its channel meanwhile, does not keep the others there
 func releaseConnectionSubscriptions(connStore, managerStore *subscription.Store, subs subscription.List) error {
 	if err := common.NilGuard(connStore); err != nil {
 		return fmt.Errorf("websocket connection %w", err)
@@ -734,13 +735,14 @@ func releaseConnectionSubscriptions(connStore, managerStore *subscription.Store,
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains a nil element", common.ErrNilPointer)
 	}
+	var errs error
 	for _, s := range subs {
 		if managerStore.Get(s) != nil {
 			continue
 		}
 		if err := connStore.Remove(s); err != nil {
-			return fmt.Errorf("removing subscriptions from the specific connection subscription store: %w", err)
+			errs = common.AppendError(errs, fmt.Errorf("removing subscriptions from the specific connection subscription store: %w", err))
 		}
 	}
-	return nil
+	return errs
 }

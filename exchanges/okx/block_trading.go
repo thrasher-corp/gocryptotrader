@@ -411,7 +411,7 @@ func (e *Exchange) GetRequestForQuoteTrades(ctx context.Context, arg *RequestFor
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if err := setTimeWindowParams(params, "beginTs", arg.BeginTime, "endTs", arg.EndTime); err != nil {
+	if err := setTimeWindowParams(params, "beginTs", arg.BeginTime, "endTs", arg.EndTime, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {

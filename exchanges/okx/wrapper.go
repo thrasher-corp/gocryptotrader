@@ -146,11 +146,6 @@ const instrumentStateExpired = "expired"
 // can omit an instrument, so only these hold an instrument's trading state
 var listedInstrumentTypes = []string{instTypeSpot, instTypeMargin, instTypeSwap, instTypeFutures, instTypeOption}
 
-const (
-	spreadStateSuspended = "suspend"
-	spreadStateExpired   = "expired"
-)
-
 // SetDefaults sets the basic defaults for Okx
 func (e *Exchange) SetDefaults() {
 	e.Name = "Okx"
@@ -260,17 +255,15 @@ func (e *Exchange) SetDefaults() {
 					kline.IntervalCapacity{Interval: kline.FourHour},
 					kline.IntervalCapacity{Interval: kline.SixHour},
 					kline.IntervalCapacity{Interval: kline.TwelveHour},
+					// Three, five and fifteen day candles are built from daily ones, as OKX opens its three and five day
+					// ones on days kline does not align them to
 					kline.IntervalCapacity{Interval: kline.OneDay},
 					kline.IntervalCapacity{Interval: kline.TwoDay},
-					kline.IntervalCapacity{Interval: kline.ThreeDay},
-					kline.IntervalCapacity{Interval: kline.FiveDay},
 					kline.IntervalCapacity{Interval: kline.OneWeek},
 					kline.IntervalCapacity{Interval: kline.OneMonth},
 					kline.IntervalCapacity{Interval: kline.ThreeMonth},
-					kline.IntervalCapacity{Interval: kline.SixMonth},
-					kline.IntervalCapacity{Interval: kline.OneYear},
 				),
-				GlobalResultLimit: 100, // Reference: https://www.okx.com/docs-v5/en/#rest-api-market-data-get-candlesticks-history
+				GlobalResultLimit: 100, // Reference: https://www.okx.com/docs-v5/en/#order-book-trading-market-data-get-candlesticks-history
 			},
 		},
 		Subscriptions: defaultSubscriptions.Clone(),
@@ -348,7 +341,6 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 		if err != nil {
 			return nil, fmt.Errorf("%w asset type: %v", err, a)
 		}
-		e.cacheSpreads(spreadInstruments)
 		pairs := make(currency.Pairs, len(spreadInstruments))
 		for x := range spreadInstruments {
 			pairs[x] = spreadInstruments[x].SpreadID.Format(format)
@@ -391,7 +383,6 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 		if len(insts) == 0 {
 			return common.ErrNoResponse
 		}
-		e.cacheSpreads(insts)
 		l := make([]limits.MinMaxLevel, len(insts))
 		for i := range insts {
 			l[i] = limits.MinMaxLevel{
@@ -454,17 +445,6 @@ func tickerVolumes(tick *TickerResponse, a asset.Item) (baseVolume, quoteVolume 
 		return tick.TradingVolume24HourInCurrency.Float64(), 0
 	}
 	return 0, 0
-}
-
-// candleVolume returns a candlestick's volume in the base currency, as tickerVolumes reads a ticker's: vol is the base
-// currency on spot and margin, while on the derivative instrument types vol counts contracts and volCcy is the base
-// currency, with the same futures caveat
-func candleVolume(vol, volCcy types.Number, a asset.Item) float64 {
-	switch a {
-	case asset.PerpetualSwap, asset.Futures, asset.Options:
-		return volCcy.Float64()
-	}
-	return vol.Float64()
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair
@@ -563,7 +543,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				// the store overwrites wholesale, so every field UpdateTicker sets must be set
 				// here too; sprd/ticker sends no 24h figures today but market/sprd-ticker does.
 				// vol24h is deliberately not mapped: OKX reports it in USD on an inverse spread,
-				// so it is not a base volume, and SpreadTicker carries no sprdType to separate them
+				// so it is not a base volume, and SpreadTickerResponse carries no sprdType to separate them
 				err = ticker.ProcessTicker(&ticker.Price{
 					Last:         spreadTickers[x].Last.Float64(),
 					Bid:          spreadTickers[x].BidPrice.Float64(),
@@ -5046,31 +5026,33 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 	var timeSeries []kline.Candle
 	switch a {
 	case asset.Spread:
-		currencies, err := e.lookupSpreadCurrencies(ctx, req.RequestFormatted.String())
-		if err != nil {
-			return nil, err
-		}
-		candles, err := e.GetSpreadCandlesticksHistory(ctx, &GetSpreadCandlesticksRequest{SpreadID: req.RequestFormatted.String(), Interval: req.ExchangeInterval, Before: start.Add(-time.Nanosecond), After: end, Limit: 100})
+		candles, err := e.GetSpreadCandlesticksHistory(ctx, &GetSpreadCandlesticksRequest{
+			SpreadID: req.RequestFormatted.String(),
+			Interval: req.ExchangeInterval,
+			Before:   req.Start.Add(-time.Nanosecond), // Start time not inclusive of candle.
+			After:    req.End,
+			Limit:    100,
+		})
 		if err != nil {
 			return nil, err
 		}
 		timeSeries = make([]kline.Candle, len(candles))
 		for x := range candles {
 			timeSeries[x] = kline.Candle{
-				Time:  candles[x].Timestamp.Time(),
-				Open:  candles[x].Open.Float64(),
-				High:  candles[x].High.Float64(),
-				Low:   candles[x].Low.Float64(),
-				Close: candles[x].Close.Float64(),
+				Time:   candles[x].Timestamp.Time(),
+				Open:   candles[x].Open.Float64(),
+				High:   candles[x].High.Float64(),
+				Low:    candles[x].Low.Float64(),
+				Close:  candles[x].Close.Float64(),
+				Volume: candles[x].Volume.Float64(),
 			}
-			timeSeries[x].Volume, timeSeries[x].QuoteVolume = currencies.candleVolume(candles[x].Volume.Float64())
 		}
 	default:
 		candles, err := e.GetCandlesticksHistory(ctx, &CandlesticksRequest{
 			InstrumentID: req.RequestFormatted.String(),
 			Bar:          req.ExchangeInterval,
-			Before:       start.Add(-time.Nanosecond), // Start time not inclusive of candle.
-			After:        end,
+			Before:       req.Start.Add(-time.Nanosecond), // Start time not inclusive of candle.
+			After:        req.End,
 			Limit:        100,
 		})
 		if err != nil {
@@ -5085,7 +5067,7 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 				High:   candles[x].HighestPrice.Float64(),
 				Low:    candles[x].LowestPrice.Float64(),
 				Close:  candles[x].ClosePrice.Float64(),
-				Volume: candleVolume(candles[x].Volume, candles[x].VolumeCurrency, a),
+				Volume: candles[x].Volume.Float64(),
 			}
 		}
 	}
@@ -5111,14 +5093,12 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				count, 1440, kline.ErrRequestExceedsMaxLookback)
 	}
 
-	var currencies spreadCurrencies
-	if a == asset.Spread {
-		if currencies, err = e.lookupSpreadCurrencies(ctx, req.RequestFormatted.String()); err != nil {
-			return nil, err
-		}
-	}
 	timeSeries := make([]kline.Candle, 0, req.Size())
 	for y := range req.RangeHolder.Ranges {
+		// The pages of an interval built from smaller candles run to the end of its current candle, so the last can start after now
+		if req.RangeHolder.Ranges[y].Start.Time.After(time.Now()) {
+			break
+		}
 		switch a {
 		case asset.Spread:
 			candles, err := e.GetSpreadCandlesticksHistory(ctx, &GetSpreadCandlesticksRequest{
@@ -5132,15 +5112,14 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				return nil, err
 			}
 			for x := range candles {
-				candle := kline.Candle{
-					Time:  candles[x].Timestamp.Time(),
-					Open:  candles[x].Open.Float64(),
-					High:  candles[x].High.Float64(),
-					Low:   candles[x].Low.Float64(),
-					Close: candles[x].Close.Float64(),
-				}
-				candle.Volume, candle.QuoteVolume = currencies.candleVolume(candles[x].Volume.Float64())
-				timeSeries = append(timeSeries, candle)
+				timeSeries = append(timeSeries, kline.Candle{
+					Time:   candles[x].Timestamp.Time(),
+					Open:   candles[x].Open.Float64(),
+					High:   candles[x].High.Float64(),
+					Low:    candles[x].Low.Float64(),
+					Close:  candles[x].Close.Float64(),
+					Volume: candles[x].Volume.Float64(),
+				})
 			}
 		default:
 			candles, err := e.GetCandlesticksHistory(ctx, &CandlesticksRequest{
@@ -5160,7 +5139,7 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 					High:   candles[x].HighestPrice.Float64(),
 					Low:    candles[x].LowestPrice.Float64(),
 					Close:  candles[x].ClosePrice.Float64(),
-					Volume: candleVolume(candles[x].Volume, candles[x].VolumeCurrency, a),
+					Volume: candles[x].Volume.Float64(),
 				})
 			}
 		}
@@ -5213,79 +5192,6 @@ func (e *Exchange) getInstrumentsForOptions(ctx context.Context) ([]InstrumentRe
 		insts = append(insts, instruments...)
 	}
 	return insts, nil
-}
-
-var (
-	errSpreadNotListed      = errors.New("OKX lists no such spread as live, suspended or expired")
-	errSpreadListingNotRead = errors.New("spread listing not read")
-)
-
-// spreadCurrencies holds the currencies of a spread: OKX sizes an inverse
-// spread in USD, its quote currency, and a linear or hybrid spread in its base
-// currency
-type spreadCurrencies struct {
-	base, size, quote currency.Code
-}
-
-// candleVolume returns a spread candle's volume, which OKX gives in the
-// spread's size currency, as base or quote currency volume
-func (c spreadCurrencies) candleVolume(volume float64) (baseVolume, quoteVolume float64) {
-	switch {
-	case c.size.Equal(c.base):
-		return volume, 0
-	case c.size.Equal(c.quote):
-		return 0, volume
-	}
-	return 0, 0
-}
-
-// cacheSpreads stores the currencies of each spread listed
-func (e *Exchange) cacheSpreads(spreads []SpreadInstrumentResponse) {
-	e.spreadsMu.Lock()
-	defer e.spreadsMu.Unlock()
-	if e.spreads == nil {
-		e.spreads = make(map[string]spreadCurrencies, len(spreads))
-	}
-	for i := range spreads {
-		e.spreads[spreads[i].SpreadID.String()] = spreadCurrencies{base: spreads[i].BaseCurrency, size: spreads[i].SizeCurrency, quote: spreads[i].QuoteCurrency}
-	}
-}
-
-// cachedSpread returns the currencies of a spread whose listing was read
-func (e *Exchange) cachedSpread(spreadID string) (spreadCurrencies, bool) {
-	e.spreadsMu.RLock()
-	defer e.spreadsMu.RUnlock()
-	c, ok := e.spreads[spreadID]
-	return c, ok
-}
-
-// lookupSpreadCurrencies returns the currencies of a spread, reading the live
-// spreads, and then the spread's own listing as suspended or expired, when it
-// was not cached
-func (e *Exchange) lookupSpreadCurrencies(ctx context.Context, spreadID string) (spreadCurrencies, error) {
-	if c, ok := e.cachedSpread(spreadID); ok {
-		return c, nil
-	}
-	listings := []GetPublicSpreadsRequest{
-		{State: instrumentStateLive},
-		{SpreadID: spreadID, State: spreadStateSuspended},
-		{SpreadID: spreadID, State: spreadStateExpired},
-	}
-	for i := range listings {
-		spreads, err := e.GetPublicSpreads(ctx, &listings[i])
-		if err != nil {
-			// OKX answers a listing filtered by a spread it does not list with error 51001
-			if respErr := (*ResponseError)(nil); listings[i].SpreadID != "" && errors.As(err, &respErr) && respErr.Code == 51001 {
-				return spreadCurrencies{}, fmt.Errorf("%w: %s: %w", errSpreadNotListed, spreadID, err)
-			}
-			return spreadCurrencies{}, fmt.Errorf("reading the listing of spread %s: %w", spreadID, err)
-		}
-		e.cacheSpreads(spreads)
-		if c, ok := e.cachedSpread(spreadID); ok {
-			return c, nil
-		}
-	}
-	return spreadCurrencies{}, fmt.Errorf("%w: %s", errSpreadNotListed, spreadID)
 }
 
 // getInstrumentsForAsset lists the instruments of an asset type and returns

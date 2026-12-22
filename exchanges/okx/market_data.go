@@ -142,8 +142,9 @@ func candlestickParams(instrumentID string, bar kline.Interval, after, before ti
 	return params, nil
 }
 
-// IntervalFromString returns OKX's bar string for an interval; appendUTC selects the UTC opening variant of the
-// intervals of six hours and longer, which otherwise open at UTC+8
+// IntervalFromString returns the string OKX gives an interval as a candle's bar or a statistic's period, or an empty
+// one when it has neither. appendUTC selects the UTC opening variant of the bars of six hours and longer, which
+// otherwise open at UTC+8; eight hours is a period alone and has no variant
 func IntervalFromString(interval kline.Interval, appendUTC bool) string {
 	switch interval {
 	case kline.ThousandMilliseconds:
@@ -188,10 +189,6 @@ func IntervalFromString(interval kline.Interval, appendUTC bool) string {
 		duration = "1M"
 	case kline.ThreeMonth:
 		duration = "3M"
-	case kline.SixMonth:
-		duration = "6M"
-	case kline.OneYear:
-		duration = "1Y"
 	default:
 		return duration
 	}

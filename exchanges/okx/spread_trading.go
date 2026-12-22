@@ -193,7 +193,7 @@ func spreadOrderHistoryParams(spreadID, orderType, state, beginID, endID string,
 	if endID != "" {
 		params.Set("endId", endID)
 	}
-	if err := setTimeWindowParams(params, "begin", beginTime, "end", endTime); err != nil {
+	if err := setTimeWindowParams(params, "begin", beginTime, "end", endTime, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if limit > 0 {
@@ -223,7 +223,7 @@ func (e *Exchange) GetSpreadTradesOfLast7Days(ctx context.Context, arg *GetSprea
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime); err != nil {
+	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime, common.ErrStartEqualsEnd); err != nil {
 		return nil, err
 	}
 	if arg.Limit > 0 {
