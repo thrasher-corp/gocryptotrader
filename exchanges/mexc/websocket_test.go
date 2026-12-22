@@ -20,6 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -126,6 +127,20 @@ type isPushBody any
 
 // spotWebsocketTestExchanges numbers the exchanges newSpotWebsocketTestExchange returns
 var spotWebsocketTestExchanges atomic.Uint64
+
+// localVenueWait is how long tests wait for a local venue. Its answers can take seconds to be read while many tests run
+// at once, as they share the CPUs and sonic, in a sonic_on build, compiles one type's decoder at a time
+const localVenueWait = 20 * time.Second
+
+func init() {
+	// Lengthened to about localVenueWait for the same reason, before a test can start a goroutine that reads them
+	spotWebsocketResponseMaxLimit *= 7
+	listenKeyCloseTimeout *= 4
+}
+
+// waitForLocalVenue sets the response limit of an exchange's futures websocket connections to localVenueWait, as a local
+// venue can overrun the test config's 7 seconds too
+func waitForLocalVenue(c *config.Exchange) { c.WebsocketResponseMaxLimit = localVenueWait }
 
 // newSpotWebsocketTestExchange returns an exchange for a spot websocket handler test, with the pair its frames carry
 // enabled. The tickers and books its handlers store are kept by its name for the life of the test binary, so the name
@@ -370,12 +385,14 @@ func TestWebsocketDial(t *testing.T) {
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel},
 		}
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		// Registered before the connect, or one that fails can leave the connection monitor redialling the closed venue
 		t.Cleanup(func() {
-			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
-			// Disabled too, or the connection monitor goes on redialling the closed venue after the test
+			if ex.Websocket.IsConnected() {
+				shutDownWebsocket(t, ex)
+			}
 			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 		})
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 
 		want := map[string][]bool{
 			"spot@public.miniTicker.v3.api.pb@BTCUSDT@UTC+8": {false},
@@ -395,6 +412,7 @@ func TestWebsocketDial(t *testing.T) {
 		defer mu.Unlock()
 		assert.Equal(t, 1, minted, "one listen key should be minted, for the private connection")
 		assert.Equal(t, want, keyed, "each channel should be subscribed once, over a connection with a listen key only if it is private")
+		assert.True(t, ex.Websocket.IsConnected(), "the websocket should stay connected")
 	})
 
 	// Connects through the websocket manager to a local venue that refuses every connection dialled without a
@@ -547,8 +565,7 @@ func TestWebsocketDial(t *testing.T) {
 			assert.Equal(t, tc.dialled, conn.url, "the private connection should be dialled with the handed-over key")
 			assert.Nil(t, ex.pendingListenKey.Load(), "the handed-over key should be taken by the dial")
 			cancel()
-			// Bounded beyond the 5 seconds a listen key release takes at most, which start once the renewer sees the cancel
-			require.Eventually(t, func() bool { return len(released()) != 0 }, 10*time.Second, 5*time.Millisecond, "the connection's renewer must release the handed-over key when it stops")
+			require.Eventually(t, func() bool { return len(released()) != 0 }, localVenueWait, 5*time.Millisecond, "the connection's renewer must release the handed-over key when it stops")
 			assert.Equal(t, []string{handedOver}, released(), "the connection's renewer should release only the handed-over key")
 		})
 	}
@@ -612,7 +629,7 @@ func TestWebsocketDial(t *testing.T) {
 		}()
 		select {
 		case <-stopped:
-		case <-time.After(5 * time.Second):
+		case <-time.After(localVenueWait):
 			require.FailNow(t, "the shutdown's wait must end once the renewer stops")
 		}
 		assert.Equal(t, []string{handedOver}, released(), "the key should be released before the shutdown's wait ends")
@@ -713,14 +730,14 @@ func (v *listenKeyVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// holdUntilClientGivesUp holds a request until its client gives up, failing the test if that takes 10 seconds. Go's
+// holdUntilClientGivesUp holds a request until its client gives up, failing the test if that takes localVenueWait. Go's
 // HTTP/1 server watches for the client going from the start of a request without a body, but on one with a body only
 // once the handler has read it to the end, so the body is read first, under a read deadline that, if the read fails,
 // also bounds any reading of the rest the server does after the handler. A read that succeeds lifts the deadline,
 // which could otherwise cancel a bodyless request as though the client had gone
 func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(localVenueWait)
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(deadline)
 	if _, err := io.Copy(io.Discard, r.Body); err == nil {
@@ -730,7 +747,7 @@ func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request
 	case <-r.Context().Done():
 	case <-time.After(time.Until(deadline)):
 	}
-	assert.True(t, time.Now().Before(deadline), "the client should give up on a held request within 10 seconds")
+	assert.Truef(t, time.Now().Before(deadline), "the client should give up on a held request within %s", localVenueWait)
 }
 
 // newListenKeyVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local
@@ -748,7 +765,7 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
 	// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the budget
-	// the other tests wait on, behind which a listen key release, bounded at 5 seconds, can time out unsent
+	// the other tests wait on, behind which a listen key release, which is bounded, can time out unsent
 	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
@@ -765,8 +782,8 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	return ex, venue
 }
 
-// shutDownWebsocket shuts an exchange's websocket down, waiting beyond the 5 seconds a listen key release takes at most,
-// so that a goroutine missing the shutdown fails the test rather than holding it until go test's timeout
+// shutDownWebsocket shuts an exchange's websocket down, waiting localVenueWait at most, so that a goroutine missing the
+// shutdown fails the test rather than holding it until go test's timeout
 func shutDownWebsocket(t *testing.T, ex *Exchange) {
 	t.Helper()
 	shutdown := make(chan error, 1)
@@ -774,7 +791,7 @@ func shutDownWebsocket(t *testing.T, ex *Exchange) {
 	select {
 	case err := <-shutdown:
 		assert.NoError(t, err, "Shutdown should not error")
-	case <-time.After(10 * time.Second):
+	case <-time.After(localVenueWait):
 		assert.Fail(t, "Shutdown should finish once the connections' goroutines stop")
 	}
 }
@@ -1335,7 +1352,9 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 					_ = conn.Close()
 				}
 			}, io.EOF},
-			{"timed out", holdUntilClientGivesUp, context.DeadlineExceeded},
+			{"timed out", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"listenKey":"key-lost"}`))
+			}, context.DeadlineExceeded},
 			{"answered without a key", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, errEmptyListenKey},
 		} {
 			t.Run(failure.name, func(t *testing.T) {
@@ -1352,9 +1371,8 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 					}
 				})
 				if failure.err == context.DeadlineExceeded {
-					// The venue holds the first two requests until the client gives up, so the timeout must leave time for each to
-					// reach it and for the third to be answered
-					require.NoError(t, ex.Requester.SetHTTPClientTimeout(2*time.Second), "SetHTTPClientTimeout must not error")
+					// Dropped in transit rather than left to a client timeout, which can run out before the venue reads the request
+					require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: &dropAnswerTransport{next: new(http.Transport), drops: 2, err: clientTimeoutError{}}}), "SetHTTPClient must not error")
 				}
 				ex.Features.Subscriptions = subscription.List{
 					{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},

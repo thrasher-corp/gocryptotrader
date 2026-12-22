@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -597,6 +598,25 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		}
 	})
 
+	// MEXC refuses a request timed more than 10 seconds off its clock. A fake clock stands still while a request is sent,
+	// so the time each should carry is exact
+	t.Run("each request carries the time it is sent", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.Header.Get("Request-Time"), "a request should carry the time it is sent in milliseconds")
+				_, _ = w.Write([]byte(`{"success":true,"code":0}`))
+			})
+			ex := newPrivateTestExchange(t, handler)
+			// A time cut to whole seconds would pass at the clock's start, so the second request goes out off a whole second
+			for _, wait := range []time.Duration{0, 1001 * time.Millisecond} {
+				time.Sleep(wait)
+				require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true), "SendFuturesHTTPRequest must not error")
+			}
+			assert.EqualValues(t, 2, requests.Load(), "each call should send one request")
+		})
+	})
+
 	t.Run("live public", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, livePublic)
@@ -770,6 +790,26 @@ func TestSendHTTPRequest(t *testing.T) {
 		assert.Equal(t, []string{testCredentialKey, testCredentialKey}, keys, "every attempt should carry the API key header")
 	})
 
+	// MEXC refuses a request stamped more than its receive window ago. A fake clock stands still while a request is sent, so
+	// the time each should carry is exact
+	t.Run("each request carries the time it is sent", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.URL.Query().Get("timestamp"), "a request should carry the time it is sent in milliseconds")
+				_, _ = w.Write([]byte(`{}`))
+			})
+			e := newSignedTestExchange(t, handler)
+			// A time cut to whole seconds would pass at the clock's start, so the second request goes out off a whole second
+			for _, wait := range []time.Duration{0, 1001 * time.Millisecond} {
+				time.Sleep(wait)
+				_, err := e.GetAccountInformation(t.Context())
+				require.NoError(t, err, "GetAccountInformation must not error")
+			}
+			assert.EqualValues(t, 2, requests.Load(), "each call should send one request")
+		})
+	})
+
 	// An authenticated request failure keeps the underlying transport error matchable with errors.Is. Wrapping it
 	// with %v (and duplicating the wrap SendPayload already applies) severed the chain.
 	t.Run("transport error is wrapped", func(t *testing.T) {
@@ -937,7 +977,7 @@ func TestEncodeFuturesValues(t *testing.T) {
 	}
 }
 
-// droppedAnswerError is the timeout dropAnswerTransport reports in place of the venue's answer
+// droppedAnswerError is a timeout dropAnswerTransport can report in place of the venue's answer
 type droppedAnswerError struct{}
 
 func (droppedAnswerError) Error() string { return "timed out awaiting the venue's answer" }
@@ -945,22 +985,32 @@ func (droppedAnswerError) Error() string { return "timed out awaiting the venue'
 // Timeout makes the requester take the error for a timeout, which it retries
 func (droppedAnswerError) Timeout() bool { return true }
 
-// dropAnswerTransport delivers every request to the venue but drops the venue's first answer, reporting a timeout in its
-// place, as when an answer to a request the venue has acted on is lost
+// clientTimeoutError is a droppedAnswerError that answers errors.Is, Timeout and Temporary as the timeout reported by
+// net/http's client does, whose type isn't exported
+type clientTimeoutError struct{ droppedAnswerError }
+
+func (clientTimeoutError) Temporary() bool { return true }
+
+func (clientTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// dropAnswerTransport delivers every request to the venue but drops the venue's first answers, reporting err in place of
+// each, as when an answer to a request the venue has acted on is lost
 type dropAnswerTransport struct {
 	next    http.RoundTripper
-	dropped atomic.Bool
+	drops   int64
+	err     error
+	answers atomic.Int64
 }
 
 func (tr *dropAnswerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := tr.next.RoundTrip(r)
-	if err != nil || tr.dropped.Swap(true) {
+	if err != nil || tr.answers.Add(1) > tr.drops {
 		return resp, err
 	}
 	if err := resp.Body.Close(); err != nil {
 		return nil, err
 	}
-	return nil, droppedAnswerError{}
+	return nil, tr.err
 }
 
 func TestTimedOutRequestRetries(t *testing.T) {
@@ -1211,7 +1261,7 @@ func TestTimedOutRequestRetries(t *testing.T) {
 				http.Error(w, "refused", http.StatusTeapot)
 			})
 			venue := httptest.NewTestServer(t, handler)
-			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: &dropAnswerTransport{next: venue.Client().Transport}}), "SetHTTPClient must not error")
+			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: &dropAnswerTransport{next: venue.Client().Transport, drops: 1, err: droppedAnswerError{}}}), "SetHTTPClient must not error")
 			for _, ep := range []exchange.URL{exchange.RestSpot, exchange.RestFutures} {
 				require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), venue.URL), "SetRunningURL must not error for %s", ep)
 			}
@@ -1233,7 +1283,7 @@ func TestTimedOutRequestRetries(t *testing.T) {
 func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.SetupWithConfig(ex, waitForLocalVenue), "SetupWithConfig must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
 	// The limiters are shared by every instance and the server is local, so a test exchange does not
 	// draw on the budget the other tests wait on.
@@ -1379,7 +1429,7 @@ func skipWithoutSubAccount(t *testing.T) {
 // refused by the venue's price limits
 const liveRestingBuyPrice = 1000
 
-// futuresFirstMeritsCode is the lowest of MEXC's futures error codes for a request refused on its merits; the codes
+// futuresFirstMeritsCode starts the range of MEXC's futures error codes for a request refused on its merits; the codes
 // below it refuse the request itself
 const futuresFirstMeritsCode = 2000
 
@@ -1390,9 +1440,10 @@ var (
 )
 
 // answeredOnMerits returns nil for a live futures request the venue took, or refused on its merits, as it refuses an
-// order or position the account doesn't hold. The venue's codes below 2000 refuse the request itself: one it couldn't
-// read, authenticate, authorise or verify, one over the rate limit, or one naming no account, contract or valid amount.
-// A batch's errors, joined, are answered on their merits only when each is
+// order or position the account doesn't hold. The venue's codes below 2000 refuse the request itself, such as one it
+// couldn't read, authenticate, authorise or verify, one over the rate limit or sent during an outage, or one naming no
+// account, contract or valid amount. So do a few higher ones, which outcomeOnMerits lists. A batch's errors, joined,
+// are answered on their merits only when each is
 func answeredOnMerits(err error) error {
 	var joined interface{ Unwrap() []error }
 	switch {
@@ -1414,7 +1465,7 @@ func answeredOnMerits(err error) error {
 			return fmt.Errorf("%w: %w", errRequestRefused, err)
 		}
 		for _, match := range matches {
-			if code, convErr := strconv.ParseUint(match[1], 10, 64); convErr != nil || code < futuresFirstMeritsCode {
+			if code, convErr := strconv.ParseUint(match[1], 10, 64); convErr != nil || code == 0 || !outcomeOnMerits(code) {
 				return fmt.Errorf("%w: %w", errRequestRefused, err)
 			}
 		}
@@ -1426,7 +1477,28 @@ func answeredOnMerits(err error) error {
 
 // outcomeOnMerits reports whether an order's error code in a batch reply is a success or a refusal on its merits
 func outcomeOnMerits(code uint64) bool {
+	switch code {
+	case 2037, 2058, 3016, 3017, 3018, 3019, 6022, 9901, 9910, 9999, 11444:
+		// MEXC's codes for trading too frequently, an operation that timed out, a trading or network error and a feature
+		// that is unavailable for now, which say nothing of the order
+		return false
+	}
 	return code == 0 || code >= futuresFirstMeritsCode
+}
+
+func TestOutcomeOnMerits(t *testing.T) {
+	t.Parallel()
+	for code, exp := range map[uint64]bool{
+		0: true, 1: false, 510: false, 1999: false, 2000: true, 2036: true, 2037: false, 2038: true, 2040: true, 2055: true,
+		2057: true, 2058: false, 2059: true, 3015: true, 3016: false, 3017: false, 3018: false, 3019: false, 3020: true,
+		5002: true, 6021: true, 6022: false, 6023: true, 9900: true, 9901: false, 9902: true, 9909: true, 9910: false,
+		9911: true, 9998: true, 9999: false, 10000: true, 11443: true, 11444: false, 11445: true,
+	} {
+		t.Run(strconv.FormatUint(code, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, outcomeOnMerits(code), "only a success or a refusal of the order should be an outcome on its merits")
+		})
+	}
 }
 
 // refusedAsAbsentOrder reports whether the venue refused a request for naming an order it does not hold, which MEXC
@@ -1481,6 +1553,8 @@ func TestAnsweredOnMerits(t *testing.T) {
 		"parameter error":                {refused("code 600: Parameter error"), errRequestRefused},
 		"no contract":                    {refused("code 1001: Contract does not exist"), errRequestRefused},
 		"highest request code":           {refused("code 1999: refused"), errRequestRefused},
+		"too frequent":                   {refused("code 2037: Trading too frequent, please try again later"), errRequestRefused},
+		"timed out":                      {refused("code 3017: BTC_USDT trigger order timed out"), errRequestRefused},
 		"refusal coded 0":                {refused("code 0: unsuccessful envelope"), errRequestRefused},
 		"no code":                        {refused("refused"), errRequestRefused},
 		"oversized code":                 {refused("code 99999999999999999999: refused"), errRequestRefused},
@@ -1782,11 +1856,18 @@ func exactJSON(data []byte) (any, error) {
 	return v, nil
 }
 
+// stampedWhileOpen reports whether a request's millisecond timestamp falls in the time its venue has been open. Its age
+// alone is then no sign of a wrong clock, as a venue can read a request late while many tests run at once
+func stampedWhileOpen(opened time.Time, timestamp int64) bool {
+	return timestamp >= opened.UnixMilli() && timestamp <= time.Now().UnixMilli()
+}
+
 // futuresHandler serves recorded futures replies and reports a request no route serves. It checks each private
 // request's signature as the venue verifies it: a hex HMAC-SHA256 of the API key, the request time and the query, or
 // the body of a POST
 func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 	t.Helper()
+	opened := time.Now()
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err, "reading the request body should not error") {
@@ -1801,7 +1882,7 @@ func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 		}
 		if strings.HasPrefix(routes[i].path, "private/") {
 			requestTime, err := strconv.ParseInt(r.Header.Get("Request-Time"), 10, 64)
-			if assert.NoErrorf(t, err, "%s's request time should be a number", routes[i].path) {
+			if assert.NoErrorf(t, err, "%s's request time should be a number", routes[i].path) && !stampedWhileOpen(opened, requestTime) {
 				assert.InDeltaf(t, time.Now().UnixMilli(), requestTime, 10000, "%s should be stamped with the current time in milliseconds, as MEXC by default refuses one more than 10 seconds off its clock", routes[i].path)
 			}
 			signed := r.URL.RawQuery
@@ -1893,10 +1974,12 @@ func recordedData(t *testing.T, path, query string) string {
 }
 
 // spotHandler serves documented spot replies and reports a request no route serves. It checks each private request
-// carries the API key once, a receive window of 5000 ms, a millisecond timestamp MEXC's time check accepts and a hex
-// HMAC-SHA256 signature of the query string before it and the body
+// carries the API key once, a receive window of 5000 ms, a millisecond timestamp MEXC's time check accepts or that
+// falls in the time since the handler was made, and a hex HMAC-SHA256 signature of the query string before it and the
+// body
 func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
 	t.Helper()
+	opened := time.Now()
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err, "reading the request body should not error") {
@@ -1912,7 +1995,7 @@ func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
 		if routes[i].public {
 			assert.Emptyf(t, r.Header.Values("X-MEXC-APIKEY"), "%s should carry no API key", routes[i].path)
 		} else {
-			assertSpotSigned(t, r, body)
+			assertSpotSigned(t, r, body, opened)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if routes[i].status != 0 {
@@ -1922,9 +2005,9 @@ func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
 	}
 }
 
-// assertSpotSigned checks a private spot request carries the test key once, a timestamp MEXC's time check accepts and
-// the signature of its query string and body
-func assertSpotSigned(t *testing.T, r *http.Request, body []byte) {
+// assertSpotSigned checks a private spot request carries the test key once, a timestamp MEXC's time check accepts or that
+// falls in the time since its venue opened, and the signature of its query string and body
+func assertSpotSigned(t *testing.T, r *http.Request, body []byte, opened time.Time) {
 	t.Helper()
 	assert.Equal(t, []string{"test-key"}, r.Header.Values("X-MEXC-APIKEY"), "a private request should carry the API key once")
 	query, err := url.ParseQuery(r.URL.RawQuery)
@@ -1936,7 +2019,7 @@ func assertSpotSigned(t *testing.T, r *http.Request, body []byte) {
 	}
 	assert.Equal(t, "5000", query.Get("recvWindow"), "the request should send MEXC's receive window of 5000 ms")
 	timestamp, err := strconv.ParseInt(query.Get("timestamp"), 10, 64)
-	if assert.NoError(t, err, "the timestamp should be a number") {
+	if assert.NoError(t, err, "the timestamp should be a number") && !stampedWhileOpen(opened, timestamp) {
 		now := time.Now()
 		assert.Truef(t, spotTimestampAccepted(now, timestamp), "the timestamp should be the request's time in milliseconds, within MEXC's receive window, not %d ms old", now.UnixMilli()-timestamp)
 	}

@@ -355,7 +355,8 @@ func TestChaseFuturesOrder(t *testing.T) {
 		skipIfOrderOpen(t, ex, 739204819784386560)
 		// The account holds the example's order finished or not at all, checked above, so there is nothing to reprice
 		_, err := ex.ChaseFuturesOrder(t.Context(), 739204819784386560)
-		require.NoError(t, answeredOnMerits(err), "ChaseFuturesOrder must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ChaseFuturesOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ChaseFuturesOrder should be refused on its merits")
 	})
 
 	_, err := e.ChaseFuturesOrder(t.Context(), 0)
@@ -392,11 +393,9 @@ func TestModifyFuturesOrder(t *testing.T) {
 		ex := liveExchange(t, liveManipulatesOrders)
 		skipIfOrderOpen(t, ex, 739204819784386560)
 		// The account holds the example's order finished or not at all, checked above, so there is nothing to change
-		result, err := ex.ModifyFuturesOrder(t.Context(), &FuturesModifyOrderRequest{OrderID: 739204819784386560, Price: 51000, Volume: 2})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesOrder must be answered on its merits")
-		if err == nil && result != "" {
-			assert.Equal(t, FuturesID("739204819784386560"), result, "the order changed should be the one named")
-		}
+		_, err := ex.ModifyFuturesOrder(t.Context(), &FuturesModifyOrderRequest{OrderID: 739204819784386560, Price: 51000, Volume: 2})
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesOrder should be refused on its merits")
 	})
 
 	_, err := e.ModifyFuturesOrder(t.Context(), nil)
@@ -421,17 +420,19 @@ func TestModifyFuturesOrder(t *testing.T) {
 
 func TestCancelFuturesOrders(t *testing.T) {
 	t.Parallel()
+	// Both orders are assumed unused. MEXC documents outcome 2040 for an order it does not hold, not verified live
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
-		sent := []FuturesID{"101716841474621953", "108886241042563584"}
 		result, err := ex.CancelFuturesOrders(t.Context(), []uint64{101716841474621953, 108886241042563584})
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesOrders must be answered on its merits")
+		require.NoError(t, err, "CancelFuturesOrders must not error when orders are refused")
+		require.Len(t, result, 2, "each order must have one outcome")
+		outcomes := make(map[FuturesID]uint64, len(result))
 		for _, o := range result {
 			require.NotNil(t, o, "each outcome must be decoded")
-			assert.Contains(t, sent, o.OrderID, "each outcome should name an order sent")
-			assert.Truef(t, outcomeOnMerits(o.ErrorCode), "order %s should be cancelled or refused on its merits, not refused with %d: %s", o.OrderID, o.ErrorCode, o.ErrorMessage)
+			outcomes[o.OrderID] = o.ErrorCode
 		}
+		assert.Equal(t, map[FuturesID]uint64{"101716841474621953": 2040, "108886241042563584": 2040}, outcomes, "each order should be refused as one MEXC does not hold")
 	})
 
 	_, err := e.CancelFuturesOrders(t.Context(), nil)
@@ -468,18 +469,19 @@ func TestValidateExternalOrders(t *testing.T) {
 
 func TestCancelFuturesOrdersByExternalID(t *testing.T) {
 	t.Parallel()
+	// External order ID ext_11 is assumed unused. MEXC documents outcome 2040 for an order it does not hold, not verified
+	// live
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		result, err := ex.CancelFuturesOrdersByExternalID(t.Context(), []FuturesExternalOrderRequest{{Symbol: futuresTradablePair.String(), ExternalOrderID: "ext_11"}})
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesOrdersByExternalID must be answered on its merits")
-		for _, o := range result {
-			require.NotNil(t, o, "each outcome must be decoded")
-			// The venue documents outcomes naming orders by their order IDs alone
-			if o.ExternalOrderID != "" {
-				assert.Equal(t, "ext_11", o.ExternalOrderID, "each outcome should name an order sent")
-			}
-			assert.Truef(t, outcomeOnMerits(o.ErrorCode), "order %s should be cancelled or refused on its merits, not refused with %d: %s", o.OrderID, o.ErrorCode, o.ErrorMessage)
+		require.NoError(t, err, "CancelFuturesOrdersByExternalID must not error when the order is refused")
+		require.Len(t, result, 1, "the order must have one outcome")
+		require.NotNil(t, result[0], "the outcome must be decoded")
+		assert.EqualValues(t, 2040, result[0].ErrorCode, "the order should be refused as one MEXC does not hold")
+		// The venue documents outcomes naming orders by their order IDs alone
+		if result[0].ExternalOrderID != "" {
+			assert.Equal(t, "ext_11", result[0].ExternalOrderID, "the outcome should name the order sent")
 		}
 	})
 
@@ -532,18 +534,19 @@ func TestCancelFuturesOrdersByExternalID(t *testing.T) {
 
 func TestCancelFuturesOrderByExternalID(t *testing.T) {
 	t.Parallel()
+	// External order ID gct-1 is assumed unused. MEXC documents outcome 2040 for an order it does not hold, not verified
+	// live
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		result, err := ex.CancelFuturesOrderByExternalID(t.Context(), futuresTradablePair, "gct-1")
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesOrderByExternalID must be answered on its merits")
-		for _, o := range result {
-			require.NotNil(t, o, "each outcome must be decoded")
-			// The venue documents outcomes naming orders by their order IDs alone
-			if o.ExternalOrderID != "" {
-				assert.Equal(t, "gct-1", o.ExternalOrderID, "each outcome should name the order sent")
-			}
-			assert.Truef(t, outcomeOnMerits(o.ErrorCode), "order %s should be cancelled or refused on its merits, not refused with %d: %s", o.OrderID, o.ErrorCode, o.ErrorMessage)
+		require.NoError(t, err, "CancelFuturesOrderByExternalID must not error when the order is refused")
+		require.Len(t, result, 1, "the order must have one outcome")
+		require.NotNil(t, result[0], "the outcome must be decoded")
+		assert.EqualValues(t, 2040, result[0].ErrorCode, "the order should be refused as one MEXC does not hold")
+		// The venue documents outcomes naming orders by their order IDs alone
+		if result[0].ExternalOrderID != "" {
+			assert.Equal(t, "gct-1", result[0].ExternalOrderID, "the outcome should name the order sent")
 		}
 	})
 
@@ -706,16 +709,35 @@ func assertLiveFuturesOrder(t *testing.T, o *FuturesOrderResponse) {
 
 func TestGetFuturesOrderByExternalID(t *testing.T) {
 	t.Parallel()
-	t.Run("live", func(t *testing.T) {
+	t.Run("an order of the account's", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
-		result, err := ex.GetFuturesOrderByExternalID(t.Context(), futuresTradablePair, "gct-1")
-		require.NoError(t, answeredOnMerits(err), "GetFuturesOrderByExternalID must be answered on its merits")
-		if err == nil && result != nil {
-			assertLiveFuturesOrder(t, result)
-			assert.Equal(t, "gct-1", result.ExternalOrderID, "the order returned should be the one asked for")
-			assert.Equal(t, futuresTradablePair.String(), result.Symbol, "the order returned should be of the contract asked for")
+		// liveTestExternalOrderID is the external order ID of a BTC_USDT futures order the account placed; please supply
+		// your own for live testing
+		liveTestExternalOrderID := ""
+		if liveTestExternalOrderID == "" {
+			t.Skip("liveTestExternalOrderID names no futures order of the account's to look up")
 		}
+		result, err := ex.GetFuturesOrderByExternalID(t.Context(), futuresTradablePair, liveTestExternalOrderID)
+		require.NoError(t, err, "GetFuturesOrderByExternalID must read the order back")
+		assertLiveFuturesOrder(t, result)
+		assert.Equal(t, liveTestExternalOrderID, result.ExternalOrderID, "the order returned should be the one asked for")
+		assert.Equal(t, futuresTradablePair.String(), result.Symbol, "the order returned should be of the contract asked for")
+	})
+
+	// External order ID gct-1 is assumed unused. MEXC documents code 2040 for an order it does not hold; its refusal of a
+	// lookup is not verified live
+	t.Run("an order MEXC does not hold", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method:   http.MethodGet,
+			path:     "private/order/external/BTC_USDT/gct-1",
+			envelope: `"success":false,"code":2040,"message":"Order does not exist"`,
+		}), liveReadOnly)
+		result, err := ex.GetFuturesOrderByExternalID(t.Context(), futuresTradablePair, "gct-1")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "GetFuturesOrderByExternalID must return the venue's refusal")
+		assert.Truef(t, refusedAsAbsentOrder(err), "GetFuturesOrderByExternalID should be refused with code 2040 for an order the account does not hold, not %v", err)
+		assert.Nil(t, result, "GetFuturesOrderByExternalID should return no order when refused")
 	})
 
 	_, err := e.GetFuturesOrderByExternalID(t.Context(), currency.EMPTYPAIR, "gct-1")
@@ -735,15 +757,33 @@ func TestGetFuturesOrderByExternalID(t *testing.T) {
 
 func TestGetFuturesOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("live", func(t *testing.T) {
+	t.Run("an order of the account's", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
-		result, err := ex.GetFuturesOrder(t.Context(), "739106551624717312")
-		require.NoError(t, answeredOnMerits(err), "GetFuturesOrder must be answered on its merits")
-		if err == nil && result != nil {
-			assertLiveFuturesOrder(t, result)
-			assert.Equal(t, FuturesID("739106551624717312"), result.OrderID, "the order returned should be the one asked for")
+		// liveTestOrderID is the order ID of a futures order the account placed; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no futures order of the account's to look up")
 		}
+		result, err := ex.GetFuturesOrder(t.Context(), liveTestOrderID)
+		require.NoError(t, err, "GetFuturesOrder must read the order back")
+		assertLiveFuturesOrder(t, result)
+		assert.Equal(t, FuturesID(liveTestOrderID), result.OrderID, "the order returned should be the one asked for")
+	})
+
+	// Order 739106551624717312, the documented example's, is assumed unused. MEXC documents code 2040 for an order it
+	// does not hold; its refusal of a lookup is not verified live
+	t.Run("an order MEXC does not hold", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method:   http.MethodGet,
+			path:     "private/order/get/739106551624717312",
+			envelope: `"success":false,"code":2040,"message":"Order does not exist"`,
+		}), liveReadOnly)
+		result, err := ex.GetFuturesOrder(t.Context(), "739106551624717312")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "GetFuturesOrder must return the venue's refusal")
+		assert.Truef(t, refusedAsAbsentOrder(err), "GetFuturesOrder should be refused with code 2040 for an order the account does not hold, not %v", err)
+		assert.Nil(t, result, "GetFuturesOrder should return no order when refused")
 	})
 
 	t.Run("order ID above float precision", func(t *testing.T) {
@@ -788,15 +828,29 @@ func TestGetFuturesOrder(t *testing.T) {
 
 func TestGetFuturesOrdersByID(t *testing.T) {
 	t.Parallel()
-	t.Run("live", func(t *testing.T) {
+	t.Run("an order of the account's", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		// liveTestOrderID is the order ID of a futures order the account placed; please supply your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no futures order of the account's to look up")
+		}
+		result, err := ex.GetFuturesOrdersByID(t.Context(), []string{liveTestOrderID})
+		require.NoError(t, err, "GetFuturesOrdersByID must read the order back")
+		require.Len(t, result, 1, "the order asked for must be returned alone")
+		assertLiveFuturesOrder(t, result[0])
+		assert.Equal(t, FuturesID(liveTestOrderID), result[0].OrderID, "the order returned should be the one asked for")
+	})
+
+	// Both orders are assumed unused. MEXC's docs don't say whether it refuses a lookup naming only orders it does not hold
+	// or returns none, so either passes
+	t.Run("orders MEXC does not hold", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
 		result, err := ex.GetFuturesOrdersByID(t.Context(), []string{"743829153601634818", "739106551624717312"})
 		require.NoError(t, answeredOnMerits(err), "GetFuturesOrdersByID must be answered on its merits")
-		for _, o := range result {
-			assertLiveFuturesOrder(t, o)
-			assert.Containsf(t, []FuturesID{"743829153601634818", "739106551624717312"}, o.OrderID, "order %s should be one asked for", o.OrderID)
-		}
+		assert.Empty(t, result, "no order should be returned for IDs the account does not hold")
 	})
 
 	_, err := e.GetFuturesOrdersByID(t.Context(), nil)
@@ -847,16 +901,31 @@ func TestGetFuturesOrdersByID(t *testing.T) {
 
 func TestGetFuturesOrdersByExternalID(t *testing.T) {
 	t.Parallel()
-	t.Run("live", func(t *testing.T) {
+	t.Run("an order of the account's", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		// liveTestExternalOrderID is the external order ID of a BTC_USDT futures order the account placed; please supply
+		// your own for live testing
+		liveTestExternalOrderID := ""
+		if liveTestExternalOrderID == "" {
+			t.Skip("liveTestExternalOrderID names no futures order of the account's to look up")
+		}
+		result, err := ex.GetFuturesOrdersByExternalID(t.Context(), []FuturesExternalOrderRequest{{Symbol: futuresTradablePair.String(), ExternalOrderID: liveTestExternalOrderID}})
+		require.NoError(t, err, "GetFuturesOrdersByExternalID must read the order back")
+		require.Len(t, result, 1, "the order asked for must be returned alone")
+		assertLiveFuturesOrder(t, result[0])
+		assert.Equal(t, liveTestExternalOrderID, result[0].ExternalOrderID, "the order returned should be the one asked for")
+		assert.Equal(t, futuresTradablePair.String(), result[0].Symbol, "the order returned should be of the contract asked for")
+	})
+
+	// External order ID gct-1 is assumed unused. MEXC's docs don't say whether it refuses a lookup naming only orders it
+	// does not hold or returns none, so either passes
+	t.Run("an order MEXC does not hold", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
 		result, err := ex.GetFuturesOrdersByExternalID(t.Context(), []FuturesExternalOrderRequest{{Symbol: futuresTradablePair.String(), ExternalOrderID: "gct-1"}})
 		require.NoError(t, answeredOnMerits(err), "GetFuturesOrdersByExternalID must be answered on its merits")
-		for _, o := range result {
-			assertLiveFuturesOrder(t, o)
-			assert.Equalf(t, "gct-1", o.ExternalOrderID, "order %s should be the one asked for", o.OrderID)
-			assert.Equalf(t, futuresTradablePair.String(), o.Symbol, "order %s should be of the contract asked for", o.OrderID)
-		}
+		assert.Empty(t, result, "no order should be returned for an external ID the account does not hold")
 	})
 
 	_, err := e.GetFuturesOrdersByExternalID(t.Context(), []FuturesExternalOrderRequest{{Symbol: "BTC_USDT"}})
@@ -1141,15 +1210,32 @@ func TestFuturesOrderDealResponseDecodesOpponentUID(t *testing.T) {
 
 func TestGetFuturesOrderDealDetails(t *testing.T) {
 	t.Parallel()
-	t.Run("live", func(t *testing.T) {
+	t.Run("an order of the account's", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		// liveTestOrderID is the order ID of a futures order of the account's that filled, at least in part; please supply
+		// your own for live testing
+		liveTestOrderID := ""
+		if liveTestOrderID == "" {
+			t.Skip("liveTestOrderID names no filled futures order of the account's to look up")
+		}
+		result, err := ex.GetFuturesOrderDealDetails(t.Context(), liveTestOrderID)
+		require.NoError(t, err, "GetFuturesOrderDealDetails must read the order's fills")
+		require.NotEmpty(t, result, "the order's fills must be returned")
+		for _, d := range result {
+			assertLiveFuturesDeal(t, d)
+			assert.Equalf(t, FuturesID(liveTestOrderID), d.OrderID, "fill %s should be of the order asked for", d.ID)
+		}
+	})
+
+	// Order 102015012431820288, the documented example's, is assumed unused. MEXC's docs don't say whether it refuses a
+	// lookup of an order it does not hold or returns no fills, so either passes
+	t.Run("an order MEXC does not hold", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
 		result, err := ex.GetFuturesOrderDealDetails(t.Context(), "102015012431820288")
 		require.NoError(t, answeredOnMerits(err), "GetFuturesOrderDealDetails must be answered on its merits")
-		for _, d := range result {
-			assertLiveFuturesDeal(t, d)
-			assert.Equalf(t, FuturesID("102015012431820288"), d.OrderID, "fill %s should be of the order asked for", d.ID)
-		}
+		assert.Empty(t, result, "no fill should be returned for an order the account does not hold")
 	})
 
 	_, err := e.GetFuturesOrderDealDetails(t.Context(), "")
@@ -1433,7 +1519,8 @@ func TestModifyFuturesPlanOrder(t *testing.T) {
 		err := ex.ModifyFuturesPlanOrder(t.Context(), &FuturesModifyPlanOrderRequest{
 			Symbol: futuresTradablePair.String(), OrderID: 739206374277809664, TriggerPrice: 101000, Price: 101500, OrderType: FuturesOrderTypeLimit, TriggerType: FuturesTriggerGreaterOrEqual, Trend: FuturesPriceTypeFair,
 		})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesPlanOrder must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesPlanOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesPlanOrder should be refused on its merits")
 	})
 
 	valid := func() *FuturesModifyPlanOrderRequest {
@@ -1565,7 +1652,8 @@ func TestCancelFuturesPlanOrders(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		err := ex.CancelFuturesPlanOrders(t.Context(), []FuturesCancelPlanOrderRequest{{Symbol: "BTC_USDT", OrderID: "1"}, {Symbol: "ETH_USDT", OrderID: "2"}})
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesPlanOrders must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "CancelFuturesPlanOrders must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "CancelFuturesPlanOrders should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.CancelFuturesPlanOrders(t.Context(), nil), order.ErrOrderIDNotSet, "CancelFuturesPlanOrders must refuse an empty list")
@@ -1686,7 +1774,8 @@ func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		err := ex.CancelFuturesTakeProfitStopLossOrders(t.Context(), []FuturesCancelTakeProfitStopLossRequest{{Symbol: "BTC_USDT", StopPlanOrderID: 1}, {Symbol: "ETH_USDT", StopPlanOrderID: 2}})
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesTakeProfitStopLossOrders must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "CancelFuturesTakeProfitStopLossOrders must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "CancelFuturesTakeProfitStopLossOrders should be refused on its merits")
 	})
 
 	tooMany := make([]FuturesCancelTakeProfitStopLossRequest, futuresBatchLimit+1)
@@ -1827,7 +1916,8 @@ func TestModifyFuturesLimitOrderTakeProfitStopLoss(t *testing.T) {
 		ex := liveExchange(t, liveManipulatesOrders)
 		skipIfOrderOpen(t, ex, 739204819784386560)
 		err := ex.ModifyFuturesLimitOrderTakeProfitStopLoss(t.Context(), &FuturesModifyTakeProfitStopLossRequest{OrderID: 739204819784386560, StopLossPrice: 100000})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesLimitOrderTakeProfitStopLoss must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesLimitOrderTakeProfitStopLoss must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesLimitOrderTakeProfitStopLoss should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.ModifyFuturesLimitOrderTakeProfitStopLoss(t.Context(), nil), common.ErrNilPointer, "ModifyFuturesLimitOrderTakeProfitStopLoss must refuse a nil request")
@@ -1860,7 +1950,8 @@ func TestModifyFuturesTakeProfitStopLossOrder(t *testing.T) {
 		ex := liveExchange(t, liveManipulatesOrders)
 		skipIfOrdersOpen(t, ex, "take-profit and stop-loss", func(c *FuturesOpenOrderCountsResponse) uint64 { return c.StopOrderCount })
 		err := ex.ModifyFuturesTakeProfitStopLossOrder(t.Context(), &FuturesModifyTakeProfitStopLossRequest{StopPlanOrderID: 357859177, TakeProfitPrice: 125000, ProfitTrend: FuturesPriceTypeIndex})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesTakeProfitStopLossOrder must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesTakeProfitStopLossOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesTakeProfitStopLossOrder should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.ModifyFuturesTakeProfitStopLossOrder(t.Context(), nil), common.ErrNilPointer, "ModifyFuturesTakeProfitStopLossOrder must refuse a nil request")
@@ -1895,7 +1986,8 @@ func TestModifyFuturesPlanOrderTakeProfitStopLoss(t *testing.T) {
 		err := ex.ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), &FuturesModifyPlanOrderTakeProfitStopLossRequest{
 			Symbol: futuresTradablePair.String(), OrderID: 739206374277809664, LossTrend: FuturesPriceTypeLatest, StopLossPrice: 95000,
 		})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesPlanOrderTakeProfitStopLoss must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesPlanOrderTakeProfitStopLoss must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesPlanOrderTakeProfitStopLoss should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), nil), common.ErrNilPointer, "ModifyFuturesPlanOrderTakeProfitStopLoss must refuse a nil request")
@@ -2142,7 +2234,8 @@ func TestCancelFuturesTrailingOrder(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		err := ex.CancelFuturesTrailingOrder(t.Context(), currency.NewPairWithDelimiter("DOGE", "USDT", currency.UnderscoreDelimiter), 739628779353703936)
-		require.NoError(t, answeredOnMerits(err), "CancelFuturesTrailingOrder must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "CancelFuturesTrailingOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "CancelFuturesTrailingOrder should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.CancelFuturesTrailingOrder(t.Context(), futuresTradablePair, 0), errTrailingOrderIDRequired, "CancelFuturesTrailingOrder must refuse a request without a trailing order ID")
@@ -2174,7 +2267,8 @@ func TestModifyFuturesTrailingOrder(t *testing.T) {
 		err := ex.ModifyFuturesTrailingOrder(t.Context(), &FuturesModifyTrailingOrderRequest{
 			Symbol: "DOGE_USDT", TrackOrderID: 739628779353703936, Trend: FuturesPriceTypeFair, ActivePrice: 0.19, BackType: FuturesCallbackAbsolute, BackValue: 0.001, Volume: 50,
 		})
-		require.NoError(t, answeredOnMerits(err), "ModifyFuturesTrailingOrder must be answered on its merits")
+		require.ErrorIs(t, err, errFuturesRequestFailed, "ModifyFuturesTrailingOrder must return the venue's refusal")
+		assert.NoError(t, answeredOnMerits(err), "ModifyFuturesTrailingOrder should be refused on its merits")
 	})
 
 	require.ErrorIs(t, e.ModifyFuturesTrailingOrder(t.Context(), nil), common.ErrNilPointer, "ModifyFuturesTrailingOrder must refuse a nil request")

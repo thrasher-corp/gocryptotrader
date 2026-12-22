@@ -64,8 +64,9 @@ func (e *Exchange) CloseListenKey(ctx context.Context, listenKey string) error {
 // rather than a constant so tests can shorten it.
 var listenKeyKeepAliveInterval = 30 * time.Minute
 
-// listenKeyCloseTimeout bounds the request that releases a listen key once its renewer stops
-const listenKeyCloseTimeout = 5 * time.Second
+// listenKeyCloseTimeout bounds the request that releases a listen key once its renewer stops. A variable rather than a
+// constant so tests can lengthen it.
+var listenKeyCloseTimeout = 5 * time.Second
 
 // keepListenKeyAlive renews one connection's user data stream on a timer for as long as the connection
 // lives. Each authenticated connection mints its own listen key, so the renewer is handed that key and

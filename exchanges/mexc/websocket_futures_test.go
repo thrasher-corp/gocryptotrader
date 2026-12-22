@@ -199,11 +199,18 @@ func futuresOrderFrameDetail(exchangeName string) *order.Detail {
 }
 
 // newFuturesWebsocketTestExchange returns an exchange named for the test which holds the futures contracts' details,
-// so its handlers read no contract over REST
+// so its handlers read no contract over REST. Its futures connections wait localVenueWait for a reply
 func newFuturesWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
+	return newFuturesWebsocketTestExchangeWithConfig(t, waitForLocalVenue)
+}
+
+// newFuturesWebsocketTestExchangeWithConfig is newFuturesWebsocketTestExchange with configure applied to the test config
+// in place of the longer wait. It is nil for tests that time the default response limit on a fake clock
+func newFuturesWebsocketTestExchangeWithConfig(t *testing.T, configure func(*config.Exchange)) *Exchange {
+	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.SetupWithConfig(ex, configure), "SetupWithConfig must not error")
 	ex.Name = t.Name()
 	require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
 	var contracts []*FuturesContractResponse
@@ -226,7 +233,7 @@ func relayed(t *testing.T, ex *Exchange) any {
 	select {
 	case p := <-ex.Websocket.DataHandler.C:
 		return p.Data
-	case <-time.After(5 * time.Second):
+	case <-time.After(localVenueWait):
 		require.FailNow(t, "a payload must be relayed")
 		return nil
 	}
@@ -1657,7 +1664,7 @@ func TestFuturesWebsocketRequestAwaitsLateReply(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// Lets a held reply and a wait for one end, should a failed assertion end the case early
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchange(t)
+				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
 				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
 				venue := &futuresLateReplyVenue{hold: tc.hold}
 				conn := dialFuturesTestVenue(t, ex, venue.handle)
@@ -1692,7 +1699,7 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchange(t)
+				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
 				venue := &futuresLateReplyVenue{hold: -1, delays: map[string]time.Duration{"gct-resync-1": 2*limit + time.Second, "gct-resync-2": time.Second}}
 				conn := dialFuturesTestVenue(t, ex, venue.handle)
 				subscribe := func(symbol string) error {
@@ -1798,7 +1805,7 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
-				ex := newFuturesWebsocketTestExchange(t)
+				ex := newFuturesWebsocketTestExchangeWithConfig(t, nil)
 				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
 				venue, symbol := &futuresLateReplyVenue{hold: tc.hold}, "BTC_USDT"
 				if tc.refused {
@@ -3672,7 +3679,7 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 						select {
 						case <-r.Context().Done():
 							return
-						case <-time.After(time.Second):
+						case <-time.After(localVenueWait):
 						}
 					}
 					venue(w, r)
@@ -3750,7 +3757,7 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 				select {
 				case err := <-connected:
 					assert.ErrorIs(t, err, tc.err, "the connect should return the expected error")
-				case <-time.After(5 * time.Second):
+				case <-time.After(localVenueWait):
 					require.FailNow(t, "the connect must return")
 				}
 				if conn.dials.Load() > 0 {
@@ -3882,7 +3889,7 @@ func TestWebsocketFuturesConnectPrivate(t *testing.T) {
 			select {
 			case msg := <-received:
 				assert.Equal(t, "after the connect", string(msg), "no message should be sent by the connect, as the subscriber logs in")
-			case <-time.After(5 * time.Second):
+			case <-time.After(localVenueWait):
 				require.FailNow(t, "the server must read the message sent after the connect")
 			}
 		})
@@ -4006,9 +4013,12 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 // futuresVenue is a mock futures websocket venue. It acknowledges subscriptions and logins, refuses the contract or API
 // key it is told to, and a marker request's symbol, as no contract has it, and answers an unsubscription only to refuse
 // one. It pushes a binary frame after a subscription to a channel and contract it holds one for, as the venue pushes
-// market data as protobuf, and beforeLogin ahead of its reply to an accepted login, and records what it is sent
+// market data as protobuf, and beforeLogin ahead of its reply to an accepted login, and records what it is sent, apart
+// from pings read once connectFuturesVenue has had it open for 10 seconds
 type futuresVenue struct {
 	refuse string
+	// opened is when connectFuturesVenue opened the venue, zero for one dialled without it
+	opened time.Time
 	// pushes holds the frame pushed after a subscription, by its method and contract
 	pushes      map[string][]byte
 	beforeLogin string
@@ -4017,7 +4027,7 @@ type futuresVenue struct {
 	mu      sync.Mutex
 	conn    *gws.Conn
 	sent    []string
-	// requests holds each request's method and parameters as the venue reads them
+	// requests holds each recorded request's method and parameters as the venue reads them
 	requests []string
 	// loggedInConns holds each connection whose login was accepted, as the venue pushes the private channels to each
 	loggedInConns []*gws.Conn
@@ -4070,14 +4080,14 @@ func (v *futuresVenue) loggedIn() []*gws.Conn {
 	return slices.Clone(v.loggedInConns)
 }
 
-// methods returns the methods the venue has been sent
+// methods returns the methods of the requests the venue has recorded
 func (v *futuresVenue) methods() []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return slices.Clone(v.sent)
 }
 
-// requested returns the requests the venue has been sent
+// requested returns the requests the venue has recorded
 func (v *futuresVenue) requested() []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -4094,8 +4104,11 @@ func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 		return err
 	}
 	v.mu.Lock()
-	v.sent = append(v.sent, req.Method)
-	v.requests = append(v.requests, req.Method+" "+string(req.Param))
+	// A connection owes a ping every 15 seconds, which a test can outlast while many tests run at once
+	if req.Method != "ping" || v.opened.IsZero() || time.Since(v.opened) < 10*time.Second {
+		v.sent = append(v.sent, req.Method)
+		v.requests = append(v.requests, req.Method+" "+string(req.Param))
+	}
 	refuse := v.refuse
 	v.mu.Unlock()
 	switch {
@@ -4156,6 +4169,7 @@ func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 // connectFuturesVenue connects an exchange's futures websocket connections to a mock venue, subscribing to subs
 func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs subscription.List) error {
 	t.Helper()
+	venue.opened = time.Now()
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mockws.WsMockUpgrader(t, w, r, venue.handle)
 	}))
@@ -4199,7 +4213,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
 		return err == nil
-	}, 5*time.Second, 10*time.Millisecond, "the pushed book must be loaded")
+	}, localVenueWait, 10*time.Millisecond, "the pushed book must be loaded")
 	tick, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
 	require.NoError(t, err, "the pushed ticker must be stored")
 	assert.Equal(t, futuresTickerPushPrice(ex.Name), tick, "the pushed ticker should be stored")
@@ -4212,7 +4226,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 	assert.Len(t, ex.Websocket.GetSubscriptions(), 3, "the unsubscribed channel should be removed")
 	require.Eventually(t, func() bool {
 		return slices.Contains(venue.methods(), futuresUnsubscribePrefix+method)
-	}, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
+	}, localVenueWait, 10*time.Millisecond, "the unsubscription must reach the venue")
 
 	for _, tc := range []struct {
 		name string
@@ -4238,12 +4252,8 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 			conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
 			require.NoError(t, err, "GetConnection must not error")
 			require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, ex.Websocket.GetSubscriptions()), "UnsubscribeChannels must not error")
-			requests := func() []string {
-				// A ping falls due only on a connection outliving its interval
-				return slices.DeleteFunc(venue.requested(), func(r string) bool { return strings.HasPrefix(r, "ping ") })
-			}
-			require.Eventually(t, func() bool { return len(requests()) == len(tc.exp) }, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
-			assert.Equal(t, tc.exp, requests(), "the contract should be subscribed and unsubscribed with the same parameters, followed by the unsubscription's marker")
+			require.Eventually(t, func() bool { return len(venue.requested()) == len(tc.exp) }, localVenueWait, 10*time.Millisecond, "the unsubscription must reach the venue")
+			assert.Equal(t, tc.exp, venue.requested(), "the contract should be subscribed and unsubscribed with the same parameters, followed by the unsubscription's marker")
 		})
 	}
 
@@ -4461,7 +4471,7 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- ex.WebsocketFuturesUnsubscribe(ctx, waiting, subscription.List{waitingSub}) }()
-		require.Eventually(t, func() bool { return len(waitingRequests()) == 2 }, 10*time.Second, time.Millisecond, "the waiting connection's marker must be sent")
+		require.Eventually(t, func() bool { return len(waitingRequests()) == 2 }, localVenueWait, time.Millisecond, "the waiting connection's marker must be sent")
 		require.NoError(t, ex.WebsocketFuturesUnsubscribe(t.Context(), answered, subscription.List{answeredSub}), "WebsocketFuturesUnsubscribe must not error")
 		select {
 		case <-done:

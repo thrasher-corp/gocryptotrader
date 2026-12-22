@@ -50,6 +50,10 @@ const (
 // privateConnection filters the connection carrying the private channels
 const privateConnection = "private"
 
+// spotWebsocketResponseMaxLimit bounds the wait for a reply on a spot connection. A variable rather than a constant so
+// tests can lengthen it.
+var spotWebsocketResponseMaxLimit = 3 * time.Second
+
 var errNoListenKey = errors.New("the private channels need a listen key")
 
 // WebsocketConnect initiates a public websocket connection

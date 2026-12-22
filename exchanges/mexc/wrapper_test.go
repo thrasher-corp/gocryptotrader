@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -891,7 +892,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 						assert.NoError(t, http.NewResponseController(w).Flush(), "Flush should not error")
 						select {
 						case <-r.Context().Done():
-						case <-time.After(5 * time.Second):
+						case <-time.After(localVenueWait):
 							t.Error("the cancelled read should close its connection")
 						}
 					}))
@@ -1743,7 +1744,7 @@ func TestFuturesContractsFor(t *testing.T) {
 			cancel()
 			select {
 			case <-r.Context().Done():
-			case <-time.After(time.Second):
+			case <-time.After(localVenueWait):
 				details(w, r)
 			}
 		})
@@ -3877,14 +3878,18 @@ func TestGetOrderHistory(t *testing.T) {
 		// A pair asked for in two of its forms can be read twice; an order the second read lists again, changed, is
 		// returned once, as first listed
 		var reads atomic.Int64
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			price := 80000.0
-			if reads.Add(1) > 1 {
-				price = 81000
-			}
-			futuresHandler(t, futuresRoute{
+		history := func(price float64) http.HandlerFunc {
+			return futuresHandler(t, futuresRoute{
 				method: http.MethodGet, path: "private/order/list/history_orders", query: "page_num=1&page_size=100&states=3%2C4%2C5&symbol=BTC_USDT", data: futuresOrderPage(5000, 1, price),
-			})(w, r)
+			})
+		}
+		first, changed := history(80000), history(81000)
+		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+			if reads.Add(1) > 1 {
+				changed(w, r)
+				return
+			}
+			first(w, r)
 		}, liveUnavailable)
 		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
 			AssetType: asset.Futures,
@@ -8161,38 +8166,28 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 
 		// The first lookup is empty; the context is cancelled during the retry wait, so the lookup returns at once
-		// instead of running the wait out and does not make a second call.
+		// instead of running the wait out and does not make a second call. It runs on a fake clock, as a busy process
+		// can overrun any limit set on a real one.
 		t.Run("cancellation during the retry wait abandons the lookup", func(t *testing.T) {
 			t.Parallel()
-			var tradeCalls atomic.Int64
-			served := make(chan struct{})
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			venue := spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody), tradesRoute("KASUSDT", `[]`))
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				venue(w, r)
-				if strings.HasSuffix(r.URL.Path, "/myTrades") && tradeCalls.Add(1) == 1 {
-					close(served)
-				}
+			synctest.Test(t, func(t *testing.T) {
+				var tradeCalls atomic.Int64
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				venue := spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody), tradesRoute("KASUSDT", `[]`))
+				ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					venue(w, r)
+					if strings.HasSuffix(r.URL.Path, "/myTrades") && tradeCalls.Add(1) == 1 {
+						time.AfterFunc(50*time.Millisecond, cancel)
+					}
+				})
+				start := time.Now()
+				result, err := ex.GetOrderInfo(ctx, "1", kas, asset.Spot)
+				require.NoError(t, err, "a cancelled retry wait must not fail the order lookup")
+				assert.Equal(t, int64(1), tradeCalls.Load(), "the lookup should stop at the first call when the wait is cancelled")
+				assert.Equal(t, 50*time.Millisecond, time.Since(start), "the retry wait should be abandoned as soon as the context is cancelled rather than run its full second")
+				assert.Equal(t, filledKAS(ex.Name), result, "the order should be reported without fills when the wait is cancelled")
 			})
-			var cancelledAt atomic.Int64
-			go func() {
-				<-served
-				// Let the first lookup finish and enter the retry wait before cancelling it.
-				time.Sleep(50 * time.Millisecond)
-				cancelledAt.Store(time.Now().UnixNano())
-				cancel()
-			}()
-			result, err := ex.GetOrderInfo(ctx, "1", kas, asset.Spot)
-			// Measured from the cancellation rather than the start of the lookup: the absolute elapsed time
-			// also carries the HTTP round trips and the 50ms hand-off, which a loaded runner inflates past
-			// any ceiling. Time from cancel to return is ~0 when the wait is abandoned and the remainder of
-			// the full second when it is not.
-			sinceCancel := time.Since(time.Unix(0, cancelledAt.Load()))
-			require.NoError(t, err, "a cancelled retry wait must not fail the order lookup")
-			assert.Equal(t, int64(1), tradeCalls.Load(), "the lookup should stop at the first call when the wait is cancelled")
-			assert.Less(t, sinceCancel, 500*time.Millisecond, "the retry wait should be abandoned as soon as the context is cancelled rather than run its full second")
-			assert.Equal(t, filledKAS(ex.Name), result, "the order should be reported without fills when the wait is cancelled")
 		})
 	})
 
