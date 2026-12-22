@@ -36,8 +36,7 @@ func getInfo(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getSubsystemsCommand = &cli.Command{
@@ -61,8 +60,7 @@ func getSubsystems(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var enableSubsystemCommand = &cli.Command{
@@ -75,10 +73,6 @@ var enableSubsystemCommand = &cli.Command{
 }
 
 func enableSubsystem(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	subsystemName := c.String(subsystemFlagName)
 
 	if subsystemName == "" {
@@ -101,8 +95,7 @@ func enableSubsystem(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var disableSubsystemCommand = &cli.Command{
@@ -115,10 +108,6 @@ var disableSubsystemCommand = &cli.Command{
 }
 
 func disableSubsystem(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	subsystemName := c.String(subsystemFlagName)
 
 	if subsystemName == "" {
@@ -141,8 +130,7 @@ func disableSubsystem(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getRPCEndpointsCommand = &cli.Command{
@@ -166,8 +154,7 @@ func getRPCEndpoints(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCommunicationRelayersCommand = &cli.Command{
@@ -191,8 +178,7 @@ func getCommunicationRelayers(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangesCommand = &cli.Command{
@@ -224,8 +210,7 @@ func getExchanges(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var enableExchangeCommand = &cli.Command{
@@ -238,10 +223,6 @@ var enableExchangeCommand = &cli.Command{
 }
 
 func enableExchange(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -258,8 +239,7 @@ func enableExchange(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var disableExchangeCommand = &cli.Command{
@@ -272,10 +252,6 @@ var disableExchangeCommand = &cli.Command{
 }
 
 func disableExchange(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -292,8 +268,7 @@ func disableExchange(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeOTPCommand = &cli.Command{
@@ -306,10 +281,6 @@ var getExchangeOTPCommand = &cli.Command{
 }
 
 func getExchangeOTPCode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -326,8 +297,7 @@ func getExchangeOTPCode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeOTPsCommand = &cli.Command{
@@ -350,8 +320,7 @@ func getExchangeOTPCodes(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeInfoCommand = &cli.Command{
@@ -364,10 +333,6 @@ var getExchangeInfoCommand = &cli.Command{
 }
 
 func getExchangeInfo(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -384,8 +349,7 @@ func getExchangeInfo(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickerCommand = &cli.Command{
@@ -400,10 +364,6 @@ var getTickerCommand = &cli.Command{
 }
 
 func getTicker(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -442,8 +402,7 @@ func getTicker(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickersCommand = &cli.Command{
@@ -465,8 +424,7 @@ func getTickers(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAccountBalancesCommand = &cli.Command{
@@ -480,10 +438,6 @@ var getAccountBalancesCommand = &cli.Command{
 }
 
 func getAccountBalances(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -507,8 +461,7 @@ func getAccountBalances(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAccountBalancesStreamCommand = &cli.Command{
@@ -522,10 +475,6 @@ var getAccountBalancesStreamCommand = &cli.Command{
 }
 
 func getAccountBalancesStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	assetType := c.String(assetFlagName)
 
@@ -573,10 +522,6 @@ var updateAccountBalancesCommand = &cli.Command{
 }
 
 func updateAccountBalances(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -600,8 +545,7 @@ func updateAccountBalances(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getConfigCommand = &cli.Command{
@@ -623,8 +567,7 @@ func getConfig(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getPortfolioCommand = &cli.Command{
@@ -646,8 +589,7 @@ func getPortfolio(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getPortfolioSummaryCommand = &cli.Command{
@@ -669,8 +611,7 @@ func getPortfolioSummary(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var addPortfolioAddressCommand = &cli.Command{
@@ -700,10 +641,6 @@ var addPortfolioAddressCommand = &cli.Command{
 }
 
 func addPortfolioAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -725,8 +662,7 @@ func addPortfolioAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var removePortfolioAddressCommand = &cli.Command{
@@ -744,10 +680,6 @@ var removePortfolioAddressCommand = &cli.Command{
 }
 
 func removePortfolioAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -766,8 +698,7 @@ func removePortfolioAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getForexProvidersCommand = &cli.Command{
@@ -789,8 +720,7 @@ func getForexProviders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getForexRatesCommand = &cli.Command{
@@ -812,8 +742,7 @@ func getForexRates(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrdersCommand = &cli.Command{
@@ -838,10 +767,6 @@ var getOrdersCommand = &cli.Command{
 }
 
 func getOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -894,8 +819,7 @@ func getOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getManagedOrdersCommand = &cli.Command{
@@ -910,10 +834,6 @@ var getManagedOrdersCommand = &cli.Command{
 }
 
 func getManagedOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -950,8 +870,7 @@ func getManagedOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderCommand = &cli.Command{
@@ -967,10 +886,6 @@ var getOrderCommand = &cli.Command{
 }
 
 func getOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -1007,8 +922,7 @@ func getOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var submitOrderCommand = &cli.Command{
@@ -1046,9 +960,6 @@ var submitOrderCommand = &cli.Command{
 }
 
 func submitOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	req, err := submitOrderRequest(c)
 	if err != nil {
 		return err
@@ -1062,8 +973,7 @@ func submitOrder(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var simulateOrderCommand = &cli.Command{
@@ -1079,10 +989,6 @@ var simulateOrderCommand = &cli.Command{
 }
 
 func simulateOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -1127,8 +1033,7 @@ func simulateOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelOrderCommand = &cli.Command{
@@ -1155,10 +1060,6 @@ var cancelOrderCommand = &cli.Command{
 }
 
 func cancelOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	orderID := c.String(orderIDFlagName)
 
 	if orderID == "" {
@@ -1208,8 +1109,7 @@ func cancelOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelBatchOrdersCommand = &cli.Command{
@@ -1240,10 +1140,6 @@ var cancelBatchOrdersCommand = &cli.Command{
 }
 
 func cancelBatchOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	orderID := c.String("order_ids")
 
 	if orderID == "" {
@@ -1293,8 +1189,7 @@ func cancelBatchOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelAllOrdersCommand = &cli.Command{
@@ -1341,15 +1236,10 @@ func cancelAllOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func modifyOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -1397,8 +1287,7 @@ func modifyOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getEventsCommand = &cli.Command{
@@ -1420,8 +1309,7 @@ func getEvents(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var addEventCommand = &cli.Command{
@@ -1467,10 +1355,6 @@ var addEventCommand = &cli.Command{
 }
 
 func addEvent(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -1516,8 +1400,7 @@ func addEvent(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var removeEventCommand = &cli.Command{
@@ -1534,10 +1417,6 @@ var removeEventCommand = &cli.Command{
 }
 
 func removeEvent(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	eventID := c.Int64("event_id")
 
 	if eventID == 0 {
@@ -1557,8 +1436,7 @@ func removeEvent(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCryptocurrencyDepositAddressesCommand = &cli.Command{
@@ -1571,10 +1449,6 @@ var getCryptocurrencyDepositAddressesCommand = &cli.Command{
 }
 
 func getCryptocurrencyDepositAddresses(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1588,8 +1462,7 @@ func getCryptocurrencyDepositAddresses(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCryptocurrencyDepositAddressCommand = &cli.Command{
@@ -1611,10 +1484,6 @@ var getCryptocurrencyDepositAddressCommand = &cli.Command{
 }
 
 func getCryptocurrencyDepositAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	cryptocurrency := c.String(cryptocurrencyFlagName)
 
 	if cryptocurrency == "" {
@@ -1640,8 +1509,7 @@ func getCryptocurrencyDepositAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAvailableTransferChainsCommand = &cli.Command{
@@ -1655,10 +1523,6 @@ var getAvailableTransferChainsCommand = &cli.Command{
 }
 
 func getAvailableTransferChains(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	cryptocurrency := c.String(cryptocurrencyFlagName)
 
 	if cryptocurrency == "" {
@@ -1682,8 +1546,7 @@ func getAvailableTransferChains(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawCryptocurrencyFundsCommand = &cli.Command{
@@ -1719,10 +1582,6 @@ var withdrawCryptocurrencyFundsCommand = &cli.Command{
 }
 
 func withdrawCryptocurrencyFunds(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1746,8 +1605,7 @@ func withdrawCryptocurrencyFunds(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawFiatFundsCommand = &cli.Command{
@@ -1770,10 +1628,6 @@ var withdrawFiatFundsCommand = &cli.Command{
 }
 
 func withdrawFiatFunds(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1793,8 +1647,7 @@ func withdrawFiatFunds(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawalRequestCommand = &cli.Command{
@@ -1862,10 +1715,6 @@ var withdrawalRequestCommand = &cli.Command{
 }
 
 func withdrawalRequestByID(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	ID := c.String(idFlagName)
 
 	if ID == "" {
@@ -1888,15 +1737,10 @@ func withdrawalRequestByID(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func withdrawalRequestByExchangeID(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	var exchange, ccy, assetType string
 	exchange = c.String(exchangeFlagName)
 
@@ -1942,15 +1786,10 @@ func withdrawalRequestByExchangeID(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func withdrawalRequestByDate(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	limit := c.Int64(limitFlagName)
 	if limit < math.MinInt32 || limit > math.MaxInt32 {
 		return errWithdrawalLimitOutOfRange
@@ -1987,8 +1826,7 @@ func withdrawalRequestByDate(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getLoggerDetailsCommand = &cli.Command{
@@ -2001,10 +1839,6 @@ var getLoggerDetailsCommand = &cli.Command{
 }
 
 func getLoggerDetails(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	logger := c.String(loggerFlagName)
 
 	if logger == "" {
@@ -2027,8 +1861,7 @@ func getLoggerDetails(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var setLoggerDetailsCommand = &cli.Command{
@@ -2047,10 +1880,6 @@ var setLoggerDetailsCommand = &cli.Command{
 }
 
 func setLoggerDetails(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	logger := c.String(loggerFlagName)
 
 	if logger == "" {
@@ -2080,8 +1909,7 @@ func setLoggerDetails(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickerStreamCommand = &cli.Command{
@@ -2096,10 +1924,6 @@ var getTickerStreamCommand = &cli.Command{
 }
 
 func getTickerStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair := c.String(pairFlagName)
 
 	if !validPair(pair) {
@@ -2149,7 +1973,9 @@ func getTickerStream(c *cli.Context) error {
 			return err
 		}
 
-		jsonOutput(resp)
+		if err := jsonOutput(resp); err != nil {
+			return err
+		}
 		fmt.Println()
 	}
 }
@@ -2164,10 +1990,6 @@ var getExchangeTickerStreamCommand = &cli.Command{
 }
 
 func getExchangeTickerStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -2189,7 +2011,9 @@ func getExchangeTickerStream(c *cli.Context) error {
 			return err
 		}
 
-		jsonOutput(resp)
+		if err := jsonOutput(resp); err != nil {
+			return err
+		}
 		fmt.Println()
 	}
 }
@@ -2261,8 +2085,7 @@ func getAuditEvent(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 const klineMessage = `interval in seconds. supported values are: 15, 60(1min), 180(3min), 300(5min), 600(10min),
@@ -2298,10 +2121,6 @@ var getHistoricCandlesCommand = &cli.Command{
 }
 
 func getHistoricCandles(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2347,8 +2166,7 @@ func getHistoricCandles(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getHistoricCandlesExtendedCommand = &cli.Command{
@@ -2396,10 +2214,6 @@ var getHistoricCandlesExtendedCommand = &cli.Command{
 }
 
 func getHistoricCandlesExtended(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2467,8 +2281,7 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var findMissingSavedCandleIntervalsCommand = &cli.Command{
@@ -2499,10 +2312,6 @@ var findMissingSavedCandleIntervalsCommand = &cli.Command{
 }
 
 func findMissingSavedCandleIntervals(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2558,8 +2367,7 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var shutdownCommand = &cli.Command{
@@ -2581,8 +2389,7 @@ func shutdown(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getMarginRatesHistoryCommand = &cli.Command{
@@ -2639,10 +2446,6 @@ var getMarginRatesHistoryCommand = &cli.Command{
 }
 
 func getMarginRatesHistory(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -2689,8 +2492,7 @@ func getMarginRatesHistory(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCurrencyTradeURLCommand = &cli.Command{
@@ -2705,10 +2507,6 @@ var getCurrencyTradeURLCommand = &cli.Command{
 }
 
 func getCurrencyTradeURL(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -2746,6 +2544,5 @@ func getCurrencyTradeURL(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

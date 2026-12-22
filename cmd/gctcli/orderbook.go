@@ -63,10 +63,6 @@ var nominal = &cli.Command{
 }
 
 func getNominal(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -105,8 +101,7 @@ func getNominal(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var impact = &cli.Command{
@@ -121,10 +116,6 @@ var impact = &cli.Command{
 }
 
 func getImpact(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -163,8 +154,7 @@ func getImpact(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var purchase = &cli.BoolFlag{
@@ -218,10 +208,6 @@ var quoteRequired = &cli.Command{
 }
 
 func getMovement(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -260,9 +246,7 @@ func getMovement(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbookCommand = &cli.Command{
@@ -281,10 +265,6 @@ var getOrderbookCommand = &cli.Command{
 }
 
 func getOrderbook(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	pair := c.String(pairFlagName)
 
@@ -332,8 +312,7 @@ func getOrderbook(c *cli.Context) error {
 	if c.Bool(exchangeStyleFlagName) {
 		return renderOrderbookExchangeStyle(os.Stdout, result, exchangeName, assetType, depthLimit, false)
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbooksCommand = &cli.Command{
@@ -355,8 +334,7 @@ func getOrderbooks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbookStreamCommand = &cli.Command{
@@ -375,10 +353,6 @@ var getOrderbookStreamCommand = &cli.Command{
 }
 
 func getOrderbookStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	pair := c.String(pairFlagName)
 
@@ -660,10 +634,6 @@ var getExchangeOrderbookStreamCommand = &cli.Command{
 }
 
 func getExchangeOrderbookStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 
 	conn, cancel, err := setupClient(c)
@@ -717,10 +687,6 @@ var whaleBombCommand = &cli.Command{
 }
 
 func whaleBomb(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -760,6 +726,5 @@ func whaleBomb(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

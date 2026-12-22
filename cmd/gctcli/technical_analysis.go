@@ -195,10 +195,6 @@ func getRSI(c *cli.Context) error {
 }
 
 func getTecnicalAnalysis(c *cli.Context, algo string) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair, err := currency.NewPairFromString(c.String(pairFlagName))
 	if err != nil {
 		return err
@@ -247,15 +243,10 @@ func getTecnicalAnalysis(c *cli.Context, algo string) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getBollingerBands(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair, err := currency.NewPairFromString(c.String(pairFlagName))
 	if err != nil {
 		return err
@@ -317,15 +308,10 @@ func getBollingerBands(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getMACD(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair, err := currency.NewPairFromString(c.String(pairFlagName))
 	if err != nil {
 		return err
@@ -377,15 +363,10 @@ func getMACD(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getCoco(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair, err := currency.NewPairFromString(c.String(pairFlagName))
 	if err != nil {
 		return err
@@ -453,6 +434,5 @@ func getCoco(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

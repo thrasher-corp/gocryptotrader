@@ -292,8 +292,7 @@ func getDataHistoryJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func dataHistoryJobRequest(c *cli.Context) (*gctrpc.GetDataHistoryJobDetailsRequest, error) {
@@ -338,15 +337,10 @@ func getActiveDataHistoryJobs(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func upsertDataHistoryJob(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	var (
 		err      error
 		dataType int64
@@ -432,15 +426,10 @@ func upsertDataHistoryJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getDataHistoryJobsBetween(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	s, err := time.ParseInLocation(time.DateTime, c.String(startDateFlagName), time.Local)
 	if err != nil {
 		return fmt.Errorf("invalid time format for start: %w", err)
@@ -469,8 +458,7 @@ func getDataHistoryJobsBetween(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setDataHistoryJobStatus(c *cli.Context) error {
@@ -511,8 +499,7 @@ func setDataHistoryJobStatus(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getDataHistoryJobSummary(c *cli.Context) error {
@@ -535,8 +522,7 @@ func getDataHistoryJobSummary(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setPrerequisiteJob(c *cli.Context) error {
@@ -566,6 +552,5 @@ func setPrerequisiteJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

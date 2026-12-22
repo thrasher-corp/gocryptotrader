@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/urfave/cli/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 func renderOrderbook(w io.Writer, book *gctrpc.OrderbookResponse, exchangeStyle bool, depthLimit int) error {
@@ -69,6 +70,108 @@ type orderbookErrorWriter struct {
 
 func (w orderbookErrorWriter) Write([]byte) (int, error) {
 	return 0, w.err
+}
+
+var testOrderbook = &gctrpc.OrderbookResponse{
+	Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+	Bids: []*gctrpc.OrderbookItem{{Price: 1, Amount: 2}},
+	Asks: []*gctrpc.OrderbookItem{{Price: 3, Amount: 4}},
+}
+
+var orderbookCommandTests = []commandTest{
+	{
+		args:   "orderbook sell nominal --exchange=Binance --asset=spot --pair=BTC-USD --percent=5",
+		method: "GetOrderbookAmountByNominal",
+		want:   &gctrpc.GetOrderbookAmountByNominalRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", NominalPercentage: 5, Sell: true},
+	},
+	{
+		args:   "orderbook buy nominal --exchange=Binance --asset=spot --pair=BTC-USD --percent=5",
+		method: "GetOrderbookAmountByNominal",
+		want:   &gctrpc.GetOrderbookAmountByNominalRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", NominalPercentage: 5},
+	},
+	{
+		args:   "orderbook sell impact --exchange=Binance --asset=spot --pair=BTC-USD --percent=5",
+		method: "GetOrderbookAmountByImpact",
+		want:   &gctrpc.GetOrderbookAmountByImpactRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", ImpactPercentage: 5, Sell: true},
+	},
+	{
+		args:   "orderbook buy impact --exchange=Binance --asset=spot --pair=BTC-USD --percent=5",
+		method: "GetOrderbookAmountByImpact",
+		want:   &gctrpc.GetOrderbookAmountByImpactRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", ImpactPercentage: 5},
+	},
+	{
+		args:   "orderbook sell base --exchange=Binance --asset=spot --pair=BTC-USD --amount=5",
+		method: "GetOrderbookMovement",
+		want:   &gctrpc.GetOrderbookMovementRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", Amount: 5, Sell: true},
+	},
+	{
+		args:   "orderbook sell quoterequired --exchange=Binance --asset=spot --pair=BTC-USD --amount=5",
+		method: "GetOrderbookMovement",
+		want:   &gctrpc.GetOrderbookMovementRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", Amount: 5, Sell: true, Purchase: true},
+	},
+	{
+		args:   "orderbook buy quote --exchange=Binance --asset=spot --pair=BTC-USD --amount=5",
+		method: "GetOrderbookMovement",
+		want:   &gctrpc.GetOrderbookMovementRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", Amount: 5},
+	},
+	{
+		args:   "orderbook buy baserequired --exchange=Binance --asset=spot --pair=BTC-USD --amount=5",
+		method: "GetOrderbookMovement",
+		want:   &gctrpc.GetOrderbookMovementRequest{Exchange: "Binance", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: "spot", Amount: 5, Purchase: true},
+	},
+	{
+		args:   "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD",
+		method: "GetOrderbook",
+		want:   &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+	},
+	{
+		name:    "orderbook getorderbook in the exchange style",
+		args:    "orderbook getorderbook --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle",
+		method:  "GetOrderbook",
+		want:    &gctrpc.GetOrderbookRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{testOrderbook},
+		prints:  []string{"BINANCE spot BTC-USD", "3            4", "1            2"},
+	},
+	{
+		args:   "orderbook getorderbooks",
+		method: "GetOrderbooks",
+		want:   &gctrpc.GetOrderbooksRequest{},
+	},
+	{
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{&gctrpc.OrderbookResponse{Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Error: "stale book"}, testOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"stale book", "Binance BTC-USD", "1            2 |          3            4"},
+	},
+	{
+		name:    "orderbook getorderbookstream in the exchange style",
+		args:    "orderbook getorderbookstream --exchange=Binance --asset=spot --pair=BTC-USD --exchangestyle",
+		method:  "GetOrderbookStream",
+		want:    &gctrpc.GetOrderbookStreamRequest{Exchange: "Binance", Pair: btcUSD, AssetType: "spot"},
+		replies: []proto.Message{testOrderbook},
+		wantErr: io.EOF,
+		prints:  []string{"BINANCE spot BTC-USD", "3            4", "1            2"},
+	},
+	{
+		args:    "orderbook getexchangeorderbookstream --exchange=Binance",
+		method:  "GetExchangeOrderbookStream",
+		want:    &gctrpc.GetExchangeOrderbookStreamRequest{Exchange: "Binance"},
+		replies: []proto.Message{testOrderbook, &gctrpc.OrderbookResponse{Error: "stale book"}},
+		wantErr: io.EOF,
+		prints:  []string{"Binance BTC-USD", "stale book"},
+	},
+	{
+		args:         "orderbook whalebomb --exchange=Binance --asset=spot --pair=BTC-USD --side=buy --price=3",
+		method:       "WhaleBomb",
+		want:         &gctrpc.WhaleBombRequest{Exchange: "Binance", Pair: btcUSD, Side: "buy", PriceTarget: 3, AssetType: "spot"},
+		serverChecks: []string{"asset"},
+	},
+}
+
+func TestOrderbookCommand(t *testing.T) {
+	testCommands(t, orderbookCommandTests)
 }
 
 func TestOrderbookRenderingWrites(t *testing.T) {

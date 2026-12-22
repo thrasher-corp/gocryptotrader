@@ -56,12 +56,13 @@ func rejectPositionalArguments(commands []*cli.Command) {
 	}
 }
 
-func jsonOutput(in any) {
+func jsonOutput(in any) error {
 	j, err := json.MarshalIndent(in, "", " ")
 	if err != nil {
-		return
+		return fmt.Errorf("error printing response: %w", err)
 	}
 	fmt.Print(string(j))
+	return nil
 }
 
 func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
@@ -87,14 +88,8 @@ func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
 	return conn, cancel, nil
 }
 
-func main() {
-	flagString := cli.FlagStringer
-	cli.FlagStringer = func(f cli.Flag) string {
-		if required, ok := f.(cli.RequiredFlag); ok && required.IsRequired() {
-			return flagString(f) + " (required)"
-		}
-		return flagString(f)
-	}
+// newApp returns the gctcli application with every command and global flag
+func newApp() *cli.App {
 	app := cli.NewApp()
 	app.Name = "gctcli"
 	app.Version = core.Version(true)
@@ -243,6 +238,17 @@ func main() {
 		getCurrencyTradeURLCommand,
 	}
 	rejectPositionalArguments(app.Commands)
+	return app
+}
+
+func main() {
+	flagString := cli.FlagStringer
+	cli.FlagStringer = func(f cli.Flag) string {
+		if required, ok := f.(cli.RequiredFlag); ok && required.IsRequired() {
+			return flagString(f) + " (required)"
+		}
+		return flagString(f)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -253,8 +259,7 @@ func main() {
 		os.Exit(1)
 	}()
 
-	err := app.RunContext(ctx, os.Args)
-	if err != nil {
+	if err := newApp().RunContext(ctx, os.Args); err != nil {
 		log.Fatal(err)
 	}
 }

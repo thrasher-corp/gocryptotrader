@@ -365,10 +365,6 @@ var futuresCommands = &cli.Command{
 }
 
 func getManagedPosition(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 	if err := isFuturesAsset(assetType); err != nil {
 		return err
@@ -417,8 +413,7 @@ func getManagedPosition(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getAllManagedPositions(c *cli.Context) error {
@@ -449,14 +444,10 @@ func getAllManagedPositions(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getCollateral(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	assetType := c.String(assetFlagName)
 	if err := isFuturesAsset(assetType); err != nil {
 		return err
@@ -481,14 +472,10 @@ func getCollateral(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFundingRates(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	var (
 		p    currency.Pair
 		s, e time.Time
@@ -549,14 +536,10 @@ func getFundingRates(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getLatestFundingRate(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	var (
 		p   currency.Pair
 		err error
@@ -598,15 +581,10 @@ func getLatestFundingRate(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getCollateralMode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -629,15 +607,10 @@ func getCollateralMode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setCollateralMode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -667,15 +640,10 @@ func setCollateralMode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setLeverage(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -728,15 +696,10 @@ func setLeverage(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getLeverage(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -788,15 +751,10 @@ func getLeverage(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func changePositionMargin(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -842,15 +800,10 @@ func changePositionMargin(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFuturesPositionSummary(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -901,14 +854,10 @@ func getFuturesPositionSummary(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFuturePositionOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	var (
 		s, e time.Time
 		err  error
@@ -980,15 +929,10 @@ func getFuturePositionOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setMarginType(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -1031,15 +975,10 @@ func setMarginType(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getOpenInterest(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if assetType != "" {
@@ -1089,6 +1028,5 @@ func getOpenInterest(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

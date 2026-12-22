@@ -1,16 +1,20 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/pem"
 	"errors"
 	"flag"
+	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,13 +24,365 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
+
+// dateFlags are the start and end flags of a command, which sends them as startDate and endDate
+const dateFlags = " --start=2026-01-02 03:04:05 --end=2026-02-03 04:05:06"
+
+var (
+	startTime, endTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local), time.Date(2026, 2, 3, 4, 5, 6, 0, time.Local)
+	startDate, endDate = startTime.Format(common.SimpleTimeFormatWithTimezone), endTime.Format(common.SimpleTimeFormatWithTimezone)
+
+	btcUSD  = &gctrpc.CurrencyPair{Delimiter: "-", Base: "BTC", Quote: "USD"}
+	ethUSDT = &gctrpc.CurrencyPair{Delimiter: "-", Base: "ETH", Quote: "USDT"}
+
+	errRejected = status.Error(codes.InvalidArgument, "rejected by the server")
+
+	// testApp is shared because newApp adds a hook to the package's commands each time it is called
+	testApp = sync.OnceValue(func() *cli.App {
+		app := newApp()
+		app.Writer, app.ErrWriter = io.Discard, io.Discard
+		return app
+	})
+)
+
+// commandTest is a command line and the request it should send
+type commandTest struct {
+	name         string // defaults to the command
+	args         string // the command and its flags, as given after gctcli
+	method       string
+	want         proto.Message
+	replies      []proto.Message // defaults to one response with every field set, which the command should print as JSON
+	prints       []string        // text from the replies which the command should print, in order
+	wantErr      error
+	serverChecks []string // the invalid values which the command leaves the server to reject
+}
+
+// split returns the command, such as "trade getsaved", and its flags
+func (c *commandTest) split() (command string, flags []string) {
+	parts := strings.Split(c.args, " --")
+	for _, flag := range parts[1:] {
+		flags = append(flags, "--"+flag)
+	}
+	return parts[0], flags
+}
+
+// testCommands runs each command against a fake server and checks the request it sends and the errors it returns
+func testCommands(t *testing.T, tests []commandTest) {
+	t.Helper()
+	// Commands read package-level settings and app.Run writes urfave/cli's package-level help flag, so these tests run in order
+	previousHost, previousUsername, previousPassword, previousDelimiter, previousCert := host, username, password, pairDelimiter, certPath
+	previousTimeout, previousCreds, previousVerbose, previousIgnoreTimeout := timeout, exchangeCreds, verbose, ignoreTimeout
+	t.Cleanup(func() {
+		host, username, password, pairDelimiter, certPath = previousHost, previousUsername, previousPassword, previousDelimiter, previousCert
+		timeout, exchangeCreds, verbose, ignoreTimeout = previousTimeout, previousCreds, previousVerbose, previousIgnoreTimeout
+	})
+	// Stream commands clear the terminal between replies
+	t.Setenv("TERM", "xterm")
+
+	server := newRPCServer(t)
+	for i := range tests {
+		tc := &tests[i]
+		command, flags := tc.split()
+		t.Run(cmp.Or(tc.name, command), func(t *testing.T) {
+			checkRequest := func(t *testing.T) {
+				t.Helper()
+				requests := server.take()
+				require.Len(t, requests, 1, "command must send one request")
+				require.Equal(t, tc.method, requests[0].method, "command must call the expected RPC")
+				assert.Truef(t, proto.Equal(tc.want, requests[0].message), "command should send %v, not %v", tc.want, requests[0].message)
+			}
+			t.Run("sends the request and prints the reply", func(t *testing.T) {
+				server.answer(tc.replies, nil)
+				printed, err := runCommand(t, server.address, server.certFile, command, flags)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr, "command must return the expected error")
+				} else {
+					require.NoError(t, err, "command must not error")
+				}
+				checkRequest(t)
+				if tc.replies == nil {
+					reply, err := defaultReply(rpcMethod(tc.method))
+					require.NoError(t, err, "defaultReply must not error")
+					want, err := json.MarshalIndent(reply, "", " ")
+					require.NoError(t, err, "MarshalIndent must not error")
+					assert.Equal(t, string(want), printed, "command should print the reply")
+				}
+				for _, text := range tc.prints {
+					_, rest, found := strings.Cut(printed, text)
+					assert.Truef(t, found, "command should print %q next in %q", text, printed)
+					printed = rest
+				}
+			})
+			t.Run("returns a rejection from the server", func(t *testing.T) {
+				server.answer(nil, errRejected)
+				_, err := runCommand(t, server.address, server.certFile, command, flags)
+				assert.ErrorIs(t, err, errRejected, "command should return the server's error")
+				checkRequest(t)
+			})
+			for _, invalid := range []struct{ name, flag, value string }{
+				{name: "asset", flag: "--asset", value: "bogus"},
+				{name: "pair", flag: "--pair", value: "X"},
+				{name: "pairs", flag: "--pairs", value: "X"},
+				{name: "comparison asset", flag: "--comparisonasset", value: "bogus"},
+				{name: "comparison pair", flag: "--comparisonpair", value: "X"},
+				{name: "underlying pair", flag: "--underlyingpair", value: "X"},
+				{name: "margin type", flag: "--margintype", value: "bogus"},
+				{name: "collateral mode", flag: "--collateralmode", value: "bogus"},
+				{name: "order side", flag: "--orderside", value: "bogus"},
+				{name: "moving average type", flag: "--movingaveragetype", value: "bogus"},
+				{name: "start", flag: "--start", value: "bogus"},
+				{name: "start", flag: "--start_date", value: "bogus"},
+				{name: "end", flag: "--end", value: "bogus"},
+				{name: "end", flag: "--end_date", value: "bogus"},
+				{name: "start after end", flag: "--start", value: "2026-02-03 05:05:06"},
+				{name: "start after end", flag: "--start_date", value: "2026-02-03 05:05:06"},
+			} {
+				i := slices.IndexFunc(flags, func(f string) bool { return strings.HasPrefix(f, invalid.flag+"=") })
+				if i < 0 {
+					continue
+				}
+				invalidFlags := slices.Clone(flags)
+				invalidFlags[i] = invalid.flag + "=" + invalid.value
+				if slices.Contains(tc.serverChecks, invalid.name) {
+					t.Run("leaves an invalid "+invalid.name+" to the server", func(t *testing.T) {
+						server.answer(nil, errRejected)
+						_, err := runCommand(t, server.address, server.certFile, command, invalidFlags)
+						assert.ErrorIs(t, err, errRejected, "command should return the server's error")
+						assert.Len(t, server.take(), 1, "command should send one request")
+					})
+					continue
+				}
+				t.Run("rejects an invalid "+invalid.name, func(t *testing.T) {
+					server.answer(nil, errRejected)
+					_, err := runCommand(t, server.address, server.certFile, command, invalidFlags)
+					assert.Error(t, err, "command should return an error")
+					assert.Empty(t, server.take(), "command should not send a request")
+				})
+			}
+			t.Run("needs the server's certificate", func(t *testing.T) {
+				_, err := runCommand(t, server.address, filepath.Join(t.TempDir(), "cert.pem"), command, flags)
+				assert.ErrorIs(t, err, fs.ErrNotExist, "command should return the certificate error")
+				assert.Empty(t, server.take(), "command should not send a request")
+			})
+		})
+	}
+}
+
+// runCommand runs gctcli against the server at address and returns what it printed
+func runCommand(t *testing.T, address, certFile, command string, flags []string) (string, error) {
+	t.Helper()
+	output, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err, "Create must not error")
+	stdout := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = stdout }()
+	runErr := testApp().RunContext(t.Context(), slices.Concat([]string{"gctcli", "--rpchost", address, "--cert", certFile, "--timeout", "10s"}, strings.Fields(command), flags))
+	require.NoError(t, output.Close(), "Close must not error")
+	printed, err := os.ReadFile(output.Name())
+	require.NoError(t, err, "ReadFile must not error")
+	return string(printed), runErr
+}
+
+type recordedRequest struct {
+	method  string
+	message proto.Message
+}
+
+// rpcServer is a TLS gRPC server which records the requests sent to any method and answers them all alike
+type rpcServer struct {
+	address  string
+	certFile string
+	mu       sync.Mutex
+	replies  []proto.Message
+	err      error
+	requests []recordedRequest
+}
+
+func newRPCServer(t *testing.T) *rpcServer {
+	t.Helper()
+	tlsDir := t.TempDir()
+	require.NoError(t, grpcserver.GenerateCert(tlsDir), "GenerateCert must not error")
+	s := &rpcServer{certFile: filepath.Join(tlsDir, "cert.pem")}
+	creds, err := credentials.NewServerTLSFromFile(s.certFile, filepath.Join(tlsDir, "key.pem"))
+	require.NoError(t, err, "NewServerTLSFromFile must not error")
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Listen must not error")
+	s.address = listener.Addr().String()
+	server := grpc.NewServer(grpc.Creds(creds), grpc.UnknownServiceHandler(s.handle))
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		assert.NoError(t, <-served, "Serve should not error")
+	})
+	return s
+}
+
+// answer sets the reply to the requests which follow: err, replies, or the method's defaultReply if both are nil
+func (s *rpcServer) answer(replies []proto.Message, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replies, s.err = replies, err
+}
+
+// take returns the requests recorded since the last call
+func (s *rpcServer) take() []recordedRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	requests := s.requests
+	s.requests = nil
+	return requests
+}
+
+func (s *rpcServer) handle(_ any, stream grpc.ServerStream) error {
+	fullMethod, _ := grpc.MethodFromServerStream(stream)
+	method := rpcMethod(path.Base(fullMethod))
+	request, err := newProtoMessage(method.Input())
+	if err != nil {
+		return err
+	}
+	if err := stream.RecvMsg(request); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.requests = append(s.requests, recordedRequest{method: string(method.Name()), message: request})
+	replies, err := s.replies, s.err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if replies == nil {
+		reply, err := defaultReply(method)
+		if err != nil {
+			return err
+		}
+		replies = []proto.Message{reply}
+	}
+	for _, reply := range replies {
+		if err := stream.SendMsg(reply); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func rpcMethod(name string) protoreflect.MethodDescriptor {
+	return gctrpc.File_rpc_proto.Services().ByName("GoCryptoTraderService").Methods().ByName(protoreflect.Name(name))
+}
+
+// defaultReply returns method's response with every field set, so that printing it differs from printing an empty one
+func defaultReply(method protoreflect.MethodDescriptor) (proto.Message, error) {
+	reply, err := newProtoMessage(method.Output())
+	if err != nil {
+		return nil, err
+	}
+	fillMessage(reply.ProtoReflect())
+	return reply, nil
+}
+
+func fillMessage(m protoreflect.Message) {
+	fields := m.Descriptor().Fields()
+	for i := range fields.Len() {
+		field := fields.Get(i)
+		switch {
+		case field.IsMap():
+			entries := m.Mutable(field).Map()
+			entries.Set(fillValue(field.MapKey(), protoreflect.Value{}).MapKey(), fillValue(field.MapValue(), entries.NewValue()))
+		case field.IsList():
+			list := m.Mutable(field).List()
+			list.Append(fillValue(field, list.NewElement()))
+		default:
+			m.Set(field, fillValue(field, m.NewField(field)))
+		}
+	}
+}
+
+// fillValue returns a value for field, filling empty if field is a message
+func fillValue(field protoreflect.FieldDescriptor, empty protoreflect.Value) protoreflect.Value {
+	switch field.Kind() {
+	case protoreflect.MessageKind:
+		fillMessage(empty.Message())
+		return empty
+	case protoreflect.BoolKind:
+		return protoreflect.ValueOfBool(true)
+	case protoreflect.DoubleKind:
+		return protoreflect.ValueOfFloat64(1.5)
+	case protoreflect.Int32Kind:
+		return protoreflect.ValueOfInt32(2)
+	case protoreflect.Int64Kind:
+		return protoreflect.ValueOfInt64(3)
+	case protoreflect.Uint64Kind:
+		return protoreflect.ValueOfUint64(4)
+	case protoreflect.BytesKind:
+		return protoreflect.ValueOfBytes([]byte(field.Name()))
+	default:
+		return protoreflect.ValueOfString(string(field.Name()))
+	}
+}
+
+func newProtoMessage(d protoreflect.MessageDescriptor) (proto.Message, error) {
+	messageType, err := protoregistry.GlobalTypes.FindMessageByName(d.FullName())
+	if err != nil {
+		return nil, err
+	}
+	return messageType.New().Interface(), nil
+}
+
+func TestJSONOutput(t *testing.T) {
+	// VWAP is NaN until the first trade
+	assert.ErrorContains(t, jsonOutput(math.NaN()), "NaN", "jsonOutput should name a value which JSON can't hold")
+}
+
+// leafCommands returns the path of every command which has an action of its own
+func leafCommands(prefix string, commands []*cli.Command) []string {
+	var paths []string
+	for _, command := range commands {
+		// urfave/cli adds a help subcommand to each command it runs, so one with no others is still a leaf
+		if command.Name == "help" {
+			continue
+		}
+		name := strings.TrimSpace(prefix + " " + command.Name)
+		if subcommands := leafCommands(name, command.Subcommands); len(subcommands) > 0 {
+			paths = append(paths, subcommands...)
+		} else {
+			paths = append(paths, name)
+		}
+	}
+	return paths
+}
+
+func TestNewApp(t *testing.T) {
+	tested := make(map[string]bool)
+	for _, tests := range [][]commandTest{
+		systemCommandTests, exchangeCommandTests, marketDataCommandTests, accountCommandTests, orderCommandTests, eventCommandTests, transferCommandTests,
+		currencyStateManagementCommandTests, dataHistoryCommandTests, exchangePairManagerCommandTests, futuresCommandTests, orderbookCommandTests,
+		technicalAnalysisCommandTests, tradeCommandTests, websocketManagerCommandTests,
+	} {
+		for i := range tests {
+			command, _ := tests[i].split()
+			tested[command] = true
+		}
+	}
+	commands := leafCommands("", testApp().Commands)
+	require.NotEmpty(t, commands, "newApp must return its commands")
+	for _, command := range commands {
+		assert.Truef(t, tested[command], "command %q should have a test", command)
+	}
+}
 
 // getInfoServer answers GetInfo with an empty response after calling requested
 type getInfoServer struct {
@@ -188,42 +544,6 @@ func TestMainShowsParentCommandPlaceholder(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "main must show parent command help")
 	assert.Contains(t, string(out), "gctcli futures [command options] <command>", "parent help should show a command placeholder")
-}
-
-func TestWithdrawalRequestByExchangeID(t *testing.T) {
-	for _, tc := range []struct {
-		limit   string
-		wantErr error
-	}{
-		{limit: "2147483648", wantErr: errWithdrawalLimitOutOfRange},
-		{limit: "-2147483649", wantErr: errWithdrawalLimitOutOfRange},
-		{limit: "2147483647", wantErr: os.ErrNotExist},
-		{limit: "-2147483648", wantErr: os.ErrNotExist},
-	} {
-		t.Run(tc.limit, func(t *testing.T) {
-			app := &cli.App{Commands: []*cli.Command{withdrawalRequestCommand}}
-			err := app.Run([]string{"gctcli", "withdrawalrequesthistory", "byexchange", "--exchange", "Binance", "--asset", "spot", "--limit", tc.limit})
-			assert.ErrorIs(t, err, tc.wantErr, "limit should be rejected only outside the int32 range")
-		})
-	}
-}
-
-func TestWithdrawalRequestByDate(t *testing.T) {
-	for _, tc := range []struct {
-		limit   string
-		wantErr error
-	}{
-		{limit: "2147483648", wantErr: errWithdrawalLimitOutOfRange},
-		{limit: "-2147483649", wantErr: errWithdrawalLimitOutOfRange},
-		{limit: "2147483647", wantErr: os.ErrNotExist},
-		{limit: "-2147483648", wantErr: os.ErrNotExist},
-	} {
-		t.Run(tc.limit, func(t *testing.T) {
-			app := &cli.App{Commands: []*cli.Command{withdrawalRequestCommand}}
-			err := app.Run([]string{"gctcli", "withdrawalrequesthistory", "bydate", "--exchange", "Binance", "--limit", tc.limit})
-			assert.ErrorIs(t, err, tc.wantErr, "limit should be rejected only outside the int32 range")
-		})
-	}
 }
 
 func TestSetupClient(t *testing.T) {

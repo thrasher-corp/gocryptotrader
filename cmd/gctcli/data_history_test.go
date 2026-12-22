@@ -3,12 +3,92 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/urfave/cli/v2"
 )
+
+const jobDateFlags = " --start_date=2026-01-02 03:04:05 --end_date=2026-02-03 04:05:06"
+
+// addJobTest adds the flags and request fields which every type of job takes to the job's own
+func addJobTest(jobType, flags string, want *gctrpc.UpsertDataHistoryJobRequest) commandTest {
+	want.Exchange, want.Asset, want.Pair, want.Nickname, want.PrerequisiteJobNickname = "Binance", "spot", btcUSD, "job", "first"
+	want.StartDate, want.EndDate, want.Interval = startDate, endDate, int64(time.Minute)
+	want.MaxRetryAttempts, want.BatchSize, want.RequestSizeLimit = 4, 5, 6
+	return commandTest{
+		args: "datahistory addjob " + jobType + " --exchange=Binance --asset=spot --pair=BTC-USD --nickname=job --prerequisite_job_nickname=first" + jobDateFlags +
+			" --interval=60 --max_retry_attempts=4 --batch_size=5 --request_size_limit=6 --upsert " + flags,
+		method:       "UpsertDataHistoryJob",
+		want:         want,
+		serverChecks: []string{"start after end"},
+	}
+}
+
+var dataHistoryCommandTests = []commandTest{
+	{
+		args:   "datahistory getactivejobs",
+		method: "GetActiveDataHistoryJobs",
+		want:   &gctrpc.GetInfoRequest{},
+	},
+	{
+		args:   "datahistory getjobsbetweendates" + jobDateFlags,
+		method: "GetDataHistoryJobsBetween",
+		want:   &gctrpc.GetDataHistoryJobsBetweenRequest{StartDate: startDate, EndDate: endDate},
+	},
+	{
+		args:   "datahistory getajob --id=7",
+		method: "GetDataHistoryJobDetails",
+		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Id: "7"},
+	},
+	{
+		args:   "datahistory getjobwithdetailedresults --nickname=job",
+		method: "GetDataHistoryJobDetails",
+		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job", FullDetails: true},
+	},
+	{
+		args:   "datahistory getjobstatussummary --nickname=job",
+		method: "GetDataHistoryJobSummary",
+		want:   &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "job"},
+	},
+	addJobTest("savecandles", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{OverwriteExistingData: true}),
+	addJobTest("savetrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 1, OverwriteExistingData: true}),
+	addJobTest("converttrades", "--overwrite_existing_data", &gctrpc.UpsertDataHistoryJobRequest{DataType: 2, OverwriteExistingData: true}),
+	addJobTest("convertcandles", "--overwrite_existing_data --conversion_interval=120", &gctrpc.UpsertDataHistoryJobRequest{DataType: 3, OverwriteExistingData: true, ConversionInterval: int64(2 * time.Minute)}),
+	addJobTest("validatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --replace_on_issue", &gctrpc.UpsertDataHistoryJobRequest{DataType: 4, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, ReplaceOnIssue: true}),
+	addJobTest("secondaryvalidatecandles", "--comparison_decimal_places=7 --intolerance_percentage=0.5 --secondary_exchange=OKX", &gctrpc.UpsertDataHistoryJobRequest{DataType: 5, DecimalPlaceComparison: 7, IssueTolerancePercentage: 0.5, SecondaryExchangeName: "OKX"}),
+	{
+		args:   "datahistory deletejob --id=7",
+		method: "SetDataHistoryJobStatus",
+		want:   &gctrpc.SetDataHistoryJobStatusRequest{Id: "7", Status: 3},
+	},
+	{
+		args:   "datahistory pausejob --id=7",
+		method: "SetDataHistoryJobStatus",
+		want:   &gctrpc.SetDataHistoryJobStatusRequest{Id: "7", Status: 5},
+	},
+	{
+		args:   "datahistory unpausejob --nickname=job",
+		method: "SetDataHistoryJobStatus",
+		want:   &gctrpc.SetDataHistoryJobStatusRequest{Nickname: "job"},
+	},
+	{
+		args:   "datahistory updateprerequisite --nickname=job --prerequisite_job_nickname=first",
+		method: "UpdateDataHistoryJobPrerequisite",
+		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job", PrerequisiteJobNickname: "first"},
+	},
+	{
+		args:   "datahistory removeprerequisite --nickname=job",
+		method: "UpdateDataHistoryJobPrerequisite",
+		want:   &gctrpc.UpdateDataHistoryJobPrerequisiteRequest{Nickname: "job"},
+	},
+}
+
+func TestDataHistoryCommands(t *testing.T) {
+	testCommands(t, dataHistoryCommandTests)
+}
 
 func TestGetDataHistoryJob(t *testing.T) {
 	tests := []struct {
