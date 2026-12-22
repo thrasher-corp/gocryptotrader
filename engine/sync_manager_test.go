@@ -878,6 +878,27 @@ func testSyncTickerBatchGuard(t *testing.T) {
 		require.Equal(t, int32(1), batching.updateCount.Load(), "concurrent workers for the same exchange and asset must only send one batch request")
 	})
 
+	t.Run("a worker refused a REST call does not wait for the batch request in flight", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		m.config.NumWorkers = 3
+		m.exchangeCount.Store(2)
+		batching := newBatching(exch)
+		done := syncTicker(t, m, newAgent(batching.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
+		waitForClose(t, batching.started, "batch request must start")
+
+		refused := newAgent(batching.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT))
+		syncTickerWithin(t, m, refused, batching)
+		assert.False(t, refused.trackers[SyncItemTicker].HaveData, "a refused worker should leave its ticker to a later pass")
+
+		close(batching.release)
+		waitForClose(t, done, "first worker must return once the batch request returns")
+		syncTickerWithin(t, m, refused, batching)
+		assert.True(t, refused.trackers[SyncItemTicker].HaveData, "a later pass should sync the ticker from the batch cache")
+		assert.Zero(t, refused.trackers[SyncItemTicker].NumErrors, "a later pass should read the batch cache without error")
+		assert.Equal(t, int32(1), batching.updateCount.Load(), "one batch request should cover both pairs")
+	})
+
 	kraken, err := em.NewExchangeByName("Kraken")
 	require.NoError(t, err, "NewExchangeByName must not error")
 	kraken.SetDefaults()
@@ -909,6 +930,27 @@ func testSyncTickerBatchGuard(t *testing.T) {
 			assert.Equal(t, int32(1), held.updateCount.Load(), "held batch should be requested once")
 		})
 	}
+
+	t.Run("a worker queued behind the batch request does not block another exchange's lookup", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		batching := newBatching(exch)
+		first := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
+		waitForClose(t, batching.started, "batch request must start")
+		second := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT)), batching)
+		// Gives the second worker time to queue behind the batch request.
+		time.Sleep(20 * time.Millisecond)
+
+		looked := make(chan struct{})
+		go func() {
+			m.get(key.NewExchangeAssetPair("Kraken", asset.Spot, currency.NewBTCUSDT()))
+			close(looked)
+		}()
+		waitForClose(t, looked, "another exchange's lookup must not wait for a worker queued behind the batch request")
+		close(batching.release)
+		waitForClose(t, first, "first worker must return once the batch request returns")
+		waitForClose(t, second, "second worker must return once the batch request returns")
+	})
 
 	t.Run("later workers read the batch cache and release its lock", func(t *testing.T) {
 		t.Parallel()

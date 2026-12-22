@@ -578,7 +578,11 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 				Exchange: c.Key.Exchange,
 				Asset:    c.Key.Asset,
 			})
-			guard.mux.Lock()
+			if admitted {
+				guard.mux.Lock()
+			} else if !guard.mux.TryLock() {
+				return
+			}
 			if guard.lastRequested.IsZero() || time.Since(guard.lastRequested) > m.config.TimeoutREST {
 				if !admitted {
 					guard.mux.Unlock()
