@@ -407,23 +407,18 @@ func (m *Manager) updateChannelSubscriptions(ctx context.Context, store *subscri
 }
 
 // applyTrackedSubscriptions records tracked subscriptions in both manager-level and connection-level stores for the provided connection.
+// On error, subscriptions added to the manager's store are still added to the connection's store, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) applyTrackedSubscriptions(conn Connection, tracked subscription.List) error {
 	if len(tracked) == 0 {
 		return nil
 	}
-	if err := m.AddSuccessfulSubscriptions(conn, tracked...); err != nil {
+	managerStore := m.initSubscriptionStore(conn)
+	pending, err := unheldSubscriptions(managerStore, tracked)
+	if err != nil {
 		return err
 	}
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-	for _, sub := range tracked {
-		if err := store.Add(sub); err != nil {
-			return err
-		}
-	}
-	return nil
+	err = m.AddSuccessfulSubscriptions(conn, tracked...)
+	return common.AppendError(err, recordConnectionSubscriptions(conn.Subscriptions(), managerStore, pending))
 }
 
 // absorbTrackedSubscriptions asks each managed connection whether a subset of subs can be logically tracked on that existing connection.
@@ -519,6 +514,13 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
 			if err != nil {
 				return err
+			}
+			if len(leftOver) != len(currentSubs) {
+				// What this connection has just subscribed may serve some of the rest,
+				// which another connection would subscribe a second time
+				if leftOver, err = m.absorbTrackableSubscriptionsAndValidate(ctx, ws, leftOver); err != nil {
+					return err
+				}
 			}
 			currentSubs = leftOver
 			if len(currentSubs) == 0 {

@@ -46,6 +46,13 @@ import (
 // listings by; the mock tests set it to their recording time
 var timeNow = time.Now
 
+// websocketBookFreshness is how recently the websocket must have updated a book for a REST refresh to leave it in
+// place: no update continues a REST snapshot, so loading one over a book OKX still updates can cost the book a new
+// subscription. OKX pushes a book's changes every 10 or 100 milliseconds. Without any it pushes about once a minute, on
+// books5 and bbo-tbt the snapshot again and on the other channels a message which updates nothing. A book quiet for
+// longer takes the REST snapshot until its channel's next push, which replaces it or recovers the book
+const websocketBookFreshness = 10 * time.Second
+
 // GetFee returns Cryptocurrency trade fee, and offline trade fee
 func (e *Exchange) GetFee(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
 	if err := common.NilGuard(feeBuilder); err != nil {
@@ -633,63 +640,39 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 	return nil
 }
 
-// UpdateOrderbook updates and returns the orderbook for a currency pair
+// UpdateOrderbook updates and returns the orderbook for a currency pair. A book the websocket loaded and has updated
+// within websocketBookFreshness is left in place, and the REST snapshot is returned all the same
 func (e *Exchange) UpdateOrderbook(ctx context.Context, pair currency.Pair, assetType asset.Item) (*orderbook.Book, error) {
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	var err error
+	book := &orderbook.Book{
+		Exchange:               e.Name,
+		Pair:                   pair,
+		Asset:                  assetType,
+		ValidateOrderbook:      e.ValidateOrderbook,
+		DeferToWebsocketWithin: websocketBookFreshness,
+	}
 	switch assetType {
 	case asset.Spread:
-		var (
-			pairFormat      currency.PairFormat
-			spreadOrderbook []SpreadOrderBookResponse
-		)
-		pairFormat, err = e.GetPairFormat(assetType, true)
+		pairFormat, err := e.GetPairFormat(assetType, true)
 		if err != nil {
 			return nil, err
 		}
-		spreadOrderbook, err = e.GetPublicSpreadOrderBooks(ctx, &GetPublicSpreadOrderBooksRequest{SpreadID: pairFormat.Format(pair), Depth: 50})
+		resp, err := e.GetPublicSpreadOrderBooks(ctx, &GetPublicSpreadOrderBooksRequest{SpreadID: pairFormat.Format(pair), Depth: 50})
 		if err != nil {
 			return nil, err
 		}
-		for y := range spreadOrderbook {
-			book := &orderbook.Book{
-				Exchange:          e.Name,
-				Pair:              pair,
-				Asset:             assetType,
-				ValidateOrderbook: e.ValidateOrderbook,
-				LastUpdated:       spreadOrderbook[y].Timestamp.Time(),
-			}
-			// A spread's price is the difference between its legs' prices, so
-			// a level can be priced at zero
-			book.Bids = make(orderbook.Levels, 0, len(spreadOrderbook[y].Bids))
-			for b := range spreadOrderbook[y].Bids {
-				book.Bids = append(book.Bids, orderbook.Level{
-					Price:      spreadOrderbook[y].Bids[b][0].Float64(),
-					Amount:     spreadOrderbook[y].Bids[b][1].Float64(),
-					OrderCount: spreadOrderbook[y].Bids[b][2].Int64(),
-				})
-			}
-			book.Asks = make(orderbook.Levels, 0, len(spreadOrderbook[y].Asks))
-			for a := range spreadOrderbook[y].Asks {
-				book.Asks = append(book.Asks, orderbook.Level{
-					Price:      spreadOrderbook[y].Asks[a][0].Float64(),
-					Amount:     spreadOrderbook[y].Asks[a][1].Float64(),
-					OrderCount: spreadOrderbook[y].Asks[a][2].Int64(),
-				})
-			}
-			err = book.Process()
-			if err != nil {
-				return book, err
-			}
+		if len(resp) == 0 {
+			return nil, fmt.Errorf("%w: %s %s", orderbook.ErrOrderbookNotFound, assetType, pair)
 		}
+		// A spread's price is the difference between its legs' prices, so
+		// a level can be priced at zero
+		book.LastUpdated, book.Bids, book.Asks = resp[0].Timestamp.Time(), orderbook.Levels(resp[0].Bids), orderbook.Levels(resp[0].Asks)
 	case asset.Spot, asset.Options, asset.Margin, asset.PerpetualSwap, asset.Futures:
-		err = e.CurrencyPairs.IsAssetEnabled(assetType)
-		if err != nil {
+		if err := e.CurrencyPairs.IsAssetEnabled(assetType); err != nil {
 			return nil, err
 		}
-		var instrumentID string
 		pairFormat, err := e.GetPairFormat(assetType, true)
 		if err != nil {
 			return nil, err
@@ -697,44 +680,26 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, pair currency.Pair, asse
 		if !pair.IsPopulated() {
 			return nil, currency.ErrCurrencyPairsEmpty
 		}
-		instrumentID = pairFormat.Format(pair)
-		book := &orderbook.Book{
-			Exchange:          e.Name,
-			Pair:              pair,
-			Asset:             assetType,
-			ValidateOrderbook: e.ValidateOrderbook,
-		}
-		var orderBookD *OrderBookResponse
-		orderBookD, err = e.GetOrderBookDepth(ctx, &OrderBookRequest{InstrumentID: instrumentID, Depth: 400})
+		resp, err := e.GetOrderBookDepth(ctx, &OrderBookRequest{InstrumentID: pairFormat.Format(pair), Depth: 400})
 		if err != nil {
-			return book, err
+			return nil, err
 		}
-
-		book.Bids = make(orderbook.Levels, len(orderBookD.Bids))
-		for x := range orderBookD.Bids {
-			book.Bids[x] = orderbook.Level{
-				Amount:     orderBookD.Bids[x].Size.Float64(),
-				Price:      orderBookD.Bids[x].Price.Float64(),
-				OrderCount: orderBookD.Bids[x].OrderCount.Int64(),
-			}
+		book.LastUpdated = resp.Timestamp.Time()
+		book.Bids = make(orderbook.Levels, len(resp.Bids))
+		for x := range resp.Bids {
+			book.Bids[x] = orderbook.Level{Price: resp.Bids[x].Price.Float64(), Amount: resp.Bids[x].Size.Float64(), OrderCount: resp.Bids[x].OrderCount.Int64()}
 		}
-		book.Asks = make(orderbook.Levels, len(orderBookD.Asks))
-		for x := range orderBookD.Asks {
-			book.Asks[x] = orderbook.Level{
-				Amount:     orderBookD.Asks[x].Size.Float64(),
-				Price:      orderBookD.Asks[x].Price.Float64(),
-				OrderCount: orderBookD.Asks[x].OrderCount.Int64(),
-			}
-		}
-		book.LastUpdated = orderBookD.Timestamp.Time()
-		err = book.Process()
-		if err != nil {
-			return book, err
+		book.Asks = make(orderbook.Levels, len(resp.Asks))
+		for x := range resp.Asks {
+			book.Asks[x] = orderbook.Level{Price: resp.Asks[x].Price.Float64(), Amount: resp.Asks[x].Size.Float64(), OrderCount: resp.Asks[x].OrderCount.Int64()}
 		}
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
 	}
-	return orderbook.Get(e.Name, pair, assetType)
+	if err := book.Process(); err != nil {
+		return nil, err
+	}
+	return book, nil
 }
 
 // UpdateAccountBalances retrieves currency balances
@@ -3287,7 +3252,7 @@ func (s *cancelAllScope) selects(instrumentID, orderID, clientOrderID string, si
 		(s.side == order.UnknownSide || side == s.side) &&
 		(s.instrumentID == "" || strings.EqualFold(instrumentID, s.instrumentID)) &&
 		(s.tradeMode == "" || strings.EqualFold(tradeMode, s.tradeMode)) &&
-		(listedTypes == "" || slices.ContainsFunc(strings.Split(listedTypes, ","), func(t string) bool { return strings.EqualFold(t, orderType) }))
+		(listedTypes == "" || common.StringSliceCompareInsensitive(strings.Split(listedTypes, ","), orderType))
 }
 
 // errListedOtherInstrumentType reports an order a pending order listing
@@ -3655,13 +3620,12 @@ func recordCancelOutcomes(status map[string]string, targets []cancelTarget, outc
 			record(requests, &outcomes[i])
 		}
 	}
-	reported := make(map[string]bool, len(duplicates))
+	reported := make(common.Seen[string], len(duplicates))
 	for i := range outcomes {
 		orderID := outcomes[i].orderID
-		if !duplicates[orderID] || reported[orderID] {
+		if !duplicates[orderID] || reported.CheckAndRecord(orderID) {
 			continue
 		}
-		reported[orderID] = true
 		var requests []string
 		for j := range outcomes {
 			if outcomes[j].orderID != orderID {
@@ -4487,16 +4451,8 @@ allOrders:
 			if err != nil {
 				return nil, err
 			}
-			if len(req.Pairs) > 0 {
-				x := 0
-				for x = range req.Pairs {
-					if req.Pairs[x].Equal(pair) {
-						break
-					}
-				}
-				if !req.Pairs[x].Equal(pair) {
-					continue
-				}
+			if len(req.Pairs) > 0 && !req.Pairs.Contains(pair, true) {
+				continue
 			}
 			orderStatus, err := order.StringToOrderStatus(strings.ToUpper(orderList[i].State))
 			if err != nil {
@@ -4655,7 +4611,7 @@ func (e *Exchange) algoOrderDetails(ctx context.Context, req *order.MultiOrderRe
 			if err != nil {
 				return nil, err
 			}
-			if len(req.Pairs) > 0 && !slices.ContainsFunc(req.Pairs, pair.Equal) {
+			if len(req.Pairs) > 0 && !req.Pairs.Contains(pair, true) {
 				continue
 			}
 			d, err := e.algoOrderDetail(&algos[i], pair, req.AssetType)
@@ -4971,7 +4927,7 @@ func (e *Exchange) getStandardOrderHistoryDetails(ctx context.Context, req *orde
 				if err != nil {
 					return err
 				}
-				if len(req.Pairs) > 0 && !slices.ContainsFunc(req.Pairs, pair.Equal) {
+				if len(req.Pairs) > 0 && !req.Pairs.Contains(pair, true) {
 					continue
 				}
 				if ordTypes != nil && !slices.Contains(ordTypes, strings.ToLower(orderList[i].OrderType)) {
@@ -5596,14 +5552,15 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	if r.Pair.IsEmpty() {
 		return nil, fmt.Errorf("%w, pair required", currency.ErrCurrencyPairEmpty)
 	}
+	now := timeNow()
 	if r.EndDate.IsZero() {
 		// An unset end reads as open-ended, spanning up to now; a before-only
 		// query would make OKX answer with the oldest page after the start
 		// date, silently truncating the history.
-		r.EndDate = timeNow()
+		r.EndDate = now
 	}
 	requestLimit := 100
-	maxLookback := timeNow().Add(-e.Features.Supports.FuturesCapabilities.MaximumFundingRateHistory)
+	maxLookback := now.Add(-e.Features.Supports.FuturesCapabilities.MaximumFundingRateHistory)
 	if r.StartDate.Before(maxLookback) {
 		if r.RespectHistoryLimits {
 			r.StartDate = maxLookback
@@ -5613,6 +5570,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		if r.EndDate.Before(maxLookback) {
 			return nil, futures.ErrGetFundingDataRequired
 		}
+	}
+	if err := startEndTimeCheckAt(r.StartDate, r.EndDate, now); err != nil {
+		return nil, err
 	}
 	format, err := e.GetPairFormat(r.Asset, true)
 	if err != nil {
@@ -5628,13 +5588,13 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	}
 	// The history arrives newest first, so after is the documented cursor for
 	// records earlier than the page's oldest funding time, while before holds
-	// the requested window floor.
-	sd := r.StartDate
-	historyCursor := r.EndDate
+	// the requested window floor. OKX excludes a settlement at either, which the
+	// requested window includes.
+	before, historyCursor := r.StartDate.Add(-time.Millisecond), r.EndDate.Add(time.Millisecond)
 	seen := make(common.Seen[int64])
 	for {
 		var history []FundingRateResponse
-		history, err = e.GetFundingRateHistory(ctx, &FundingRateHistoryRequest{InstrumentID: fPair.String(), Before: sd, After: historyCursor, Limit: uint64(requestLimit)})
+		history, err = e.GetFundingRateHistory(ctx, &FundingRateHistoryRequest{InstrumentID: fPair.String(), Before: before, After: historyCursor, Limit: uint64(requestLimit)})
 		if err != nil {
 			return nil, err
 		}
@@ -5662,7 +5622,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			break
 		}
 		oldest := history[len(history)-1].FundingTime.Time()
-		if !sd.Before(oldest) {
+		if !r.StartDate.Before(oldest) {
 			break
 		}
 		// A full page above the requested start still needs an older cursor.
@@ -5713,8 +5673,8 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			billDetailsFunc = e.GetBillsDetailLast7Days
 		}
 		var after string
-		seenBills := make(map[string]struct{})
-		seenCursors := make(map[string]struct{})
+		seenBills := make(common.Seen[string])
+		seenCursors := make(common.Seen[string])
 		for {
 			var billDetails []BillsDetailResponse
 			billDetails, err = billDetailsFunc(ctx, &BillsDetailRequest{
@@ -5739,10 +5699,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 				if bill.BillID == "" {
 					return nil, fmt.Errorf("%w: funding bill ID missing", common.ErrNoResponse)
 				}
-				if _, duplicate := seenBills[bill.BillID]; duplicate {
+				if seenBills.CheckAndRecord(bill.BillID) {
 					continue
 				}
-				seenBills[bill.BillID] = struct{}{}
 				// Bills report the balance update time, which can follow settlement.
 				// Match the latest actual settlement at or before that update, so
 				// changes in funding frequency do not shift payments into another period.
@@ -5759,10 +5718,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			// Use the bill ID rather than its timestamp: multiple payments can
 			// share the same balance update time.
 			after = billDetails[len(billDetails)-1].BillID
-			if _, repeated := seenCursors[after]; repeated || after == "" {
+			if after == "" || seenCursors.CheckAndRecord(after) {
 				return nil, fmt.Errorf("%w: funding bills pagination did not advance", common.ErrNoResponse)
 			}
-			seenCursors[after] = struct{}{}
 		}
 
 		for i := range pairRate.FundingRates {
@@ -5851,9 +5809,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.Positio
 		marginType = marginBalanceReduce
 		change = change.Neg()
 	}
-	if req.MarginSide == "" {
-		req.MarginSide = "net"
-	}
+	common.SetIfZero(&req.MarginSide, positionSideNet)
 	r := &IncreaseDecreaseMarginRequest{
 		InstrumentID:      fPair.String(),
 		PositionSide:      req.MarginSide,

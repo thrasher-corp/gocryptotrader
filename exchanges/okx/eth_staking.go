@@ -88,9 +88,6 @@ func (r *StakingPurchaseRedeemHistoryRequest) values() (url.Values, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
-	if !r.After.IsZero() && !r.Before.IsZero() && r.Before.After(r.After) {
-		return nil, fmt.Errorf("%w: Before %s must not be later than After %s", common.ErrStartAfterEnd, r.Before, r.After)
-	}
 	params := url.Values{}
 	if r.Type != "" {
 		params.Set("type", r.Type)
@@ -98,11 +95,8 @@ func (r *StakingPurchaseRedeemHistoryRequest) values() (url.Values, error) {
 	if r.Status != "" {
 		params.Set("status", r.Status)
 	}
-	if !r.After.IsZero() {
-		params.Set("after", strconv.FormatInt(r.After.UnixMilli(), 10))
-	}
-	if !r.Before.IsZero() {
-		params.Set("before", strconv.FormatInt(r.Before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", r.Before, "after", r.After); err != nil {
+		return nil, err
 	}
 	if r.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(r.Limit, 10))

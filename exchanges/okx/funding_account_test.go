@@ -338,6 +338,11 @@ func TestGetAssetBillsDetails(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAssetBillsDetails must reject a nil request")
 	_, err = e.GetAssetBillsDetails(t.Context(), &AssetBillsDetailsRequest{StartTime: time.UnixMilli(1597100000000), EndTime: time.UnixMilli(1597000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAssetBillsDetails must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetAssetBillsDetails(t.Context(), &AssetBillsDetailsRequest{StartTime: time.UnixMilli(1597100000000), EndTime: time.UnixMilli(1597100000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetAssetBillsDetails must reject a start equal to the end")
+	})
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
@@ -402,6 +407,7 @@ func TestGetAssetBillsHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "after bill ID with end time", req: &AssetBillsHistoryRequest{AfterBillID: "12345", EndTime: time.UnixMilli(1597100000000)}, err: errAfterBillIDAndEndTimeSet},
 		{name: "start after end", req: &AssetBillsHistoryRequest{StartTime: time.UnixMilli(1597100000000), EndTime: time.UnixMilli(1597000000000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", req: &AssetBillsHistoryRequest{StartTime: time.UnixMilli(1597100000000), EndTime: time.UnixMilli(1597100000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,6 +516,11 @@ func TestGetCurrencyDepositHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCurrencyDepositHistory must reject a nil request")
 	_, err = e.GetCurrencyDepositHistory(t.Context(), &DepositHistoryRequest{StartTime: time.UnixMilli(1674040000000), EndTime: time.UnixMilli(1674030000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCurrencyDepositHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetCurrencyDepositHistory(t.Context(), &DepositHistoryRequest{StartTime: time.UnixMilli(1674040000000), EndTime: time.UnixMilli(1674040000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetCurrencyDepositHistory must reject a start equal to the end")
+	})
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
@@ -783,6 +794,11 @@ func TestGetWithdrawalHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetWithdrawalHistory must reject a nil request")
 	_, err = e.GetWithdrawalHistory(t.Context(), &WithdrawalHistoryRequest{StartTime: time.UnixMilli(1655260000000), EndTime: time.UnixMilli(1655250000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWithdrawalHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetWithdrawalHistory(t.Context(), &WithdrawalHistoryRequest{StartTime: time.UnixMilli(1655260000000), EndTime: time.UnixMilli(1655260000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetWithdrawalHistory must reject a start equal to the end")
+	})
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
@@ -1142,7 +1158,7 @@ func TestEstimateQuote(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &EstimateQuoteResponse{
 			QuoteTime:                   types.Time(time.UnixMilli(1646188510461)),
-			TTLMilliseconds:             10000,
+			TimeToLive:                  types.DurationMilliseconds(10 * time.Second),
 			ClientQuoteRequestID:        "quote1",
 			QuoteID:                     "quoterETH-USDT16461885104612381",
 			BaseCurrency:                currency.ETH,
@@ -1254,6 +1270,11 @@ func TestGetConvertHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetConvertHistory must reject a nil request")
 	_, err = e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{StartTime: time.UnixMilli(1646190000000), EndTime: time.UnixMilli(1646180000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetConvertHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{StartTime: time.UnixMilli(1646190000000), EndTime: time.UnixMilli(1646190000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetConvertHistory must reject a start equal to the end")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertHistory(contextGenerate(), &ConvertHistoryRequest{
@@ -1429,6 +1450,13 @@ func TestGetFiatWithdrawalOrderHistory(t *testing.T) {
 	_, err = e.GetFiatWithdrawalOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707429000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatWithdrawalOrderHistory must reject a start after the end")
 
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/fiat/withdrawal-order-history", url.Values{"after": {"1707430000000"}, "before": {"1707430000000"}}, []map[string]string{{"ordId": "124041201450544699"}})
+		_, err := ex.GetFiatWithdrawalOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707430000000)})
+		require.NoError(t, err, "GetFiatWithdrawalOrderHistory must send OKX's inclusive bounds though they are equal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalOrderHistory(contextGenerate(), &FiatOrderHistoryRequest{
 		Currency:      currency.TRY,
@@ -1502,6 +1530,13 @@ func TestGetFiatDepositOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFiatDepositOrderHistory must reject a nil request")
 	_, err = e.GetFiatDepositOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707429000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatDepositOrderHistory must reject a start after the end")
+
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/fiat/deposit-order-history", url.Values{"after": {"1707430000000"}, "before": {"1707430000000"}}, []map[string]string{{"ordId": "124041201450544699"}})
+		_, err := ex.GetFiatDepositOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707430000000)})
+		require.NoError(t, err, "GetFiatDepositOrderHistory must send OKX's inclusive bounds though they are equal")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositOrderHistory(contextGenerate(), &FiatOrderHistoryRequest{
@@ -1671,7 +1706,7 @@ func TestGetBuySellQuote(t *testing.T) {
 			QuoteFromAmount:         30,
 			QuoteToAmount:           30,
 			QuoteTime:               types.Time(time.UnixMilli(1646188510461)),
-			TTLMilliseconds:         10000,
+			TimeToLive:              types.DurationMilliseconds(10 * time.Second),
 		}
 		assert.Equal(t, exp, result, "GetBuySellQuote should decode every field")
 	} else {
@@ -1760,6 +1795,11 @@ func TestGetBuySellTradeHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBuySellTradeHistory must reject a nil request")
 	_, err = e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646188000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBuySellTradeHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646189000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBuySellTradeHistory must reject a start equal to the end")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellTradeHistory(contextGenerate(), &BuySellTradeHistoryRequest{
@@ -1821,28 +1861,6 @@ func TestFormatFundingCurrencies(t *testing.T) {
 	}
 }
 
-func TestCheckFundingTimeWindow(t *testing.T) {
-	t.Parallel()
-	start, end := time.UnixMilli(1597000000000), time.UnixMilli(1597100000000)
-	for _, tc := range []struct {
-		name       string
-		start, end time.Time
-		err        error
-	}{
-		{name: "no bounds"},
-		{name: "start only", start: start},
-		{name: "end only", end: end},
-		{name: "ordered window", start: start, end: end},
-		{name: "equal bounds", start: start, end: start},
-		{name: "start after end", start: end, end: start, err: common.ErrStartAfterEnd},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.ErrorIs(t, checkFundingTimeWindow(tc.start, tc.end), tc.err, "checkFundingTimeWindow should return the expected error")
-		})
-	}
-}
-
 func TestAssetBillsParams(t *testing.T) {
 	t.Parallel()
 	assert.Empty(t, assetBillsParams(currency.EMPTYCODE, "", "", "", 0), "assetBillsParams should send no unset filter")
@@ -1854,6 +1872,19 @@ func TestFiatOrderHistoryParams(t *testing.T) {
 	t.Parallel()
 	_, err := fiatOrderHistoryParams(&FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707429000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "fiatOrderHistoryParams must reject a start after the end")
+
+	t.Run("a window still to come", func(t *testing.T) {
+		t.Parallel()
+		_, err := fiatOrderHistoryParams(&FiatOrderHistoryRequest{StartTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "fiatOrderHistoryParams must reject a window still to come")
+	})
+
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		params, err := fiatOrderHistoryParams(&FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707430000000)})
+		require.NoError(t, err, "fiatOrderHistoryParams must accept a start equal to the end")
+		assert.Equal(t, url.Values{"after": {"1707430000000"}, "before": {"1707430000000"}}, params, "fiatOrderHistoryParams should send both of the equal bounds")
+	})
 
 	params, err := fiatOrderHistoryParams(&FiatOrderHistoryRequest{})
 	require.NoError(t, err, "fiatOrderHistoryParams must not error without filters")

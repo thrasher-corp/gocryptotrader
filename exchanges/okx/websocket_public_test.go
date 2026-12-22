@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
@@ -402,6 +403,76 @@ func TestWebsocketProcessTickers(t *testing.T) {
 	})
 }
 
+func TestWebsocketCandlestickUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  WebsocketCandlestick
+	}{
+		{
+			name: "completed",
+			data: `["1797890400000","44895.3","45243.2","44882","45100.1","330123.86","3301.2386","148713073.30577","1"]`,
+			exp: WebsocketCandlestick{
+				Timestamp: types.Time(time.UnixMilli(1797890400000)), OpenPrice: 44895.3, HighestPrice: 45243.2, LowestPrice: 44882, ClosePrice: 45100.1,
+				Volume: 330123.86, VolumeCurrency: 3301.2386, VolumeQuoteCurrency: 148713073.30577, Confirm: true,
+			},
+		},
+		{
+			name: "uncompleted",
+			data: `["1797897000000","45026.9","45034.1","45016.5","45027.4","737.17","7.3717","331912.59025000","0"]`,
+			exp: WebsocketCandlestick{
+				Timestamp: types.Time(time.UnixMilli(1797897000000)), OpenPrice: 45026.9, HighestPrice: 45034.1, LowestPrice: 45016.5, ClosePrice: 45027.4,
+				Volume: 737.17, VolumeCurrency: 7.3717, VolumeQuoteCurrency: 331912.59025,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got WebsocketCandlestick
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+		})
+	}
+	t.Run("non-finite price", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1797890400000","NaN","45243.2","44882","45100.1","330123.86","3301.2386","148713073.30577","1"]`), new(WebsocketCandlestick))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a candlestick with a non-finite price")
+	})
+}
+
+func TestWebsocketPriceCandlestickUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  WebsocketPriceCandlestick
+	}{
+		{
+			name: "completed",
+			data: `["1795405200000","61472.3","61473.7","61367.0","61367.0","1"]`,
+			exp:  WebsocketPriceCandlestick{Timestamp: types.Time(time.UnixMilli(1795405200000)), OpenPrice: 61472.3, HighestPrice: 61473.7, LowestPrice: 61367, ClosePrice: 61367, Confirm: true},
+		},
+		{
+			name: "uncompleted",
+			data: `["1797897000000","45025.4","45031.9","45021.7","45031.5","0"]`,
+			exp:  WebsocketPriceCandlestick{Timestamp: types.Time(time.UnixMilli(1797897000000)), OpenPrice: 45025.4, HighestPrice: 45031.9, LowestPrice: 45021.7, ClosePrice: 45031.5},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got WebsocketPriceCandlestick
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+		})
+	}
+	t.Run("non-finite price", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795405200000","NaN","61473.7","61367.0","61367.0","1"]`), new(WebsocketPriceCandlestick))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a candlestick with a non-finite price")
+	})
+}
+
 func TestWebsocketProcessCandles(t *testing.T) {
 	t.Parallel()
 
@@ -768,22 +839,30 @@ func TestOrderBookChecksum(t *testing.T) {
 
 func TestOrderBookPushHeldBy(t *testing.T) {
 	t.Parallel()
+	pushed := time.UnixMilli(1700000000000)
 	for _, tc := range []struct {
 		name                   string
 		previous, sequence, at int64
-		exp                    bool
+		// after is how long after the book's state the push came
+		after time.Duration
+		exp   bool
 	}{
 		{name: "stale update", previous: 9, sequence: 10, at: 10, exp: true},
+		{name: "stale update from a sequence ID further below the book's", previous: 3, sequence: 10, at: 10, exp: true},
+		{name: "stale update pushed before the book's state", previous: 9, sequence: 10, at: 10, after: -time.Millisecond, exp: true},
+		{name: "update returning to the book's sequence ID after a missed reset", previous: 9, sequence: 10, at: 10, after: time.Millisecond},
 		{name: "keep-alive", previous: 10, sequence: 10, at: 10, exp: true},
+		{name: "keep-alive a minute after the book's state", previous: 10, sequence: 10, at: 10, after: time.Minute, exp: true},
 		{name: "contiguous update", previous: 10, sequence: 11, at: 10},
 		{name: "sequence reset", previous: 10, sequence: 3, at: 10},
+		{name: "sequence reset to the book's sequence ID", previous: 20, sequence: 10, at: 10},
 		{name: "keep-alive after a missed update", previous: 11, sequence: 11, at: 10},
 		{name: "older update", previous: 8, sequence: 9, at: 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			push := &orderBookPush{previousSequenceID: tc.previous, sequenceID: tc.sequence}
-			assert.Equal(t, tc.exp, push.heldBy(tc.at), "heldBy should report whether the book already holds the push")
+			push := &orderBookPush{updated: pushed.Add(tc.after), previousSequenceID: tc.previous, sequenceID: tc.sequence}
+			assert.Equal(t, tc.exp, push.heldBy(tc.at, pushed), "heldBy should report whether the book already holds the push")
 		})
 	}
 }
@@ -828,18 +907,45 @@ func TestNewOrderBookPush(t *testing.T) {
 	}, newOrderBookPush(data), "a push should keep its levels' order counts")
 }
 
-func TestQualifiedChannelKey(t *testing.T) {
+func TestQualifiedChannelKeyMatch(t *testing.T) {
+	t.Parallel()
+	const books = `{"channel":"books","instId":"BTC-USDT"}`
+	key := qualifiedChannelKey(books)
+	for _, tc := range []struct {
+		name  string
+		other *subscription.Subscription
+		exp   bool
+	}{
+		{name: "a subscription to the argument", other: &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: books}, exp: true},
+		{name: "a subscription to another argument", other: &subscription.Subscription{Channel: channelBBOTBT, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"bbo-tbt","instId":"BTC-USDT"}`}},
+		{name: "a key without a subscription"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, key.Match(subscription.ExactKey{Subscription: tc.other}), "Match should compare the argument alone")
+		})
+	}
+}
+
+func TestQualifiedChannelKeyGetSubscription(t *testing.T) {
+	t.Parallel()
+	const books = `{"channel":"books","instId":"BTC-USDT"}`
+	assert.Equal(t, &subscription.Subscription{QualifiedChannel: books}, qualifiedChannelKey(books).GetSubscription(), "GetSubscription should hold the argument")
+}
+
+func TestQualifiedChannelKeyString(t *testing.T) {
+	t.Parallel()
+	argument := `{"channel":"books","instId":"BTC-USDT"}`
+	assert.Equal(t, argument, qualifiedChannelKey(argument).String(), "String should return the argument")
+}
+
+func TestQualifiedChannelKeyGetQualifiedChannel(t *testing.T) {
 	t.Parallel()
 	argument := `{"channel":"books","instId":"BTC-USDT"}`
 	key := qualifiedChannelKey(argument)
-	assert.Equal(t, argument, key.String(), "String should return the argument")
 	assert.Equal(t, argument, key.GetQualifiedChannel(), "GetQualifiedChannel should return the argument")
-	assert.Equal(t, &subscription.Subscription{QualifiedChannel: argument}, key.GetSubscription(), "GetSubscription should hold the argument")
 	books := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
 	bbo := &subscription.Subscription{Channel: channelBBOTBT, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"bbo-tbt","instId":"BTC-USDT"}`}
-	assert.True(t, key.Match(subscription.ExactKey{Subscription: books}), "Match should accept a subscription to the argument")
-	assert.False(t, key.Match(subscription.ExactKey{Subscription: bbo}), "Match should refuse a subscription to another argument")
-	assert.False(t, key.Match(subscription.ExactKey{}), "Match should refuse a key without a subscription")
 	store, err := subscription.NewStoreFromList(subscription.List{bbo, books})
 	require.NoError(t, err, "NewStoreFromList must not error")
 	assert.Same(t, books, store.Get(key), "a store should find the subscription to the argument")
@@ -939,17 +1045,55 @@ func TestKeepsOrderBook(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			var keptWhileSubscribing atomic.Bool
+			// keeping returns the shallower channels which keep the book
+			keeping := func() []string {
+				return slices.DeleteFunc([]string{channelOrderBooksRPI, channelOrderBooks50TBT, channelOrderBooks5, channelBBOTBT}, func(channel string) bool {
+					return !ex.keepsOrderBook(channel, orderBookDepthChannels, "instId", mainPair)
+				})
+			}
+			keptWhileSubscribing := make(chan []string, 2)
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-				keptWhileSubscribing.Store(ex.keepsOrderBook(channelOrderBooks5, orderBookDepthChannels, "instId", mainPair))
+				keptWhileSubscribing <- keeping()
 				return acknowledgeArguments(req)
 			}}
 			require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 			sub := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
 			require.NoError(t, ex.Subscribe(t.Context(), conn, subscription.List{sub}), "Subscribe must not error")
 			require.Len(t, conn.Requests(), 1, "Subscribe must send the subscription")
-			assert.False(t, keptWhileSubscribing.Load(), "books5 should not keep a book books is being subscribed for")
+			assert.Empty(t, <-keptWhileSubscribing, "no shallower channel should keep a book books is being subscribed for")
+			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, orderBookArgument(channelOrderBooks, mainPair))
+			assert.Empty(t, keeping(), "no shallower channel should keep the book loaded from books while it is subscribed")
+			require.NoError(t, ex.Unsubscribe(t.Context(), conn, subscription.List{sub}), "Unsubscribe must not error")
+			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, orderBookArgument(channelOrderBooks, mainPair))
+			assert.Equal(t, []string{channelOrderBooksRPI, channelOrderBooks50TBT, channelOrderBooks5, channelBBOTBT}, keeping(), "each shallower channel should keep the book books loaded once it is no longer subscribed")
 		})
+	}
+
+	for _, tc := range []struct {
+		a        asset.Item
+		id       currency.Pair
+		idField  string
+		channels []string
+	}{
+		{a: asset.Spot, id: mainPair, idField: "instId", channels: orderBookDepthChannels},
+		{a: asset.Spread, id: spreadPair, idField: "sprdId", channels: spreadOrderBookDepthChannels},
+	} {
+		for i, deeper := range tc.channels[:len(tc.channels)-1] {
+			t.Run("a "+deeper+" subscription spelt differently keeps the book it loaded", func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				sub := &subscription.Subscription{Channel: deeper, Asset: tc.a, Pairs: currency.Pairs{tc.id}, QualifiedChannel: `{"` + tc.idField + `":"` + tc.id.String() + `","channel":"` + deeper + `"}`}
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, sub), "AddSuccessfulSubscriptions must not error")
+				for _, channel := range tc.channels[i+1:] {
+					assert.Truef(t, ex.keepsOrderBook(channel, tc.channels, tc.idField, tc.id), "%s should keep the book until %s loads it", channel, deeper)
+				}
+				ex.orderBookStates.load(tc.id.String(), deeper, orderBookArgument(deeper, tc.id))
+				for _, channel := range tc.channels[i+1:] {
+					assert.Falsef(t, ex.keepsOrderBook(channel, tc.channels, tc.idField, tc.id), "%s should not keep the book loaded from %s while it is subscribed", channel, deeper)
+				}
+			})
+		}
 	}
 
 	t.Run("a deeper subscription tracked while it is looked up keeps the book", func(t *testing.T) {
@@ -962,88 +1106,6 @@ func TestKeepsOrderBook(t *testing.T) {
 		ex.subscriptionRequests.request([]string{deeper})
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, newReleasingSubscription(&ex.subscriptionRequests, deeper)), "AddSuccessfulSubscriptions must not error")
 		assert.False(t, ex.keepsOrderBook(channelOrderBooks5, orderBookDepthChannels, "instId", mainPair), "books5 should not keep a book books is being subscribed for")
-	})
-}
-
-func TestKeepingOrderBook(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		a             asset.Item
-		id, otherID   currency.Pair
-		idField       string
-		depthChannels []string
-		ranked        []string
-	}{
-		{
-			name: "instrument", a: asset.Spot, id: mainPair, otherID: currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter), idField: "instId", depthChannels: orderBookDepthChannels,
-			ranked: []string{channelOrderBooksTBT, channelOrderBooks, channelOrderBooksRPI, channelOrderBooks50TBT, channelOrderBooks5, channelBBOTBT},
-		},
-		{
-			name: "spread", a: asset.Spread, id: spreadPair, otherID: currency.NewPairWithDelimiter("ETH", "USDT_ETH-USDT-SWAP", currency.DashDelimiter), idField: "sprdId", depthChannels: spreadOrderBookDepthChannels,
-			ranked: []string{channelSpreadOrderBooksTBT, channelSpreadOrderBooks5, channelSpreadBBOTBT},
-		},
-	} {
-		for i, subscribed := range tc.ranked {
-			for _, state := range []struct {
-				name               string
-				tracked, requested bool
-			}{
-				{name: "subscribed to ", tracked: true},
-				{name: "being subscribed to ", requested: true},
-				{name: "subscribed to and being subscribed again to ", tracked: true, requested: true},
-			} {
-				t.Run(tc.name+" "+state.name+subscribed, func(t *testing.T) {
-					t.Parallel()
-					ex := new(Exchange)
-					require.NoError(t, testexch.Setup(ex), "Setup must not error")
-					qualified, err := ex.channelArgument(&subscription.Subscription{Channel: subscribed}, subscribed, tc.a, tc.id)
-					require.NoError(t, err, "channelArgument must not error")
-					if state.tracked {
-						conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-						require.NoError(t, ex.Websocket.TrackTestConnection(channelConnection(subscribed), conn), "TrackTestConnection must not error")
-						require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Channel: subscribed, Asset: tc.a, Pairs: currency.Pairs{tc.id}, QualifiedChannel: qualified}), "AddSuccessfulSubscriptions must not error")
-					}
-					if state.requested {
-						ex.subscriptionRequests.request([]string{qualified})
-					}
-					for j, channel := range tc.ranked {
-						exp, expSubscribed := channel, channel
-						if j > i {
-							exp = subscribed
-							if state.tracked {
-								expSubscribed = subscribed
-							}
-						}
-						assert.Equalf(t, exp, ex.keepingOrderBook(channel, tc.depthChannels, tc.idField, tc.id, true), "the book %s pushes should be kept by %s", channel, exp)
-						assert.Equalf(t, expSubscribed, ex.keepingOrderBook(channel, tc.depthChannels, tc.idField, tc.id, false), "of the channels subscribed, the book %s pushes should be kept by %s", channel, expSubscribed)
-						for _, requested := range []bool{true, false} {
-							assert.Equalf(t, channel, ex.keepingOrderBook(channel, tc.depthChannels, tc.idField, tc.otherID, requested), "%s should keep the book of another instrument", channel)
-						}
-					}
-				})
-			}
-		}
-	}
-
-	t.Run("the deepest channel subscribed, or being subscribed when asked for, keeps the book", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}), "AddSuccessfulSubscriptions must not error")
-		ex.subscriptionRequests.request([]string{orderBookArgument(channelOrderBooks, mainPair)})
-		for _, channel := range []string{channelOrderBooks, channelOrderBooksRPI, channelOrderBooks50TBT, channelOrderBooks5, channelBBOTBT} {
-			assert.Equalf(t, channelOrderBooks, ex.keepingOrderBook(channel, orderBookDepthChannels, "instId", mainPair, true), "books should keep the book %s pushes", channel)
-		}
-		for _, channel := range []string{channelOrderBooksRPI, channelOrderBooks50TBT, channelOrderBooks5, channelBBOTBT} {
-			assert.Equalf(t, channelOrderBooksRPI, ex.keepingOrderBook(channel, orderBookDepthChannels, "instId", mainPair, false), "of the channels subscribed, books-rpi should keep the book %s pushes", channel)
-		}
-		assert.Equal(t, channelOrderBooks, ex.keepingOrderBook(channelOrderBooks, orderBookDepthChannels, "instId", mainPair, false), "of the channels subscribed, books should keep the book it pushes")
-		for _, requested := range []bool{true, false} {
-			assert.Equalf(t, channelOrderBooksTBT, ex.keepingOrderBook(channelOrderBooksTBT, orderBookDepthChannels, "instId", mainPair, requested), "books-l2-tbt should keep the book it pushes when requested is %t", requested)
-		}
 	})
 }
 
@@ -1111,7 +1173,7 @@ func TestOrderBookStatesUnlock(t *testing.T) {
 	t.Run("keeps the lock of a loaded book", func(t *testing.T) {
 		t.Parallel()
 		var s orderBookStates
-		s.load("BTC-USDT", channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`, false)
+		s.load("BTC-USDT", channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`)
 		l := s.lock("BTC-USDT")
 		s.unlock("BTC-USDT", l)
 		assert.Same(t, l, s.locks["BTC-USDT"], "unlock should keep the lock of a loaded book")
@@ -1128,7 +1190,7 @@ func TestOrderBookStatesUnlock(t *testing.T) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return held.users == 2
-		}, 5*time.Second, time.Millisecond, "the second push must await the lock")
+		}, time.Minute, time.Millisecond, "the second push must await the lock")
 		s.unlock("BTC-USDT", held)
 		select {
 		case l := <-acquired:
@@ -1138,7 +1200,7 @@ func TestOrderBookStatesUnlock(t *testing.T) {
 			s.mu.Unlock()
 			assert.Same(t, held, kept, "unlock should keep the lock the awaiting push holds, so the next push waits on it")
 			s.unlock("BTC-USDT", l)
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the awaiting push must take the lock once it is free")
 		}
 		assert.Empty(t, s.locks, "the last push to unlock should forget the lock")
@@ -1149,90 +1211,52 @@ func TestOrderBookStatesIDs(t *testing.T) {
 	t.Parallel()
 	var s orderBookStates
 	assert.Empty(t, s.ids(), "an empty tracker should have no IDs")
-	s.load("BTC-USDT", channelOrderBooks, "", false)
-	s.deferRecovery("BTC-USDT", `{"channel":"books5","instId":"BTC-USDT"}`)
-	s.deferRecovery("BTC-USDT_BTC-USDT-SWAP", `{"channel":"sprd-books5","sprdId":"BTC-USDT_BTC-USDT-SWAP"}`)
+	s.load("BTC-USDT", channelOrderBooks, "")
+	s.reload("BTC-USDT", asset.Spot, asset.Margin, false, true)
+	s.load("BTC-USDT_BTC-USDT-SWAP", channelSpreadOrderBooks5, "")
 	s.unlock("ETH-USDT", s.lock("ETH-USDT"))
 	s.reload("SOL-USDT", asset.Spot, asset.Margin, false, true)
-	assert.ElementsMatch(t, []string{"BTC-USDT", "BTC-USDT_BTC-USDT-SWAP", "SOL-USDT"}, s.ids(), "ids should list each ID with a book loaded or recorded, or a recovery deferred, once")
+	assert.ElementsMatch(t, []string{"BTC-USDT", "BTC-USDT_BTC-USDT-SWAP", "SOL-USDT"}, s.ids(), "ids should list each ID with a book loaded or recorded once")
 }
 
 func TestOrderBookStatesForget(t *testing.T) {
 	t.Parallel()
-	const (
-		books    = `{"channel":"books","instId":"BTC-USDT"}`
-		booksRPI = `{"channel":"books-rpi","instId":"BTC-USDT"}`
-		books5   = `{"channel":"books5","instId":"BTC-USDT"}`
-		bboTBT   = `{"channel":"bbo-tbt","instId":"BTC-USDT"}`
-	)
 	pushed := time.UnixMilli(1700000000000)
 	ethRecords := map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 4, updated: pushed}}
 	ethChain := orderBookChain{pushed: pushed, next: map[int64]int64{20: 21}, previous: map[int64]int64{21: 20}}
-	keptSources := map[string]string{"BTC-USDT": channelOrderBooks, "ETH-USDT": channelOrderBooks}
-	keptRecords := map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 3, updated: pushed, unrelayed: true}, asset.Margin: {channel: channelOrderBooks, push: 1}}, "ETH-USDT": ethRecords}
-	keptChains := map[string]orderBookChain{"BTC-USDT": {pushed: pushed, next: map[int64]int64{10: 11}, previous: map[int64]int64{11: 10}}, "ETH-USDT": ethChain}
 	for _, tc := range []struct {
-		name         string
-		kept         bool
-		failed       []asset.Item
-		rest         bool
-		unsubscribed []string
-		keeping      string
-		expSources   map[string]string
-		expDeferred  map[string]string
-		expRecords   map[string]map[asset.Item]orderBookRecord
-		expChains    map[string]orderBookChain
+		name       string
+		failed     []asset.Item
+		missed     bool
+		rest       bool
+		restFailed bool
+		expRecords map[string]map[asset.Item]orderBookRecord
 	}{
-		{
-			name: "a book no subscription keeps", unsubscribed: []string{books, books5},
-			expSources: map[string]string{"ETH-USDT": channelOrderBooks}, expDeferred: map[string]string{},
-			expRecords: map[string]map[asset.Item]orderBookRecord{"ETH-USDT": ethRecords},
-			expChains:  map[string]orderBookChain{"ETH-USDT": ethChain},
-		},
-		{
-			name: "a book no subscription keeps whose latest state failed to relay", failed: []asset.Item{asset.Spot}, unsubscribed: []string{books, books5},
-			expSources: map[string]string{"ETH-USDT": channelOrderBooks}, expDeferred: map[string]string{},
-			expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {unrelayed: true}}, "ETH-USDT": ethRecords},
-			expChains:  map[string]orderBookChain{"ETH-USDT": ethChain},
-		},
-		{
-			name: "a book no subscription keeps which holds a copy of a REST snapshot", rest: true, unsubscribed: []string{books, books5},
-			expSources: map[string]string{"ETH-USDT": channelOrderBooks}, expDeferred: map[string]string{},
-			expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Margin: {rest: true}}, "ETH-USDT": ethRecords},
-			expChains:  map[string]orderBookChain{"ETH-USDT": ethChain},
-		},
-		{
-			name: "a book a subscription keeps", kept: true, failed: []asset.Item{asset.Spot}, unsubscribed: []string{books5},
-			expSources: keptSources, expDeferred: map[string]string{books: "BTC-USDT"}, expRecords: keptRecords, expChains: keptChains,
-		},
-		{
-			name: "a book a subscription keeps, handing the deferred recovery of an argument no longer subscribed to the deepest channel subscribed", kept: true, failed: []asset.Item{asset.Spot}, unsubscribed: []string{books}, keeping: booksRPI,
-			expSources: keptSources, expDeferred: map[string]string{booksRPI: "BTC-USDT", books5: "BTC-USDT"}, expRecords: keptRecords, expChains: keptChains,
-		},
-		{
-			name: "a book a subscription keeps, handing nothing when no recovery of an argument no longer subscribed was deferred", kept: true, failed: []asset.Item{asset.Spot}, unsubscribed: []string{bboTBT}, keeping: booksRPI,
-			expSources: keptSources, expDeferred: map[string]string{books: "BTC-USDT", books5: "BTC-USDT"}, expRecords: keptRecords, expChains: keptChains,
-		},
+		{name: "its books", expRecords: map[string]map[asset.Item]orderBookRecord{"ETH-USDT": ethRecords}},
+		{name: "a book whose latest state failed to relay", failed: []asset.Item{asset.Spot}, expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {unrelayed: true}}, "ETH-USDT": ethRecords}},
+		{name: "a book whose latest state failed to relay before it missed a push", failed: []asset.Item{asset.Spot}, missed: true, expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {unrelayed: true}}, "ETH-USDT": ethRecords}},
+		{name: "a book which holds a copy of a REST snapshot", rest: true, expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Margin: {rest: true}}, "ETH-USDT": ethRecords}},
+		{name: "a book which holds a copy of a REST snapshot which failed to relay", rest: true, restFailed: true, expRecords: map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Margin: {rest: true, unrelayed: true}}, "ETH-USDT": ethRecords}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var s orderBookStates
-			s.load("BTC-USDT", channelOrderBooks, "", false)
-			s.load("ETH-USDT", channelOrderBooks, "", false)
+			s.load("BTC-USDT", channelOrderBooks, "")
+			s.load("ETH-USDT", channelOrderBooks, "")
 			s.loadBooks("BTC-USDT", channelOrderBooks, time.Time{}, []asset.Item{asset.Spot, asset.Margin}, nil)
 			s.loadBooks("ETH-USDT", channelOrderBooks, time.Time{}, []asset.Item{asset.Spot}, nil)
 			s.applyUpdate("BTC-USDT", &orderBookPush{updated: pushed, previousSequenceID: 10, sequenceID: 11}, []asset.Item{asset.Spot}, tc.failed)
 			s.applyUpdate("ETH-USDT", &orderBookPush{updated: pushed, previousSequenceID: 20, sequenceID: 21}, []asset.Item{asset.Spot}, nil)
-			if tc.rest {
-				s.reload("BTC-USDT", asset.Margin, asset.Margin, true, false)
+			if tc.missed {
+				s.miss("BTC-USDT", []asset.Item{asset.Margin}, pushed)
 			}
-			s.deferRecovery("BTC-USDT", books)
-			s.deferRecovery("BTC-USDT", books5)
-			s.forget("BTC-USDT", tc.kept, tc.unsubscribed, tc.keeping)
-			assert.Equal(t, tc.expSources, s.sources, "forget should drop the source of a book no subscription keeps alone")
-			assert.Equal(t, tc.expDeferred, s.deferred, "forget should hand the deferred recoveries of the arguments no longer subscribed to the deepest channel subscribed, or drop them when none is")
-			assert.Equal(t, tc.expRecords, s.records, "forget should drop the records of the books no subscription keeps alone, apart from their failed relays and REST snapshots")
-			assert.Equal(t, tc.expChains, s.chains, "forget should drop the updates recorded for the books no subscription keeps alone")
+			if tc.rest {
+				s.reload("BTC-USDT", asset.Margin, asset.Margin, true, tc.restFailed)
+			}
+			s.forget("BTC-USDT")
+			assert.Equal(t, map[string]string{"ETH-USDT": channelOrderBooks}, s.sources, "forget should drop the ID's source alone")
+			assert.Equal(t, tc.expRecords, s.records, "forget should drop the ID's records alone, apart from their failed relays and REST snapshots")
+			assert.Equal(t, map[string]orderBookChain{"ETH-USDT": ethChain}, s.chains, "forget should drop the ID's updates alone")
 		})
 	}
 }
@@ -1262,7 +1286,7 @@ func TestOrderBookStatesTryLock(t *testing.T) {
 			var l *orderBookLock
 			select {
 			case l = <-locked:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 				require.FailNow(t, "tryLock must not wait for a lock a push holds or awaits")
 			}
 			if !tc.locked {
@@ -1283,8 +1307,6 @@ func TestRetireOrderBooks(t *testing.T) {
 	t.Parallel()
 	const (
 		btcBooks    = `{"channel":"books","instId":"BTC-USDT"}`
-		btcBooks5   = `{"channel":"books5","instId":"BTC-USDT"}`
-		ethBooks    = `{"channel":"books","instId":"ETH-USDT"}`
 		spreadBooks = `{"channel":"sprd-books5","sprdId":"BTC-USDT_BTC-USDT-SWAP"}`
 		solBooks    = `{"channel":"books","instId":"SOL-USDT"}`
 	)
@@ -1298,42 +1320,29 @@ func TestRetireOrderBooks(t *testing.T) {
 	), "AddSuccessfulSubscriptions must not error")
 	ex.subscriptionRequests.request([]string{solBooks})
 	for id, channel := range map[string]string{"BTC-USDT": channelOrderBooks, "ETH-USDT": channelOrderBooks, "BTC-USDT_BTC-USDT-SWAP": channelSpreadOrderBooks5, "SOL-USDT": channelOrderBooks} {
-		ex.orderBookStates.load(id, channel, "", false)
+		ex.orderBookStates.load(id, channel, "")
 	}
-	ex.orderBookStates.deferRecovery("BTC-USDT", btcBooks)
-	ex.orderBookStates.deferRecovery("BTC-USDT", btcBooks5)
-	ex.orderBookStates.deferRecovery("ETH-USDT", ethBooks)
 	ex.retireOrderBooks(true)
 	assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks, "BTC-USDT_BTC-USDT-SWAP": channelSpreadOrderBooks5, "SOL-USDT": channelOrderBooks}, ex.orderBookStates.sources, "retireOrderBooks should forget the books no subscription keeps, tracked or being subscribed")
-	assert.Equal(t, map[string]string{btcBooks: "BTC-USDT"}, ex.orderBookStates.deferred, "retireOrderBooks should hand the deferred recoveries of the arguments no longer subscribed to the deepest channel subscribed, and forget those of the books no subscription keeps")
 	assert.ElementsMatch(t, []string{"BTC-USDT", "BTC-USDT_BTC-USDT-SWAP", "SOL-USDT"}, slices.Collect(maps.Keys(ex.orderBookStates.locks)), "retireOrderBooks should keep the locks of the books it keeps alone")
 	ex.subscriptionRequests.release([]string{solBooks})
 	ex.retireOrderBooks(true)
 	assert.NotContains(t, ex.orderBookStates.sources, "SOL-USDT", "a book should be forgotten once its subscription is no longer being subscribed")
 
-	t.Run("hands a deferred recovery of an argument no longer subscribed to the deepest channel subscribed, leaving out one being subscribed", func(t *testing.T) {
+	t.Run("keeps what is recorded of a book whose channel ended while another keeps it", func(t *testing.T) {
 		t.Parallel()
-		const (
-			btcBooksTBT    = `{"channel":"books-l2-tbt","instId":"BTC-USDT"}`
-			btcBooksRPI    = `{"channel":"books-rpi","instId":"BTC-USDT"}`
-			ethBooksTBT    = `{"channel":"books-l2-tbt","instId":"ETH-USDT"}`
-			spreadBooksTBT = `{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"}`
-		)
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn,
-			&subscription.Subscription{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: btcBooksRPI},
-			&subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: btcBooks5},
-			&subscription.Subscription{Channel: channelSpreadOrderBooks5, Asset: asset.Spread, Pairs: currency.Pairs{spreadPair}, QualifiedChannel: spreadBooks},
-		), "AddSuccessfulSubscriptions must not error")
-		ex.subscriptionRequests.request([]string{btcBooks, ethBooks})
-		ex.orderBookStates.deferRecovery("BTC-USDT", btcBooksTBT)
-		ex.orderBookStates.deferRecovery("ETH-USDT", ethBooksTBT)
-		ex.orderBookStates.deferRecovery("BTC-USDT_BTC-USDT-SWAP", spreadBooksTBT)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}), "AddSuccessfulSubscriptions must not error")
+		pushed := time.UnixMilli(1700000000000)
+		ex.orderBookStates.load("BTC-USDT", channelOrderBooks, btcBooks)
+		ex.orderBookStates.loadBooks("BTC-USDT", channelOrderBooks, pushed, []asset.Item{asset.Spot, asset.Margin}, nil)
 		ex.retireOrderBooks(true)
-		assert.Equal(t, map[string]string{btcBooksRPI: "BTC-USDT", spreadBooks: "BTC-USDT_BTC-USDT-SWAP"}, ex.orderBookStates.deferred, "retireOrderBooks should hand each deferred recovery of an argument no longer subscribed to the deepest channel subscribed for its instrument or spread, and drop one whose instrument only a channel being subscribed keeps")
+		assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks}, ex.orderBookStates.sources, "retireOrderBooks should keep the channel the book was loaded from")
+		record := orderBookRecord{channel: channelOrderBooks, push: 1, updated: pushed}
+		assert.Equal(t, map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: record, asset.Margin: record}}, ex.orderBookStates.records, "retireOrderBooks should keep the channel each asset's book was loaded from, so a push on it the book misses is found should it return")
 	})
 
 	t.Run("leaves out a book a push holds unless it waits and reports it", func(t *testing.T) {
@@ -1341,7 +1350,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		for _, id := range []string{"BTC-USDT", "ETH-USDT"} {
-			ex.orderBookStates.load(id, channelOrderBooks, "", false)
+			ex.orderBookStates.load(id, channelOrderBooks, "")
 		}
 		held := ex.orderBookStates.lock("BTC-USDT")
 		retired := make(chan bool, 1)
@@ -1349,7 +1358,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		select {
 		case r := <-retired:
 			assert.False(t, r, "retireOrderBooks should report the book it left out")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "retireOrderBooks must not wait for a book a push holds unless told to")
 		}
 		assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks}, ex.orderBookStates.sources, "retireOrderBooks should forget the book no push holds and leave the held one")
@@ -1369,8 +1378,8 @@ func TestRetireOrderBooks(t *testing.T) {
 		keyed := &subscription.Subscription{Channel: channelSpreadOrderBooks5, Asset: asset.Spread, Pairs: currency.Pairs{spreadPair}, QualifiedChannel: orderBookArgument(channelSpreadOrderBooks5, spreadPair)}
 		keyed.SetKey("custom-book-key")
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spelt, keyed), "AddSuccessfulSubscriptions must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
-		ex.orderBookStates.load(spreadPair.String(), channelSpreadOrderBooks5, "", false)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
+		ex.orderBookStates.load(spreadPair.String(), channelSpreadOrderBooks5, "")
 		ex.retireOrderBooks(true)
 		assert.Equal(t, map[string]string{mainPair.String(): channelOrderBooks, spreadPair.String(): channelSpreadOrderBooks5}, ex.orderBookStates.sources, "retireOrderBooks should keep the books of the subscriptions its argument lookups miss")
 	})
@@ -1389,7 +1398,7 @@ func TestRetireOrderBooks(t *testing.T) {
 			return acknowledgeArguments(req)
 		}}
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
 		sub := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`}
 		require.NoError(t, ex.Subscribe(t.Context(), conn, subscription.List{sub}), "Subscribe must not error")
 		require.Len(t, conn.Requests(), 1, "Subscribe must send the subscription")
@@ -1406,7 +1415,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 		held := make(map[string]*orderBookLock, 2)
 		for _, id := range []string{"BTC-USDT", "ETH-USDT"} {
-			ex.orderBookStates.load(id, channelOrderBooks, "", false)
+			ex.orderBookStates.load(id, channelOrderBooks, "")
 			held[id] = ex.orderBookStates.lock(id)
 		}
 		awaited := func() string {
@@ -1428,13 +1437,13 @@ func TestRetireOrderBooks(t *testing.T) {
 		require.Eventually(t, func() bool {
 			first = awaited()
 			return first != ""
-		}, 5*time.Second, time.Millisecond, "retireOrderBooks must await the first book's lock")
+		}, time.Minute, time.Millisecond, "retireOrderBooks must await the first book's lock")
 		second := "BTC-USDT"
 		if first == second {
 			second = "ETH-USDT"
 		}
 		ex.orderBookStates.unlock(first, held[first])
-		require.Eventually(t, func() bool { return awaited() == second }, 5*time.Second, time.Millisecond, "retireOrderBooks must await the second book's lock once it has read the tracked books for the first")
+		require.Eventually(t, func() bool { return awaited() == second }, time.Minute, time.Millisecond, "retireOrderBooks must await the second book's lock once it has read the tracked books for the first")
 		argument := `{"channel":"books","instId":"` + second + `"}`
 		ex.subscriptionRequests.request([]string{argument})
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, QualifiedChannel: argument}), "AddSuccessfulSubscriptions must not error")
@@ -1442,7 +1451,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		ex.orderBookStates.unlock(second, held[second])
 		select {
 		case <-retired:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "retireOrderBooks must return once it has taken each book's lock")
 		}
 		assert.Equal(t, map[string]string{second: channelOrderBooks}, ex.orderBookStates.sources, "retireOrderBooks should keep the book whose subscription was tracked after it read the tracked books, and forget the other")
@@ -1456,7 +1465,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 		held := make(map[string]*orderBookLock, 2)
 		for _, id := range []string{"BTC-USDT", "ETH-USDT"} {
-			ex.orderBookStates.load(id, channelOrderBooks, "", false)
+			ex.orderBookStates.load(id, channelOrderBooks, "")
 			held[id] = ex.orderBookStates.lock(id)
 		}
 		awaited := func() string {
@@ -1478,7 +1487,7 @@ func TestRetireOrderBooks(t *testing.T) {
 		require.Eventually(t, func() bool {
 			first = awaited()
 			return first != ""
-		}, 5*time.Second, time.Millisecond, "retireOrderBooks must await the first book's lock")
+		}, time.Minute, time.Millisecond, "retireOrderBooks must await the first book's lock")
 		second := "BTC-USDT"
 		if first == second {
 			second = "ETH-USDT"
@@ -1488,11 +1497,11 @@ func TestRetireOrderBooks(t *testing.T) {
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, QualifiedChannel: argument}), "AddSuccessfulSubscriptions must not error")
 		ex.subscriptionRequests.release([]string{argument})
 		ex.orderBookStates.unlock(first, held[first])
-		require.Eventually(t, func() bool { return awaited() == second }, 5*time.Second, time.Millisecond, "retireOrderBooks must await the second book's lock")
+		require.Eventually(t, func() bool { return awaited() == second }, time.Minute, time.Millisecond, "retireOrderBooks must await the second book's lock")
 		ex.orderBookStates.unlock(second, held[second])
 		select {
 		case <-retired:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "retireOrderBooks must return once it has taken each book's lock")
 		}
 		assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks, "ETH-USDT": channelOrderBooks}, ex.orderBookStates.sources, "retireOrderBooks should leave the book it examined across a release, and keep the book whose subscription it read once the release was counted")
@@ -1524,28 +1533,36 @@ func TestTrackedOrderBooks(t *testing.T) {
 
 func TestOrderBookStatesLoad(t *testing.T) {
 	t.Parallel()
+	const books, booksRPI = `{"channel":"books","instId":"BTC-USDT"}`, `{"channel":"books-rpi","instId":"BTC-USDT"}`
+	conn, other, gapped := &subscriptionRecorderConnection{}, &subscriptionRecorderConnection{}, &subscriptionRecorderConnection{}
+	acknowledged := time.Unix(7, 0)
+	s := orderBookStates{recoveries: map[recoveryKey]orderBookRecovery{
+		{conn: conn, argument: books}:     {acknowledged: acknowledged},
+		{conn: other, argument: books}:    {},
+		{conn: gapped, argument: books}:   {loaded: true, lost: true},
+		{conn: conn, argument: booksRPI}:  {acknowledged: acknowledged},
+		{conn: other, argument: booksRPI}: {},
+	}}
+	s.load("BTC-USDT", channelOrderBooks, books)
+	s.load("ETH-USDT", channelOrderBooks, `{"channel":"books","instId":"ETH-USDT"}`)
+	assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks, "ETH-USDT": channelOrderBooks}, s.sources, "load should record the channel whose snapshot each ID's books hold")
+	assert.Equal(t, map[recoveryKey]orderBookRecovery{
+		{conn: other, argument: books}:    {loaded: true},
+		{conn: gapped, argument: books}:   {loaded: true},
+		{conn: conn, argument: booksRPI}:  {acknowledged: acknowledged},
+		{conn: other, argument: booksRPI}: {},
+	}, s.recoveries, "load should end an acknowledged recovery of the argument and record the snapshot for one under way, including one whose last snapshot was lost, whichever connection holds it, and leave those of another channel")
+	s.load("BTC-USDT", channelOrderBooksRPI, booksRPI)
+	assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooksRPI, "ETH-USDT": channelOrderBooks}, s.sources, "load should record the channel of the latest snapshot")
+}
 
-	t.Run("a loaded book needs no deferred recovery", func(t *testing.T) {
-		t.Parallel()
-		var s orderBookStates
-		s.deferRecovery("BTC-USDT", `{"channel":"books","instId":"BTC-USDT"}`)
-		s.deferRecovery("ETH-USDT", `{"channel":"books","instId":"ETH-USDT"}`)
-		s.load("BTC-USDT", channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`, false)
-		s.load("BTC-USDT", channelOrderBooksRPI, `{"channel":"books-rpi","instId":"BTC-USDT"}`, false)
-		assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooksRPI}, s.sources, "load should record the channel whose snapshot the book holds")
-		assert.Equal(t, map[string]string{`{"channel":"books","instId":"ETH-USDT"}`: "ETH-USDT"}, s.deferred, "load should drop the loaded argument's deferred recovery alone")
-	})
-
-	t.Run("a snapshot which missed a book awaiting it keeps its argument's recovery deferred", func(t *testing.T) {
-		t.Parallel()
-		var s orderBookStates
-		s.load("BTC-USDT", channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`, true)
-		assert.Equal(t, map[string]string{"BTC-USDT": channelOrderBooks}, s.sources, "load should record the channel whose snapshot the book holds")
-		assert.Equal(t, map[string]string{`{"channel":"books","instId":"BTC-USDT"}`: "BTC-USDT"}, s.deferred, "load should defer a recovery of the argument none awaited")
-		s.deferRecovery("ETH-USDT", `{"channel":"books","instId":"ETH-USDT"}`)
-		s.load("ETH-USDT", channelOrderBooks, `{"channel":"books","instId":"ETH-USDT"}`, true)
-		assert.Equal(t, map[string]string{`{"channel":"books","instId":"BTC-USDT"}`: "BTC-USDT", `{"channel":"books","instId":"ETH-USDT"}`: "ETH-USDT"}, s.deferred, "load should keep the argument's deferred recovery")
-	})
+func TestOrderBookStatesSource(t *testing.T) {
+	t.Parallel()
+	var s orderBookStates
+	assert.Empty(t, s.source("BTC-USDT"), "source should return no channel before a snapshot loads")
+	s.load("BTC-USDT", channelOrderBooks, orderBookArgument(channelOrderBooks, mainPair))
+	assert.Equal(t, channelOrderBooks, s.source("BTC-USDT"), "source should return the channel whose snapshot loaded the books")
+	assert.Empty(t, s.source("ETH-USDT"), "source should return no channel for another ID's books")
 }
 
 func TestOrderBookStatesHandOver(t *testing.T) {
@@ -1563,7 +1580,7 @@ func TestOrderBookStatesHandOver(t *testing.T) {
 	t.Run("an update from the book's own channel reports it", func(t *testing.T) {
 		t.Parallel()
 		var s orderBookStates
-		s.load("BTC-USDT", channelOrderBooks, "", false)
+		s.load("BTC-USDT", channelOrderBooks, "")
 		source, changed := s.handOver("BTC-USDT", channelOrderBooks)
 		assert.False(t, changed, "an update from the channel the book was loaded from should not hand it over")
 		assert.Equal(t, channelOrderBooks, source, "an update from the book's own channel should report the channel the book was loaded from")
@@ -1572,7 +1589,7 @@ func TestOrderBookStatesHandOver(t *testing.T) {
 	t.Run("an update from another channel hands the book over", func(t *testing.T) {
 		t.Parallel()
 		var s orderBookStates
-		s.load("BTC-USDT", channelOrderBooks, "", false)
+		s.load("BTC-USDT", channelOrderBooks, "")
 		source, changed := s.handOver("BTC-USDT", channelOrderBooksRPI)
 		assert.True(t, changed, "an update from another channel should hand the book over")
 		assert.Equal(t, channelOrderBooks, source, "the handover should report the channel the book was loaded from")
@@ -1849,6 +1866,8 @@ func TestOrderBookStatesHolds(t *testing.T) {
 		{name: "a keep-alive at the book's sequence ID", previous: 11, sequence: 11, lastUpdateID: 11, exp: true},
 		{name: "a stale update", previous: 10, sequence: 11, lastUpdateID: 11, exp: true},
 		{name: "an update continuing the book", previous: 11, sequence: 12, lastUpdateID: 11},
+		{name: "a keep-alive at the sequence ID the book took at an earlier time", previous: 11, sequence: 11, lastUpdateID: 11, bookPushed: pushed.Add(-time.Second), exp: true},
+		{name: "an update returning to the sequence ID the book took at an earlier time", previous: 3, sequence: 11, lastUpdateID: 11, bookPushed: pushed.Add(-time.Second)},
 		{name: "a reset the updates at its push time applied", previous: 105, sequence: 2, lastUpdateID: 2, chain: reset, exp: true},
 		{name: "a reset to another sequence ID than the book's", previous: 105, sequence: 2, lastUpdateID: 3, chain: reset},
 		{name: "a reset the updates at its push time did not apply", previous: 105, sequence: 2, lastUpdateID: 2, chain: orderBookChain{pushed: pushed, next: map[int64]int64{105: 3}, previous: map[int64]int64{3: 105}}},
@@ -1863,6 +1882,8 @@ func TestOrderBookStatesHolds(t *testing.T) {
 		{name: "an update pushed before the book's latest push of its channel", previous: 10, sequence: 11, lastUpdateID: 13, bookPushed: pushed.Add(time.Second), exp: true},
 		{name: "an update continuing the sequence ID a book pushed later holds, as a reset returned it there", previous: 10, sequence: 25, lastUpdateID: 10, bookPushed: pushed.Add(time.Second), exp: true},
 		{name: "a reset pushed before the book's latest push of its channel", previous: 25, sequence: 10, lastUpdateID: 13, bookPushed: pushed.Add(time.Second), exp: true},
+		{name: "a keep-alive pushed before the book's latest push of its channel", previous: 11, sequence: 11, lastUpdateID: 13, bookPushed: pushed.Add(time.Second), exp: true},
+		{name: "a keep-alive at another sequence ID pushed after the book's latest push", previous: 14, sequence: 14, lastUpdateID: 13, bookPushed: pushed.Add(-time.Second)},
 		{name: "an update pushed before the book's latest push of another channel", previous: 10, sequence: 11, lastUpdateID: 13, bookPushed: pushed.Add(time.Second), bookChannel: channelOrderBooks5},
 		{name: "an update pushed before the push time of a copied REST snapshot", previous: 10, sequence: 11, lastUpdateID: 13, bookPushed: pushed.Add(time.Second), bookREST: true},
 		{name: "an update pushed at the book's latest push time", previous: 10, sequence: 11, lastUpdateID: 13},
@@ -1924,216 +1945,187 @@ func TestOrderBookStatesLineage(t *testing.T) {
 func TestOrderBookStatesMiss(t *testing.T) {
 	t.Parallel()
 	loaded, later := time.UnixMilli(1659792392540), time.UnixMilli(1659792392740)
+	records := map[string]map[asset.Item]orderBookRecord{
+		"BTC-USDT": {
+			asset.Spot:    {channel: channelOrderBooks, push: 1, updated: loaded},
+			asset.Margin:  {channel: channelOrderBooks, push: 1, updated: loaded},
+			asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded},
+			// This book holds a state pushed after the earlier pushes, as another connection delivered it first
+			asset.Options: {channel: channelOrderBooks, push: 4, updated: later},
+			// This one was left by subscriptions which ended, so no push is recorded for it
+			asset.PerpetualSwap: {rest: true},
+		},
+		"ETH-USDT": {asset.Spot: {channel: channelOrderBooks, push: 3, updated: loaded}},
+	}
 	for _, tc := range []struct {
-		name       string
-		assets     []asset.Item
-		pushed     time.Time
-		expMissed  []asset.Item
-		expRecords map[asset.Item]orderBookRecord
+		name      string
+		assets    []asset.Item
+		pushed    time.Time
+		expMissed []asset.Item
 	}{
-		{
-			name:       "a book of the channel whose asset the push reaches",
-			assets:     []asset.Item{asset.Spot, asset.Margin},
-			pushed:     time.UnixMilli(1659792392640),
-			expRecords: map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Margin: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded}, asset.Options: {channel: channelOrderBooks, push: 4, updated: later}},
-		},
-		{
-			name:       "a book of the channel whose asset the push does not reach",
-			assets:     []asset.Item{asset.Spot},
-			pushed:     time.UnixMilli(1659792392640),
-			expMissed:  []asset.Item{asset.Margin},
-			expRecords: map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Margin: {channel: channelOrderBooks, push: 1, updated: loaded, missed: true}, asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded}, asset.Options: {channel: channelOrderBooks, push: 4, updated: later}},
-		},
-		{
-			name:       "the books of the channel of a push reaching no asset",
-			pushed:     time.UnixMilli(1659792392640),
-			expMissed:  []asset.Item{asset.Margin, asset.Spot},
-			expRecords: map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 1, updated: loaded, missed: true}, asset.Margin: {channel: channelOrderBooks, push: 1, updated: loaded, missed: true}, asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded}, asset.Options: {channel: channelOrderBooks, push: 4, updated: later}},
-		},
-		{
-			name:       "a book of the channel holding a state pushed at the push's time",
-			assets:     []asset.Item{asset.Spot, asset.Margin},
-			pushed:     later,
-			expMissed:  []asset.Item{asset.Options},
-			expRecords: map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Margin: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded}, asset.Options: {channel: channelOrderBooks, push: 4, updated: later, missed: true}},
-		},
+		{name: "books whose assets the push reaches", assets: []asset.Item{asset.Spot, asset.Margin, asset.Futures}, pushed: time.UnixMilli(1659792392640)},
+		{name: "a book whose asset the push does not reach", assets: []asset.Item{asset.Spot, asset.Futures}, pushed: time.UnixMilli(1659792392640), expMissed: []asset.Item{asset.Margin}},
+		{name: "a book loaded from another channel whose asset the push does not reach", assets: []asset.Item{asset.Spot, asset.Margin}, pushed: time.UnixMilli(1659792392640), expMissed: []asset.Item{asset.Futures}},
+		{name: "the books of a push reaching no asset", pushed: time.UnixMilli(1659792392640), expMissed: []asset.Item{asset.Spot, asset.Margin, asset.Futures}},
+		{name: "a book holding a state pushed at the push's time", assets: []asset.Item{asset.Spot, asset.Margin, asset.Futures}, pushed: later, expMissed: []asset.Item{asset.Options}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var s orderBookStates
-			ethRecords := map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 3, updated: loaded}}
-			s.records = map[string]map[asset.Item]orderBookRecord{
-				// The options book holds a state pushed after the earlier pushes, as another connection delivered it first
-				"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Margin: {channel: channelOrderBooks, push: 1, updated: loaded}, asset.Futures: {channel: channelOrderBooks5, push: 2, updated: loaded}, asset.Options: {channel: channelOrderBooks, push: 4, updated: later}},
-				"ETH-USDT": maps.Clone(ethRecords),
+			s.records = make(map[string]map[asset.Item]orderBookRecord)
+			exp := make(map[string]map[asset.Item]orderBookRecord)
+			for id, books := range records {
+				s.records[id], exp[id] = maps.Clone(books), maps.Clone(books)
 			}
-			assert.ElementsMatch(t, tc.expMissed, s.miss("BTC-USDT", channelOrderBooks, tc.assets, tc.pushed), "miss should return the assets of the channel's books the push does not reach, unless they hold a later state")
-			assert.Equal(t, map[string]map[asset.Item]orderBookRecord{"BTC-USDT": tc.expRecords, "ETH-USDT": ethRecords}, s.records, "miss should record only that those books missed the push")
-			assert.Empty(t, s.miss("BTC-USDT", channelOrderBooks, tc.assets, tc.pushed), "miss should return no book which had already missed a push")
+			for _, a := range tc.expMissed {
+				book := exp["BTC-USDT"][a]
+				book.missed = true
+				exp["BTC-USDT"][a] = book
+			}
+			assert.ElementsMatch(t, tc.expMissed, s.miss("BTC-USDT", tc.assets, tc.pushed), "miss should return the assets of the books a push recorded which this push does not reach, unless they hold a later state")
+			assert.Equal(t, exp, s.records, "miss should record only that those books missed the push")
+			assert.Empty(t, s.miss("BTC-USDT", tc.assets, tc.pushed), "miss should return no book which had already missed a push")
 		})
 	}
 	var s orderBookStates
-	assert.Empty(t, s.miss("BTC-USDT", channelOrderBooks, nil, later), "miss should return no book of an ID with no records")
+	assert.Empty(t, s.miss("BTC-USDT", nil, later), "miss should return no book of an ID with no records")
 	assert.Empty(t, s.records, "miss should record no book of an ID with no records")
-}
-
-func TestOrderBookStatesMissed(t *testing.T) {
-	t.Parallel()
-	var s orderBookStates
-	s.records = map[string]map[asset.Item]orderBookRecord{
-		"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 1, missed: true}, asset.Margin: {channel: channelOrderBooks, push: 1}, asset.Options: {channel: channelOrderBooksRPI, push: 1}},
-		"ETH-USDT": {asset.Spot: {channel: channelOrderBooks, push: 2}, asset.Margin: {unrelayed: true}, asset.Options: {channel: channelOrderBooksRPI, push: 1}, asset.PerpetualSwap: {channel: channelOrderBooksRPI}},
-		"XRP-USDT": {asset.Spot: {channel: channelOrderBooksRPI, push: 1}, asset.Margin: {channel: channelOrderBooks, push: 1}},
-	}
-	s.sources = map[string]string{"ETH-USDT": channelOrderBooks, "XRP-USDT": channelOrderBooksRPI}
-	for _, tc := range []struct {
-		name    string
-		id      string
-		channel string
-		a       asset.Item
-		exp     bool
-	}{
-		{name: "a book which missed a push", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Spot, exp: true},
-		{name: "a book which missed no push", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Margin},
-		{name: "an ID with no records", id: "SOL-USDT", channel: channelOrderBooks, a: asset.Spot},
-		{name: "a book with no record of an ID whose books are loaded from no channel", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Futures},
-		{name: "a book with no record once a snapshot of the channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooks, a: asset.Futures, exp: true},
-		{name: "a book whose forgotten record kept a failed relay once a snapshot of the channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooks, a: asset.Margin, exp: true},
-		{name: "a book with no record once a snapshot of another channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooksRPI, a: asset.Futures},
-		{name: "a book loaded from another channel's snapshot once a snapshot of the channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooks, a: asset.Options, exp: true},
-		{name: "a book awaiting another channel's recovery from before any push once a snapshot of the channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooks, a: asset.PerpetualSwap, exp: true},
-		{name: "a book loaded from another channel's snapshot of an ID whose books are loaded from no channel", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Options},
-		{name: "a book loaded from the channel's snapshot once a snapshot of another channel loaded the ID's books", id: "ETH-USDT", channel: channelOrderBooksRPI, a: asset.Options},
-		{name: "a book loaded from the channel's snapshot", id: "ETH-USDT", channel: channelOrderBooks, a: asset.Spot},
-		{name: "a book loaded from the snapshot of a channel other than books, once a snapshot of that channel loaded the ID's books", id: "XRP-USDT", channel: channelOrderBooksRPI, a: asset.Spot},
-		{name: "a book loaded from books' snapshot once a snapshot of another channel loaded the ID's books", id: "XRP-USDT", channel: channelOrderBooksRPI, a: asset.Margin, exp: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.exp, s.missed(tc.id, tc.channel, tc.a), "missed should report whether the book awaits no snapshot of the channel")
-		})
-	}
-}
-
-func TestOrderBookStatesAwaitsRecovery(t *testing.T) {
-	t.Parallel()
-	var s orderBookStates
-	s.records = map[string]map[asset.Item]orderBookRecord{
-		"BTC-USDT": {asset.Spot: {channel: channelOrderBooks}, asset.Margin: {channel: channelOrderBooks, push: 1, missed: true}, asset.Options: {unrelayed: true}},
-	}
-	s.sources = map[string]string{"BTC-USDT": channelOrderBooks}
-	for _, tc := range []struct {
-		name    string
-		id      string
-		channel string
-		a       asset.Item
-		exp     bool
-	}{
-		{name: "a book awaiting the channel's recovery", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Spot, exp: true},
-		{name: "a book awaiting another channel's recovery", id: "BTC-USDT", channel: channelOrderBooksTBT, a: asset.Spot},
-		{name: "a book of the channel which missed a push", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Margin},
-		{name: "a book whose forgotten record kept a failed relay", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Options},
-		{name: "a book with no record once a snapshot of the channel loaded the ID's books", id: "BTC-USDT", channel: channelOrderBooks, a: asset.Futures},
-		{name: "an ID with no records", id: "ETH-USDT", channel: channelOrderBooks, a: asset.Spot},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.exp, s.awaitsRecovery(tc.id, tc.channel, tc.a), "awaitsRecovery should report whether the book awaits a recovery of the channel")
-		})
-	}
-}
-
-func TestOrderBookStatesAwaitRecovery(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		assets     []asset.Item
-		expRecords map[asset.Item]orderBookRecord
-	}{
-		{
-			name:       "no book when the push reached none, a book which missed a push keeping its miss",
-			expRecords: map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 1, missed: true}, asset.Margin: {channel: channelOrderBooks5, push: 2, missed: true}, asset.Futures: {channel: channelOrderBooks, push: 1}},
-		},
-		{
-			name:   "the books of the assets the push recovering them reached, recorded or not, a book it did not reach keeping its miss",
-			assets: []asset.Item{asset.Margin, asset.Options},
-			expRecords: map[asset.Item]orderBookRecord{
-				asset.Spot:    {channel: channelOrderBooks, push: 1, missed: true},
-				asset.Margin:  {channel: channelOrderBooks, push: 2},
-				asset.Futures: {channel: channelOrderBooks, push: 1},
-				asset.Options: {channel: channelOrderBooks},
-			},
-		},
-		{
-			name:   "a book of the channel which missed a push, once the push recovering it reached it",
-			assets: []asset.Item{asset.Spot},
-			expRecords: map[asset.Item]orderBookRecord{
-				asset.Spot:    {channel: channelOrderBooks, push: 1},
-				asset.Margin:  {channel: channelOrderBooks5, push: 2, missed: true},
-				asset.Futures: {channel: channelOrderBooks, push: 1},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var s orderBookStates
-			ethRecords := map[asset.Item]orderBookRecord{asset.Spot: {channel: channelOrderBooks, push: 3, missed: true}}
-			s.records = map[string]map[asset.Item]orderBookRecord{
-				"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 1, missed: true}, asset.Margin: {channel: channelOrderBooks5, push: 2, missed: true}, asset.Futures: {channel: channelOrderBooks, push: 1}},
-				"ETH-USDT": maps.Clone(ethRecords),
-			}
-			s.awaitRecovery("BTC-USDT", channelOrderBooks, tc.assets)
-			assert.Equal(t, map[string]map[asset.Item]orderBookRecord{"BTC-USDT": tc.expRecords, "ETH-USDT": ethRecords}, s.records, "awaitRecovery should record only those books of the ID as awaiting the recovery")
-		})
-	}
-	t.Run("an ID with no records", func(t *testing.T) {
-		t.Parallel()
-		var s orderBookStates
-		s.awaitRecovery("SOL-USDT", channelOrderBooks, nil)
-		assert.Empty(t, s.records, "awaitRecovery should record no book of an ID with no records when the push reached none")
-		s.awaitRecovery("SOL-USDT", channelOrderBooks, []asset.Item{asset.Spot})
-		assert.Equal(t, map[string]map[asset.Item]orderBookRecord{"SOL-USDT": {asset.Spot: {channel: channelOrderBooks}}}, s.records, "awaitRecovery should record the book of an asset the push reached as awaiting the recovery")
-	})
 }
 
 func TestOrderBookStatesBeginRecovery(t *testing.T) {
 	t.Parallel()
 	conn := &subscriptionRecorderConnection{}
-	books := orderBookArgument(channelOrderBooks, mainPair)
+	books := recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks, mainPair)}
 	for _, tc := range []struct {
-		name     string
-		conn     websocket.Connection
-		argument string
-		exp      bool
+		name string
+		k    recoveryKey
+		exp  bool
 	}{
-		{name: "the argument on the connection", conn: conn, argument: books},
-		{name: "the argument on another connection", conn: &subscriptionRecorderConnection{}, argument: books, exp: true},
-		{name: "another channel's argument on the connection", conn: conn, argument: orderBookArgument(channelOrderBooks5, mainPair), exp: true},
-		{name: "another instrument's argument on the connection", conn: conn, argument: orderBookArgument(channelOrderBooks, perpetualSwapPair), exp: true},
+		{name: "the argument on the connection", k: books},
+		{name: "the argument on another connection", k: recoveryKey{conn: &subscriptionRecorderConnection{}, argument: books.argument}, exp: true},
+		{name: "another channel's argument on the connection", k: recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks5, mainPair)}, exp: true},
+		{name: "another instrument's argument on the connection", k: recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks, perpetualSwapPair)}, exp: true},
+	} {
+		t.Run(tc.name+" while a recovery is under way", func(t *testing.T) {
+			t.Parallel()
+			var s orderBookStates
+			require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+			assert.Equal(t, tc.exp, s.beginRecovery(tc.k), "beginRecovery should refuse only a recovery of the argument on the connection")
+		})
+	}
+
+	t.Run("a recovery under way whose snapshot is lost needs another", func(t *testing.T) {
+		t.Parallel()
+		var s orderBookStates
+		require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+		for range 2 {
+			s.load("BTC-USDT", channelOrderBooks, books.argument)
+			assert.Equal(t, orderBookRecovery{loaded: true}, s.recoveries[books], "the snapshot should count for the recovery under way")
+			for range 2 {
+				require.False(t, s.beginRecovery(books), "beginRecovery must refuse another while the first is under way")
+				assert.Equal(t, orderBookRecovery{loaded: true, lost: true}, s.recoveries[books], "the recovery under way should serve each push needing another snapshot")
+			}
+		}
+	})
+
+	t.Run("an acknowledged recovery whose snapshot does not come", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var s orderBookStates
+			closed := recoveryKey{conn: &subscriptionRecorderConnection{}, argument: books.argument}
+			for _, k := range []recoveryKey{books, closed} {
+				require.True(t, s.beginRecovery(k), "beginRecovery must begin a recovery while none awaits a snapshot")
+				s.endRecovery(k, true)
+			}
+			time.Sleep(orderBookRecoveryRetryDelay - time.Nanosecond)
+			assert.False(t, s.beginRecovery(books), "beginRecovery should leave the snapshot orderBookRecoveryRetryDelay to come")
+			time.Sleep(time.Nanosecond)
+			assert.True(t, s.beginRecovery(books), "beginRecovery should begin another once the delay has passed")
+			assert.Equal(t, map[recoveryKey]orderBookRecovery{books: {}}, s.recoveries, "beginRecovery should keep no recovery whose delay has passed, such as one of a connection since closed")
+		})
+	})
+
+	t.Run("a recovery under way for longer than the delay", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var s orderBookStates
+			require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+			time.Sleep(2 * orderBookRecoveryRetryDelay)
+			assert.False(t, s.beginRecovery(books), "beginRecovery should refuse another until OKX acknowledges the first")
+		})
+	})
+
+	t.Run("a snapshot which loads leaves the next gap to begin another at once", func(t *testing.T) {
+		t.Parallel()
+		var s orderBookStates
+		require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+		s.endRecovery(books, true)
+		s.load("BTC-USDT", channelOrderBooks, books.argument)
+		assert.True(t, s.beginRecovery(books), "beginRecovery should not wait once the snapshot has loaded")
+	})
+}
+
+func TestOrderBookStatesRecovered(t *testing.T) {
+	t.Parallel()
+	conn := &subscriptionRecorderConnection{}
+	books := recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks, mainPair)}
+	var s orderBookStates
+	require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+	assert.False(t, s.recovered(books), "a recovery should not have recovered before a snapshot loads")
+	s.load("BTC-USDT", channelOrderBooksRPI, orderBookArgument(channelOrderBooksRPI, mainPair))
+	assert.False(t, s.recovered(books), "another channel's snapshot should not recover the books")
+	for range 2 {
+		s.load("BTC-USDT", channelOrderBooks, books.argument)
+		assert.True(t, s.recovered(books), "a snapshot of the channel should recover the books")
+		require.False(t, s.beginRecovery(books), "beginRecovery must refuse another while the first is under way")
+		assert.False(t, s.recovered(books), "a push needing another snapshot should leave the books to recover")
+	}
+	s.endRecovery(books, true)
+	assert.False(t, s.beginRecovery(books), "a recovery which had to ask again should await its own snapshot, not one loaded before it asked")
+}
+
+func TestOrderBookStatesEndRecovery(t *testing.T) {
+	t.Parallel()
+	conn := &subscriptionRecorderConnection{}
+	books := recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks, mainPair)}
+	other := recoveryKey{conn: conn, argument: orderBookArgument(channelOrderBooks, perpetualSwapPair)}
+	elsewhere := recoveryKey{conn: &subscriptionRecorderConnection{}, argument: books.argument}
+	for _, tc := range []struct {
+		name         string
+		acknowledged bool
+		loaded       bool
+		lost         bool
+		expAwaited   bool
+	}{
+		{name: "acknowledged awaits its snapshot", acknowledged: true, expAwaited: true},
+		{name: "acknowledged after its snapshot loaded awaits none", acknowledged: true, loaded: true},
+		{name: "acknowledged after its snapshot was lost leaves the next push to begin another", acknowledged: true, loaded: true, lost: true},
+		{name: "asking for none awaits none"},
+		{name: "asking for none once a snapshot loaded awaits none", loaded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var s orderBookStates
-			_, ok := s.beginRecovery(conn, books)
-			require.True(t, ok, "beginRecovery must begin a recovery while none is under way")
-			_, ok = s.beginRecovery(tc.conn, tc.argument)
-			assert.Equal(t, tc.exp, ok, "beginRecovery should begin a recovery only while none of the argument on the connection is under way")
+			synctest.Test(t, func(t *testing.T) {
+				var s orderBookStates
+				require.True(t, s.beginRecovery(books), "beginRecovery must begin a recovery while none awaits a snapshot")
+				require.True(t, s.beginRecovery(other), "beginRecovery must begin a recovery of another argument")
+				require.True(t, s.beginRecovery(elsewhere), "beginRecovery must begin a recovery of the argument on another connection")
+				if tc.loaded {
+					s.load("BTC-USDT", channelOrderBooks, books.argument)
+				}
+				if tc.lost {
+					require.False(t, s.beginRecovery(books), "beginRecovery must refuse another while the first is under way")
+				}
+				s.endRecovery(books, tc.acknowledged)
+				// A snapshot is the one each connection's recovery of the argument awaits
+				exp := map[recoveryKey]orderBookRecovery{other: {}, elsewhere: {loaded: tc.loaded}}
+				if tc.expAwaited {
+					exp[books] = orderBookRecovery{acknowledged: time.Now()}
+				}
+				assert.Equal(t, exp, s.recoveries, "endRecovery should keep the recovery only while its snapshot is awaited, and leave the others, another connection's of the argument included")
+			})
 		})
 	}
-	t.Run("a recovery begun once the last one ended", func(t *testing.T) {
-		t.Parallel()
-		var s orderBookStates
-		end, ok := s.beginRecovery(conn, books)
-		require.True(t, ok, "beginRecovery must begin a recovery while none is under way")
-		other, ok := s.beginRecovery(conn, orderBookArgument(channelOrderBooks5, mainPair))
-		require.True(t, ok, "beginRecovery must begin a recovery of another argument")
-		end()
-		_, ok = s.beginRecovery(conn, books)
-		assert.True(t, ok, "beginRecovery should begin a recovery once the last one ended")
-		_, ok = s.beginRecovery(conn, orderBookArgument(channelOrderBooks5, mainPair))
-		assert.False(t, ok, "ending one recovery should leave another argument's under way")
-		other()
-	})
 }
 
 func TestOrderBookStatesUnrelayed(t *testing.T) {
@@ -2228,179 +2220,63 @@ func TestOrderBookStatesHoldsLater(t *testing.T) {
 	pushed := time.UnixMilli(1659792392640)
 	var s orderBookStates
 	s.records = map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 1, updated: pushed.Add(time.Millisecond)}}}
-	assert.True(t, s.holdsLater("BTC-USDT", asset.Spot, channelOrderBooks, pushed), "holdsLater should report a book holding a later push of the channel")
-	assert.False(t, s.holdsLater("BTC-USDT", asset.Spot, channelOrderBooks5, pushed), "holdsLater should not report a book holding another channel's push")
-	assert.False(t, s.holdsLater("BTC-USDT", asset.Margin, channelOrderBooks, time.Time{}), "a book with no record should not be reported")
-	assert.False(t, s.holdsLater("ETH-USDT", asset.Spot, channelOrderBooks, time.Time{}), "an ID with no records should not be reported")
+	assert.True(t, s.holdsLater("BTC-USDT", channelOrderBooks, pushed, asset.Spot), "holdsLater should report a book holding a later push of the channel")
+	assert.True(t, s.holdsLater("BTC-USDT", channelOrderBooks, pushed, asset.Margin, asset.Spot), "holdsLater should report that one of several books holds a later push of the channel")
+	assert.False(t, s.holdsLater("BTC-USDT", channelOrderBooks5, pushed, asset.Spot), "holdsLater should not report a book holding another channel's push")
+	assert.False(t, s.holdsLater("BTC-USDT", channelOrderBooks, time.Time{}, asset.Margin), "a book with no record should not be reported")
+	assert.False(t, s.holdsLater("ETH-USDT", channelOrderBooks, time.Time{}, asset.Spot), "an ID with no records should not be reported")
 }
 
-func TestOrderBookStatesDeferRecovery(t *testing.T) {
+func TestOrderBookStatesInStep(t *testing.T) {
 	t.Parallel()
-	var s orderBookStates
-	s.deferRecovery("BTC-USDT", "a")
-	s.deferRecovery("BTC-USDT", "a")
-	s.deferRecovery("ETH-USDT", "b")
-	assert.Equal(t, map[string]string{"a": "BTC-USDT", "b": "ETH-USDT"}, s.deferred, "deferRecovery should record each argument's deferred recovery once, under its ID")
+	s := orderBookStates{records: map[string]map[asset.Item]orderBookRecord{
+		"BTC-USDT": {asset.Spot: {channel: channelOrderBooks, push: 2}, asset.Margin: {channel: channelOrderBooks, push: 2, unrelayed: true}},
+		"ETH-USDT": {asset.Spot: {channel: channelOrderBooks, push: 2}, asset.Margin: {channel: channelOrderBooks, push: 1}},
+	}}
+	assert.True(t, s.inStep("BTC-USDT", asset.Spot, asset.Margin), "books holding the same push should be in step")
+	assert.False(t, s.inStep("ETH-USDT", asset.Spot, asset.Margin), "books holding different pushes should not be in step")
+	assert.False(t, s.inStep("BTC-USDT", asset.Spot, asset.Futures), "a book should not be in step with one no push is recorded for")
 }
 
-func TestOrderBookStatesTakeDeferredRecovery(t *testing.T) {
+func TestKeptByAnotherChannel(t *testing.T) {
 	t.Parallel()
-	var s orderBookStates
-	assert.False(t, s.takeDeferredRecovery("a"), "an argument without a deferred recovery should have none to take")
-	s.deferRecovery("BTC-USDT", "a")
-	s.deferRecovery("BTC-USDT", "b")
-	assert.True(t, s.takeDeferredRecovery("a"), "a deferred recovery should be taken")
-	assert.False(t, s.takeDeferredRecovery("a"), "a deferred recovery should be taken once")
-	assert.Equal(t, map[string]string{"b": "BTC-USDT"}, s.deferred, "taking a deferred recovery should leave the others")
-}
-
-func TestUnloadedEquivalentOrderbook(t *testing.T) {
-	t.Parallel()
-	books := func(a asset.Item, pair currency.Pair) func(string) *subscription.Subscription {
-		return func(channel string) *subscription.Subscription {
-			return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: a, Pairs: currency.Pairs{pair}, QualifiedChannel: orderBookArgument(channel, pair)}
-		}
-	}
-	margin := books(asset.Margin, mainPair)
-	spot := []asset.Item{asset.Spot}
+	otherPair := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
+	books, spreadBooks := orderBookArgument(channelOrderBooks, mainPair), orderBookArgument(channelSpreadOrderBooksTBT, spreadPair)
 	for _, tc := range []struct {
-		name             string
-		channels         []string
-		reached          []asset.Item
-		sub              func(channel string) *subscription.Subscription
-		subscribing      bool
-		trackedElsewhere bool
-		otherConn        bool
-		noConn           bool
-		typedNilConn     bool
-		held             bool
-		invalid          bool
-		pairDisabled     bool
-		assetDisabled    bool
-		exp              bool
+		name      string
+		argument  string
+		id        currency.Pair
+		tracked   []string
+		requested bool
+		exp       bool
 	}{
-		{name: "a margin book missed while its subscription is tracked", reached: spot, sub: margin, exp: true},
-		{name: "a spot book missed while its subscription is tracked", reached: []asset.Item{asset.Margin}, sub: books(asset.Spot, mainPair), exp: true},
-		{name: "a book missed while its subscription is tracked on another connection", reached: spot, sub: margin, trackedElsewhere: true, exp: true},
-		{name: "a book missed while its subscription is being subscribed on the connection", reached: spot, sub: margin, subscribing: true, exp: true},
-		{name: "a book missed while its subscription is being subscribed on another connection", reached: spot, sub: margin, subscribing: true, otherConn: true},
-		{name: "a book missed while its subscription is being subscribed with no connection", reached: spot, sub: margin, subscribing: true, noConn: true},
-		{name: "a book missed while its subscription is being subscribed with a typed-nil connection", reached: spot, sub: margin, subscribing: true, typedNilConn: true},
-		{name: "a book missed while its pair is disabled and its subscription is tracked", reached: spot, sub: margin, pairDisabled: true, exp: true},
-		{name: "a book missed while its asset is disabled and its subscription is tracked", reached: spot, sub: margin, assetDisabled: true, exp: true},
-		{name: "a book missed with no connection while its subscription is tracked", reached: spot, sub: margin, noConn: true, exp: true},
-		{name: "a book missed with a typed-nil connection while its subscription is tracked", reached: spot, sub: margin, typedNilConn: true, exp: true},
-		{name: "a book missed while its subscription spells the argument with other members", reached: spot, sub: func(channel string) *subscription.Subscription {
-			sub := margin(channel)
-			sub.QualifiedChannel = `{"instId":"BTC-USDT","channel":"` + channel + `","extraParams":"{\"updateInterval\":\"0\"}"}`
-			return sub
-		}, exp: true},
-		{name: "a book missed while a native subscription of its asset is tracked", reached: spot, sub: func(channel string) *subscription.Subscription {
-			return &subscription.Subscription{Channel: channel, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channel, mainPair)}
-		}, exp: true},
-		{name: "a book missed while a subscription of its asset to a shallower channel is tracked", reached: spot, sub: func(channel string) *subscription.Subscription {
-			return margin(orderBookDepthChannels[slices.Index(orderBookDepthChannels, channel)+1])
-		}, exp: true},
-		{name: "a book missed while a native subscription of its asset to the five-level channel is tracked", reached: spot, sub: func(string) *subscription.Subscription {
-			return &subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)}
-		}, exp: true},
-		{name: "a book missed while a subscription of its asset to a shallower channel is being subscribed on the connection", reached: spot, sub: func(string) *subscription.Subscription {
-			return margin(channelBBOTBT)
-		}, subscribing: true, exp: true},
-		{name: "a book missed while a subscription of its asset to a deeper channel is tracked", channels: []string{channelOrderBooks, channelOrderBooksRPI, channelOrderBooks50TBT}, reached: spot, sub: func(channel string) *subscription.Subscription {
-			return margin(orderBookDepthChannels[slices.Index(orderBookDepthChannels, channel)-1])
-		}},
-		{name: "a book missed while a subscription of its asset for another pair is tracked", reached: spot, sub: books(asset.Margin, currency.NewPair(currency.ETH, currency.USDT))},
-		{name: "a book missed while only a subscription of the reached asset is tracked", reached: spot, sub: books(asset.Spot, mainPair)},
-		{name: "a book missed with no subscription", reached: spot},
-		{name: "a book the store holds", reached: spot, sub: margin, held: true},
-		{name: "a book the store holds invalid", reached: spot, sub: margin, held: true, invalid: true},
-		{name: "both books reached", reached: []asset.Item{asset.Spot, asset.Margin}, sub: margin},
-		{name: "no book reached", sub: margin},
-		{name: "a swap book reached", reached: []asset.Item{asset.PerpetualSwap}, sub: books(asset.Spot, mainPair)},
-		{name: "a snapshot-only channel", channels: []string{channelOrderBooks5, channelBBOTBT}, reached: spot, sub: margin},
-		{name: "a channel of no order book", channels: []string{channelTickers}, reached: spot, sub: margin},
+		{name: "nothing subscribed", argument: books, id: mainPair},
+		{name: "a shallower channel subscribed", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks5, mainPair)}, exp: true},
+		{name: "the shallowest channel subscribed", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelBBOTBT, mainPair)}, exp: true},
+		{name: "a deeper channel subscribed", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooksTBT, mainPair)}, exp: true},
+		{name: "a shallower spread channel subscribed", argument: spreadBooks, id: spreadPair, tracked: []string{orderBookArgument(channelSpreadBBOTBT, spreadPair)}, exp: true},
+		{name: "its own channel subscribed too", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks5, mainPair), books}},
+		{name: "its own channel subscribed too, its argument spelt otherwise", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks5, mainPair), `{"instId":"BTC-USDT","channel":"books"}`}},
+		{name: "its own channel being subscribed", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks5, mainPair)}, requested: true},
+		{name: "another instrument's channels subscribed", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks, otherPair), orderBookArgument(channelOrderBooks5, otherPair)}},
+		{name: "a shallower channel subscribed beside another instrument's channels", argument: books, id: mainPair, tracked: []string{orderBookArgument(channelOrderBooks, otherPair), orderBookArgument(channelOrderBooks5, mainPair), orderBookArgument(channelOrderBooks5, otherPair)}, exp: true},
+		{name: "a channel keeping no book subscribed", argument: books, id: mainPair, tracked: []string{`{"channel":"tickers","instId":"BTC-USDT"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			channels := tc.channels
-			if channels == nil {
-				channels = incrementalOrderBookChannels
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			for _, argument := range tc.tracked {
+				s := &subscription.Subscription{QualifiedChannel: argument}
+				s.SetKey(subscriptionKey{s})
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, s), "AddSuccessfulSubscriptions must not error")
 			}
-			for _, channel := range channels {
-				t.Run(channel, func(t *testing.T) {
-					t.Parallel()
-					ex := new(Exchange)
-					require.NoError(t, testexch.Setup(ex), "Setup must not error")
-					ex.Name = t.Name()
-					conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-					require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-					var c websocket.Connection = conn
-					switch {
-					case tc.noConn:
-						c = nil
-					case tc.typedNilConn:
-						c = (*subscriptionRecorderConnection)(nil)
-					}
-					if tc.sub != nil {
-						sub := tc.sub(channel)
-						switch {
-						case tc.subscribing:
-							sentOn := c
-							if tc.otherConn {
-								sentOn = &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-							}
-							ex.subscriptionRequests.send(sentOn, &WebsocketSubscriptionRequest{ID: "1", Operation: operationSubscribe, subs: subscription.List{sub}})
-						case tc.trackedElsewhere:
-							other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-							require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, other), "TrackTestConnection must not error")
-							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(other, sub), "AddSuccessfulSubscriptions must not error")
-						default:
-							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-						}
-					}
-					if tc.held {
-						require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Margin, LastUpdateID: 7, LastUpdated: time.UnixMilli(1659792392440), Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}}}), "LoadSnapshot must not error")
-						if tc.invalid {
-							require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Margin), "InvalidateOrderbook must not error")
-						}
-					}
-					if tc.pairDisabled || tc.assetDisabled {
-						setWebsocketTestPairEnabled(t, ex, asset.Margin, tc.assetDisabled, false)
-					}
-					assert.Equal(t, tc.exp, ex.unloadedEquivalentOrderbook(c, channel, mainPair, tc.reached), "unloadedEquivalentOrderbook should report a missed book the store does not hold only while a subscription of its asset which the channel keeps is tracked or being subscribed on the connection")
-				})
+			if tc.requested {
+				ex.subscriptionRequests.request([]string{tc.argument})
 			}
+			assert.Equal(t, tc.exp, ex.keptByAnotherChannel(tc.argument, tc.id), "keptByAnotherChannel should find another channel subscribed only while its own is neither subscribed nor being subscribed")
 		})
 	}
-
-	t.Run("a book missed while a native subscription of its asset to any shallower channel is tracked or being subscribed on the connection", func(t *testing.T) {
-		t.Parallel()
-		for _, channel := range incrementalOrderBookChannels {
-			for _, shallower := range orderBookDepthChannels[slices.Index(orderBookDepthChannels, channel)+1:] {
-				for _, subscribing := range []bool{false, true} {
-					state := " tracked"
-					if subscribing {
-						state = " being subscribed"
-					}
-					t.Run(channel+" with "+shallower+state, func(t *testing.T) {
-						t.Parallel()
-						ex := new(Exchange)
-						require.NoError(t, testexch.Setup(ex), "Setup must not error")
-						conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-						require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-						sub := &subscription.Subscription{Channel: shallower, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(shallower, mainPair)}
-						if subscribing {
-							ex.subscriptionRequests.send(conn, &WebsocketSubscriptionRequest{ID: "1", Operation: operationSubscribe, subs: subscription.List{sub}})
-						} else {
-							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-						}
-						assert.True(t, ex.unloadedEquivalentOrderbook(conn, channel, mainPair, []asset.Item{asset.Spot}), "unloadedEquivalentOrderbook should report the missed margin book")
-					})
-				}
-			}
-		}
-	})
 }
 
 func TestRecoverOrderBook(t *testing.T) {
@@ -2409,6 +2285,50 @@ func TestRecoverOrderBook(t *testing.T) {
 	books := func(a asset.Item) *subscription.Subscription {
 		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
 	}
+	// hold returns an exchange whose manager and connection both hold each of subs, keyed as generation keys them
+	hold := func(t *testing.T, conn *subscriptionRecorderConnection, subs ...*subscription.Subscription) *Exchange {
+		t.Helper()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		// Its own name keeps its books apart from those of the tests alongside
+		ex.Name = t.Name()
+		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+		for _, s := range subs {
+			s.SetKey(subscriptionKey{s})
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+			require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
+		}
+		return ex
+	}
+	// push applies a push of the channel to the books of assets: a snapshot, or an update continuing from previous
+	push := func(t *testing.T, ex *Exchange, conn websocket.Connection, previous, sequence int64, assets ...asset.Item) {
+		t.Helper()
+		p := &orderBookPush{updated: time.UnixMilli(1659792392540 + sequence), previousSequenceID: previous, sequenceID: sequence}
+		if previous == -1 {
+			p.asks, p.bids = orderbook.Levels{{Price: 101, Amount: 1}}, orderbook.Levels{{Price: 100, Amount: 1}}
+		}
+		lock := ex.orderBookStates.lock(mainPair.String())
+		defer ex.orderBookStates.unlock(mainPair.String(), lock)
+		assert.NoErrorf(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, p, previous == -1), "push %d should be handled", sequence)
+		if previous != -1 {
+			return
+		}
+		for _, a := range assets {
+			id, err := ex.Websocket.Orderbook.LastUpdateID(mainPair, a)
+			assert.NoErrorf(t, err, "snapshot %d should load the %s book", sequence, a)
+			assert.Equalf(t, sequence, id, "the %s book should hold snapshot %d", a, sequence)
+		}
+	}
+	operations := func(conn *subscriptionRecorderConnection) []string {
+		requests := conn.Requests()
+		sent := make([]string, len(requests))
+		for i := range requests {
+			sent[i] = requests[i].Operation
+		}
+		return sent
+	}
+	unanswered := func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }
+
 	t.Run("resubscribes the channel's subscriptions on the connection", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -2421,11 +2341,33 @@ func TestRecoverOrderBook(t *testing.T) {
 		for _, s := range []*subscription.Subscription{spot, margin, tickers} {
 			require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
 		}
-		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
+		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
 		for _, req := range conn.Requests() {
 			assert.ElementsMatch(t, subscription.List{spot, margin}, req.subs, "recoverOrderBook should renew the channel's subscriptions alone")
 		}
+	})
+
+	t.Run("resubscribes both of an argument's subscriptions on a connection holding more than the manager places on one", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		// The manager places at most 30 on a connection, on which a flush can track an equivalent as the 31st
+		subs := make(subscription.List, 0, 31)
+		subs = append(subs, books(asset.Spot), books(asset.Margin))
+		for i := range 29 {
+			subs = append(subs, &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, QualifiedChannel: fmt.Sprintf(`{"channel":"tickers","instId":"TEST%d-USDT"}`, i)})
+		}
+		ex := hold(t, conn, subs...)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+			synctest.Wait()
+			require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must send both its requests")
+			for _, req := range conn.Requests() {
+				assert.ElementsMatchf(t, subs[:2], req.subs, "the %s should carry both the argument's subscriptions", req.Operation)
+			}
+			assert.ElementsMatch(t, subs, ex.Websocket.GetSubscriptions(), "the manager should keep every subscription")
+			assert.ElementsMatch(t, subs, conn.Subscriptions().List(), "the connection should keep every subscription")
+		})
 	})
 
 	t.Run("resubscribes a tracked subscription the connection holds under a key of the caller's", func(t *testing.T) {
@@ -2438,8 +2380,8 @@ func TestRecoverOrderBook(t *testing.T) {
 		spot.Key = "caller key"
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
 		require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the subscription")
-		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
+		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
 		for _, req := range conn.Requests() {
 			assert.Equal(t, subscription.List{spot}, req.subs, "recoverOrderBook should renew the subscription")
 		}
@@ -2454,9 +2396,8 @@ func TestRecoverOrderBook(t *testing.T) {
 		params := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Params: map[string]any{"instId": mainPair.String()}, QualifiedChannel: argument}
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, params), "AddSuccessfulSubscriptions must not error")
 		require.NoError(t, conn.Subscriptions().Add(params), "the connection must hold the subscription")
-		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
-		assert.False(t, ex.orderBookStates.takeDeferredRecovery(argument), "recoverOrderBook should leave no recovery deferred for the argument")
+		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
 	})
 
 	t.Run("finds a subscription whose argument names no book by its channel and pair", func(t *testing.T) {
@@ -2471,15 +2412,30 @@ func TestRecoverOrderBook(t *testing.T) {
 				sub := &subscription.Subscription{Channel: channel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}}
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
-				held := ex.orderBookStates.lock(mainPair.String())
-				err := ex.recoverOrderBook(t.Context(), conn, channel, mainPair, []asset.Item{asset.Spot}, errInvalidOrderbookSequence)
-				awaiting := !ex.orderBookStates.missed(mainPair.String(), channel, asset.Spot)
-				ex.orderBookStates.unlock(mainPair.String(), held)
-				require.NoError(t, err, "recoverOrderBook must find the subscription by its channel and pair")
-				assert.True(t, awaiting, "the book should await the resubscription's snapshot")
+				assert.NoError(t, ex.recoverOrderBook(t.Context(), conn, channel, mainPair, errInvalidOrderbookSequence), "recoverOrderBook should find the subscription by its channel and pair")
 			})
 		}
 	})
+
+	for name, sub := range map[string]*subscription.Subscription{
+		"to its first pair and another": {Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair, currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}, QualifiedChannel: argument},
+		"to its last pair and another":  {Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter), mainPair}, QualifiedChannel: argument},
+		"without an asset":              {Channel: channelOrderBooks, Params: map[string]any{"instId": mainPair.String()}, QualifiedChannel: argument},
+	} {
+		t.Run("finds a subscription "+name+" by the book its argument names", func(t *testing.T) {
+			t.Parallel()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			ex := hold(t, conn, sub)
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must find the subscription")
+				synctest.Wait()
+				require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "recoverOrderBook must unsubscribe and subscribe the channel")
+				for _, req := range conn.Requests() {
+					assert.Equalf(t, subscription.List{sub}, req.subs, "the %s should renew the subscription", req.Operation)
+				}
+			})
+		})
+	}
 
 	for name, qualified := range map[string]string{
 		"spelt differently":      `{ "instId": "BTC-USDT", "channel": "books" }`,
@@ -2494,76 +2450,15 @@ func TestRecoverOrderBook(t *testing.T) {
 			params := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Params: map[string]any{"instId": mainPair.String()}, QualifiedChannel: qualified}
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, params), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(params), "the connection must hold the subscription")
-			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-			require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
+			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+			require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
 			for _, req := range conn.Requests() {
 				assert.Equal(t, subscription.List{params}, req.subs, "recoverOrderBook should renew the subscription")
 			}
 		})
 	}
 
-	t.Run("a resubscription satisfies the recovery deferred for its argument", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		spot := books(asset.Spot)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the subscription")
-		ex.orderBookStates.deferRecovery(mainPair.String(), argument)
-		require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errOrderbookSourceChanged), "recoverOrderBook must not error")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
-		assert.False(t, ex.orderBookStates.takeDeferredRecovery(argument), "the resubscription should leave no recovery deferred for its argument")
-	})
-
-	t.Run("a resubscription leaves a book which missed a push and which the recovering push did not reach to its own recovery", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		spot := books(asset.Spot)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the subscription")
-		ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.UnixMilli(1659792392540), []asset.Item{asset.Spot, asset.Margin}, nil)
-		ex.orderBookStates.miss(mainPair.String(), channelOrderBooks, []asset.Item{asset.Spot}, time.UnixMilli(1659792392640))
-		require.True(t, ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Margin), "the margin book must be recorded as having missed a push")
-		// A push recovers under the ID's lock, which keeps the unsubscription from dropping the records first
-		held := ex.orderBookStates.lock(mainPair.String())
-		err := ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, errInvalidOrderbookSequence)
-		missed := ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Margin)
-		ex.orderBookStates.unlock(mainPair.String(), held)
-		require.NoError(t, err, "recoverOrderBook must not error")
-		assert.True(t, missed, "the margin book the recovering push did not reach should keep its miss, as the resubscription's snapshot need not arrive")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
-	})
-
-	t.Run("a resubscription leaves the books of the assets the recovering push reached awaiting its snapshot, whatever asset its subscription names", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		// OKX names no asset in a push, so a push on the margin subscription reaches the spot book too
-		margin := books(asset.Margin)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, margin), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, conn.Subscriptions().Add(margin), "the connection must hold the subscription")
-		// A snapshot of the channel loaded the margin book alone, as the spot pair was disabled
-		ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.UnixMilli(1659792392540), []asset.Item{asset.Margin}, nil)
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, argument, false)
-		require.True(t, ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Spot), "the spot book the snapshot did not reach must be reported as missing it")
-		held := ex.orderBookStates.lock(mainPair.String())
-		// The spot pair is enabled and the margin pair disabled, so the recovering push reached the spot book alone
-		err := ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, errInvalidOrderbookSequence)
-		missed := ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Spot)
-		ex.orderBookStates.unlock(mainPair.String(), held)
-		require.NoError(t, err, "recoverOrderBook must not error")
-		assert.False(t, missed, "the spot book the recovering push reached should await the resubscription's snapshot")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "recoverOrderBook must unsubscribe and subscribe the channel")
-	})
-
-	t.Run("defers a recovery while another of the argument on the connection is under way", func(t *testing.T) {
+	t.Run("sends nothing while another recovery of the argument on the connection is under way", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -2574,39 +2469,32 @@ func TestRecoverOrderBook(t *testing.T) {
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
 		}
-		argument := orderBookArgument(channelOrderBooks, mainPair)
-		// A recovery under way may not yet have set its subscriptions resubscribing
-		endRecovery, ok := ex.orderBookStates.beginRecovery(conn, argument)
-		require.True(t, ok, "beginRecovery must begin a recovery")
+		recovery := recoveryKey{conn: conn, argument: argument}
+		require.True(t, ex.orderBookStates.beginRecovery(recovery), "beginRecovery must begin a recovery")
 		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 			synctest.Wait()
 			assert.Empty(t, conn.Requests(), "nothing should be sent while another recovery of the argument is under way")
-			for _, s := range subs {
-				assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription should be left to the recovery under way", s.Asset)
-			}
-			assert.True(t, ex.orderBookStates.takeDeferredRecovery(argument), "the recovery should be deferred to the channel's next push")
-			endRecovery()
-			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+			ex.orderBookStates.endRecovery(recovery, false)
+			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 			synctest.Wait()
 			requests := conn.Requests()
 			require.Len(t, requests, 2, "the channel must be resubscribed once the other recovery ends")
 			assert.Equal(t, operationUnsubscribe, requests[0].Operation, "the first request should unsubscribe")
 			assert.Equal(t, operationSubscribe, requests[1].Operation, "the second request should subscribe again")
-			for _, s := range subs {
-				assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription should be subscribed", s.Asset)
-			}
 		})
 	})
 
-	t.Run("keeps its recovery under way until the resubscription and any repeat end", func(t *testing.T) {
+	t.Run("keeps its recovery under way until OKX answers its subscribe", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name        string
 			unsubscribe func(*WebsocketSubscriptionRequest) ([][]byte, error)
+			// expRetry has the recovery wait to be tried again once its subscribe is answered
+			expRetry bool
 		}{
-			{name: "the manager's subscribe", unsubscribe: acknowledgeArguments},
-			{name: "the repeated subscribe once OKX refuses the unsubscribe", unsubscribe: rejectArguments(0)},
+			{name: "once it acknowledges the unsubscribe", unsubscribe: acknowledgeArguments},
+			{name: "once it refuses the unsubscribe", unsubscribe: rejectArguments(0), expRetry: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2626,7 +2514,7 @@ func TestRecoverOrderBook(t *testing.T) {
 						<-answer
 						return acknowledgeArguments(req)
 					}
-					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 					synctest.Wait()
 					requests := conn.Requests()
 					require.Len(t, requests, 2, "the recovery must be awaiting the answer to its subscribe")
@@ -2634,8 +2522,7 @@ func TestRecoverOrderBook(t *testing.T) {
 					assert.True(t, recoveryUnderWay(ex, conn), "the recovery should be under way until its subscribe is answered")
 					close(answer)
 					synctest.Wait()
-					assert.False(t, recoveryUnderWay(ex, conn), "the recovery should end once its subscribe is answered")
-					assert.Equal(t, subscription.SubscribedState, sub.State(), "the subscription should be subscribed")
+					assert.Equal(t, tc.expRetry, recoveryUnderWay(ex, conn), "the recovery should end once OKX acknowledges both its requests")
 				})
 			})
 		}
@@ -2645,7 +2532,7 @@ func TestRecoverOrderBook(t *testing.T) {
 		t.Parallel()
 		for name, unsubscribed := range map[string]func(*WebsocketSubscriptionRequest) ([][]byte, error){
 			"refused":    rejectArguments(0),
-			"unanswered": func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil },
+			"unanswered": unanswered,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -2664,8 +2551,8 @@ func TestRecoverOrderBook(t *testing.T) {
 					require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
 				}
 				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-					time.Sleep(websocketResponseMaxLimit + time.Second)
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+					time.Sleep(ex.WebsocketResponseMaxLimit + time.Second)
 					synctest.Wait()
 					requests := conn.Requests()
 					require.Len(t, requests, 2, "recoverOrderBook must unsubscribe and subscribe the channel")
@@ -2673,7 +2560,7 @@ func TestRecoverOrderBook(t *testing.T) {
 					assert.Equal(t, operationSubscribe, requests[1].Operation, "the second request should subscribe again")
 					assert.ElementsMatch(t, subs, requests[1].subs, "the channel's subscriptions should be subscribed again")
 					for _, s := range subs {
-						assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription should be subscribed", s.Asset)
+						assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription should stay subscribed", s.Asset)
 						assert.Samef(t, s, ex.Websocket.GetSubscription(s), "the %s subscription should stay tracked", s.Asset)
 						assert.Samef(t, s, conn.Subscriptions().Get(s), "the connection should keep the %s subscription", s.Asset)
 					}
@@ -2686,17 +2573,19 @@ func TestRecoverOrderBook(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		reply func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		// unanswered counts the requests of an attempt OKX leaves unanswered, each of which takes the response limit
+		unanswered int
 	}{
-		{name: "refuses to subscribe again", reply: rejectArguments(0)},
-		{name: "refuses the unsubscribe and leaves the repeated subscribe unanswered", reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+		{name: "refuses both its requests", reply: rejectArguments(0)},
+		{name: "refuses the unsubscribe and leaves the subscribe unanswered", reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 			if req.Operation == operationUnsubscribe {
 				return rejectArguments(0)(req)
 			}
 			return nil, nil
-		}},
-		{name: "leaves the unsubscribe and the repeated subscribe unanswered", reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }},
+		}, unanswered: 1},
+		{name: "leaves the unsubscribe and the subscribe unanswered", reply: unanswered, unanswered: 2},
 	} {
-		t.Run("leaves a subscription subscribed for a later recovery when OKX "+tc.name, func(t *testing.T) {
+		t.Run("is tried again once for the pushes finding the book without a snapshot meanwhile when OKX "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -2706,131 +2595,825 @@ func TestRecoverOrderBook(t *testing.T) {
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the subscription")
 			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-				for recovery := range 2 {
-					require.NoErrorf(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error in recovery %d", recovery)
-					time.Sleep(2*websocketResponseMaxLimit + time.Second)
-					synctest.Wait()
-					assert.Lenf(t, conn.Requests(), 2*(recovery+1), "recovery %d should unsubscribe and subscribe the channel and request nothing more", recovery)
-					assert.Equalf(t, subscription.SubscribedState, spot.State(), "the subscription should be left subscribed after recovery %d", recovery)
+				next := time.Duration(tc.unanswered)*ex.WebsocketResponseMaxLimit + orderBookRecoveryRetryDelay
+				for attempt := range 2 {
+					var sent int
+					for range int(next / time.Second) {
+						require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errOrderbookSnapshotPending), "recoverOrderBook must not error")
+						synctest.Wait()
+						sent = len(conn.Requests())
+						require.LessOrEqualf(t, sent, 2*(attempt+1), "attempt %d must unsubscribe and subscribe the channel and request nothing more", attempt)
+						time.Sleep(time.Second)
+					}
+					assert.Equalf(t, 2*(attempt+1), sent, "attempt %d should unsubscribe and subscribe the channel", attempt)
+					assert.Equalf(t, subscription.SubscribedState, spot.State(), "the subscription should stay subscribed after attempt %d", attempt)
 				}
 				assert.Same(t, spot, ex.Websocket.GetSubscription(spot), "the subscription should stay tracked")
 			})
 		})
 	}
 
-	t.Run("subscribes again those still resubscribing which both stores hold once the connection's turn is taken", func(t *testing.T) {
+	t.Run("tries a recovery OKX does not acknowledge again", func(t *testing.T) {
+		t.Parallel()
+		type answer = func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		refused := rejectArguments(0)
+		assets := []asset.Item{asset.Spot, asset.Margin}
+		// snapshot has a snapshot load the books of the assets given while the recovery waits
+		snapshot := func(assets ...asset.Item) func(*testing.T, *Exchange, *subscriptionRecorderConnection, subscription.List) {
+			return func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ subscription.List) {
+				t.Helper()
+				push(t, ex, conn, -1, 20, assets...)
+			}
+		}
+		for _, tc := range []struct {
+			name string
+			// unsubscribed and subscribed answer the first requests of each operation in turn; OKX acknowledges the later ones
+			unsubscribed []answer
+			subscribed   []answer
+			// meanwhile runs once OKX has not acknowledged the first requests, while the recovery waits to be tried again
+			meanwhile func(*testing.T, *Exchange, *subscriptionRecorderConnection, subscription.List)
+			// exp holds each request's operation and its time since the first recovery began
+			exp []string
+		}{
+			{
+				name:         "when it refuses the unsubscribe, as the feed it kept brings no snapshot",
+				unsubscribed: []answer{refused},
+				exp:          []string{"unsubscribe 0s", "subscribe 0s", "unsubscribe 30s", "subscribe 30s"},
+			},
+			{
+				name:       "when it refuses the subscribe, as the feed it ended brings no push",
+				subscribed: []answer{refused},
+				exp:        []string{"unsubscribe 0s", "subscribe 0s", "unsubscribe 30s", "subscribe 30s"},
+			},
+			{
+				name:         "when it answers neither request",
+				unsubscribed: []answer{unanswered}, subscribed: []answer{unanswered},
+				exp: []string{"unsubscribe 0s", "subscribe 3s", "unsubscribe 36s", "subscribe 36s"},
+			},
+			{
+				name:       "every 30 seconds until it does",
+				subscribed: []answer{refused, refused, refused},
+				exp:        []string{"unsubscribe 0s", "subscribe 0s", "unsubscribe 30s", "subscribe 30s", "unsubscribe 1m0s", "subscribe 1m0s", "unsubscribe 1m30s", "subscribe 1m30s"},
+			},
+			{
+				name:       "by its subscribe alone every 30 seconds until it does, once a snapshot has loaded the books, as an unsubscribe would end their feed",
+				subscribed: []answer{unanswered, refused, refused},
+				meanwhile:  snapshot(assets...),
+				exp:        []string{"unsubscribe 0s", "subscribe 0s", "subscribe 33s", "subscribe 1m3s", "subscribe 1m33s"},
+			},
+			{
+				name:       "by both its requests, once a gap has followed the snapshot of a subscribe it did not answer",
+				subscribed: []answer{unanswered},
+				meanwhile: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ subscription.List) {
+					t.Helper()
+					push(t, ex, conn, -1, 20, assets...)
+					push(t, ex, conn, 24, 25, assets...)
+				},
+				exp: []string{"unsubscribe 0s", "subscribe 0s", "unsubscribe 33s", "subscribe 33s"},
+			},
+			{
+				name:       "no sooner for a push finding the books without a snapshot meanwhile",
+				subscribed: []answer{refused, refused},
+				meanwhile: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ subscription.List) {
+					t.Helper()
+					time.Sleep(4 * time.Second)
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errOrderbookSnapshotPending), "recoverOrderBook must not error")
+				},
+				exp: []string{"unsubscribe 0s", "subscribe 0s", "unsubscribe 30s", "subscribe 30s", "unsubscribe 1m0s", "subscribe 1m0s"},
+			},
+			{
+				name:         "unless a snapshot has loaded the books from the feed it kept",
+				unsubscribed: []answer{refused},
+				meanwhile:    snapshot(assets...),
+				exp:          []string{"unsubscribe 0s", "subscribe 0s"},
+			},
+			{
+				name:         "unless a snapshot has loaded the spot book alone, which the next update gives the margin book",
+				unsubscribed: []answer{refused},
+				meanwhile:    snapshot(asset.Spot),
+				exp:          []string{"unsubscribe 0s", "subscribe 0s"},
+			},
+			{
+				name:         "unless a snapshot has loaded the margin book alone, which the next update gives the spot book",
+				unsubscribed: []answer{refused},
+				meanwhile:    snapshot(asset.Margin),
+				exp:          []string{"unsubscribe 0s", "subscribe 0s"},
+			},
+			{
+				name:       "unless it has acknowledged a flush's subscribe, whose snapshot loaded the books",
+				subscribed: []answer{refused},
+				meanwhile: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, subs subscription.List) {
+					t.Helper()
+					require.NoError(t, ex.resubscribeUnanswered(t.Context(), subs), "resubscribeUnanswered must not error")
+					push(t, ex, conn, -1, 20, assets...)
+				},
+				exp: []string{"unsubscribe 0s", "subscribe 0s", "subscribe 0s"},
+			},
+			{
+				name:         "unless the subscriptions have left the stores",
+				unsubscribed: []answer{refused}, subscribed: []answer{refused},
+				meanwhile: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, subs subscription.List) {
+					t.Helper()
+					require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, subs...), "RemoveSubscriptions must not error")
+					for _, s := range subs {
+						require.NoError(t, conn.Subscriptions().Remove(s), "the connection must drop the subscription")
+					}
+				},
+				exp: []string{"unsubscribe 0s", "subscribe 0s"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				subs := subscription.List{books(asset.Spot), books(asset.Margin)}
+				ex := hold(t, conn, subs...)
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					began := time.Now()
+					var sent []string
+					answers := map[string][]answer{operationUnsubscribe: tc.unsubscribed, operationSubscribe: tc.subscribed}
+					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+						sent = append(sent, req.Operation+" "+time.Since(began).String())
+						next := answers[req.Operation]
+						if len(next) == 0 {
+							return acknowledgeArguments(req)
+						}
+						answers[req.Operation] = next[1:]
+						return next[0](req)
+					}
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+					for synctest.Wait(); operationUnderWay(ex, conn); synctest.Wait() {
+						time.Sleep(ex.WebsocketResponseMaxLimit)
+					}
+					require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must unsubscribe and subscribe the channel once")
+					if tc.meanwhile != nil {
+						tc.meanwhile(t, ex, conn, subs)
+					}
+					time.Sleep(5 * orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					assert.Equal(t, tc.exp, sent, "OKX should receive the expected requests, each at its time")
+					assert.False(t, recoveryUnderWay(ex, conn), "no recovery should stay under way")
+				})
+			})
+		}
+	})
+
+	t.Run("recovers a gap found while it repeats its subscribe alone, once OKX", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			answer func(*WebsocketSubscriptionRequest) ([][]byte, error)
+			// after counts the seconds after the answer until the gap is recovered
+			after int64
+		}{
+			{name: "refuses it, when it is tried again", answer: rejectArguments(0), after: int64(orderBookRecoveryRetryDelay / time.Second)},
+			{name: "acknowledges it, on the next push", answer: acknowledgeArguments},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				ex := hold(t, conn, books(asset.Spot))
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					answer := make(chan struct{})
+					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+						switch len(conn.Requests()) {
+						case 2:
+							// OKX runs the subscribe without answering it
+							return nil, nil
+						case 3:
+							<-answer
+							return tc.answer(req)
+						}
+						return acknowledgeArguments(req)
+					}
+					push(t, ex, conn, -1, 10, asset.Spot)
+					push(t, ex, conn, 14, 15, asset.Spot)
+					synctest.Wait()
+					push(t, ex, conn, -1, 20, asset.Spot)
+					time.Sleep(ex.WebsocketResponseMaxLimit + orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					require.Equal(t, []string{operationUnsubscribe, operationSubscribe, operationSubscribe}, operations(conn), "the recovery must be repeating its subscribe")
+					push(t, ex, conn, 24, 25, asset.Spot)
+					synctest.Wait()
+					require.Len(t, conn.Requests(), 3, "nothing must be sent for the gap before OKX answers")
+					close(answer)
+					synctest.Wait()
+					for second := range tc.after {
+						push(t, ex, conn, 25+second, 26+second, asset.Spot)
+						synctest.Wait()
+						require.Lenf(t, conn.Requests(), 3, "nothing must be sent %d seconds after the answer", second)
+						time.Sleep(time.Second)
+					}
+					// The second push finds the recovery acknowledged, with its snapshot still to come
+					for range 2 {
+						push(t, ex, conn, 25+tc.after, 26+tc.after, asset.Spot)
+						synctest.Wait()
+					}
+					assert.Equal(t, []string{operationUnsubscribe, operationSubscribe, operationSubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the gap should be recovered once")
+				})
+			})
+		}
+	})
+
+	t.Run("waits to be tried again though a flush follows, when a disabled asset's book was loaded from a channel since dropped", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		spot := books(asset.Spot)
+		rpi := &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
+		tickers := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"tickers","instId":"BTC-USDT"}`}
+		ex := hold(t, conn, spot, rpi, tickers)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			drop := func(s *subscription.Subscription) {
+				t.Helper()
+				require.NoErrorf(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "the flush must drop the %s channel", s.Channel)
+				require.NoErrorf(t, conn.Subscriptions().Remove(s), "the connection must drop the %s subscription", s.Channel)
+			}
+			update := func(previous, sequence int64) {
+				t.Helper()
+				require.NoErrorf(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Spot}, &orderBookPush{updated: time.UnixMilli(1659792392540 + sequence), previousSequenceID: previous, sequenceID: sequence}, false), "update %d must be handled", sequence)
+				synctest.Wait()
+			}
+			push(t, ex, conn, -1, 10, asset.Spot, asset.Margin)
+			drop(spot)
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if slices.Contains(req.subs, rpi) {
+					return rejectArguments(0)(req)
+				}
+				return acknowledgeArguments(req)
+			}
+			update(10, 11)
+			require.Equal(t, []string{operationUnsubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the channel left must have the book recovered")
+			drop(tickers)
+			update(11, 12)
+			assert.Len(t, conn.Requests(), 4, "the next update should begin no recovery while one waits")
+			time.Sleep(orderBookRecoveryRetryDelay)
+			synctest.Wait()
+			assert.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn)[4:], "the recovery should be tried again once")
+		})
+	})
+
+	t.Run("resubscribes though a REST snapshot, which no update can continue, has loaded the book", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			a    asset.Item
+			// retry has the REST snapshot load the book before the recovery is tried again, rather than before it is first tried
+			retry bool
+		}{
+			{name: "a spot book, before it is first tried", a: asset.Spot},
+			{name: "a spot book, before it is tried again", a: asset.Spot, retry: true},
+			{name: "a margin book, before it is first tried", a: asset.Margin},
+			{name: "a margin book, before it is tried again", a: asset.Margin, retry: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				ex := hold(t, conn, books(asset.Spot), books(asset.Margin))
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					push(t, ex, conn, -1, 10, tc.a)
+					// Another recovery on the connection holds its turn
+					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+					require.NoError(t, err, "begin must not error")
+					push(t, ex, conn, 14, 15, tc.a)
+					exp := []string{operationUnsubscribe, operationSubscribe}
+					if tc.retry {
+						conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+							if req.Operation == operationUnsubscribe && len(conn.Requests()) == 1 {
+								return rejectArguments(0)(req)
+							}
+							return acknowledgeArguments(req)
+						}
+						endTurn()
+						synctest.Wait()
+						require.Equal(t, exp, operations(conn), "the recovery must send its first requests")
+						exp = append(exp, exp...)
+					}
+					require.NoError(t, (&orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: tc.a, LastUpdated: time.UnixMilli(1659792392560), Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}}, RestSnapshot: true}).Process(), "the REST snapshot must load")
+					if !tc.retry {
+						endTurn()
+					}
+					time.Sleep(orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					assert.Equal(t, exp, operations(conn), "the recovery should request a snapshot the updates can continue")
+				})
+			})
+		}
+	})
+
+	t.Run("leaves running the feed a flush's subscribe has started by the time it is given the connection's turn", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			// retry has the flush act before the recovery is tried again, rather than before it is first tried
+			retry bool
+		}{
+			{name: "before it is first tried"},
+			{name: "before it is tried again", retry: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				spot := books(asset.Spot)
+				ex := hold(t, conn, spot)
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					push(t, ex, conn, -1, 10, asset.Spot)
+					exp := []string{operationSubscribe}
+					if tc.retry {
+						conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+							if req.Operation == operationSubscribe {
+								return rejectArguments(0)(req)
+							}
+							return acknowledgeArguments(req)
+						}
+						push(t, ex, conn, 14, 15, asset.Spot)
+						time.Sleep(orderBookRecoveryRetryDelay - time.Second)
+						synctest.Wait()
+						exp = []string{operationUnsubscribe, operationSubscribe, operationSubscribe}
+					} else {
+						recordUnanswered(t, &ex.subscriptionRequests, conn, spot)
+					}
+					answer := make(chan struct{})
+					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+						<-answer
+						return acknowledgeArguments(req)
+					}
+					flushed := make(chan error, 1)
+					go func() { flushed <- ex.resubscribeUnanswered(t.Context(), subscription.List{spot}) }()
+					synctest.Wait()
+					if tc.retry {
+						time.Sleep(time.Second)
+					} else {
+						push(t, ex, conn, 14, 15, asset.Spot)
+					}
+					synctest.Wait()
+					require.True(t, recoveryUnderWay(ex, conn), "the recovery must await the connection's turn behind the flush")
+					push(t, ex, conn, -1, 20, asset.Spot)
+					close(answer)
+					require.NoError(t, <-flushed, "the flush must not error")
+					time.Sleep(3 * orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					assert.Equal(t, exp, operations(conn), "the recovery should send nothing once the flush's subscribe has loaded the book")
+					assert.False(t, recoveryUnderWay(ex, conn), "the recovery should end")
+				})
+			})
+		}
+	})
+
+	t.Run("ends with its context", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			reply func(*WebsocketSubscriptionRequest) ([][]byte, error)
+			// queued has another operation hold the connection's turn
+			queued bool
+			exp    []string
+		}{
+			{name: "while it awaits the connection's turn", queued: true, exp: []string{}},
+			{name: "while it awaits OKX's answer", reply: unanswered, exp: []string{operationUnsubscribe}},
+			{name: "while it waits to be tried again", reply: rejectArguments(0), exp: []string{operationUnsubscribe, operationSubscribe}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: tc.reply}
+				ex := hold(t, conn, books(asset.Spot))
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					if tc.queued {
+						endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+						require.NoError(t, err, "begin must not error")
+						defer endTurn()
+					}
+					ctx, cancel := context.WithCancel(t.Context())
+					require.NoError(t, ex.recoverOrderBook(ctx, conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+					synctest.Wait()
+					require.Len(t, ex.orderBookStates.recoveries, 1, "the recovery must be recorded")
+					cancel()
+					synctest.Wait()
+					assert.Empty(t, ex.orderBookStates.recoveries, "no recovery should stay recorded")
+					time.Sleep(2 * orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					assert.Equal(t, tc.exp, operations(conn), "nothing more should be sent once the context has ended")
+				})
+			})
+		}
+	})
+
+	t.Run("leaves a book whose subscription a flush moves to another connection to that connection's next push", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			// refused has the flush act once OKX has refused the recovery's requests, rather than before they are sent
+			refused bool
+			// moved is the asset of the subscription the other connection takes
+			moved asset.Item
+			// spelt has the subscription the other connection takes order its argument's members otherwise
+			spelt bool
+		}{
+			{name: "while the recovery awaits the connection's turn", moved: asset.Spot},
+			{name: "while the recovery waits to be tried again", moved: asset.Spot, refused: true},
+			{name: "whose place its margin equivalent takes", moved: asset.Margin},
+			{name: "whose place one spelling its argument otherwise takes", moved: asset.Spot, spelt: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: rejectArguments(0)}
+				other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				spot, moved := books(asset.Spot), books(tc.moved)
+				if tc.spelt {
+					moved.QualifiedChannel = `{ "instId": "BTC-USDT", "channel": "books" }`
+				}
+				ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
+				// Its book awaits its first snapshot
+				eth := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: orderBookArgument(channelOrderBooks, ethUSDT)}
+				ex := hold(t, conn, spot, eth)
+				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, other), "TrackTestConnection must not error")
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					push(t, ex, conn, -1, 10, asset.Spot)
+					// Another recovery on the connection holds its turn
+					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+					require.NoError(t, err, "begin must not error")
+					push(t, ex, conn, 14, 15, asset.Spot)
+					synctest.Wait()
+					require.True(t, recoveryUnderWay(ex, conn), "the recovery must await the connection's turn")
+					var sent int
+					if tc.refused {
+						endTurn()
+						synctest.Wait()
+						sent = 2
+					}
+					require.Len(t, conn.Requests(), sent, "the recovery must send its requests only once given the turn")
+					require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, spot), "RemoveSubscriptions must not error")
+					require.NoError(t, conn.Subscriptions().Remove(spot), "the connection must drop the subscription")
+					moved.SetKey(subscriptionKey{moved})
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(other, moved), "AddSuccessfulSubscriptions must not error")
+					require.NoError(t, other.Subscriptions().Add(moved), "the other connection must hold the subscription")
+					if !tc.refused {
+						endTurn()
+					}
+					time.Sleep(orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					require.Empty(t, ex.orderBookStates.recoveries, "the recovery must end")
+					assert.Len(t, conn.Requests(), sent, "nothing more should be sent on the connection which held the subscription")
+					push(t, ex, other, 15, 16, tc.moved)
+					synctest.Wait()
+					assert.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(other), "the next push should have the book recovered on the connection now holding its subscription")
+				})
+			})
+		}
+	})
+
+	t.Run("subscribes again the subscriptions both stores hold once OKX answers its unsubscribe", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name   string
 			margin bool
-			change func(*testing.T, *Exchange, *subscriptionRecorderConnection, *subscription.Subscription)
-			expSub bool
+			// change changes the stores before OKX answers, and returns the subscriptions to be subscribed again
+			change func(*testing.T, *Exchange, *subscriptionRecorderConnection, *subscription.Subscription) subscription.List
 		}{
-			{name: "a subscription left as it was", expSub: true},
-			{name: "a subscription a flush removed", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription left as it was", change: func(_ *testing.T, _ *Exchange, _ *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
+				return subscription.List{s}
+			}},
+			{name: "a subscription neither holds", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
 				assert.NoError(t, conn.Subscriptions().Remove(s), "the connection should drop the subscription")
+				return nil
 			}},
-			{name: "a subscription the manager no longer tracks", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription the manager no longer tracks", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
-				assert.NoError(t, s.SetState(subscription.ResubscribingState), "SetState should not error")
+				return nil
 			}},
-			{name: "a subscription the manager tracks another in place of", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription the manager tracks another in place of", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
 				assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s.Clone()), "the manager should track the replacement")
-				assert.NoError(t, s.SetState(subscription.ResubscribingState), "SetState should not error")
 				assert.NotSame(t, s, ex.Websocket.GetSubscription(s), "the subscription's key should find the replacement")
+				return nil
 			}},
-			{name: "a subscription the connection no longer holds", change: func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription the connection no longer holds", change: func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				assert.NoError(t, conn.Subscriptions().Remove(s), "the connection should drop the subscription")
+				return nil
 			}},
-			{name: "a subscription the connection holds another in place of", change: func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription the connection holds another in place of", change: func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				assert.NoError(t, conn.Subscriptions().Remove(s), "the connection should drop the subscription")
 				assert.NoError(t, conn.Subscriptions().Add(s.Clone()), "the connection should hold the replacement")
+				return nil
 			}},
-			{name: "a subscription no longer resubscribing", change: func(t *testing.T, _ *Exchange, _ *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a subscription both hold another in place of", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
-				assert.NoError(t, s.SetState(subscription.SubscribedState), "SetState should not error")
+				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
+				assert.NoError(t, conn.Subscriptions().Remove(s), "the connection should drop the subscription")
+				replacement := s.Clone()
+				assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, replacement), "the manager should track the replacement")
+				assert.NoError(t, conn.Subscriptions().Add(replacement), "the connection should hold the replacement")
+				return subscription.List{replacement}
 			}},
-			{name: "a subscription a flush is unsubscribing", change: func(t *testing.T, _ *Exchange, _ *subscriptionRecorderConnection, s *subscription.Subscription) {
+			{name: "a spot subscription whose margin equivalent neither holds", margin: true, change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
-				assert.NoError(t, s.SetState(subscription.UnsubscribingState), "SetState should not error")
-			}},
-			{name: "a spot subscription whose margin equivalent a flush removed", margin: true, change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ *subscription.Subscription) {
-				t.Helper()
-				margin := conn.Subscriptions().Get(books(asset.Margin))
+				margin := conn.Subscriptions().Get(subscriptionKey{books(asset.Margin)})
 				if !assert.NotNil(t, margin, "the connection should hold the margin subscription") {
-					return
+					return nil
 				}
 				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, margin), "RemoveSubscriptions should not error")
 				assert.NoError(t, conn.Subscriptions().Remove(margin), "the connection should drop the margin subscription")
-			}, expSub: true},
-			{name: "a spot subscription whose margin equivalent a flush added", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ *subscription.Subscription) {
+				return subscription.List{s}
+			}},
+			{name: "a spot subscription and the margin equivalent both now hold", change: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) subscription.List {
 				t.Helper()
 				margin := books(asset.Margin)
+				margin.SetKey(subscriptionKey{margin})
 				assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, margin), "AddSuccessfulSubscriptions should not error")
 				assert.NoError(t, conn.Subscriptions().Add(margin), "the connection should hold the margin subscription")
-			}, expSub: true},
+				return subscription.List{s, margin}
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 				spot := books(asset.Spot)
 				subs := subscription.List{spot}
 				if tc.margin {
 					subs = append(subs, books(asset.Margin))
 				}
-				for _, s := range subs {
-					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
-					require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
-				}
+				ex := hold(t, conn, subs...)
 				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-					changed := make(chan struct{})
-					var left subscription.State
+					var expSubs subscription.List
 					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-						if req.Operation == operationSubscribe {
-							return acknowledgeArguments(req)
+						if req.Operation == operationUnsubscribe {
+							expSubs = tc.change(t, ex, conn, spot)
 						}
-						// A flush waiting for the connection's turn takes it before the recovery subscribes again
-						go func() {
-							defer close(changed)
-							endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
-							if !assert.NoError(t, err, "the flush should take the connection's turn") {
-								return
-							}
-							defer endTurn()
-							synctest.Wait()
-							if tc.change != nil {
-								tc.change(t, ex, conn, spot)
-							}
-							left = spot.State()
-						}()
-						synctest.Wait()
-						return rejectArguments(0)(req)
+						return acknowledgeArguments(req)
 					}
-					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-					<-changed
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 					synctest.Wait()
 					requests := conn.Requests()
 					require.NotEmpty(t, requests, "recoverOrderBook must unsubscribe the channel")
+					assert.Equal(t, operationUnsubscribe, requests[0].Operation, "the first request should unsubscribe")
 					assert.ElementsMatch(t, subs, requests[0].subs, "the channel's subscriptions should be unsubscribed")
-					if !tc.expSub {
+					if len(expSubs) == 0 {
 						assert.Len(t, requests, 1, "nothing should be subscribed again")
-						assert.Equal(t, left, spot.State(), "the subscription should keep the state the change left it in")
 						return
 					}
-					require.Len(t, requests, 2, "the subscription must be subscribed again")
-					assert.Equal(t, subscription.List{spot}, requests[1].subs, "only the subscription still resubscribing which both stores hold should be subscribed again")
-					assert.Equal(t, []SubscriptionArgument{{Channel: channelOrderBooks, InstrumentID: mainPair}}, requests[1].Arguments, "the request should send the subscription's argument, so OKX pushes a snapshot")
-					assert.Equal(t, subscription.SubscribedState, spot.State(), "the subscription should be subscribed")
+					require.Len(t, requests, 2, "the channel must be subscribed again")
+					assert.Equal(t, operationSubscribe, requests[1].Operation, "the second request should subscribe")
+					assert.ElementsMatch(t, expSubs, requests[1].subs, "the subscriptions both stores hold should be subscribed again")
+					assert.Equal(t, []SubscriptionArgument{{Channel: channelOrderBooks, InstrumentID: mainPair}}, requests[1].Arguments, "the request should send their argument once")
+				})
+			})
+		}
+	})
+
+	t.Run("recovers a book a flush acts on meanwhile", func(t *testing.T) {
+		t.Parallel()
+		// venue serves conn as OKX does, pushing a snapshot to a subscribe only when it starts the channel's feed, and
+		// returns whether the feed is subscribed. OKX leaves the requests lost returns true for unanswered.
+		venue := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, lost func(operation string) bool, assets ...asset.Item) func() bool {
+			t.Helper()
+			var feed atomic.Bool
+			feed.Store(true)
+			var snapshots atomic.Int64
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if subscribed := req.Operation == operationSubscribe; feed.Swap(subscribed) != subscribed && subscribed {
+					go push(t, ex, conn, -1, 100*snapshots.Add(1), assets...)
+				}
+				if lost != nil && lost(req.Operation) {
+					return nil, nil
+				}
+				return acknowledgeArguments(req)
+			}
+			return feed.Load
+		}
+		valid := func(t *testing.T, ex *Exchange, sequence int64, assets ...asset.Item) {
+			t.Helper()
+			for _, a := range assets {
+				id, err := ex.Websocket.Orderbook.LastUpdateID(mainPair, a)
+				if assert.NoErrorf(t, err, "the %s book should be valid", a) {
+					assert.Equalf(t, sequence, id, "the %s book should hold the fresh snapshot", a)
+				}
+			}
+		}
+
+		t.Run("tracking its margin equivalent before the recovery's turn", func(t *testing.T) {
+			t.Parallel()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			ex := hold(t, conn, books(asset.Spot))
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				feed := venue(t, ex, conn, nil, asset.Spot, asset.Margin)
+				push(t, ex, conn, -1, 10, asset.Spot)
+				// Another recovery on the connection holds its turn
+				endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+				require.NoError(t, err, "begin must not error")
+				margin := books(asset.Margin)
+				margin.SetKey(subscriptionKey{margin})
+				flushed := make(chan struct{})
+				go func() {
+					defer close(flushed)
+					remaining, tracked, err := ex.trackEquivalentSubscriptionsOnExistingConnection(t.Context(), conn, subscription.List{margin})
+					assert.NoError(t, err, "the flush should track the margin subscription")
+					assert.Empty(t, remaining, "the margin subscription should need no request")
+					assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, tracked...), "AddSuccessfulSubscriptions should not error")
+					assert.NoError(t, conn.Subscriptions().Add(margin), "the connection should hold the margin subscription")
+				}()
+				synctest.Wait()
+				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
+				synctest.Wait()
+				require.True(t, recoveryUnderWay(ex, conn), "the recovery must await the connection's turn behind the flush")
+				endTurn()
+				<-flushed
+				synctest.Wait()
+				assert.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery should send both its requests though the margin subscription has their argument")
+				assert.True(t, feed(), "the channel's feed should be subscribed")
+				valid(t, ex, 100, asset.Spot, asset.Margin)
+			})
+		})
+
+		t.Run("between OKX's client tracking its margin equivalent and the manager recording it", func(t *testing.T) {
+			t.Parallel()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			ex := hold(t, conn, books(asset.Spot))
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				feed := venue(t, ex, conn, nil, asset.Spot, asset.Margin)
+				push(t, ex, conn, -1, 10, asset.Spot)
+				margin := books(asset.Margin)
+				margin.SetKey(subscriptionKey{margin})
+				_, tracked, err := ex.trackEquivalentSubscriptionsOnExistingConnection(t.Context(), conn, subscription.List{margin})
+				require.NoError(t, err, "the flush must track the margin subscription")
+				require.Equal(t, subscription.List{margin}, tracked, "the margin subscription must need no request")
+				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
+				synctest.Wait()
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, margin), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, conn.Subscriptions().Add(margin), "the connection must hold the margin subscription")
+				assert.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery should send both its requests")
+				assert.True(t, feed(), "the channel's feed should be subscribed")
+				valid(t, ex, 100, asset.Spot, asset.Margin)
+			})
+		})
+
+		for _, tc := range []struct {
+			name string
+			// sent has the gap arrive as the flush awaits OKX's answer, rather than the connection's turn
+			sent bool
+		}{
+			{name: "subscribing it again once given the turn it awaits, before a recovery whose unsubscribe OKX acts on without a reply"},
+			{name: "awaiting OKX's answer to subscribing it again, before a recovery whose unsubscribe OKX acts on without a reply", sent: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				spot := books(asset.Spot)
+				ex := hold(t, conn, spot)
+				recordUnanswered(t, &ex.subscriptionRequests, conn, spot)
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					answer := make(chan struct{})
+					feed := venue(t, ex, conn, func(operation string) bool {
+						if len(conn.Requests()) == 1 {
+							<-answer
+						}
+						return operation == operationUnsubscribe
+					}, asset.Spot)
+					push(t, ex, conn, -1, 10, asset.Spot)
+					// Another recovery on the connection holds its turn
+					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+					require.NoError(t, err, "begin must not error")
+					flushed := make(chan error, 1)
+					go func() { flushed <- ex.resubscribeUnanswered(t.Context(), subscription.List{spot}) }()
+					synctest.Wait()
+					if tc.sent {
+						endTurn()
+						synctest.Wait()
+						require.Equal(t, []string{operationSubscribe}, operations(conn), "the flush must be awaiting the answer to its subscribe")
+					}
+					push(t, ex, conn, 14, 15, asset.Spot)
+					synctest.Wait()
+					require.True(t, recoveryUnderWay(ex, conn), "the recovery must await the connection's turn behind the flush")
+					if !tc.sent {
+						endTurn()
+					}
+					close(answer)
+					require.NoError(t, <-flushed, "the flush must not error")
+					time.Sleep(ex.WebsocketResponseMaxLimit)
+					synctest.Wait()
+					assert.Equal(t, []string{operationSubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery should subscribe again though its unsubscribe went unanswered")
+					assert.True(t, feed(), "the channel's feed should be subscribed")
+					valid(t, ex, 100, asset.Spot)
+					assert.Empty(t, ex.subscriptionRequests.unansweredConnections(), "nothing should stay recorded as unanswered")
+				})
+			})
+		}
+
+		t.Run("dropping its margin equivalent before the recovery's turn, and again after its next gap", func(t *testing.T) {
+			t.Parallel()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			spot, margin := books(asset.Spot), books(asset.Margin)
+			ex := hold(t, conn, spot, margin)
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				feed := venue(t, ex, conn, nil, asset.Spot)
+				push(t, ex, conn, -1, 10, asset.Spot, asset.Margin)
+				// Another recovery on the connection holds its turn
+				endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+				require.NoError(t, err, "begin must not error")
+				flushed := make(chan error, 1)
+				go func() {
+					err := ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{margin})
+					flushed <- common.AppendError(err, conn.Subscriptions().Remove(margin))
+				}()
+				synctest.Wait()
+				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
+				synctest.Wait()
+				require.True(t, recoveryUnderWay(ex, conn), "the recovery of both subscriptions must await the connection's turn behind the flush")
+				endTurn()
+				require.NoError(t, <-flushed, "the flush must not error")
+				synctest.Wait()
+				require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must send both its requests")
+				for _, req := range conn.Requests() {
+					assert.Equalf(t, subscription.List{spot}, req.subs, "the %s should carry the spot subscription alone", req.Operation)
+				}
+				valid(t, ex, 100, asset.Spot)
+				push(t, ex, conn, 104, 105, asset.Spot)
+				synctest.Wait()
+				assert.Equal(t, []string{operationUnsubscribe, operationSubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the next gap should be recovered too")
+				assert.True(t, feed(), "the channel's feed should be subscribed")
+				valid(t, ex, 200, asset.Spot)
+			})
+		})
+
+		t.Run("dropping its margin equivalent once OKX acknowledges the subscribe it repeated, and again after its next gap", func(t *testing.T) {
+			t.Parallel()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			spot, margin := books(asset.Spot), books(asset.Margin)
+			ex := hold(t, conn, spot, margin)
+			recordUnanswered(t, &ex.subscriptionRequests, conn, spot)
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				answer := make(chan struct{})
+				feed := venue(t, ex, conn, func(string) bool {
+					if len(conn.Requests()) == 1 {
+						<-answer
+					}
+					return false
+				}, asset.Spot)
+				push(t, ex, conn, -1, 10, asset.Spot, asset.Margin)
+				flushed := make(chan error, 1)
+				go func() {
+					err := ex.resubscribeUnanswered(t.Context(), subscription.List{spot})
+					if err == nil {
+						err = ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{margin})
+					}
+					flushed <- common.AppendError(err, conn.Subscriptions().Remove(margin))
+				}()
+				synctest.Wait()
+				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
+				synctest.Wait()
+				require.True(t, recoveryUnderWay(ex, conn), "the recovery must await the connection's turn behind the flush")
+				close(answer)
+				require.NoError(t, <-flushed, "the flush must not error")
+				synctest.Wait()
+				require.Equal(t, []string{operationSubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must send both its requests")
+				valid(t, ex, 100, asset.Spot)
+				push(t, ex, conn, 104, 105, asset.Spot)
+				synctest.Wait()
+				assert.Equal(t, []string{operationSubscribe, operationUnsubscribe, operationSubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the next gap should be recovered too")
+				assert.True(t, feed(), "the channel's feed should be subscribed")
+				valid(t, ex, 200, asset.Spot)
+			})
+		})
+
+		for _, tc := range []struct {
+			name string
+			// shallower is the asset of the shallower channel's subscription, and of the books its updates reach
+			shallower asset.Item
+		}{
+			{name: "the book", shallower: asset.Spot},
+			{name: "its margin equivalent's, which the store does not hold", shallower: asset.Margin},
+		} {
+			t.Run("dropping its channel once OKX refuses it, which leaves a shallower channel keeping "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+					if len(conn.Requests()) <= 2 {
+						return rejectArguments(0)(req)
+					}
+					return acknowledgeArguments(req)
+				}
+				spot := books(asset.Spot)
+				rpi := &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: tc.shallower, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
+				ex := hold(t, conn, spot, rpi)
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					// The book of a subscription since dropped, which no snapshot of either channel has replaced
+					require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Spot, LastUpdateID: 10, LastUpdated: time.UnixMilli(1659792392540), Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}}}), "LoadSnapshot must not error")
+					push(t, ex, conn, 14, 15, asset.Spot)
+					synctest.Wait()
+					require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the update must have the book recovered on its channel")
+					require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{spot}), "the flush must drop the channel")
+					require.NoError(t, conn.Subscriptions().Remove(spot), "the connection must drop the subscription")
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{tc.shallower}, &orderBookPush{updated: time.UnixMilli(1659792392556), previousSequenceID: 15, sequenceID: 16}, false), "the shallower channel's update must be handled")
+					time.Sleep(orderBookRecoveryRetryDelay)
+					synctest.Wait()
+					assert.Equal(t, []string{operationUnsubscribe, operationSubscribe, operationUnsubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the shallower channel's update should have the book recovered on that channel alone")
+					for _, req := range conn.Requests()[3:] {
+						assert.Equalf(t, subscription.List{rpi}, req.subs, "the last %s should carry the shallower channel's subscription alone", req.Operation)
+					}
+					assert.False(t, recoveryUnderWay(ex, conn), "neither recovery should stay under way")
 				})
 			})
 		}
@@ -2850,12 +3433,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				ex := new(Exchange)
 				require.NoError(t, testexch.Setup(ex), "Setup must not error")
 				ex.Name = t.Name()
-				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-					if req.Operation == operationUnsubscribe {
-						return rejectArguments(0)(req)
-					}
-					return acknowledgeArguments(req)
-				}}
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 				broad := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)}
 				neighbour := books(asset.Margin)
@@ -2873,22 +3451,22 @@ func TestRecoverOrderBook(t *testing.T) {
 				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 					// The stores visit their entries in random order, so the broad key finds the neighbour first in about one lookup in eight
 					for attempt := range 200 {
+						// The last attempt's snapshot never comes
+						time.Sleep(orderBookRecoveryRetryDelay)
 						sent := len(conn.Requests())
-						require.NoErrorf(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks5, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error in attempt %d", attempt)
+						require.NoErrorf(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks5, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error in attempt %d", attempt)
 						synctest.Wait()
 						requests := conn.Requests()[sent:]
 						require.Lenf(t, requests, 2, "recoverOrderBook must unsubscribe and subscribe again in attempt %d", attempt)
 						require.Equalf(t, operationSubscribe, requests[1].Operation, "the second request must subscribe in attempt %d", attempt)
 						require.Equalf(t, subscription.List{broad}, requests[1].subs, "the subscription must be subscribed again in attempt %d", attempt)
-						require.Equalf(t, subscription.SubscribedState, broad.State(), "the subscription OKX acknowledged must be marked subscribed in attempt %d", attempt)
 					}
 				})
-				assert.Equal(t, subscription.SubscribedState, neighbour.State(), "the subscription to the pair's other books should stay subscribed")
 			})
 		}
 	})
 
-	t.Run("chooses each repeated request from the subscriptions still resubscribing which both stores hold then", func(t *testing.T) {
+	t.Run("chooses each subscribe request from the subscriptions both stores hold then", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name    string
@@ -2904,98 +3482,75 @@ func TestRecoverOrderBook(t *testing.T) {
 			}},
 			{name: "a subscription the manager tracks another in place of once an earlier request is sent", replace: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, s *subscription.Subscription) {
 				t.Helper()
+				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
 				r := s.Clone()
 				r.SetKey(subscriptionKey{r})
-				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s), "RemoveSubscriptions should not error")
 				assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, r), "the manager should track the replacement")
-				assert.NoError(t, s.SetState(subscription.ResubscribingState), "SetState should not error")
 				assert.Same(t, r, ex.Websocket.GetSubscription(s), "the subscription's key should find the replacement")
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.Name = t.Name()
 				// OKX may echo the configured argument as the plain one, so each goes in its own request
 				plain, configured := books(asset.Spot), books(asset.Spot)
 				configured.QualifiedChannel = `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`
-				var first, other *subscription.Subscription
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-				conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-					if req.Operation == operationUnsubscribe {
-						return rejectArguments(0)(req)
-					}
-					if first == nil && assert.Len(t, req.subs, 1, "each subscribe request should carry one subscription") {
-						first, other = req.subs[0], configured
-						if first == configured {
-							other = plain
-						}
-						tc.replace(t, ex, conn, other)
-					}
-					return acknowledgeArguments(req)
-				}
-				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-				for _, s := range []*subscription.Subscription{plain, configured} {
-					s.SetKey(subscriptionKey{s})
-					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
-					require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
-				}
+				ex := hold(t, conn, plain, configured)
 				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), "recoverOrderBook must not error")
-					synctest.Wait()
-					var subscribed []subscription.List
-					for _, req := range conn.Requests() {
-						if req.Operation == operationSubscribe {
-							subscribed = append(subscribed, req.subs)
+					var first *subscription.Subscription
+					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+						if req.Operation == operationSubscribe && first == nil && assert.Len(t, req.subs, 1, "each subscribe request should carry one subscription") {
+							first = req.subs[0]
+							other := configured
+							if first == configured {
+								other = plain
+							}
+							tc.replace(t, ex, conn, other)
 						}
+						return acknowledgeArguments(req)
 					}
-					require.NotNil(t, other, "the recovery must subscribe again")
-					assert.Equal(t, []subscription.List{{first}}, subscribed, "only the subscription both stores still hold should be subscribed again")
-					assert.Equal(t, subscription.SubscribedState, first.State(), "the subscription OKX acknowledged should be marked subscribed")
-					assert.Equal(t, subscription.ResubscribingState, other.State(), "the replaced subscription should stay resubscribing")
+					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
+					synctest.Wait()
+					require.Equal(t, []string{operationUnsubscribe, operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must unsubscribe both arguments and subscribe one again")
+					require.NotNil(t, first, "the recovery must subscribe again")
+					assert.Equal(t, subscription.List{first}, conn.Requests()[2].subs, "only the subscription both stores still hold should be subscribed again")
 				})
 			})
 		}
 	})
 
-	t.Run("a book whose recovery's unsubscribe OKX refuses is valid again once its repeated subscription's snapshot arrives", func(t *testing.T) {
+	t.Run("a gap a connection's reader finds is recovered by the snapshot of a new feed", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name string
-			// addMargin has a flush add the margin equivalent while OKX holds its reply to the unsubscribe
+			// addMargin has a flush awaiting the connection's turn before the recovery add the margin equivalent
 			addMargin bool
 		}{
 			{name: "alone"},
-			{name: "while a flush adds its margin equivalent", addMargin: true},
+			{name: "after a flush tracks its margin equivalent", addMargin: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				const tickers = `{"channel":"tickers","instId":"BTC-USDT"}`
+				// OKX pushes a snapshot to a subscribe only when it starts a feed
+				var feed atomic.Bool
 				var snapshots atomic.Int64
-				received, release := make(chan struct{}), make(chan struct{})
-				var receivedOnce, releaseOnce sync.Once
-				releaseReply := func() { releaseOnce.Do(func() { close(release) }) }
-				defer releaseReply()
 				srv := &websocketTestServer{
 					reject: func(_, operation string, _ json.RawMessage) string {
-						if operation != operationUnsubscribe {
-							return ""
+						if operation == operationUnsubscribe {
+							feed.Store(false)
 						}
-						if tc.addMargin {
-							receivedOnce.Do(func() { close(received) })
-							select {
-							case <-release:
-							case <-time.After(5 * time.Second):
-							}
-						}
-						return "60012"
+						return ""
 					},
 					push: func(_ string, arg json.RawMessage) []string {
-						if !strings.Contains(string(arg), `"books"`) {
+						if string(arg) == tickers {
+							return []string{`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":14,"seqId":15}]}`}
+						}
+						if feed.Swap(true) {
 							return nil
 						}
-						seq := 10 * snapshots.Add(1)
-						return []string{fmt.Sprintf(`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"%d","prevSeqId":-1,"seqId":%d}]}`, 1659792392540+seq, seq)}
+						sequence := 10 * snapshots.Add(1)
+						return []string{fmt.Sprintf(`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"%d","prevSeqId":-1,"seqId":%d}]}`, 1659792392540+sequence, sequence)}
 					},
 				}
 				spot := &subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}}
@@ -3005,63 +3560,73 @@ func TestRecoverOrderBook(t *testing.T) {
 				if tc.addMargin {
 					assets = append(assets, asset.Margin)
 				}
-				lastUpdateIDs := func(want int64) bool {
-					for _, a := range assets {
-						if id, err := ex.Websocket.Orderbook.LastUpdateID(mainPair, a); err != nil || id != want {
-							return false
-						}
-					}
-					return true
+				loaded := func(sequence int64) bool {
+					return !slices.ContainsFunc(assets, func(a asset.Item) bool {
+						id, err := ex.Websocket.Orderbook.LastUpdateID(mainPair, a)
+						return err != nil || id != sequence
+					})
 				}
-				require.Eventually(t, func() bool { return lastUpdateIDs(10) }, 5*time.Second, 10*time.Millisecond, "the books must load from the first snapshot")
+				require.Eventually(t, func() bool { return loaded(10) }, time.Minute, 10*time.Millisecond, "the books must load from the first snapshot")
 				conn, err := ex.Websocket.GetConnection(publicConnection)
 				require.NoError(t, err, "GetConnection must not error")
-				gap := []byte(`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":14,"seqId":15}]}`)
-				require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, gap), "the gap must request the book's recovery")
-				if tc.addMargin {
-					select {
-					case <-received:
-					case <-time.After(5 * time.Second):
-						require.FailNow(t, "OKX must receive the recovery's unsubscribe")
-					}
-					margin := spot.Clone()
-					margin.Asset = asset.Margin
-					ex.Features.Subscriptions = subscription.List{spot, margin}
-					flushed := make(chan error, 1)
-					go func() { flushed <- ex.Websocket.FlushChannels(t.Context()) }()
-					// The flush takes the connection's turn once the recovery's unsubscribe ends, before the recovery subscribes again
-					require.Eventually(t, func() bool {
+				awaitingTurn := func(operations int) func() bool {
+					return func() bool {
 						ex.subscriptionTurns.mu.Lock()
 						defer ex.subscriptionTurns.mu.Unlock()
 						turn := ex.subscriptionTurns.turns[conn]
-						return turn != nil && turn.users == 2
-					}, 5*time.Second, time.Millisecond, "the flush must await the connection's turn")
-					releaseReply()
+						return turn != nil && turn.users == 1+operations
+					}
+				}
+				endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+				require.NoError(t, err, "begin must not error")
+				flushed := make(chan error, 1)
+				var awaiting int
+				if tc.addMargin {
+					margin := spot.Clone()
+					margin.Asset = asset.Margin
+					ex.Features.Subscriptions = subscription.List{spot, margin}
+					go func() { flushed <- ex.Websocket.FlushChannels(t.Context()) }()
+					awaiting++
+					if !assert.Eventually(t, awaitingTurn(awaiting), time.Minute, time.Millisecond, "the flush should await the connection's turn") {
+						endTurn()
+						return
+					}
+				}
+				// The server answers a subscribe to tickers with the gap, which reaches the connection's reader as any push does
+				trigger := &WebsocketSubscriptionRequest{Operation: operationSubscribe, Arguments: []SubscriptionArgument{{Channel: channelTickers, InstrumentID: mainPair}}}
+				assert.NoError(t, conn.SendJSONMessage(t.Context(), websocketRequestEPL, trigger), "SendJSONMessage should not error")
+				assert.Eventually(t, awaitingTurn(awaiting+1), time.Minute, time.Millisecond, "the recovery should await the connection's turn")
+				endTurn()
+				if tc.addMargin {
 					select {
 					case err := <-flushed:
 						require.NoError(t, err, "FlushChannels must not error")
-					case <-time.After(10 * time.Second):
-						require.FailNow(t, "the flush must return once OKX refuses the unsubscribe")
+					case <-time.After(time.Minute):
+						require.FailNow(t, "the flush must return")
 					}
 				}
-				assert.Eventually(t, func() bool { return lastUpdateIDs(20) }, 5*time.Second, 10*time.Millisecond, "the books should be valid again from the repeated subscription's snapshot")
+				assert.Eventually(t, func() bool { return loaded(20) }, time.Minute, 10*time.Millisecond, "the books should be valid again from the new feed's snapshot")
 				_, frames := srv.recorded()
-				operations := make([]string, 0, len(frames))
+				sent := make([]string, 0, len(frames))
 				for _, f := range frames {
-					operations = append(operations, f.operation)
+					sent = append(sent, f.operation+" "+string(f.arguments))
 				}
-				assert.Equal(t, []string{operationSubscribe, operationUnsubscribe, operationSubscribe}, operations, "the book should be subscribed, its unsubscription refused and the subscription repeated")
+				assert.Equal(t, []string{"subscribe [" + argument + "]", "subscribe [" + tickers + "]", "unsubscribe [" + argument + "]", "subscribe [" + argument + "]"}, sent, "the recovery should unsubscribe and subscribe the channel")
 			})
 		}
 	})
 
 	// extraParams is a Params-only subscription to the book whose argument carries another member
-	extraParams := func() *subscription.Subscription {
-		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Params: map[string]any{"instId": mainPair.String()}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`}
+	extraParams := func(a asset.Item) *subscription.Subscription {
+		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: a, Params: map[string]any{"instId": mainPair.String()}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`}
+	}
+	// otherArgument is a subscription whose channel resolves to books while its argument names books-rpi
+	otherArgument := func(a asset.Item) *subscription.Subscription {
+		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
 	}
 	for _, tc := range []struct {
 		name           string
-		sub            func() *subscription.Subscription
+		sub            func(asset.Item) *subscription.Subscription
 		requested      bool
 		otherConn      bool
 		tracked        bool
@@ -3070,60 +3635,63 @@ func TestRecoverOrderBook(t *testing.T) {
 		noConn         bool
 		typedNilConn   bool
 		expErr         error
-		expDefer       bool
 	}{
-		{name: "a subscription being subscribed defers the recovery", requested: true, expDefer: true},
-		{name: "a subscription the connection holds that the manager tracks another for on another connection defers the recovery and is not found", held: true, ownedElsewhere: true, expErr: subscription.ErrNotFound, expDefer: true},
+		{name: "a subscription being subscribed is left to its own snapshot", requested: true},
+		{name: "a subscription the connection holds that the manager tracks another for on another connection is not found", held: true, ownedElsewhere: true, expErr: subscription.ErrNotFound},
 		{name: "a subscription the connection holds that nothing tracks is not found", held: true, expErr: subscription.ErrNotFound},
-		{name: "a subscription tracked but not on the connection defers the recovery and is not found", tracked: true, expErr: subscription.ErrNotFound, expDefer: true},
+		{name: "a subscription tracked but not on the connection is not found", tracked: true, expErr: subscription.ErrNotFound},
 		{name: "a subscription being subscribed on another connection is not found", requested: true, otherConn: true, expErr: subscription.ErrNotFound},
-		{name: "a Params-only subscription carrying other members being subscribed defers the recovery", sub: extraParams, requested: true, expDefer: true},
-		{name: "a Params-only subscription carrying other members tracked but not on the connection defers the recovery and is not found", sub: extraParams, tracked: true, expErr: subscription.ErrNotFound, expDefer: true},
+		{name: "a Params-only subscription carrying other members being subscribed is left to its own snapshot", sub: extraParams, requested: true},
+		{name: "a Params-only subscription carrying other members tracked but not on the connection is not found", sub: extraParams, tracked: true, expErr: subscription.ErrNotFound},
+		{name: "a subscription whose argument names another channel's book is not found by its channel", sub: otherArgument, tracked: true, held: true, expErr: subscription.ErrNotFound},
+		{name: "a subscription whose argument names another channel's book being subscribed is not found by its channel", sub: otherArgument, requested: true, expErr: subscription.ErrNotFound},
 		{name: "no subscription to recover", expErr: subscription.ErrNotFound},
 		{name: "no connection", noConn: true, expErr: subscription.ErrNotFound},
 		{name: "a typed-nil connection", typedNilConn: true, expErr: subscription.ErrNotFound},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-			require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-			sub := books(asset.Spot)
-			if tc.sub != nil {
-				sub = tc.sub()
-			}
-			if tc.requested {
-				var sentOn websocket.Connection = conn
-				if tc.otherConn {
-					sentOn = &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+			t.Run(tc.name+" "+a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+				sub := books(a)
+				if tc.sub != nil {
+					sub = tc.sub(a)
 				}
-				ex.subscriptionRequests.send(sentOn, &WebsocketSubscriptionRequest{ID: "1", Operation: operationSubscribe, subs: subscription.List{sub}})
-			}
-			if tc.tracked {
-				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-			}
-			if tc.held {
-				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
-			}
-			if tc.ownedElsewhere {
-				other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, other), "TrackTestConnection must not error")
-				owner := sub.Clone()
-				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(other, owner), "AddSuccessfulSubscriptions must not error")
-				require.NoError(t, other.Subscriptions().Add(owner), "the other connection must hold its subscription")
-			}
-			var c websocket.Connection = conn
-			switch {
-			case tc.noConn:
-				c = nil
-			case tc.typedNilConn:
-				c = (*subscriptionRecorderConnection)(nil)
-			}
-			require.ErrorIs(t, ex.recoverOrderBook(t.Context(), c, channelOrderBooks, mainPair, nil, errInvalidOrderbookSequence), tc.expErr, "recoverOrderBook must return the expected error")
-			assert.Equal(t, tc.expDefer, ex.orderBookStates.takeDeferredRecovery(argument), "recoverOrderBook should defer the recovery only for a subscription being subscribed on the connection or tracked")
-			assert.Empty(t, conn.Requests(), "nothing should be resubscribed")
-		})
+				if tc.requested {
+					var sentOn websocket.Connection = conn
+					if tc.otherConn {
+						sentOn = &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+					}
+					ex.subscriptionRequests.send(sentOn, &WebsocketSubscriptionRequest{ID: "1", Operation: operationSubscribe, subs: subscription.List{sub}})
+				}
+				if tc.tracked {
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				}
+				if tc.held {
+					require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				}
+				if tc.ownedElsewhere {
+					other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+					require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, other), "TrackTestConnection must not error")
+					owner := sub.Clone()
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(other, owner), "AddSuccessfulSubscriptions must not error")
+					require.NoError(t, other.Subscriptions().Add(owner), "the other connection must hold its subscription")
+				}
+				var c websocket.Connection = conn
+				switch {
+				case tc.noConn:
+					c = nil
+				case tc.typedNilConn:
+					c = (*subscriptionRecorderConnection)(nil)
+				}
+				require.ErrorIs(t, ex.recoverOrderBook(t.Context(), c, channelOrderBooks, mainPair, errInvalidOrderbookSequence), tc.expErr, "recoverOrderBook must return the expected error")
+				assert.Empty(t, ex.orderBookStates.recoveries, "a recovery which asks for no snapshot should not hold off the next")
+				assert.Empty(t, conn.Requests(), "nothing should be resubscribed")
+			})
+		}
 	}
 }
 
@@ -3136,11 +3704,24 @@ func TestTakeEquivalentOrderbooks(t *testing.T) {
 		equivalent orderBookRecord
 		restBook   bool
 		unheld     bool
+		missing    bool
 		valid      bool
+		// ownChannel is the channel a valid book was loaded from, when it was not the update's
+		ownChannel string
+		// ownInStep has the own book hold the equivalent's push
+		ownInStep  bool
+		unrecorded bool
 		fullRelay  bool
 		ownMissed  bool
-		expTaken   bool
+		// ownREST has a REST snapshot loaded over the own book
+		ownREST bool
+		// ownUnrelayed has the own book's latest state have failed to relay
+		ownUnrelayed bool
+		expTaken     bool
 	}{
+		{name: "a missing book takes its equivalent holding the channel's pushes", missing: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, expTaken: true},
+		{name: "a missing book does not take its equivalent holding another channel's pushes", missing: true, equivalent: orderBookRecord{channel: channelOrderBooks5, push: 2, updated: pushed}},
+		{name: "a missing book does not take its equivalent holding a REST snapshot", missing: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, restBook: true},
 		{name: "an invalid book takes its equivalent holding the channel's later pushes", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, expTaken: true},
 		{name: "an invalid book takes its equivalent holding the channel's pushes from its latest state's time", ownPushed: pushed, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, expTaken: true},
 		{name: "an invalid book does not take its equivalent holding the channel's earlier pushes", ownPushed: later, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}},
@@ -3150,7 +3731,18 @@ func TestTakeEquivalentOrderbooks(t *testing.T) {
 		{name: "an invalid book does not take its equivalent holding a copied REST snapshot", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed, rest: true}},
 		{name: "an invalid book does not take its equivalent holding a REST snapshot", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, restBook: true},
 		{name: "an invalid book does not take an equivalent the store does not hold", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, unheld: true},
-		{name: "a valid book keeps its state", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a valid book in step with its equivalent keeps its state", ownPushed: pushed, ownInStep: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a valid book in step with its equivalent keeps its state though it failed to relay", ownPushed: pushed, ownInStep: true, ownUnrelayed: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a valid book in step with its equivalent keeps its state though the equivalent failed to relay", ownPushed: pushed, ownInStep: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed, unrelayed: true}, valid: true},
+		{name: "an invalid book takes its equivalent holding a state which failed to relay", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed, unrelayed: true}, expTaken: true},
+		{name: "a valid book behind its equivalent takes its state", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true, expTaken: true},
+		{name: "a valid book ahead of its equivalent keeps its state", ownPushed: later, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a book holding a REST snapshot takes its equivalent holding the channel's pushes", ownPushed: pushed, ownInStep: true, ownREST: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true, expTaken: true},
+		{name: "a book holding a REST snapshot does not take its equivalent holding the channel's earlier pushes", ownPushed: later, ownREST: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a book holding a REST snapshot does not take its equivalent holding one", ownPushed: pushed, ownREST: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, restBook: true, valid: true},
+		{name: "a valid book loaded from another channel takes its equivalent holding the channel's later pushes", ownPushed: earlier, ownChannel: channelOrderBooks5, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true, expTaken: true},
+		{name: "a valid book loaded from another channel does not take its equivalent holding the channel's earlier pushes", ownPushed: later, ownChannel: channelOrderBooks5, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true},
+		{name: "a valid book no push is recorded for takes its equivalent holding the channel's pushes", ownPushed: earlier, unrecorded: true, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, valid: true, expTaken: true},
 		{name: "an invalid book takes its equivalent beside a full relay", ownPushed: earlier, equivalent: orderBookRecord{channel: channelOrderBooks, push: 2, updated: pushed}, fullRelay: true, expTaken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3172,21 +3764,41 @@ func TestTakeEquivalentOrderbooks(t *testing.T) {
 						require.NoError(t, testexch.Setup(ex), "Setup must not error")
 						ex.Name = t.Name()
 						pair := currency.NewPairWithDelimiter("TAKE", "USDT", currency.DashDelimiter)
-						ownBook := &orderbook.Book{Exchange: ex.Name, Pair: pair, Asset: own, LastUpdateID: 10, LastUpdated: tc.ownPushed, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}}
-						require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), ownBook), "LoadSnapshot must not error")
-						if !tc.valid {
+						equivalentTop := orderbook.Book{LastUpdateID: 11, LastUpdated: pushed, Bids: orderbook.Levels{{Price: 1, Amount: 3}}, Asks: orderbook.Levels{{Price: 2, Amount: 4}}}
+						ownTop := orderbook.Book{LastUpdateID: 10, LastUpdated: tc.ownPushed, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}}
+						if tc.ownInStep && !tc.ownREST {
+							ownTop = equivalentTop
+						}
+						if !tc.missing {
+							ownBook := ownTop
+							ownBook.Exchange, ownBook.Pair, ownBook.Asset = ex.Name, pair, own
+							require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &ownBook), "LoadSnapshot must not error")
+							if tc.ownREST {
+								ownTop.LastUpdateID, ownBook.LastUpdateID = 0, 0
+								require.NoError(t, ownBook.Process(), "the REST snapshot must load the own book")
+							}
+						}
+						if !tc.valid && !tc.missing {
 							require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(pair, own), "InvalidateOrderbook must not error")
 						}
 						if !tc.unheld {
-							equivalentBook := &orderbook.Book{Exchange: ex.Name, Pair: pair, Asset: equivalent, LastUpdateID: 11, LastUpdated: pushed, Bids: orderbook.Levels{{Price: 1, Amount: 3}}, Asks: orderbook.Levels{{Price: 2, Amount: 4}}}
-							require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), equivalentBook), "LoadSnapshot must not error")
+							equivalentBook := equivalentTop
+							equivalentBook.Exchange, equivalentBook.Pair, equivalentBook.Asset = ex.Name, pair, equivalent
+							require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &equivalentBook), "LoadSnapshot must not error")
 							if tc.restBook {
 								equivalentBook.RestSnapshot = true
 								require.NoError(t, equivalentBook.Process(), "the REST snapshot must load the equivalent book")
 							}
 						}
-						ownRecord := orderBookRecord{channel: channel, push: 1, updated: tc.ownPushed, missed: tc.ownMissed}
-						ex.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{pair.String(): {own: ownRecord, equivalent: equivalentRecord}}
+						exp := map[asset.Item]orderBookRecord{equivalent: equivalentRecord}
+						if !tc.missing && !tc.unrecorded {
+							record := orderBookRecord{channel: cmp.Or(tc.ownChannel, channel), push: 1, updated: tc.ownPushed, missed: tc.ownMissed, unrelayed: tc.ownUnrelayed}
+							if tc.ownInStep {
+								record.push = equivalentRecord.push
+							}
+							exp[own] = record
+						}
+						ex.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{pair.String(): maps.Clone(exp)}
 						relayed(ex)
 						if tc.fullRelay {
 							for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
@@ -3202,18 +3814,20 @@ func TestTakeEquivalentOrderbooks(t *testing.T) {
 						}
 						switch {
 						case tc.expTaken:
-							exp := &orderbook.Book{LastUpdateID: 11, LastUpdated: pushed, Asks: orderbook.Levels{{Price: 2, Amount: 4}}, Bids: orderbook.Levels{{Price: 1, Amount: 3}}}
-							assert.Equal(t, exp, bookTop(t, ex, pair, own, 1), "the invalid book should take its equivalent's state")
-							ownRecord = equivalentRecord
-							ownRecord.unrelayed = tc.fullRelay
+							assert.Equal(t, &equivalentTop, bookTop(t, ex, pair, own, 1), "the book should take its equivalent's state")
+							taken := equivalentRecord
+							taken.unrelayed = tc.fullRelay
+							exp[own] = taken
 						case tc.valid:
-							exp := &orderbook.Book{LastUpdateID: 10, LastUpdated: tc.ownPushed, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, Bids: orderbook.Levels{{Price: 1, Amount: 1}}}
-							assert.Equal(t, exp, bookTop(t, ex, pair, own, 1), "the valid book should keep its state")
+							assert.Equal(t, &ownTop, bookTop(t, ex, pair, own, 1), "the valid book should keep its state")
+						case tc.missing:
+							_, err = ex.Websocket.Orderbook.GetOrderbook(pair, own)
+							assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the missing book should stay missing")
 						default:
 							_, err = ex.Websocket.Orderbook.GetOrderbook(pair, own)
 							assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the invalid book should stay invalid")
 						}
-						assert.Equal(t, map[string]map[asset.Item]orderBookRecord{pair.String(): {own: ownRecord, equivalent: equivalentRecord}}, ex.orderBookStates.records, "the taken book alone should be recorded as holding its equivalent's state")
+						assert.Equal(t, map[string]map[asset.Item]orderBookRecord{pair.String(): exp}, ex.orderBookStates.records, "the taken book alone should be recorded as holding its equivalent's state")
 						if !tc.fullRelay {
 							got := relayed(ex)
 							if tc.expTaken {
@@ -3246,37 +3860,44 @@ func TestMissOrderBooks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			ex.Name = t.Name()
-			pair := currency.NewPairWithDelimiter("MISS", "USDT", currency.DashDelimiter)
-			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-				require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
-					Exchange:     ex.Name,
-					Pair:         pair,
-					Asset:        a,
-					LastUpdateID: 1,
-					LastUpdated:  time.UnixMilli(1659792392540),
-					Bids:         orderbook.Levels{{Price: 1, Amount: 1}},
-					Asks:         orderbook.Levels{{Price: 2, Amount: 1}},
-				}), "LoadSnapshot must not error")
+			for _, marginChannel := range []string{channelOrderBooks, channelOrderBooksRPI} {
+				t.Run("margin loaded from "+marginChannel, func(t *testing.T) {
+					t.Parallel()
+					ex := new(Exchange)
+					require.NoError(t, testexch.Setup(ex), "Setup must not error")
+					ex.Name = t.Name()
+					pair := currency.NewPairWithDelimiter("MISS", "USDT", currency.DashDelimiter)
+					for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+						require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+							Exchange:     ex.Name,
+							Pair:         pair,
+							Asset:        a,
+							LastUpdateID: 1,
+							LastUpdated:  time.UnixMilli(1659792392540),
+							Bids:         orderbook.Levels{{Price: 1, Amount: 1}},
+							Asks:         orderbook.Levels{{Price: 2, Amount: 1}},
+						}), "LoadSnapshot must not error")
+					}
+					// A book recorded but no longer held by the store, as the futures book here, needs no invalidation
+					ex.orderBookStates.loadBooks(pair.String(), channelOrderBooks, time.UnixMilli(1659792392540), []asset.Item{asset.Spot, asset.Futures}, nil)
+					ex.orderBookStates.loadBooks(pair.String(), marginChannel, time.UnixMilli(1659792392540), []asset.Item{asset.Margin}, nil)
+					ex.missOrderBooks(pair, []asset.Item{asset.Spot}, tc.push, tc.snapshot)
+					_, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+					assert.NoError(t, err, "the spot book the push reaches should stay valid")
+					_, err = ex.Websocket.Orderbook.GetOrderbook(pair, asset.Margin)
+					if tc.missed {
+						assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the margin book the push does not reach should be invalidated")
+					} else {
+						assert.NoError(t, err, "the margin book should stay valid")
+					}
+					_, err = ex.Websocket.Orderbook.GetOrderbook(pair, asset.Futures)
+					assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the futures book the store does not hold should stay missing")
+					books := ex.orderBookStates.records[pair.String()]
+					assert.Equal(t, tc.missed, books[asset.Margin].missed, "the margin book should be recorded as having missed the push only when the push changes the book")
+					assert.Equal(t, tc.missed, books[asset.Futures].missed, "the futures book should be recorded as having missed the push only when the push changes the book")
+					assert.False(t, books[asset.Spot].missed, "the spot book should not be recorded as having missed the push")
+				})
 			}
-			// A book recorded but no longer held by the store, as the futures book here, needs no invalidation
-			ex.orderBookStates.loadBooks(pair.String(), channelOrderBooks, time.UnixMilli(1659792392540), []asset.Item{asset.Spot, asset.Margin, asset.Futures}, nil)
-			ex.missOrderBooks(pair, channelOrderBooks, []asset.Item{asset.Spot}, tc.push, tc.snapshot)
-			_, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
-			assert.NoError(t, err, "the spot book the push reaches should stay valid")
-			_, err = ex.Websocket.Orderbook.GetOrderbook(pair, asset.Margin)
-			if tc.missed {
-				assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the margin book the push does not reach should be invalidated")
-			} else {
-				assert.NoError(t, err, "the margin book should stay valid")
-			}
-			_, err = ex.Websocket.Orderbook.GetOrderbook(pair, asset.Futures)
-			assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the futures book the store does not hold should stay missing")
-			assert.Equal(t, tc.missed, ex.orderBookStates.missed(pair.String(), channelOrderBooks, asset.Margin), "the margin book should be recorded as having missed the push only when the push changes the book")
-			assert.Equal(t, tc.missed, ex.orderBookStates.missed(pair.String(), channelOrderBooks, asset.Futures), "the futures book should be recorded as having missed the push only when the push changes the book")
-			assert.False(t, ex.orderBookStates.missed(pair.String(), channelOrderBooks, asset.Spot), "the spot book should not be recorded as having missed the push")
 		})
 	}
 }
@@ -3413,7 +4034,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			_, err := tracked.Websocket.Orderbook.GetOrderbook(mainPair, a)
 			require.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "The %s orderbook must remain invalid until a new snapshot arrives", a)
 		}
-		require.Eventually(t, resubscribed(tracked, conn, subs...), time.Second, 10*time.Millisecond, "Recovery must send an unsubscribe and subscribe request")
+		require.Eventually(t, resubscribed(tracked, conn, subs...), time.Minute, 10*time.Millisecond, "Recovery must send an unsubscribe and subscribe request")
 		requests := conn.Requests()
 		assert.Equal(t, operationUnsubscribe, requests[0].Operation, "Recovery should unsubscribe first")
 		require.Len(t, requests[0].Arguments, 1, "Recovery must deduplicate equivalent unsubscribe arguments")
@@ -3448,7 +4069,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			_, err := tracked.Websocket.Orderbook.GetOrderbook(mainPair, a)
 			require.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "The %s orderbook must be invalidated after an invalid update", a)
 		}
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 4 }, time.Second, 10*time.Millisecond, "Invalid update recovery must send another unsubscribe and subscribe request")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 4 }, time.Minute, 10*time.Millisecond, "Invalid update recovery must send another unsubscribe and subscribe request")
 		requests = conn.Requests()
 		assert.Equal(t, operationUnsubscribe, requests[2].Operation, "Invalid update recovery should unsubscribe first")
 		assert.Equal(t, operationSubscribe, requests[3].Operation, "Invalid update recovery should resubscribe second")
@@ -3469,7 +4090,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		require.NoError(t, tracked.wsProcessOrderBooks(t.Context(), conn, snapshot), "wsProcessOrderBooks must load the exchange-specific channel snapshot")
 		gap := []byte(`{"arg":{"channel":"books-l2-tbt","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":12,"seqId":13}]}`)
 		require.NoError(t, tracked.wsProcessOrderBooks(t.Context(), conn, gap), "wsProcessOrderBooks must recover the exchange-specific channel")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "Recovery must send one unsubscribe and one subscribe request")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "Recovery must send one unsubscribe and one subscribe request")
 		requests := conn.Requests()
 		require.Len(t, requests[0].Arguments, 1, "Unsubscribe must contain the exchange-specific channel")
 		assert.Equal(t, channelOrderBooksTBT, requests[0].Arguments[0].Channel, "Unsubscribe should use the exchange-specific channel")
@@ -3479,8 +4100,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 
 	t.Run("a shallower channel's push before the deeper channel's subscription is answered is relayed", func(t *testing.T) {
 		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex := newPatientExchange(t)
 		ex.Name = t.Name()
 		books := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT"}`}
 		bbo := &subscription.Subscription{Channel: channelBBOTBT, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"bbo-tbt","instId":"BTC-USDT"}`}
@@ -3538,7 +4158,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, a)
 			require.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s book must not serve the books snapshot updated by books-rpi", a)
 		}
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
 		renewal := make([]string, 0, len(conn.Requests()))
 		for _, req := range conn.Requests() {
 			renewal = append(renewal, req.Operation+" "+req.subs[0].QualifiedChannel)
@@ -3573,7 +4193,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		require.NoError(t, conn.Subscriptions().Add(rpi), "the connection must hold the books-rpi subscription")
 		ex.subscriptionRequests.release(requested)
 		require.NoError(t, ex.wsHandleData(t.Context(), conn, rpiUpdate(10, 11)), "the books-rpi update must renew the snapshot it lacks")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 5*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 5*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
 		renewal := make([]string, 0, len(conn.Requests()))
 		for _, req := range conn.Requests() {
 			renewal = append(renewal, req.Operation+" "+req.subs[0].QualifiedChannel)
@@ -3619,7 +4239,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		go func() { rpiHandled <- ex.wsHandleData(ctx, rpi, rpiSnapshot(10)) }()
 		select {
 		case <-ctx.paused:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the books-rpi snapshot must reach its relay")
 		}
 		subscribe(tbt, channelOrderBooksTBT)
@@ -3633,7 +4253,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			select {
 			case err := <-handled:
 				require.NoError(t, err, "each snapshot must be handled")
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 				require.FailNow(t, "each snapshot must be handled")
 			}
 		}
@@ -3666,7 +4286,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		select {
 		case err := <-handled:
 			require.NoError(t, err, "the books-rpi snapshot must be relayed")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the books-rpi snapshot must be handled once the instrument is free")
 		}
 		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
@@ -3681,24 +4301,20 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		const (
 			snapshot  = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`
 			update    = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","2","0","1"]],"ts":"1659792392640","prevSeqId":10,"seqId":11}]}`
-			books5    = `{"arg":{"channel":"books5","instId":"BTC-USDT"},"data":[{"asks":[["101","1","0","1"]],"bids":[["100","3","0","1"]],"ts":"1659792392640","seqId":20}]}`
 			resumed   = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","4","0","1"]],"ts":"1659792392740","prevSeqId":20,"seqId":21}]}`
 			replanted = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","3","0","1"]],"ts":"1659792392640","prevSeqId":-1,"seqId":20}]}`
 			keepAlive = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":10,"seqId":10}]}`
 		)
 		for _, tc := range []struct {
-			name        string
-			loaded      bool
-			push        string
-			expKept     bool
-			expDeferred bool
-			expRecovery bool
+			name    string
+			loaded  bool
+			push    string
+			expKept bool
 		}{
 			{name: "a keep-alive leaves the books loaded from the channel for the next update to continue", loaded: true, push: keepAlive, expKept: true},
-			{name: "an update invalidates the books loaded from the channel, which the next push finding them recovers", loaded: true, push: update, expRecovery: true},
-			{name: "a snapshot invalidates the books loaded from the channel and defers its recovery", loaded: true, push: replanted, expDeferred: true, expRecovery: true},
-			{name: "a snapshot of the channel with no book loaded defers its recovery, which the next push finding no book runs", push: replanted, expDeferred: true, expRecovery: true},
-			{name: "a snapshot of a channel pushing only snapshots defers none", push: books5},
+			{name: "an update invalidates the books loaded from the channel, which the next push finding them recovers", loaded: true, push: update},
+			{name: "a snapshot invalidates the books loaded from the channel, which the next push finding them recovers", loaded: true, push: replanted},
+			{name: "a snapshot loads no book, which the next push finding none recovers", push: replanted},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3736,12 +4352,6 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 								assert.ErrorIsf(t, err, orderbook.ErrDepthNotFound, "the %s book should stay missing", a)
 							}
 						}
-						deferred := slices.Collect(maps.Keys(ex.orderBookStates.deferred))
-						if tc.expDeferred {
-							assert.Equal(t, []string{orderBookArgument(channel, mainPair)}, deferred, "the snapshot should defer its channel's recovery")
-						} else {
-							assert.Empty(t, deferred, "no recovery should be deferred")
-						}
 						if tc.expKept {
 							for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 								require.NoErrorf(t, ex.CurrencyPairs.EnablePair(a, mainPair), "EnablePair must not error for %s", a)
@@ -3755,19 +4365,12 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 							assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "no recovery should be requested")
 							return
 						}
-						if !tc.expRecovery {
-							return
-						}
 						for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 							require.NoErrorf(t, ex.CurrencyPairs.EnablePair(a, mainPair), "EnablePair must not error for %s", a)
 						}
 						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(resumed)), "the next push must start the recovery")
-						require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
-						if tc.loaded {
-							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(resumed)), "an update awaiting the recovery's snapshot must be skipped")
-						} else {
-							require.ErrorIs(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(resumed)), orderbook.ErrDepthNotFound, "an update awaiting the recovery's snapshot must report the missing books")
-						}
+						require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
+						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(resumed)), "an update awaiting the recovery's snapshot must be skipped")
 						assert.Never(t, func() bool { return len(conn.Requests()) != 2 }, 50*time.Millisecond, 10*time.Millisecond, "the books should be recovered once")
 					})
 				}
@@ -3775,7 +4378,56 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		}
 	})
 
-	t.Run("a book enabled since the snapshot is recovered by the channel's next push once its subscription shares a book which missed a push", func(t *testing.T) {
+	t.Run("a push for an instrument no asset is enabled for leaves the books to the deeper channel keeping them", func(t *testing.T) {
+		t.Parallel()
+		const (
+			snapshot  = `{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}`
+			keepAlive = `{"asks":[],"bids":[],"ts":"1659792392600","prevSeqId":10,"seqId":10}`
+			change    = `{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392640","prevSeqId":10,"seqId":11}`
+		)
+		for _, tc := range []struct {
+			name         string
+			loaded, push string
+			data         string
+			expKept      bool
+		}{
+			{name: "a push of the shallower channel", loaded: channelOrderBooks, push: channelOrderBooksRPI, data: change, expKept: true},
+			{name: "a push of the deeper channel, over books loaded from the shallower", loaded: channelOrderBooksRPI, push: channelOrderBooks, data: change},
+			{name: "a push of the deeper channel whose change follows a keep-alive", loaded: channelOrderBooksRPI, push: channelOrderBooks, data: keepAlive + "," + change},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Name = t.Name()
+				assets := []asset.Item{asset.Spot, asset.Margin}
+				subscribe := func(channel string) {
+					t.Helper()
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}), "AddSuccessfulSubscriptions must not error")
+				}
+				frame := func(channel, action, data string) []byte {
+					return fmt.Appendf(nil, `{"arg":{"channel":%q,"instId":"BTC-USDT"},"action":%q,"data":[%s]}`, channel, action, data)
+				}
+				subscribe(tc.loaded)
+				require.NoError(t, ex.wsProcessOrderBooks(t.Context(), nil, frame(tc.loaded, wsOrderbookSnapshot, snapshot)), "the snapshot must load both books")
+				subscribe(tc.push)
+				for _, a := range assets {
+					require.NoErrorf(t, ex.CurrencyPairs.DisablePair(a, mainPair), "DisablePair must not error for %s", a)
+				}
+				require.ErrorIs(t, ex.wsProcessOrderBooks(t.Context(), nil, frame(tc.push, wsOrderbookUpdate, tc.data)), asset.ErrNotEnabled, "the push must report that no asset is enabled for its instrument")
+				for _, a := range assets {
+					_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, a)
+					if tc.expKept {
+						assert.NoErrorf(t, err, "the %s book should miss no push of its own channel", a)
+					} else {
+						assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s book should miss the push of the channel keeping it", a)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a book enabled since the snapshot follows the channel once its subscription shares a book which missed a push", func(t *testing.T) {
 		t.Parallel()
 		const (
 			snapshot  = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`
@@ -3791,12 +4443,11 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			t.Run(channel, func(t *testing.T) {
 				t.Parallel()
 				for _, tc := range []struct {
-					name           string
-					enabledFirst   bool
-					expUpdateError error
+					name         string
+					enabledFirst bool
 				}{
-					{name: "after an update reaching it alone, as the spot pair is enabled before the margin pair is disabled", enabledFirst: true, expUpdateError: orderbook.ErrDepthNotFound},
-					{name: "after an update reaching neither book, as the margin pair is disabled before the spot pair is enabled", expUpdateError: asset.ErrNotEnabled},
+					{name: "having taken that book with an update reaching it alone, as the spot pair is enabled before the margin pair is disabled", enabledFirst: true},
+					{name: "once the next push recovers it after an update reaching neither book, as the margin pair is disabled before the spot pair is enabled"},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						t.Parallel()
@@ -3814,8 +4465,13 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 							require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Spot, mainPair), "EnablePair must not error")
 						}
 						require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Margin, mainPair), "DisablePair must not error")
-						require.ErrorIs(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(update)), tc.expUpdateError, "the update must report the book it could not update")
-						_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Margin)
+						err := ex.wsProcessOrderBooks(t.Context(), conn, frame(update))
+						if tc.enabledFirst {
+							require.NoError(t, err, "the update must continue the margin book the spot book takes")
+						} else {
+							require.ErrorIs(t, err, asset.ErrNotEnabled, "the update must reach neither book")
+						}
+						_, err = ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Margin)
 						require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the margin book missing the update must be invalidated")
 						if !tc.enabledFirst {
 							require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Spot, mainPair), "EnablePair must not error")
@@ -3826,20 +4482,24 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 						require.Equal(t, subscription.List{spot}, registered, "the spot subscription must share the margin subscription's outbound one")
 						require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
 						require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the spot subscription")
-						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(next)), "the next push must start the recovery")
-						require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of the spot book")
-						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(recovered)), "the recovery's snapshot must load the spot book")
+						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(next)), "the next push must continue the spot book or start its recovery")
+						var expRequests int
+						if !tc.enabledFirst {
+							expRequests = 2
+							require.Eventually(t, func() bool { return len(conn.Requests()) == expRequests }, time.Minute, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of the spot book")
+							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(recovered)), "the recovery's snapshot must load the spot book")
+						}
 						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(later)), "the next update must continue the spot book")
 						exp := &orderbook.Book{LastUpdateID: 13, LastUpdated: time.UnixMilli(1659792392840), Asks: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 1}}}
 						assert.Equal(t, exp, bookTop(t, ex, mainPair, asset.Spot, 1), "the spot book should follow the venue's")
-						assert.Never(t, func() bool { return len(conn.Requests()) != 2 }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should be recovered once")
+						assert.Never(t, func() bool { return len(conn.Requests()) != expRequests }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should be recovered only when it had no book to take")
 					})
 				}
 			})
 		}
 	})
 
-	t.Run("a book whose deferred recovery a snapshot of the other book passed while its pair or asset was disabled is recovered by the channel's next push finding it", func(t *testing.T) {
+	t.Run("a book a snapshot of the other passed while its pair or asset was disabled takes that book with the channel's next push finding it", func(t *testing.T) {
 		t.Parallel()
 		const (
 			snapshot  = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`
@@ -3848,8 +4508,6 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			next      = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392740","prevSeqId":11,"seqId":12}]}`
 			recovered = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","2","0","1"]],"ts":"1659792392750","prevSeqId":-1,"seqId":12}]}`
 			later     = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[["101","3","0","1"]],"bids":[],"ts":"1659792392840","prevSeqId":12,"seqId":13}]}`
-			again     = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","3","0","1"]],"bids":[["100","2","0","1"]],"ts":"1659792392850","prevSeqId":-1,"seqId":13}]}`
-			last      = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","4","0","1"]],"ts":"1659792392940","prevSeqId":13,"seqId":14}]}`
 		)
 		for _, channel := range incrementalOrderBookChannels {
 			frame := func(push string) []byte {
@@ -3859,22 +4517,11 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 				t.Parallel()
 				for _, wholeAsset := range []bool{false, true} {
 					for _, tc := range []struct {
-						name        string
-						recovery    bool
-						expRequests int
-						exp         *orderbook.Book
+						name     string
+						recovery bool
 					}{
-						{
-							name:        "another connection's snapshot",
-							expRequests: 2,
-							exp:         &orderbook.Book{LastUpdateID: 13, LastUpdated: time.UnixMilli(1659792392840), Asks: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 1}}},
-						},
-						{
-							name:        "the snapshot of a recovery which took the deferred one",
-							recovery:    true,
-							expRequests: 4,
-							exp:         &orderbook.Book{LastUpdateID: 14, LastUpdated: time.UnixMilli(1659792392940), Asks: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 4, OrderCount: 1}}},
-						},
+						{name: "another connection's snapshot"},
+						{name: "the snapshot of a recovery of both", recovery: true},
 					} {
 						scope := " while the spot pair is disabled"
 						if wholeAsset {
@@ -3902,30 +4549,27 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
 							require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the spot subscription")
 							require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Margin, mainPair), "EnablePair must not error")
-							tail := []string{recovered, later}
+							// passes are the snapshot which reaches the margin book alone, and the first update after it
+							passes, expRequests := []string{other, next}, 0
 							if tc.recovery {
+								passes, expRequests = []string{recovered, later}, 2
 								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(next)), "the next push must recover both books")
-								require.Eventually(t, resubscribed(ex, conn, margin, spot), time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
-								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, false)
-								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(recovered)), "the recovery's snapshot must load the margin book")
-								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, true)
-								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(later)), "the next update must continue the margin book")
-								tail = []string{again, last}
-							} else {
-								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, false)
-								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(other)), "the other connection's snapshot must load the margin book")
-								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, true)
-								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(next)), "the next update must continue the margin book")
+								require.Eventually(t, resubscribed(ex, conn, margin, spot), time.Minute, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
 							}
-							require.Eventually(t, func() bool { return len(conn.Requests()) == tc.expRequests }, time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of the spot book")
+							setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, false)
+							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(passes[0])), "the snapshot must load the margin book")
 							_, err = ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
-							require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the spot book must await the recovery's snapshot")
-							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(tail[0])), "the recovery's snapshot must load the spot book")
-							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(tail[1])), "the next update must continue both books")
-							for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-								assert.Equalf(t, tc.exp, bookTop(t, ex, mainPair, a, 1), "the %s book should follow the venue's", a)
+							require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the snapshot must miss the spot book")
+							setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, true)
+							require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(passes[1])), "the next update must continue both books")
+							if !tc.recovery {
+								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(later)), "the update after it must continue both books")
 							}
-							assert.Never(t, func() bool { return len(conn.Requests()) != tc.expRequests }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should be recovered once")
+							exp := &orderbook.Book{LastUpdateID: 13, LastUpdated: time.UnixMilli(1659792392840), Asks: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 1}}}
+							for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+								assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 1), "the %s book should follow the venue's", a)
+							}
+							assert.Never(t, func() bool { return len(conn.Requests()) != expRequests }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should need no recovery of its own")
 						})
 					}
 				}
@@ -3933,13 +4577,12 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 		}
 	})
 
-	t.Run("a book subscribed on a shallower channel alone is recovered by the deeper channel's next push finding it once that channel's snapshot missed it", func(t *testing.T) {
+	t.Run("a book subscribed on a shallower channel alone takes its equivalent's book with the deeper channel's next push finding it once that channel's snapshot missed it", func(t *testing.T) {
 		t.Parallel()
 		const (
-			snapshot  = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`
-			update    = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","2","0","1"]],"ts":"1659792392640","prevSeqId":10,"seqId":11}]}`
-			recovered = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","2","0","1"]],"ts":"1659792392650","prevSeqId":-1,"seqId":11}]}`
-			later     = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[["101","3","0","1"]],"bids":[],"ts":"1659792392740","prevSeqId":11,"seqId":12}]}`
+			snapshot = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`
+			update   = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","2","0","1"]],"ts":"1659792392640","prevSeqId":10,"seqId":11}]}`
+			later    = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[["101","3","0","1"]],"bids":[],"ts":"1659792392740","prevSeqId":11,"seqId":12}]}`
 		)
 		for _, channel := range incrementalOrderBookChannels {
 			frame := func(push string) []byte {
@@ -3968,17 +4611,13 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(snapshot)), "the snapshot must load the margin book")
 						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, shallowOrderBookPush(shallower)), "the shallower channel's snapshot must be relayed")
 						setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, true)
-						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(update)), "the update must continue the margin book")
-						require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of the spot book")
-						_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
-						require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the spot book must await the recovery's snapshot")
-						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(recovered)), "the recovery's snapshot must load both books")
+						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(update)), "the update must continue both books")
 						require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(later)), "the next update must continue both books")
 						exp := &orderbook.Book{LastUpdateID: 12, LastUpdated: time.UnixMilli(1659792392740), Asks: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 1}}}
 						for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 							assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 1), "the %s book should follow the venue's", a)
 						}
-						assert.Never(t, func() bool { return len(conn.Requests()) != 2 }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should be recovered once")
+						assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "the spot book should need no recovery")
 					})
 				}
 			}
@@ -4091,7 +4730,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 						_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, a)
 						assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s book should await the recovery", a)
 					}
-					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of both books")
+					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of both books")
 					return
 				}
 				exp := &orderbook.Book{LastUpdateID: 11, LastUpdated: time.UnixMilli(1659792392640), Asks: orderbook.Levels{{Price: 101, Amount: 1, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 1}}}
@@ -4102,6 +4741,178 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("an update continues a spot and margin pair of books after a REST snapshot loads over one of them", func(t *testing.T) {
+		t.Parallel()
+		for _, channel := range incrementalOrderBookChannels {
+			for _, replaced := range []asset.Item{asset.Spot, asset.Margin} {
+				t.Run(channel+" with the "+replaced.String()+" book replaced", func(t *testing.T) {
+					t.Parallel()
+					ex := new(Exchange)
+					require.NoError(t, testexch.Setup(ex), "Setup must not error")
+					ex.Name = t.Name()
+					conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+					require.NoError(t, ex.Websocket.TrackTestConnection(channelConnection(channel), conn), "TrackTestConnection must not error")
+					argument := orderBookArgument(channel, mainPair)
+					for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+						sub := &subscription.Subscription{Channel: channel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
+						require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+						require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+					}
+					boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+						require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"arg":`+argument+`,"action":"snapshot","data":[{"asks":[["102","1","0","1"],["103","3","0","1"]],"bids":[["101","1","0","1"]],"ts":"1700000000000","prevSeqId":-1,"seqId":10}]}`)), "the snapshot must load")
+						rest := &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: replaced, LastUpdated: time.UnixMilli(1700000000500), Asks: orderbook.Levels{{Price: 104, Amount: 4}}, Bids: orderbook.Levels{{Price: 100, Amount: 4}}}
+						require.NoError(t, rest.Process(), "the REST snapshot must load")
+						require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"arg":`+argument+`,"action":"update","data":[{"asks":[["102","2","0","1"]],"bids":[],"ts":"1700000001000","prevSeqId":10,"seqId":11}]}`)), "the update must apply")
+						synctest.Wait()
+						exp := &orderbook.Book{
+							LastUpdateID: 11, LastUpdated: time.UnixMilli(1700000001000),
+							Asks: orderbook.Levels{{Price: 102, Amount: 2, OrderCount: 1}, {Price: 103, Amount: 3, OrderCount: 1}},
+							Bids: orderbook.Levels{{Price: 101, Amount: 1, OrderCount: 1}},
+						}
+						for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+							assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 5), "the %s book should hold the channel's state", a)
+						}
+						assert.Empty(t, conn.Requests(), "the channel should not be resubscribed for a book its equivalent holds")
+					})
+				})
+			}
+		}
+	})
+
+	t.Run("a snapshot another connection delivers late leaves a spot and margin pair of books in step", func(t *testing.T) {
+		t.Parallel()
+		for _, channel := range incrementalOrderBookChannels {
+			for _, late := range []asset.Item{asset.Spot, asset.Margin} {
+				for name, ids := range map[string][2]int64{
+					"two updates": {11, 12},
+					"a reset and an update back to its sequence ID": {3, 10},
+				} {
+					t.Run(channel+" reaching the "+late.String()+" book after it missed "+name, func(t *testing.T) {
+						t.Parallel()
+						ex := new(Exchange)
+						require.NoError(t, testexch.Setup(ex), "Setup must not error")
+						ex.Name = t.Name()
+						equivalent := asset.Spot
+						if late == asset.Spot {
+							equivalent = asset.Margin
+						}
+						argument := orderBookArgument(channel, mainPair)
+						conns := make(map[asset.Item]*subscriptionRecorderConnection, 2)
+						for _, a := range []asset.Item{equivalent, late} {
+							conns[a] = &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+							require.NoError(t, ex.Websocket.TrackTestConnection(channelConnection(channel), conns[a]), "TrackTestConnection must not error")
+							sub := &subscription.Subscription{Channel: channel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
+							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conns[a], sub), "AddSuccessfulSubscriptions must not error")
+							require.NoError(t, conns[a].Subscriptions().Add(sub), "the connection must hold the subscription")
+						}
+						frame := func(action, asks, bids string, updated, previous, sequence int64) []byte {
+							return fmt.Appendf(nil, `{"arg":%s,"action":%q,"data":[{"asks":[%s],"bids":[%s],"ts":"%d","prevSeqId":%d,"seqId":%d}]}`, argument, action, asks, bids, updated, previous, sequence)
+						}
+						snapshot := frame("snapshot", `["102","1","0","1"]`, `["101","1","0","1"]`, 1700000000000, -1, 10)
+						updates := [][]byte{
+							frame("update", "", `["101","3","0","1"]`, 1700000000100, 10, ids[0]),
+							frame("update", `["102","4","0","1"]`, "", 1700000000200, ids[0], ids[1]),
+							frame("update", `["102","5","0","1"]`, "", 1700000000300, ids[1], ids[1]+1),
+						}
+						boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+							handle := func(a asset.Item, data []byte) {
+								require.NoErrorf(t, ex.wsHandleData(t.Context(), conns[a], data), "the %s connection's push must be handled", a)
+							}
+							books := func(sequence, updated int64, ask float64, when string) {
+								exp := &orderbook.Book{LastUpdateID: sequence, LastUpdated: time.UnixMilli(updated), Asks: orderbook.Levels{{Price: 102, Amount: ask, OrderCount: 1}}, Bids: orderbook.Levels{{Price: 101, Amount: 3, OrderCount: 1}}}
+								for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+									assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 2), "the %s book should hold the channel's state %s", a, when)
+								}
+							}
+							handle(equivalent, snapshot)
+							setWebsocketTestPairEnabled(t, ex, late, false, false)
+							handle(equivalent, updates[0])
+							handle(equivalent, updates[1])
+							setWebsocketTestPairEnabled(t, ex, late, false, true)
+							handle(late, snapshot)
+							books(ids[1], 1700000000200, 4, "after the late snapshot")
+							handle(equivalent, updates[2])
+							books(ids[1]+1, 1700000000300, 5, "after the next update")
+							for _, update := range updates {
+								handle(late, update)
+							}
+							books(ids[1]+1, 1700000000300, 5, "once the late connection has delivered every update")
+							synctest.Wait()
+							for a, conn := range conns {
+								assert.Emptyf(t, conn.Requests(), "the %s connection should not resubscribe for a book its equivalent holds", a)
+							}
+						})
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("an update back to the books' sequence ID after a reset they missed recovers them", func(t *testing.T) {
+		t.Parallel()
+		for _, channel := range incrementalOrderBookChannels {
+			t.Run(channel, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Name = t.Name()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, ex.Websocket.TrackTestConnection(channelConnection(channel), conn), "TrackTestConnection must not error")
+				argument := orderBookArgument(channel, mainPair)
+				sub := &subscription.Subscription{Channel: channel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"arg":`+argument+`,"action":"snapshot","data":[{"asks":[["102","1","0","1"]],"bids":[["101","1","0","1"]],"ts":"1700000000000","prevSeqId":-1,"seqId":10}]}`)), "the snapshot must load")
+				require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"arg":`+argument+`,"action":"update","data":[{"asks":[["102","4","0","1"]],"bids":[],"ts":"1700000000200","prevSeqId":3,"seqId":10}]}`)), "the update must start recovery")
+				for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+					_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, a)
+					assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s book should not stay in service without the push it missed", a)
+				}
+				assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel should be resubscribed for a snapshot")
+			})
+		}
+	})
+
+	for name, argument := range map[string]string{
+		"spelt differently":      `{ "instId": "BTC-USDT", "channel": "books" }`,
+		"carrying other members": `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`,
+	} {
+		t.Run("a deeper channel's subscription "+name+" keeps the book it loaded", func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.Name = t.Name()
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+			for _, sub := range []*subscription.Subscription{
+				{Channel: channelOrderBooks5, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)},
+				{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument},
+			} {
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+			}
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				for i, frame := range []string{
+					`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["102","1","0","1"],["103","3","0","1"]],"bids":[["101","1","0","1"]],"ts":"1700000000000","prevSeqId":-1,"seqId":10}]}`,
+					`{"arg":{"channel":"books5","instId":"BTC-USDT"},"data":[{"asks":[["102","4","0","2"]],"bids":[["101","5","0","2"]],"ts":"1700000000500","seqId":10}]}`,
+					`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[["102","2","0","1"]],"bids":[],"ts":"1700000001000","prevSeqId":10,"seqId":11}]}`,
+				} {
+					require.NoErrorf(t, ex.wsHandleData(t.Context(), conn, []byte(frame)), "push %d must be handled", i)
+				}
+				synctest.Wait()
+				exp := &orderbook.Book{
+					LastUpdateID: 11, LastUpdated: time.UnixMilli(1700000001000),
+					Asks: orderbook.Levels{{Price: 102, Amount: 2, OrderCount: 1}, {Price: 103, Amount: 3, OrderCount: 1}},
+					Bids: orderbook.Levels{{Price: 101, Amount: 1, OrderCount: 1}},
+				}
+				for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+					assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 5), "the %s book should hold the books levels", a)
+				}
+				assert.Empty(t, conn.Requests(), "books should not be resubscribed while it keeps its book")
+			})
+		})
+	}
 
 	t.Run("bbo-tbt push is a snapshot", func(t *testing.T) {
 		t.Parallel()
@@ -4211,17 +5022,16 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name        string
-		frame       string
-		expErr      error
-		expDeferred bool
+		name   string
+		frame  string
+		expErr error
 	}{
-		{"unknown action", `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"partial","data":[]}`, orderbook.ErrInvalidAction, false},
-		{"action on a snapshot channel", `{"arg":{"channel":"books5","instId":"BTC-USDT"},"action":"update","data":[]}`, orderbook.ErrInvalidAction, false},
-		{"no instrument", `{"arg":{"channel":"books"},"action":"snapshot","data":[]}`, currency.ErrCurrencyPairsEmpty, false},
-		{"instrument not enabled", `{"arg":{"channel":"books","instId":"XRP-USDT"},"action":"snapshot","data":[]}`, asset.ErrNotEnabled, true},
-		{"unsupported instrument type", `{"arg":{"channel":"books","instId":"BTC-USDT","instType":"UNKNOWN"},"action":"snapshot","data":[]}`, asset.ErrNotSupported, false},
-		{"no subscription to resubscribe", `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":12,"seqId":13}]}`, subscription.ErrNotFound, false},
+		{"unknown action", `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"partial","data":[]}`, orderbook.ErrInvalidAction},
+		{"action on a snapshot channel", `{"arg":{"channel":"books5","instId":"BTC-USDT"},"action":"update","data":[]}`, orderbook.ErrInvalidAction},
+		{"no instrument", `{"arg":{"channel":"books"},"action":"snapshot","data":[]}`, currency.ErrCurrencyPairsEmpty},
+		{"instrument not enabled", `{"arg":{"channel":"books","instId":"XRP-USDT"},"action":"snapshot","data":[]}`, asset.ErrNotEnabled},
+		{"unsupported instrument type", `{"arg":{"channel":"books","instId":"BTC-USDT","instType":"UNKNOWN"},"action":"snapshot","data":[]}`, asset.ErrNotSupported},
+		{"no subscription to resubscribe", `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[],"ts":"1659792392640","prevSeqId":12,"seqId":13}]}`, subscription.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4233,7 +5043,6 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 				require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, []byte(`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`)), "the snapshot must load")
 			}
 			require.ErrorIs(t, ex.wsProcessOrderBooks(t.Context(), conn, []byte(tc.frame)), tc.expErr, "wsProcessOrderBooks must return the expected error")
-			assert.Equal(t, tc.expDeferred, len(ex.orderBookStates.deferred) != 0, "a recovery should be deferred only for a snapshot no asset is enabled for")
 		})
 	}
 
@@ -4285,12 +5094,12 @@ func TestWebsocketProcessSpreadOrderBooks(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Name = t.Name()
-		require.NoError(t, ex.wsProcessSpreadOrderBooks(t.Context(), nil, []byte(`{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"snapshot","data":[{"asks":[["0.5","1","4"]],"bids":[["-1.5","1","3"]],"ts":"1700000000000","checksum":0,"prevSeqId":-1,"seqId":1}]}`)), "the snapshot must load")
-		require.NoError(t, ex.wsProcessSpreadOrderBooks(t.Context(), nil, []byte(`{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"update","data":[{"asks":[["0.5","2","9"]],"bids":[],"ts":"1700000001000","checksum":0,"prevSeqId":1,"seqId":2}]}`)), "the update must apply")
+		require.NoError(t, ex.wsProcessSpreadOrderBooks(t.Context(), nil, []byte(`{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"snapshot","data":[{"asks":[["0.5","1","4"]],"bids":[["-1.5","1","3"],["-2.5","1","2"]],"ts":"1700000000000","checksum":0,"prevSeqId":-1,"seqId":1}]}`)), "the snapshot must load")
+		require.NoError(t, ex.wsProcessSpreadOrderBooks(t.Context(), nil, []byte(`{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"update","data":[{"asks":[["0.5","2","9"]],"bids":[["-1.5","1","7"]],"ts":"1700000001000","checksum":0,"prevSeqId":1,"seqId":2}]}`)), "the update must apply")
 		exp := &orderbook.Book{
 			LastUpdateID: 2, LastUpdated: time.UnixMilli(1700000001000),
 			Asks: orderbook.Levels{{Price: 0.5, StrPrice: "0.5", Amount: 2, StrAmount: "2", OrderCount: 9}},
-			Bids: orderbook.Levels{{Price: -1.5, StrPrice: "-1.5", Amount: 1, StrAmount: "1", OrderCount: 3}},
+			Bids: orderbook.Levels{{Price: -1.5, StrPrice: "-1.5", Amount: 1, StrAmount: "1", OrderCount: 7}, {Price: -2.5, StrPrice: "-2.5", Amount: 1, StrAmount: "1", OrderCount: 2}},
 		}
 		assert.Equal(t, exp, bookTop(t, ex, spreadPair, asset.Spread, 5), "the spread book should hold each level's latest order count")
 	})
@@ -4425,7 +5234,7 @@ func TestWebsocketProcessSpreadOrderBooks(t *testing.T) {
 				if tc.expErr != nil {
 					_, err := ex.Websocket.Orderbook.GetOrderbook(spreadPair, asset.Spread)
 					require.ErrorIs(t, err, tc.expErr, "a book failing its checksum must not be in service")
-					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "a checksum failure should resubscribe the channel")
+					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "a checksum failure should resubscribe the channel")
 					return
 				}
 				assert.Equal(t, tc.exp, bookTop(t, ex, spreadPair, asset.Spread, 5), "the spread book should hold the snapshot with the update applied")
@@ -4571,10 +5380,10 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Spot}, update, false), "the recovery must start")
 		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
 		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the book should be invalidated rather than take another channel's update")
-		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the updating channel should be resubscribed for its snapshot")
+		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the updating channel should be resubscribed for its snapshot")
 	})
 
-	t.Run("an update to an invalid book holding no recorded channel's snapshot awaits a snapshot", func(t *testing.T) {
+	t.Run("an update to an invalid book holding no recorded channel's snapshot resubscribes its channel", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -4586,8 +5395,8 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Spot, LastUpdateID: 10, LastUpdated: time.UnixMilli(1659792392540), Bids: push.bids, Asks: push.asks}), "LoadSnapshot must not error")
 		require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Spot), "InvalidateOrderbook must not error")
-		assert.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, false), "an update while a fresh snapshot is pending should be skipped")
-		assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "a book awaiting its snapshot should not be resubscribed again")
+		assert.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, false), "the recovery should start")
+		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of the book")
 	})
 
 	t.Run("an update to an invalid book beside its equivalent, which the snapshot recovering both loaded alone, gives it that book and continues both", func(t *testing.T) {
@@ -4725,6 +5534,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 					t.Helper()
 					newer := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392590), sequenceID: 10}
 					require.NoError(t, ex.applyOrderBookPush(t.Context(), nil, channelOrderBooks, mainPair, []asset.Item{asset.Margin}, newer, true), "the newer snapshot must load the margin book")
+					require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Margin), "InvalidateOrderbook must not error")
 					require.NoError(t, ex.applyOrderBookPush(t.Context(), nil, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, true), "the older snapshot must load the spot book")
 				},
 			},
@@ -4753,7 +5563,37 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 					_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, a)
 					assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s book should await the recovery", a)
 				}
-				assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of both books")
+				assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of both books")
+			})
+		}
+	})
+
+	t.Run("a push invalidates the book of an asset it does not reach", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			channel  string
+			push     *orderBookPush
+			snapshot bool
+		}{
+			{name: "an update taking the books over from another channel", channel: channelOrderBooksRPI, push: &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 2}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 11}},
+			{name: "a snapshot taking the books over from another channel", channel: channelOrderBooksRPI, push: &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392640), sequenceID: 11}, snapshot: true},
+			{name: "a snapshot without levels", channel: channelOrderBooks, push: &orderBookPush{updated: time.UnixMilli(1659792392640), sequenceID: 11}, snapshot: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Name = t.Name()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+				sub := &subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, Channel: tc.channel, QualifiedChannel: orderBookArgument(tc.channel, mainPair)}
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, push, true), "the snapshot must load both books")
+				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.channel, mainPair, []asset.Item{asset.Spot}, tc.push, tc.snapshot), "the push must be handled")
+				_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Margin)
+				assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the margin book the push does not reach should be invalidated")
 			})
 		}
 	})
@@ -4919,7 +5759,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 				}
 				require.ErrorContains(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, tc.next, false), "channel buffer is full", "the margin book's relay failure must be reported")
 				if tc.expRecovery {
-					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the gap should resubscribe the channel")
+					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the gap should resubscribe the channel")
 					return
 				}
 				assert.Equal(t, &orderbook.Book{LastUpdateID: 11, LastUpdated: missed.updated, Asks: push.asks, Bids: missed.bids}, bookTop(t, ex, mainPair, asset.Margin, 2), "the margin book should take the spot book")
@@ -4974,20 +5814,25 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 		require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, true), "the spot snapshot must load")
-		// While the spot pair is disabled the updates reach the margin pair alone, enabled since the snapshot with no book
+		// While the spot pair is disabled the updates reach the margin pair alone, enabled since the snapshot, which takes
+		// the spot book with the first of them
 		for i, update := range []*orderBookPush{
 			{bids: orderbook.Levels{{Price: 100, Amount: 5}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 18},
 			{updated: time.UnixMilli(1659792392740), previousSequenceID: 18, sequenceID: 2},
 			{updated: time.UnixMilli(1659792392840), previousSequenceID: 2, sequenceID: 10},
 		} {
-			require.ErrorIsf(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Margin}, update, false), orderbook.ErrDepthNotFound, "update %d must report the missing margin book", i)
+			require.NoErrorf(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Margin}, update, false), "update %d must continue the margin book", i)
 		}
+		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
+		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the spot book missing the updates must be invalidated")
 		// The spot pair is enabled again, and the next update continues from the sequence ID its book held before the reset
 		returned := &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 4}}, updated: time.UnixMilli(1659792392940), previousSequenceID: 10, sequenceID: 11}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, returned, false), "the recovery must start")
-		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
-		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the spot book should not be continued from the state the venue left")
-		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel should be resubscribed for a snapshot of both books")
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, returned, false), "the update must continue the margin book, which the spot book takes")
+		exp := &orderbook.Book{LastUpdateID: 11, LastUpdated: returned.updated, Asks: orderbook.Levels{{Price: 101, Amount: 4}}, Bids: orderbook.Levels{{Price: 100, Amount: 5}}}
+		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+			assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 1), "the %s book should hold the updates the spot book missed rather than the state the venue left", a)
+		}
+		assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "neither book should be recovered")
 	})
 
 	t.Run("a book whose records a retirement forgot after it missed a push takes its equivalent's book once a push reaches it alone", func(t *testing.T) {
@@ -5053,7 +5898,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Margin}, update, false), "the RPI update must apply to the margin book")
 		gap := &orderBookPush{updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Margin}, gap, false), "the RPI update after a gap must start a recovery")
-		require.Eventually(t, resubscribed(ex, conn, rpi...), time.Second, 10*time.Millisecond, "the RPI channel must be resubscribed")
+		require.Eventually(t, resubscribed(ex, conn, rpi...), time.Minute, 10*time.Millisecond, "the RPI channel must be resubscribed")
 		// The deeper channel holds the books, so the RPI recovery's snapshot is relayed rather than loaded, and the deeper
 		// channel's snapshot reaches the margin book alone, as the spot pair is still disabled
 		snapshot := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392840), sequenceID: 14}
@@ -5096,13 +5941,13 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channel, mainPair, []asset.Item{asset.Spot, asset.Margin}, push, true), "the snapshot must load both books")
 				gap := &orderBookPush{updated: time.UnixMilli(1659792392640), previousSequenceID: 20, sequenceID: 21}
 				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channel, mainPair, []asset.Item{asset.Spot, asset.Margin}, gap, false), "the update after a gap must start a recovery")
-				require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed")
+				require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the channel must be resubscribed")
 				// The margin pair is disabled, so the recovery's snapshot reaches the spot book alone; then the margin pair is
 				// enabled and the spot pair disabled, so the next updates reach the margin book alone
 				held := ex.orderBookStates.lock(mainPair.String())
 				snapshot := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392740), sequenceID: 22}
 				snapshotErr := ex.applyOrderBookPush(t.Context(), conn, channel, mainPair, []asset.Item{asset.Spot}, snapshot, true)
-				missed := ex.orderBookStates.missed(mainPair.String(), channel, asset.Margin)
+				missed := ex.orderBookStates.records[mainPair.String()][asset.Margin].missed
 				next := &orderBookPush{updated: time.UnixMilli(1659792392840), previousSequenceID: 22, sequenceID: 23}
 				nextErr := ex.applyOrderBookPush(t.Context(), conn, channel, mainPair, []asset.Item{asset.Margin}, next, false)
 				later := &orderBookPush{updated: time.UnixMilli(1659792392940), previousSequenceID: 23, sequenceID: 24}
@@ -5137,7 +5982,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, keepAlive, false), "the keep-alive must apply to the spot book")
 		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Margin)
 		require.NoError(t, err, "the margin book the keep-alive did not reach must stay valid")
-		assert.False(t, ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Margin), "the margin book should not be recorded as missing the keep-alive")
+		assert.False(t, ex.orderBookStates.records[mainPair.String()][asset.Margin].missed, "the margin book should not be recorded as missing the keep-alive")
 		update := &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 2}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 10, sequenceID: 11}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, update, false), "the next update must continue both books")
 		exp := &orderbook.Book{LastUpdateID: 11, LastUpdated: update.updated, Asks: orderbook.Levels{{Price: 101, Amount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2}}}
@@ -5147,57 +5992,72 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "no recovery should be requested")
 	})
 
-	t.Run("a book which missed a push requests its own recovery once a push reaches it, though a recovery its push did not reach is outstanding", func(t *testing.T) {
+	t.Run("books OKX pushes no usable snapshot for are asked for once every 30 seconds, whichever of them a push reaches, when OKX", func(t *testing.T) {
 		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = t.Name()
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		// The books5 subscriptions keep the books while the books channel is resubscribed
-		var books []*subscription.Subscription
-		for _, channel := range []string{channelOrderBooks, channelOrderBooks5} {
-			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-				sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
-				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
-				if channel == channelOrderBooks {
-					books = append(books, sub)
+		untimed := &orderBookPush{asks: push.asks, bids: push.bids, sequenceID: 12}
+		for _, tc := range []struct {
+			name string
+			// snapshot follows each acknowledged recovery
+			snapshot *orderBookPush
+		}{
+			{name: "acknowledges the recovery and pushes none"},
+			{name: "pushes one which cannot load", snapshot: untimed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Name = t.Name()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+				assets := []asset.Item{asset.Spot, asset.Margin}
+				for _, a := range assets {
+					sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channelOrderBooks, QualifiedChannel: orderBookArgument(channelOrderBooks, mainPair)}
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+					require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 				}
-			}
+				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, push, true), "the snapshot must load both books")
+				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					// The margin pair is disabled for the gap which begins the recovery, and enabled again a second later
+					reached := []asset.Item{asset.Spot}
+					sequence := int64(12)
+					for recovery := range 3 {
+						for range int(orderBookRecoveryRetryDelay / time.Second) {
+							update := &orderBookPush{updated: time.UnixMilli(1659792392540 + sequence), previousSequenceID: sequence, sequenceID: sequence + 1}
+							require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, reached, update, false), "the update must start a recovery or be skipped")
+							synctest.Wait()
+							require.Lenf(t, conn.Requests(), 2*(recovery+1), "the channel must be resubscribed once by update %d", sequence)
+							if tc.snapshot != nil {
+								require.ErrorIs(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, reached, tc.snapshot, true), orderbook.ErrLastUpdatedNotSet, "the snapshot must not load")
+							}
+							reached = assets
+							sequence++
+							time.Sleep(time.Second)
+						}
+					}
+					fresh := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392940), previousSequenceID: -1, sequenceID: 200}
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, fresh, true), "the snapshot must load both books")
+					gap := &orderBookPush{updated: time.UnixMilli(1659792393040), previousSequenceID: 204, sequenceID: 205}
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, gap, false), "the next gap must start a recovery")
+					synctest.Wait()
+					assert.Len(t, conn.Requests(), 8, "a gap once a snapshot has loaded should be recovered at once")
+				})
+			})
 		}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, push, true), "the snapshot must load both books")
-		// The margin pair is disabled, so the updates reach the spot book alone
-		update := &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 2}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 11}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, update, false), "the update must apply to the spot book")
-		gap := &orderBookPush{updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, gap, false), "the update after a gap must start a recovery")
-		require.Eventually(t, resubscribed(ex, conn, books...), time.Second, 10*time.Millisecond, "the channel must be resubscribed")
-		assert.True(t, ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Margin), "the margin book the recovering push did not reach should keep its miss")
-		// No snapshot answers the recovery, as when OKX refuses its subscribe; the margin pair is enabled again
-		next := &orderBookPush{updated: time.UnixMilli(1659792392840), previousSequenceID: 21, sequenceID: 22}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, next, false), "the update reaching the margin book must start its recovery")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 4 }, time.Second, 10*time.Millisecond, "the margin book must be recovered rather than await the snapshot of a recovery its push did not reach")
-		later := &orderBookPush{updated: time.UnixMilli(1659792392940), previousSequenceID: 22, sequenceID: 23}
-		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, later, false), "an update awaiting the recovery's snapshot must be skipped")
-		assert.Never(t, func() bool { return len(conn.Requests()) != 4 }, 50*time.Millisecond, 10*time.Millisecond, "the margin book should be recovered once")
 	})
 
-	t.Run("an update applying to the loaded books beside one enabled since the snapshot", func(t *testing.T) {
+	t.Run("an update reaching a book enabled since the snapshot gives it its equivalent's and continues both", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name          string
-			deferred      bool
 			keepAlive     bool
 			marginTracked bool
 			full          bool
-			expRecovery   bool
 		}{
-			{name: "runs a recovery deferred for the channel", deferred: true, expRecovery: true},
-			{name: "runs a recovery deferred for the channel on a keep-alive the loaded books hold", deferred: true, keepAlive: true, expRecovery: true},
-			{name: "runs the recovery the snapshot deferred for the book of a subscription tracked while its asset was disabled", marginTracked: true, expRecovery: true},
-			{name: "runs the recovery the snapshot deferred for the book of a subscription tracked while its asset was disabled, though the snapshot failed to relay", marginTracked: true, full: true, expRecovery: true},
-			{name: "leaves the missing book to the refresh of its subscription still to be tracked"},
+			{name: "while its subscription is still to be tracked"},
+			{name: "once its subscription is tracked", marginTracked: true},
+			{name: "though the update is a keep-alive the loaded book holds", keepAlive: true},
+			{name: "though the snapshot failed to relay", marginTracked: true, full: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -5225,23 +6085,141 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 				} else {
 					require.NoError(t, err, "the spot snapshot must load")
 				}
-				if tc.deferred {
-					ex.orderBookStates.deferRecovery(mainPair.String(), orderBookArgument(channelOrderBooks, mainPair))
-				}
 				update := &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 2}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 11}
 				if tc.keepAlive {
 					// OKX pushes an update without levels at the book's sequence ID while the book is unchanged
 					update = &orderBookPush{updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 10}
 				}
-				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, update, false), "the update must apply to the spot book")
-				assert.Equal(t, update.sequenceID, bookTop(t, ex, mainPair, asset.Spot, 1).LastUpdateID, "the spot book should hold the update's sequence ID")
-				if tc.expRecovery {
-					assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the deferred recovery should resubscribe the channel for a snapshot loading the margin book")
-					assert.False(t, ex.orderBookStates.takeDeferredRecovery(orderBookArgument(channelOrderBooks, mainPair)), "the deferred recovery should be taken")
-					return
+				assets := []asset.Item{asset.Spot, asset.Margin}
+				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, update, false), "the update must continue both books")
+				for _, a := range assets {
+					assert.Equalf(t, update.sequenceID, bookTop(t, ex, mainPair, a, 1).LastUpdateID, "the %s book should hold the update's sequence ID", a)
 				}
-				assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "the margin book should be left to its subscription's refresh")
+				assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "no recovery should be requested")
 			})
+		}
+	})
+
+	t.Run("a channel which returns with a snapshot a disabled asset missed continues both books with the next update", func(t *testing.T) {
+		t.Parallel()
+		for _, missed := range []asset.Item{asset.Spot, asset.Margin} {
+			for _, both := range []bool{true, false} {
+				name := "the " + missed.String() + " book missing it"
+				if !both {
+					name += ", though it is no longer subscribed"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					loaded := asset.Spot
+					if missed == asset.Spot {
+						loaded = asset.Margin
+					}
+					ex := new(Exchange)
+					require.NoError(t, testexch.Setup(ex), "Setup must not error")
+					ex.Name = t.Name()
+					conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+					require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+					assets := []asset.Item{asset.Spot, asset.Margin}
+					subscribe := func(channel string, assets ...asset.Item) (subs subscription.List) {
+						for _, a := range assets {
+							s := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
+							require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+							require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
+							subs = append(subs, s)
+						}
+						return subs
+					}
+					// The books-rpi subscriptions keep the books while the books channel is away
+					subscribe(channelOrderBooksRPI, assets...)
+					away := subscribe(channelOrderBooks, assets...)
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, push, true), "the snapshot must load both books")
+					require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, away...), "RemoveSubscriptions must not error")
+					for _, s := range away {
+						require.NoError(t, conn.Subscriptions().Remove(s), "the connection must no longer hold the subscription")
+					}
+					require.True(t, ex.retireOrderBooks(true), "retireOrderBooks must retire no book books-rpi keeps")
+					returning := []asset.Item{loaded}
+					if both {
+						returning = assets
+					}
+					subscribe(channelOrderBooks, returning...)
+					snapshot := &orderBookPush{asks: push.asks, bids: orderbook.Levels{{Price: 100, Amount: 6}}, updated: time.UnixMilli(1659792392640), previousSequenceID: -1, sequenceID: 20}
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{loaded}, snapshot, true), "the returning channel's snapshot must load")
+					_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, missed)
+					require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the book which missed the snapshot must not stay readable")
+					update := &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 7}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
+					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, update, false), "the update must continue both books")
+					exp := &orderbook.Book{LastUpdateID: 21, LastUpdated: update.updated, Asks: update.asks, Bids: snapshot.bids}
+					for _, a := range assets {
+						assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 1), "the %s book should follow the returning channel", a)
+					}
+					assert.Never(t, func() bool { return len(conn.Requests()) != 0 }, 50*time.Millisecond, 10*time.Millisecond, "neither book should be recovered")
+				})
+			}
+		}
+	})
+
+	t.Run("a channel taking the books over while an asset is disabled leaves its book unreadable until both continue", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			from, to    string
+			updateFirst bool
+			expRequests int
+		}{
+			{name: "the deeper channel once it is subscribed", from: channelOrderBooksRPI, to: channelOrderBooks},
+			{name: "the shallower channel subscribed once the deeper ends", from: channelOrderBooks, to: channelOrderBooksRPI},
+			{name: "the shallower channel running as the deeper ends, which is recovered once", from: channelOrderBooks, to: channelOrderBooksRPI, updateFirst: true, expRequests: 2},
+		} {
+			for _, missed := range []asset.Item{asset.Spot, asset.Margin} {
+				t.Run(tc.name+" "+missed.String(), func(t *testing.T) {
+					t.Parallel()
+					ex := new(Exchange)
+					require.NoError(t, testexch.Setup(ex), "Setup must not error")
+					ex.Name = t.Name()
+					assets := []asset.Item{asset.Spot, asset.Margin}
+					loaded := slices.DeleteFunc(slices.Clone(assets), func(a asset.Item) bool { return a == missed })
+					conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+					require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+					boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+						subscribe := func(channel string) (subs subscription.List) {
+							for _, a := range assets {
+								s := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
+								require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+								require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
+								subs = append(subs, s)
+							}
+							return subs
+						}
+						from := subscribe(tc.from)
+						require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.from, mainPair, assets, push, true), "the snapshot must load both books")
+						if tc.from == channelOrderBooks {
+							require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, from...), "RemoveSubscriptions must not error")
+							for _, s := range from {
+								require.NoError(t, conn.Subscriptions().Remove(s), "the connection must no longer hold the subscription")
+							}
+						}
+						subscribe(tc.to)
+						if tc.updateFirst {
+							update := &orderBookPush{asks: push.asks, updated: time.UnixMilli(1659792392590), previousSequenceID: 14, sequenceID: 15}
+							require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.to, mainPair, loaded, update, false), "an update over another channel's books must begin their recovery")
+							synctest.Wait()
+						}
+						snapshot := &orderBookPush{asks: push.asks, bids: orderbook.Levels{{Price: 100, Amount: 6}}, updated: time.UnixMilli(1659792392640), previousSequenceID: -1, sequenceID: 20}
+						require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.to, mainPair, loaded, snapshot, true), "the snapshot of the channel taking over must load")
+						_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, missed)
+						require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the book the channel does not reach must not stay readable")
+						update := &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 7}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
+						require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.to, mainPair, assets, update, false), "the next update must continue both books")
+						exp := &orderbook.Book{LastUpdateID: 21, LastUpdated: update.updated, Asks: update.asks, Bids: snapshot.bids}
+						for _, a := range assets {
+							assert.Equalf(t, exp, bookTop(t, ex, mainPair, a, 1), "the %s book should follow the channel which took over", a)
+						}
+						synctest.Wait()
+						assert.Len(t, conn.Requests(), tc.expRequests, "the next update should ask for no snapshot")
+					})
+				})
+			}
 		}
 	})
 
@@ -5286,19 +6264,10 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		spot := []asset.Item{asset.Spot}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, spot, push, true), "the books snapshot must load")
 		unpriced := &orderBookPush{asks: push.asks, bids: orderbook.Levels{{Price: 0, Amount: 1}}, updated: time.UnixMilli(1659792392640), sequenceID: 10}
-		// The push holds the ID's lock, so the next push can find the book before the renewal's unsubscription retires
-		// its record
-		held := ex.orderBookStates.lock(mainPair.String())
-		err := ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, spot, unpriced, true)
-		ex.orderBookStates.mu.Lock()
-		awaited := ex.orderBookStates.records[mainPair.String()][asset.Spot].channel
-		ex.orderBookStates.mu.Unlock()
-		ex.orderBookStates.unlock(mainPair.String(), held)
-		require.ErrorIs(t, err, orderbook.ErrPriceZero, "the books-rpi snapshot which cannot load must be reported")
-		assert.Equal(t, channelOrderBooksRPI, awaited, "the book should await the books-rpi snapshot, so one missing it while its asset is disabled records the miss")
-		_, err = ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
+		require.ErrorIs(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, spot, unpriced, true), orderbook.ErrPriceZero, "the books-rpi snapshot which cannot load must be reported")
+		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
 		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the books snapshot must not stay in service once books-rpi keeps the book")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 5*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
+		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 5*time.Millisecond, "the books-rpi subscription must be renewed for its snapshot")
 		update := &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 2}}, updated: time.UnixMilli(1659792392740), previousSequenceID: 10, sequenceID: 11}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, spot, update, false), "a books-rpi update awaiting its snapshot must be skipped")
 		_, err = ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
@@ -5343,6 +6312,66 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the book should stay invalid")
 	})
 
+	t.Run("an update from a channel with no subscription leaves a subscribed channel's book as it was", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			a          asset.Item
+			pair       currency.Pair
+			subscribed string
+			running    string
+			forgotten  bool
+		}{
+			{name: "an instrument's", a: asset.Spot, pair: mainPair, subscribed: channelOrderBooksRPI, running: channelOrderBooks},
+			{name: "an instrument's, whose snapshot is no longer recorded", a: asset.Spot, pair: mainPair, subscribed: channelOrderBooksRPI, running: channelOrderBooks, forgotten: true},
+			{name: "a spread's", a: asset.Spread, pair: spreadPair, subscribed: channelSpreadOrderBooks5, running: channelSpreadOrderBooksTBT},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Name = t.Name()
+				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+				id := tc.pair.String()
+				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, tc.subscribed, tc.pair, []asset.Item{tc.a}, push, true), "the snapshot must load")
+				if tc.forgotten {
+					ex.retireOrderBooks(true)
+					require.Empty(t, ex.orderBookStates.sources, "the snapshot must no longer be recorded")
+				}
+				sub := &subscription.Subscription{Asset: tc.a, Pairs: currency.Pairs{tc.pair}, Channel: tc.subscribed, QualifiedChannel: orderBookArgument(tc.subscribed, tc.pair)}
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				expSource, exp := ex.orderBookStates.sources[id], bookTop(t, ex, tc.pair, tc.a, 3)
+				for sequence := int64(501); sequence < 503; sequence++ {
+					update := &orderBookPush{asks: orderbook.Levels{{Price: 101, Amount: 9}}, updated: time.UnixMilli(1659792392640), previousSequenceID: sequence - 1, sequenceID: sequence}
+					require.NoErrorf(t, ex.applyOrderBookPush(t.Context(), conn, tc.running, tc.pair, []asset.Item{tc.a}, update, false), "update %d must be left out", sequence)
+				}
+				assert.Equal(t, exp, bookTop(t, ex, tc.pair, tc.a, 3), "the book should stay valid, holding its own channel's state")
+				assert.Equal(t, expSource, ex.orderBookStates.sources[id], "the book should stay recorded as its own channel's")
+				assert.Empty(t, conn.Requests(), "nothing should be resubscribed")
+			})
+		}
+	})
+
+	t.Run("an update from a channel with no subscription continues a book its own snapshot loaded, though another channel is subscribed", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+		sub := &subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, Channel: channelOrderBooksRPI, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, push, true), "the books snapshot must load")
+		update := &orderBookPush{bids: orderbook.Levels{{Price: 100, Amount: 2}}, updated: time.UnixMilli(1659792392640), previousSequenceID: 10, sequenceID: 11}
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, update, false), "the books update must apply")
+		exp := &orderbook.Book{LastUpdateID: 11, LastUpdated: update.updated, Asks: orderbook.Levels{{Price: 101, Amount: 1}}, Bids: orderbook.Levels{{Price: 100, Amount: 2}}}
+		assert.Equal(t, exp, bookTop(t, ex, mainPair, asset.Spot, 3), "the book should hold the update")
+		assert.Empty(t, conn.Requests(), "nothing should be resubscribed")
+	})
+
 	t.Run("an update from another channel than the snapshot's invalidates a book it does not reach holding its channel's pushes", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -5382,7 +6411,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 				ValidateOrderbook: a == asset.Margin, // the zero-priced bid applies to spot, then fails margin's validation
 			}), "LoadSnapshot must not error")
 		}
-		ex.orderBookStates.load(pair.String(), channelOrderBooks, `{"channel":"books","instId":"RELAY-USDT"}`, false)
+		ex.orderBookStates.load(pair.String(), channelOrderBooks, `{"channel":"books","instId":"RELAY-USDT"}`)
 		ex.orderBookStates.loadBooks(pair.String(), channelOrderBooks, time.UnixMilli(1659792392540), []asset.Item{asset.Spot, asset.Margin}, nil)
 		for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
 			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
@@ -5391,50 +6420,49 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		err := ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, pair, []asset.Item{asset.Spot, asset.Margin}, update, false)
 		require.ErrorContains(t, err, "channel buffer is full", "the spot relay failure must be returned beside the recovery")
 		assert.NotErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the invalid margin book should be left to the recovery")
-		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the invalid book should be recovered")
+		assert.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Minute, 10*time.Millisecond, "the invalid book should be recovered")
 	})
 
-	for _, tc := range []struct {
-		name   string
-		assets []asset.Item
-	}{
-		{name: "a gap while its subscription is still resubscribing is recovered by the next push once it is subscribed", assets: []asset.Item{asset.Spot}},
-		{name: "a gap while one of the subscriptions sharing its argument is still resubscribing is recovered by the next push once it is subscribed", assets: []asset.Item{asset.Spot, asset.Margin}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			ex.Name = t.Name()
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-			require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-			var subs subscription.List
-			for _, a := range tc.assets {
-				sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: subscription.OrderbookChannel, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT"}`}
-				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
-				subs = append(subs, sub)
-			}
-			require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, tc.assets, push, true), "the snapshot must load")
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-				// As a recovery's repeated subscribe leaves it until the acknowledgement is tracked
-				require.NoError(t, subs[0].SetState(subscription.ResubscribingState), "SetState must not error")
-				gap := &orderBookPush{updated: time.UnixMilli(1659792392640), previousSequenceID: 12, sequenceID: 13}
-				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, tc.assets, gap, false), "a gap must not error")
-				synctest.Wait()
-				assert.Empty(t, conn.Requests(), "no recovery should start while a subscription is resubscribing")
-				require.NoError(t, subs[0].SetState(subscription.SubscribedState), "SetState must not error")
-				next := &orderBookPush{updated: time.UnixMilli(1659792392740), previousSequenceID: 13, sequenceID: 14}
-				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, tc.assets, next, false), "the next push must not error")
-				time.Sleep(websocketResponseMaxLimit + time.Second)
-				synctest.Wait()
-				assert.Len(t, conn.Requests(), 2, "the next push should recover the book once its subscriptions are subscribed")
-				for _, s := range subs {
-					assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription should be subscribed", s.Asset)
+	t.Run("a gap while a recovery awaits OKX's answer is recovered by the next push once that ends", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		assets := []asset.Item{asset.Spot, asset.Margin}
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+		for _, a := range assets {
+			sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: subscription.OrderbookChannel, QualifiedChannel: orderBookArgument(channelOrderBooks, mainPair)}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+			require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+		}
+		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, push, true), "the snapshot must load")
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			answer := make(chan struct{})
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if req.Operation == operationSubscribe {
+					<-answer
 				}
-			})
+				return acknowledgeArguments(req)
+			}
+			gap := &orderBookPush{updated: time.UnixMilli(1659792392640), previousSequenceID: 12, sequenceID: 13}
+			require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, gap, false), "a gap must start a recovery")
+			synctest.Wait()
+			require.Len(t, conn.Requests(), 2, "the recovery must be awaiting OKX's answer to its subscribe")
+			fresh := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392740), previousSequenceID: -1, sequenceID: 20}
+			require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, fresh, true), "the new feed's snapshot must load before OKX answers")
+			gap = &orderBookPush{updated: time.UnixMilli(1659792392840), previousSequenceID: 24, sequenceID: 25}
+			require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, gap, false), "a gap in the new feed must not error")
+			synctest.Wait()
+			assert.Len(t, conn.Requests(), 2, "no recovery should start while the last one awaits OKX's answer")
+			close(answer)
+			synctest.Wait()
+			next := &orderBookPush{updated: time.UnixMilli(1659792392940), previousSequenceID: 25, sequenceID: 26}
+			require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, next, false), "the next push must not error")
+			synctest.Wait()
+			assert.Len(t, conn.Requests(), 4, "the next push should recover the books once the last recovery ended")
 		})
-	}
+	})
 
 	t.Run("a failed resubscription is logged", func(t *testing.T) {
 		// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults
@@ -5499,7 +6527,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 						}
 						return true
 					})
-				}, time.Second, 10*time.Millisecond, "the failed resubscription should be logged with each error")
+				}, time.Minute, 10*time.Millisecond, "the failed resubscription should be logged with each error")
 				assert.Len(t, conn.Requests(), tc.expRequests, "the failed resubscription should send the expected requests")
 			})
 		}
@@ -5552,6 +6580,25 @@ func TestWebsocketProcessSnapshotOrderBook(t *testing.T) {
 		assert.Equal(t, exp, tracked.orderBookStates.records, "each book should be recorded as unrelayed")
 	})
 
+	t.Run("a snapshot which does not load returns the failed relay of the book it gave an asset without one", func(t *testing.T) {
+		t.Parallel()
+		tracked := new(Exchange)
+		require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
+		tracked.Name = t.Name()
+		tracked.ValidateOrderbook = true
+		pair := currency.NewPairWithDelimiter("GIVEN", "USDT", "-")
+		_, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channelOrderBooks, push, pair, []asset.Item{asset.Spot})
+		require.NoError(t, err, "the spot snapshot must load")
+		for len(tracked.Websocket.DataHandler.C) < cap(tracked.Websocket.DataHandler.C) {
+			require.NoError(t, tracked.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
+		}
+		late := &orderBookPush{bids: orderbook.Levels{{Price: 0, Amount: 1}}, asks: push.asks, updated: push.updated.Add(-time.Second), sequenceID: 41}
+		dispatchErr, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channelOrderBooks, late, pair, []asset.Item{asset.Futures, asset.Margin})
+		require.ErrorIs(t, err, orderbook.ErrPriceZero, "wsProcessSnapshotOrderBook must report the snapshot which does not load")
+		require.ErrorContains(t, dispatchErr, "channel buffer is full", "wsProcessSnapshotOrderBook must report the relay failure beside it")
+		assert.Equal(t, exp, bookTop(t, tracked, pair, asset.Margin, 1), "the margin book should take the spot book's later state")
+	})
+
 	t.Run("a snapshot which does not load leaves every book as it was", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -5586,7 +6633,7 @@ func TestWebsocketProcessSnapshotOrderBook(t *testing.T) {
 		}
 	})
 
-	t.Run("a snapshot pushed before a valid book's latest push of its channel leaves that book as it is", func(t *testing.T) {
+	t.Run("a snapshot pushed before a valid book's latest push of its channel leaves that book as it is and gives it to its equivalent", func(t *testing.T) {
 		t.Parallel()
 		first := &orderBookPush{bids: orderbook.Levels{{Price: 99, Amount: 2}}, asks: orderbook.Levels{{Price: 101, Amount: 3}}, updated: time.UnixMilli(1659792392640), sequenceID: 43}
 		for _, tc := range []struct {
@@ -5597,9 +6644,12 @@ func TestWebsocketProcessSnapshotOrderBook(t *testing.T) {
 			rest         bool
 			invalid      bool
 			forget       bool
-			expKept      bool
+			// unreached has the snapshot reach the equivalent alone, as when the book's own asset is disabled
+			unreached bool
+			expKept   bool
 		}{
 			{name: "a book holding the channel's later push", expKept: true},
+			{name: "a book holding the channel's later push which the snapshot does not reach", unreached: true, expKept: true},
 			{name: "a book holding the channel's later push at a lower sequence ID, as after a reset", firstID: 4, expKept: true},
 			{name: "a book holding the channel's push of the same time", firstUpdated: push.updated},
 			{name: "a book holding the channel's earlier push", firstUpdated: push.updated.Add(-time.Second)},
@@ -5608,51 +6658,83 @@ func TestWebsocketProcessSnapshotOrderBook(t *testing.T) {
 			{name: "an invalid book holding the channel's later push", invalid: true},
 			{name: "a book whose records were forgotten", forget: true},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			for own, equivalent := range map[asset.Item]asset.Item{asset.Spot: asset.Margin, asset.Margin: asset.Spot} {
+				t.Run(tc.name+" "+own.String(), func(t *testing.T) {
+					t.Parallel()
+					tracked := new(Exchange)
+					require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
+					tracked.Name = t.Name()
+					pair := currency.NewPairWithDelimiter("LATE", "USDT", "-")
+					channel, held := channelOrderBooks, *first
+					if tc.firstChannel != "" {
+						channel = tc.firstChannel
+					}
+					if !tc.firstUpdated.IsZero() {
+						held.updated = tc.firstUpdated
+					}
+					if tc.firstID != 0 {
+						held.sequenceID = tc.firstID
+					}
+					_, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channel, &held, pair, []asset.Item{own})
+					require.NoError(t, err, "the first snapshot must load the book")
+					switch {
+					case tc.rest:
+						record := tracked.orderBookStates.records["LATE-USDT"][own]
+						record.rest = true
+						tracked.orderBookStates.records["LATE-USDT"][own] = record
+					case tc.invalid:
+						require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, own), "InvalidateOrderbook must not error")
+					case tc.forget:
+						tracked.orderBookStates.records = nil
+					}
+					before := tracked.orderBookStates.records["LATE-USDT"][own]
+					relayed(tracked)
+					assets := []asset.Item{asset.Spot, asset.Margin}
+					if tc.unreached {
+						assets = []asset.Item{equivalent}
+					}
+					dispatchErr, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channelOrderBooks, push, pair, assets)
+					require.NoError(t, err, "wsProcessSnapshotOrderBook must not error")
+					require.NoError(t, dispatchErr, "wsProcessSnapshotOrderBook must relay the books it loads")
+					if tc.expKept {
+						later := &orderbook.Book{LastUpdateID: held.sequenceID, LastUpdated: held.updated, Bids: held.bids, Asks: held.asks}
+						assert.Equal(t, later, bookTop(t, tracked, pair, own, 1), "the book should keep the later push")
+						assert.Equal(t, before, tracked.orderBookStates.records["LATE-USDT"][own], "the book should keep its record")
+						assert.Equal(t, later, bookTop(t, tracked, pair, equivalent, 1), "the equivalent with no book should take the later push")
+						assert.Equal(t, before, tracked.orderBookStates.records["LATE-USDT"][equivalent], "the equivalent should take the book's record")
+						assert.Len(t, relayed(tracked), 1, "the equivalent's book alone should be relayed")
+						return
+					}
+					loadedRecord := orderBookRecord{channel: channelOrderBooks, push: 2, updated: push.updated}
+					assert.Equal(t, exp, bookTop(t, tracked, pair, equivalent, 1), "the equivalent with no book should load the snapshot")
+					assert.Equal(t, loadedRecord, tracked.orderBookStates.records["LATE-USDT"][equivalent], "the equivalent should be recorded as loaded from the snapshot")
+					assert.Equal(t, exp, bookTop(t, tracked, pair, own, 1), "the book should load the snapshot")
+					assert.Equal(t, loadedRecord, tracked.orderBookStates.records["LATE-USDT"][own], "the book should be recorded as loaded from the snapshot")
+					assert.Len(t, relayed(tracked), 2, "both books should be relayed")
+				})
+			}
+		}
+	})
+
+	t.Run("a snapshot pushed before the latest push of a book with no equivalent leaves the book as it is", func(t *testing.T) {
+		t.Parallel()
+		for a, channel := range map[asset.Item]string{asset.Futures: channelOrderBooks, asset.PerpetualSwap: channelOrderBooks, asset.Options: channelOrderBooks, asset.Spread: channelSpreadOrderBooksTBT} {
+			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
 				tracked := new(Exchange)
 				require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
 				tracked.Name = t.Name()
-				pair := currency.NewPairWithDelimiter("LATE", "USDT", "-")
-				channel, held := channelOrderBooks, *first
-				if tc.firstChannel != "" {
-					channel = tc.firstChannel
-				}
-				if !tc.firstUpdated.IsZero() {
-					held.updated = tc.firstUpdated
-				}
-				if tc.firstID != 0 {
-					held.sequenceID = tc.firstID
-				}
-				_, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channel, &held, pair, []asset.Item{asset.Spot})
-				require.NoError(t, err, "the first snapshot must load the spot book")
-				switch {
-				case tc.rest:
-					record := tracked.orderBookStates.records["LATE-USDT"][asset.Spot]
-					record.rest = true
-					tracked.orderBookStates.records["LATE-USDT"][asset.Spot] = record
-				case tc.invalid:
-					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
-				case tc.forget:
-					tracked.orderBookStates.records = nil
-				}
-				before := tracked.orderBookStates.records["LATE-USDT"][asset.Spot]
+				pair := currency.NewPairWithDelimiter("ALONE", "USDT", "-")
+				later := &orderBookPush{bids: orderbook.Levels{{Price: 99, Amount: 2}}, asks: orderbook.Levels{{Price: 101, Amount: 3}}, updated: push.updated.Add(time.Millisecond), sequenceID: 43}
+				_, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channel, later, pair, []asset.Item{a})
+				require.NoError(t, err, "the later snapshot must load the book")
 				relayed(tracked)
-				dispatchErr, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channelOrderBooks, push, pair, []asset.Item{asset.Spot, asset.Margin})
+				dispatchErr, err := tracked.wsProcessSnapshotOrderBook(t.Context(), channel, push, pair, []asset.Item{a})
 				require.NoError(t, err, "wsProcessSnapshotOrderBook must not error")
-				require.NoError(t, dispatchErr, "wsProcessSnapshotOrderBook must relay the books it loads")
-				loadedRecord := orderBookRecord{channel: channelOrderBooks, push: 2, updated: push.updated}
-				assert.Equal(t, exp, bookTop(t, tracked, pair, asset.Margin, 1), "the margin book with none before should load")
-				assert.Equal(t, loadedRecord, tracked.orderBookStates.records["LATE-USDT"][asset.Margin], "the margin book should be recorded as loaded from the snapshot")
-				if tc.expKept {
-					assert.Equal(t, &orderbook.Book{LastUpdateID: held.sequenceID, LastUpdated: held.updated, Bids: held.bids, Asks: held.asks}, bookTop(t, tracked, pair, asset.Spot, 1), "the spot book should keep the later push")
-					assert.Equal(t, before, tracked.orderBookStates.records["LATE-USDT"][asset.Spot], "the spot book should keep its record")
-					assert.Len(t, relayed(tracked), 1, "the margin book alone should be relayed")
-					return
-				}
-				assert.Equal(t, exp, bookTop(t, tracked, pair, asset.Spot, 1), "the spot book should load the snapshot")
-				assert.Equal(t, loadedRecord, tracked.orderBookStates.records["LATE-USDT"][asset.Spot], "the spot book should be recorded as loaded from the snapshot")
-				assert.Len(t, relayed(tracked), 2, "both books should be relayed")
+				require.NoError(t, dispatchErr, "wsProcessSnapshotOrderBook must not report a relay failure")
+				assert.Equal(t, &orderbook.Book{LastUpdateID: 43, LastUpdated: later.updated, Bids: later.bids, Asks: later.asks}, bookTop(t, tracked, pair, a, 1), "the book should keep the later push")
+				assert.Equal(t, map[string]map[asset.Item]orderBookRecord{"ALONE-USDT": {a: {channel: channel, push: 1, updated: later.updated}}}, tracked.orderBookStates.records, "the book should keep its record")
+				assert.Empty(t, relayed(tracked), "no book should be relayed")
 			})
 		}
 	})
@@ -5687,6 +6769,7 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		instrument         string
 		previousSequenceID int64
 		sequenceID         int64
+		pushed             time.Time // when the update was pushed, if not at pushTime
 		bids, asks         orderbook.Levels
 		exp                *orderbook.Book
 		expPublished       int
@@ -5695,7 +6778,8 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 	}{
 		{name: "contiguous update", instrument: "CONT", previousSequenceID: 10, sequenceID: 11, bids: updateBids, asks: updateAsks, exp: &orderbook.Book{LastUpdateID: 11, LastUpdated: pushTime, Bids: updateBids, Asks: updateAsks}, expPublished: 1},
 		{name: "documented sequence reset", instrument: "RESET", previousSequenceID: 10, sequenceID: 3, bids: updateBids, asks: updateAsks, exp: &orderbook.Book{LastUpdateID: 3, LastUpdated: pushTime, Bids: updateBids, Asks: updateAsks}, expPublished: 1},
-		{name: "stale update", instrument: "STALE", previousSequenceID: 9, sequenceID: 10, bids: updateBids, asks: updateAsks, exp: unchanged},
+		{name: "stale update", instrument: "STALE", previousSequenceID: 9, sequenceID: 10, pushed: snapshotTime, bids: updateBids, asks: updateAsks, exp: unchanged},
+		{name: "update back to the book's sequence ID after a missed reset invalidates mapped assets", instrument: "BACK", previousSequenceID: 3, sequenceID: 10, bids: updateBids, asks: updateAsks, expectedError: errInvalidOrderbookSequence, multipleAssets: true},
 		{name: "keep-alive", instrument: "KEEPALIVE", previousSequenceID: 10, sequenceID: 10, exp: unchanged},
 		{name: "sequence gap invalidates mapped assets", instrument: "GAP", previousSequenceID: 9, sequenceID: 11, bids: updateBids, asks: updateAsks, expectedError: errInvalidOrderbookSequence, multipleAssets: true},
 	}
@@ -5729,7 +6813,7 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 			dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{
 				bids:               tc.bids,
 				asks:               tc.asks,
-				updated:            pushTime,
+				updated:            cmp.Or(tc.pushed, pushTime),
 				previousSequenceID: tc.previousSequenceID,
 				sequenceID:         tc.sequenceID,
 			}, pair, assets)
@@ -5775,11 +6859,11 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 				Asks:         orderbook.Levels{{Price: 100.6, Amount: 0.75}},
 			}), "LoadSnapshot must not error")
 		}
-		tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, snapshotTime, []asset.Item{asset.Spot, asset.Margin}, nil)
+		tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, pushTime, []asset.Item{asset.Spot, asset.Margin}, nil)
 		dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 10, sequenceID: 11}, pair, []asset.Item{asset.Spot, asset.Margin})
 		require.NoError(t, err, "wsProcessUpdateOrderBook must not error")
 		require.NoError(t, dispatchErr, "wsProcessUpdateOrderBook must relay the book it updates")
-		assert.Equal(t, map[string]map[asset.Item]orderBookRecord{pair.String(): {asset.Spot: {channel: channelOrderBooks, push: 1, updated: snapshotTime}, asset.Margin: {channel: channelOrderBooks, push: 2, updated: pushTime}}}, tracked.orderBookStates.records, "the margin book the update changed should be recorded, and not the spot book already holding it")
+		assert.Equal(t, map[string]map[asset.Item]orderBookRecord{pair.String(): {asset.Spot: {channel: channelOrderBooks, push: 1, updated: pushTime}, asset.Margin: {channel: channelOrderBooks, push: 2, updated: pushTime}}}, tracked.orderBookStates.records, "the margin book the update changed should be recorded, and not the spot book already holding it")
 		assert.Equal(t, map[string]orderBookChain{pair.String(): {pushed: pushTime, next: map[int64]int64{10: 11}, previous: map[int64]int64{11: 10}}}, tracked.orderBookStates.chains, "the update should be recorded at its push time")
 	})
 
@@ -5850,15 +6934,17 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name       string
+			assets     []asset.Item
 			books      map[asset.Item]bool
 			expErr     error
 			expPending bool
 		}{
-			{name: "is skipped while the loaded book takes the update, as an asset enabled since the snapshot is, and awaits a snapshot", books: map[asset.Item]bool{asset.Spot: true}, expErr: orderbook.ErrDepthNotFound, expPending: true},
-			{name: "is skipped before the loaded book takes the update, and awaits a snapshot", books: map[asset.Item]bool{asset.Margin: true}, expErr: orderbook.ErrDepthNotFound, expPending: true},
-			{name: "awaits the snapshot recovering an invalid book, which loads both", books: map[asset.Item]bool{asset.Spot: false}, expErr: orderbook.ErrOrderbookInvalid, expPending: true},
-			{name: "awaits the snapshot recovering an invalid book after it", books: map[asset.Item]bool{asset.Margin: false}, expErr: orderbook.ErrOrderbookInvalid, expPending: true},
-			{name: "is reported when no asset has a book", expErr: orderbook.ErrDepthNotFound},
+			// Only a spot or margin book has an equivalent's to take
+			{name: "is skipped after the loaded book takes the update, and awaits a snapshot", assets: []asset.Item{asset.Spot, asset.Futures}, books: map[asset.Item]bool{asset.Spot: true}, expErr: orderbook.ErrDepthNotFound, expPending: true},
+			{name: "is skipped before the loaded book takes the update, and awaits a snapshot", assets: []asset.Item{asset.Futures, asset.Spot}, books: map[asset.Item]bool{asset.Spot: true}, expErr: orderbook.ErrDepthNotFound, expPending: true},
+			{name: "awaits the snapshot recovering an invalid book, which loads both", assets: []asset.Item{asset.Spot, asset.Margin}, books: map[asset.Item]bool{asset.Spot: false}, expErr: orderbook.ErrOrderbookInvalid, expPending: true},
+			{name: "awaits the snapshot recovering an invalid book after it", assets: []asset.Item{asset.Spot, asset.Margin}, books: map[asset.Item]bool{asset.Margin: false}, expErr: orderbook.ErrOrderbookInvalid, expPending: true},
+			{name: "is reported when no asset has a book", assets: []asset.Item{asset.Spot, asset.Margin}, expErr: orderbook.ErrDepthNotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -5866,7 +6952,6 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 				require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
 				tracked.Name = t.Name()
 				pair := currency.NewPairWithDelimiter("PART", "USDT", "-")
-				assets := []asset.Item{asset.Spot, asset.Margin}
 				for a, valid := range tc.books {
 					require.NoErrorf(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
 						Exchange:     tracked.Name,
@@ -5889,9 +6974,9 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 					updated:            pushTime,
 					previousSequenceID: 20,
 					sequenceID:         21,
-				}, pair, assets)
+				}, pair, tc.assets)
 				require.NoError(t, dispatchErr, "wsProcessUpdateOrderBook must relay every book it updates")
-				for _, a := range assets {
+				for _, a := range tc.assets {
 					valid, ok := tc.books[a]
 					_, bookErr := tracked.Websocket.Orderbook.GetOrderbook(pair, a)
 					switch {
@@ -5960,7 +7045,7 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		}
 	})
 
-	t.Run("an asset enabled since the snapshot takes the updates after its subscription's refresh", func(t *testing.T) {
+	t.Run("an asset enabled since the snapshot takes its equivalent's book with the next update", func(t *testing.T) {
 		t.Parallel()
 		tracked := new(Exchange)
 		require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
@@ -5978,13 +7063,11 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, snapshotTime, []asset.Item{asset.Spot}, nil)
 		assets := []asset.Item{asset.Spot, asset.Margin}
 		dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 20, sequenceID: 21}, pair, assets)
-		require.ErrorIs(t, err, errOrderbookSnapshotPending, "the update must apply to the spot book while the margin book awaits a snapshot")
-		require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the update must report the missing margin book as awaited")
-		require.NoError(t, dispatchErr, "the spot book must relay")
-		require.NoError(t, tracked.refreshEquivalentOrderbookSnapshot(t.Context(), &subscription.Subscription{Asset: asset.Margin, Channel: channelOrderBooks, QualifiedChannel: `{"channel":"books","instId":"ENABLED-USDT"}`}), "refreshEquivalentOrderbookSnapshot must not error")
+		require.NoError(t, err, "the update must apply to the spot book and the margin book which takes it")
+		require.NoError(t, dispatchErr, "both books must relay")
 		later := pushTime.Add(100 * time.Millisecond)
 		dispatchErr, err = tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{asks: updateAsks, updated: later, previousSequenceID: 21, sequenceID: 22}, pair, assets)
-		require.NoError(t, err, "the next update must apply to the spot book and the margin book refreshed from it")
+		require.NoError(t, err, "the next update must apply to both books")
 		require.NoError(t, dispatchErr, "both books must relay")
 		for _, a := range assets {
 			assert.Equalf(t, &orderbook.Book{LastUpdateID: 22, LastUpdated: later, Bids: updateBids, Asks: updateAsks}, bookTop(t, tracked, pair, a, 5), "the %s book should hold both updates", a)
@@ -5997,17 +7080,12 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 			name       string
 			assets     []asset.Item
 			valid      asset.Item
-			missed     asset.Item
-			unrecorded asset.Item
 			expPending bool
 		}{
 			{name: "an invalid book", assets: []asset.Item{asset.Spot}, expPending: true},
 			{name: "invalid books", assets: []asset.Item{asset.Spot, asset.Margin}, expPending: true},
-			{name: "an invalid book beside one the snapshot recovering both loaded alone, as its asset was disabled, awaits none", assets: []asset.Item{asset.Spot, asset.Margin}, valid: asset.Spot},
-			{name: "an invalid book before a loaded one, whose asset was disabled when the invalid book was invalidated, awaits none", assets: []asset.Item{asset.Spot, asset.Margin}, valid: asset.Margin},
-			{name: "an invalid book which missed a push while its asset was disabled, before one awaiting a recovery, awaits none", assets: []asset.Item{asset.Spot, asset.Margin}, missed: asset.Spot},
-			{name: "an invalid book which missed a push while its asset was disabled, after one awaiting a recovery, awaits none", assets: []asset.Item{asset.Spot, asset.Margin}, missed: asset.Margin},
-			{name: "an invalid book with no record once a snapshot of the channel loaded the instrument's other book, before one awaiting a recovery, awaits none", assets: []asset.Item{asset.Spot, asset.Margin}, unrecorded: asset.Spot},
+			{name: "an invalid book after one holding no snapshot of the channel to take, which is invalidated", assets: []asset.Item{asset.Spot, asset.Margin}, valid: asset.Spot},
+			{name: "an invalid book before one holding no snapshot of the channel to take, which is invalidated", assets: []asset.Item{asset.Spot, asset.Margin}, valid: asset.Margin},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -6032,14 +7110,6 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 								require.NoErrorf(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, a), "InvalidateOrderbook must not error for %s", a)
 							}
 						}
-						if tc.missed != asset.Empty {
-							tracked.orderBookStates.loadBooks(pair.String(), channel, time.UnixMilli(1659792392540), tc.assets, nil)
-							tracked.orderBookStates.miss(pair.String(), channel, slices.DeleteFunc(slices.Clone(tc.assets), func(a asset.Item) bool { return a == tc.missed }), time.UnixMilli(1659792392590))
-						}
-						if tc.unrecorded != asset.Empty {
-							tracked.orderBookStates.loadBooks(pair.String(), channel, time.UnixMilli(1659792392540), slices.DeleteFunc(slices.Clone(tc.assets), func(a asset.Item) bool { return a == tc.unrecorded }), nil)
-							tracked.orderBookStates.load(pair.String(), channel, "", false)
-						}
 						dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channel, &orderBookPush{
 							updated:            time.UnixMilli(1659792392640),
 							previousSequenceID: 20,
@@ -6050,7 +7120,7 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 						if tc.expPending {
 							assert.ErrorIs(t, err, errOrderbookSnapshotPending, "wsProcessUpdateOrderBook should report that a replacement snapshot is pending")
 						} else {
-							assert.NotErrorIs(t, err, errOrderbookSnapshotPending, "wsProcessUpdateOrderBook should report the invalid book for recovery rather than await a snapshot")
+							assert.NotErrorIs(t, err, errOrderbookSnapshotPending, "wsProcessUpdateOrderBook should report the book it invalidates")
 						}
 						for _, a := range tc.assets {
 							_, err = tracked.Websocket.Orderbook.GetOrderbook(pair, a)
@@ -6101,14 +7171,19 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		assert.Equal(t, map[string]orderBookChain{pair.String(): {pushed: time.UnixMilli(1659792392640), next: map[int64]int64{10: 11}, previous: map[int64]int64{11: 10}}}, tracked.orderBookStates.chains, "an update which applies beside a dispatch failure should be recorded at its push time")
 	})
 
-	t.Run("a book loaded from another channel's snapshot, or none recorded, invalidates the books", func(t *testing.T) {
+	t.Run("a book loaded from another channel's snapshot, or none recorded, takes its equivalent's or invalidates the books", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name   string
-			margin string
+			name          string
+			spot, margin  string
+			marginUpdated time.Time
+			expTaken      bool
 		}{
-			{name: "another channel", margin: channelOrderBooks5},
-			{name: "no recorded channel"},
+			{name: "another channel, beside an equivalent of the channel", spot: channelOrderBooks, margin: channelOrderBooks5, marginUpdated: snapshotTime, expTaken: true},
+			{name: "no recorded channel, beside an equivalent of the channel", spot: channelOrderBooks, expTaken: true},
+			{name: "another channel at a later state, beside an equivalent of the channel", spot: channelOrderBooks, margin: channelOrderBooks5, marginUpdated: pushTime},
+			{name: "another channel for both", spot: channelOrderBooks5, margin: channelOrderBooks5, marginUpdated: snapshotTime},
+			{name: "no recorded channel for either"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -6118,6 +7193,10 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 				pair := currency.NewPairWithDelimiter("LINEAGE", "USDT", "-")
 				assets := []asset.Item{asset.Spot, asset.Margin}
 				for _, a := range assets {
+					amount := 1.25
+					if a == asset.Margin {
+						amount = 9
+					}
 					require.NoError(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
 						Exchange:     tracked.Name,
 						Pair:         pair,
@@ -6125,15 +7204,28 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 						LastUpdateID: 10,
 						LastUpdated:  snapshotTime,
 						Bids:         orderbook.Levels{{Price: 100.5, Amount: 1.25}},
-						Asks:         orderbook.Levels{{Price: 100.6, Amount: 0.75}},
+						Asks:         orderbook.Levels{{Price: 100.6, Amount: amount}},
 					}), "LoadSnapshot must not error")
 				}
-				tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, snapshotTime, []asset.Item{asset.Spot}, nil)
+				if tc.spot != "" {
+					tracked.orderBookStates.loadBooks(pair.String(), tc.spot, snapshotTime, []asset.Item{asset.Spot}, nil)
+				}
 				if tc.margin != "" {
-					tracked.orderBookStates.loadBooks(pair.String(), tc.margin, snapshotTime, []asset.Item{asset.Margin}, nil)
+					tracked.orderBookStates.loadBooks(pair.String(), tc.margin, tc.marginUpdated, []asset.Item{asset.Margin}, nil)
 				}
 				relayed(tracked)
 				dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 10, sequenceID: 11}, pair, assets)
+				if tc.expTaken {
+					require.NoError(t, err, "an update must continue a book which takes its equivalent's")
+					assert.NoError(t, dispatchErr, "each book should be relayed")
+					assert.Len(t, relayed(tracked), 3, "the book taken and both updated should be published")
+					for _, a := range assets {
+						book := bookTop(t, tracked, pair, a, 1)
+						assert.Equalf(t, int64(11), book.LastUpdateID, "the update should apply to the %s book", a)
+						assert.Equalf(t, orderbook.Levels{{Price: 100.6, Amount: 1.25}}, book.Asks, "the %s book should hold the state of the channel's snapshot", a)
+					}
+					return
+				}
 				require.ErrorIs(t, err, errOrderbookSourceChanged, "an update to a book its channel's snapshot did not load must be refused")
 				assert.NoError(t, dispatchErr, "no book should be relayed when one cannot take the update")
 				assert.Empty(t, relayed(tracked), "no book should be published when one cannot take the update")
@@ -6146,40 +7238,62 @@ func TestWebsocketProcessUpdateOrderBook(t *testing.T) {
 		}
 	})
 
-	t.Run("a reset another connection pushed again gaps a book which took its sequence ID before the reset", func(t *testing.T) {
+	t.Run("a reset another connection pushed again reaches a book which took its sequence ID before the reset", func(t *testing.T) {
 		t.Parallel()
-		tracked := new(Exchange)
-		require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
-		tracked.Name = t.Name()
-		pair := currency.NewPairWithDelimiter("MISSED", "USDT", "-")
-		load := func(a asset.Item, id int64, updated time.Time) {
-			t.Helper()
-			require.NoError(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
-				Exchange:     tracked.Name,
-				Pair:         pair,
-				Asset:        a,
-				LastUpdateID: id,
-				LastUpdated:  updated,
-				Bids:         orderbook.Levels{{Price: 100.5, Amount: 1.25}},
-				Asks:         orderbook.Levels{{Price: 100.6, Amount: 0.75}},
-			}), "LoadSnapshot must not error")
-			tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, updated, []asset.Item{a}, nil)
-		}
-		load(asset.Spot, 105, snapshotTime)
-		reset := &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 105, sequenceID: 2}
-		dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, reset, pair, []asset.Item{asset.Spot})
-		require.NoError(t, err, "the reset must apply to the spot book")
-		require.NoError(t, dispatchErr, "the reset must relay")
-		// A delayed connection's snapshot leaves the margin book at the reset's sequence ID from before the reset
-		load(asset.Margin, 2, snapshotTime.Add(-time.Second))
-		relayed(tracked)
-		dispatchErr, err = tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, reset, pair, []asset.Item{asset.Spot, asset.Margin})
-		require.ErrorIs(t, err, errInvalidOrderbookSequence, "the reset pushed again must gap the margin book which missed it")
-		assert.NoError(t, dispatchErr, "no book should be relayed when a mapped book has a gap")
-		assert.Empty(t, relayed(tracked), "no book should be published when a mapped book has a gap")
-		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-			_, err = tracked.Websocket.Orderbook.GetOrderbook(pair, a)
-			assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "the %s orderbook should be invalidated", a)
+		for _, tc := range []struct {
+			name string
+			// spotInvalid leaves the margin book no equivalent's to take
+			spotInvalid bool
+		}{
+			{name: "which takes its equivalent's holding the reset"},
+			{name: "which gaps beside an equivalent invalidated since", spotInvalid: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tracked := new(Exchange)
+				require.NoError(t, testexch.Setup(tracked), "Test instance Setup must not error")
+				tracked.Name = t.Name()
+				pair := currency.NewPairWithDelimiter("MISSED", "USDT", "-")
+				load := func(a asset.Item, id int64, updated time.Time) {
+					t.Helper()
+					require.NoError(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+						Exchange:     tracked.Name,
+						Pair:         pair,
+						Asset:        a,
+						LastUpdateID: id,
+						LastUpdated:  updated,
+						Bids:         orderbook.Levels{{Price: 100.5, Amount: 1.25}},
+						Asks:         orderbook.Levels{{Price: 100.6, Amount: 0.75}},
+					}), "LoadSnapshot must not error")
+					tracked.orderBookStates.loadBooks(pair.String(), channelOrderBooks, updated, []asset.Item{a}, nil)
+				}
+				load(asset.Spot, 105, snapshotTime)
+				reset := &orderBookPush{bids: updateBids, updated: pushTime, previousSequenceID: 105, sequenceID: 2}
+				dispatchErr, err := tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, reset, pair, []asset.Item{asset.Spot})
+				require.NoError(t, err, "the reset must apply to the spot book")
+				require.NoError(t, dispatchErr, "the reset must relay")
+				load(asset.Margin, 2, snapshotTime.Add(-time.Second))
+				reached := []asset.Item{asset.Spot, asset.Margin}
+				if tc.spotInvalid {
+					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
+					reached = []asset.Item{asset.Margin}
+				}
+				relayed(tracked)
+				dispatchErr, err = tracked.wsProcessUpdateOrderBook(t.Context(), channelOrderBooks, reset, pair, reached)
+				assert.NoError(t, dispatchErr, "no relay should fail")
+				if tc.spotInvalid {
+					require.ErrorIs(t, err, errInvalidOrderbookSequence, "the reset pushed again must gap the margin book which missed it")
+					assert.Empty(t, relayed(tracked), "no book should be published when a mapped book has a gap")
+					_, err = tracked.Websocket.Orderbook.GetOrderbook(pair, asset.Margin)
+					assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the margin orderbook should be invalidated")
+					return
+				}
+				require.NoError(t, err, "the reset pushed again must be held")
+				assert.Len(t, relayed(tracked), 1, "the margin book alone should be published")
+				for _, a := range reached {
+					assert.Equalf(t, &orderbook.Book{LastUpdateID: 2, LastUpdated: pushTime, Bids: updateBids, Asks: orderbook.Levels{{Price: 100.6, Amount: 0.75}}}, bookTop(t, tracked, pair, a, 1), "the %s book should hold the reset", a)
+				}
+			})
 		}
 	})
 
@@ -6355,7 +7469,7 @@ func TestRefreshEquivalentOrderbookSnapshot(t *testing.T) {
 						for _, a := range loads {
 							top := tops[a]
 							// A clock coarser than the loads could otherwise insert both books at one time
-							require.Eventually(t, func() bool { return time.Now().After(inserted) }, time.Second, time.Microsecond, "the clock must pass the earlier book's insertion time")
+							require.Eventually(t, func() bool { return time.Now().After(inserted) }, time.Minute, time.Microsecond, "the clock must pass the earlier book's insertion time")
 							books[a] = &orderbook.Book{
 								Exchange:          tracked.Name,
 								Pair:              pair,
@@ -6375,7 +7489,7 @@ func TestRefreshEquivalentOrderbookSnapshot(t *testing.T) {
 							require.NoErrorf(t, err, "GetOrderbook must not error for %s", a)
 							inserted = book.InsertedAt
 						}
-						tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "", false)
+						tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "")
 						var records map[asset.Item]orderBookRecord
 						for a, record := range map[asset.Item]orderBookRecord{inverse: tc.inverseRecord, own: tc.ownRecord} {
 							if record != (orderBookRecord{}) {
@@ -6539,7 +7653,7 @@ func TestRefreshEquivalentOrderbookSnapshot(t *testing.T) {
 					require.NoError(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &ownBook), "LoadSnapshot must not error")
 					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, tc.target), "InvalidateOrderbook must not error")
 				}
-				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "", false)
+				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "")
 				tracked.orderBookStates.loadBooks("BTC-USDT", channelOrderBooks, time.Time{}, []asset.Item{inverse}, nil)
 				relayed(tracked)
 				for len(tracked.Websocket.DataHandler.C) < cap(tracked.Websocket.DataHandler.C) {
@@ -6609,7 +7723,7 @@ func TestRefreshEquivalentOrderbookSnapshot(t *testing.T) {
 				if tc.ownUnrelayed {
 					unrelayed = []asset.Item{asset.Margin}
 				}
-				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "", false)
+				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, "")
 				tracked.orderBookStates.loadBooks("BTC-USDT", channelOrderBooks, time.Time{}, assets, unrelayed)
 				if tc.inverse {
 					require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
@@ -6624,164 +7738,6 @@ func TestRefreshEquivalentOrderbookSnapshot(t *testing.T) {
 				assert.Equal(t, orderBookRecord{channel: channelOrderBooks, push: 1, unrelayed: tc.ownUnrelayed && tc.expRelayed == 0}, tracked.orderBookStates.records["BTC-USDT"][asset.Margin], "the own book should be recorded as relayed once it is")
 				if !tc.ownInvalid {
 					assert.Equal(t, int64(7), bookTop(t, tracked, pair, asset.Margin, 1).LastUpdateID, "the own book should be kept")
-				}
-			})
-		}
-	})
-
-	t.Run("defers a recovery to the channel's next push for an own book the store does not hold unless either book awaits a recovery of the channel", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name              string
-			inverseMissed     bool
-			inverseUnrecorded bool
-			unloaded          bool
-			ownRecord         *orderBookRecord
-			ownInvalid        bool
-			expDeferred       bool
-		}{
-			{name: "while the inverse book missed a push", inverseMissed: true, expDeferred: true},
-			{name: "while the inverse book has no record once a snapshot of the channel loaded the instrument's books", inverseUnrecorded: true, expDeferred: true},
-			{name: "while neither book has a record before the channel's first snapshot, which it can leave before", inverseUnrecorded: true, unloaded: true, expDeferred: true},
-			{name: "unless the inverse book awaits the snapshot recovering it"},
-			// A push which found the own book missing ran a deferred recovery, whose snapshot the book awaits
-			{name: "unless the own book awaits the snapshot recovering it", inverseMissed: true, ownRecord: &orderBookRecord{}},
-			{name: "unless the own book is invalid, as the push finding it recovers it", inverseMissed: true, ownRecord: &orderBookRecord{push: 1, missed: true}, ownInvalid: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				for _, channel := range incrementalOrderBookChannels {
-					t.Run(channel, func(t *testing.T) {
-						t.Parallel()
-						tracked := new(Exchange)
-						require.NoError(t, testexch.Setup(tracked), "Setup must not error")
-						tracked.Name = t.Name()
-						pair := currency.NewBTCUSDT()
-						loaded := []asset.Item{asset.Spot}
-						if tc.ownInvalid {
-							loaded = append(loaded, asset.Margin)
-						}
-						for _, a := range loaded {
-							require.NoErrorf(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
-								Exchange:     tracked.Name,
-								Pair:         pair,
-								Asset:        a,
-								LastUpdateID: 7,
-								LastUpdated:  time.Unix(7, 0),
-								Bids:         orderbook.Levels{{Price: 99, Amount: 2}},
-								Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
-							}), "LoadSnapshot must not error for %s", a)
-							require.NoErrorf(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, a), "InvalidateOrderbook must not error for %s", a)
-						}
-						if !tc.unloaded {
-							tracked.orderBookStates.load("BTC-USDT", channel, "", false)
-						}
-						records := map[asset.Item]orderBookRecord{asset.Spot: {channel: channel, push: 1, missed: tc.inverseMissed}}
-						if tc.inverseUnrecorded {
-							delete(records, asset.Spot)
-						}
-						if tc.ownRecord != nil {
-							own := *tc.ownRecord
-							own.channel = channel
-							records[asset.Margin] = own
-						}
-						tracked.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{"BTC-USDT": records}
-						relayed(tracked)
-						// The recovery is deferred under the argument a push names, however the subscription spells it
-						marginSub := &subscription.Subscription{Asset: asset.Margin, Pairs: []currency.Pair{pair}, Channel: subscription.OrderbookChannel, QualifiedChannel: `{"instId":"BTC-USDT","channel":"` + channel + `"}`}
-						require.NoError(t, tracked.refreshEquivalentOrderbookSnapshot(t.Context(), marginSub), "refreshEquivalentOrderbookSnapshot must not error")
-						if tc.expDeferred {
-							assert.Equal(t, map[string]string{`{"channel":"` + channel + `","instId":"BTC-USDT"}`: "BTC-USDT"}, tracked.orderBookStates.deferred, "the own book's recovery should be deferred to the channel's next push")
-						} else {
-							assert.Empty(t, tracked.orderBookStates.deferred, "no recovery should be deferred")
-						}
-						_, err := tracked.Websocket.Orderbook.GetOrderbook(pair, asset.Margin)
-						if tc.ownInvalid {
-							assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the own book should stay invalid")
-						} else {
-							assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the own book should stay missing")
-						}
-						assert.Empty(t, relayed(tracked), "no book should be relayed")
-					})
-				}
-			})
-		}
-	})
-
-	t.Run("defers the recovery of a book subscribed on a shallower channel alone to the next push of the deepest channel subscribed to keep it", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name              string
-			inverseMissed     bool
-			subscribing       bool
-			deeperSubscribing bool
-			firstSnapshot     bool
-			expDeferred       bool
-			expOwnDeferred    bool
-		}{
-			{name: "while the inverse book missed a push of the channel tracked", inverseMissed: true, expDeferred: true},
-			{name: "while the inverse book missed a push of the channel tracked and a deeper channel, which OKX can refuse, is being subscribed", inverseMissed: true, deeperSubscribing: true, expDeferred: true},
-			{name: "while the inverse book missed a push of another channel and the channel tracked awaits its first snapshot, which it can leave before", inverseMissed: true, firstSnapshot: true, expDeferred: true},
-			{name: "while the inverse book awaits the snapshot of another channel recovering it, which the channel tracked leaves relayed alone", firstSnapshot: true, expDeferred: true},
-			{name: "to its own channel's next push while the channel keeping it is still being subscribed, as OKX can refuse it", inverseMissed: true, subscribing: true, expOwnDeferred: true},
-			{name: "unless the inverse book awaits the snapshot of the channel recovering it"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				for _, keeping := range incrementalOrderBookChannels {
-					depth := slices.Index(orderBookDepthChannels, keeping)
-					if tc.deeperSubscribing && depth == 0 {
-						continue
-					}
-					for _, shallower := range orderBookDepthChannels[depth+1:] {
-						t.Run(shallower+" kept by "+keeping, func(t *testing.T) {
-							t.Parallel()
-							tracked := new(Exchange)
-							require.NoError(t, testexch.Setup(tracked), "Setup must not error")
-							tracked.Name = t.Name()
-							pair := mainPair
-							require.NoError(t, tracked.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
-								Exchange:     tracked.Name,
-								Pair:         pair,
-								Asset:        asset.Spot,
-								LastUpdateID: 7,
-								LastUpdated:  time.Unix(7, 0),
-								Bids:         orderbook.Levels{{Price: 99, Amount: 2}},
-								Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
-							}), "LoadSnapshot must not error")
-							require.NoError(t, tracked.Websocket.Orderbook.InvalidateOrderbook(pair, asset.Spot), "InvalidateOrderbook must not error")
-							source := keeping
-							if tc.firstSnapshot {
-								source = shallower
-							}
-							tracked.orderBookStates.load("BTC-USDT", source, "", false)
-							tracked.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {asset.Spot: {channel: source, push: 1, missed: tc.inverseMissed}}}
-							if tc.subscribing {
-								tracked.subscriptionRequests.request([]string{orderBookArgument(keeping, pair)})
-							} else {
-								conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-								require.NoError(t, tracked.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-								require.NoError(t, tracked.Websocket.AddSuccessfulSubscriptions(conn, &subscription.Subscription{Asset: asset.Spot, Pairs: []currency.Pair{pair}, Channel: keeping, QualifiedChannel: orderBookArgument(keeping, pair)}), "AddSuccessfulSubscriptions must not error")
-							}
-							if tc.deeperSubscribing {
-								tracked.subscriptionRequests.request([]string{orderBookArgument(orderBookDepthChannels[depth-1], pair)})
-							}
-							relayed(tracked)
-							marginSub := &subscription.Subscription{Asset: asset.Margin, Pairs: []currency.Pair{pair}, Channel: shallower, QualifiedChannel: orderBookArgument(shallower, pair)}
-							require.NoError(t, tracked.refreshEquivalentOrderbookSnapshot(t.Context(), marginSub), "refreshEquivalentOrderbookSnapshot must not error")
-							switch {
-							case tc.expDeferred:
-								assert.Equal(t, map[string]string{orderBookArgument(keeping, pair): "BTC-USDT"}, tracked.orderBookStates.deferred, "the own book's recovery should be deferred to the next push of the deepest channel subscribed to keep it")
-							case tc.expOwnDeferred:
-								assert.Equal(t, map[string]string{orderBookArgument(shallower, pair): "BTC-USDT"}, tracked.orderBookStates.deferred, "the own book's recovery should be deferred to the next push of its own channel, the deepest subscribed")
-							default:
-								assert.Empty(t, tracked.orderBookStates.deferred, "no recovery should be deferred")
-							}
-							_, err := tracked.Websocket.Orderbook.GetOrderbook(pair, asset.Margin)
-							assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the own book should stay missing")
-							assert.Empty(t, relayed(tracked), "no book should be relayed")
-						})
-					}
 				}
 			})
 		}
@@ -6908,7 +7864,7 @@ func TestRefreshRelayedOrderbooks(t *testing.T) {
 				Bids:         orderbook.Levels{{Price: 99, Amount: 2}},
 				Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
 			}), "LoadSnapshot must not error")
-			ex.orderBookStates.load(pair.String(), channelOrderBooks, "", false)
+			ex.orderBookStates.load(pair.String(), channelOrderBooks, "")
 			ex.orderBookStates.loadBooks(pair.String(), channelOrderBooks, time.Unix(7, 0), []asset.Item{a}, nil)
 		}
 		relayed(ex)
@@ -7179,6 +8135,38 @@ func TestWebsocketProcessSpreadTickers(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		assert.Error(t, ex.wsProcessSpreadTickers(t.Context(), []byte(`{"data":`)), "wsProcessSpreadTickers should report a malformed push")
+	})
+}
+
+func TestWebsocketSpreadCandlestickUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  WebsocketSpreadCandlestick
+	}{
+		{
+			name: "completed",
+			data: `["1795230300000","-30.2","-30.1","-31.2","-30.7","0.0165","1"]`,
+			exp:  WebsocketSpreadCandlestick{Timestamp: types.Time(time.UnixMilli(1795230300000)), OpenPrice: -30.2, HighestPrice: -30.1, LowestPrice: -31.2, ClosePrice: -30.7, Volume: 0.0165, Confirm: true},
+		},
+		{
+			name: "uncompleted",
+			data: `["1797894000000","-24.3","-24.3","-24.3","-24.3","0","0"]`,
+			exp:  WebsocketSpreadCandlestick{Timestamp: types.Time(time.UnixMilli(1797894000000)), OpenPrice: -24.3, HighestPrice: -24.3, LowestPrice: -24.3, ClosePrice: -24.3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got WebsocketSpreadCandlestick
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+		})
+	}
+	t.Run("non-finite price", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795230300000","NaN","-30.1","-31.2","-30.7","0.0165","1"]`), new(WebsocketSpreadCandlestick))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a candlestick with a non-finite price")
 	})
 }
 

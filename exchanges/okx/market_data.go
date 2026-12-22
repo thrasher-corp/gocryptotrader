@@ -94,15 +94,16 @@ func orderBookParams(arg *OrderBookRequest) (url.Values, error) {
 
 // GetCandlesticks retrieves an instrument's latest 1,440 candlesticks
 func (e *Exchange) GetCandlesticks(ctx context.Context, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
-	return e.getCandlesticks(ctx, "market/candles", getCandlesticksEPL, arg)
+	return e.getCandlesticksFrom(ctx, "market/candles", getCandlesticksEPL, arg)
 }
 
 // GetCandlesticksHistory retrieves an instrument's candlesticks from recent years
 func (e *Exchange) GetCandlesticksHistory(ctx context.Context, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
-	return e.getCandlesticks(ctx, "market/history-candles", getCandlestickHistoryEPL, arg)
+	return e.getCandlesticksFrom(ctx, "market/history-candles", getCandlestickHistoryEPL, arg)
 }
 
-func (e *Exchange) getCandlesticks(ctx context.Context, path string, epl request.EndpointLimit, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
+// getCandlesticksFrom retrieves an instrument's candlesticks from the path of a candlestick endpoint
+func (e *Exchange) getCandlesticksFrom(ctx context.Context, path string, epl request.EndpointLimit, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -123,9 +124,6 @@ func candlestickParams(instrumentID string, bar kline.Interval, after, before ti
 	if instrumentID == "" {
 		return nil, errMissingInstrumentID
 	}
-	if !after.IsZero() && !before.IsZero() && before.After(after) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instId", instrumentID)
 	if bar != 0 {
@@ -135,11 +133,8 @@ func candlestickParams(instrumentID string, bar kline.Interval, after, before ti
 		}
 		params.Set("bar", barString)
 	}
-	if !after.IsZero() {
-		params.Set("after", strconv.FormatInt(after.UnixMilli(), 10))
-	}
-	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", before, "after", after); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))

@@ -128,6 +128,74 @@ func TestOrderBookLevelUnmarshalJSON(t *testing.T) {
 	})
 }
 
+func TestRPIOrderBookLevelUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got RPIOrderBookLevel
+		require.NoError(t, json.Unmarshal([]byte(`["45026.9","318.04","290.27","33"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, RPIOrderBookLevel{Price: 45026.9, TotalSize: 318.04, NonRPISize: 290.27, OrderCount: 33}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite size", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["45026.9","NaN","290.27","33"]`), new(RPIOrderBookLevel))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a level with a non-finite size")
+	})
+}
+
+func TestFullOrderBookLevelUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got FullOrderBookLevel
+		require.NoError(t, json.Unmarshal([]byte(`["61256.8","0.32351","5"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, FullOrderBookLevel{Price: 61256.8, Size: 0.32351, OrderCount: 5}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite size", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["61256.8","NaN","5"]`), new(FullOrderBookLevel))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a level with a non-finite size")
+	})
+}
+
+func TestCandlestickResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  CandlestickResponse
+	}{
+		{
+			name: "completed",
+			data: `["1797890400000","44895.3","45243.2","44882","45100.1","330123.86","3301.2386","148713073.30577","1"]`,
+			exp: CandlestickResponse{
+				OpenTime: types.Time(time.UnixMilli(1797890400000)), OpenPrice: 44895.3, HighestPrice: 45243.2, LowestPrice: 44882, ClosePrice: 45100.1,
+				Volume: 330123.86, VolumeCurrency: 3301.2386, VolumeQuoteCurrency: 148713073.30577, Confirmed: true,
+			},
+		},
+		{
+			name: "uncompleted",
+			data: `["1797894000000","45100","45100","44829.4","45026.9","299652.62","2996.5262","134752677.72708","0"]`,
+			exp: CandlestickResponse{
+				OpenTime: types.Time(time.UnixMilli(1797894000000)), OpenPrice: 45100, HighestPrice: 45100, LowestPrice: 44829.4, ClosePrice: 45026.9,
+				Volume: 299652.62, VolumeCurrency: 2996.5262, VolumeQuoteCurrency: 134752677.72708,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got CandlestickResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+		})
+	}
+	t.Run("non-finite price", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1797890400000","NaN","45243.2","44882","45100.1","330123.86","3301.2386","148713073.30577","1"]`), new(CandlestickResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a candlestick with a non-finite price")
+	})
+}
+
 func TestGetOrderBookDepth(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderBookDepth(t.Context(), nil)
@@ -322,6 +390,7 @@ func TestGetCandlesticks(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument ID", arg: &CandlesticksRequest{Bar: kline.OneHour, Limit: 2}, err: errMissingInstrumentID},
 		{name: "start after end", arg: &CandlesticksRequest{InstrumentID: mainPair.String(), Before: time.UnixMilli(1795402800000), After: time.UnixMilli(1795392000000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &CandlesticksRequest{InstrumentID: mainPair.String(), Before: time.UnixMilli(1795402800000), After: time.UnixMilli(1795402800000)}, err: common.ErrStartEqualsEnd},
 		{name: "unsupported bar", arg: &CandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,21 +436,53 @@ func TestGetCandlesticks(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetCandlesticks should return candlesticks")
 	}
+}
 
-	t.Run("getCandlesticks sends every parameter to the caller's path", func(t *testing.T) {
+func TestGetCandlesticksFrom(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		arg  *CandlesticksRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "missing instrument ID", arg: &CandlesticksRequest{Bar: kline.OneHour, Limit: 2}, err: errMissingInstrumentID},
+		{name: "unsupported bar", arg: &CandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.TenMin}, err: kline.ErrUnsupportedInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.getCandlesticksFrom(t.Context(), "market/candles", getCandlesticksEPL, tc.arg)
+			assert.ErrorIs(t, err, tc.err, "getCandlesticksFrom should reject an invalid request")
+		})
+	}
+
+	t.Run("recorded or live candlesticks", func(t *testing.T) {
+		t.Parallel()
+		arg := &CandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.OneHour, Before: time.UnixMilli(1795392000000), After: time.UnixMilli(1795402800000), Limit: 2}
+		if !mockTests {
+			arg.After = time.Now()
+			arg.Before = arg.After.Add(-3 * time.Hour)
+		}
+		result, err := e.getCandlesticksFrom(contextGenerate(), "market/candles", getCandlesticksEPL, arg)
+		require.NoError(t, err, "getCandlesticksFrom must not error")
+		require.Len(t, result, 2, "getCandlesticksFrom must return both candlesticks")
+		assert.Equal(t, time.Hour, result[0].OpenTime.Time().Sub(result[1].OpenTime.Time()), "getCandlesticksFrom should return candlesticks of the requested bar, the latest first")
+	})
+
+	t.Run("sends every parameter to the path given", func(t *testing.T) {
 		t.Parallel()
 		ex := newQueryPinExchange(t, "/market/history-candles",
 			url.Values{"instId": {"BTC-USDT-SWAP"}, "bar": {"1H"}, "after": {"1795402800000"}, "before": {"1795392000000"}, "limit": {"2"}, "adjust": {"forward"}},
 			[][]string{{"1795399200000", "60869.3", "60918.2", "60380.8", "60611", "511.5680745", "31055216.215715157", "31055216.215715157", "1"}})
-		result, err := ex.getCandlesticks(t.Context(), "market/history-candles", getCandlestickHistoryEPL, &CandlesticksRequest{
+		result, err := ex.getCandlesticksFrom(t.Context(), "market/history-candles", getCandlestickHistoryEPL, &CandlesticksRequest{
 			InstrumentID: perpetualSwapPair.String(), Bar: kline.OneHour, After: time.UnixMilli(1795402800000), Before: time.UnixMilli(1795392000000), Limit: 2, Adjust: "forward",
 		})
-		require.NoError(t, err, "getCandlesticks must not error")
+		require.NoError(t, err, "getCandlesticksFrom must not error")
 		exp := []CandlestickResponse{{
 			OpenTime: types.Time(time.UnixMilli(1795399200000)), OpenPrice: 60869.3, HighestPrice: 60918.2, LowestPrice: 60380.8, ClosePrice: 60611,
 			Volume: 511.5680745, VolumeCurrency: 31055216.215715157, VolumeQuoteCurrency: 31055216.215715157, Confirmed: true,
 		}}
-		assert.Equal(t, exp, result, "getCandlesticks should decode every candlestick")
+		assert.Equal(t, exp, result, "getCandlesticksFrom should decode every candlestick")
 	})
 }
 
@@ -445,7 +546,7 @@ func TestCandlestickParams(t *testing.T) {
 		{name: "daily bar opens at UTC", instrumentID: mainPair.String(), bar: kline.OneDay, exp: url.Values{"instId": {"BTC-USDT"}, "bar": {"1Dutc"}}},
 		{name: "after bound only", instrumentID: mainPair.String(), after: newer, exp: url.Values{"instId": {"BTC-USDT"}, "after": {"1795402800000"}}},
 		{name: "before bound only", instrumentID: mainPair.String(), before: older, exp: url.Values{"instId": {"BTC-USDT"}, "before": {"1795392000000"}}},
-		{name: "equal bounds", instrumentID: mainPair.String(), after: older, before: older, exp: url.Values{"instId": {"BTC-USDT"}, "after": {"1795392000000"}, "before": {"1795392000000"}}},
+		{name: "equal bounds", instrumentID: mainPair.String(), after: older, before: older, err: common.ErrStartEqualsEnd},
 		{name: "limit", instrumentID: mainPair.String(), limit: 100, exp: url.Values{"instId": {"BTC-USDT"}, "limit": {"100"}}},
 		{
 			name: "every parameter", instrumentID: mainPair.String(), bar: kline.FiveMin, after: newer, before: older, limit: 2,

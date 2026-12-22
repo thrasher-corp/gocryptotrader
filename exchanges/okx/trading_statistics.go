@@ -201,15 +201,14 @@ func contractStatisticsParams(arg *ContractStatisticsRequest) (url.Values, error
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
 	}
-	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instId", arg.InstrumentID)
 	if err := setStatisticsPeriod(params, arg.Period, true); err != nil {
 		return nil, err
 	}
-	setBeginEndParams(params, arg.Begin, arg.End)
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -220,12 +219,11 @@ func currencyStatisticsParams(ccy currency.Code, begin, end time.Time, period kl
 	if ccy.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
-	if !begin.IsZero() && !end.IsZero() && begin.After(end) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("ccy", ccy.String())
-	setBeginEndParams(params, begin, end)
+	if err := setTimeWindowParams(params, "begin", begin, "end", end); err != nil {
+		return nil, err
+	}
 	if err := setStatisticsPeriod(params, period, false); err != nil {
 		return nil, err
 	}
@@ -259,13 +257,4 @@ func setStatisticsPeriod(params url.Values, period kline.Interval, appendUTC boo
 	}
 	params.Set("period", periodString)
 	return nil
-}
-
-func setBeginEndParams(params url.Values, begin, end time.Time) {
-	if !begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(begin.UnixMilli(), 10))
-	}
-	if !end.IsZero() {
-		params.Set("end", strconv.FormatInt(end.UnixMilli(), 10))
-	}
 }

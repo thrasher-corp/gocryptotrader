@@ -219,6 +219,11 @@ func TestGetDualInvestmentOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetDualInvestmentOrderHistory must reject a nil request")
 	_, err = e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDualInvestmentOrderHistory must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773300000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetDualInvestmentOrderHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentOrderHistory(contextGenerate(), &DualInvestmentOrderHistoryRequest{

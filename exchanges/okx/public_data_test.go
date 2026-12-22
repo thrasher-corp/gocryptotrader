@@ -257,6 +257,7 @@ func TestGetEventContractEvents(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing series", arg: &EventContractEventsRequest{Limit: 2}, err: errSeriesIDRequired},
 		{name: "start after end", arg: &EventContractEventsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: time.UnixMilli(1795405500000), After: time.UnixMilli(1795404600000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &EventContractEventsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: time.UnixMilli(1795405500000), After: time.UnixMilli(1795405500000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -264,6 +265,18 @@ func TestGetEventContractEvents(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetEventContractEvents should reject an invalid request")
 		})
 	}
+
+	t.Run("a window to come", func(t *testing.T) {
+		t.Parallel()
+		before := time.Now().Add(time.Hour)
+		after := before.Add(time.Hour)
+		ex := newQueryPinExchange(t, "/public/event-contract/events", url.Values{
+			"seriesId": {"BTC-UPDOWN-15MIN"}, "before": {strconv.FormatInt(before.UnixMilli(), 10)}, "after": {strconv.FormatInt(after.UnixMilli(), 10)},
+		}, []map[string]string{{"eventId": "BTC-UPDOWN-15MIN-261123-1145-1200"}})
+		result, err := ex.GetEventContractEvents(t.Context(), &EventContractEventsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: before, After: after})
+		require.NoError(t, err, "GetEventContractEvents must accept a window of expiries to come")
+		assert.Len(t, result, 1, "GetEventContractEvents should return the event OKX lists")
+	})
 
 	result, err := e.GetEventContractEvents(contextGenerate(), &EventContractEventsRequest{SeriesID: "BTC-UPDOWN-15MIN", State: "expired", Limit: 2})
 	require.NoError(t, err, "GetEventContractEvents must not error")
@@ -370,6 +383,7 @@ func TestGetEventContractMarkets(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing series", arg: &EventContractMarketsRequest{Limit: 2}, err: errSeriesIDRequired},
 		{name: "start after end", arg: &EventContractMarketsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: time.UnixMilli(1795405500000), After: time.UnixMilli(1795404600000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &EventContractMarketsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: time.UnixMilli(1795405500000), After: time.UnixMilli(1795405500000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,6 +391,18 @@ func TestGetEventContractMarkets(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetEventContractMarkets should reject an invalid request")
 		})
 	}
+
+	t.Run("a window to come", func(t *testing.T) {
+		t.Parallel()
+		before := time.Now().Add(time.Hour)
+		after := before.Add(time.Hour)
+		ex := newQueryPinExchange(t, "/public/event-contract/markets", url.Values{
+			"seriesId": {"BTC-UPDOWN-15MIN"}, "before": {strconv.FormatInt(before.UnixMilli(), 10)}, "after": {strconv.FormatInt(after.UnixMilli(), 10)},
+		}, []map[string]string{{"eventId": "BTC-UPDOWN-15MIN-261123-1145-1200"}})
+		result, err := ex.GetEventContractMarkets(t.Context(), &EventContractMarketsRequest{SeriesID: "BTC-UPDOWN-15MIN", Before: before, After: after})
+		require.NoError(t, err, "GetEventContractMarkets must accept a window of expiries to come")
+		assert.Len(t, result, 1, "GetEventContractMarkets should return the market OKX lists")
+	})
 
 	t.Run("expired up or down", func(t *testing.T) {
 		t.Parallel()
@@ -608,6 +634,7 @@ func TestGetDeliveryHistory(t *testing.T) {
 		{name: "missing instrument family", arg: &DeliveryHistoryRequest{InstrumentType: instTypeFutures, Limit: 3}, err: errInstrumentFamilyRequired},
 		{name: "limit above maximum", arg: &DeliveryHistoryRequest{InstrumentType: instTypeFutures, InstrumentFamily: futuresPair.String(), Limit: 345}, err: errLimitValueExceedsMaxOf100},
 		{name: "start after end", arg: &DeliveryHistoryRequest{InstrumentType: instTypeFutures, InstrumentFamily: futuresPair.String(), Before: time.UnixMilli(1793347200000), After: time.UnixMilli(1790323200000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &DeliveryHistoryRequest{InstrumentType: instTypeFutures, InstrumentFamily: futuresPair.String(), Before: time.UnixMilli(1793347200000), After: time.UnixMilli(1793347200000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -692,6 +719,7 @@ func TestGetFuturesSettlementHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument family", arg: &FuturesSettlementHistoryRequest{Limit: 2}, err: errInstrumentFamilyRequired},
 		{name: "start after end", arg: &FuturesSettlementHistoryRequest{InstrumentFamily: futuresPair.String(), Before: time.UnixMilli(1795334400000), After: time.UnixMilli(1795248000000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &FuturesSettlementHistoryRequest{InstrumentFamily: futuresPair.String(), Before: time.UnixMilli(1795334400000), After: time.UnixMilli(1795334400000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -828,6 +856,7 @@ func TestGetFundingRateHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument ID", arg: &FundingRateHistoryRequest{Limit: 2}, err: errMissingInstrumentID},
 		{name: "start after end", arg: &FundingRateHistoryRequest{InstrumentID: perpetualSwapPair.String(), Before: time.UnixMilli(1795392000000), After: time.UnixMilli(1795363200000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &FundingRateHistoryRequest{InstrumentID: perpetualSwapPair.String(), Before: time.UnixMilli(1795392000000), After: time.UnixMilli(1795392000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1317,6 +1346,7 @@ func TestGetInsuranceFundInformation(t *testing.T) {
 		{name: "derivative without instrument family", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, Limit: 2}, err: errInstrumentFamilyRequired},
 		{name: "margin without currency", arg: &InsuranceFundRequest{InstrumentType: instTypeMargin, Limit: 2}, err: currency.ErrCurrencyCodeEmpty},
 		{name: "start after end", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, InstrumentFamily: mainPair.String(), Before: time.UnixMilli(1795404858000), After: time.UnixMilli(1795404798000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, InstrumentFamily: mainPair.String(), Before: time.UnixMilli(1795404858000), After: time.UnixMilli(1795404858000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1416,6 +1446,25 @@ func TestCurrencyUnitConvert(t *testing.T) {
 	require.ErrorIs(t, err, errMissingInstrumentID, "CurrencyUnitConvert must require an instrument ID")
 	_, err = e.CurrencyUnitConvert(t.Context(), &UnitConvertRequest{ConvertType: "1", InstrumentID: perpetualSwapPair.String(), Price: 3500})
 	require.ErrorIs(t, err, errMissingQuantity, "CurrencyUnitConvert must require a size")
+
+	for name, arg := range map[string]*UnitConvertRequest{
+		"sz": {InstrumentID: perpetualSwapPair.String(), Size: math.Inf(1)},
+		"px": {InstrumentID: perpetualSwapPair.String(), Size: 1, Price: math.NaN()},
+	} {
+		t.Run("non-finite "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.CurrencyUnitConvert(t.Context(), arg)
+			require.ErrorIs(t, err, errNonFiniteNumber, "CurrencyUnitConvert must refuse a non-finite number")
+			assert.ErrorContains(t, err, name+" is ", "CurrencyUnitConvert should name the parameter it refuses")
+		})
+	}
+
+	t.Run("a negative price is sent for OKX to refuse", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/public/convert-contract-coin", url.Values{"instId": {"BTC-USDT-SWAP"}, "sz": {"1"}, "px": {"-3500"}}, []map[string]string{{"sz": "1"}})
+		_, err := ex.CurrencyUnitConvert(t.Context(), &UnitConvertRequest{InstrumentID: perpetualSwapPair.String(), Size: 1, Price: -3500})
+		require.NoError(t, err, "CurrencyUnitConvert must not error")
+	})
 
 	result, err := e.CurrencyUnitConvert(contextGenerate(), &UnitConvertRequest{ConvertType: "1", InstrumentID: perpetualSwapPair.String(), Size: 1, Price: 3500, Unit: "coin", OperationType: "close"})
 	require.NoError(t, err, "CurrencyUnitConvert must not error")
@@ -1534,6 +1583,7 @@ func TestGetPremiumHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument ID", arg: &PremiumHistoryRequest{Limit: 10}, err: errMissingInstrumentID},
 		{name: "start after end", arg: &PremiumHistoryRequest{InstrumentID: perpetualSwapPair.String(), Before: time.UnixMilli(1795404861000), After: time.UnixMilli(1795404803000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &PremiumHistoryRequest{InstrumentID: perpetualSwapPair.String(), Before: time.UnixMilli(1795404861000), After: time.UnixMilli(1795404861000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1611,6 +1661,7 @@ func TestGetIndexCandlesticks(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing index", arg: &PriceCandlesticksRequest{Bar: kline.OneHour, Limit: 2}, err: errMissingInstrumentID},
 		{name: "start after end", arg: &PriceCandlesticksRequest{InstrumentID: "BTC-USD", Before: time.UnixMilli(1795402800000), After: time.UnixMilli(1795392000000)}, err: common.ErrStartAfterEnd},
+		{name: "start equal to end", arg: &PriceCandlesticksRequest{InstrumentID: "BTC-USD", Before: time.UnixMilli(1795402800000), After: time.UnixMilli(1795402800000)}, err: common.ErrStartEqualsEnd},
 		{name: "unsupported bar", arg: &PriceCandlesticksRequest{InstrumentID: "BTC-USD", Bar: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1912,6 +1963,23 @@ func TestGetEconomicCalendarData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetEconomicCalendarData must reject a nil request")
 	_, err = e.GetEconomicCalendarData(t.Context(), &EconomicCalendarRequest{Before: time.UnixMilli(1700121600000), After: time.UnixMilli(1700035200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEconomicCalendarData must reject a start after its end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetEconomicCalendarData(t.Context(), &EconomicCalendarRequest{Before: time.UnixMilli(1700121600000), After: time.UnixMilli(1700121600000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetEconomicCalendarData must reject a start equal to its end")
+	})
+
+	t.Run("a window to come", func(t *testing.T) {
+		t.Parallel()
+		before := time.Now().Add(time.Hour)
+		after := before.Add(time.Hour)
+		ex := newQueryPinExchange(t, "/public/economic-calendar", url.Values{
+			"before": {strconv.FormatInt(before.UnixMilli(), 10)}, "after": {strconv.FormatInt(after.UnixMilli(), 10)},
+		}, []map[string]string{{"calendarId": "330631"}})
+		result, err := ex.GetEconomicCalendarData(t.Context(), &EconomicCalendarRequest{Before: before, After: after})
+		require.NoError(t, err, "GetEconomicCalendarData must accept a window of releases to come")
+		assert.Len(t, result, 1, "GetEconomicCalendarData should return the release OKX lists")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEconomicCalendarData(contextGenerate(), &EconomicCalendarRequest{Before: time.UnixMilli(1700035200000)})
@@ -1944,7 +2012,8 @@ func TestGetEconomicCalendarData(t *testing.T) {
 
 func TestGetHistoricalMarketData(t *testing.T) {
 	t.Parallel()
-	begin, end := time.UnixMilli(1794758400000), time.UnixMilli(1794844800000)
+	// OKX reads the dates of most modules in UTC+8, in which the rows below count their days and months
+	begin, end := time.UnixMilli(1794758400000).In(utc8Location), time.UnixMilli(1794844800000).In(utc8Location)
 	tooMany := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}
 	for _, tc := range []struct {
 		name string
@@ -1962,6 +2031,7 @@ func TestGetHistoricalMarketData(t *testing.T) {
 		{name: "missing begin", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", End: end}, err: common.ErrDateUnset},
 		{name: "missing end", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: begin}, err: common.ErrDateUnset},
 		{name: "begin after end", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: end, End: begin}, err: common.ErrStartAfterEnd},
+		{name: "begin still to come", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)}, err: common.ErrStartAfterTimeNow},
 		{
 			name: "more than one option family for the 50-level order book",
 			arg:  &HistoricalMarketDataRequest{Module: "6", InstrumentType: instTypeOption, InstrumentFamilies: []string{"BTC-USD", "ETH-USD"}, DateAggregationType: "daily", Begin: begin, End: end},
@@ -1989,6 +2059,16 @@ func TestGetHistoricalMarketData(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetHistoricalMarketData should reject an invalid request")
 		})
 	}
+
+	t.Run("one day of data", func(t *testing.T) {
+		t.Parallel()
+		day := time.UnixMilli(1794758400000)
+		ex := newQueryPinExchange(t, "/public/market-data-history", url.Values{
+			"module": {"1"}, "instType": {instTypeSpot}, "instIdList": {mainPair.String()}, "dateAggrType": {"daily"}, "begin": {"1794758400000"}, "end": {"1794758400000"},
+		}, []map[string]string{{"dateAggrType": "daily", "totalSizeMB": "0"}})
+		_, err := ex.GetHistoricalMarketData(t.Context(), &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: day, End: day})
+		require.NoError(t, err, "GetHistoricalMarketData must accept a window which begins and ends on one day")
+	})
 
 	t.Run("one option family for the 50-level order book", func(t *testing.T) {
 		t.Parallel()
@@ -2169,27 +2249,5 @@ func TestGetDeltaHedgeCurrencies(t *testing.T) {
 		assert.Equal(t, exp, result, "GetDeltaHedgeCurrencies should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "GetDeltaHedgeCurrencies should return the hedge currencies")
-	}
-}
-
-func TestSetTimeWindowParams(t *testing.T) {
-	t.Parallel()
-	older, newer := time.UnixMilli(1795392000000), time.UnixMilli(1795402800000)
-	for _, tc := range []struct {
-		name          string
-		before, after time.Time
-		exp           url.Values
-	}{
-		{name: "no bounds", exp: url.Values{"instId": {"BTC-USDT"}}},
-		{name: "before bound", before: older, exp: url.Values{"instId": {"BTC-USDT"}, "before": {"1795392000000"}}},
-		{name: "after bound", after: newer, exp: url.Values{"instId": {"BTC-USDT"}, "after": {"1795402800000"}}},
-		{name: "both bounds", before: older, after: newer, exp: url.Values{"instId": {"BTC-USDT"}, "before": {"1795392000000"}, "after": {"1795402800000"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params := url.Values{"instId": {"BTC-USDT"}}
-			setTimeWindowParams(params, tc.before, tc.after)
-			assert.Equal(t, tc.exp, params, "setTimeWindowParams should add each set bound in milliseconds and keep the other parameters")
-		})
 	}
 }

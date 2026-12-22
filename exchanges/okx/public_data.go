@@ -92,9 +92,6 @@ func (e *Exchange) GetEventContractEvents(ctx context.Context, arg *EventContrac
 	if arg.SeriesID == "" {
 		return nil, errSeriesIDRequired
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("seriesId", arg.SeriesID)
 	if arg.EventID != "" {
@@ -103,7 +100,10 @@ func (e *Exchange) GetEventContractEvents(ctx context.Context, arg *EventContrac
 	if arg.State != "" {
 		params.Set("state", arg.State)
 	}
-	setTimeWindowParams(params, arg.Before, arg.After)
+	// OKX pages events by their expiry, which can be to come
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After, common.ErrStartAfterTimeNow); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -147,9 +147,6 @@ func (e *Exchange) GetEventContractMarkets(ctx context.Context, arg *EventContra
 	if arg.SeriesID == "" {
 		return nil, errSeriesIDRequired
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("seriesId", arg.SeriesID)
 	if arg.EventID != "" {
@@ -161,7 +158,10 @@ func (e *Exchange) GetEventContractMarkets(ctx context.Context, arg *EventContra
 	if arg.State != "" {
 		params.Set("state", arg.State)
 	}
-	setTimeWindowParams(params, arg.Before, arg.After)
+	// OKX pages markets by their expiry, which can be to come
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After, common.ErrStartAfterTimeNow); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -195,13 +195,12 @@ func (e *Exchange) GetDeliveryHistory(ctx context.Context, arg *DeliveryHistoryR
 	if arg.Limit > 100 {
 		return nil, errLimitValueExceedsMaxOf100
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instType", arg.InstrumentType)
 	params.Set("instFamily", arg.InstrumentFamily)
-	setTimeWindowParams(params, arg.Before, arg.After)
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -229,12 +228,11 @@ func (e *Exchange) GetFuturesSettlementHistory(ctx context.Context, arg *Futures
 	if arg.InstrumentFamily == "" {
 		return nil, errInstrumentFamilyRequired
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instFamily", arg.InstrumentFamily)
-	setTimeWindowParams(params, arg.Before, arg.After)
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -263,12 +261,11 @@ func (e *Exchange) GetFundingRateHistory(ctx context.Context, arg *FundingRateHi
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instId", arg.InstrumentID)
-	setTimeWindowParams(params, arg.Before, arg.After)
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -455,9 +452,6 @@ func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *Insuran
 			return nil, currency.ErrCurrencyCodeEmpty
 		}
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instType", arg.InstrumentType)
 	if arg.Type != "" {
@@ -469,7 +463,9 @@ func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *Insuran
 	if !arg.Currency.IsEmpty() {
 		params.Set("ccy", arg.Currency.String())
 	}
-	setTimeWindowParams(params, arg.Before, arg.After)
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -493,9 +489,11 @@ func (e *Exchange) CurrencyUnitConvert(ctx context.Context, arg *UnitConvertRequ
 		params.Set("type", arg.ConvertType)
 	}
 	params.Set("instId", arg.InstrumentID)
-	params.Set("sz", strconv.FormatFloat(arg.Size, 'f', -1, 64))
-	if arg.Price > 0 {
-		params.Set("px", strconv.FormatFloat(arg.Price, 'f', -1, 64))
+	if err := setDecimalParam(params, "sz", arg.Size); err != nil {
+		return nil, err
+	}
+	if err := setDecimalParam(params, "px", arg.Price); err != nil {
+		return nil, err
 	}
 	if arg.Unit != "" {
 		params.Set("unit", arg.Unit)
@@ -532,12 +530,11 @@ func (e *Exchange) GetPremiumHistory(ctx context.Context, arg *PremiumHistoryReq
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("instId", arg.InstrumentID)
-	setTimeWindowParams(params, arg.Before, arg.After)
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -619,9 +616,6 @@ func (e *Exchange) GetEconomicCalendarData(ctx context.Context, arg *EconomicCal
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	if arg.Region != "" {
 		params.Set("region", arg.Region)
@@ -629,7 +623,10 @@ func (e *Exchange) GetEconomicCalendarData(ctx context.Context, arg *EconomicCal
 	if arg.Importance != "" {
 		params.Set("importance", arg.Importance)
 	}
-	setTimeWindowParams(params, arg.Before, arg.After)
+	// The calendar lists events to come
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After, common.ErrStartAfterTimeNow); err != nil {
+		return nil, err
+	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -699,13 +696,14 @@ func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalM
 	if arg.End.IsZero() {
 		return nil, fmt.Errorf("end %w", common.ErrDateUnset)
 	}
-	if arg.Begin.After(arg.End) {
-		return nil, common.ErrStartAfterEnd
+	params := url.Values{}
+	// One day's or month's data can begin and end at the same time
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if historicalMarketDataRangeExceeded(arg.Module, arg.DateAggregationType, arg.Begin, arg.End) {
 		return nil, fmt.Errorf("%w: %s data from %s to %s exceeds the 10 days or months OKX serves at once", errExceedLimit, arg.DateAggregationType, arg.Begin, arg.End)
 	}
-	params := url.Values{}
 	params.Set("module", arg.Module)
 	params.Set("instType", arg.InstrumentType)
 	if len(arg.InstrumentIDs) > 0 {
@@ -715,8 +713,6 @@ func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalM
 		params.Set("instFamilyList", strings.Join(arg.InstrumentFamilies, ","))
 	}
 	params.Set("dateAggrType", arg.DateAggregationType)
-	params.Set("begin", strconv.FormatInt(arg.Begin.UnixMilli(), 10))
-	params.Set("end", strconv.FormatInt(arg.End.UnixMilli(), 10))
 	var resp []HistoricalMarketDataResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getHistoricalMarketDataEPL, http.MethodGet, common.EncodeURLValues("public/market-data-history", params), nil, &resp, request.UnauthenticatedRequest)
 }
@@ -749,15 +745,4 @@ func (e *Exchange) GetDeltaHedgeCurrencies(ctx context.Context, arg *DeltaHedgeC
 	}
 	var resp []DeltaHedgeCurrencyResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getDeltaHedgeCurrenciesEPL, http.MethodGet, common.EncodeURLValues("public/delta-hedge-currencies", params), nil, &resp, request.UnauthenticatedRequest)
-}
-
-// setTimeWindowParams sets the before and after millisecond bounds OKX's paginated public endpoints take: before
-// returns newer records and after earlier ones
-func setTimeWindowParams(params url.Values, before, after time.Time) {
-	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
-	}
-	if !after.IsZero() {
-		params.Set("after", strconv.FormatInt(after.UnixMilli(), 10))
-	}
 }

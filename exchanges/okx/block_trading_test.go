@@ -115,8 +115,7 @@ func TestCreateRequestForQuote(t *testing.T) {
 
 	t.Run("is paced by its own limit alone", func(t *testing.T) {
 		t.Parallel()
-		// Its 81 requests take real time, which grows with the tests sharing the CPU
-		boundedSynctestWithin(t, time.Minute, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 			var sent atomic.Int32
 			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				sent.Add(1)
@@ -693,11 +692,11 @@ func TestSetRequestForQuoteMMP(t *testing.T) {
 	result, err := e.SetRequestForQuoteMMP(contextGenerate(), &SetRequestForQuoteMMPRequest{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 100})
 	require.NoError(t, err, "SetRequestForQuoteMMP must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := &SetRequestForQuoteMMPResponse{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 100}
+		exp := &SetRequestForQuoteMMPResponse{TimeInterval: types.DurationMilliseconds(5 * time.Second), FrozenInterval: types.DurationMilliseconds(2 * time.Second), CountLimit: 100}
 		assert.Equal(t, exp, result, "SetRequestForQuoteMMP should decode every field")
 	} else {
 		require.NotNil(t, result, "SetRequestForQuoteMMP must return the configuration")
-		assert.Equal(t, 5000.0, result.TimeInterval.Float64(), "SetRequestForQuoteMMP should return the time interval set")
+		assert.Equal(t, 5*time.Second, result.TimeInterval.Duration(), "SetRequestForQuoteMMP should return the time interval set")
 	}
 }
 
@@ -707,7 +706,7 @@ func TestGetRequestForQuoteMMPConfig(t *testing.T) {
 	result, err := e.GetRequestForQuoteMMPConfig(contextGenerate())
 	require.NoError(t, err, "GetRequestForQuoteMMPConfig must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := []RequestForQuoteMMPConfigResponse{{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 10, MMPFrozen: true, MMPFrozenUntil: 1000}}
+		exp := []RequestForQuoteMMPConfigResponse{{TimeInterval: types.DurationMilliseconds(5 * time.Second), FrozenInterval: types.DurationMilliseconds(2 * time.Second), CountLimit: 10, MMPFrozen: true, MMPFrozenUntil: types.DurationMilliseconds(time.Second)}}
 		assert.Equal(t, exp, result, "GetRequestForQuoteMMPConfig should decode every field")
 	} else {
 		assert.NotNil(t, result, "GetRequestForQuoteMMPConfig should return a result")
@@ -1075,6 +1074,7 @@ func TestGetRequestForQuoteTrades(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &RequestForQuoteTradesRequest{BeginTime: time.UnixMilli(1650970000000), EndTime: time.UnixMilli(1650960000000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &RequestForQuoteTradesRequest{BeginTime: time.UnixMilli(1650970000000), EndTime: time.UnixMilli(1650970000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

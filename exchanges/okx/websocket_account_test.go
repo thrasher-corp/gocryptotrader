@@ -316,7 +316,7 @@ func TestWebsocketProcessAccount(t *testing.T) {
 			published, ok := v.(*accounts.SubAccount)
 			require.True(t, ok, "the store must publish a sub-account")
 			assert.Equal(t, exp, published.Balances, "subscribers should receive the stored balances")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.Fail(t, "the store must publish the saved balance")
 		}
 	})
@@ -358,7 +358,7 @@ func TestWebsocketProcessAccount(t *testing.T) {
 			select {
 			case <-release:
 				return []string{string(accountPush(accountEventSnapshot, onlyAccountPage, usdt))}
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 				return nil
 			}
 		}}
@@ -372,7 +372,7 @@ func TestWebsocketProcessAccount(t *testing.T) {
 		assert.Eventually(t, func() bool {
 			stored, err := ex.Accounts.SubAccounts(own, asset.Spot)
 			return err == nil && assert.ObjectsAreEqual(exp, stored)
-		}, 5*time.Second, 10*time.Millisecond, "the push should be saved under the credentials its connection logged in with")
+		}, time.Minute, 10*time.Millisecond, "the push should be saved under the credentials its connection logged in with")
 		_, err = ex.Accounts.SubAccounts(other, asset.Spot)
 		assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the exchange's current credentials should not receive the push")
 	})

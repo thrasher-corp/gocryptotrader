@@ -96,6 +96,11 @@ func TestGetETHStakingPurchaseRedeemHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetETHStakingPurchaseRedeemHistory must reject a nil request")
 	_, err = e.GetETHStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413170000), Before: time.UnixMilli(1683413172000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetETHStakingPurchaseRedeemHistory must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetETHStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413172000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetETHStakingPurchaseRedeemHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -170,13 +175,17 @@ func TestStakingPurchaseRedeemHistoryRequestValues(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "values must reject a nil request")
 	_, err = (&StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413170000), Before: time.UnixMilli(1683413172000)}).values()
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "values must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := (&StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413171000), Before: time.UnixMilli(1683413171000)}).values()
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "values must reject a window that starts as it ends")
+	})
 	for _, tc := range []struct {
 		name string
 		arg  *StakingPurchaseRedeemHistoryRequest
 		exp  url.Values
 	}{
 		{name: "no filter", arg: &StakingPurchaseRedeemHistoryRequest{}, exp: url.Values{}},
-		{name: "equal cursors", arg: &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413171000), Before: time.UnixMilli(1683413171000)}, exp: url.Values{"after": {"1683413171000"}, "before": {"1683413171000"}}},
 		{
 			name: "every filter",
 			arg:  &StakingPurchaseRedeemHistoryRequest{Type: "redeem", Status: "success", After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413170000), Limit: 10},

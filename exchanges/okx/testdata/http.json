@@ -11326,7 +11326,7 @@
       ],
       "msg": ""
      },
-     "queryString": "after=1795410000000\u0026before=1794373200000\u0026instId=BTC-USDT-SWAP\u0026limit=100",
+     "queryString": "after=1795410000001\u0026before=1794373199999\u0026instId=BTC-USDT-SWAP\u0026limit=100",
      "bodyParams": "",
      "headers": null
     }

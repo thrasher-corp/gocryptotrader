@@ -43,6 +43,7 @@ func TestGetContractOpenInterestHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument ID", arg: &ContractStatisticsRequest{Period: kline.FiveMin, Limit: 10}, err: errMissingInstrumentID},
 		{name: "begin after end", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795276800000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795363200000)}, err: common.ErrStartEqualsEnd},
 		{name: "unsupported period", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +76,26 @@ func TestGetContractOpenInterestHistory(t *testing.T) {
 	}
 }
 
+func TestContractOpenInterestHistoryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got ContractOpenInterestHistoryResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795406700000","3129207.79000001285","31292.0779000001285","1917096635.7123478725011"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, ContractOpenInterestHistoryResponse{
+			Timestamp:             types.Time(time.UnixMilli(1795406700000)),
+			OpenInterestContracts: 3129207.79000001285,
+			OpenInterestCurrency:  31292.0779000001285,
+			OpenInterestUSD:       1917096635.7123478725011,
+		}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite open interest", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795406700000","NaN","31292.0779000001285","1917096635.7123478725011"]`), new(ContractOpenInterestHistoryResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite open interest")
+	})
+}
+
 func TestGetTakerVolume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -86,6 +107,7 @@ func TestGetTakerVolume(t *testing.T) {
 		{name: "missing instrument type", arg: &TakerVolumeRequest{Currency: currency.BTC, Period: kline.OneDay}, err: errInvalidInstrumentType},
 		{name: "missing currency", arg: &TakerVolumeRequest{InstrumentType: instTypeSpot, Period: kline.OneDay}, err: currency.ErrCurrencyCodeEmpty},
 		{name: "begin after end", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795276800000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Begin: time.UnixMilli(1795363200000), End: time.UnixMilli(1795363200000)}, err: common.ErrStartEqualsEnd},
 		{name: "unsupported period", arg: &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Period: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,6 +141,21 @@ func TestGetTakerVolume(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetTakerVolume should return volumes")
 	}
+}
+
+func TestTakerVolumeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got TakerVolumeResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795363200000","3881.4043","4035.2973"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, TakerVolumeResponse{Timestamp: types.Time(time.UnixMilli(1795363200000)), SellVolume: 3881.4043, BuyVolume: 4035.2973}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite volume", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795363200000","NaN","4035.2973"]`), new(TakerVolumeResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite volume")
+	})
 }
 
 func TestGetContractTakerVolume(t *testing.T) {
@@ -173,6 +210,21 @@ func TestGetMarginLendingRatio(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetMarginLendingRatio should return ratios")
 	}
+}
+
+func TestMarginLendingRatioResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got MarginLendingRatioResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795406700000","43.0442"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, MarginLendingRatioResponse{Timestamp: types.Time(time.UnixMilli(1795406700000)), Ratio: 43.0442}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite ratio", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795406700000","NaN"]`), new(MarginLendingRatioResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite ratio")
+	})
 }
 
 func TestGetTopTradersContractLongShortAccountRatio(t *testing.T) {
@@ -324,6 +376,21 @@ func TestGetLongShortRatio(t *testing.T) {
 	}
 }
 
+func TestLongShortRatioResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got LongShortRatioResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795363200000","2.21"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, LongShortRatioResponse{Timestamp: types.Time(time.UnixMilli(1795363200000)), Ratio: 2.21}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite ratio", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795363200000","NaN"]`), new(LongShortRatioResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite ratio")
+	})
+}
+
 func TestGetContractsOpenInterestAndVolume(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetContractsOpenInterestAndVolume(t.Context(), nil)
@@ -390,6 +457,21 @@ func TestGetOptionsOpenInterestAndVolume(t *testing.T) {
 	}
 }
 
+func TestOpenInterestVolumeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got OpenInterestVolumeResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795363200000","56892.49","8833.58"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, OpenInterestVolumeResponse{Timestamp: types.Time(time.UnixMilli(1795363200000)), OpenInterest: 56892.49, Volume: 8833.58}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite open interest", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795363200000","NaN","8833.58"]`), new(OpenInterestVolumeResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite open interest")
+	})
+}
+
 func TestGetPutCallRatio(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPutCallRatio(t.Context(), nil)
@@ -421,6 +503,21 @@ func TestGetPutCallRatio(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetPutCallRatio should return ratios")
 	}
+}
+
+func TestPutCallRatioResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got PutCallRatioResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795363200000","1.0414","1.1478"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, PutCallRatioResponse{Timestamp: types.Time(time.UnixMilli(1795363200000)), OpenInterestRatio: 1.0414, VolumeRatio: 1.1478}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite ratio", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795363200000","NaN","1.1478"]`), new(PutCallRatioResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite ratio")
+	})
 }
 
 func TestGetOpenInterestAndVolumeExpiry(t *testing.T) {
@@ -623,6 +720,28 @@ func TestGetOpenInterestAndVolumeStrike(t *testing.T) {
 	})
 }
 
+func TestOpenInterestVolumeStrikeResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		var got OpenInterestVolumeStrikeResponse
+		require.NoError(t, json.Unmarshal([]byte(`["1795363200000","48000","8.97","200.73","3.2","39.48"]`), &got), "Unmarshal must not error")
+		assert.Equal(t, OpenInterestVolumeStrikeResponse{
+			Timestamp:        types.Time(time.UnixMilli(1795363200000)),
+			Strike:           48000,
+			CallOpenInterest: 8.97,
+			PutOpenInterest:  200.73,
+			CallVolume:       3.2,
+			PutVolume:        39.48,
+		}, got, "Unmarshal should decode every field")
+	})
+	t.Run("non-finite open interest", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795363200000","48000","NaN","200.73","3.2","39.48"]`), new(OpenInterestVolumeStrikeResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a non-finite open interest")
+	})
+}
+
 func TestGetTakerFlow(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetTakerFlow(t.Context(), nil)
@@ -738,11 +857,7 @@ func TestContractStatisticsParams(t *testing.T) {
 		{name: "daily period opens at UTC", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.OneDay}, exp: with("period", "1Dutc")},
 		{name: "begin", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Begin: begin}, exp: with("begin", "1795320000000")},
 		{name: "end", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), End: end}, exp: with("end", "1795406400000")},
-		{
-			name: "equal begin and end",
-			arg:  &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Begin: begin, End: begin},
-			exp:  url.Values{"instId": {"BTC-USDT-SWAP"}, "begin": {"1795320000000"}, "end": {"1795320000000"}},
-		},
+		{name: "equal begin and end", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Begin: begin, End: begin}, err: common.ErrStartEqualsEnd},
 		{name: "limit", arg: &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Limit: 10}, exp: with("limit", "10")},
 		{
 			name: "every parameter",
@@ -776,7 +891,7 @@ func TestCurrencyStatisticsParams(t *testing.T) {
 		{name: "currency only", ccy: currency.BTC, exp: url.Values{"ccy": {"BTC"}}},
 		{name: "begin", ccy: currency.BTC, begin: begin, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}}},
 		{name: "end", ccy: currency.BTC, end: end, exp: url.Values{"ccy": {"BTC"}, "end": {"1795406400000"}}},
-		{name: "equal begin and end", ccy: currency.BTC, begin: begin, end: begin, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}, "end": {"1795320000000"}}},
+		{name: "equal begin and end", ccy: currency.BTC, begin: begin, end: begin, err: common.ErrStartEqualsEnd},
 		{name: "daily period without the UTC variant", ccy: currency.BTC, period: kline.OneDay, exp: url.Values{"ccy": {"BTC"}, "period": {"1D"}}},
 		{
 			name: "every parameter", ccy: currency.BTC, begin: begin, end: end, period: kline.FiveMin,
@@ -838,28 +953,6 @@ func TestSetStatisticsPeriod(t *testing.T) {
 			err := setStatisticsPeriod(params, tc.period, tc.appendUTC)
 			require.ErrorIs(t, err, tc.err, "setStatisticsPeriod must return the expected error")
 			assert.Equal(t, tc.exp, params, "setStatisticsPeriod should set a supported period and keep the other parameters")
-		})
-	}
-}
-
-func TestSetBeginEndParams(t *testing.T) {
-	t.Parallel()
-	begin, end := time.UnixMilli(1795320000000), time.UnixMilli(1795406400000)
-	for _, tc := range []struct {
-		name       string
-		begin, end time.Time
-		exp        url.Values
-	}{
-		{name: "no bounds", exp: url.Values{"ccy": {"BTC"}}},
-		{name: "begin", begin: begin, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}}},
-		{name: "end", end: end, exp: url.Values{"ccy": {"BTC"}, "end": {"1795406400000"}}},
-		{name: "begin and end", begin: begin, end: end, exp: url.Values{"ccy": {"BTC"}, "begin": {"1795320000000"}, "end": {"1795406400000"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params := url.Values{"ccy": {"BTC"}}
-			setBeginEndParams(params, tc.begin, tc.end)
-			assert.Equal(t, tc.exp, params, "setBeginEndParams should add each set bound in milliseconds and keep the other parameters")
 		})
 	}
 }

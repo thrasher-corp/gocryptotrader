@@ -38,9 +38,6 @@ func (e *Exchange) GetSubAccountList(ctx context.Context, req *SubAccountListReq
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.Enabled != nil {
 		params.Set("enable", strconv.FormatBool(*req.Enabled))
@@ -48,11 +45,8 @@ func (e *Exchange) GetSubAccountList(ctx context.Context, req *SubAccountListReq
 	if req.SubAccountName != "" {
 		params.Set("subAcct", req.SubAccountName)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -211,9 +205,6 @@ func (e *Exchange) GetSubAccountTransferHistory(ctx context.Context, req *SubAcc
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
 		params.Set("ccy", req.Currency.String())
@@ -224,11 +215,8 @@ func (e *Exchange) GetSubAccountTransferHistory(ctx context.Context, req *SubAcc
 	if req.SubAccountName != "" {
 		params.Set("subAcct", req.SubAccountName)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -241,9 +229,6 @@ func (e *Exchange) GetSubAccountTransferHistory(ctx context.Context, req *SubAcc
 // master account
 func (e *Exchange) GetManagedSubAccountTransferHistory(ctx context.Context, req *ManagedSubAccountTransferHistoryRequest) ([]ManagedSubAccountTransferResponse, error) {
 	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
 	params := url.Values{}
@@ -259,11 +244,8 @@ func (e *Exchange) GetManagedSubAccountTransferHistory(ctx context.Context, req 
 	if req.SubAccountUID != "" {
 		params.Set("subUid", req.SubAccountUID)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))

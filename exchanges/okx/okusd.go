@@ -16,6 +16,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var (
@@ -133,7 +134,7 @@ func validateOKUSDTransaction(amount float64, clientOrderID string) error {
 		return fmt.Errorf("%w: amount %v is below OKX's minimum of 1", limits.ErrAmountBelowMin, amount)
 	}
 	// The request sends the amount in its shortest decimal form
-	if _, decimals, _ := strings.Cut(strconv.FormatFloat(amount, 'f', -1, 64), "."); len(decimals) > 8 {
+	if _, decimals, _ := strings.Cut(types.Number(amount).String(), "."); len(decimals) > 8 {
 		return fmt.Errorf("%w: amount %v has more than the 8 decimal places OKX takes", limits.ErrAmountExceedsStep, amount)
 	}
 	if clientOrderID == "" {
@@ -145,20 +146,15 @@ func validateOKUSDTransaction(amount float64, clientOrderID string) error {
 	return nil
 }
 
-// okusdHistoryValues validates an OKUSD history time window and encodes it with the page size as query parameters
+// okusdHistoryValues validates an OKUSD history time window, whose bounds OKX includes, and encodes it with the page
+// size as query parameters
 func okusdHistoryValues(limit uint64, begin, end time.Time) (url.Values, error) {
-	if !begin.IsZero() && !end.IsZero() && begin.After(end) {
-		return nil, fmt.Errorf("%w: begin %s is after end %s", common.ErrStartAfterEnd, begin, end)
-	}
 	params := url.Values{}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
-	if !begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(begin.UnixMilli(), 10))
-	}
-	if !end.IsZero() {
-		params.Set("end", strconv.FormatInt(end.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", begin, "end", end, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	return params, nil
 }

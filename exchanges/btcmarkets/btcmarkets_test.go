@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
@@ -1081,10 +1082,68 @@ func TestReplaceOrder(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestReplaceOrderInto(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		id            string
+		price, amount float64
+		err           error
+	}{
+		{name: "no price", id: "53", amount: 7, err: errInvalidAmount},
+		{name: "a negative price", id: "53", price: -101, amount: 7, err: errInvalidAmount},
+		{name: "no amount", id: "53", price: 101, err: errInvalidAmount},
+		{name: "a negative amount", id: "53", price: 101, amount: -7, err: errInvalidAmount},
+		{name: "no order ID", price: 101, amount: 7, err: errIDRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var resp *replaceOrderResponse
+			assert.ErrorIs(t, e.replaceOrderInto(t.Context(), tc.id, "", tc.price, tc.amount, &resp), tc.err, "replaceOrderInto should refuse an invalid replacement")
+			assert.Nil(t, resp, "a refused replacement should decode nothing")
+		})
+	}
+
+	for _, tc := range []struct{ name, clientOrderID, body string }{
+		{name: "without a client order ID", body: `{"price":"101","amount":"7"}`},
+		{name: "with a client order ID", clientOrderID: "new54", body: `{"price":"101","amount":"7","clientOrderId":"new54"}`},
+	} {
+		t.Run("decodes the order placed in its place into the caller's type "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.SkipAuthCheck = true
+			reply := `{"orderId":"54","marketId":"BTC-AUD","side":"Bid","type":"Limit","creationTime":"2026-11-23T06:00:00Z","price":"101","amount":"7","status":"Placed"}`
+			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: replaceOrderTransport{t: t, body: tc.body, reply: reply}}), "SetHTTPClient must not error")
+			var resp *replaceOrderResponse
+			require.NoError(t, ex.replaceOrderInto(t.Context(), "53", tc.clientOrderID, 101, 7, &resp), "replaceOrderInto must not error")
+			exp := &replaceOrderResponse{
+				OrderID: "54", MarketID: spotTestPair, Side: "Bid", Type: "Limit", CreationTime: time.Date(2026, time.November, 23, 6, 0, 0, 0, time.UTC), Price: 101, Amount: 7, Status: "Placed",
+			}
+			assert.Equal(t, exp, resp, "replaceOrderInto should decode the order placed in the replaced order's place")
+		})
+	}
+
+	t.Run("live refusal of an unknown order ID", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		var resp *replaceOrderResponse
+		err := e.replaceOrderInto(t.Context(), "1", "", 100000, 0.001, &resp)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "BTC Markets should refuse to replace an order it does not know")
+	})
+}
+
 func TestWrapperModifyOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifyOrder(t.Context(), &order.Modify{})
 	require.ErrorIs(t, err, order.ErrPairIsEmpty)
+
+	t.Run("a refused replacement returns its error", func(t *testing.T) {
+		t.Parallel()
+		resp, err := e.ModifyOrder(t.Context(), &order.Modify{OrderID: "53", Pair: spotTestPair, AssetType: asset.Spot, Amount: 7})
+		assert.ErrorIs(t, err, errInvalidAmount, "ModifyOrder should refuse a replacement without a price")
+		assert.Nil(t, resp, "a refused replacement should return no response")
+	})
 
 	t.Run("a replacement takes none of the cancelled order's executions", func(t *testing.T) {
 		t.Parallel()
@@ -1286,9 +1345,9 @@ type replaceOrderTransport struct {
 func (r replaceOrderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body, err := io.ReadAll(req.Body)
 	assert.NoError(r.t, err, "reading the replacement request should not error")
-	assert.Equal(r.t, http.MethodPut, req.Method, "ModifyOrder should send the replacement as a PUT")
-	assert.Equal(r.t, "/v3/orders/53", req.URL.Path, "ModifyOrder should replace the stored order")
-	assert.JSONEq(r.t, r.body, string(body), "ModifyOrder should send the replacement's price, amount and client order ID")
+	assert.Equal(r.t, http.MethodPut, req.Method, "the replacement should be sent as a PUT")
+	assert.Equal(r.t, "/v3/orders/53", req.URL.Path, "the replacement should name the order it replaces")
+	assert.JSONEq(r.t, r.body, string(body), "the replacement should carry its price, amount and any client order ID")
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(r.reply)), Request: req}, nil
 }
 

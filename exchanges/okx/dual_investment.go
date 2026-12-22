@@ -114,9 +114,6 @@ func (e *Exchange) GetDualInvestmentOrderHistory(ctx context.Context, arg *DualI
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
-		return nil, fmt.Errorf("%w: begin %s is after end %s", common.ErrStartAfterEnd, arg.Begin, arg.End)
-	}
 	params := url.Values{}
 	if arg.OrderID != "" {
 		params.Set("ordId", arg.OrderID)
@@ -136,11 +133,8 @@ func (e *Exchange) GetDualInvestmentOrderHistory(ctx context.Context, arg *DualI
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if !arg.Begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.Begin.UnixMilli(), 10))
-	}
-	if !arg.End.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.End.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))

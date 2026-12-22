@@ -446,19 +446,19 @@ type EstimateQuoteRequest struct {
 
 // EstimateQuoteResponse holds a convert quote
 type EstimateQuoteResponse struct {
-	QuoteTime                   types.Time    `json:"quoteTime"`
-	TTLMilliseconds             types.Number  `json:"ttlMs"`
-	ClientQuoteRequestID        string        `json:"clQReqId"`
-	QuoteID                     string        `json:"quoteId"`
-	BaseCurrency                currency.Code `json:"baseCcy"`
-	QuoteCurrency               currency.Code `json:"quoteCcy"`
-	Side                        order.Side    `json:"side"`
-	OriginalRequestForQuoteSize types.Number  `json:"origRfqSz"`
-	RequestForQuoteSize         types.Number  `json:"rfqSz"`
-	RequestForQuoteCurrency     currency.Code `json:"rfqSzCcy"`
-	ConvertPrice                types.Number  `json:"cnvtPx"`
-	BaseSize                    types.Number  `json:"baseSz"`
-	QuoteSize                   types.Number  `json:"quoteSz"`
+	QuoteTime                   types.Time                 `json:"quoteTime"`
+	TimeToLive                  types.DurationMilliseconds `json:"ttlMs"`
+	ClientQuoteRequestID        string                     `json:"clQReqId"`
+	QuoteID                     string                     `json:"quoteId"`
+	BaseCurrency                currency.Code              `json:"baseCcy"`
+	QuoteCurrency               currency.Code              `json:"quoteCcy"`
+	Side                        order.Side                 `json:"side"`
+	OriginalRequestForQuoteSize types.Number               `json:"origRfqSz"`
+	RequestForQuoteSize         types.Number               `json:"rfqSz"`
+	RequestForQuoteCurrency     currency.Code              `json:"rfqSzCcy"`
+	ConvertPrice                types.Number               `json:"cnvtPx"`
+	BaseSize                    types.Number               `json:"baseSz"`
+	QuoteSize                   types.Number               `json:"quoteSz"`
 }
 
 // ConvertTradeRequest holds the parameters for ConvertTrade
@@ -632,18 +632,18 @@ type BuySellQuoteRequest struct {
 
 // BuySellQuoteResponse holds a fiat buy or sell quote
 type BuySellQuoteResponse struct {
-	QuoteID                 string        `json:"quoteId"`
-	Side                    order.Side    `json:"side"`
-	FromCurrency            currency.Code `json:"fromCcy"`
-	ToCurrency              currency.Code `json:"toCcy"`
-	RequestForQuoteAmount   types.Number  `json:"rfqAmt"`
-	RequestForQuoteCurrency currency.Code `json:"rfqCcy"`
-	QuotePrice              types.Number  `json:"quotePx"`
-	QuoteCurrency           currency.Code `json:"quoteCcy"`
-	QuoteFromAmount         types.Number  `json:"quoteFromAmt"`
-	QuoteToAmount           types.Number  `json:"quoteToAmt"`
-	QuoteTime               types.Time    `json:"quoteTime"`
-	TTLMilliseconds         types.Number  `json:"ttlMs"`
+	QuoteID                 string                     `json:"quoteId"`
+	Side                    order.Side                 `json:"side"`
+	FromCurrency            currency.Code              `json:"fromCcy"`
+	ToCurrency              currency.Code              `json:"toCcy"`
+	RequestForQuoteAmount   types.Number               `json:"rfqAmt"`
+	RequestForQuoteCurrency currency.Code              `json:"rfqCcy"`
+	QuotePrice              types.Number               `json:"quotePx"`
+	QuoteCurrency           currency.Code              `json:"quoteCcy"`
+	QuoteFromAmount         types.Number               `json:"quoteFromAmt"`
+	QuoteToAmount           types.Number               `json:"quoteToAmt"`
+	QuoteTime               types.Time                 `json:"quoteTime"`
+	TimeToLive              types.DurationMilliseconds `json:"ttlMs"`
 }
 
 // BuySellTradeRequest holds the parameters for PlaceBuySellTrade; every field except QuoteID, PaymentMethod and

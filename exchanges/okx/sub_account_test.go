@@ -23,6 +23,11 @@ func TestGetSubAccountList(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSubAccountList must reject a nil request")
 	_, err = e.GetSubAccountList(t.Context(), &SubAccountListRequest{StartTime: time.UnixMilli(1659334800000), EndTime: time.UnixMilli(1659334700000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountList must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetSubAccountList(t.Context(), &SubAccountListRequest{StartTime: time.UnixMilli(1659334800000), EndTime: time.UnixMilli(1659334800000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetSubAccountList must reject a start equal to the end")
+	})
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
@@ -630,6 +635,11 @@ func TestGetSubAccountTransferHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSubAccountTransferHistory must reject a nil request")
 	_, err = e.GetSubAccountTransferHistory(t.Context(), &SubAccountTransferHistoryRequest{StartTime: time.UnixMilli(1712561000000), EndTime: time.UnixMilli(1712560000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountTransferHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetSubAccountTransferHistory(t.Context(), &SubAccountTransferHistoryRequest{StartTime: time.UnixMilli(1712561000000), EndTime: time.UnixMilli(1712561000000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetSubAccountTransferHistory must reject a start equal to the end")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountTransferHistory(contextGenerate(), &SubAccountTransferHistoryRequest{
@@ -662,6 +672,11 @@ func TestGetManagedSubAccountTransferHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetManagedSubAccountTransferHistory must reject a nil request")
 	_, err = e.GetManagedSubAccountTransferHistory(t.Context(), &ManagedSubAccountTransferHistoryRequest{StartTime: time.UnixMilli(1597026400000), EndTime: time.UnixMilli(1597026300000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetManagedSubAccountTransferHistory must reject a start after the end")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetManagedSubAccountTransferHistory(t.Context(), &ManagedSubAccountTransferHistoryRequest{StartTime: time.UnixMilli(1597026400000), EndTime: time.UnixMilli(1597026400000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetManagedSubAccountTransferHistory must reject a start equal to the end")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetManagedSubAccountTransferHistory(contextGenerate(), &ManagedSubAccountTransferHistoryRequest{

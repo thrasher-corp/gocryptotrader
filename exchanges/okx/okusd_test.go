@@ -179,6 +179,13 @@ func TestGetOKUSDSubscriptionHistory(t *testing.T) {
 	_, err = e.GetOKUSDSubscriptionHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDSubscriptionHistory must reject a window that starts after it ends")
 
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/finance/okusd/subscribe/history", url.Values{"begin": {"1718600000000"}, "end": {"1718600000000"}}, []map[string]string{{"ordId": "680012345678901234"}})
+		_, err := ex.GetOKUSDSubscriptionHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718600000000)})
+		require.NoError(t, err, "GetOKUSDSubscriptionHistory must send OKX's inclusive bounds though they are equal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDSubscriptionHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 2, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDSubscriptionHistory must not error")
@@ -207,6 +214,13 @@ func TestGetOKUSDRedemptionHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOKUSDRedemptionHistory must reject a nil request")
 	_, err = e.GetOKUSDRedemptionHistory(t.Context(), &OKUSDRedemptionHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDRedemptionHistory must reject a window that starts after it ends")
+
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/finance/okusd/redeem/history", url.Values{"begin": {"1718600000000"}, "end": {"1718600000000"}}, []map[string]string{{"ordId": "680012345678905678"}})
+		_, err := ex.GetOKUSDRedemptionHistory(t.Context(), &OKUSDRedemptionHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718600000000)})
+		require.NoError(t, err, "GetOKUSDRedemptionHistory must send OKX's inclusive bounds though they are equal")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRedemptionHistory(contextGenerate(), &OKUSDRedemptionHistoryRequest{Limit: 1, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000), Type: "fast"})
@@ -240,6 +254,13 @@ func TestGetOKUSDRewardsHistory(t *testing.T) {
 	_, err = e.GetOKUSDRewardsHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDRewardsHistory must reject a window that starts after it ends")
 
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/finance/okusd/rewards/history", url.Values{"begin": {"1718600000000"}, "end": {"1718600000000"}}, []map[string]string{{"ccy": "USDT"}})
+		_, err := ex.GetOKUSDRewardsHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718600000000)})
+		require.NoError(t, err, "GetOKUSDRewardsHistory must send OKX's inclusive bounds though they are equal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRewardsHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 7, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDRewardsHistory must not error")
@@ -260,6 +281,13 @@ func TestGetOKUSDAPRHistory(t *testing.T) {
 	_, err = e.GetOKUSDAPRHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDAPRHistory must reject a window that starts after it ends")
 
+	t.Run("a window that starts as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/finance/okusd/rate/history", url.Values{"begin": {"1718600000000"}, "end": {"1718600000000"}}, []map[string]string{{"ts": "1718500000000"}})
+		_, err := ex.GetOKUSDAPRHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718600000000)})
+		require.NoError(t, err, "GetOKUSDAPRHistory must send OKX's inclusive bounds though they are equal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDAPRHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 10, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDAPRHistory must not error")
@@ -274,10 +302,41 @@ func TestGetOKUSDAPRHistory(t *testing.T) {
 	}
 }
 
+func TestValidateOKUSDTransaction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		amount        float64
+		clientOrderID string
+		err           error
+	}{
+		{name: "the minimum amount", amount: 1, clientOrderID: "my-sub_001"},
+		{name: "eight decimal places and 32 characters", amount: 1000.12345678, clientOrderID: strings.Repeat("a", 32)},
+		{name: "an amount below the minimum", amount: 0.99999999, clientOrderID: "my-sub-001", err: limits.ErrAmountBelowMin},
+		{name: "nine decimal places", amount: 1.123456789, clientOrderID: "my-sub-001", err: limits.ErrAmountExceedsStep},
+		{name: "a whole amount of 22 digits", amount: 1.23456789012e21, clientOrderID: "my-sub-001"},
+		{name: "no client order ID", amount: 1000, err: order.ErrClientOrderIDMustBeSet},
+		{name: "a client order ID of 33 characters", amount: 1000, clientOrderID: strings.Repeat("a", 33), err: errInvalidOKUSDClientOrderID},
+		{name: "a client order ID with an unsupported character", amount: 1000, clientOrderID: "my.sub.001", err: errInvalidOKUSDClientOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, validateOKUSDTransaction(tc.amount, tc.clientOrderID), tc.err, "validateOKUSDTransaction should accept only the amounts and client order IDs OKX documents")
+		})
+	}
+}
+
 func TestOKUSDHistoryValues(t *testing.T) {
 	t.Parallel()
 	_, err := okusdHistoryValues(0, time.UnixMilli(1718600000000), time.UnixMilli(1718400000000))
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "okusdHistoryValues must reject a window that starts after it ends")
+
+	t.Run("a window still to come", func(t *testing.T) {
+		t.Parallel()
+		_, err := okusdHistoryValues(0, time.Now().Add(time.Hour), time.Now().Add(2*time.Hour))
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "okusdHistoryValues must reject a window still to come")
+	})
+
 	for _, tc := range []struct {
 		name       string
 		limit      uint64
@@ -285,8 +344,13 @@ func TestOKUSDHistoryValues(t *testing.T) {
 		exp        url.Values
 	}{
 		{name: "no filter", exp: url.Values{}},
-		{name: "single instant", begin: time.UnixMilli(1718500000000), end: time.UnixMilli(1718500000000), exp: url.Values{"begin": {"1718500000000"}, "end": {"1718500000000"}}},
 		{name: "begin only", begin: time.UnixMilli(1718400000000), exp: url.Values{"begin": {"1718400000000"}}},
+		{
+			name:  "a window that starts as it ends",
+			begin: time.UnixMilli(1718500000000),
+			end:   time.UnixMilli(1718500000000),
+			exp:   url.Values{"begin": {"1718500000000"}, "end": {"1718500000000"}},
+		},
 		{
 			name:  "every filter",
 			limit: 100,

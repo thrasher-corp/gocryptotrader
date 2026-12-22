@@ -449,7 +449,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		return nil, err
 	}
 	var resp *replaceOrderResponse
-	if err := e.replaceOrder(ctx, action.OrderID, action.ClientOrderID, action.Price, action.Amount, &resp); err != nil {
+	if err := e.replaceOrderInto(ctx, action.OrderID, action.ClientOrderID, action.Price, action.Amount, &resp); err != nil {
 		return nil, err
 	}
 	mod, err := action.DeriveModifyResponse()

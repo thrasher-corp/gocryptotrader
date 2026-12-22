@@ -65,6 +65,7 @@ func TestGetSignals(t *testing.T) {
 		{"nil request", nil, common.ErrNilPointer},
 		{"missing signal source type", &SignalsRequest{SignalChannelID: "623833708424069120"}, errSignalSourceTypeRequired},
 		{"before later than after", &SignalsRequest{SignalSourceType: "1", After: time.UnixMilli(1695005546360), Before: time.UnixMilli(1697029422313)}, common.ErrStartAfterEnd},
+		{"before equal to after", &SignalsRequest{SignalSourceType: "1", After: time.UnixMilli(1697029422313), Before: time.UnixMilli(1697029422313)}, common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -506,6 +507,11 @@ func TestSignalBotListParams(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidAlgoOrderType)
 	_, err = signalBotListParams(&SignalBotListRequest{AlgoOrderType: "contract", After: time.UnixMilli(1695005546360), Before: time.UnixMilli(1697029422313)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := signalBotListParams(&SignalBotListRequest{AlgoOrderType: "contract", After: time.UnixMilli(1697029422313), Before: time.UnixMilli(1697029422313)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "signalBotListParams must reject a window that starts as it ends")
+	})
 
 	params, err := signalBotListParams(&SignalBotListRequest{AlgoOrderType: "contract", AlgoID: "623833708424069120", After: time.UnixMilli(1697029422313), Before: time.UnixMilli(1695005546360), Limit: 100})
 	require.NoError(t, err, "signalBotListParams must not error")
@@ -526,7 +532,7 @@ func TestSignalBotTimeCursorParams(t *testing.T) {
 		{name: "every parameter", after: time.UnixMilli(1697029422313), before: time.UnixMilli(1695005546360), limit: 50, exp: url.Values{"after": {"1697029422313"}, "before": {"1695005546360"}, "limit": {"50"}}},
 		{name: "after only", after: time.UnixMilli(1697029422313), exp: url.Values{"after": {"1697029422313"}}},
 		{name: "before only", before: time.UnixMilli(1695005546360), exp: url.Values{"before": {"1695005546360"}}},
-		{name: "equal cursors", after: time.UnixMilli(1695005546360), before: time.UnixMilli(1695005546360), exp: url.Values{"after": {"1695005546360"}, "before": {"1695005546360"}}},
+		{name: "equal cursors", after: time.UnixMilli(1695005546360), before: time.UnixMilli(1695005546360), err: common.ErrStartEqualsEnd},
 		{name: "before later than after", after: time.UnixMilli(1695005546360), before: time.UnixMilli(1695005546361), err: common.ErrStartAfterEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -624,6 +630,7 @@ func TestGetSignalBotPositionHistory(t *testing.T) {
 		{"nil request", nil, common.ErrNilPointer},
 		{"missing algo ID", &SignalBotPositionHistoryRequest{InstrumentID: "ETH-USDT-SWAP"}, errAlgoIDRequired},
 		{"before later than after", &SignalBotPositionHistoryRequest{AlgoID: "1234", After: time.UnixMilli(1704724451471), Before: time.UnixMilli(1704724456322)}, common.ErrStartAfterEnd},
+		{"before equal to after", &SignalBotPositionHistoryRequest{AlgoID: "1234", After: time.UnixMilli(1704724456322), Before: time.UnixMilli(1704724456322)}, common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -815,6 +822,7 @@ func TestGetSignalBotSubOrders(t *testing.T) {
 		{"missing algo order type", &SignalBotSubOrdersRequest{AlgoID: "623833708424069120", SubOrderType: "filled"}, errInvalidAlgoOrderType},
 		{"missing state and sub order ID", &SignalBotSubOrdersRequest{AlgoID: "623833708424069120", AlgoOrderType: "contract"}, order.ErrOrderIDNotSet},
 		{"begin later than end", &SignalBotSubOrdersRequest{AlgoID: "623833708424069120", AlgoOrderType: "contract", State: "filled", Begin: time.UnixMilli(1697024802320), End: time.UnixMilli(1697024702320)}, common.ErrStartAfterEnd},
+		{"begin still to come", &SignalBotSubOrdersRequest{AlgoID: "623833708424069120", AlgoOrderType: "contract", State: "filled", Begin: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour)}, common.ErrStartAfterTimeNow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -836,6 +844,15 @@ func TestGetSignalBotSubOrders(t *testing.T) {
 			Begin: time.UnixMilli(1697024702320), End: time.UnixMilli(1697024802320), Limit: 30, SubOrderType: "filled", ClientOrderID: "O632302662327996418",
 		})
 		require.NoError(t, err, "GetSignalBotSubOrders must not error")
+	})
+
+	t.Run("a window which ends as it begins", func(t *testing.T) {
+		t.Parallel()
+		exp := url.Values{"algoId": {"623833708424069120"}, "algoOrdType": {"contract"}, "state": {"filled"}, "begin": {"1697024802320"}, "end": {"1697024802320"}}
+		ex := newQueryPinExchange(t, "/tradingBot/signal/sub-orders", exp, tradingBotAlgoIDData)
+		at := time.UnixMilli(1697024802320)
+		_, err := ex.GetSignalBotSubOrders(t.Context(), &SignalBotSubOrdersRequest{AlgoID: "623833708424069120", AlgoOrderType: "contract", State: "filled", Begin: at, End: at})
+		require.NoError(t, err, "GetSignalBotSubOrders must accept the time of one sub order as both bounds")
 	})
 
 	for _, tc := range []struct {
@@ -929,6 +946,7 @@ func TestGetSignalBotEventHistory(t *testing.T) {
 		{"nil request", nil, common.ErrNilPointer},
 		{"missing algo ID", &SignalBotEventHistoryRequest{After: time.UnixMilli(1697453500000), Limit: 50}, errAlgoIDRequired},
 		{"before later than after", &SignalBotEventHistoryRequest{AlgoID: "12345", After: time.UnixMilli(1697453400000), Before: time.UnixMilli(1697453500000)}, common.ErrStartAfterEnd},
+		{"before equal to after", &SignalBotEventHistoryRequest{AlgoID: "12345", After: time.UnixMilli(1697453500000), Before: time.UnixMilli(1697453500000)}, common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

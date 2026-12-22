@@ -13,6 +13,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -176,9 +177,6 @@ func (e *Exchange) GetCompletedSpreadOrdersLast3Months(ctx context.Context, arg 
 
 // spreadOrderHistoryParams returns the query filters both completed spread order listings take
 func spreadOrderHistoryParams(spreadID, orderType, state, beginID, endID string, beginTime, endTime time.Time, limit uint64) (url.Values, error) {
-	if !beginTime.IsZero() && !endTime.IsZero() && beginTime.After(endTime) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	if spreadID != "" {
 		params.Set("sprdId", spreadID)
@@ -195,11 +193,8 @@ func spreadOrderHistoryParams(spreadID, orderType, state, beginID, endID string,
 	if endID != "" {
 		params.Set("endId", endID)
 	}
-	if !beginTime.IsZero() {
-		params.Set("begin", strconv.FormatInt(beginTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("end", strconv.FormatInt(endTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", beginTime, "end", endTime); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
@@ -211,9 +206,6 @@ func spreadOrderHistoryParams(spreadID, orderType, state, beginID, endID string,
 func (e *Exchange) GetSpreadTradesOfLast7Days(ctx context.Context, arg *GetSpreadTradesRequest) ([]SpreadTradeResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
-	}
-	if !arg.BeginTime.IsZero() && !arg.EndTime.IsZero() && arg.BeginTime.After(arg.EndTime) {
-		return nil, common.ErrStartAfterEnd
 	}
 	params := url.Values{}
 	if arg.SpreadID != "" {
@@ -231,11 +223,8 @@ func (e *Exchange) GetSpreadTradesOfLast7Days(ctx context.Context, arg *GetSprea
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if !arg.BeginTime.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.BeginTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -321,11 +310,11 @@ func overlaySpreadBook(tk *SpreadTickerResponse, book *SpreadOrderBookResponse) 
 }
 
 // spreadBookTop returns the price and size of a book side's best level, or zeros when the side is empty
-func spreadBookTop(levels [][]types.Number) (price, size types.Number) {
-	if len(levels) == 0 || len(levels[0]) < 2 {
+func spreadBookTop(levels orderbook.LevelsArrayPriceAmountOrderCount) (price, size types.Number) {
+	if len(levels) == 0 {
 		return 0, 0
 	}
-	return levels[0][0], levels[0][1]
+	return types.Number(levels[0].Price), types.Number(levels[0].Amount)
 }
 
 // GetPublicSpreadTrades retrieves up to 500 of the latest public trades of a spread, or of every spread when the
@@ -370,9 +359,6 @@ func spreadCandlestickParams(arg *GetSpreadCandlesticksRequest) (url.Values, err
 	if arg.SpreadID == "" {
 		return nil, fmt.Errorf("%w, spread ID is required", errMissingInstrumentID)
 	}
-	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("sprdId", arg.SpreadID)
 	if arg.Interval != 0 {
@@ -385,11 +371,8 @@ func spreadCandlestickParams(arg *GetSpreadCandlesticksRequest) (url.Values, err
 			return nil, fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, arg.Interval)
 		}
 	}
-	if !arg.Before.IsZero() {
-		params.Set("before", strconv.FormatInt(arg.Before.UnixMilli(), 10))
-	}
-	if !arg.After.IsZero() {
-		params.Set("after", strconv.FormatInt(arg.After.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))

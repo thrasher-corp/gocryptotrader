@@ -389,9 +389,6 @@ func (e *Exchange) GetRequestForQuoteTrades(ctx context.Context, arg *RequestFor
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if !arg.BeginTime.IsZero() && !arg.EndTime.IsZero() && arg.BeginTime.After(arg.EndTime) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	if arg.RequestForQuoteID != "" {
 		params.Set("rfqId", arg.RequestForQuoteID)
@@ -414,11 +411,8 @@ func (e *Exchange) GetRequestForQuoteTrades(ctx context.Context, arg *RequestFor
 	if arg.EndID != "" {
 		params.Set("endId", arg.EndID)
 	}
-	if !arg.BeginTime.IsZero() {
-		params.Set("beginTs", strconv.FormatInt(arg.BeginTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTs", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "beginTs", arg.BeginTime, "endTs", arg.EndTime); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))

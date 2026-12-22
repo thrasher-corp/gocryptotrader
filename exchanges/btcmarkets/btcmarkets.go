@@ -432,11 +432,11 @@ func (e *Exchange) RemoveOrder(ctx context.Context, id string) (CancelOrderResp,
 // ReplaceOrder cancels an order and then places a new order.
 func (e *Exchange) ReplaceOrder(ctx context.Context, id, clientOrderID string, price, amount float64) (*OrderData, error) {
 	var resp *OrderData
-	return resp, e.replaceOrder(ctx, id, clientOrderID, price, amount, &resp)
+	return resp, e.replaceOrderInto(ctx, id, clientOrderID, price, amount, &resp)
 }
 
-// replaceOrder cancels an order and then places a new order, decoding the new order into result
-func (e *Exchange) replaceOrder(ctx context.Context, id, clientOrderID string, price, amount float64, result any) error {
+// replaceOrderInto cancels an order and then places a new order, decoding the new order into result
+func (e *Exchange) replaceOrderInto(ctx context.Context, id, clientOrderID string, price, amount float64, result any) error {
 	if price <= 0 {
 		return fmt.Errorf("price %w", errInvalidAmount)
 	}

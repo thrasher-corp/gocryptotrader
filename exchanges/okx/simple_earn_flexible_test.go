@@ -111,6 +111,11 @@ func TestGetLendingHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLendingHistory must reject a nil request")
 	_, err = e.GetLendingHistory(t.Context(), &LendingHistoryRequest{After: time.UnixMilli(1597026383084), Before: time.UnixMilli(1597026383086)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLendingHistory must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetLendingHistory(t.Context(), &LendingHistoryRequest{After: time.UnixMilli(1597026383086), Before: time.UnixMilli(1597026383086)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetLendingHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLendingHistory(contextGenerate(), &LendingHistoryRequest{Currency: currency.USDT, Limit: 1})
@@ -173,6 +178,11 @@ func TestGetPublicBorrowHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetPublicBorrowHistory must reject a nil request")
 	_, err = e.GetPublicBorrowHistory(t.Context(), &PublicBorrowHistoryRequest{After: time.UnixMilli(1597026383084), Before: time.UnixMilli(1597026383086)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPublicBorrowHistory must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetPublicBorrowHistory(t.Context(), &PublicBorrowHistoryRequest{After: time.UnixMilli(1597026383086), Before: time.UnixMilli(1597026383086)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetPublicBorrowHistory must reject a window that starts as it ends")
+	})
 
 	result, err := e.GetPublicBorrowHistory(contextGenerate(), &PublicBorrowHistoryRequest{Currency: currency.USDT, Limit: 1})
 	require.NoError(t, err, "GetPublicBorrowHistory must not error")
@@ -192,6 +202,11 @@ func TestSavingsHistoryValues(t *testing.T) {
 	t.Parallel()
 	_, err := savingsHistoryValues(currency.EMPTYCODE, time.UnixMilli(1597026383084), time.UnixMilli(1597026383086), 0)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "savingsHistoryValues must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := savingsHistoryValues(currency.EMPTYCODE, time.UnixMilli(1597026383085), time.UnixMilli(1597026383085), 0)
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "savingsHistoryValues must reject a window that starts as it ends")
+	})
 	for _, tc := range []struct {
 		name          string
 		ccy           currency.Code
@@ -200,7 +215,6 @@ func TestSavingsHistoryValues(t *testing.T) {
 		exp           url.Values
 	}{
 		{name: "no filter", exp: url.Values{}},
-		{name: "single instant", after: time.UnixMilli(1597026383085), before: time.UnixMilli(1597026383085), exp: url.Values{"after": {"1597026383085"}, "before": {"1597026383085"}}},
 		{name: "after only", after: time.UnixMilli(1597026383086), exp: url.Values{"after": {"1597026383086"}}},
 		{
 			name:   "every filter",

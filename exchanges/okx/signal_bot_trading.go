@@ -330,9 +330,6 @@ func (e *Exchange) GetSignalBotSubOrders(ctx context.Context, arg *SignalBotSubO
 	if arg.State == "" && arg.SignalOrderID == "" && arg.SubOrderType == "" && arg.ClientOrderID == "" {
 		return nil, fmt.Errorf("%w: either a sub order state or a sub order ID is required", order.ErrOrderIDNotSet)
 	}
-	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
 	params.Set("algoId", arg.AlgoID)
 	params.Set("algoOrdType", arg.AlgoOrderType)
@@ -348,11 +345,9 @@ func (e *Exchange) GetSignalBotSubOrders(ctx context.Context, arg *SignalBotSubO
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if !arg.Begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.Begin.UnixMilli(), 10))
-	}
-	if !arg.End.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.End.UnixMilli(), 10))
+	// OKX includes the sub orders created at either bound
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -387,15 +382,9 @@ func (e *Exchange) GetSignalBotEventHistory(ctx context.Context, arg *SignalBotE
 // signalBotTimeCursorParams returns the paging parameters of a signal bot list that pages by Unix millisecond
 // timestamps: after returns earlier records and before newer ones, so before must not be later than after
 func signalBotTimeCursorParams(after, before time.Time, limit uint64) (url.Values, error) {
-	if !after.IsZero() && !before.IsZero() && before.After(after) {
-		return nil, common.ErrStartAfterEnd
-	}
 	params := url.Values{}
-	if !after.IsZero() {
-		params.Set("after", strconv.FormatInt(after.UnixMilli(), 10))
-	}
-	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", before, "after", after); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))

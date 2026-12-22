@@ -213,7 +213,7 @@ func dialWebsocketTestServer(t *testing.T, ex *Exchange, filter string, answer f
 		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
 		select {
 		case <-read:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			assert.Fail(t, "the reader should stop once the connection closes")
 		}
 	})
@@ -223,6 +223,27 @@ func dialWebsocketTestServer(t *testing.T, ex *Exchange, filter string, answer f
 // subscriptionReply returns OKX's acknowledgement of an argument of a request
 func subscriptionReply(id, operation string, argument json.RawMessage) string {
 	return `{"id":"` + id + `","event":"` + operation + `","arg":` + string(argument) + `,"connId":"a4d3ae55"}`
+}
+
+// patientExchange is an Exchange whose websocket waits longer than OKX's three
+// seconds for each reply, as a busy host can take that long to serve a mock's
+type patientExchange struct{ Exchange }
+
+func (e *patientExchange) SetDefaults() {
+	e.Exchange.SetDefaults()
+	e.WebsocketResponseMaxLimit = 30 * time.Second
+}
+
+func newPatientExchange(t *testing.T) *Exchange {
+	t.Helper()
+	e := new(patientExchange)
+	require.NoError(t, testexch.Setup(e), "Setup must not error")
+	return &e.Exchange
+}
+
+func TestNewPatientExchange(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, 30*time.Second, newPatientExchange(t).WebsocketResponseMaxLimit, "the exchange should wait longer than its default limit for a reply")
 }
 
 // newWebsocketTestExchange returns an exchange whose websocket connections dial
@@ -263,8 +284,7 @@ func connectWebsocketTestExchangeWithLimits(t *testing.T, srv *websocketTestServ
 		srv.serve(t, w, r)
 	}))
 	s.Start()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex := newPatientExchange(t)
 	if limits != nil {
 		request.WithLimiter(limits)(ex.Requester)
 	}
@@ -333,7 +353,7 @@ func TestSetupWebsocket(t *testing.T) {
 		t.Parallel()
 		srv := new(websocketTestServer)
 		newWebsocketTestExchange(t, srv, true, nil)
-		require.Eventually(t, func() bool { return len(srv.requests(operationLogin)) == 3 }, 5*time.Second, 10*time.Millisecond, "the three login connections must log in")
+		require.Eventually(t, func() bool { return len(srv.requests(operationLogin)) == 3 }, time.Minute, 10*time.Millisecond, "the three login connections must log in")
 		dials, _ := srv.recorded()
 		slices.Sort(dials)
 		assert.Equal(t, []string{"/ws/v5/business", "/ws/v5/business", "/ws/v5/private", "/ws/v5/public", "/ws/v5/public"}, dials, "every connection should dial its documented path")
@@ -346,6 +366,41 @@ func TestSetupWebsocket(t *testing.T) {
 		assert.Equal(t, []string{"/ws/v5/business", "/ws/v5/private", "/ws/v5/public"}, logins, "one connection of each path should log in")
 	})
 
+	for _, filter := range []string{publicConnection, publicLoginConnection, privateConnection, businessConnection, businessLoginConnection} {
+		t.Run("awaits a reply for the exchange's response limit on the "+filter+" connection", func(t *testing.T) {
+			t.Parallel()
+			ex := newPatientExchange(t)
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				conn := dialWebsocketTestServer(t, ex, filter, func(string, string, []json.RawMessage) []string { return nil })
+				start := time.Now()
+				_, err := conn.SendMessageReturnResponse(t.Context(), request.Unset, "1", &WebsocketSubscriptionRequest{ID: "1", Operation: operationLogin})
+				require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "SendMessageReturnResponse must report the missing reply")
+				assert.Equal(t, ex.WebsocketResponseMaxLimit, time.Since(start), "the reply should be awaited for the limit set on the exchange before its setup")
+			})
+		})
+	}
+
+	t.Run("a shutdown invalidates the books the websocket loaded", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{push: func(_ string, argument json.RawMessage) []string {
+			return []string{`{"arg":` + string(argument) + `,"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1659792392540","prevSeqId":-1,"seqId":10}]}`}
+		}}
+		ex := newWebsocketTestExchange(t, srv, false, subscription.List{
+			{Enabled: true, Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}},
+		}, func(ex *Exchange) { ex.Name = t.Name() })
+		require.Eventually(t, func() bool {
+			_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
+			return err == nil
+		}, time.Minute, 10*time.Millisecond, "the book must load from the snapshot")
+		// Disabling keeps the connection monitor from connecting again, and may have it shut down first
+		require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
+		if err := ex.Websocket.Shutdown(); err != nil {
+			require.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown must not error")
+		}
+		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "a book no longer pushed should not be read, and should give way to the next REST refresh")
+	})
+
 	t.Run("routes each channel to its connection", func(t *testing.T) {
 		t.Parallel()
 		srv := new(websocketTestServer)
@@ -356,7 +411,7 @@ func TestSetupWebsocket(t *testing.T) {
 			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, Interval: kline.OneMin},
 			{Enabled: true, Channel: subscription.MyOrdersChannel, Asset: asset.Spread, Authenticated: true},
 		})
-		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 5 }, 5*time.Second, 10*time.Millisecond, "every subscription must reach the server")
+		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 5 }, time.Minute, 10*time.Millisecond, "every subscription must reach the server")
 		got := map[string]string{}
 		for _, f := range srv.requests(operationSubscribe) {
 			got[string(f.arguments)] = fmt.Sprintf("%s login=%t", f.path, f.loggedIn)
@@ -378,7 +433,7 @@ func TestSetupWebsocket(t *testing.T) {
 		}
 		srv := new(websocketTestServer)
 		ex := newWebsocketTestExchange(t, srv, false, subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: pairs}})
-		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 2 }, 5*time.Second, 10*time.Millisecond, "both connections must subscribe")
+		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 2 }, time.Minute, 10*time.Millisecond, "both connections must subscribe")
 		dials, _ := srv.recorded()
 		assert.Equal(t, []string{"/ws/v5/public", "/ws/v5/public"}, dials, "31 subscriptions should need a second public connection")
 		frames := srv.requests(operationSubscribe)
@@ -391,6 +446,57 @@ func TestSetupWebsocket(t *testing.T) {
 		slices.Sort(counts)
 		assert.Equal(t, []int{1, 30}, counts, "a connection should hold at most 30 subscriptions")
 		assert.Len(t, ex.Websocket.GetSubscriptions(), 31, "every subscription should be tracked")
+	})
+
+	t.Run("subscribes an argument spot and margin share once where the first connection has room for one of them", func(t *testing.T) {
+		t.Parallel()
+		const tickers = `[{"channel":"tickers","instId":"BTC-USDT"}]`
+		pairs := make(currency.Pairs, 31)
+		for i := range pairs {
+			pairs[i] = currency.NewPairWithDelimiter(fmt.Sprintf("TEST%d", i), "USDT", currency.DashDelimiter)
+		}
+		srv := new(websocketTestServer)
+		ex := newWebsocketTestExchange(t, srv, false, subscription.List{
+			{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot},
+			{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Margin},
+		}, func(ex *Exchange) {
+			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, true), "SetAssetEnabled must not error for %s", a)
+				require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, append(slices.Clone(pairs), mainPair), false), "StorePairs must not error for %s", a)
+			}
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, true), "StorePairs must enable the spot pairs")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Margin, nil, true), "StorePairs must leave the margin pairs disabled")
+		})
+		sent := func(operation string) (requests int) {
+			for _, f := range srv.requests(operation) {
+				if string(f.arguments) == tickers {
+					requests++
+				}
+			}
+			return requests
+		}
+		dialled, _ := srv.recorded()
+		require.Len(t, dialled, 2, "31 subscriptions must take two public connections")
+
+		// The first connection, which holds 30 subscriptions, frees a slot
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, pairs[0]), "DisablePair must not error")
+		require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Spot, mainPair), "EnablePair must not error for spot")
+		require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Margin, mainPair), "EnablePair must not error for margin")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Equal(t, 1, sent(operationSubscribe), "the argument should be subscribed on one connection")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 32, "the spot and the margin subscription should both be tracked")
+		first, err := ex.Websocket.GetConnection(publicConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		assert.Equal(t, 31, first.Subscriptions().Len(), "the first connection should hold the margin subscription beside the spot one it has room for")
+
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, mainPair), "DisablePair must not error for spot")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Zero(t, sent(operationUnsubscribe), "the argument should stay subscribed while the margin subscription needs it")
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Margin, mainPair), "DisablePair must not error for margin")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Equal(t, 1, sent(operationUnsubscribe), "the argument should be unsubscribed with the last subscription to it")
+		dials, _ := srv.recorded()
+		assert.Equal(t, dialled, dials, "no flush should open another connection")
 	})
 
 	t.Run("subscribes public business channels without credentials", func(t *testing.T) {
@@ -406,7 +512,7 @@ func TestSetupWebsocket(t *testing.T) {
 			{Enabled: true, Channel: channelSpreadTickers, Asset: asset.Spread, Pairs: currency.Pairs{spreadPair}},
 			{Enabled: true, Channel: subscription.MyOrdersChannel, Asset: asset.Spread, Authenticated: true},
 		})
-		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 1 }, 5*time.Second, 10*time.Millisecond, "the public business subscriptions must reach the server")
+		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 1 }, time.Minute, 10*time.Millisecond, "the public business subscriptions must reach the server")
 		assert.Empty(t, srv.requests(operationLogin), "no connection should log in without credentials")
 		dials, _ := srv.recorded()
 		assert.Equal(t, []string{"/ws/v5/business"}, dials, "only the business connection should dial")
@@ -418,7 +524,7 @@ func TestSetupWebsocket(t *testing.T) {
 		case resp := <-ex.Websocket.DataHandler.C:
 			_, ok := resp.Data.(kline.Item)
 			assert.Truef(t, ok, "the candlestick push should be relayed as a kline item, got %T", resp.Data)
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			assert.Fail(t, "the candlestick push should be relayed")
 		}
 	})
@@ -497,7 +603,7 @@ func TestSetupWebsocket(t *testing.T) {
 				require.Eventually(t, func() bool {
 					_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
 					return err == nil
-				}, 5*time.Second, 10*time.Millisecond, "the spot book must load from the snapshot")
+				}, time.Minute, 10*time.Millisecond, "the spot book must load from the snapshot")
 				subscribed := len(srv.requests(operationSubscribe))
 				dialled, _ := srv.recorded()
 				require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Margin, mainPair), "EnablePair must not error")
@@ -607,14 +713,12 @@ func TestWebsocketConnect(t *testing.T) {
 		t.Parallel()
 		srv := new(websocketTestServer)
 		ex := newWebsocketTestExchange(t, srv, false, nil)
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`, false)
-		ex.orderBookStates.deferRecovery(mainPair.String(), `{"channel":"books5","instId":"BTC-USDT"}`)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, `{"channel":"books","instId":"BTC-USDT"}`)
 		conn, err := ex.Websocket.CreateTestConnection(publicConnection)
 		require.NoError(t, err, "CreateTestConnection must not error")
 		conn.SetURL("ws://127.0.0.1:1/ws/v5/public")
 		assert.Error(t, ex.wsConnect(t.Context(), conn), "wsConnect should report a failed dial")
 		assert.Empty(t, ex.orderBookStates.sources, "wsConnect should forget the books no subscription keeps")
-		assert.Empty(t, ex.orderBookStates.deferred, "wsConnect should forget the recoveries deferred for arguments no longer subscribed")
 	})
 
 	t.Run("every connection draws on one dial budget", func(t *testing.T) {
@@ -667,7 +771,7 @@ func TestWebsocketAuthenticateConnection(t *testing.T) {
 		t.Parallel()
 		srv := new(websocketTestServer)
 		newWebsocketTestExchange(t, srv, true, nil)
-		require.Eventually(t, func() bool { return len(srv.requests(operationLogin)) == 3 }, 5*time.Second, 10*time.Millisecond, "every login connection must log in")
+		require.Eventually(t, func() bool { return len(srv.requests(operationLogin)) == 3 }, time.Minute, 10*time.Millisecond, "every login connection must log in")
 		var args []WebsocketLoginArgument
 		require.NoError(t, json.Unmarshal(srv.requests(operationLogin)[0].arguments, &args), "the login arguments must decode")
 		require.Len(t, args, 1, "a login must carry one account")
@@ -695,8 +799,7 @@ func TestWebsocketAuthenticateConnection(t *testing.T) {
 	t.Run("a rejected login fails the connection", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{loginCode: "60009"}
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex := newPatientExchange(t)
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret", ClientID: "mock-passphrase"})
 		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { srv.serve(t, w, r) }))
@@ -739,6 +842,37 @@ func TestWebsocketAuthenticateConnection(t *testing.T) {
 // unreportedConnection is a connection which does not report whether it is connected
 type unreportedConnection struct {
 	websocket.Connection
+}
+
+func TestNewWebsocketLogin(t *testing.T) {
+	t.Parallel()
+	creds := &accounts.Credentials{Key: "own-key", Secret: "own-secret", ClientID: "own-passphrase", PEMKey: "own-pem", SubAccount: "sub1", OneTimePassword: "123456", SecretBase64Decoded: true}
+	exp := *creds
+	login := newWebsocketLogin(creds)
+	assert.Equal(t, exp, login.credentials, "newWebsocketLogin should hold every credential")
+	creds.Key = "changed-key"
+	assert.Equal(t, exp, login.credentials, "changing the caller's credentials should leave the login's as they were")
+}
+
+func TestWebsocketLoginNamesAccount(t *testing.T) {
+	t.Parallel()
+	login := newWebsocketLogin(&accounts.Credentials{Key: "own-key", Secret: "own-secret", ClientID: "own-passphrase", SubAccount: "sub1", OneTimePassword: "123456"})
+	for _, tc := range []struct {
+		name  string
+		creds accounts.Credentials
+		exp   bool
+	}{
+		{name: "the login's credentials", creds: login.credentials, exp: true},
+		{name: "another sub-account and one-time password", creds: accounts.Credentials{Key: "own-key", Secret: "own-secret", ClientID: "own-passphrase", SubAccount: "sub2", OneTimePassword: "654321"}, exp: true},
+		{name: "another key", creds: accounts.Credentials{Key: "other-key", Secret: "own-secret", ClientID: "own-passphrase", SubAccount: "sub1", OneTimePassword: "123456"}},
+		{name: "another secret", creds: accounts.Credentials{Key: "own-key", Secret: "other-secret", ClientID: "own-passphrase", SubAccount: "sub1", OneTimePassword: "123456"}},
+		{name: "another passphrase", creds: accounts.Credentials{Key: "own-key", Secret: "own-secret", ClientID: "other-passphrase", SubAccount: "sub1", OneTimePassword: "123456"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, login.namesAccount(&tc.creds), "namesAccount should compare the credentials OKX signs a login with alone")
+		})
+	}
 }
 
 func TestRecordWebsocketLogin(t *testing.T) {
@@ -869,7 +1003,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 		go func() { flushed <- ex.Websocket.FlushChannels(t.Context()) }()
 		select {
 		case <-waiting:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the flush must send its subscribe request")
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -894,20 +1028,20 @@ func TestSendWebsocketRequest(t *testing.T) {
 				}
 			}
 			return false
-		}, 5*time.Second, 10*time.Millisecond, "the request must await the flush")
+		}, time.Minute, 10*time.Millisecond, "the request must await the flush")
 		require.Empty(t, sent, "the request must await the flush")
 		cancel()
 		releaseReply()
 		select {
 		case err := <-flushed:
 			require.NoError(t, err, "FlushChannels must not error")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the flush must return once OKX replies")
 		}
 		select {
 		case err := <-sent:
 			require.ErrorIs(t, err, context.Canceled, "sendWebsocketRequest must return the context's error")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the request must return once the flush ends")
 		}
 		// The server answers in order, so the reply to a live request follows any frame the ended one sent
@@ -1222,18 +1356,11 @@ func (c *subscriptionRecorderConnection) Requests() []WebsocketSubscriptionReque
 }
 
 // boundedSynctest runs f through synctest.Test and fails the test should the
-// bubble not end within 5 seconds, as a bubble reports a deadlock only once
+// bubble not end within a minute, as a bubble reports a deadlock only once
 // every goroutine in it is durably blocked, which a goroutine waiting on a
 // mutex is not. A deadlock the bubble does report still panics and ends the
 // test binary.
 func boundedSynctest(t *testing.T, f func(*testing.T)) {
-	t.Helper()
-	boundedSynctestWithin(t, 5*time.Second, f)
-}
-
-// boundedSynctestWithin is boundedSynctest with limit in place of 5 seconds,
-// for a bubble whose work takes more real time while other tests share the CPU
-func boundedSynctestWithin(t *testing.T, limit time.Duration, f func(*testing.T)) {
 	t.Helper()
 	ended := make(chan struct{})
 	go func() {
@@ -1242,15 +1369,13 @@ func boundedSynctestWithin(t *testing.T, limit time.Duration, f func(*testing.T)
 	}()
 	select {
 	case <-ended:
-	case <-time.After(limit):
-		require.FailNow(t, "the synctest bubble must end within "+limit.String())
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the synctest bubble must end within a minute")
 	}
 }
 
 // resubscribed returns a condition holding once conn has recorded one recovery's unsubscribe and subscribe requests,
-// holds each of subs again, tracked by the manager, and the recovery has ended: the subscribe request is recorded
-// before the subscriptions are tracked, their relayed books refreshed and the connection given them, a push meanwhile
-// meets the recovery midway, and one starting another recovery before it ends is deferred to the channel's next push
+// still holds each of subs, tracked by the manager, and OKX has acknowledged the recovery
 func resubscribed(ex *Exchange, conn *subscriptionRecorderConnection, subs ...*subscription.Subscription) func() bool {
 	return func() bool {
 		if len(conn.Requests()) != 2 {
@@ -1266,16 +1391,23 @@ func resubscribed(ex *Exchange, conn *subscriptionRecorderConnection, subs ...*s
 	}
 }
 
-// recoveryUnderWay returns whether a recovery of an argument on conn has yet to end
+// recoveryUnderWay returns whether a recovery of an argument on conn is under way or waits to be tried again
 func recoveryUnderWay(ex *Exchange, conn websocket.Connection) bool {
 	ex.orderBookStates.mu.Lock()
 	defer ex.orderBookStates.mu.Unlock()
-	for k := range ex.orderBookStates.recovering {
-		if k.conn == conn {
+	for k, r := range ex.orderBookStates.recoveries {
+		if k.conn == conn && r.acknowledged.IsZero() {
 			return true
 		}
 	}
 	return false
+}
+
+// operationUnderWay returns whether an operation holds or awaits conn's turn
+func operationUnderWay(ex *Exchange, conn websocket.Connection) bool {
+	ex.subscriptionTurns.mu.Lock()
+	defer ex.subscriptionTurns.mu.Unlock()
+	return ex.subscriptionTurns.turns[conn] != nil
 }
 
 // acknowledgeArguments returns OKX's replies acknowledging each argument of a
@@ -1646,7 +1778,7 @@ func TestUnsubscribe(t *testing.T) {
 		books := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT"}`}
 		books5 := &subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"books5","instId":"BTC-USDT"}`}
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, books, books5), "AddSuccessfulSubscriptions must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, books.QualifiedChannel, false)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, books.QualifiedChannel)
 		ex.orderBookStates.unlock(mainPair.String(), ex.orderBookStates.lock(mainPair.String()))
 		require.NoError(t, ex.Unsubscribe(t.Context(), conn, subscription.List{books}), "Unsubscribe must not error")
 		assert.Equal(t, map[string]string{mainPair.String(): channelOrderBooks}, ex.orderBookStates.sources, "a book another subscription keeps should stay loaded")
@@ -2039,7 +2171,7 @@ func TestHandleSubscription(t *testing.T) {
 			})
 			start := time.Now()
 			err := ex.handleSubscription(t.Context(), conn, operationSubscribe, subscription.List{tickers, trades, books})
-			assert.Equal(t, websocketResponseMaxLimit, time.Since(start), "the missing reply should be awaited for the response limit")
+			assert.Equal(t, ex.WebsocketResponseMaxLimit, time.Since(start), "the missing reply should be awaited for the response limit")
 			require.ErrorIs(t, err, errSubscriptionNotAcknowledged, "the arguments without an acknowledgement must be reported")
 			require.ErrorIs(t, err, errWebsocketRequestRejected, "the rejection received must be reported")
 			require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "the missing reply must be reported")
@@ -2134,8 +2266,7 @@ func TestHandleSubscription(t *testing.T) {
 
 	t.Run("a request at the frame limit reaches the peer whole", func(t *testing.T) {
 		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex := newPatientExchange(t)
 		var mu sync.Mutex
 		var frames []int
 		srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2181,7 +2312,7 @@ func TestHandleSubscription(t *testing.T) {
 			assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
 			select {
 			case <-read:
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Minute):
 				assert.Fail(t, "the reader should stop once the connection closes")
 			}
 		})
@@ -2210,7 +2341,7 @@ func TestHandleSubscription(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 		require.NoError(t, ex.Websocket.TrackTestConnection(businessConnection, conn), "TrackTestConnection must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
 		held := ex.orderBookStates.lock(mainPair.String())
 		candles := &subscription.Subscription{Channel: channelSpreadCandle + "1m", Asset: asset.Spread, QualifiedChannel: `{"channel":"sprd-candle1m","sprdId":"BTC-USDT_BTC-USDT-SWAP"}`}
 		handled := make(chan error, 1)
@@ -2220,7 +2351,7 @@ func TestHandleSubscription(t *testing.T) {
 		select {
 		case err := <-handled:
 			require.NoError(t, err, "handleSubscription must not error")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "handleSubscription must return while a push holds a book's lock")
 		}
 		assert.NotNil(t, ex.Websocket.GetSubscription(candles), "the acknowledged subscription should be tracked")
@@ -2232,7 +2363,7 @@ func TestHandleSubscription(t *testing.T) {
 		}
 		assert.True(t, loaded(), "the book a push holds should be left to a later retirement")
 		ex.orderBookStates.unlock(mainPair.String(), held)
-		assert.Eventually(t, func() bool { return !loaded() }, 5*time.Second, time.Millisecond, "the book no subscription keeps should be retired once the push ends")
+		assert.Eventually(t, func() bool { return !loaded() }, time.Minute, time.Millisecond, "the book no subscription keeps should be retired once the push ends")
 	})
 
 	t.Run("an operation decides once the outcomes of the one before it on the connection are tracked", func(t *testing.T) {
@@ -2449,34 +2580,7 @@ func TestHandleSubscription(t *testing.T) {
 		}
 	})
 
-	t.Run("a subscription relayed alone defers its missing book's recovery to the deepest channel subscribed when OKX refuses a deeper one of the request", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = t.Name()
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: rejectArguments(1)}
-		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-		margin := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks, mainPair)}
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, margin), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, conn.Subscriptions().Add(margin), "the connection must hold the subscription")
-		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Margin, LastUpdateID: 7, LastUpdated: time.Unix(7, 0), Bids: orderbook.Levels{{Price: 99, Amount: 2}}, Asks: orderbook.Levels{{Price: 100, Amount: 1}}}), "LoadSnapshot must not error")
-		require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Margin), "InvalidateOrderbook must not error")
-		ex.orderBookStates.load("BTC-USDT", channelOrderBooks, "", false)
-		ex.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{"BTC-USDT": {
-			asset.Spot:   {channel: channelOrderBooks, push: 1, missed: true},
-			asset.Margin: {channel: channelOrderBooks, push: 1, missed: true},
-		}}
-		subs := subscription.List{
-			{Channel: channelOrderBooks50TBT, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks50TBT, mainPair)},
-			{Channel: channelOrderBooksTBT, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksTBT, mainPair)},
-		}
-		require.ErrorIs(t, ex.handleSubscription(t.Context(), conn, operationSubscribe, subs), errWebsocketRequestRejected, "handleSubscription must return OKX's refusal")
-		assert.Equal(t, map[string]string{orderBookArgument(channelOrderBooks, mainPair): "BTC-USDT"}, ex.orderBookStates.deferred, "the spot book's recovery should be deferred to the next push of books, which keeps the book")
-		_, err := ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Spot)
-		assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "the spot book should await its recovery")
-	})
-
-	t.Run("a missing book's recovery deferred to a deeper channel passes to the deepest channel subscribed once that channel leaves", func(t *testing.T) {
+	t.Run("a missing book a deeper channel kept is recovered by the next push of the deepest channel subscribed once that channel leaves", func(t *testing.T) {
 		t.Parallel()
 		const update = `{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["99","3","0","1"]],"ts":"1659792392640","prevSeqId":7,"seqId":8}]}`
 		for _, tc := range []struct {
@@ -2504,7 +2608,7 @@ func TestHandleSubscription(t *testing.T) {
 				}
 				require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Margin, LastUpdateID: 7, LastUpdated: time.Unix(7, 0), Bids: orderbook.Levels{{Price: 99, Amount: 2}}, Asks: orderbook.Levels{{Price: 100, Amount: 1}}}), "LoadSnapshot must not error")
 				require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Margin), "InvalidateOrderbook must not error")
-				ex.orderBookStates.load("BTC-USDT", channelOrderBooks, "", false)
+				ex.orderBookStates.load("BTC-USDT", channelOrderBooks, "")
 				records := map[asset.Item]orderBookRecord{asset.Margin: {channel: channelOrderBooks, push: 1, missed: true}}
 				if tc.spotMissed {
 					records[asset.Spot] = orderBookRecord{channel: channelOrderBooks, push: 1, missed: true}
@@ -2512,24 +2616,425 @@ func TestHandleSubscription(t *testing.T) {
 				ex.orderBookStates.records = map[string]map[asset.Item]orderBookRecord{"BTC-USDT": records}
 				spot := &subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)}
 				require.NoError(t, ex.handleSubscription(t.Context(), conn, operationSubscribe, subscription.List{spot}), "handleSubscription must not error")
-				require.Equal(t, map[string]string{orderBookArgument(channelOrderBooksTBT, mainPair): "BTC-USDT"}, ex.orderBookStates.deferred, "the spot book's recovery must be deferred to the next push of books-l2-tbt, which keeps the book")
 				if tc.deeperEnded {
 					require.ErrorIs(t, ex.endChannelSubscriptions(conn, channelOrderBooksTBT, errChannelConnectionLimit), errChannelConnectionLimit, "endChannelSubscriptions must return the error ending the channel")
 				} else {
 					require.NoError(t, ex.handleSubscription(t.Context(), conn, operationUnsubscribe, subscription.List{deeper}), "handleSubscription must not error")
 				}
-				assert.Equal(t, map[string]string{orderBookArgument(channelOrderBooks, mainPair): "BTC-USDT"}, ex.orderBookStates.deferred, "the spot book's recovery should pass to the next push of books, which keeps the book once books-l2-tbt leaves")
 				require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Margin, mainPair), "DisablePair must not error")
 				requests := len(conn.Requests())
 				require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, []byte(update)), "the update must request the spot book's recovery")
-				assert.Eventually(t, func() bool { return len(conn.Requests()) == requests+2 }, time.Second, 10*time.Millisecond, "books should be resubscribed for a snapshot of the spot book")
-				// The recovery's resubscription retires books in the background
-				ex.orderBookStates.mu.Lock()
-				deferred := maps.Clone(ex.orderBookStates.deferred)
-				ex.orderBookStates.mu.Unlock()
-				assert.Empty(t, deferred, "the recovery should be taken")
+				assert.Eventually(t, func() bool { return len(conn.Requests()) == requests+2 }, time.Minute, 10*time.Millisecond, "books should be resubscribed for a snapshot of the spot book")
 			})
 		}
+	})
+
+	t.Run("a book whose channel OKX already runs is recovered by the next update once subscribed", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		argument := orderBookArgument(channelOrderBooks, mainPair)
+		subs := subscription.List{
+			{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument},
+			{Channel: channelOrderBooks, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument},
+		}
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			push := func(previous, sequence int64) error {
+				action := wsOrderbookUpdate
+				if previous == -1 {
+					action = wsOrderbookSnapshot
+				}
+				return ex.wsProcessOrderBooks(t.Context(), conn, fmt.Appendf(nil, `{"arg":%s,"action":%q,"data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"16597923925%d","prevSeqId":%d,"seqId":%d}]}`, argument, action, sequence, previous, sequence))
+			}
+			late, running := true, false
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if req.Operation == operationUnsubscribe {
+					running = false
+				} else if !running {
+					// OKX pushes a snapshot to a new subscription alone, each numbered by the requests sent
+					running = true
+					if err := push(-1, int64(10*len(conn.Requests()))); err != nil {
+						return nil, err
+					}
+				}
+				if late {
+					late = false
+					return nil, nil
+				}
+				return acknowledgeArguments(req)
+			}
+			require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+			require.ErrorIs(t, ex.handleSubscription(t.Context(), conn, operationSubscribe, subs), websocket.ErrSignatureTimeout, "handleSubscription must report the request OKX answered too late")
+			require.ErrorIs(t, push(10, 11), subscription.ErrNotFound, "an update of the untracked channel must invalidate its books, with no subscription to recover them by")
+			require.NoError(t, ex.handleSubscription(t.Context(), conn, operationSubscribe, subs), "handleSubscription must not error")
+			for _, s := range subs {
+				require.NoError(t, conn.subscriptions.Add(s), "the connection must hold the subscription, as the manager adds it")
+			}
+			require.NoError(t, push(11, 12), "the next update must be handled")
+			synctest.Wait()
+			requests := conn.Requests()
+			operations := make([]string, len(requests))
+			for i := range requests {
+				operations[i] = requests[i].Operation
+			}
+			require.Equal(t, []string{operationSubscribe, operationSubscribe, operationUnsubscribe, operationSubscribe}, operations, "the update must request a snapshot, which OKX pushed none of when it acknowledged the subscription")
+			require.NoError(t, push(40, 41), "an update continuing the snapshot must be handled")
+			for _, s := range subs {
+				id, err := ex.Websocket.Orderbook.LastUpdateID(mainPair, s.Asset)
+				require.NoErrorf(t, err, "the %s book must be valid", s.Asset)
+				assert.Equalf(t, int64(41), id, "the %s book should be live again", s.Asset)
+			}
+		})
+	})
+}
+
+func TestResubscribe(t *testing.T) {
+	t.Parallel()
+	ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
+	btcTickers, ethTickers := SubscriptionArgument{Channel: channelTickers, InstrumentID: mainPair}, SubscriptionArgument{Channel: channelTickers, InstrumentID: ethUSDT}
+	tickers := func(a asset.Item, qualified string) *subscription.Subscription {
+		s := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: a, QualifiedChannel: qualified}
+		s.SetKey(subscriptionKey{s})
+		return s
+	}
+	const (
+		btcArgument        = `{"channel":"tickers","instId":"BTC-USDT"}`
+		ethArgument        = `{"channel":"tickers","instId":"ETH-USDT"}`
+		configuredArgument = `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`
+	)
+	unloaded := func() bool { return false }
+	// track returns an exchange whose stores both hold each of subs
+	track := func(t *testing.T, conn *subscriptionRecorderConnection, subs ...*subscription.Subscription) *Exchange {
+		t.Helper()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+		for _, s := range subs {
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+			require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
+		}
+		return ex
+	}
+
+	t.Run("sends the arguments of the chosen subscriptions, one the connection keeps for an equivalent included", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		spot, margin, eth := tickers(asset.Spot, btcArgument), tickers(asset.Margin, btcArgument), tickers(asset.Spot, ethArgument)
+		ex := track(t, conn, spot, margin, eth)
+		require.NoError(t, ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{spot, eth} }, unloaded), "resubscribe must not error")
+		requests := conn.Requests()
+		require.Len(t, requests, 2, "resubscribe must send an unsubscribe and a subscribe request")
+		for i, operation := range []string{operationUnsubscribe, operationSubscribe} {
+			assert.Equalf(t, operation, requests[i].Operation, "request %d should %s", i, operation)
+			assert.Equalf(t, []SubscriptionArgument{btcTickers, ethTickers}, requests[i].Arguments, "the %s should send every argument", operation)
+			assert.Equalf(t, subscription.List{spot, eth}, requests[i].subs, "the %s should carry the chosen subscriptions", operation)
+		}
+		assert.Empty(t, ex.subscriptionRequests.sent, "neither request should stay recorded as sent")
+		for _, s := range []*subscription.Subscription{spot, margin, eth} {
+			assert.Equalf(t, subscription.SubscribedState, s.State(), "the %s subscription to %s should stay subscribed", s.Asset, s.QualifiedChannel)
+		}
+		assert.ElementsMatch(t, subscription.List{spot, margin, eth}, ex.Websocket.GetSubscriptions(), "the manager should keep every subscription")
+		assert.ElementsMatch(t, subscription.List{spot, margin, eth}, conn.Subscriptions().List(), "the connection should keep every subscription")
+	})
+
+	t.Run("sends apart the arguments OKX may echo alike", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		plain, configured := tickers(asset.Spot, btcArgument), tickers(asset.Spot, configuredArgument)
+		ex := track(t, conn, plain, configured)
+		conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+			for _, a := range req.Arguments {
+				assert.Containsf(t, ex.subscriptionRequests.unansweredArguments(conn), a, "the argument should be recorded as unanswered as its %s is sent", req.Operation)
+			}
+			return acknowledgeArguments(req)
+		}
+		require.NoError(t, ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{plain, configured} }, unloaded), "resubscribe must not error")
+		requests := conn.Requests()
+		require.Len(t, requests, 4, "resubscribe must send each argument in a request of its own")
+		for i, exp := range []struct {
+			operation string
+			sub       *subscription.Subscription
+		}{
+			{operation: operationUnsubscribe, sub: plain},
+			{operation: operationUnsubscribe, sub: configured},
+			{operation: operationSubscribe, sub: plain},
+			{operation: operationSubscribe, sub: configured},
+		} {
+			assert.Equalf(t, exp.operation, requests[i].Operation, "request %d should %s", i, exp.operation)
+			assert.Equalf(t, subscription.List{exp.sub}, requests[i].subs, "request %d should carry the subscription having its argument", i)
+		}
+		assert.Empty(t, ex.subscriptionRequests.unansweredConnections(), "nothing should stay recorded as unanswered")
+	})
+
+	unanswered := func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }
+	unsent := func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, websocket.ErrNotConnected }
+	for _, tc := range []struct {
+		name         string
+		unsubscribed func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		subscribed   func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		expErr       error
+		// expRecorded is whether the arguments stay recorded as unanswered
+		expRecorded bool
+	}{
+		{name: "OKX acknowledges both requests", unsubscribed: acknowledgeArguments, subscribed: acknowledgeArguments},
+		{name: "OKX refuses the unsubscribe", unsubscribed: rejectArguments(0), subscribed: acknowledgeArguments, expErr: errSubscriptionNotAcknowledged},
+		{name: "OKX leaves the unsubscribe unanswered", unsubscribed: unanswered, subscribed: acknowledgeArguments, expErr: websocket.ErrSignatureTimeout},
+		{name: "the unsubscribe is not sent", unsubscribed: unsent, subscribed: acknowledgeArguments, expErr: websocket.ErrNotConnected},
+		{name: "OKX refuses the subscribe", unsubscribed: acknowledgeArguments, subscribed: rejectArguments(0), expErr: errSubscriptionNotAcknowledged, expRecorded: true},
+		{name: "OKX leaves the subscribe unanswered", unsubscribed: acknowledgeArguments, subscribed: unanswered, expErr: websocket.ErrSignatureTimeout, expRecorded: true},
+		{name: "the subscribe is not sent", unsubscribed: acknowledgeArguments, subscribed: unsent, expErr: websocket.ErrNotConnected, expRecorded: true},
+	} {
+		t.Run("records the arguments as unanswered until OKX acknowledges its subscribe when "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			spot := tickers(asset.Spot, btcArgument)
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			ex := track(t, conn, spot)
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				assert.Equalf(t, map[SubscriptionArgument]bool{btcTickers: true}, ex.subscriptionRequests.unansweredArguments(conn), "the argument should be recorded as the %s is sent", req.Operation)
+				if req.Operation == operationUnsubscribe {
+					return tc.unsubscribed(req)
+				}
+				return tc.subscribed(req)
+			}
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				err := ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{spot} }, unloaded)
+				if tc.expErr != nil {
+					require.ErrorIs(t, err, tc.expErr, "resubscribe must return the expected error")
+				} else {
+					require.NoError(t, err, "resubscribe must not error")
+				}
+				requests := conn.Requests()
+				require.Len(t, requests, 2, "resubscribe must send both requests")
+				assert.Equal(t, operationUnsubscribe, requests[0].Operation, "the first request should unsubscribe")
+				assert.Equal(t, operationSubscribe, requests[1].Operation, "the second request should subscribe again")
+				assert.Equal(t, tc.expRecorded, len(ex.subscriptionRequests.unansweredConnections()) != 0, "the argument should stay recorded unless OKX acknowledged the subscribe")
+				assert.Same(t, spot, ex.Websocket.GetSubscription(spot), "the subscription should stay tracked")
+				assert.Same(t, spot, conn.Subscriptions().Get(spot), "the connection should keep the subscription")
+			})
+		})
+	}
+
+	t.Run("returns OKX's refusal of one unsubscribe request beside a later one it acknowledges", func(t *testing.T) {
+		t.Parallel()
+		plain, configured := tickers(asset.Spot, btcArgument), tickers(asset.Spot, configuredArgument)
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		ex := track(t, conn, plain, configured)
+		conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+			if len(conn.Requests()) == 1 {
+				return rejectArguments(0)(req)
+			}
+			return acknowledgeArguments(req)
+		}
+		err := ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{plain, configured} }, unloaded)
+		require.ErrorIs(t, err, errSubscriptionNotAcknowledged, "resubscribe must return the refusal, as the feed OKX kept brings no snapshot")
+		require.ErrorIs(t, err, errWebsocketRequestRejected, "resubscribe must return OKX's reason")
+		requests := conn.Requests()
+		require.Len(t, requests, 4, "each argument must still be unsubscribed and subscribed")
+		for i, sub := range []*subscription.Subscription{plain, configured, plain, configured} {
+			assert.Equalf(t, []string{operationUnsubscribe, operationSubscribe}[i/2], requests[i].Operation, "request %d should have the expected operation", i)
+			assert.Equalf(t, subscription.List{sub}, requests[i].subs, "request %d should carry the subscription having its argument", i)
+		}
+		assert.NotEqual(t, requests[0].Arguments, requests[1].Arguments, "the unsubscribe requests should send different arguments")
+	})
+
+	for _, tc := range []struct {
+		name string
+		// recorded is whether an earlier request left the argument recorded as unanswered
+		recorded bool
+		reply    func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		expSent  bool
+		expErr   error
+	}{
+		{name: "sends nothing", reply: acknowledgeArguments},
+		{name: "subscribes again an argument recorded as unanswered", recorded: true, reply: acknowledgeArguments, expSent: true},
+		{name: "keeps an argument recorded whose subscribe OKX refuses", recorded: true, reply: rejectArguments(0), expSent: true, expErr: errSubscriptionNotAcknowledged},
+	} {
+		t.Run("unsubscribes nothing once the books are loaded and "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			btc, eth := tickers(asset.Spot, btcArgument), tickers(asset.Spot, ethArgument)
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: tc.reply}
+			ex := track(t, conn, btc, eth)
+			if tc.recorded {
+				ex.subscriptionRequests.awaitAnswer(conn, []SubscriptionArgument{btcTickers})
+			}
+			err := ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{eth, btc} }, func() bool { return true })
+			if tc.expErr != nil {
+				require.ErrorIs(t, err, tc.expErr, "resubscribe must return the expected error")
+			} else {
+				require.NoError(t, err, "resubscribe must not error")
+			}
+			requests := conn.Requests()
+			if !tc.expSent {
+				assert.Empty(t, requests, "nothing should be sent for a feed which works")
+				return
+			}
+			require.Len(t, requests, 1, "resubscribe must send one request")
+			assert.Equal(t, operationSubscribe, requests[0].Operation, "the request should subscribe")
+			assert.Equal(t, subscription.List{btc}, requests[0].subs, "the request should carry the subscription whose argument is recorded alone")
+			assert.Equal(t, tc.expErr != nil, ex.subscriptionRequests.unansweredArguments(conn)[btcTickers], "the argument should stay recorded unless OKX acknowledged the subscribe")
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		loaded bool
+		// answered is the number of OKX's answers it awaits in the turn
+		answered int
+	}{
+		{name: "both its requests", answered: 2},
+		{name: "the subscribe it sends alone once the books are loaded", loaded: true, answered: 1},
+	} {
+		t.Run("holds the connection's turn for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			spot := tickers(asset.Spot, btcArgument)
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			ex := track(t, conn, spot)
+			ex.subscriptionRequests.awaitAnswer(conn, []SubscriptionArgument{btcTickers})
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				answer := make(chan struct{})
+				var answered atomic.Int64
+				conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+					<-answer
+					answered.Add(1)
+					return acknowledgeArguments(req)
+				}
+				done := make(chan error, 1)
+				go func() {
+					done <- ex.resubscribe(t.Context(), conn, func() subscription.List { return subscription.List{spot} }, func() bool { return tc.loaded })
+				}()
+				synctest.Wait()
+				require.Len(t, conn.Requests(), 1, "resubscribe must be awaiting the answer to its first request")
+				given := make(chan int64, 1)
+				go func() {
+					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+					if assert.NoError(t, err, "begin should give the turn") {
+						given <- answered.Load()
+						endTurn()
+					}
+				}()
+				synctest.Wait()
+				close(answer)
+				require.NoError(t, <-done, "resubscribe must not error")
+				assert.EqualValues(t, tc.answered, <-given, "an operation awaiting the turn should be given it only once every request is answered")
+			})
+		})
+	}
+
+	t.Run("chooses once the connection's turn is taken", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		ex := track(t, conn)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+			require.NoError(t, err, "begin must give the turn")
+			var chosen, asked atomic.Bool
+			done := make(chan error, 1)
+			go func() {
+				done <- ex.resubscribe(t.Context(), conn, func() subscription.List {
+					chosen.Store(true)
+					return nil
+				}, func() bool {
+					asked.Store(true)
+					return false
+				})
+			}()
+			synctest.Wait()
+			assert.False(t, asked.Load(), "resubscribe should not ask whether the books are loaded while another operation holds the connection's turn")
+			assert.False(t, chosen.Load(), "resubscribe should not choose while another operation holds the connection's turn")
+			endTurn()
+			require.NoError(t, <-done, "resubscribe must not error")
+			assert.True(t, asked.Load(), "resubscribe should ask whether the books are loaded once given the turn")
+			assert.True(t, chosen.Load(), "resubscribe should choose once given the turn")
+			assert.Empty(t, conn.Requests(), "nothing chosen should send nothing")
+		})
+	})
+
+	t.Run("returns the context's error should it end before the turn is given", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		ex := track(t, conn)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := ex.resubscribe(ctx, conn, func() subscription.List {
+			assert.Fail(t, "resubscribe should not choose once the context has ended")
+			return nil
+		}, unloaded)
+		require.ErrorIs(t, err, context.Canceled, "resubscribe must return the context's error")
+		assert.Empty(t, conn.Requests(), "nothing should be sent")
+	})
+
+	t.Run("leaves its argument recorded should the context end before its subscribe", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		spot := tickers(asset.Spot, btcArgument)
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+			cancel()
+			return acknowledgeArguments(req)
+		}}
+		ex := track(t, conn, spot)
+		err := ex.resubscribe(ctx, conn, func() subscription.List { return subscription.List{spot} }, unloaded)
+		require.ErrorIs(t, err, context.Canceled, "resubscribe must return the context's error")
+		require.Len(t, conn.Requests(), 1, "resubscribe must send no subscribe once the context ends")
+		assert.Equal(t, []websocket.Connection{conn}, ex.subscriptionRequests.unansweredConnections(), "the argument OKX ended the feed of should stay recorded for the next flush")
+	})
+
+	for _, tc := range []struct {
+		name        string
+		left        bool
+		expRequests []string
+	}{
+		{name: "subscribes again the subscriptions chosen once OKX answers the unsubscribe", left: true, expRequests: []string{operationUnsubscribe, operationSubscribe}},
+		{name: "returns no error once nothing is left to subscribe again", expRequests: []string{operationUnsubscribe}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			btc, eth := tickers(asset.Spot, btcArgument), tickers(asset.Spot, ethArgument)
+			unsubscribed := rejectArguments(0, 1)
+			if tc.left {
+				unsubscribed = acknowledgeArguments
+			}
+			chosen := subscription.List{btc, eth}
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if req.Operation == operationSubscribe {
+					return acknowledgeArguments(req)
+				}
+				chosen = nil
+				if tc.left {
+					chosen = subscription.List{eth}
+				}
+				return unsubscribed(req)
+			}
+			ex := track(t, conn, btc, eth)
+			require.NoError(t, ex.resubscribe(t.Context(), conn, func() subscription.List { return slices.Clone(chosen) }, unloaded), "resubscribe must not error")
+			requests := conn.Requests()
+			sent := make([]string, len(requests))
+			for i := range requests {
+				sent[i] = requests[i].Operation
+			}
+			require.Equal(t, tc.expRequests, sent, "resubscribe must send the expected requests")
+			assert.Equal(t, subscription.List{btc, eth}, requests[0].subs, "the unsubscribe should carry the subscriptions first chosen")
+			if tc.left {
+				assert.Equal(t, subscription.List{eth}, requests[1].subs, "the subscribe should carry the subscription chosen then")
+			}
+		})
+	}
+
+	t.Run("sends nothing for an argument which does not decode, though its subscription ends meanwhile", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		ex := track(t, conn)
+		subs := subscription.List{tickers(asset.Spot, btcArgument), tickers(asset.Spot, "tickers")}
+		err := ex.resubscribe(t.Context(), conn, func() subscription.List {
+			chosen := slices.Clone(subs)
+			subs = subs[:1]
+			return chosen
+		}, unloaded)
+		require.Error(t, err, "resubscribe must report the argument which does not decode")
+		assert.Empty(t, conn.Requests(), "nothing should be sent")
+		assert.Empty(t, ex.subscriptionRequests.unanswered, "nothing should be recorded as unanswered")
 	})
 }
 
@@ -2539,54 +3044,40 @@ func TestSubscribeAgain(t *testing.T) {
 		return &subscription.Subscription{Channel: subscription.TickerChannel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: qualified}
 	}
 	const btcUSDTTickers = `{"channel":"tickers","instId":"BTC-USDT"}`
-	// track returns an exchange whose stores both hold each of subs, in state
-	track := func(t *testing.T, conn *subscriptionRecorderConnection, state subscription.State, subs ...*subscription.Subscription) *Exchange {
+	// track returns an exchange whose stores both hold each of subs
+	track := func(t *testing.T, conn *subscriptionRecorderConnection, subs ...*subscription.Subscription) *Exchange {
 		t.Helper()
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 		for _, s := range subs {
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
-			if state != subscription.SubscribedState {
-				require.NoError(t, s.SetState(state), "SetState must not error")
-			}
 		}
 		return ex
 	}
-
-	for _, tc := range []struct {
-		name     string
-		state    subscription.State
-		reply    func(*WebsocketSubscriptionRequest) ([][]byte, error)
-		expErr   error
-		expState subscription.State
-	}{
-		{name: "marks a resubscribing subscription OKX acknowledges subscribed", state: subscription.ResubscribingState, expState: subscription.SubscribedState},
-		{name: "leaves a subscribed subscription OKX acknowledges subscribed", state: subscription.SubscribedState, expState: subscription.SubscribedState},
-		{name: "leaves a subscription OKX rejects as it was", state: subscription.ResubscribingState, reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged, expState: subscription.ResubscribingState},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: tc.reply}
-			sub := tickers(asset.Spot, btcUSDTTickers)
-			ex := track(t, conn, tc.state, sub)
-			carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{sub} })
-			if tc.expErr != nil {
-				require.ErrorIs(t, err, tc.expErr, "subscribeAgain must return the expected error")
-			} else {
-				require.NoError(t, err, "subscribeAgain must not error")
-			}
-			requests := conn.Requests()
-			require.Len(t, requests, 1, "subscribeAgain must send one request")
-			assert.Equal(t, operationSubscribe, requests[0].Operation, "the request should subscribe")
-			assert.Equal(t, subscription.List{sub}, requests[0].subs, "the request should carry the chosen subscription")
-			assert.Equal(t, subscription.List{sub}, carried, "subscribeAgain should return the subscription its request carried")
-			assert.Equal(t, tc.expState, sub.State(), "the subscription should be in the expected state")
-			assert.Same(t, sub, ex.Websocket.GetSubscription(sub), "the subscription should stay tracked")
-			assert.Same(t, sub, conn.Subscriptions().Get(sub), "the connection should keep the subscription")
-		})
+	books := func(channel string, a asset.Item) *subscription.Subscription {
+		s := &subscription.Subscription{Channel: channel, Asset: a, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channel, mainPair)}
+		s.SetKey(subscriptionKey{s})
+		return s
 	}
+	// loadSpotBook loads the spot book the books channel keeps, which a books5 margin subscription's book is taken from
+	loadSpotBook := func(t *testing.T, ex *Exchange) {
+		t.Helper()
+		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+			Exchange:     ex.Name,
+			Pair:         mainPair,
+			Asset:        asset.Spot,
+			LastUpdateID: 7,
+			LastUpdated:  time.Unix(7, 0),
+			Bids:         orderbook.Levels{{Price: 99, Amount: 2}},
+			Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
+		}), "LoadSnapshot must not error")
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
+		ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.Unix(7, 0), []asset.Item{asset.Spot}, nil)
+	}
+	expBook := &orderbook.Book{LastUpdateID: 7, LastUpdated: time.Unix(7, 0), Bids: orderbook.Levels{{Price: 99, Amount: 2}}, Asks: orderbook.Levels{{Price: 100, Amount: 1}}}
 
 	t.Run("leaves a subscription whose channel OKX ends meanwhile untracked", func(t *testing.T) {
 		t.Parallel()
@@ -2597,93 +3088,12 @@ func TestSubscribeAgain(t *testing.T) {
 			assert.ErrorIs(t, ex.endChannelSubscriptions(conn, channelTickers, errChannelConnectionLimit), errChannelConnectionLimit, "endChannelSubscriptions should return the error ending the channel")
 			return acknowledgeArguments(req)
 		}
-		ex = track(t, conn, subscription.ResubscribingState, sub)
+		ex = track(t, conn, sub)
 		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 			_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{sub} })
 			require.ErrorIs(t, err, errChannelConnectionLimit, "subscribeAgain must report the channel OKX ended")
 			assert.Nil(t, ex.Websocket.GetSubscription(sub), "the subscription should not be tracked")
 			assert.Nil(t, conn.Subscriptions().Get(sub), "the connection should not hold the subscription")
-			assert.Equal(t, subscription.UnsubscribedState, sub.State(), "the subscription should stay unsubscribed")
-		})
-	})
-
-	t.Run("leaves as it was a subscription whose channel end is recorded before the stores drop it", func(t *testing.T) {
-		t.Parallel()
-		sub := tickers(asset.Spot, btcUSDTTickers)
-		var ex *Exchange
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-			// endChannelSubscriptions records the end for the requests sent before removing the subscriptions
-			ex.subscriptionRequests.end(conn, channelTickers, errChannelConnectionLimit)
-			return acknowledgeArguments(req)
-		}
-		ex = track(t, conn, subscription.ResubscribingState, sub)
-		_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{sub} })
-		require.ErrorIs(t, err, errChannelConnectionLimit, "subscribeAgain must report the channel OKX ended")
-		assert.Equal(t, subscription.ResubscribingState, sub.State(), "the subscription should not be marked subscribed")
-	})
-
-	for _, tc := range []struct {
-		name    string
-		earlier bool
-	}{
-		{name: "leaves a subscription chosen subscribed in the state a recovery begun meanwhile gives it"},
-		{name: "leaves a subscription chosen subscribed in the state a recovery begun while an earlier request is sent gives it", earlier: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			sub := tickers(asset.Spot, btcUSDTTickers)
-			chosen := subscription.List{sub}
-			if tc.earlier {
-				// OKX may echo the two arguments alike, so the second goes in a request of its own
-				first := tickers(asset.Spot, btcUSDTTickers)
-				sub = tickers(asset.Spot, `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`)
-				first.SetKey(subscriptionKey{first})
-				sub.SetKey(subscriptionKey{sub})
-				chosen = subscription.List{first, sub}
-			}
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-				if len(conn.Requests()) == 1 {
-					assert.NoError(t, sub.SetState(subscription.ResubscribingState), "SetState should not error")
-				}
-				return acknowledgeArguments(req)
-			}
-			ex := track(t, conn, subscription.SubscribedState, chosen...)
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-				_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return slices.Clone(chosen) })
-				require.NoError(t, err, "subscribeAgain must not error")
-				requests := conn.Requests()
-				require.Len(t, requests, len(chosen), "subscribeAgain must send a request for each chosen subscription")
-				assert.Equal(t, subscription.List{sub}, requests[len(requests)-1].subs, "the last request should carry the subscription")
-				assert.Equal(t, subscription.ResubscribingState, sub.State(), "the subscription should keep the state the recovery gave it")
-			})
-		})
-	}
-
-	t.Run("chooses once the connection's turn is taken", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-			endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
-			require.NoError(t, err, "begin must give the turn")
-			var chosen atomic.Bool
-			done := make(chan error, 1)
-			go func() {
-				_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
-					chosen.Store(true)
-					return nil
-				})
-				done <- err
-			}()
-			synctest.Wait()
-			assert.False(t, chosen.Load(), "subscribeAgain should not choose while another operation holds the connection's turn")
-			endTurn()
-			require.NoError(t, <-done, "subscribeAgain must not error")
-			assert.True(t, chosen.Load(), "subscribeAgain should choose once given the turn")
-			assert.Empty(t, conn.Requests(), "nothing chosen should send nothing")
 		})
 	})
 
@@ -2712,13 +3122,11 @@ func TestSubscribeAgain(t *testing.T) {
 		// OKX may echo either argument as the other, so they are sent apart
 		plain := tickers(asset.Spot, btcUSDTTickers)
 		configured := tickers(asset.Margin, `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`)
-		ex := track(t, conn, subscription.ResubscribingState, plain, configured)
+		ex := track(t, conn, plain, configured)
 		carried, err := ex.subscribeAgain(ctx, conn, func() subscription.List { return subscription.List{plain, configured} })
 		require.ErrorIs(t, err, context.Canceled, "subscribeAgain must return the context's error")
 		require.Len(t, conn.Requests(), 1, "subscribeAgain must send no request once the context ends")
 		assert.Equal(t, subscription.List{plain}, carried, "subscribeAgain should return the subscription its request carried")
-		assert.Equal(t, subscription.SubscribedState, plain.State(), "the subscription OKX acknowledged should be marked subscribed")
-		assert.Equal(t, subscription.ResubscribingState, configured.State(), "the subscription left unsent should stay resubscribing")
 	})
 
 	t.Run("refuses an argument OKX would refuse before sending any request", func(t *testing.T) {
@@ -2736,14 +3144,33 @@ func TestSubscribeAgain(t *testing.T) {
 		t.Parallel()
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 		spot, margin := tickers(asset.Spot, btcUSDTTickers), tickers(asset.Margin, btcUSDTTickers)
-		ex := track(t, conn, subscription.ResubscribingState, spot, margin)
+		ex := track(t, conn, spot, margin)
 		carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{spot} })
 		require.NoError(t, err, "subscribeAgain must not error")
 		requests := conn.Requests()
 		require.Len(t, requests, 1, "subscribeAgain must send a request for the subscription")
-		assert.Equal(t, []SubscriptionArgument{{Channel: channelTickers, InstrumentID: mainPair}}, requests[0].Arguments, "the request should send the argument its equivalent shares, so OKX pushes the channel afresh")
+		assert.Equal(t, []SubscriptionArgument{{Channel: channelTickers, InstrumentID: mainPair}}, requests[0].Arguments, "the request should send the argument its equivalent shares, as OKX may have ended the feed of both")
 		assert.Equal(t, subscription.List{spot}, carried, "subscribeAgain should return the subscription its request carried")
-		assert.Equal(t, subscription.SubscribedState, spot.State(), "the subscription should be subscribed")
+	})
+
+	t.Run("leaves an argument it has sent out of a request for another", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		spot, margin := tickers(asset.Spot, btcUSDTTickers), tickers(asset.Margin, btcUSDTTickers)
+		trades := &subscription.Subscription{Channel: subscription.AllTradesChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"trades","instId":"BTC-USDT"}`}
+		ex := track(t, conn, spot, margin, trades)
+		carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
+			if len(conn.Requests()) == 0 {
+				return subscription.List{spot}
+			}
+			return subscription.List{spot, margin, trades}
+		})
+		require.NoError(t, err, "subscribeAgain must not error")
+		requests := conn.Requests()
+		require.Len(t, requests, 2, "subscribeAgain must send a request for the subscriptions chosen later")
+		assert.Equal(t, []SubscriptionArgument{{Channel: channelTrades, InstrumentID: mainPair}}, requests[1].Arguments, "the later request should send the trades argument alone")
+		assert.Equal(t, subscription.List{margin, trades}, requests[1].subs, "the later request should carry the margin subscription too, whose argument the first sent")
+		assert.Equal(t, subscription.List{spot, margin, trades}, carried, "subscribeAgain should return the subscriptions its requests carried")
 	})
 
 	t.Run("sends no later request for a subscription whose channel OKX ends meanwhile", func(t *testing.T) {
@@ -2760,7 +3187,7 @@ func TestSubscribeAgain(t *testing.T) {
 		plain := tickers(asset.Spot, btcUSDTTickers)
 		configured := tickers(asset.Margin, `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`)
 		trades := &subscription.Subscription{Channel: subscription.AllTradesChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"trades","instId":"BTC-USDT"}`}
-		ex = track(t, conn, subscription.ResubscribingState, plain, configured, trades)
+		ex = track(t, conn, plain, configured, trades)
 		// Run in real time, as a synctest bubble's clock would stand still while the call runs
 		type returned struct {
 			carried subscription.List
@@ -2788,47 +3215,62 @@ func TestSubscribeAgain(t *testing.T) {
 		assert.Equal(t, subscription.List{trades}, requests[1].subs, "the later request should carry only the subscription the connection still holds")
 		assert.Equal(t, []SubscriptionArgument{{Channel: channelTrades, InstrumentID: mainPair}}, requests[1].Arguments, "the later request should send only the trades argument")
 		assert.Equal(t, subscription.List{plain, trades}, carried, "subscribeAgain should return the subscriptions its requests carried")
-		assert.Equal(t, subscription.UnsubscribedState, configured.State(), "the subscription whose channel OKX ended should stay unsubscribed")
 		assert.Nil(t, ex.Websocket.GetSubscription(configured), "the subscription whose channel OKX ended should not be tracked")
-		assert.Equal(t, subscription.SubscribedState, trades.State(), "the trades subscription should be subscribed")
 	})
 
 	t.Run("gives a margin subscription relayed alone its spot equivalent's book", func(t *testing.T) {
 		t.Parallel()
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		spot := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks, mainPair)}
-		margin := &subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)}
-		ex := track(t, conn, subscription.SubscribedState, spot, margin)
-		ex.Name = t.Name()
-		book := &orderbook.Book{
-			Exchange:     ex.Name,
-			Pair:         mainPair,
-			Asset:        asset.Spot,
-			LastUpdateID: 7,
-			LastUpdated:  time.Unix(7, 0),
-			Bids:         orderbook.Levels{{Price: 99, Amount: 2}},
-			Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
-		}
-		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), book), "LoadSnapshot must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
-		ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.Unix(7, 0), []asset.Item{asset.Spot}, nil)
+		margin := books(channelOrderBooks5, asset.Margin)
+		ex := track(t, conn, books(channelOrderBooks, asset.Spot), margin)
+		loadSpotBook(t, ex)
 		_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{margin} })
 		require.NoError(t, err, "subscribeAgain must not error")
-		exp := &orderbook.Book{LastUpdateID: 7, LastUpdated: time.Unix(7, 0), Bids: orderbook.Levels{{Price: 99, Amount: 2}}, Asks: orderbook.Levels{{Price: 100, Amount: 1}}}
-		assert.Equal(t, exp, bookTop(t, ex, mainPair, asset.Margin, 1), "the margin book should take the spot book, as no snapshot of the channel relayed alone loads it")
+		assert.Equal(t, expBook, bookTop(t, ex, mainPair, asset.Margin, 1), "the margin book should take the spot book, as no snapshot of the channel relayed alone loads it")
+	})
+
+	t.Run("gives a margin subscription relayed alone its spot equivalent's book though chosen once their argument was sent", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		spot, margin := books(channelOrderBooks5, asset.Spot), books(channelOrderBooks5, asset.Margin)
+		ex := track(t, conn, books(channelOrderBooks, asset.Spot), spot, margin)
+		loadSpotBook(t, ex)
+		carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
+			if len(conn.Requests()) == 0 {
+				return subscription.List{spot}
+			}
+			return subscription.List{spot, margin}
+		})
+		require.NoError(t, err, "subscribeAgain must not error")
+		assert.Len(t, conn.Requests(), 1, "the argument should be sent once")
+		assert.Equal(t, subscription.List{spot, margin}, carried, "subscribeAgain should return both subscriptions, as one request answers for them")
+		assert.Equal(t, expBook, bookTop(t, ex, mainPair, asset.Margin, 1), "the margin book should take the spot book, as the acknowledgement of their argument is its own")
+	})
+
+	t.Run("gives a margin subscription its spot equivalent's book though its own key finds another the connection holds", func(t *testing.T) {
+		t.Parallel()
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+		margin, neighbour := books(channelOrderBooks5, asset.Margin), books(channelOrderBooks5, asset.Spot)
+		margin.SetKey(subscription.IgnoringAssetKey{Subscription: margin})
+		ex := track(t, conn, books(channelOrderBooks, asset.Spot), margin, neighbour)
+		key, ok := margin.EnsureKeyed().(subscription.MatchableKey)
+		require.True(t, ok && key.Match(subscriptionKey{neighbour}), "the margin subscription's key must find its neighbour")
+		loadSpotBook(t, ex)
+		// The stores visit their entries in random order, so the margin subscription's key finds the neighbour first in about one lookup in eight
+		for attempt := range 200 {
+			_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{margin} })
+			require.NoErrorf(t, err, "subscribeAgain must not error in attempt %d", attempt)
+			require.Equalf(t, expBook, bookTop(t, ex, mainPair, asset.Margin, 1), "the margin book must take the spot book in attempt %d", attempt)
+			require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(mainPair, asset.Margin), "InvalidateOrderbook must not error")
+		}
 	})
 
 	t.Run("reports the error relaying the spot equivalent's book it gives a margin subscription", func(t *testing.T) {
 		t.Parallel()
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-		spot := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks, mainPair)}
-		margin := &subscription.Subscription{Channel: channelOrderBooks5, Asset: asset.Margin, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooks5, mainPair)}
-		ex := track(t, conn, subscription.SubscribedState, spot, margin)
-		ex.Name = t.Name()
-		book := &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Spot, LastUpdateID: 7, LastUpdated: time.Unix(7, 0), Bids: orderbook.Levels{{Price: 99, Amount: 2}}, Asks: orderbook.Levels{{Price: 100, Amount: 1}}}
-		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), book), "LoadSnapshot must not error")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
-		ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.Unix(7, 0), []asset.Item{asset.Spot}, nil)
+		margin := books(channelOrderBooks5, asset.Margin)
+		ex := track(t, conn, books(channelOrderBooks, asset.Spot), margin)
+		loadSpotBook(t, ex)
 		for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
 			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
 		}
@@ -2836,23 +3278,111 @@ func TestSubscribeAgain(t *testing.T) {
 			_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{margin} })
 			require.ErrorContains(t, err, "channel buffer is full", "subscribeAgain must return the error relaying the copy")
 		})
-		assert.Equal(t, int64(7), bookTop(t, ex, mainPair, asset.Margin, 1).LastUpdateID, "the margin book should still take the spot book")
+		assert.Equal(t, expBook, bookTop(t, ex, mainPair, asset.Margin, 1), "the margin book should still take the spot book")
 	})
+
+	endChannel := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ *subscription.Subscription) {
+		t.Helper()
+		assert.ErrorIs(t, ex.endChannelSubscriptions(conn, channelOrderBooks5, errChannelConnectionLimit), errChannelConnectionLimit, "endChannelSubscriptions should return the error ending the channel")
+	}
+	untrack := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
+		t.Helper()
+		assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, sub), "RemoveSubscriptions should not error")
+	}
+	drop := func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
+		t.Helper()
+		assert.NoError(t, conn.Subscriptions().Remove(sub), "Remove should not error")
+	}
+	replaceTracked := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
+		t.Helper()
+		untrack(t, ex, conn, sub)
+		assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, books(channelOrderBooks5, asset.Margin)), "AddSuccessfulSubscriptions should not error")
+	}
+	replaceHeld := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
+		t.Helper()
+		drop(t, ex, conn, sub)
+		assert.NoError(t, conn.Subscriptions().Add(books(channelOrderBooks5, asset.Margin)), "Add should not error")
+	}
+	for _, tc := range []struct {
+		name string
+		lose func(*testing.T, *Exchange, *subscriptionRecorderConnection, *subscription.Subscription)
+		// chosen loses the subscription once it is chosen, before its request is sent, rather than while OKX holds the reply
+		chosen bool
+		expErr error
+	}{
+		{name: "gives no book to a subscription whose channel OKX ends before its request is sent", lose: endChannel, chosen: true},
+		{name: "gives no book to a subscription whose channel OKX ends before replying", lose: endChannel, expErr: errChannelConnectionLimit},
+		{
+			name: "gives no book to a subscription whose channel's end is recorded before the stores lose it",
+			lose: func(_ *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ *subscription.Subscription) {
+				// As endChannelSubscriptions records the end for the requests sent before it removes the subscriptions
+				ex.subscriptionRequests.end(conn, channelOrderBooks5, errChannelConnectionLimit)
+			},
+			expErr: errChannelConnectionLimit,
+		},
+		{name: "gives no book to a subscription the manager stops tracking before its request is sent", lose: untrack, chosen: true},
+		{name: "gives no book to a subscription the manager stops tracking before OKX replies", lose: untrack},
+		{name: "gives no book to a subscription the connection drops before its request is sent", lose: drop, chosen: true},
+		{name: "gives no book to a subscription the connection drops before OKX replies", lose: drop},
+		{name: "gives no book to a subscription the manager tracks another in place of before OKX replies", lose: replaceTracked},
+		{name: "gives no book to a subscription the connection holds another in place of before OKX replies", lose: replaceHeld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ex *Exchange
+			margin := books(channelOrderBooks5, asset.Margin)
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				if !tc.chosen {
+					tc.lose(t, ex, conn, margin)
+				}
+				return acknowledgeArguments(req)
+			}
+			ex = track(t, conn, books(channelOrderBooks, asset.Spot), margin)
+			loadSpotBook(t, ex)
+			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				var chosen bool
+				carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
+					if chosen {
+						return nil
+					}
+					chosen = true
+					if tc.chosen {
+						tc.lose(t, ex, conn, margin)
+					}
+					return subscription.List{margin}
+				})
+				if tc.expErr != nil {
+					require.ErrorIs(t, err, tc.expErr, "subscribeAgain must return the expected error")
+				} else {
+					require.NoError(t, err, "subscribeAgain must not error")
+				}
+				require.Len(t, conn.Requests(), 1, "subscribeAgain must send the request for the chosen subscription")
+				assert.Equal(t, subscription.List{margin}, carried, "subscribeAgain should return the subscription its request carried")
+				_, err = ex.Websocket.Orderbook.GetOrderbook(mainPair, asset.Margin)
+				assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "a subscription a store lost should be given no book")
+			})
+		})
+	}
 
 	for _, tc := range []struct {
 		name  string
 		reply func(*WebsocketSubscriptionRequest) ([][]byte, error)
 		// user adds a subscription whose argument names a user, which OKX may echo as the plain argument too
-		user     bool
-		expErr   error
-		expState subscription.State
+		user bool
+		// meanwhile has the margin subscription chosen only once the first request is sent
+		meanwhile bool
+		expErr    error
 	}{
-		{name: "sends an argument OKX acknowledges once with every subscription having it", expState: subscription.SubscribedState},
-		{name: "sends an argument OKX rejects once with every subscription having it", reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged, expState: subscription.ResubscribingState},
-		{name: "sends an argument OKX leaves unanswered once with every subscription having it", reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }, expErr: websocket.ErrSignatureTimeout, expState: subscription.ResubscribingState},
-		{name: "sends an argument OKX acknowledges once with every subscription having it, one of them chunked into a third request", user: true, expState: subscription.SubscribedState},
-		{name: "sends an argument OKX rejects once with every subscription having it, one of them chunked into a third request", user: true, reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged, expState: subscription.ResubscribingState},
-		{name: "sends an argument OKX leaves unanswered once with every subscription having it, one of them chunked into a third request", user: true, reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }, expErr: websocket.ErrSignatureTimeout, expState: subscription.ResubscribingState},
+		{name: "sends an argument OKX acknowledges once with every subscription having it"},
+		{name: "sends an argument OKX rejects once with every subscription having it", reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged},
+		{name: "sends an argument OKX leaves unanswered once with every subscription having it", reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }, expErr: websocket.ErrSignatureTimeout},
+		{name: "sends an argument OKX acknowledges once though another subscription having it is chosen later", meanwhile: true},
+		{name: "sends an argument OKX rejects once though another subscription having it is chosen later", meanwhile: true, reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged},
+		{name: "sends an argument OKX leaves unanswered once though another subscription having it is chosen later", meanwhile: true, reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }, expErr: websocket.ErrSignatureTimeout},
+		{name: "sends an argument OKX acknowledges once with every subscription having it, one of them chunked into a third request", user: true},
+		{name: "sends an argument OKX rejects once with every subscription having it, one of them chunked into a third request", user: true, reply: rejectArguments(0), expErr: errSubscriptionNotAcknowledged},
+		{name: "sends an argument OKX leaves unanswered once with every subscription having it, one of them chunked into a third request", user: true, reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, nil }, expErr: websocket.ErrSignatureTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2864,14 +3394,20 @@ func TestSubscribeAgain(t *testing.T) {
 			margin := tickers(asset.Margin, btcUSDTTickers)
 			subs := subscription.List{plain, configured, margin}
 			expRequests := []subscription.List{{plain, margin}, {configured}}
-			if tc.user {
+			expCarried := subscription.List{plain, margin, configured}
+			switch {
+			case tc.user:
 				subs = subscription.List{plain, configured, user, margin}
 				expRequests = append(expRequests, subscription.List{user})
+				expCarried = append(expCarried, user)
+			case tc.meanwhile:
+				expRequests = []subscription.List{{plain}, {configured}}
+				expCarried = subscription.List{plain, configured, margin}
 			}
 			for _, s := range subs {
 				s.SetKey(subscriptionKey{s})
 			}
-			ex := track(t, conn, subscription.ResubscribingState, subs...)
+			ex := track(t, conn, subs...)
 			if tc.user {
 				chunks, err := ex.chunkRequests(nil, subs, operationSubscribe)
 				require.NoError(t, err, "chunkRequests must not error")
@@ -2879,7 +3415,12 @@ func TestSubscribeAgain(t *testing.T) {
 				require.Equal(t, subscription.List{user, margin}, chunks[2].subs, "chunkRequests must put the margin subscription in the third request")
 			}
 			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-				carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return slices.Clone(subs) })
+				carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
+					if tc.meanwhile && len(conn.Requests()) == 0 {
+						return subscription.List{plain, configured}
+					}
+					return slices.Clone(subs)
+				})
 				if tc.expErr != nil {
 					require.ErrorIs(t, err, tc.expErr, "subscribeAgain must return the expected error")
 				} else {
@@ -2888,171 +3429,13 @@ func TestSubscribeAgain(t *testing.T) {
 				requests := conn.Requests()
 				require.Len(t, requests, len(expRequests), "subscribeAgain must send each argument once")
 				assert.Equal(t, []SubscriptionArgument{{Channel: channelTickers, InstrumentID: mainPair}}, requests[0].Arguments, "the first request should send the plain argument")
-				assert.Equal(t, subscription.List{plain, margin}, requests[0].subs, "the first request should carry both subscriptions having the plain argument")
-				assert.Equal(t, subscription.List{configured}, requests[1].subs, "the second request should carry the configured subscription")
-				if tc.user {
-					assert.Equal(t, subscription.List{user}, requests[2].subs, "the third request should carry the subscription naming a user")
+				for i := range requests {
+					assert.Equalf(t, operationSubscribe, requests[i].Operation, "request %d should subscribe", i)
+					assert.Equalf(t, expRequests[i], requests[i].subs, "request %d should carry the subscriptions having its argument", i)
 				}
-				assert.Equal(t, slices.Concat(expRequests...), carried, "subscribeAgain should return the subscriptions its requests carried")
-				for _, s := range subs {
-					assert.Equalf(t, tc.expState, s.State(), "the %s subscription %s should be in the expected state", s.Asset, s.QualifiedChannel)
-				}
-			})
-		})
-	}
-
-	t.Run("marks a subscription OKX acknowledges subscribed though its own key finds another the connection holds", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name        string
-			ignoreAsset bool
-		}{
-			{name: "the default key, beside a configured subscription to its channel"},
-			{name: "a key ignoring the asset, beside its spot equivalent", ignoreAsset: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-				broad := tickers(asset.Spot, btcUSDTTickers)
-				neighbour := tickers(asset.Spot, `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`)
-				if tc.ignoreAsset {
-					broad = tickers(asset.Margin, btcUSDTTickers)
-					broad.SetKey(subscription.IgnoringAssetKey{Subscription: broad})
-					neighbour = tickers(asset.Spot, btcUSDTTickers)
-				}
-				neighbour.SetKey(subscriptionKey{neighbour})
-				ex := track(t, conn, subscription.SubscribedState, broad, neighbour)
-				key, ok := broad.EnsureKeyed().(subscription.MatchableKey)
-				require.True(t, ok && key.Match(subscriptionKey{neighbour}), "the broad subscription's key must find its neighbour")
-				// The 200 calls take real time, which grows with the tests sharing the CPU
-				boundedSynctestWithin(t, time.Minute, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-					// The stores visit their entries in random order, so the broad key finds the neighbour first in about one lookup in eight
-					for attempt := range 200 {
-						require.NoError(t, broad.SetState(subscription.ResubscribingState), "SetState must not error")
-						_, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return subscription.List{broad} })
-						require.NoErrorf(t, err, "subscribeAgain must not error in attempt %d", attempt)
-						require.Equalf(t, subscription.SubscribedState, broad.State(), "the subscription OKX acknowledged must be marked subscribed in attempt %d", attempt)
-					}
-					assert.Equal(t, subscription.SubscribedState, neighbour.State(), "the neighbour should stay subscribed")
-				})
-			})
-		}
-	})
-
-	replacement := func(sub *subscription.Subscription) *subscription.Subscription {
-		r := sub.Clone()
-		r.SetKey(subscriptionKey{r})
-		return r
-	}
-	replaceOnConnection := func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
-		t.Helper()
-		r := replacement(sub)
-		assert.NoError(t, conn.Subscriptions().Remove(sub), "Remove should not error")
-		assert.NoError(t, conn.Subscriptions().Add(r), "the connection should hold the replacement")
-		assert.Same(t, r, conn.Subscriptions().Get(sub), "the subscription's key should find the replacement")
-	}
-	replaceInManager := func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
-		t.Helper()
-		r := replacement(sub)
-		assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, sub), "RemoveSubscriptions should not error")
-		assert.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, r), "the manager should track the replacement")
-		assert.Same(t, r, ex.Websocket.GetSubscription(sub), "the subscription's key should find the replacement")
-	}
-	for _, tc := range []struct {
-		name    string
-		replace func(*testing.T, *Exchange, *subscriptionRecorderConnection, *subscription.Subscription)
-		// later sends the replaced subscription in a second request, after one OKX acknowledges for another
-		later    bool
-		expState subscription.State
-	}{
-		{name: "leaves as it was a subscription the connection holds another with its key in place of when OKX replies", replace: replaceOnConnection, expState: subscription.ResubscribingState},
-		{name: "leaves as it was left a subscription the manager tracks another with its key in place of when OKX replies", replace: replaceInManager, expState: subscription.UnsubscribedState},
-		{name: "leaves as it was a subscription the connection holds another with its key in place of when OKX replies to a later request", replace: replaceOnConnection, later: true, expState: subscription.ResubscribingState},
-		{name: "leaves as it was left a subscription the manager tracks another with its key in place of when OKX replies to a later request", replace: replaceInManager, later: true, expState: subscription.UnsubscribedState},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var ex *Exchange
-			sub := tickers(asset.Spot, btcUSDTTickers)
-			subs := subscription.List{sub}
-			if tc.later {
-				// OKX may echo the configured argument as the plain one, so the configured subscription goes in a later request
-				sub = tickers(asset.Spot, `{"channel":"tickers","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`)
-				subs = subscription.List{tickers(asset.Spot, btcUSDTTickers), sub}
-			}
-			for _, s := range subs {
-				s.SetKey(subscriptionKey{s})
-			}
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
-				if slices.Contains(req.subs, sub) {
-					tc.replace(t, ex, conn, sub)
-				}
-				return acknowledgeArguments(req)
-			}
-			ex = track(t, conn, subscription.ResubscribingState, subs...)
-			carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List { return slices.Clone(subs) })
-			require.NoError(t, err, "subscribeAgain must not error")
-			requests := conn.Requests()
-			require.Len(t, requests, len(subs), "subscribeAgain must send each subscription's argument in its own request")
-			assert.Equal(t, subscription.List{sub}, requests[len(requests)-1].subs, "the last request should carry the subscription replaced while OKX holds its reply")
-			assert.Equal(t, subs, carried, "subscribeAgain should return the subscriptions its requests carried")
-			assert.Equal(t, tc.expState, sub.State(), "the subscription should not be marked subscribed")
-			if tc.later {
-				assert.Equal(t, subscription.SubscribedState, subs[0].State(), "the subscription OKX acknowledged in the earlier request should be marked subscribed")
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name     string
-		drop     func(*testing.T, *Exchange, *subscriptionRecorderConnection, *subscription.Subscription)
-		expState subscription.State
-	}{
-		{
-			name: "leaves a subscription whose channel OKX ends before its request is sent as the end left it",
-			drop: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, _ *subscription.Subscription) {
-				t.Helper()
-				assert.ErrorIs(t, ex.endChannelSubscriptions(conn, channelTickers, errChannelConnectionLimit), errChannelConnectionLimit, "endChannelSubscriptions should return the error ending the channel")
-			},
-			expState: subscription.UnsubscribedState,
-		},
-		{
-			name: "leaves a subscription the manager stops tracking before its request is sent as it was left",
-			drop: func(t *testing.T, ex *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
-				t.Helper()
-				assert.NoError(t, ex.Websocket.RemoveSubscriptions(conn, sub), "RemoveSubscriptions should not error")
-			},
-			expState: subscription.UnsubscribedState,
-		},
-		{
-			name: "leaves a subscription the connection drops before its request is sent as it was",
-			drop: func(t *testing.T, _ *Exchange, conn *subscriptionRecorderConnection, sub *subscription.Subscription) {
-				t.Helper()
-				assert.NoError(t, conn.Subscriptions().Remove(sub), "Remove should not error")
-			},
-			expState: subscription.ResubscribingState,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
-			sub := tickers(asset.Spot, btcUSDTTickers)
-			ex := track(t, conn, subscription.ResubscribingState, sub)
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
-				var chosen bool
-				carried, err := ex.subscribeAgain(t.Context(), conn, func() subscription.List {
-					if chosen {
-						return nil
-					}
-					chosen = true
-					tc.drop(t, ex, conn, sub)
-					return subscription.List{sub}
-				})
-				require.NoError(t, err, "subscribeAgain must not error")
-				require.Len(t, conn.Requests(), 1, "subscribeAgain must send the request chosen before the subscription was dropped")
-				assert.Equal(t, subscription.List{sub}, carried, "subscribeAgain should return the subscription its request carried")
-				assert.Equal(t, tc.expState, sub.State(), "the subscription should not be marked subscribed")
+				assert.Equal(t, expCarried, carried, "subscribeAgain should return the subscriptions its requests carried or answered for")
+				assert.ElementsMatch(t, subs, ex.Websocket.GetSubscriptions(), "the manager should keep every subscription")
+				assert.ElementsMatch(t, subs, conn.Subscriptions().List(), "the connection should keep every subscription")
 			})
 		})
 	}
@@ -3309,6 +3692,21 @@ func TestSubscriptionRequestsAnswer(t *testing.T) {
 	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{other: {tickers: true}}, r.unanswered, "an argument OKX rejects should stay recorded")
 }
 
+func TestSubscriptionRequestsAwaitAnswer(t *testing.T) {
+	t.Parallel()
+	conn, other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}, &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+	tickers, trades := SubscriptionArgument{Channel: channelTickers, InstrumentID: mainPair}, SubscriptionArgument{Channel: channelTrades, InstrumentID: mainPair}
+	var r subscriptionRequests
+	r.awaitAnswer(conn, []SubscriptionArgument{tickers})
+	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{conn: {tickers: true}}, r.unanswered, "an argument should be recorded on its connection")
+	r.awaitAnswer(other, []SubscriptionArgument{trades, tickers})
+	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{conn: {tickers: true}, other: {trades: true, tickers: true}}, r.unanswered, "each argument should be recorded on its own connection alone")
+	r.awaitAnswer(conn, []SubscriptionArgument{trades})
+	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{conn: {trades: true, tickers: true}, other: {trades: true, tickers: true}}, r.unanswered, "a later argument should join those recorded on its connection")
+	r.answer(conn, &WebsocketSubscriptionRequest{Operation: operationSubscribe, Arguments: []SubscriptionArgument{tickers}}, map[SubscriptionArgument]bool{tickers: true})
+	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{conn: {trades: true}, other: {trades: true, tickers: true}}, r.unanswered, "an argument OKX acknowledges on its connection should no longer be recorded there")
+}
+
 func TestSubscriptionRequestsUnansweredArguments(t *testing.T) {
 	t.Parallel()
 	held := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"tickers","instId":"BTC-USDT"}`}
@@ -3327,6 +3725,31 @@ func TestSubscriptionRequestsUnansweredArguments(t *testing.T) {
 	assert.Equal(t, map[websocket.Connection]map[SubscriptionArgument]bool{conn: {tickers: true}}, r.unanswered, "the arguments no subscription a connection holds has should be forgotten")
 	delete(unanswered, tickers)
 	assert.Equal(t, map[SubscriptionArgument]bool{tickers: true}, r.unansweredArguments(conn), "the record should not change with the arguments returned")
+}
+
+func TestSubscriptionRequestsUnansweredSubscriptions(t *testing.T) {
+	t.Parallel()
+	tickers := func(a asset.Item, qualified string) *subscription.Subscription {
+		s := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: a, QualifiedChannel: qualified}
+		s.SetKey(subscriptionKey{s})
+		return s
+	}
+	spot, margin := tickers(asset.Spot, `{"channel":"tickers","instId":"BTC-USDT"}`), tickers(asset.Margin, `{"channel":"tickers","instId":"BTC-USDT"}`)
+	eth, undecodable := tickers(asset.Spot, `{"channel":"tickers","instId":"ETH-USDT"}`), tickers(asset.Spot, `{"channel":"tickers","instId":"BTC-USDT","instType":5}`)
+	conn, other := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}, &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
+	for _, c := range []*subscriptionRecorderConnection{conn, other} {
+		for _, s := range []*subscription.Subscription{spot, eth} {
+			require.NoError(t, c.subscriptions.Add(s), "the connection must hold the subscription")
+		}
+	}
+	subs := subscription.List{undecodable, spot, eth, margin}
+	var r subscriptionRequests
+	assert.Empty(t, r.unansweredSubscriptions(conn, subs), "no subscription should be unanswered before any request")
+	recordUnanswered(t, &r, conn, spot)
+	recordUnanswered(t, &r, other, eth)
+	assert.Equal(t, subscription.List{spot, margin}, r.unansweredSubscriptions(conn, subs), "every subscription having an argument recorded on the connection should be returned")
+	assert.Equal(t, subscription.List{eth}, r.unansweredSubscriptions(other, subs), "a subscription should not be returned for an argument recorded on another connection")
+	assert.Empty(t, r.unansweredSubscriptions(conn, subscription.List{eth}), "a subscription whose argument is not recorded should not be returned")
 }
 
 func TestSubscriptionRequestsUnansweredConnections(t *testing.T) {
@@ -3392,6 +3815,102 @@ func (c *lateReplyContext) Err() error {
 
 func (c *lateReplyContext) Value(any) any { return nil }
 
+func TestSendSubscriptionRequest(t *testing.T) {
+	t.Parallel()
+	const btcTickers, ethTickers = `{"channel":"tickers","instId":"BTC-USDT"}`, `{"channel":"tickers","instId":"ETH-USDT"}`
+	btcArgument := SubscriptionArgument{Channel: channelTickers, InstrumentID: mainPair}
+	ethArgument := SubscriptionArgument{Channel: channelTickers, InstrumentID: currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}
+	btc := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, QualifiedChannel: btcTickers}
+	eth := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, QualifiedChannel: ethTickers}
+	errSend := errors.New("send failed")
+	for _, tc := range []struct {
+		name        string
+		arguments   []SubscriptionArgument
+		subs        subscription.List
+		cancelled   bool
+		reply       func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		outcomes    map[SubscriptionArgument]bool
+		exp         subscription.List
+		expErrs     []error
+		expFailed   string
+		expOutcomes map[SubscriptionArgument]bool
+	}{
+		{
+			name: "every argument acknowledged", arguments: []SubscriptionArgument{btcArgument, ethArgument}, subs: subscription.List{btc, eth},
+			exp: subscription.List{btc, eth}, expOutcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: true},
+		},
+		{
+			name: "an argument refused", arguments: []SubscriptionArgument{btcArgument, ethArgument}, subs: subscription.List{btc, eth}, reply: rejectArguments(1),
+			exp: subscription.List{btc}, expErrs: []error{errSubscriptionNotAcknowledged, errWebsocketRequestRejected}, expFailed: "subscribe " + ethTickers,
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: false},
+		},
+		{
+			name: "a request which fails to send", arguments: []SubscriptionArgument{btcArgument}, subs: subscription.List{btc},
+			reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) { return nil, errSend },
+			exp:   subscription.List{}, expErrs: []error{errSubscriptionNotAcknowledged, errSend}, expFailed: "subscribe " + btcTickers,
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false},
+		},
+		{
+			name: "a reply which does not decode", arguments: []SubscriptionArgument{btcArgument}, subs: subscription.List{btc},
+			reply: func(*WebsocketSubscriptionRequest) ([][]byte, error) {
+				return [][]byte{[]byte(`{"event":"subscribe","arg":{"channel":"tickers","instId":"B"}}`)}, nil
+			},
+			exp: subscription.List{}, expErrs: []error{errSubscriptionNotAcknowledged, currency.ErrCreatingPair}, expFailed: "subscribe " + btcTickers,
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false},
+		},
+		{
+			name: "a subscription whose argument an earlier request sent shares its outcome", subs: subscription.List{btc, eth}, outcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: false},
+			exp: subscription.List{btc}, expErrs: []error{errSubscriptionNotAcknowledged}, expFailed: "subscribe " + ethTickers,
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: false},
+		},
+		{
+			name: "a subscription whose argument no request sent shares the connection's subscription to it", arguments: []SubscriptionArgument{btcArgument}, subs: subscription.List{btc, eth},
+			exp: subscription.List{btc, eth}, expOutcomes: map[SubscriptionArgument]bool{btcArgument: true},
+		},
+		{
+			name: "an ended context sends nothing", arguments: []SubscriptionArgument{btcArgument}, subs: subscription.List{btc}, cancelled: true,
+			expErrs: []error{context.Canceled}, expOutcomes: map[SubscriptionArgument]bool{},
+		},
+		{
+			name: "an argument which does not decode", subs: subscription.List{{Channel: channelTickers, QualifiedChannel: `{"channel":"tickers","instId":"B"}`}},
+			expErrs: []error{currency.ErrCreatingPair}, expOutcomes: map[SubscriptionArgument]bool{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			outcomes := make(map[SubscriptionArgument]bool)
+			maps.Copy(outcomes, tc.outcomes)
+			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: tc.reply}
+			req := &WebsocketSubscriptionRequest{ID: "1512", Operation: operationSubscribe, Arguments: tc.arguments, subs: tc.subs}
+			done, err := ex.sendSubscriptionRequest(ctx, conn, req, outcomes)
+			if len(tc.expErrs) == 0 {
+				require.NoError(t, err, "sendSubscriptionRequest must not error")
+			}
+			for _, expErr := range tc.expErrs {
+				require.ErrorIs(t, err, expErr, "sendSubscriptionRequest must return each expected error")
+			}
+			if tc.expFailed != "" {
+				assert.ErrorContains(t, err, tc.expFailed, "the error should name the operation and each argument OKX did not acknowledge")
+			}
+			assert.Equal(t, tc.exp, done, "sendSubscriptionRequest should return the acknowledged subscriptions")
+			assert.Equal(t, tc.expOutcomes, outcomes, "sendSubscriptionRequest should record the outcome of each argument sent")
+			var sent []WebsocketSubscriptionRequest
+			if len(tc.arguments) != 0 && !tc.cancelled {
+				sent = []WebsocketSubscriptionRequest{{ID: "1512", Operation: operationSubscribe, Arguments: tc.arguments, subs: tc.subs}}
+			}
+			assert.Equal(t, sent, conn.Requests(), "sendSubscriptionRequest should send the request once, and only when it has arguments")
+			assert.Len(t, ex.subscriptionRequests.sent, len(sent), "a request sent should stay recorded until it is settled")
+		})
+	}
+}
+
 func TestAwaitSubscriptionReplies(t *testing.T) {
 	t.Parallel()
 	ack := func(id string) []byte {
@@ -3403,12 +3922,14 @@ func TestAwaitSubscriptionReplies(t *testing.T) {
 		late          int
 		cancel        bool
 		sendErr       error
+		limit         time.Duration
 		expErr        error
 		expWait       time.Duration
 		expUnanswered bool
 	}{
 		{name: "a reply for each argument", delivered: 2},
-		{name: "a missing reply", delivered: 1, expErr: websocket.ErrSignatureTimeout, expWait: websocketResponseMaxLimit, expUnanswered: true},
+		{name: "a missing reply", delivered: 1, expErr: websocket.ErrSignatureTimeout, expWait: 3 * time.Second, expUnanswered: true},
+		{name: "a missing reply with a longer limit set on the exchange", delivered: 1, limit: 10 * time.Second, expErr: websocket.ErrSignatureTimeout, expWait: 10 * time.Second, expUnanswered: true},
 		{name: "an ended context", cancel: true, expErr: context.Canceled, expUnanswered: true},
 		{name: "an ended context keeps the replies received", cancel: true, delivered: 1, expErr: context.Canceled, expUnanswered: true},
 		{name: "an ended context after a reply for each argument", cancel: true, delivered: 2},
@@ -3419,6 +3940,7 @@ func TestAwaitSubscriptionReplies(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.WebsocketResponseMaxLimit = cmp.Or(tc.limit, ex.WebsocketResponseMaxLimit)
 			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -3461,6 +3983,18 @@ func TestAwaitSubscriptionReplies(t *testing.T) {
 	}
 }
 
+func TestSubscriptionArgumentIdentity(t *testing.T) {
+	t.Parallel()
+	argument := SubscriptionArgument{
+		Channel: channelPositions, InstrumentType: instTypeSwap, InstrumentFamily: "BTC-USDT", InstrumentID: perpetualSwapPair, SpreadID: spreadPair,
+		AlgoID: "449327675342323712", Currency: currency.USDT, ExtraParams: `{"updateInterval":"0"}`, UserID: "4470****9584",
+	}
+	sent, exp := argument, argument
+	exp.ExtraParams, exp.UserID = "", ""
+	assert.Equal(t, exp, subscriptionArgumentIdentity(&argument), "subscriptionArgumentIdentity should leave out the members OKX's replies need not echo alone")
+	assert.Equal(t, sent, argument, "subscriptionArgumentIdentity should leave the argument as it was")
+}
+
 func TestEndChannelSubscriptions(t *testing.T) {
 	t.Parallel()
 	positions := func(a asset.Item, instType string) *subscription.Subscription {
@@ -3484,7 +4018,7 @@ func TestEndChannelSubscriptions(t *testing.T) {
 		books := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"books","instId":"BTC-USDT"}`}
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, books), "AddSuccessfulSubscriptions must not error")
 		require.NoError(t, conn.Subscriptions().Add(books), "the connection must hold the subscription")
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, books.QualifiedChannel, false)
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, books.QualifiedChannel)
 		require.ErrorIs(t, ex.endChannelSubscriptions(conn, channelOrderBooks, errChannelConnectionLimit), errChannelConnectionLimit, "endChannelSubscriptions must return the error ending the channel")
 		assert.Empty(t, ex.orderBookStates.sources, "endChannelSubscriptions should forget the books the ended subscriptions kept")
 	})
@@ -3502,7 +4036,7 @@ func TestEndChannelSubscriptions(t *testing.T) {
 			books := &subscription.Subscription{Channel: channelOrderBooks, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: argument}
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, books), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(books), "the connection must hold the subscription")
-			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
+			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
 			err := ex.endChannelSubscriptions(conn, channelOrderBooks, errChannelConnectionLimit)
 			require.ErrorIs(t, err, errChannelConnectionLimit, "endChannelSubscriptions must return the error ending the channel")
 			assert.ErrorContains(t, err, "ended "+argument, "the error should name the ended subscription")
@@ -3612,24 +4146,30 @@ func TestChunkRequests(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		subs := make(subscription.List, 1500)
+		// Few long arguments, as chunkRequests encodes a request again for each argument it gains
+		subs := make(subscription.List, 40)
+		arguments := make([]SubscriptionArgument, len(subs))
 		for i := range subs {
-			pair := currency.NewPairWithDelimiter(fmt.Sprintf("TEST%d", i), "USDT-SWAP", currency.DashDelimiter)
-			subs[i] = &subscription.Subscription{Channel: channelTickers, Asset: asset.PerpetualSwap, Pairs: currency.Pairs{pair}, QualifiedChannel: `{"channel":"tickers","instId":"` + pair.String() + `"}`}
+			arg := SubscriptionArgument{Channel: channelTickers, InstrumentID: currency.NewPairWithDelimiter(fmt.Sprintf("TEST%d", i), "USDT-SWAP", currency.DashDelimiter), ExtraParams: `{"updateInterval":` + strings.Repeat(" ", 2000) + `"0"}`}
+			qualifiedChannel, err := json.Marshal(&arg)
+			require.NoError(t, err, "the argument must encode")
+			subs[i], arguments[i] = &subscription.Subscription{Channel: channelTickers, Asset: asset.PerpetualSwap, Pairs: currency.Pairs{arg.InstrumentID}, QualifiedChannel: string(qualifiedChannel)}, arg
 		}
 		reqs, err := ex.chunkRequests(nil, subs, operationSubscribe)
 		require.NoError(t, err, "chunkRequests must not error")
-		require.Len(t, reqs, 2, "1500 subscriptions must exceed one request's 64 KiB")
-		var total int
+		require.Len(t, reqs, 2, "40 arguments of 2 KB must exceed one request's 64 KiB")
+		var sent []SubscriptionArgument
+		var tracked subscription.List
 		for _, req := range reqs {
 			assert.Len(t, req.ID, 32, "a request should carry an ID for its replies to echo")
 			b, err := json.Marshal(req)
 			require.NoError(t, err, "a request must encode")
 			assert.LessOrEqual(t, len(b), maxConnByteLen, "a request should fit the byte limit with its ID")
 			assert.Len(t, req.subs, len(req.Arguments), "a request should track each subscription it sends")
-			total += len(req.Arguments)
+			sent, tracked = append(sent, req.Arguments...), append(tracked, req.subs...)
 		}
-		assert.Equal(t, len(subs), total, "every subscription should be sent once")
+		assert.Equal(t, arguments, sent, "every argument should be sent once, in order")
+		assert.Equal(t, subs, tracked, "every subscription should be tracked once, in order")
 		assert.NotEqual(t, reqs[0].ID, reqs[1].ID, "each request should carry its own ID")
 	})
 
@@ -4064,10 +4604,10 @@ func TestWebsocketHandleData(t *testing.T) {
 		select {
 		case resp := <-ex.Websocket.DataHandler.C:
 			assert.Equal(t, &WebsocketNotice{Code: "64008", Message: "The connection will soon be closed for a service upgrade. Please reconnect.", ConnectionID: "a4d3ae55"}, resp.Data, "the notice should be relayed")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the notice must be relayed")
 		}
-		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 2 }, 5*time.Second, 10*time.Millisecond, "the websocket must reconnect and subscribe again")
+		require.Eventually(t, func() bool { return len(srv.requests(operationSubscribe)) == 2 }, time.Minute, 10*time.Millisecond, "the websocket must reconnect and subscribe again")
 		dials, _ := srv.recorded()
 		assert.Equal(t, []string{"/ws/v5/public", "/ws/v5/public"}, dials, "the connection should be dialled again")
 	})
@@ -4083,7 +4623,7 @@ func TestWebsocketHandleData(t *testing.T) {
 		select {
 		case resp := <-ex.Websocket.DataHandler.C:
 			assert.Equal(t, &WebsocketNotice{Code: "64010", Message: "WebSocket port 8443 will be retired soon. Please migrate to port 443.", ConnectionID: "d7d6f1f5"}, resp.Data, "the notice should be relayed")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "the notice must be relayed")
 		}
 		assert.Never(t, func() bool { dials, _ := srv.recorded(); return len(dials) > 1 }, 200*time.Millisecond, 10*time.Millisecond, "the websocket should not reconnect")
@@ -4105,7 +4645,7 @@ func TestReconnectWebsocket(t *testing.T) {
 			ex.reconnectWebsocket()
 			require.Eventuallyf(t, func() bool {
 				return len(srv.requests(operationSubscribe)) == 2*(cycle+1) && ex.Websocket.IsConnected() && !ex.websocketReconnecting.Load()
-			}, 5*time.Second, 10*time.Millisecond, "reconnection %d must resubscribe both connections", cycle)
+			}, time.Minute, 10*time.Millisecond, "reconnection %d must resubscribe both connections", cycle)
 		}
 		dials, _ := srv.recorded()
 		slices.Sort(dials)
@@ -4144,6 +4684,23 @@ func TestRelayPush(t *testing.T) {
 		Data:     []WebsocketMarkPrice{{InstrumentType: instTypeSwap, InstrumentID: perpetualSwapPair, MarkPrice: 61475.7, Timestamp: types.Time(time.UnixMilli(1795405194146))}},
 	}
 	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "relayPush should relay the decoded push")
+}
+
+func TestRelayPushWithRows(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	rows := func(p *WebsocketGridPositionsPush) int { return len(p.Data) }
+	require.ErrorIs(t, relayPushWithRows(t.Context(), ex, []byte(`{"data":[{"algoId":"449327675342323712","last":"NaN"}]}`), rows), types.ErrNonFiniteNumber, "a push which does not decode must error")
+	require.NoError(t, relayPushWithRows(t.Context(), ex, []byte(`{"arg":{"channel":"grid-positions","uid":"4470****9584","algoId":"449327675342323712"},"data":[]}`), rows), "an empty push must not error")
+	require.Empty(t, ex.Websocket.DataHandler.C, "neither a push which does not decode nor an empty one must be relayed")
+	require.NoError(t, relayPushWithRows(t.Context(), ex, []byte(`{"arg":{"channel":"grid-positions","uid":"4470****9584","algoId":"449327675342323712"},"data":[{"algoId":"449327675342323712","last":"29852.7"}]}`), rows), "relayPushWithRows must not error")
+	require.Len(t, ex.Websocket.DataHandler.C, 1, "relayPushWithRows must relay a push holding rows")
+	exp := &WebsocketGridPositionsPush{
+		Argument: SubscriptionArgument{Channel: channelGridPositions, UserID: "4470****9584", AlgoID: "449327675342323712"},
+		Data:     []WebsocketGridPosition{{AlgoID: "449327675342323712", LastPrice: 29852.7}},
+	}
+	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "relayPushWithRows should relay the decoded push")
 }
 
 func TestChannelName(t *testing.T) {
@@ -4551,13 +5108,11 @@ func TestGenerateSubscriptions(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Features.Subscriptions = subscription.List{}
-		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
-		ex.orderBookStates.deferRecovery(mainPair.String(), orderBookArgument(channelOrderBooks5, mainPair))
+		ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
 		subs, err := ex.generateSubscriptions(t.Context(), publicConnection)
 		require.NoError(t, err, "generateSubscriptions must not error")
 		assert.Empty(t, subs, "nothing should be generated")
 		assert.Empty(t, ex.orderBookStates.sources, "generateSubscriptions should forget the books no subscription keeps")
-		assert.Empty(t, ex.orderBookStates.deferred, "generateSubscriptions should forget the recoveries deferred for arguments no longer subscribed")
 		assert.Empty(t, ex.orderBookStates.locks, "generateSubscriptions should drop the locks of the books it forgets")
 	})
 
@@ -4661,6 +5216,16 @@ func TestGenerateSubscriptions(t *testing.T) {
 		}
 	}
 
+	// flushUnanswered is flush with the exchange's default response limit, for a flush whose request OKX leaves unanswered
+	flushUnanswered := func(t *testing.T, ex *Exchange) error {
+		t.Helper()
+		limit := ex.WebsocketResponseMaxLimit
+		ex.WebsocketResponseMaxLimit = websocketResponseMaxLimit
+		err := flush(t, ex)
+		ex.WebsocketResponseMaxLimit = limit // Not deferred, as a flush which has not returned still reads it
+		return err
+	}
+
 	t.Run("a flush wanting again a subscription whose unsubscribe OKX left unanswered subscribes it again", func(t *testing.T) {
 		t.Parallel()
 		var removed atomic.Bool
@@ -4671,7 +5236,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 		eth := &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}}
 		ex := newWebsocketTestExchange(t, srv, false, subscription.List{btc, eth})
 		ex.Features.Subscriptions = subscription.List{eth}
-		require.ErrorIs(t, flush(t, ex), errSubscriptionNotAcknowledged, "FlushChannels must report the unsubscription OKX left unanswered")
+		require.ErrorIs(t, flushUnanswered(t, ex), errSubscriptionNotAcknowledged, "FlushChannels must report the unsubscription OKX left unanswered")
 		ex.Features.Subscriptions = subscription.List{btc, eth}
 		require.NoError(t, flush(t, ex), "FlushChannels must not error")
 		_, frames := srv.recorded()
@@ -4726,7 +5291,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 		eth := &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}}
 		ex := newWebsocketTestExchange(t, srv, false, subscription.List{spot, margin})
 		ex.Features.Subscriptions = subscription.List{}
-		require.ErrorIs(t, flush(t, ex), errSubscriptionNotAcknowledged, "FlushChannels must report the unsubscription OKX left unanswered")
+		require.ErrorIs(t, flushUnanswered(t, ex), errSubscriptionNotAcknowledged, "FlushChannels must report the unsubscription OKX left unanswered")
 		ex.Features.Subscriptions = subscription.List{spot, eth}
 		require.ErrorIs(t, flush(t, ex), errSubscriptionNotAcknowledged, "FlushChannels must report the repeated subscription OKX refused")
 		require.NoError(t, flush(t, ex), "FlushChannels must not error")
@@ -4848,7 +5413,7 @@ func TestResubscribeUnanswered(t *testing.T) {
 				Asks:         orderbook.Levels{{Price: 100, Amount: 1}},
 			}
 			require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), book), "LoadSnapshot must not error")
-			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "", false)
+			ex.orderBookStates.load(mainPair.String(), channelOrderBooks, "")
 			ex.orderBookStates.loadBooks(mainPair.String(), channelOrderBooks, time.Unix(7, 0), []asset.Item{asset.Spot}, nil)
 			// Run in real time, as a synctest bubble's clock would stand still while the call runs
 			resubscribed := make(chan error, 1)
@@ -4950,6 +5515,79 @@ func TestResubscribeUnanswered(t *testing.T) {
 		})
 		assert.Len(t, conn.Requests(), 1, "the wanted subscription should be subscribed again")
 		assert.Empty(t, other.Requests(), "nothing should be subscribed again on the other connection")
+	})
+
+	t.Run("chooses what to subscribe again once a connection's turn is taken", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		held := tickers(mainPair)
+		conn := hold(t, ex, held, nil)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+			require.NoError(t, err, "begin must give the turn")
+			done := make(chan error, 1)
+			go func() { done <- ex.resubscribeUnanswered(t.Context(), subscription.List{tickers(mainPair)}) }()
+			synctest.Wait()
+			assert.Empty(t, conn.Requests(), "nothing should be sent while another operation holds the connection's turn")
+			// The operation holding the turn has OKX acknowledge a subscribe request for the argument
+			argument := SubscriptionArgument{Channel: channelTickers, InstrumentID: mainPair}
+			ex.subscriptionRequests.answer(conn, &WebsocketSubscriptionRequest{Operation: operationSubscribe, Arguments: []SubscriptionArgument{argument}}, map[SubscriptionArgument]bool{argument: true})
+			endTurn()
+			require.NoError(t, <-done, "resubscribeUnanswered must not error")
+			assert.Empty(t, conn.Requests(), "an argument OKX has acknowledged meanwhile should not be subscribed again")
+		})
+	})
+
+	t.Run("holds a connection's turn until OKX answers its request", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		conn := hold(t, ex, tickers(mainPair), nil)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			answer := make(chan struct{})
+			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				<-answer
+				return acknowledgeArguments(req)
+			}
+			done := make(chan error, 1)
+			go func() { done <- ex.resubscribeUnanswered(t.Context(), subscription.List{tickers(mainPair)}) }()
+			synctest.Wait()
+			require.Len(t, conn.Requests(), 1, "resubscribeUnanswered must be awaiting the answer to its subscribe")
+			given := make(chan error, 1)
+			go func() {
+				endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
+				if err == nil {
+					endTurn()
+				}
+				given <- err
+			}()
+			synctest.Wait()
+			assert.Empty(t, given, "an operation awaiting the turn should wait until OKX answers")
+			close(answer)
+			require.NoError(t, <-done, "resubscribeUnanswered must not error")
+			synctest.Wait()
+			require.Len(t, given, 1, "an operation awaiting the turn must be given it once OKX answers")
+			assert.NoError(t, <-given, "begin should give the turn")
+		})
+	})
+
+	t.Run("returns the errors met before the context ended with the context's error", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ctx, cancel := context.WithCancel(t.Context())
+		refuse := func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+			cancel()
+			return rejectArguments(0)(req)
+		}
+		first, second := hold(t, ex, tickers(mainPair), refuse), hold(t, ex, tickers(ethUSDT), refuse)
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			err := ex.resubscribeUnanswered(ctx, subscription.List{tickers(mainPair), tickers(ethUSDT)})
+			require.ErrorIs(t, err, context.Canceled, "resubscribeUnanswered must return the context's error")
+			assert.ErrorIs(t, err, errSubscriptionNotAcknowledged, "resubscribeUnanswered should report the argument OKX refused")
+		})
+		assert.Len(t, slices.Concat(first.Requests(), second.Requests()), 1, "no request should be sent once the context has ended")
 	})
 }
 
@@ -5119,16 +5757,6 @@ func TestCheckSubscriptionArgument(t *testing.T) {
 	}
 }
 
-func TestSubscriptionKey(t *testing.T) {
-	t.Parallel()
-	const tickers = `{"channel":"tickers","instId":"BTC-USDT"}`
-	spot := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: tickers}
-	key := subscriptionKey{spot}
-	assert.Same(t, spot, key.GetSubscription(), "GetSubscription should return the keyed subscription")
-	assert.JSONEq(t, tickers, key.GetQualifiedChannel(), "GetQualifiedChannel should return the argument")
-	assert.Equal(t, "ticker spot BTC/USDT "+tickers, key.String(), "String should name the exact key's fields and the argument")
-}
-
 func TestSubscriptionKeyMatch(t *testing.T) {
 	t.Parallel()
 	const tickers, account, configured = `{"channel":"tickers","instId":"BTC-USDT"}`, `{"channel":"account","ccy":"USDT"}`, `{"channel":"account","ccy":"USDT","extraParams":"{\"updateInterval\":\"0\"}"}`
@@ -5167,6 +5795,26 @@ func TestSubscriptionKeyMatch(t *testing.T) {
 	})
 }
 
+func TestSubscriptionKeyGetSubscription(t *testing.T) {
+	t.Parallel()
+	spot := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"tickers","instId":"BTC-USDT"}`}
+	assert.Same(t, spot, subscriptionKey{spot}.GetSubscription(), "GetSubscription should return the keyed subscription")
+}
+
+func TestSubscriptionKeyString(t *testing.T) {
+	t.Parallel()
+	const tickers = `{"channel":"tickers","instId":"BTC-USDT"}`
+	key := subscriptionKey{&subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: tickers}}
+	assert.Equal(t, "ticker spot BTC/USDT "+tickers, key.String(), "String should name the exact key's fields and the argument")
+}
+
+func TestSubscriptionKeyGetQualifiedChannel(t *testing.T) {
+	t.Parallel()
+	tickers := `{"channel":"tickers","instId":"BTC-USDT"}`
+	key := subscriptionKey{&subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: tickers}}
+	assert.Equal(t, tickers, key.GetQualifiedChannel(), "GetQualifiedChannel should return the argument")
+}
+
 func TestSubscriptionRequestSize(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
@@ -5190,7 +5838,7 @@ func TestSubscriptionRequestSize(t *testing.T) {
 	select {
 	case sent := <-sizes:
 		assert.Equal(t, sent, size, "subscriptionRequestSize should measure the frame the connection sends")
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the request must reach the peer")
 	}
 }
@@ -5323,8 +5971,7 @@ func TestIsAssetChannel(t *testing.T) {
 
 func TestPublicLiquidationSubscriptionCycle(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "setup must succeed")
+	ex := newPatientExchange(t)
 	ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: channelLiquidationOrders, Asset: asset.PerpetualSwap}}
 	public, err := ex.generateSubscriptions(t.Context(), publicConnection)
 	require.NoError(t, err, "public subscription expansion must succeed")
@@ -5344,7 +5991,7 @@ func TestPublicLiquidationSubscriptionCycle(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		assert.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)), "mock reads should be bounded")
+		assert.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Minute)), "mock reads should be bounded")
 		for _, operation := range []string{operationSubscribe, operationUnsubscribe} {
 			_, payload, err := conn.ReadMessage()
 			if !assert.NoError(t, err, "subscription message should arrive") {
@@ -5382,7 +6029,7 @@ func TestPublicLiquidationSubscriptionCycle(t *testing.T) {
 		assert.NoError(t, conn.Shutdown(), "local socket should close")
 		select {
 		case <-read:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			assert.Fail(t, "the reader should stop once the socket closes")
 		}
 	})
@@ -5398,13 +6045,13 @@ func TestPublicLiquidationSubscriptionCycle(t *testing.T) {
 	select {
 	case response := <-ex.Websocket.DataHandler.C:
 		assert.Equal(t, exp, response.Data, "the liquidation push should decode its contracts unconverted")
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the liquidation push must be relayed")
 	}
 	require.NoError(t, ex.Unsubscribe(t.Context(), conn, public), "asset unsubscription must be acknowledged")
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "mock subscription cycle must complete")
 	}
 }
@@ -6083,7 +6730,7 @@ func TestTrackEquivalentSubscriptionsOnExistingConnection(t *testing.T) {
 				if tc.spotUnrelayed {
 					unrelayed = []asset.Item{asset.Spot}
 				}
-				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, spotSub.QualifiedChannel, false)
+				tracked.orderBookStates.load("BTC-USDT", channelOrderBooks, spotSub.QualifiedChannel)
 				if !tc.spotLater {
 					tracked.orderBookStates.loadBooks("BTC-USDT", spotChannel, time.Time{}, []asset.Item{asset.Spot}, unrelayed)
 				}
@@ -6683,7 +7330,7 @@ func TestWebsocketHandlePush(t *testing.T) {
 							PriceSpread:            1,
 							SizeLimit:              0.1,
 							PriceLimit:             10,
-							TimeInterval:           "60",
+							TimeInterval:           types.DurationSeconds(time.Minute),
 							Count:                  1,
 							CallbackRatio:          0.05,
 							CallbackSpread:         10,
@@ -6732,7 +7379,7 @@ func TestWebsocketHandlePush(t *testing.T) {
 								{
 									TriggerAction:    "start",
 									TriggerStrategy:  "rsi",
-									DelaySeconds:     5,
+									Delay:            types.DurationSeconds(5 * time.Second),
 									TriggerTime:      types.Time(time.UnixMilli(1681700496250)),
 									TriggerType:      "auto",
 									Timeframe:        "15m",

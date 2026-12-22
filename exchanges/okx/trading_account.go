@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -142,9 +141,6 @@ func (e *Exchange) GetPositionsHistory(ctx context.Context, arg *PositionsHistor
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
@@ -164,11 +160,8 @@ func (e *Exchange) GetPositionsHistory(ctx context.Context, arg *PositionsHistor
 	if arg.PositionID != "" {
 		params.Set("posId", arg.PositionID)
 	}
-	if !arg.After.IsZero() {
-		params.Set("after", strconv.FormatInt(arg.After.UnixMilli(), 10))
-	}
-	if !arg.Before.IsZero() {
-		params.Set("before", strconv.FormatInt(arg.Before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -204,9 +197,6 @@ func (e *Exchange) getBillsDetail(ctx context.Context, arg *BillsDetailRequest, 
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := validateTimeWindow(arg.BeginTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
@@ -238,11 +228,8 @@ func (e *Exchange) getBillsDetail(ctx context.Context, arg *BillsDetailRequest, 
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if !arg.BeginTime.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.BeginTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -412,11 +399,11 @@ func (e *Exchange) GetMaximumBuySellAmountOrOpenAmount(ctx context.Context, arg 
 	if !arg.Currency.IsEmpty() {
 		params.Set("ccy", arg.Currency.Upper().String())
 	}
-	if arg.Price != 0 {
-		params.Set("px", strconv.FormatFloat(arg.Price, 'f', -1, 64))
+	if err := setDecimalParam(params, "px", arg.Price); err != nil {
+		return nil, err
 	}
-	if arg.Leverage != 0 {
-		params.Set("leverage", strconv.FormatFloat(arg.Leverage, 'f', -1, 64))
+	if err := setDecimalParam(params, "leverage", arg.Leverage); err != nil {
+		return nil, err
 	}
 	if !arg.TradeQuoteCurrency.IsEmpty() {
 		params.Set("tradeQuoteCcy", arg.TradeQuoteCurrency.Upper().String())
@@ -451,8 +438,8 @@ func (e *Exchange) GetMaximumAvailableTradableAmount(ctx context.Context, arg *M
 	if arg.ReduceOnly {
 		params.Set("reduceOnly", "true")
 	}
-	if arg.Price != 0 {
-		params.Set("px", strconv.FormatFloat(arg.Price, 'f', -1, 64))
+	if err := setDecimalParam(params, "px", arg.Price); err != nil {
+		return nil, err
 	}
 	if !arg.TradeQuoteCurrency.IsEmpty() {
 		params.Set("tradeQuoteCcy", arg.TradeQuoteCurrency.Upper().String())
@@ -539,7 +526,9 @@ func (e *Exchange) GetLeverageEstimatedInfo(ctx context.Context, arg *LeverageEs
 	params := url.Values{}
 	params.Set("instType", instrumentType)
 	params.Set("mgnMode", arg.MarginMode)
-	params.Set("lever", strconv.FormatFloat(arg.Leverage, 'f', -1, 64))
+	if err := setDecimalParam(params, "lever", arg.Leverage); err != nil {
+		return nil, err
+	}
 	if arg.InstrumentID != "" {
 		params.Set("instId", arg.InstrumentID)
 	}
@@ -616,9 +605,6 @@ func (e *Exchange) GetInterestAccruedData(ctx context.Context, arg *InterestAccr
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
@@ -635,11 +621,8 @@ func (e *Exchange) GetInterestAccruedData(ctx context.Context, arg *InterestAccr
 	if arg.MarginMode != "" {
 		params.Set("mgnMode", strings.ToLower(arg.MarginMode))
 	}
-	if !arg.After.IsZero() {
-		params.Set("after", strconv.FormatInt(arg.After.UnixMilli(), 10))
-	}
-	if !arg.Before.IsZero() {
-		params.Set("before", strconv.FormatInt(arg.Before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -764,9 +747,6 @@ func (e *Exchange) GetBorrowRepayHistory(ctx context.Context, arg *BorrowRepayHi
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
@@ -777,11 +757,8 @@ func (e *Exchange) GetBorrowRepayHistory(ctx context.Context, arg *BorrowRepayHi
 	if arg.EventType != "" {
 		params.Set("type", arg.EventType)
 	}
-	if !arg.After.IsZero() {
-		params.Set("after", strconv.FormatInt(arg.After.UnixMilli(), 10))
-	}
-	if !arg.Before.IsZero() {
-		params.Set("before", strconv.FormatInt(arg.Before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", arg.Before, "after", arg.After, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -1131,9 +1108,6 @@ func (e *Exchange) GetMovePositionsHistory(ctx context.Context, arg *MovePositio
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := validateTimeWindow(arg.BeginTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
@@ -1144,11 +1118,8 @@ func (e *Exchange) GetMovePositionsHistory(ctx context.Context, arg *MovePositio
 	if arg.ClientID != "" {
 		params.Set("clientId", arg.ClientID)
 	}
-	if !arg.BeginTime.IsZero() {
-		params.Set("beginTs", strconv.FormatInt(arg.BeginTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTs", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "beginTs", arg.BeginTime, "endTs", arg.EndTime, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -1218,7 +1189,7 @@ func (e *Exchange) AdjustDemoAccountBalance(ctx context.Context, arg *AdjustDemo
 	if len(arg.Adjustments) == 0 {
 		return nil, errAdjustmentsRequired
 	}
-	seen := make(map[string]bool, len(arg.Adjustments))
+	seen := make(common.Seen[string], len(arg.Adjustments))
 	for i := range arg.Adjustments {
 		if arg.Adjustments[i].Currency.IsEmpty() {
 			return nil, fmt.Errorf("%w: adjustment %d", currency.ErrCurrencyCodeEmpty, i)
@@ -1226,11 +1197,9 @@ func (e *Exchange) AdjustDemoAccountBalance(ctx context.Context, arg *AdjustDemo
 		if arg.Adjustments[i].Amount <= 0 {
 			return nil, fmt.Errorf("%w: adjustment %d", limits.ErrAmountBelowMin, i)
 		}
-		symbol := arg.Adjustments[i].Currency.Upper().String()
-		if seen[symbol] {
+		if symbol := arg.Adjustments[i].Currency.Upper().String(); seen.CheckAndRecord(symbol) {
 			return nil, fmt.Errorf("%w: %s", errDuplicateCurrency, symbol)
 		}
-		seen[symbol] = true
 	}
 	epl := reduceDemoAccountBalanceEPL
 	if arg.Type == "increase" {
@@ -1254,19 +1223,14 @@ func (e *Exchange) GetGLPHistoricalPerformance(ctx context.Context, arg *GLPHist
 	if arg.Program == "" {
 		return nil, errProgramRequired
 	}
-	if err := validateTimeWindow(arg.BeginTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	if arg.Limit > 100 {
 		return nil, fmt.Errorf("%w: %d", errLimitValueExceedsMaxOf100, arg.Limit)
 	}
 	params := url.Values{}
 	params.Set("program", arg.Program)
-	if !arg.BeginTime.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.BeginTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	// One day's performance can begin and end at the same time
+	if err := setTimeWindowParams(params, "begin", arg.BeginTime, "end", arg.EndTime, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -1307,14 +1271,6 @@ func (e *Exchange) GetGLPV2PerformanceHistory(ctx context.Context, businessID st
 func validateEntryCount(name string, count, maximum int) error {
 	if count > maximum {
 		return fmt.Errorf("%w: %d %s, at most %d per request", errExceedLimit, count, name, maximum)
-	}
-	return nil
-}
-
-// validateTimeWindow rejects a window whose start is after its end; either bound may be unset
-func validateTimeWindow(start, end time.Time) error {
-	if !start.IsZero() && !end.IsZero() && start.After(end) {
-		return fmt.Errorf("%w: %s is after %s", common.ErrStartAfterEnd, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

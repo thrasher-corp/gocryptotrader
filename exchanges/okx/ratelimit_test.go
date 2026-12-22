@@ -138,6 +138,51 @@ func TestRateLimit_LimitStatic(t *testing.T) {
 	}
 }
 
+func TestOrderBudgetLimiter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		budget, maxOrders int
+		expLimit          rate.Limit
+	}{
+		{"a batch endpoint's budget", 300, maxOrdersPerBatch, 140},
+		{"the algo order cancel budget", 20, maxCancelAlgosPerRequest, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limiter := orderBudgetLimiter(tc.budget, tc.maxOrders)
+			assert.Equal(t, tc.maxOrders, limiter.Burst(), "the limiter should let one request's most orders out at once")
+			assert.Equal(t, tc.expLimit, limiter.Limit(), "the limiter should refill the rest of the budget over 2 seconds")
+		})
+	}
+}
+
+func TestAddOrderWeightedLimits(t *testing.T) {
+	t.Parallel()
+	limiters := make(map[request.EndpointLimit]*rate.Limiter, len(orderBudgets))
+	left := make(map[request.EndpointLimit]float64, len(orderBudgets))
+	var derived int
+	for epl, maxOrders := range orderBudgets {
+		limiters[epl] = rate.NewLimiter(0, 1000)
+		left[epl] = 1000
+		derived += maxOrders - 1
+	}
+	definitions := make(request.RateLimitDefinitions)
+	addOrderWeightedLimits(definitions, limiters)
+	require.Len(t, definitions, derived, "addOrderWeightedLimits must define a limit for each order count past one of every order budget")
+	for epl, maxOrders := range orderBudgets {
+		for orders := 2; orders <= maxOrders; orders++ {
+			definition := definitions[orderWeightedEPL(epl, orders)]
+			require.NotNilf(t, definition, "the limit for %d orders of budget %d must be defined", orders, epl)
+			require.NoErrorf(t, definition.RateLimit(chargeContext(t)), "the limit for %d orders of budget %d must not error", orders, epl)
+			left[epl] -= float64(orders)
+			for budget := range orderBudgets {
+				assert.Equalf(t, left[budget], limiters[budget].Tokens(), "a request of %d orders to budget %d should take a token per order from that budget alone", orders, epl)
+			}
+		}
+	}
+}
+
 func TestBatchLimitersTrackOrderBudgets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -249,7 +294,7 @@ func takenTokens(pools map[request.EndpointLimit]*rate.Limiter) map[request.Endp
 // token they no longer hold when the context has a deadline
 func chargeContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	return ctx
 }

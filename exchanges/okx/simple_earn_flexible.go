@@ -95,18 +95,12 @@ func (e *Exchange) GetPublicBorrowHistory(ctx context.Context, arg *PublicBorrow
 // savingsHistoryValues validates a savings history time window and encodes it with the currency and page size as query
 // parameters; before bounds the window's start and after its end
 func savingsHistoryValues(ccy currency.Code, after, before time.Time, limit uint64) (url.Values, error) {
-	if !after.IsZero() && !before.IsZero() && before.After(after) {
-		return nil, fmt.Errorf("%w: before %s must not be later than after %s", common.ErrStartAfterEnd, before, after)
-	}
 	params := url.Values{}
 	if !ccy.IsEmpty() {
 		params.Set("ccy", ccy.String())
 	}
-	if !after.IsZero() {
-		params.Set("after", strconv.FormatInt(after.UnixMilli(), 10))
-	}
-	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", before, "after", after); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))

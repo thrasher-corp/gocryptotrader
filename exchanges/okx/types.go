@@ -548,21 +548,21 @@ func (a *AlgoOrderActionResponse) Error() error {
 	return replyRowStatusError(a.StatusCode, a.StatusMessage, a.statusCodeMissing)
 }
 
-// AlgoTriggerRequest represents a trigger condition of an advanced algo order:
-// a smart-iceberg trigger, or a grid algo trigger with the grid-specific
-// fields.
-type AlgoTriggerRequest struct {
-	TriggerAction    string       `json:"triggerAction"`
-	TriggerStrategy  string       `json:"triggerStrategy"`
-	DelaySeconds     types.Number `json:"delaySeconds"`
-	TriggerTime      types.Time   `json:"triggerTime"`
-	TriggerType      string       `json:"triggerType"`
-	TriggerPrice     types.Number `json:"triggerPx"`
-	TriggerCondition string       `json:"triggerCond"`
-	Timeframe        string       `json:"timeframe"`
-	Threshold        types.Number `json:"thold"`
-	TimePeriod       string       `json:"timePeriod"`
-	StopType         string       `json:"stopType"`
+// AlgoTriggerResponse represents a trigger condition of a smart iceberg order,
+// with the fields OKX documents for a grid bot's triggers alone: the delay, the
+// time and type it was triggered with, and the stop type.
+type AlgoTriggerResponse struct {
+	TriggerAction    string                `json:"triggerAction"`
+	TriggerStrategy  string                `json:"triggerStrategy"`
+	Delay            types.DurationSeconds `json:"delaySeconds"`
+	TriggerTime      types.Time            `json:"triggerTime"`
+	TriggerType      string                `json:"triggerType"`
+	TriggerPrice     types.Number          `json:"triggerPx"`
+	TriggerCondition string                `json:"triggerCond"`
+	Timeframe        string                `json:"timeframe"`
+	Threshold        types.Number          `json:"thold"`
+	TimePeriod       string                `json:"timePeriod"`
+	StopType         string                `json:"stopType"`
 }
 
 // AttachedAlgoOrder represents the attached TP/SL or trailing stop order info
@@ -904,9 +904,10 @@ func (n *OptionalNumber) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	data = bytes.TrimSpace(data)
-	n.Value = nil
-	if !bytes.Equal(data, []byte(`null`)) && !bytes.Equal(data, []byte(`""`)) {
+	switch string(bytes.TrimSpace(data)) {
+	case json.Null, `""`:
+		n.Value = nil
+	default:
 		n.Value = &value
 	}
 	return nil

@@ -997,6 +997,11 @@ func TestGet7DayOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidInstrumentType)
 	_, err = e.Get7DayOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.Get7DayOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "Get7DayOrderHistory must reject a window that starts as it ends")
+	})
 
 	t.Run("request query", func(t *testing.T) {
 		t.Parallel()
@@ -1094,6 +1099,11 @@ func TestGet3MonthOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidInstrumentType)
 	_, err = e.Get3MonthOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.Get3MonthOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "Get3MonthOrderHistory must reject a window that starts as it ends")
+	})
 
 	t.Run("request query", func(t *testing.T) {
 		t.Parallel()
@@ -1164,12 +1174,79 @@ func TestGet3MonthOrderHistory(t *testing.T) {
 	}
 }
 
+func TestGetOrderHistoryFrom(t *testing.T) {
+	t.Parallel()
+	begin, end := time.UnixMilli(1708587373361), time.UnixMilli(1708587373362)
+	for _, tc := range []struct {
+		name string
+		arg  *OrderHistoryRequest
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "missing instrument type", arg: &OrderHistoryRequest{InstrumentID: mainPair.String()}, err: errInvalidInstrumentType},
+		{name: "a window which begins after it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: begin}, err: common.ErrStartAfterEnd},
+		{name: "a window which begins as it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: end}, err: common.ErrStartEqualsEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.getOrderHistoryFrom(t.Context(), tc.arg, "trade/orders-history", getOrderHistory7DaysEPL)
+			assert.ErrorIs(t, err, tc.err, "getOrderHistoryFrom should reject an invalid request")
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		arg   *OrderHistoryRequest
+		route string
+		query url.Values
+	}{
+		{name: "instrument type sent upper case", arg: &OrderHistoryRequest{InstrumentType: "spot"}, route: "trade/orders-history", query: url.Values{"instType": {"SPOT"}}},
+		{
+			name: "every parameter",
+			arg: &OrderHistoryRequest{
+				InstrumentType: instTypeSwap, InstrumentFamily: "BTC-USDT", InstrumentID: perpetualSwapPair.String(), OrderType: "LIMIT", State: "filled",
+				Category: "ADL", After: "680800019749904385", Before: "680800019749904380", Begin: begin, End: end, Limit: 100,
+			},
+			route: "trade/orders-history-archive",
+			query: url.Values{
+				"instType": {"SWAP"}, "instFamily": {"BTC-USDT"}, "instId": {"BTC-USDT-SWAP"}, "ordType": {"limit"}, "state": {"filled"}, "category": {"adl"},
+				"after": {"680800019749904385"}, "before": {"680800019749904380"}, "begin": {"1708587373361"}, "end": {"1708587373362"}, "limit": {"100"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newQueryPinExchange(t, "/"+tc.route, tc.query, []map[string]string{{"ordId": "680800019749904384"}})
+			result, err := ex.getOrderHistoryFrom(t.Context(), tc.arg, tc.route, getOrderHistory7DaysEPL)
+			require.NoError(t, err, "getOrderHistoryFrom must not error")
+			assert.Equal(t, []OrderDetailResponse{{OrderID: "680800019749904384"}}, result, "getOrderHistoryFrom should decode the orders the listing given holds")
+		})
+	}
+
+	t.Run("recorded or live orders", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.getOrderHistoryFrom(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin}, "trade/orders-history", getOrderHistory7DaysEPL)
+		require.NoError(t, err, "getOrderHistoryFrom must not error")
+		require.NotNil(t, result, "getOrderHistoryFrom must return a list")
+		if mockTests && !e.HTTPRecording {
+			require.Len(t, result, 1, "getOrderHistoryFrom must return the recorded order")
+			assert.Equal(t, "680800019749904384", result[0].OrderID, "getOrderHistoryFrom should decode the recorded order")
+		}
+	})
+}
+
 func TestGetTransactionDetailsLast3Days(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetTransactionDetailsLast3Days(contextGenerate(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetTransactionDetailsLast3Days(contextGenerate(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetTransactionDetailsLast3Days(contextGenerate(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetTransactionDetailsLast3Days must reject a window that starts as it ends")
+	})
 
 	t.Run("forwards the order and transaction type filters", func(t *testing.T) {
 		t.Parallel()
@@ -1273,6 +1350,11 @@ func TestGetTransactionDetailsLast3Months(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidInstrumentType)
 	_, err = e.GetTransactionDetailsLast3Months(contextGenerate(), &TransactionDetailRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetTransactionDetailsLast3Months(contextGenerate(), &TransactionDetailRequest{InstrumentType: instTypeMargin, Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373362)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetTransactionDetailsLast3Months must reject a window that starts as it ends")
+	})
 
 	for _, tc := range []struct {
 		name string
@@ -1354,6 +1436,11 @@ func TestGetTransactionDetails(t *testing.T) {
 	t.Parallel()
 	_, err := e.getTransactionDetails(t.Context(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373362), End: time.UnixMilli(1708587373361)}, "trade/fills-history", getTransactionDetail3MonthsEPL)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "getTransactionDetails must reject a window that begins after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.getTransactionDetails(t.Context(), &TransactionDetailRequest{Begin: time.UnixMilli(1708587373361), End: time.UnixMilli(1708587373361)}, "trade/fills-history", getTransactionDetail3MonthsEPL)
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "getTransactionDetails must reject a window that begins as it ends")
+	})
 
 	begin, end := time.UnixMilli(1708587373361), time.UnixMilli(1708587373362)
 	reply := []map[string]string{{"instType": "SPOT", "instId": "BTC-USDT", "tradeId": "744876980", "ordId": "680800019749904384", "fillPx": "51858", "fillSz": "0.00192834", "side": "sell", "ts": "1708587373362"}}
@@ -1376,7 +1463,6 @@ func TestGetTransactionDetails(t *testing.T) {
 		{name: "before", arg: &TransactionDetailRequest{Before: "744876979"}, query: url.Values{"before": {"744876979"}}},
 		{name: "begin", arg: &TransactionDetailRequest{Begin: begin}, query: url.Values{"begin": {"1708587373361"}}},
 		{name: "end", arg: &TransactionDetailRequest{End: end}, query: url.Values{"end": {"1708587373362"}}},
-		{name: "equal begin and end", arg: &TransactionDetailRequest{Begin: begin, End: begin}, query: url.Values{"begin": {"1708587373361"}, "end": {"1708587373361"}}},
 		{name: "limit", arg: &TransactionDetailRequest{Limit: 100}, query: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter",
@@ -1477,6 +1563,11 @@ func TestGetEasyConvertHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetEasyConvertHistory(contextGenerate(), &EasyConvertHistoryRequest{After: time.UnixMilli(1661313307979), Before: time.UnixMilli(1661313307980)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetEasyConvertHistory(contextGenerate(), &EasyConvertHistoryRequest{After: time.UnixMilli(1661313307980), Before: time.UnixMilli(1661313307980)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetEasyConvertHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEasyConvertHistory(contextGenerate(), &EasyConvertHistoryRequest{Limit: 1})
@@ -1496,21 +1587,33 @@ func TestTimePageParams(t *testing.T) {
 	t.Parallel()
 	_, err := timePageParams(time.UnixMilli(1661313307980), time.UnixMilli(1661313307979), 0)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := timePageParams(time.UnixMilli(1661313307979), time.UnixMilli(1661313307979), 0)
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "timePageParams must reject a window that starts as it ends")
+	})
 
 	for _, tc := range []struct {
 		name          string
 		before, after time.Time
 		limit         uint64
+		accepted      []error
 		exp           url.Values
 	}{
-		{"no parameters", time.Time{}, time.Time{}, 0, url.Values{}},
-		{"milliseconds", time.UnixMilli(1661313307979), time.UnixMilli(1661313307990), 5, url.Values{"before": {"1661313307979"}, "after": {"1661313307990"}, "limit": {"5"}}},
-		{"equal bounds", time.UnixMilli(1661313307979), time.UnixMilli(1661313307979), 0, url.Values{"before": {"1661313307979"}, "after": {"1661313307979"}}},
-		{"after only", time.Time{}, time.UnixMilli(1661313307990), 0, url.Values{"after": {"1661313307990"}}},
+		{name: "no parameters", exp: url.Values{}},
+		{
+			name: "milliseconds", before: time.UnixMilli(1661313307979), after: time.UnixMilli(1661313307990), limit: 5,
+			exp: url.Values{"before": {"1661313307979"}, "after": {"1661313307990"}, "limit": {"5"}},
+		},
+		{name: "after only", after: time.UnixMilli(1661313307990), exp: url.Values{"after": {"1661313307990"}}},
+		{
+			name: "equal cursors, accepted", before: time.UnixMilli(1661313307979), after: time.UnixMilli(1661313307979), accepted: []error{common.ErrStartEqualsEnd},
+			exp: url.Values{"before": {"1661313307979"}, "after": {"1661313307979"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			params, err := timePageParams(tc.before, tc.after, tc.limit)
+			params, err := timePageParams(tc.before, tc.after, tc.limit, tc.accepted...)
 			require.NoError(t, err, "timePageParams must not error")
 			assert.Equal(t, tc.exp, params, "timePageParams should send the cursors in Unix milliseconds")
 		})
@@ -1586,6 +1689,11 @@ func TestGetOneClickRepayHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetOneClickRepayHistory(contextGenerate(), &OneClickRepayHistoryRequest{After: time.UnixMilli(1661256148746), Before: time.UnixMilli(1661256148747)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOneClickRepayHistory(contextGenerate(), &OneClickRepayHistoryRequest{After: time.UnixMilli(1661256148747), Before: time.UnixMilli(1661256148747)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetOneClickRepayHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayHistory(contextGenerate(), &OneClickRepayHistoryRequest{Limit: 1})
@@ -1659,6 +1767,31 @@ func TestGetOneClickRepayHistoryV2(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetOneClickRepayHistoryV2(contextGenerate(), &OneClickRepayHistoryRequest{After: time.UnixMilli(1742194481852), Before: time.UnixMilli(1742194481853)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+
+	t.Run("cursors still to come", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOneClickRepayHistoryV2(contextGenerate(), &OneClickRepayHistoryRequest{After: time.Now().Add(2 * time.Hour), Before: time.Now().Add(time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetOneClickRepayHistoryV2 must refuse cursors still to come")
+	})
+
+	t.Run("query", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *OneClickRepayHistoryRequest
+			exp  url.Values
+		}{
+			{"cursors of one time", &OneClickRepayHistoryRequest{After: time.UnixMilli(1742194481853), Before: time.UnixMilli(1742194481853)}, url.Values{"before": {"1742194481853"}, "after": {"1742194481853"}}},
+			{"every parameter", &OneClickRepayHistoryRequest{After: time.UnixMilli(1742194481853), Before: time.UnixMilli(1742194481852), Limit: 7}, url.Values{"before": {"1742194481852"}, "after": {"1742194481853"}, "limit": {"7"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newQueryPinExchange(t, "/trade/one-click-repay-history-v2", tc.exp, []map[string]string{{"debtCcy": "USDC"}})
+				_, err := ex.GetOneClickRepayHistoryV2(t.Context(), tc.arg)
+				require.NoError(t, err, "GetOneClickRepayHistoryV2 must send OKX's inclusive cursors and the page size")
+			})
+		}
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayHistoryV2(contextGenerate(), &OneClickRepayHistoryRequest{})

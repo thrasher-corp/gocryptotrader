@@ -897,7 +897,7 @@ func TestGetAlgoOrderHistory(t *testing.T) {
 				InstrumentType: instTypeSpot, InstrumentID: mainPair.String(), OrderIDList: []string{}, AlgoID: "1880721064716505089", Size: 100,
 				OrderType: orderSmartIceberg, Side: order.Buy, PositionSide: positionSideNet, TradeMode: TradeModeCash, State: "effective",
 				SizeLimit: 10, PriceLimit: 95000, LimitOrderNumber: 5, Aggressiveness: "conservative",
-				TriggerParameters: []AlgoTriggerRequest{{
+				TriggerParameters: []AlgoTriggerResponse{{
 					TriggerAction: "start", TriggerStrategy: "rsi", TriggerPrice: 90000, TriggerCondition: "cross_up", Timeframe: "15m", Threshold: 30,
 					TimePeriod: "14",
 				}},
@@ -915,14 +915,14 @@ func TestGetAlgoOrderHistory(t *testing.T) {
 				{
 					InstrumentType: instTypeSpot, InstrumentID: mainPair.String(), OrderIDList: []string{}, AlgoID: "1880721064716505090", Size: 6,
 					OrderType: orderTWAP, Side: order.Sell, PositionSide: positionSideNet, TradeMode: TradeModeCash, State: "order_failed",
-					PriceSpread: 10, SizeLimit: 1, PriceLimit: 95000, TimeInterval: 10, ReduceOnly: "false", LastPrice: 94000, FailCode: "51008",
+					PriceSpread: 10, SizeLimit: 1, PriceLimit: 95000, TimeInterval: types.DurationSeconds(10 * time.Second), ReduceOnly: "false", LastPrice: 94000, FailCode: "51008",
 					AmendPriceOnTriggerType: "0", AttachedAlgoOrders: []AttachedAlgoOrder{}, CreationTime: created, UpdateTime: created,
 					TradeQuoteCurrency: currency.USDT,
 				},
 				{
 					InstrumentType: instTypeSpot, InstrumentID: mainPair.String(), OrderIDList: []string{}, AlgoID: "1880721064716505091", Size: 6,
 					OrderType: orderTWAP, Side: order.Sell, PositionSide: positionSideNet, TradeMode: TradeModeCash, State: "order_failed",
-					PriceVariance: 0.01, SizeLimit: 1, PriceLimit: 95000, TimeInterval: 15, ReduceOnly: "false", LastPrice: 94000, FailCode: "51008",
+					PriceVariance: 0.01, SizeLimit: 1, PriceLimit: 95000, TimeInterval: types.DurationSeconds(15 * time.Second), ReduceOnly: "false", LastPrice: 94000, FailCode: "51008",
 					AmendPriceOnTriggerType: "0", AttachedAlgoOrders: []AttachedAlgoOrder{}, CreationTime: created, UpdateTime: created,
 					TradeQuoteCurrency: currency.USDT,
 				},
@@ -941,6 +941,23 @@ func TestGetAlgoOrderHistory(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a trigger carrying every field", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeOKXData(t, w, []map[string]any{{"triggerParams": []map[string]string{{
+				"triggerAction": "stop", "triggerStrategy": "rsi", "delaySeconds": "90", "triggerTime": "1728673513447", "triggerType": "auto", "triggerPx": "90000",
+				"triggerCond": "cross_up", "timeframe": "15m", "thold": "30", "timePeriod": "14", "stopType": "1",
+			}}}})
+		}))
+		result, err := ex.GetAlgoOrderHistory(t.Context(), &AlgoOrderHistoryRequest{OrderType: orderSmartIceberg, State: "effective"})
+		require.NoError(t, err, "GetAlgoOrderHistory must not error")
+		require.Len(t, result, 1, "GetAlgoOrderHistory must return the order")
+		assert.Equal(t, []AlgoTriggerResponse{{
+			TriggerAction: "stop", TriggerStrategy: "rsi", Delay: types.DurationSeconds(90 * time.Second), TriggerTime: types.Time(time.UnixMilli(1728673513447)),
+			TriggerType: "auto", TriggerPrice: 90000, TriggerCondition: "cross_up", Timeframe: "15m", Threshold: 30, TimePeriod: "14", StopType: "1",
+		}}, result[0].TriggerParameters, "GetAlgoOrderHistory should decode every trigger field")
+	})
 }
 
 func TestBatchCancelEndpointsRefuseOversizedLists(t *testing.T) {

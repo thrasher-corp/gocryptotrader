@@ -1034,10 +1034,10 @@ type SetMMPRequest struct {
 
 // SetMMPResponse represents the MMP configuration set
 type SetMMPResponse struct {
-	InstrumentFamily string       `json:"instFamily"`
-	TimeInterval     types.Number `json:"timeInterval"`
-	FrozenInterval   types.Number `json:"frozenInterval"`
-	QuantityLimit    types.Number `json:"qtyLimit"`
+	InstrumentFamily string                     `json:"instFamily"`
+	TimeInterval     types.DurationMilliseconds `json:"timeInterval"`
+	FrozenInterval   types.DurationMilliseconds `json:"frozenInterval"`
+	QuantityLimit    types.Number               `json:"qtyLimit"`
 }
 
 // MMPConfigRequest holds the parameters for fetching the MMP configuration
@@ -1047,12 +1047,12 @@ type MMPConfigRequest struct {
 
 // MMPConfigResponse represents the MMP configuration of an instrument family
 type MMPConfigResponse struct {
-	InstrumentFamily string       `json:"instFamily"`
-	MMPFrozen        bool         `json:"mmpFrozen"`
-	MMPFrozenUntil   types.Number `json:"mmpFrozenUntil"`
-	TimeInterval     types.Number `json:"timeInterval"`
-	FrozenInterval   types.Number `json:"frozenInterval"`
-	QuantityLimit    types.Number `json:"qtyLimit"`
+	InstrumentFamily string                     `json:"instFamily"`
+	MMPFrozen        bool                       `json:"mmpFrozen"`
+	MMPFrozenUntil   types.DurationMilliseconds `json:"mmpFrozenUntil"` // time until MMP is no longer triggered
+	TimeInterval     types.DurationMilliseconds `json:"timeInterval"`
+	FrozenInterval   types.DurationMilliseconds `json:"frozenInterval"`
+	QuantityLimit    types.Number               `json:"qtyLimit"`
 }
 
 // MovePositionsRequest holds the parameters for moving positions between accounts under one master account

@@ -165,15 +165,9 @@ func (e *Exchange) GetAssetBillsDetails(ctx context.Context, req *AssetBillsDeta
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := assetBillsParams(req.Currency, req.BillType, req.ThirdPartyType, req.ClientID, req.Limit)
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	var resp []AssetBillResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, assetBillsDetailsEPL, http.MethodGet, common.EncodeURLValues("asset/bills", params), nil, &resp, request.AuthenticatedRequest)
@@ -187,19 +181,13 @@ func (e *Exchange) GetAssetBillsHistory(ctx context.Context, req *AssetBillsHist
 	if req.AfterBillID != "" && !req.EndTime.IsZero() {
 		return nil, errAfterBillIDAndEndTimeSet
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
+	params := assetBillsParams(req.Currency, req.BillType, req.ThirdPartyType, req.ClientID, req.Limit)
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
 		return nil, err
 	}
-	params := assetBillsParams(req.Currency, req.BillType, req.ThirdPartyType, req.ClientID, req.Limit)
-	switch {
-	case req.AfterBillID != "":
+	if req.AfterBillID != "" {
 		params.Set("after", req.AfterBillID)
 		params.Set("pagingType", "2")
-	case !req.EndTime.IsZero():
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
 	}
 	var resp []AssetBillResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAssetBillsHistoryEPL, http.MethodGet, common.EncodeURLValues("asset/bills-history", params), nil, &resp, request.AuthenticatedRequest)
@@ -221,9 +209,6 @@ func (e *Exchange) GetCurrencyDepositHistory(ctx context.Context, req *DepositHi
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
 		params.Set("ccy", req.Currency.String())
@@ -243,11 +228,8 @@ func (e *Exchange) GetCurrencyDepositHistory(ctx context.Context, req *DepositHi
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -335,9 +317,6 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
 		params.Set("ccy", req.Currency.String())
@@ -357,11 +336,8 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -534,18 +510,12 @@ func (e *Exchange) GetConvertHistory(ctx context.Context, req *ConvertHistoryReq
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.ClientTradeRequestID != "" {
 		params.Set("clTReqId", req.ClientTradeRequestID)
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.StartTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", req.StartTime, "after", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -753,9 +723,6 @@ func (e *Exchange) GetBuySellTradeHistory(ctx context.Context, req *BuySellTrade
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.OrderID != "" {
 		params.Set("ordId", req.OrderID)
@@ -766,11 +733,8 @@ func (e *Exchange) GetBuySellTradeHistory(ctx context.Context, req *BuySellTrade
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("begin", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("end", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", req.StartTime, "end", req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -791,14 +755,6 @@ func formatFundingCurrencies(currencies currency.Currencies, maximum int) (strin
 		}
 	}
 	return currencies.Join(), nil
-}
-
-// checkFundingTimeWindow rejects a time filter whose bounds are both set and out of order
-func checkFundingTimeWindow(start, end time.Time) error {
-	if !start.IsZero() && !end.IsZero() && start.After(end) {
-		return common.ErrStartAfterEnd
-	}
-	return nil
 }
 
 // assetBillsParams returns the filters asset bills details and asset bills history share
@@ -825,9 +781,6 @@ func assetBillsParams(ccy currency.Code, billType, thirdPartyType, clientID stri
 // fiatOrderHistoryParams returns the query of the fiat order history endpoints, whose after and before filters are
 // the inclusive start and end of the window, unlike the paging cursors of other endpoints
 func fiatOrderHistoryParams(req *FiatOrderHistoryRequest) (url.Values, error) {
-	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
 		params.Set("ccy", req.Currency.String())
@@ -838,11 +791,8 @@ func fiatOrderHistoryParams(req *FiatOrderHistoryRequest) (url.Values, error) {
 	if req.State != "" {
 		params.Set("state", req.State)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("after", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("before", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "after", req.StartTime, "before", req.EndTime, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))

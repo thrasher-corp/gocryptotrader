@@ -154,8 +154,8 @@ type AlgoOrderResponse struct {
 	PriceLimit                 types.Number              `json:"pxLimit"`
 	LimitOrderNumber           types.Number              `json:"lmtOrderNumber"`
 	Aggressiveness             string                    `json:"aggressiveness"`
-	TriggerParameters          []AlgoTriggerRequest      `json:"triggerParams"`
-	TimeInterval               types.Number              `json:"timeInterval"`
+	TriggerParameters          []AlgoTriggerResponse     `json:"triggerParams"`
+	TimeInterval               types.DurationSeconds     `json:"timeInterval"`
 	CallbackRatio              types.Number              `json:"callbackRatio"`
 	CallbackSpread             types.Number              `json:"callbackSpread"`
 	ActivePrice                types.Number              `json:"activePx"`

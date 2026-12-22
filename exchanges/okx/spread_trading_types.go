@@ -6,6 +6,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -203,11 +204,11 @@ type GetPublicSpreadOrderBooksRequest struct {
 	Depth    uint64 // levels per side; OKX defaults to 5 and allows 400
 }
 
-// SpreadOrderBookResponse holds a spread order book; each level holds its price, size and number of orders
+// SpreadOrderBookResponse holds a spread order book
 type SpreadOrderBookResponse struct {
-	Asks      [][]types.Number `json:"asks"`
-	Bids      [][]types.Number `json:"bids"`
-	Timestamp types.Time       `json:"ts"`
+	Asks      orderbook.LevelsArrayPriceAmountOrderCount `json:"asks"`
+	Bids      orderbook.LevelsArrayPriceAmountOrderCount `json:"bids"`
+	Timestamp types.Time                                 `json:"ts"`
 }
 
 // SpreadTickerResponse holds a spread's latest trade, best bid and ask, and its trading over the last 24 hours

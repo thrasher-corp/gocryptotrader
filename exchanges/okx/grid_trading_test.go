@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"math"
 	"net/http"
 	"net/url"
 	"testing"
@@ -1254,6 +1255,9 @@ func TestGetMaxGridQuantity(t *testing.T) {
 		{"missing max price", func() *MaxGridQuantityRequest { a := valid(); a.MaxPrice = 0; return a }, limits.ErrPriceBelowMin},
 		{"missing min price", func() *MaxGridQuantityRequest { a := valid(); a.MinPrice = 0; return a }, limits.ErrPriceBelowMin},
 		{"contract grid without leverage", func() *MaxGridQuantityRequest { a := valid(); a.Leverage = 0; return a }, errInvalidLeverage},
+		{"NaN max price", func() *MaxGridQuantityRequest { a := valid(); a.MaxPrice = math.NaN(); return a }, errNonFiniteNumber},
+		{"infinite min price", func() *MaxGridQuantityRequest { a := valid(); a.MinPrice = math.Inf(1); return a }, errNonFiniteNumber},
+		{"NaN leverage", func() *MaxGridQuantityRequest { a := valid(); a.Leverage = math.NaN(); return a }, errNonFiniteNumber},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1267,6 +1271,14 @@ func TestGetMaxGridQuantity(t *testing.T) {
 		exp := url.Values{"instId": {"BTC-USDT"}, "runType": {"2"}, "algoOrdType": {"grid"}, "maxPx": {"70000.5"}, "minPx": {"50000"}}
 		ex := newQueryPinExchange(t, "/tradingBot/grid/grid-quantity", exp, []map[string]string{{"maxGridQty": "1"}})
 		_, err := ex.GetMaxGridQuantity(t.Context(), &MaxGridQuantityRequest{InstrumentID: mainPair.String(), RunType: "2", AlgoOrderType: AlgoOrdTypeGrid, MaxPrice: 70000.5, MinPrice: 50000})
+		require.NoError(t, err, "GetMaxGridQuantity must not error")
+	})
+
+	t.Run("a spot grid's negative leverage is sent for OKX to refuse", func(t *testing.T) {
+		t.Parallel()
+		exp := url.Values{"instId": {"BTC-USDT"}, "runType": {"2"}, "algoOrdType": {"grid"}, "maxPx": {"70000"}, "minPx": {"50000"}, "lever": {"-2"}}
+		ex := newQueryPinExchange(t, "/tradingBot/grid/grid-quantity", exp, []map[string]string{{"maxGridQty": "1"}})
+		_, err := ex.GetMaxGridQuantity(t.Context(), &MaxGridQuantityRequest{InstrumentID: mainPair.String(), RunType: "2", AlgoOrderType: AlgoOrdTypeGrid, MaxPrice: 70000, MinPrice: 50000, Leverage: -2})
 		require.NoError(t, err, "GetMaxGridQuantity must not error")
 	})
 

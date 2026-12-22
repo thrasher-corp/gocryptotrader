@@ -70,30 +70,30 @@ func (k qualifiedChannelKey) GetQualifiedChannel() string {
 // keepsOrderBook returns whether a push on an order book channel keeps the
 // book of the instrument or spread id, which it does unless a deeper channel of
 // depthChannels is subscribed, or being subscribed, for it; idField names id
-// in the argument, as instId or sprdId
+// in the argument, as instId or sprdId. A tracked subscription whose argument is
+// spelt otherwise than channelArgument marshals it, or carries other members, is
+// found once the book is loaded from its channel.
 func (e *Exchange) keepsOrderBook(channel string, depthChannels []string, idField string, id currency.Pair) bool {
-	return e.keepingOrderBook(channel, depthChannels, idField, id, true) == channel
-}
-
-// keepingOrderBook returns the order book channel whose pushes keep the book
-// of the instrument or spread id: the deepest channel of depthChannels
-// subscribed for it, or being subscribed when requested is set, or channel
-// when none deeper is; idField names id in the argument, as instId or sprdId
-func (e *Exchange) keepingOrderBook(channel string, depthChannels []string, idField string, id currency.Pair, requested bool) string {
 	// The arguments are built as channelArgument marshals them, since marshalling
 	// on every push costs several times the lookups
-	argumentEnd := `","` + idField + `":"` + id.String() + `"}`
+	bookID := id.String()
+	argumentEnd := `","` + idField + `":"` + bookID + `"}`
+	source := e.orderBookStates.source(bookID)
 	for _, deeper := range depthChannels {
 		if deeper == channel {
 			break
 		}
 		argument := `{"channel":"` + deeper + argumentEnd
 		// A subscription is tracked before its request is released, so the request is looked up first
-		if (requested && e.subscriptionRequests.isRequested(argument)) || e.Websocket.GetSubscription(qualifiedChannelKey(argument)) != nil {
-			return deeper
+		if e.subscriptionRequests.isRequested(argument) || e.Websocket.GetSubscription(qualifiedChannelKey(argument)) != nil {
+			return false
+		}
+		// Decoding every tracked argument costs far more than the lookups, so only the book's own channel is worth it
+		if deeper == source && e.trackedOrderBooks()[argument] {
+			return false
 		}
 	}
-	return channel
+	return true
 }
 
 // orderBookArgument returns the subscription argument of an order book channel
@@ -131,28 +131,20 @@ func orderBookSubscription(argument string) string {
 }
 
 // orderBookStates holds, by instrument or spread ID, the lock ordering the
-// pushes applied to each order book, the channel whose snapshot the book was
-// loaded from, a record of each asset's book, the updates applied at the
-// books' latest push time, and the order book arguments whose book needs a
-// fresh snapshot on their channel's next push finding it without one: their
-// recovery waits for their subscription to be tracked on its connection, or
-// their snapshot was relayed while a deeper channel kept the book or was
-// being subscribed, or reached no enabled asset. It counts the pushes applied
-// to the books, so those
-// applied to an ID's books are ordered as they were applied. An ID's lock is
-// kept while a push holds or awaits it or its book is loaded. It also holds
-// the arguments whose subscriptions on a connection a recovery is
-// resubscribing.
+// pushes applied to each order book, the channel keeping the book, a record of
+// each asset's book and the updates applied at the books' latest push time. It
+// counts the pushes applied to the books, so those applied to an ID's books are
+// ordered as they were applied. An ID's lock is kept while a push holds or
+// awaits it or its book is loaded. It also holds the recoveries whose snapshot
+// is awaited.
 type orderBookStates struct {
-	mu      sync.Mutex
-	locks   map[string]*orderBookLock
-	sources map[string]string
-	// deferred maps each argument whose recovery is deferred to its ID
-	deferred   map[string]string
+	mu         sync.Mutex
+	locks      map[string]*orderBookLock
+	sources    map[string]string
 	records    map[string]map[asset.Item]orderBookRecord
 	chains     map[string]orderBookChain
 	pushes     uint64
-	recovering map[recoveryKey]bool
+	recoveries map[recoveryKey]orderBookRecovery
 }
 
 // recoveryKey identifies the subscriptions to an order book argument which a
@@ -162,15 +154,25 @@ type recoveryKey struct {
 	argument string
 }
 
+// orderBookRecovery is a recovery of the subscriptions its key identifies, with
+// whether a snapshot of their channel has loaded since it last had to ask for
+// one and whether a push has needed another since. One OKX acknowledged before
+// any loaded records when, as its snapshot is still to come.
+type orderBookRecovery struct {
+	loaded       bool
+	lost         bool
+	acknowledged time.Time
+}
+
 // orderBookRecord records the channel whose snapshot an asset's book was
 // loaded from, or the book it was copied from was, the push holding its state
 // as counted when it was applied and the time it was pushed at, whether it
 // was copied from a REST snapshot, which the store does not mark, whether
-// its latest state failed to relay, and whether it missed a push on its
-// channel while its asset was disabled, which invalidated it with no recovery
-// requested. A book recorded by no push is one left after the ID's records
-// were forgotten, of which only a failed relay or a REST snapshot is kept, as
-// the store keeps the book.
+// its latest state failed to relay, and whether it missed a push of the ID's
+// books while its asset was disabled, which invalidated it. A book recorded
+// by no push is one left after the ID's records were forgotten, of which only a
+// failed relay or a REST snapshot is kept, as the store keeps the book, or one
+// copied from a book no push is recorded for.
 type orderBookRecord struct {
 	channel   string
 	push      uint64
@@ -257,18 +259,15 @@ func (s *orderBookStates) unlock(id string, l *orderBookLock) {
 	}
 }
 
-// ids returns the IDs with a book loaded or recorded, or a recovery deferred
+// ids returns the IDs with a book loaded or recorded
 func (s *orderBookStates) ids() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids := make(map[string]struct{}, len(s.sources)+len(s.records)+len(s.deferred))
+	ids := make(map[string]struct{}, len(s.sources)+len(s.records))
 	for id := range s.sources {
 		ids[id] = struct{}{}
 	}
 	for id := range s.records {
-		ids[id] = struct{}{}
-	}
-	for _, id := range s.deferred {
 		ids[id] = struct{}{}
 	}
 	return slices.Collect(maps.Keys(ids))
@@ -276,58 +275,60 @@ func (s *orderBookStates) ids() []string {
 
 // forget drops the source, updates and records of an ID's books which no
 // subscription keeps, apart from their failed relays and which hold a REST
-// snapshot, as the store keeps the books, and the deferred recoveries of the
-// arguments no longer subscribed, handing each to keeping, the argument of the
-// deepest channel subscribed, when one is; the caller holds the ID's lock
-func (s *orderBookStates) forget(id string, kept bool, unsubscribed []string, keeping string) {
+// snapshot, as the store keeps the books; the caller holds the ID's lock
+func (s *orderBookStates) forget(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !kept {
-		delete(s.sources, id)
-		delete(s.chains, id)
-		books := s.records[id]
-		for a, book := range books {
-			if book.rest || book.unrelayed {
-				books[a] = orderBookRecord{rest: book.rest, unrelayed: book.unrelayed}
-			} else {
-				delete(books, a)
-			}
-		}
-		if len(books) == 0 {
-			delete(s.records, id)
+	delete(s.sources, id)
+	delete(s.chains, id)
+	books := s.records[id]
+	for a, book := range books {
+		if book.rest || book.unrelayed {
+			books[a] = orderBookRecord{rest: book.rest, unrelayed: book.unrelayed}
+		} else {
+			delete(books, a)
 		}
 	}
-	for _, argument := range unsubscribed {
-		if _, deferred := s.deferred[argument]; deferred && keeping != "" {
-			s.deferred[keeping] = id
-		}
-		delete(s.deferred, argument)
+	if len(books) == 0 {
+		delete(s.records, id)
 	}
 }
 
 // load records the channel whose snapshot an ID's books were loaded from. The
-// snapshot leaves no recovery deferred for the channel's argument unless
-// deferred, as when it missed a subscribed book the store does not hold.
-func (s *orderBookStates) load(id, channel, argument string, deferred bool) {
+// snapshot is the one each recovery of the channel's argument awaits, whichever
+// connection pushed it.
+func (s *orderBookStates) load(id, channel, argument string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sources == nil {
 		s.sources = make(map[string]string)
 	}
 	s.sources[id] = channel
-	if !deferred {
-		delete(s.deferred, argument)
-		return
+	for k, r := range s.recoveries {
+		switch {
+		case k.argument != argument:
+		case r.acknowledged.IsZero():
+			s.recoveries[k] = orderBookRecovery{loaded: true}
+		default:
+			delete(s.recoveries, k)
+		}
 	}
-	if s.deferred == nil {
-		s.deferred = make(map[string]string)
-	}
-	s.deferred[argument] = id
 }
 
-// handOver records a channel updating a book as the channel it is loaded from,
-// and returns the channel whose snapshot the book held, if one is recorded, and
-// whether that was another
+// source returns the channel keeping an ID's books, whose snapshot they were
+// loaded from or whose push has taken them over since, which is empty when none
+// is recorded
+func (s *orderBookStates) source(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sources[id]
+}
+
+// handOver records a channel pushing to a book as the one keeping it when
+// another is recorded, as only a snapshot records the first. It returns the
+// channel recorded before, which is empty when none was, and whether it was
+// another, for the caller to give the book back to it or to invalidate a book the
+// new channel cannot continue.
 func (s *orderBookStates) handOver(id, channel string) (source string, changed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -498,13 +499,10 @@ func (c *orderBookChain) leads(from, to int64) bool {
 // which took its state no earlier, as a book whose asset was disabled can miss
 // a reset to a sequence ID it took before
 func (s *orderBookStates) holds(id, channel string, a asset.Item, push *orderBookPush, lastUpdateID int64) bool {
-	if push.heldBy(lastUpdateID) {
-		return true
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch book := s.records[id][a]; {
-	case book.pushedLater(channel, push.updated):
+	case push.heldBy(lastUpdateID, book.updated), book.pushedLater(channel, push.updated):
 		return true
 	case push.sequenceID != lastUpdateID || book.updated.Before(push.updated):
 		return false
@@ -528,67 +526,23 @@ func (s *orderBookStates) lineage(id, channel string, assets []asset.Item) (a as
 	return asset.Empty, "", false
 }
 
-// miss records that an ID's books loaded from a channel whose asset is not
-// among those a push on the channel at a push time reaches miss the push,
-// unless they hold a state pushed later, as a connection can deliver a push
-// after another connection's newer one, and returns the assets of those which
-// had missed none
-func (s *orderBookStates) miss(id, channel string, assets []asset.Item, updated time.Time) []asset.Item {
+// miss records that an ID's books loaded from a channel, whichever it was, whose
+// asset is not among those a push of the ID's books at a push time reaches miss
+// the push, unless they hold a state pushed later, as a connection can deliver a
+// push after another connection's newer one, and returns the assets of those
+// which had missed none
+func (s *orderBookStates) miss(id string, assets []asset.Item, updated time.Time) []asset.Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var missed []asset.Item
 	for a, book := range s.records[id] {
-		if book.channel == channel && !book.missed && !slices.Contains(assets, a) && !book.updated.After(updated) {
+		if book.channel != "" && !book.missed && !slices.Contains(assets, a) && !book.updated.After(updated) {
 			book.missed = true
 			s.records[id][a] = book
 			missed = append(missed, a)
 		}
 	}
 	return missed
-}
-
-// missed returns whether an ID's book of an asset, found invalid or missing,
-// awaits no snapshot of a channel: a book recorded as missing
-// a push while its asset was disabled, which no push recovering it reached
-// since, or, once a snapshot of the channel loaded the ID's books, a book
-// recorded from another channel or none, as one whose records were forgotten,
-// as that snapshot reached no book of a disabled asset and the channel holding
-// the book leaves another channel's snapshot unloaded
-func (s *orderBookStates) missed(id, channel string, a asset.Item) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	book := s.records[id][a]
-	return book.missed || (book.channel != channel && s.sources[id] == channel)
-}
-
-// awaitsRecovery returns whether an ID's book of an asset, found invalid or
-// missing, awaits the snapshot of a recovery of a channel: its record holds
-// the channel and no push it missed since
-func (s *orderBookStates) awaitsRecovery(id, channel string, a asset.Item) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	book := s.records[id][a]
-	return !book.missed && book.channel == channel
-}
-
-// awaitRecovery records that an ID's books of the assets the push recovering
-// them reached await the snapshot of a recovery requested for a channel, so a
-// push finding one before that snapshot does not request another, and the
-// snapshot missing one whose asset is disabled by then records it as missing
-// the push. A book the push did not reach keeps any miss recorded, as the
-// snapshot need not arrive, as when OKX refuses the subscribe.
-func (s *orderBookStates) awaitRecovery(id, channel string, assets []asset.Item) {
-	if len(assets) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	books := s.record(id)
-	for _, a := range assets {
-		book := books[a]
-		book.channel, book.missed = channel, false
-		books[a] = book
-	}
 }
 
 // unrelayed returns whether the latest state of an ID's book of an asset
@@ -610,13 +564,22 @@ func (s *orderBookStates) pushedFrom(id string, a, to asset.Item, channel string
 	return book.channel == channel && !book.rest && !book.updated.Before(s.records[id][to].updated)
 }
 
-// holdsLater returns whether an ID's book of an asset holds the state a
-// channel's pushes left, rather than a REST snapshot or another channel's, at
-// a push time after a time
-func (s *orderBookStates) holdsLater(id string, a asset.Item, channel string, t time.Time) bool {
+// inStep returns whether the same push is recorded for an ID's books of two
+// assets, or none is for either. A REST snapshot loaded straight over a book is
+// not recorded, so whether the book holds a push is the caller's to check.
+func (s *orderBookStates) inStep(id string, a, b asset.Item) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.records[id][a].pushedLater(channel, t)
+	return s.records[id][a].push == s.records[id][b].push
+}
+
+// holdsLater returns whether any of an ID's books of assets holds the state a
+// channel's pushes left, rather than a REST snapshot or another channel's, at
+// a push time after a time
+func (s *orderBookStates) holdsLater(id, channel string, t time.Time, assets ...asset.Item) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(assets, func(a asset.Item) bool { return s.records[id][a].pushedLater(channel, t) })
 }
 
 // pushedAfter returns whether an ID's book of an asset was last recorded
@@ -646,57 +609,60 @@ func (s *orderBookStates) reload(id string, from, to asset.Item, rest, failed bo
 	s.record(id)[to] = book
 }
 
-// deferRecovery records that the book of an ID's argument needs a fresh
-// snapshot on its channel's next push finding the book without one
-func (s *orderBookStates) deferRecovery(id, argument string) {
+// beginRecovery records a recovery as begun and returns true, unless one with
+// its key is under way, or was acknowledged within orderBookRecoveryRetryDelay
+// and still awaits its snapshot, which serves both
+func (s *orderBookStates) beginRecovery(k recoveryKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.deferred == nil {
-		s.deferred = make(map[string]string)
+	expired := func(_ recoveryKey, r orderBookRecovery) bool {
+		return !r.acknowledged.IsZero() && time.Since(r.acknowledged) >= orderBookRecoveryRetryDelay
 	}
-	s.deferred[argument] = id
+	if r, ok := s.recoveries[k]; ok && !expired(k, r) {
+		r.lost = r.loaded
+		s.recoveries[k] = r
+		return false
+	}
+	// The others whose snapshot never came go too, as their connections can have closed since
+	maps.DeleteFunc(s.recoveries, expired)
+	if s.recoveries == nil {
+		s.recoveries = make(map[recoveryKey]orderBookRecovery)
+	}
+	s.recoveries[k] = orderBookRecovery{}
+	return true
 }
 
-// takeDeferredRecovery returns whether the book of an argument needs a
-// deferred recovery, which it no longer needs once taken
-func (s *orderBookStates) takeDeferredRecovery(argument string) bool {
+// recovered returns whether the snapshot a recovery under way asks for has
+// loaded, and no push has needed another since. One which has to ask again
+// awaits the snapshot that brings, whatever loaded before it.
+func (s *orderBookStates) recovered(k recoveryKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, deferred := s.deferred[argument]
-	delete(s.deferred, argument)
-	return deferred
+	r := s.recoveries[k]
+	if r.loaded && !r.lost {
+		return true
+	}
+	s.recoveries[k] = orderBookRecovery{}
+	return false
 }
 
-// beginRecovery records a recovery of the subscriptions to an argument which a
-// connection holds and returns the function recording its end, or false while
-// another is under way, as the two could each set some of the subscriptions
-// resubscribing and fail on the rest before either sent anything
-func (s *orderBookStates) beginRecovery(conn websocket.Connection, argument string) (end func(), ok bool) {
+// endRecovery ends a recovery which asked OKX for nothing, or whose requests OKX
+// acknowledged once a snapshot had loaded, so a push needing another begins one,
+// and otherwise records that OKX acknowledged them
+func (s *orderBookStates) endRecovery(k recoveryKey, acknowledged bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := recoveryKey{conn: conn, argument: argument}
-	if s.recovering[k] {
-		return nil, false
+	if !acknowledged || s.recoveries[k].loaded {
+		delete(s.recoveries, k)
+		return
 	}
-	if s.recovering == nil {
-		s.recovering = make(map[recoveryKey]bool)
-	}
-	s.recovering[k] = true
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.recovering, k)
-	}, true
+	s.recoveries[k] = orderBookRecovery{acknowledged: time.Now()}
 }
 
 // retireOrderBooks forgets the order book state of the instruments and spreads
 // whose books no subscription keeps, tracked or being subscribed, once their
-// subscriptions end or a shutdown clears them, and hands each deferred recovery
-// of an argument no longer subscribed to the deepest channel subscribed for its
-// instrument or spread, whose pushes keep the book unless a deeper channel
-// being subscribed loads it, or drops it when none is. Unless it waits, the IDs
-// whose lock a push holds or awaits are left out, and it returns false if any
-// was.
+// subscriptions end or a shutdown clears them. Unless it waits, the IDs whose
+// lock a push holds or awaits are left out, and it returns false if any was.
 func (e *Exchange) retireOrderBooks(wait bool) bool {
 	retired := true
 	var tracked map[string]bool
@@ -717,29 +683,17 @@ func (e *Exchange) retireOrderBooks(wait bool) bool {
 			continue
 		}
 		var kept bool
-		var unsubscribed []string
-		var keeping string
 		for _, depth := range []struct {
 			channels []string
 			idField  string
 		}{{orderBookDepthChannels, "instId"}, {spreadOrderBookDepthChannels, "sprdId"}} {
 			for _, channel := range depth.channels {
 				argument := `{"channel":"` + channel + `","` + depth.idField + `":"` + id + `"}`
-				switch {
-				case tracked[argument]:
-					kept = true
-					if keeping == "" {
-						keeping = argument
-					}
-				case e.subscriptionRequests.isRequested(argument):
-					kept = true
-				default:
-					unsubscribed = append(unsubscribed, argument)
-				}
+				kept = kept || tracked[argument] || e.subscriptionRequests.isRequested(argument)
 			}
 		}
-		if e.subscriptionRequests.released.Load() == releases {
-			e.orderBookStates.forget(id, kept, unsubscribed, keeping)
+		if !kept && e.subscriptionRequests.released.Load() == releases {
+			e.orderBookStates.forget(id)
 		}
 		e.orderBookStates.unlock(id, books)
 	}
@@ -973,10 +927,15 @@ type orderBookPush struct {
 	checksum           uint32
 }
 
-// heldBy returns whether a book at lastUpdateID already holds the push: a stale
-// update, or a keep-alive, which OKX pushes with an unchanged sequence ID
-func (p *orderBookPush) heldBy(lastUpdateID int64) bool {
-	return p.sequenceID == lastUpdateID && p.previousSequenceID <= lastUpdateID
+// heldBy returns whether a book at lastUpdateID, whose state was pushed at a
+// time, already holds the push: one from and to its sequence ID, as a keep-alive
+// is, or one to it from a lower sequence ID, pushed no later. One pushed later can
+// have returned to that sequence ID after a reset the book missed, so the book is
+// not taken to hold it, and one from a higher sequence ID is a reset, which holds
+// looks for among the updates applied at its push time.
+func (p *orderBookPush) heldBy(lastUpdateID int64, updated time.Time) bool {
+	return p.sequenceID == lastUpdateID &&
+		(p.previousSequenceID == lastUpdateID || (p.previousSequenceID < lastUpdateID && !p.updated.After(updated)))
 }
 
 // keepAlive returns whether an update is the keep-alive OKX pushes for a book
@@ -1045,10 +1004,8 @@ func spreadOrderBookLevels(levels [][3]types.PreciseNumber) orderbook.Levels {
 
 // wsProcessOrderBooks processes an instrument's order book push: books5 and
 // bbo-tbt push snapshots without an action, the other order book channels a
-// snapshot followed by updates. A push for an instrument no asset is enabled
-// for misses the books loaded from its channel, as missOrderBooks handles,
-// and a snapshot of a channel with updates defers the channel's recovery, as
-// it was the replacement any of its books awaited.
+// snapshot followed by updates. The books of an instrument no asset is enabled
+// for miss the push, as missOrderBooks handles.
 func (e *Exchange) wsProcessOrderBooks(ctx context.Context, conn websocket.Connection, data []byte) error {
 	var resp WebsocketOrderBookPush
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -1072,19 +1029,16 @@ func (e *Exchange) wsProcessOrderBooks(ctx context.Context, conn websocket.Conne
 	books := e.orderBookStates.lock(id)
 	defer e.orderBookStates.unlock(id, books)
 	snapshot := snapshotOnly || resp.Action == wsOrderbookSnapshot
+	keeps := e.keepsOrderBook(resp.Argument.Channel, orderBookDepthChannels, "instId", pair)
 	if err != nil {
-		for i := range resp.Data {
-			e.missOrderBooks(pair, resp.Argument.Channel, nil, newOrderBookPush(&resp.Data[i]), snapshot)
-		}
-		if !snapshotOnly && resp.Action == wsOrderbookSnapshot {
-			e.orderBookStates.deferRecovery(id, orderBookArgument(resp.Argument.Channel, pair))
+		if keeps {
+			for i := range resp.Data {
+				e.missOrderBooks(pair, nil, newOrderBookPush(&resp.Data[i]), snapshot)
+			}
 		}
 		return err
 	}
-	if !e.keepsOrderBook(resp.Argument.Channel, orderBookDepthChannels, "instId", pair) {
-		if !snapshotOnly && resp.Action == wsOrderbookSnapshot {
-			e.orderBookStates.deferRecovery(id, orderBookArgument(resp.Argument.Channel, pair))
-		}
+	if !keeps {
 		return e.Websocket.DataHandler.Send(ctx, &resp)
 	}
 	for i := range resp.Data {
@@ -1134,183 +1088,141 @@ func (e *Exchange) wsProcessSpreadOrderBooks(ctx context.Context, conn websocket
 }
 
 // applyOrderBookPush loads a snapshot or applies an update to the order books
-// of a pair's assets, once the books loaded from the channel whose asset the
-// push does not reach are invalidated, as missOrderBooks does, which for an
-// update follows its invalid books taking their equivalents', as
-// wsProcessUpdateOrderBook does. A sequence gap, an invalid book or an update
-// from another channel than the one whose snapshot the book holds, or to a
-// valid book holding no recorded channel's snapshot, resubscribes the channel
-// for a fresh snapshot, and the errors relaying the books updated are returned
-// beside it. A channel's snapshot which does not load leaves the books as they
-// were, unless they hold another channel's snapshot: then they are invalidated
-// and the channel resubscribed. A recovery deferred, as one whose subscription
-// is not yet tracked on the connection, runs on the channel's next push finding
-// a book without one, an update which applies to the other books included. A
-// snapshot loaded leaves no recovery deferred unless it missed a subscribed
-// spot or margin book the store does not hold.
+// of a pair's assets, once the pair's books whose asset the push does not reach
+// are invalidated, as missOrderBooks does, which for an update follows the books
+// it reaches taking their equivalents', as takeEquivalentOrderbooks does. A push
+// which leaves a book it reaches without a snapshot to continue recovers the
+// channel, as recoverOrderBook does, whether it found the book missing or invalid
+// or invalidated it: for a sequence gap, an update from another channel than the
+// one whose snapshot the book holds, or one to a valid book holding no recorded
+// channel's snapshot. The errors relaying the books updated are returned beside
+// it, with the reason a book was invalidated when the channel cannot be
+// recovered. An update on a channel with no subscription leaves books which hold
+// no snapshot of that channel to the subscribed channel keeping them, as
+// keptByAnotherChannel finds. A channel's snapshot which does not load leaves the
+// books as they were, unless its checksum does not match or they hold another
+// channel's snapshot: then they are invalidated and the channel recovered.
 func (e *Exchange) applyOrderBookPush(ctx context.Context, conn websocket.Connection, channel string, pair currency.Pair, assets []asset.Item, push *orderBookPush, snapshot bool) error {
 	argument := orderBookArgument(channel, pair)
 	var dispatchErr, err error
 	if snapshot {
-		e.missOrderBooks(pair, channel, assets, push, snapshot)
+		e.missOrderBooks(pair, assets, push, snapshot)
 		if dispatchErr, err = e.wsProcessSnapshotOrderBook(ctx, channel, push, pair, assets); err == nil {
-			e.orderBookStates.load(pair.String(), channel, argument, e.unloadedEquivalentOrderbook(conn, channel, pair, assets))
+			e.orderBookStates.load(pair.String(), channel, argument)
 			return dispatchErr
 		}
 		if _, changed := e.orderBookStates.handOver(pair.String(), channel); changed && !errors.Is(err, orderbook.ErrOrderbookInvalid) {
 			err = e.invalidateOrderbooks(pair, assets, err)
-			return common.AppendError(err, e.recoverOrderBook(ctx, conn, channel, pair, assets, err))
+			return common.AppendError(err, e.recoverOrderBook(ctx, conn, channel, pair, err))
 		}
-	} else if source, changed := e.orderBookStates.handOver(pair.String(), channel); changed {
-		e.missOrderBooks(pair, channel, assets, push, snapshot)
+	} else if source, changed := e.orderBookStates.handOver(pair.String(), channel); source != channel && e.keptByAnotherChannel(argument, pair) {
+		if changed {
+			e.orderBookStates.handOver(pair.String(), source)
+		}
+		return nil
+	} else if changed {
+		e.missOrderBooks(pair, assets, push, snapshot)
 		err = e.invalidateOrderbooks(pair, assets, fmt.Errorf("%w: %v loaded from %s, updated by %s", errOrderbookSourceChanged, pair, source, channel))
 	} else {
 		dispatchErr, err = e.wsProcessUpdateOrderBook(ctx, channel, push, pair, assets)
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		return dispatchErr
-	case errors.Is(err, errOrderbookSnapshotPending), errors.Is(err, orderbook.ErrDepthNotFound):
-		if !e.orderBookStates.takeDeferredRecovery(argument) {
-			if errors.Is(err, errOrderbookSnapshotPending) {
-				return dispatchErr
-			}
-			return common.AppendError(dispatchErr, err)
-		}
-	case !errors.Is(err, errInvalidOrderbookSequence) && !errors.Is(err, orderbook.ErrOrderbookInvalid) && !errors.Is(err, errOrderbookSourceChanged):
+	}
+	if !errors.Is(err, orderbook.ErrDepthNotFound) && !errors.Is(err, errInvalidOrderbookSequence) && !errors.Is(err, orderbook.ErrOrderbookInvalid) && !errors.Is(err, errOrderbookSourceChanged) {
 		return common.AppendError(dispatchErr, err)
 	}
-	if recoverErr := e.recoverOrderBook(ctx, conn, channel, pair, assets, err); recoverErr != nil {
-		// A book which cannot be recovered stays invalid, so the reason it was invalidated is returned too
+	// A book already awaiting a snapshot was reported by the push which invalidated it
+	if recoverErr := e.recoverOrderBook(ctx, conn, channel, pair, err); recoverErr != nil && !errors.Is(err, errOrderbookSnapshotPending) {
 		return common.AppendError(dispatchErr, common.AppendError(err, recoverErr))
 	}
 	return dispatchErr
 }
 
-// unloadedEquivalentOrderbook returns whether a snapshot on a channel which
-// pushes updates, reaching one of a pair's spot and margin books alone, missed
-// the other while a subscription of its asset to the pair's book on the channel,
-// or on a shallower one, which the channel keeps, is tracked or being subscribed
-// on conn and the store holds no book for it. Its asset was disabled when the
-// snapshot arrived, and nothing requests another once it is enabled again: a
-// subscription sharing an outbound one, or whose recovery the snapshot answered,
-// awaits no snapshot of its own, and a shallower channel's pushes are relayed
-// alone while the channel keeps the book.
-func (e *Exchange) unloadedEquivalentOrderbook(conn websocket.Connection, channel string, pair currency.Pair, assets []asset.Item) bool {
-	if channel == channelOrderBooks5 || channel == channelBBOTBT || len(assets) != 1 {
+// keptByAnotherChannel returns whether an order book argument has no
+// subscription, tracked or being made, while another channel's argument for its
+// instrument or spread id has one tracked, as when OKX runs a channel whose
+// subscribe request it answered too late for the subscription to be tracked
+func (e *Exchange) keptByAnotherChannel(argument string, id currency.Pair) bool {
+	// A subscription is tracked before its request is released, so the request is looked up first
+	if e.subscriptionRequests.isRequested(argument) {
 		return false
 	}
-	var missed asset.Item
-	switch assets[0] {
-	case asset.Spot:
-		missed = asset.Margin
-	case asset.Margin:
-		missed = asset.Spot
-	default:
-		return false
-	}
-	if _, err := e.Websocket.Orderbook.LastUpdateID(pair, missed); !errors.Is(err, orderbook.ErrDepthNotFound) {
-		return false
-	}
-	kept := make(map[string]bool, len(orderBookDepthChannels))
-	for i := slices.Index(orderBookDepthChannels, channel); i >= 0 && i < len(orderBookDepthChannels); i++ {
-		kept[orderBookArgument(orderBookDepthChannels[i], pair)] = true
-	}
-	keeps := func(sub *subscription.Subscription) bool {
-		return sub.Asset == missed && kept[orderBookSubscription(sub.QualifiedChannel)]
-	}
-	// Requests are read first: a subscription is tracked before its request settles, so either read finds one being subscribed
-	if common.NilGuard(conn) == nil && len(e.subscriptionRequests.subscribing(conn, keeps)) != 0 {
-		return true
-	}
-	return slices.ContainsFunc(e.Websocket.GetSubscriptions(), keeps)
+	tracked := e.trackedOrderBooks()
+	return !tracked[argument] && slices.ContainsFunc(slices.Concat(orderBookDepthChannels, spreadOrderBookDepthChannels), func(channel string) bool {
+		return tracked[orderBookArgument(channel, id)]
+	})
 }
 
+// orderBookRecoveryRetryDelay is the wait before a recovery OKX did not
+// acknowledge is tried again, or after which one it did can be followed by
+// another while no snapshot has loaded. Its two requests are about half of those
+// websocketControlLimiter refills meanwhile.
+const orderBookRecoveryRetryDelay = 30 * time.Second
+
 // recoverOrderBook resubscribes the subscriptions to an order book channel for
-// a pair which conn holds and the manager tracks, for a fresh snapshot of the
-// book, which any recovery deferred for the channel's argument awaits too, as
-// do the books of the assets the push recovering it reached. A
-// recovery whose subscription is being subscribed on conn is deferred to the
-// channel's next push, as is one whose subscription is still resubscribing,
-// which the manager refuses to resubscribe until that ends, and one while
-// another recovery of the argument on conn is under way. One whose
-// subscription is tracked but not for conn is deferred too, as the connection
-// may not hold it yet or holds one no longer tracked, and is reported as not
-// found. A resubscription whose unsubscribe OKX leaves unacknowledged
-// subscribes again, as subscribeAgain does, those still resubscribing which
-// both stores hold once conn's turn is taken, as OKX may have ended the feed
-// or kept it without a snapshot. If the repeat fails or carries no
-// subscriptions, those it leaves resubscribing which both stores still hold
-// are marked subscribed again, so a gap after a later snapshot can recover
-// the book.
-func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connection, channel string, pair currency.Pair, assets []asset.Item, cause error) error {
+// a pair which conn holds and the manager tracks, as resubscribe does, for a
+// fresh snapshot of the book, unless a recovery of them already awaits one, as
+// beginRecovery finds. One OKX does not acknowledge is tried again every
+// orderBookRecoveryRetryDelay while conn holds the subscriptions, as a feed OKX
+// ended brings no push to begin another. One given conn's turn once a snapshot
+// has loaded leaves the feed running. Nothing is sent for subscriptions still
+// being made on conn, whose own snapshot is to come. A book needing a snapshot
+// is recorded nowhere else: every push finding it without one calls this, so a
+// snapshot which fails to load, or which the asset was disabled for, is asked
+// for again. It returns subscription.ErrNotFound when conn holds no
+// subscription to recover.
+func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connection, channel string, pair currency.Pair, cause error) error {
 	argument := orderBookArgument(channel, pair)
+	recovery := recoveryKey{conn: conn, argument: argument}
+	if !e.orderBookStates.beginRecovery(recovery) {
+		return nil
+	}
 	matches := func(sub *subscription.Subscription) bool {
-		// A Params-only subscription can have no pairs
-		if orderBookSubscription(sub.QualifiedChannel) == argument {
-			return true
+		// A Params-only subscription can have no pairs, and one's argument can name another book than its channel does
+		if book := orderBookSubscription(sub.QualifiedChannel); book != "" {
+			return book == argument
 		}
 		name, err := channelName(sub, sub.Asset)
 		return err == nil && name == channel && sub.Pairs.Contains(pair, true)
 	}
-	var resubscribe subscription.List
-	if common.NilGuard(conn) == nil {
+	held := func() subscription.List {
+		if common.NilGuard(conn) != nil {
+			return nil
+		}
+		// Searched by pointer, as a broader key can find a neighbour
 		tracked := e.trackedSubscriptions()
-		for _, sub := range conn.Subscriptions().List() {
-			if matches(sub) && tracked[sub] {
-				resubscribe = append(resubscribe, sub)
-			}
-		}
+		return slices.DeleteFunc(conn.Subscriptions().List(), func(s *subscription.Subscription) bool {
+			return !tracked[s] || !matches(s)
+		})
 	}
-	if slices.ContainsFunc(resubscribe, func(s *subscription.Subscription) bool { return s.State() == subscription.ResubscribingState }) {
-		e.orderBookStates.deferRecovery(pair.String(), argument)
-		return nil
-	}
+	resubscribe := held()
 	if len(resubscribe) == 0 {
-		subscribing := len(e.subscriptionRequests.subscribing(conn, matches)) != 0
-		if subscribing || e.trackedOrderBooks()[argument] {
-			e.orderBookStates.deferRecovery(pair.String(), argument)
+		e.orderBookStates.endRecovery(recovery, false)
+		if len(e.subscriptionRequests.subscribing(conn, matches)) != 0 {
+			return nil
 		}
-		if !subscribing {
-			return fmt.Errorf("%w: %s %s", subscription.ErrNotFound, channel, pair)
-		}
-		return nil
+		return fmt.Errorf("%w: %s %s", subscription.ErrNotFound, channel, pair)
 	}
-	endRecovery, ok := e.orderBookStates.beginRecovery(conn, argument)
-	if !ok {
-		e.orderBookStates.deferRecovery(pair.String(), argument)
-		return nil
-	}
-	e.orderBookStates.takeDeferredRecovery(argument)
-	e.orderBookStates.awaitRecovery(pair.String(), channel, assets)
 	if e.Verbose {
 		log.Debugf(log.ExchangeSys, "Resubscribing to %v due to orderbook error: %v", resubscribe.Strings(), cause)
 	}
 	go func() {
-		defer endRecovery()
-		err := e.Websocket.ResubscribeFromConnection(ctx, conn, resubscribe)
-		if errors.Is(err, errSubscriptionNotAcknowledged) {
-			again, againErr := e.subscribeAgain(ctx, conn, func() subscription.List {
-				// Searched by pointer, as a broader key can find a neighbour
-				tracked, held := e.trackedSubscriptions(), conn.Subscriptions().List()
-				return slices.DeleteFunc(slices.Clone(resubscribe), func(s *subscription.Subscription) bool {
-					return s.State() != subscription.ResubscribingState || !slices.Contains(held, s) || !tracked[s]
-				})
-			})
-			if againErr == nil && len(again) != 0 {
-				return
+		recovered := func() bool { return e.orderBookStates.recovered(recovery) }
+		for {
+			err := e.resubscribe(ctx, conn, held, recovered)
+			if err == nil {
+				break
 			}
-			err = common.AppendError(err, againErr)
-			tracked, held := e.trackedSubscriptions(), conn.Subscriptions().List()
-			for _, s := range resubscribe {
-				if s.State() == subscription.ResubscribingState && tracked[s] && slices.Contains(held, s) {
-					err = common.AppendError(err, s.SetState(subscription.SubscribedState))
-				}
-			}
-		}
-		if err != nil {
 			log.Errorf(log.ExchangeSys, "Failed to resubscribe %v: %v", resubscribe.Strings(), err)
+			select {
+			case <-ctx.Done():
+				e.orderBookStates.endRecovery(recovery, false)
+				return
+			case <-time.After(orderBookRecoveryRetryDelay):
+			}
 		}
+		e.orderBookStates.endRecovery(recovery, len(held()) != 0)
 	}()
 	return nil
 }
@@ -1320,9 +1232,11 @@ func (e *Exchange) recoverOrderBook(ctx context.Context, conn websocket.Connecti
 // books are validated, and returns the errors relaying the books loaded apart
 // from the error which left every book unloaded. A valid book holding a state
 // the channel pushed after the snapshot is left as it is, as a connection can
-// deliver a snapshot after another connection's newer push. The snapshot is
-// first checked as loading checks a book, so a book fails to load only before
-// any does, and every asset loads even when one fails to relay.
+// deliver a snapshot after another connection's newer push, and a spot or margin
+// book takes such a state its equivalent holds, as takeEquivalentOrderbooks
+// does. The snapshot is first checked as loading checks a book, so a book fails
+// to load only before any does, and every asset loads even when one fails to
+// relay.
 func (e *Exchange) wsProcessSnapshotOrderBook(ctx context.Context, channel string, push *orderBookPush, pair currency.Pair, assets []asset.Item) (dispatchErr, err error) {
 	if push.checksum != 0 && e.ValidateOrderbook {
 		if checksum := orderBookChecksum(&orderbook.Book{Bids: push.bids, Asks: push.asks}); checksum != push.checksum {
@@ -1333,10 +1247,13 @@ func (e *Exchange) wsProcessSnapshotOrderBook(ctx context.Context, channel strin
 		return nil, fmt.Errorf("%w: %v snapshot", orderbook.ErrLastUpdatedNotSet, pair)
 	}
 	id := pair.String()
+	if e.orderBookStates.holdsLater(id, channel, push.updated, asset.Spot, asset.Margin) {
+		dispatchErr = e.takeEquivalentOrderbooks(ctx, channel, pair, assets)
+	}
 	books := make([]*orderbook.Book, 0, len(assets))
 	loaded := make([]asset.Item, 0, len(assets))
 	for _, a := range assets {
-		if _, err := e.Websocket.Orderbook.LastUpdateID(pair, a); err == nil && e.orderBookStates.holdsLater(id, a, channel, push.updated) {
+		if _, err := e.Websocket.Orderbook.LastUpdateID(pair, a); err == nil && e.orderBookStates.holdsLater(id, channel, push.updated, a) {
 			continue
 		}
 		book := &orderbook.Book{
@@ -1350,7 +1267,7 @@ func (e *Exchange) wsProcessSnapshotOrderBook(ctx context.Context, channel strin
 			ValidateOrderbook: e.ValidateOrderbook,
 		}
 		if err := book.Validate(); err != nil {
-			return nil, err
+			return dispatchErr, err
 		}
 		books, loaded = append(books, book), append(loaded, a)
 	}
@@ -1369,26 +1286,25 @@ func (e *Exchange) wsProcessSnapshotOrderBook(ctx context.Context, channel strin
 // each asset's book, returning the errors relaying the books it updated apart
 // from the error applying it. A book loaded from another channel's snapshot, or
 // from none recorded, as one kept after its subscription ended, cannot be
-// continued by the update. An asset with no book, as one enabled since the
-// snapshot, is skipped, the update returning that it awaits its subscription's
-// refresh or a snapshot, unless no asset has a book, when the first missing
-// book is returned. An invalid spot or margin book first takes its equivalent's
-// book, as takeEquivalentOrderbooks does, before the books loaded from the
-// channel which the update does not reach are invalidated, as missOrderBooks
-// does, so a book can take the state an equivalent the update does not reach
-// held before it. OKX can reset sequence IDs to a lower value while retaining
-// continuity through prevSeqId; see
+// continued by the update, nor can a REST snapshot, a missing book, an invalid
+// one or one left behind its equivalent: a spot or margin book first takes its
+// equivalent's instead, as takeEquivalentOrderbooks does, before the books the
+// update does not reach are invalidated, as missOrderBooks does, so a book can
+// take the state an equivalent the update does not reach held before it. An
+// asset still with no book is skipped, the update returning that it awaits a
+// snapshot, unless no asset has a book, when the first missing book is returned.
+// OKX can reset sequence IDs to a lower value while retaining continuity through
+// prevSeqId; see
 // https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel
 func (e *Exchange) wsProcessUpdateOrderBook(ctx context.Context, channel string, push *orderBookPush, pair currency.Pair, assets []asset.Item) (dispatchErr, err error) {
 	dispatchErr = e.takeEquivalentOrderbooks(ctx, channel, pair, assets)
-	e.missOrderBooks(pair, channel, assets, push, false)
+	e.missOrderBooks(pair, assets, push, false)
 	// A push without instType can map one instrument to several assets, such
 	// as spot and margin, so every book is checked before any is changed.
 	lastUpdateIDs := make([]int64, 0, len(assets))
 	loaded := make([]asset.Item, 0, len(assets))
 	id := pair.String()
 	var invalid, missing error
-	var missed bool
 	for _, a := range assets {
 		lastUpdateID, err := e.Websocket.Orderbook.LastUpdateID(pair, a)
 		switch {
@@ -1404,18 +1320,12 @@ func (e *Exchange) wsProcessUpdateOrderBook(ctx context.Context, channel string,
 			if invalid == nil {
 				invalid = fmt.Errorf("%v %v: %w", pair, a, err)
 			}
-			missed = missed || e.orderBookStates.missed(id, channel, a)
 		}
 	}
 	switch {
+	case invalid != nil && len(loaded) == 0:
+		return dispatchErr, fmt.Errorf("%w %w", errOrderbookSnapshotPending, invalid)
 	case invalid != nil:
-		// An invalid book awaits the snapshot recovering it unless another book of the push is loaded, as that snapshot
-		// can load while the invalid book's asset is disabled, or it awaits no snapshot of the channel, having missed a
-		// push or snapshot while its asset was disabled or held another channel's; a recovery in flight is then
-		// repeated rather than missed
-		if len(loaded) == 0 && !missed {
-			invalid = fmt.Errorf("%w %w", errOrderbookSnapshotPending, invalid)
-		}
 		return dispatchErr, e.invalidateOrderbooks(pair, assets, invalid)
 	case len(loaded) == 0:
 		return dispatchErr, missing
@@ -1462,12 +1372,14 @@ func (e *Exchange) wsProcessUpdateOrderBook(ctx context.Context, channel string,
 	return dispatchErr, nil
 }
 
-// takeEquivalentOrderbooks loads each invalid spot or margin book an update on
-// a channel reaches with its equivalent's book, which OKX pushes the same
-// updates to, when that book holds the state the channel's pushes left no
-// earlier than the invalid book's, so the update continues both rather than
-// recovering a book its equivalent holds, as one which missed a push while its
-// asset was disabled. It returns the errors relaying the books loaded.
+// takeEquivalentOrderbooks loads each spot or margin book a push on a channel
+// reaches with its equivalent's book, which OKX pushes the same updates to, when
+// that book holds the state the channel's pushes left no earlier than the latest
+// push to the book's own, unless the own book is valid, with an update ID, which a
+// REST snapshot lacks, and holds the same push. An update can then continue the
+// book rather than recover it, as when its asset was disabled for the snapshot or a
+// push, a REST snapshot replaced it, or a connection delivers an earlier snapshot
+// to it. It returns the errors relaying the books loaded.
 func (e *Exchange) takeEquivalentOrderbooks(ctx context.Context, channel string, pair currency.Pair, assets []asset.Item) error {
 	id := pair.String()
 	var dispatchErr error
@@ -1484,7 +1396,8 @@ func (e *Exchange) takeEquivalentOrderbooks(ctx context.Context, channel string,
 		if !e.orderBookStates.pushedFrom(id, equivalent, a, channel) {
 			continue
 		}
-		if _, err := e.Websocket.Orderbook.LastUpdateID(pair, a); !errors.Is(err, orderbook.ErrOrderbookInvalid) {
+		// A REST snapshot is stored without an update ID, so no update continues it
+		if lastUpdateID, err := e.Websocket.Orderbook.LastUpdateID(pair, a); err == nil && lastUpdateID != 0 && e.orderBookStates.inStep(id, a, equivalent) {
 			continue
 		}
 		book, err := e.Websocket.Orderbook.GetOrderbook(pair, equivalent)
@@ -1500,19 +1413,20 @@ func (e *Exchange) takeEquivalentOrderbooks(ctx context.Context, channel string,
 	return dispatchErr
 }
 
-// missOrderBooks invalidates a pair's books loaded from a channel which a push
-// on the channel does not reach, as their asset is disabled, so a book missing
-// the channel's pushes is not continued from a state the venue left once its
-// asset returns: it takes its equivalent's book, when its subscription is
-// refreshed or the next push finding it finds that book loaded from the
-// channel, or is recovered by that push, as no recovery reached it. A
-// keep-alive changes no book, so a book it does not reach misses nothing, nor
-// does a book holding a state pushed after the push.
-func (e *Exchange) missOrderBooks(pair currency.Pair, channel string, assets []asset.Item, push *orderBookPush, snapshot bool) {
+// missOrderBooks invalidates a pair's books which a push of the channel keeping
+// them does not reach, as their asset is disabled, whichever channel each was
+// loaded from, so a book missing the pushes is not read, or continued, at a state
+// the venue left once its asset returns: it takes its equivalent's book, when its
+// subscription is refreshed or the next push finding it finds that book loaded
+// from the channel, or is recovered by that push. A keep-alive changes no book,
+// so a book it does not reach misses nothing, nor does a book holding a state
+// pushed after the push. One no push is recorded for, as after the pair's last
+// subscription ended, is left as it is.
+func (e *Exchange) missOrderBooks(pair currency.Pair, assets []asset.Item, push *orderBookPush, snapshot bool) {
 	if !snapshot && push.keepAlive() {
 		return
 	}
-	for _, a := range e.orderBookStates.miss(pair.String(), channel, assets, push.updated) {
+	for _, a := range e.orderBookStates.miss(pair.String(), assets, push.updated) {
 		// Invalidating fails only for a book the store does not hold, which needs none
 		_ = e.Websocket.Orderbook.InvalidateOrderbook(pair, a)
 	}
@@ -1545,17 +1459,13 @@ func (e *Exchange) invalidateOrderbooks(pair currency.Pair, assets []asset.Item,
 // takes the equivalent's record, so the updates the equivalent takes continue
 // it. The subscription's argument names its order book channel and instrument.
 // An equivalent book which cannot be read, as one awaiting a snapshot, is not
-// copied. An own book the store does not hold is recovered by the next push of
-// the deepest channel subscribed for the instrument finding it unless either
-// book awaits a recovery of that channel, as the channel can leave before its
-// first snapshot. A deeper channel still being subscribed is left out, as its
-// snapshot loads the book unless OKX refuses it.
+// copied.
 func (e *Exchange) refreshEquivalentOrderbookSnapshot(ctx context.Context, sub *subscription.Subscription) error {
 	inverse, ok := inverseSpotMarginSubscription(sub)
 	if !ok {
 		return nil
 	}
-	channel, pair, ok := instrumentOrderBookSubscription(sub)
+	_, pair, ok := instrumentOrderBookSubscription(sub)
 	if !ok {
 		return nil
 	}
@@ -1567,12 +1477,6 @@ func (e *Exchange) refreshEquivalentOrderbookSnapshot(ctx context.Context, sub *
 	from := inverse.Asset
 	switch {
 	case err != nil:
-		if errors.Is(ownErr, orderbook.ErrDepthNotFound) {
-			keeping := e.keepingOrderBook(channel, orderBookDepthChannels, "instId", pair, false)
-			if !e.orderBookStates.awaitsRecovery(id, keeping, sub.Asset) && !e.orderBookStates.awaitsRecovery(id, keeping, inverse.Asset) {
-				e.orderBookStates.deferRecovery(id, orderBookArgument(keeping, pair))
-			}
-		}
 		if ownErr != nil || !e.orderBookStates.unrelayed(id, sub.Asset) {
 			return nil
 		}

@@ -515,10 +515,14 @@ func (e *Exchange) GetMaxGridQuantity(ctx context.Context, arg *MaxGridQuantityR
 	params.Set("instId", arg.InstrumentID)
 	params.Set("runType", arg.RunType)
 	params.Set("algoOrdType", arg.AlgoOrderType)
-	params.Set("maxPx", strconv.FormatFloat(arg.MaxPrice, 'f', -1, 64))
-	params.Set("minPx", strconv.FormatFloat(arg.MinPrice, 'f', -1, 64))
-	if arg.Leverage > 0 {
-		params.Set("lever", strconv.FormatFloat(arg.Leverage, 'f', -1, 64))
+	if err := setDecimalParam(params, "maxPx", arg.MaxPrice); err != nil {
+		return nil, err
+	}
+	if err := setDecimalParam(params, "minPx", arg.MinPrice); err != nil {
+		return nil, err
+	}
+	if err := setDecimalParam(params, "lever", arg.Leverage); err != nil {
+		return nil, err
 	}
 	var resp *MaxGridQuantityResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getMaxGridQuantityEPL, http.MethodGet, common.EncodeURLValues("tradingBot/grid/grid-quantity", params), nil, &resp, request.UnauthenticatedRequest)

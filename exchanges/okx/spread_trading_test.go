@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -622,6 +623,7 @@ func TestGetCompletedSpreadOrdersLast21Days(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetCompletedSpreadOrdersRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &GetCompletedSpreadOrdersRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -678,6 +680,7 @@ func TestGetCompletedSpreadOrdersLast3Months(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetCompletedSpreadOrdersArchiveRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &GetCompletedSpreadOrdersArchiveRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -747,7 +750,7 @@ func TestSpreadOrderHistoryParams(t *testing.T) {
 		{name: "end ID", endID: "2510789768709121", exp: url.Values{"endId": {"2510789768709121"}}},
 		{name: "begin time", beginTime: begin, exp: url.Values{"begin": {"1795228800000"}}},
 		{name: "end time", endTime: end, exp: url.Values{"end": {"1795232100000"}}},
-		{name: "equal begin and end", beginTime: begin, endTime: begin, exp: url.Values{"begin": {"1795228800000"}, "end": {"1795228800000"}}},
+		{name: "equal begin and end", beginTime: begin, endTime: begin, err: common.ErrStartEqualsEnd},
 		{name: "limit", limit: 100, exp: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter", spreadID: spreadPair.String(), orderType: orderLimit, state: "canceled", beginID: "2510789768709120", endID: "2510789768709121", beginTime: begin, endTime: end, limit: 100,
@@ -775,6 +778,7 @@ func TestGetSpreadTradesOfLast7Days(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "begin after end", arg: &GetSpreadTradesRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795200000000)}, err: common.ErrStartAfterEnd},
+		{name: "begin equal to end", arg: &GetSpreadTradesRequest{BeginTime: time.UnixMilli(1795300000000), EndTime: time.UnixMilli(1795300000000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -932,8 +936,8 @@ func TestGetPublicSpreadOrderBooks(t *testing.T) {
 	require.NoError(t, err, "GetPublicSpreadOrderBooks must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []SpreadOrderBookResponse{{
-			Bids:      [][]types.Number{{-63.9, 0.2297, 1}},
-			Asks:      [][]types.Number{{-8.7, 2.7457, 1}},
+			Bids:      orderbook.LevelsArrayPriceAmountOrderCount{{Price: -63.9, Amount: 0.2297, OrderCount: 1}},
+			Asks:      orderbook.LevelsArrayPriceAmountOrderCount{{Price: -8.7, Amount: 2.7457, OrderCount: 1}},
 			Timestamp: types.Time(time.UnixMilli(1795406564451)),
 		}}
 		assert.Equal(t, exp, result, "GetPublicSpreadOrderBooks should decode every field")
@@ -1129,7 +1133,7 @@ func TestOverlaySpreadBook(t *testing.T) {
 		return tk
 	}
 	newer, older := types.Time(time.UnixMilli(1795231900000)), types.Time(time.UnixMilli(1795231700000))
-	asks, bids := [][]types.Number{{-41.6, 2.5, 1}, {-41.5, 1, 1}}, [][]types.Number{{-42.4, 1.25, 1}, {-42.5, 3, 2}}
+	asks, bids := orderbook.LevelsArrayPriceAmountOrderCount{{Price: -41.6, Amount: 2.5, OrderCount: 1}, {Price: -41.5, Amount: 1, OrderCount: 1}}, orderbook.LevelsArrayPriceAmountOrderCount{{Price: -42.4, Amount: 1.25, OrderCount: 1}, {Price: -42.5, Amount: 3, OrderCount: 2}}
 	for _, tc := range []struct {
 		name string
 		book *SpreadOrderBookResponse
@@ -1155,12 +1159,12 @@ func TestSpreadBookTop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
-		levels      [][]types.Number
+		levels      orderbook.LevelsArrayPriceAmountOrderCount
 		price, size types.Number
 	}{
 		{name: "no levels"},
-		{name: "level without a size", levels: [][]types.Number{{-8.7}}},
-		{name: "best level", levels: [][]types.Number{{-8.7, 2.7457, 1}, {-8.5, 1, 1}}, price: -8.7, size: 2.7457},
+		{name: "level without a size", levels: orderbook.LevelsArrayPriceAmountOrderCount{{Price: -8.7}}, price: -8.7},
+		{name: "best level", levels: orderbook.LevelsArrayPriceAmountOrderCount{{Price: -8.7, Amount: 2.7457, OrderCount: 1}, {Price: -8.5, Amount: 1, OrderCount: 1}}, price: -8.7, size: 2.7457},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1227,6 +1231,7 @@ func TestGetSpreadCandlesticks(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no spread ID", arg: &GetSpreadCandlesticksRequest{Interval: kline.FiveMin, Limit: 10}, err: errMissingInstrumentID},
 		{name: "window start after its end", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: time.UnixMilli(1795232100000), After: time.UnixMilli(1795228800000)}, err: common.ErrStartAfterEnd},
+		{name: "window start equal to its end", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: time.UnixMilli(1795232100000), After: time.UnixMilli(1795232100000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1263,6 +1268,7 @@ func TestGetSpreadCandlesticksHistory(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no spread ID", arg: &GetSpreadCandlesticksRequest{Interval: kline.FiveMin, Limit: 10}, err: errMissingInstrumentID},
 		{name: "window start after its end", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: time.UnixMilli(1795232100000), After: time.UnixMilli(1795228800000)}, err: common.ErrStartAfterEnd},
+		{name: "window start equal to its end", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: time.UnixMilli(1795232100000), After: time.UnixMilli(1795232100000)}, err: common.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1313,11 +1319,7 @@ func TestSpreadCandlestickParams(t *testing.T) {
 		{name: "unsupported bar", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 		{name: "before bound", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: older}, exp: with("before", "1795228800000")},
 		{name: "after bound", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), After: newer}, exp: with("after", "1795232100000")},
-		{
-			name: "equal bounds",
-			arg:  &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: older, After: older},
-			exp:  url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}, "before": {"1795228800000"}, "after": {"1795228800000"}},
-		},
+		{name: "equal bounds", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Before: older, After: older}, err: common.ErrStartEqualsEnd},
 		{name: "limit", arg: &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Limit: 10}, exp: with("limit", "10")},
 		{
 			name: "every parameter",

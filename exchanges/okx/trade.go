@@ -292,24 +292,21 @@ func (e *Exchange) GetOrderList(ctx context.Context, arg *OrderListRequest) ([]O
 // Get7DayOrderHistory retrieves the orders completed in the last 7 days; incomplete orders cancelled without fills are
 // kept for 2 hours only
 func (e *Exchange) Get7DayOrderHistory(ctx context.Context, arg *OrderHistoryRequest) ([]OrderDetailResponse, error) {
-	return e.getOrderHistory(ctx, arg, "trade/orders-history", getOrderHistory7DaysEPL)
+	return e.getOrderHistoryFrom(ctx, arg, "trade/orders-history", getOrderHistory7DaysEPL)
 }
 
 // Get3MonthOrderHistory retrieves the orders completed in the last 3 months, leaving out orders cancelled without fills
 func (e *Exchange) Get3MonthOrderHistory(ctx context.Context, arg *OrderHistoryRequest) ([]OrderDetailResponse, error) {
-	return e.getOrderHistory(ctx, arg, "trade/orders-history-archive", getOrderHistory3MonthsEPL)
+	return e.getOrderHistoryFrom(ctx, arg, "trade/orders-history-archive", getOrderHistory3MonthsEPL)
 }
 
-// getOrderHistory retrieves completed orders from the given history listing
-func (e *Exchange) getOrderHistory(ctx context.Context, arg *OrderHistoryRequest, route string, rateLimit request.EndpointLimit) ([]OrderDetailResponse, error) {
+// getOrderHistoryFrom retrieves completed orders from the given history listing
+func (e *Exchange) getOrderHistoryFrom(ctx context.Context, arg *OrderHistoryRequest, route string, rateLimit request.EndpointLimit) ([]OrderDetailResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w, empty instrument type", errInvalidInstrumentType)
-	}
-	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
-		return nil, fmt.Errorf("%w: begin %s, end %s", common.ErrStartAfterEnd, arg.Begin, arg.End)
 	}
 	params := url.Values{}
 	params.Set("instType", strings.ToUpper(arg.InstrumentType))
@@ -334,11 +331,8 @@ func (e *Exchange) getOrderHistory(ctx context.Context, arg *OrderHistoryRequest
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if !arg.Begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.Begin.UnixMilli(), 10))
-	}
-	if !arg.End.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.End.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -368,9 +362,6 @@ func (e *Exchange) GetTransactionDetailsLast3Months(ctx context.Context, arg *Tr
 
 // getTransactionDetails retrieves filled transactions from the given fills listing
 func (e *Exchange) getTransactionDetails(ctx context.Context, arg *TransactionDetailRequest, route string, rateLimit request.EndpointLimit) ([]TransactionDetailResponse, error) {
-	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
-		return nil, fmt.Errorf("%w: begin %s, end %s", common.ErrStartAfterEnd, arg.Begin, arg.End)
-	}
 	params := url.Values{}
 	if arg.InstrumentType != "" {
 		params.Set("instType", strings.ToUpper(arg.InstrumentType))
@@ -393,11 +384,8 @@ func (e *Exchange) getTransactionDetails(ctx context.Context, arg *TransactionDe
 	if arg.Before != "" {
 		params.Set("before", arg.Before)
 	}
-	if !arg.Begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(arg.Begin.UnixMilli(), 10))
-	}
-	if !arg.End.IsZero() {
-		params.Set("end", strconv.FormatInt(arg.End.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "begin", arg.Begin, "end", arg.End); err != nil {
+		return nil, err
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -457,17 +445,12 @@ func (e *Exchange) GetEasyConvertHistory(ctx context.Context, arg *EasyConvertHi
 }
 
 // timePageParams returns the query of a listing paged by Unix millisecond before and after cursors; records newer than
-// before and older than after are returned, so before must not be later than after
-func timePageParams(before, after time.Time, limit uint64) (url.Values, error) {
-	if !before.IsZero() && !after.IsZero() && before.After(after) {
-		return nil, fmt.Errorf("%w: before %s is after %s", common.ErrStartAfterEnd, before, after)
-	}
+// before and older than after are returned, so before must not be later than after, nor equal to it unless the listing
+// includes the records at its cursors and accepts common.ErrStartEqualsEnd
+func timePageParams(before, after time.Time, limit uint64, accepted ...error) (url.Values, error) {
 	params := url.Values{}
-	if !after.IsZero() {
-		params.Set("after", strconv.FormatInt(after.UnixMilli(), 10))
-	}
-	if !before.IsZero() {
-		params.Set("before", strconv.FormatInt(before.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "before", before, "after", after, accepted...); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
@@ -558,7 +541,7 @@ func (e *Exchange) GetOneClickRepayHistoryV2(ctx context.Context, arg *OneClickR
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params, err := timePageParams(arg.Before, arg.After, arg.Limit)
+	params, err := timePageParams(arg.Before, arg.After, arg.Limit, common.ErrStartEqualsEnd)
 	if err != nil {
 		return nil, err
 	}

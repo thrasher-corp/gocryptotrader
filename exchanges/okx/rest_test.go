@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,22 +197,38 @@ func TestSendHTTPRequest(t *testing.T) {
 	})
 }
 
-func TestResponseError(t *testing.T) {
+func TestResponseErrorError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		err     *ResponseError
-		text    string
-		wrapped error
+		name string
+		err  *ResponseError
+		exp  string
 	}{
-		{"message", &ResponseError{Code: 51603, Message: "Order does not exist"}, "error code: `51603`; message: \"Order does not exist\"", ErrorCodes["51603"]},
-		{"documented code without a message", &ResponseError{Code: 51603}, "order does not exist", ErrorCodes["51603"]},
-		{"undocumented code without a message", &ResponseError{Code: 999999}, "error code: `999999`", nil},
+		{"message", &ResponseError{Code: 51603, Message: "Order does not exist"}, "error code: `51603`; message: \"Order does not exist\""},
+		{"documented code without a message", &ResponseError{Code: 51603}, "order does not exist"},
+		{"undocumented code without a message", &ResponseError{Code: 999999}, "error code: `999999`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.text, tc.err.Error(), "Error should report the code and message")
-			assert.Equal(t, tc.wrapped, tc.err.Unwrap(), "Unwrap should return the code's documented error")
+			assert.Equal(t, tc.exp, tc.err.Error(), "Error should report the code and message")
+		})
+	}
+}
+
+func TestResponseErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  *ResponseError
+		exp  error
+	}{
+		{"message", &ResponseError{Code: 51603, Message: "Order does not exist"}, ErrorCodes["51603"]},
+		{"documented code without a message", &ResponseError{Code: 51603}, ErrorCodes["51603"]},
+		{"undocumented code", &ResponseError{Code: 999999}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, tc.err.Unwrap(), tc.exp, "Unwrap should return the code's documented error")
 		})
 	}
 }
@@ -387,6 +405,60 @@ func TestIsList(t *testing.T) {
 	}
 }
 
+func TestSetTimeWindowParams(t *testing.T) {
+	t.Parallel()
+	start, end, ahead := time.UnixMilli(1795392000000), time.UnixMilli(1795402800000), time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		accepted   []error
+		exp        url.Values
+		err        error
+		errText    string
+	}{
+		{name: "no bounds"},
+		{name: "start", start: start, exp: url.Values{"before": {"1795392000000"}}},
+		{name: "end", end: end, exp: url.Values{"after": {"1795402800000"}}},
+		{name: "both bounds", start: start, end: end, exp: url.Values{"before": {"1795392000000"}, "after": {"1795402800000"}}},
+		{name: "a start within a millisecond", start: start.Add(-time.Nanosecond), end: end, exp: url.Values{"before": {"1795391999999"}, "after": {"1795402800000"}}},
+		{name: "a start at the Unix epoch alone", start: time.Unix(0, 0), exp: url.Values{"before": {"0"}}},
+		{name: "an end at the Unix epoch alone", end: time.Unix(0, 0), exp: url.Values{"after": {"0"}}},
+		{name: "a start at the Unix epoch beside an end", start: time.Unix(0, 0), end: end, err: common.ErrDateUnset, errText: "before 1970-01-01T00:00:00Z, after 2026-11-23T03:00:00Z"},
+		{name: "an end at the Unix epoch beside a start", start: start, end: time.Unix(0, 0), err: common.ErrDateUnset, errText: "before 2026-11-23T00:00:00Z, after 1970-01-01T00:00:00Z"},
+		{name: "start after end", start: end, end: start, err: common.ErrStartAfterEnd, errText: "before 2026-11-23T03:00:00Z, after 2026-11-23T00:00:00Z"},
+		{name: "start a nanosecond after end", start: start.Add(time.Nanosecond), end: start, err: common.ErrStartAfterEnd, errText: "before 2026-11-23T00:00:00.000000001Z, after 2026-11-23T00:00:00Z"},
+		{name: "start equal to end", start: start, end: start, err: common.ErrStartEqualsEnd, errText: "before 2026-11-23T00:00:00Z, after 2026-11-23T00:00:00Z"},
+		{name: "start equal to end, accepted", start: start, end: start, accepted: []error{common.ErrStartEqualsEnd}, exp: url.Values{"before": {"1795392000000"}, "after": {"1795392000000"}}},
+		{
+			name: "start in the future", start: ahead, end: ahead.Add(time.Hour), err: common.ErrStartAfterTimeNow,
+			errText: "before " + ahead.UTC().Format(time.RFC3339Nano) + ", after " + ahead.Add(time.Hour).UTC().Format(time.RFC3339Nano),
+		},
+		{
+			name: "start in the future, accepted", start: ahead, end: ahead.Add(time.Hour), accepted: []error{common.ErrStartAfterTimeNow},
+			exp: url.Values{"before": {strconv.FormatInt(ahead.UnixMilli(), 10)}, "after": {strconv.FormatInt(ahead.Add(time.Hour).UnixMilli(), 10)}},
+		},
+		{name: "start after end beside another accepted error", start: end, end: start, accepted: []error{common.ErrStartEqualsEnd}, err: common.ErrStartAfterEnd, errText: "before 2026-11-23T03:00:00Z, after 2026-11-23T00:00:00Z"},
+		{name: "start before 1970", start: time.UnixMilli(-1).UTC(), end: end, err: common.ErrTimeBeforeUnixEpoch, errText: "before: time before the Unix epoch: 1969-12-31 23:59:59.999 +0000 UTC"},
+		{name: "end before 1970", end: time.UnixMilli(-1).UTC(), err: common.ErrTimeBeforeUnixEpoch, errText: "after: time before the Unix epoch: 1969-12-31 23:59:59.999 +0000 UTC"},
+		{name: "end past the last millisecond", start: start, end: time.UnixMilli(math.MaxInt64).Add(time.Millisecond).UTC(), err: common.ErrTimeTooLate, errText: "after: time later than a request param can hold: 292278994-08-17 07:12:55.808 +0000 UTC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{"instId": {"BTC-USDT"}}
+			err := setTimeWindowParams(params, "before", tc.start, "after", tc.end, tc.accepted...)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "setTimeWindowParams must refuse the window")
+				assert.ErrorContains(t, err, tc.errText, "setTimeWindowParams should name the bounds it refuses")
+				return
+			}
+			require.NoError(t, err, "setTimeWindowParams must not error")
+			exp := url.Values{"instId": {"BTC-USDT"}}
+			maps.Copy(exp, tc.exp)
+			assert.Equal(t, exp, params, "setTimeWindowParams should add each set bound in milliseconds and keep the other parameters")
+		})
+	}
+}
+
 func TestFormatDecimal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -415,6 +487,39 @@ func TestFormatDecimal(t *testing.T) {
 			}
 			require.NoError(t, err, "formatDecimal must not error")
 			assert.Equal(t, tc.exp, got, "formatDecimal should return the number as a plain decimal")
+		})
+	}
+}
+
+func TestSetDecimalParam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number float64
+		exp    url.Values
+		err    string
+	}{
+		{name: "zero"},
+		{name: "negative zero", number: math.Copysign(0, -1)},
+		{name: "a positive number", number: 70000.5, exp: url.Values{"px": {"70000.5"}}},
+		{name: "a negative number", number: -1, exp: url.Values{"px": {"-1"}}},
+		{name: "a number below 1e-6", number: 0.000000000217, exp: url.Values{"px": {"0.000000000217"}}},
+		{name: "NaN", number: math.NaN(), err: "request number is not finite: px is NaN"},
+		{name: "positive infinity", number: math.Inf(1), err: "request number is not finite: px is +Inf"},
+		{name: "negative infinity", number: math.Inf(-1), err: "request number is not finite: px is -Inf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, exp := url.Values{"instId": {"BTC-USDT"}}, url.Values{"instId": {"BTC-USDT"}}
+			err := setDecimalParam(params, "px", tc.number)
+			if tc.err != "" {
+				require.ErrorIs(t, err, errNonFiniteNumber, "setDecimalParam must refuse a non-finite number")
+				assert.EqualError(t, err, tc.err, "setDecimalParam should name the parameter and the number it refuses")
+			} else {
+				require.NoError(t, err, "setDecimalParam must not error")
+				maps.Copy(exp, tc.exp)
+			}
+			assert.Equal(t, exp, params, "setDecimalParam should add a set number and keep the other parameters")
 		})
 	}
 }
@@ -719,7 +824,7 @@ var tradingBotAlgoIDData = []map[string]string{{"algoId": "1"}}
 func newMockWebsocketExchange(t *testing.T, rest http.HandlerFunc, wsReply func(op string, args json.RawMessage) (code string, data any)) *Exchange {
 	t.Helper()
 	limitedRest := limitMockRequests(t, rest)
-	e := testexch.MockWebsocketInstance[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	patient := testexch.MockWebsocketInstance[patientExchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "websocket" {
 			limitedRest.ServeHTTP(w, r)
 			return
@@ -763,6 +868,7 @@ func newMockWebsocketExchange(t *testing.T, rest http.HandlerFunc, wsReply func(
 			return c.WriteMessage(gws.TextMessage, reply)
 		})
 	}))
+	e := &patient.Exchange
 	mockURL, err := e.API.Endpoints.GetURL(exchange.RestSpot)
 	require.NoError(t, err, "GetURL must not error for RestSpot")
 	for k := range e.API.Endpoints.GetURLMap() {

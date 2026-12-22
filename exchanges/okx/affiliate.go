@@ -67,9 +67,6 @@ func (e *Exchange) GetInviteeList(ctx context.Context, req *InviteeListRequest) 
 	if req.JoinTimeBegin.IsZero() != req.JoinTimeEnd.IsZero() {
 		return nil, fmt.Errorf("%w: join time begin and end must be sent together", common.ErrDateUnset)
 	}
-	if req.JoinTimeBegin.After(req.JoinTimeEnd) {
-		return nil, fmt.Errorf("%w: join time", common.ErrStartAfterEnd)
-	}
 	params := url.Values{}
 	if err := setAffiliatePeriod(params, req.PeriodType, req.Begin, req.End); err != nil {
 		return nil, err
@@ -98,9 +95,8 @@ func (e *Exchange) GetInviteeList(ctx context.Context, req *InviteeListRequest) 
 	if len(req.UIDs) != 0 {
 		params.Set("uid", strings.Join(req.UIDs, ","))
 	}
-	if !req.JoinTimeBegin.IsZero() {
-		params.Set("joinTimeBegin", strconv.FormatInt(req.JoinTimeBegin.UnixMilli(), 10))
-		params.Set("joinTimeEnd", strconv.FormatInt(req.JoinTimeEnd.UnixMilli(), 10))
+	if err := setTimeWindowParams(params, "joinTimeBegin", req.JoinTimeBegin, "joinTimeEnd", req.JoinTimeEnd, common.ErrStartEqualsEnd); err != nil {
+		return nil, err
 	}
 	envelope := new(RESTResponse)
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getInviteeListEPL, http.MethodGet, common.EncodeURLValues("affiliate/invitee/list", params), nil, envelope, request.AuthenticatedRequest); err != nil {
@@ -224,17 +220,8 @@ func setAffiliatePeriod(params url.Values, periodType string, begin, end time.Ti
 	if !begin.IsZero() && periodType != "" && periodType != affiliatePeriodTypeCustom {
 		return fmt.Errorf("%w, not period type %q", errAffiliatePeriodConflict, periodType)
 	}
-	if begin.After(end) {
-		return common.ErrStartAfterEnd
-	}
 	if periodType != "" {
 		params.Set("periodType", periodType)
 	}
-	if !begin.IsZero() {
-		params.Set("begin", strconv.FormatInt(begin.UnixMilli(), 10))
-	}
-	if !end.IsZero() {
-		params.Set("end", strconv.FormatInt(end.UnixMilli(), 10))
-	}
-	return nil
+	return setTimeWindowParams(params, "begin", begin, "end", end, common.ErrStartEqualsEnd)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1113,6 +1114,58 @@ func TestApplyTrackedSubscriptions(t *testing.T) {
 		assert.Equal(t, subscription.SubscribedState, sub.State())
 	})
 
+	t.Run("RecordsAcceptedSubscriptionBesideDuplicate", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		accepted, duplicate := &subscription.Subscription{Channel: "tracked"}, &subscription.Subscription{Channel: "tracked"}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{accepted, duplicate})
+		require.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions must report the duplicate")
+		for name, store := range map[string]*subscription.Store{"websocket": ws.subscriptions, "connection": conn.subscriptions} {
+			held := store.List()
+			require.Lenf(t, held, 1, "the %s store must hold one subscription", name)
+			assert.Samef(t, accepted, held[0], "the %s store should hold the subscription accepted", name)
+		}
+	})
+
+	t.Run("RecordsNewSubscriptionBesideOneAnotherConnectionHolds", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		held, added := &subscription.Subscription{Channel: "held"}, &subscription.Subscription{Channel: "added"}
+		owner, conn := &fakeConnection{subscriptions: subscription.NewStore()}, &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(owner, ws)
+		m.trackConnection(conn, ws)
+		require.NoError(t, m.applyTrackedSubscriptions(owner, subscription.List{held}), "applyTrackedSubscriptions must not error")
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{held, added})
+		require.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions must report the subscription held")
+		assert.ElementsMatch(t, subscription.List{held, added}, ws.subscriptions.List(), "the websocket store should hold both subscriptions")
+		assert.Equal(t, subscription.List{held}, owner.subscriptions.List(), "the first connection should keep its subscription")
+		assert.Equal(t, subscription.List{added}, conn.subscriptions.List(), "the second connection should hold the new subscription alone")
+	})
+
+	t.Run("ErrorsOnNilSubscription", func(t *testing.T) {
+		t.Parallel()
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		assert.ErrorIs(t, NewManager().applyTrackedSubscriptions(conn, subscription.List{nil}), common.ErrNilPointer, "applyTrackedSubscriptions should refuse a nil subscription")
+	})
+
+	t.Run("ReportsDuplicateWhenConnectionStoreIsNil", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		conn := &fakeConnection{}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{{Channel: "tracked"}, {Channel: "tracked"}})
+		require.ErrorIs(t, err, common.ErrNilPointer, "applyTrackedSubscriptions must report the missing connection store")
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions should report the duplicate too")
+	})
+
 	t.Run("ErrorsWhenConnectionStoreIsNil", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -1627,6 +1680,121 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		assert.Same(t, conn1, trackedOnConn, "logical sub should be tracked on the connection owning the inverse, not conn0 which has spare capacity")
 		assert.Equal(t, 1, conn0.subscriptions.Len(), "conn0 should not gain the logical sub")
 		assert.Equal(t, 2, conn1.subscriptions.Len(), "conn1 should own both subB and logical")
+	})
+
+	t.Run("a connection tracks the leftovers its new subscriptions serve", func(t *testing.T) {
+		t.Parallel()
+		errTrack := errors.New("track failed")
+		for _, tc := range []struct {
+			name string
+			// alone leaves over only the subscription the first connection serves
+			alone bool
+			// beside has the first connection take another subscription beside the one serving the leftover
+			beside   bool
+			trackErr error
+		}{
+			{name: "tracked"},
+			{name: "tracked once the connection takes several", beside: true},
+			{name: "the only one tracked", alone: true},
+			{name: "tracking fails", trackErr: errTrack},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.MaxSubscriptionsPerConnection = 2
+				subA, subB := &subscription.Subscription{Channel: "A"}, &subscription.Subscription{Channel: "B"}
+				first, equivalent, other := &subscription.Subscription{Channel: "C"}, &subscription.Subscription{Channel: "C's equivalent"}, &subscription.Subscription{Channel: "D"}
+				taken := subscription.List{first}
+				if tc.beside {
+					m.MaxSubscriptionsPerConnection = 3
+					taken = append(taken, &subscription.Subscription{Channel: "E"})
+				}
+				conn0 := &fakeConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, conn0.subscriptions.Add(subA), "Add must not error")
+				conn1 := &fakeConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, conn1.subscriptions.Add(subB), "Add must not error")
+				type request struct {
+					conn Connection
+					subs subscription.List
+				}
+				var requests []request
+				ws := &websocket{
+					setup: &ConnectionSetup{
+						Subscriber: func(_ context.Context, c Connection, s subscription.List) error {
+							requests = append(requests, request{c, s})
+							return m.AddSuccessfulSubscriptions(c, s...)
+						},
+						Connector: func(context.Context, Connection) error { return errors.New("should not create a new connection") },
+						TrackOnExistingConnection: func(_ context.Context, conn Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+							for _, s := range subs {
+								if s == equivalent && conn.Subscriptions().Get(first) != nil {
+									tracked = append(tracked, s)
+									continue
+								}
+								remaining = append(remaining, s)
+							}
+							if len(tracked) != 0 && tc.trackErr != nil {
+								return nil, nil, tc.trackErr
+							}
+							return remaining, tracked, nil
+						},
+					},
+					subscriptions: subscription.NewStore(),
+					connections:   []Connection{conn0, conn1},
+				}
+				require.NoError(t, ws.subscriptions.Add(subA), "Add must not error")
+				require.NoError(t, ws.subscriptions.Add(subB), "Add must not error")
+				m.connections[conn0] = ws
+				m.connections[conn1] = ws
+
+				incoming := slices.Concat(subscription.List{subA, subB}, taken, subscription.List{equivalent})
+				if !tc.alone {
+					incoming = append(incoming, other)
+				}
+				err := m.scaleConnectionsToSubscriptions(t.Context(), ws, incoming)
+				require.ErrorIs(t, err, tc.trackErr, "scaleConnectionsToSubscriptions must return the hook's error")
+				if tc.trackErr != nil {
+					assert.Equal(t, []request{{conn0, taken}}, requests, "no leftover should be subscribed once the hook fails")
+					return
+				}
+				exp := []request{{conn0, taken}}
+				if !tc.alone {
+					exp = append(exp, request{conn1, subscription.List{other}})
+				}
+				assert.Equal(t, exp, requests, "a leftover the first connection's new subscription serves should not be subscribed on the next")
+				assert.Same(t, equivalent, conn0.subscriptions.Get(equivalent), "the first connection should track the leftover its new subscription serves")
+				assert.Same(t, equivalent, ws.subscriptions.Get(equivalent), "the websocket should track the leftover")
+				assert.Nil(t, conn1.subscriptions.Get(equivalent), "the next connection should not track it")
+			})
+		}
+	})
+
+	t.Run("a connection which takes no new subscription is not asked about the leftovers again", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.MaxSubscriptionsPerConnection = 1
+		subA, subB := &subscription.Subscription{Channel: "A"}, &subscription.Subscription{Channel: "B"}
+		full, next := &fakeConnection{subscriptions: subscription.NewStore()}, &fakeConnection{subscriptions: subscription.NewStore()}
+		var asked []Connection
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				Subscriber: func(_ context.Context, c Connection, s subscription.List) error {
+					return m.AddSuccessfulSubscriptions(c, s...)
+				},
+				TrackOnExistingConnection: func(_ context.Context, conn Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+					asked = append(asked, conn)
+					return subs, nil, nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{full, next},
+		}
+		m.connections[full], m.connections[next] = ws, ws
+		require.NoError(t, m.applyTrackedSubscriptions(full, subscription.List{subA}), "applyTrackedSubscriptions must not error")
+
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subA, subB}), "scaleConnectionsToSubscriptions must not error")
+		assert.Same(t, subB, next.subscriptions.Get(subB), "the next connection should take the new subscription")
+		assert.Equal(t, []Connection{full, next}, asked, "each connection should be asked about the new subscription once")
 	})
 
 	t.Run("Cleanup Removes Empty Connections", func(t *testing.T) {

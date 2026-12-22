@@ -37,6 +37,13 @@ func TestGetAffiliatePerformanceSummary(t *testing.T) {
 	_, err = e.GetAffiliatePerformanceSummary(t.Context(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodEnd, End: affiliatePeriodBegin})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 
+	t.Run("a period that begins as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/affiliate/performance/summary", url.Values{"periodType": {"custom"}, "begin": {"1777593599999"}, "end": {"1777593599999"}}, []map[string]string{{"uTime": "1777541513000"}})
+		_, err := ex.GetAffiliatePerformanceSummary(t.Context(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodEnd, End: affiliatePeriodEnd})
+		require.NoError(t, err, "GetAffiliatePerformanceSummary must send OKX's inclusive bounds though they are equal")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliatePerformanceSummary(contextGenerate(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodBegin, End: affiliatePeriodEnd})
 	require.NoError(t, err, "GetAffiliatePerformanceSummary must not error")
@@ -114,6 +121,20 @@ func TestGetInviteeList(t *testing.T) {
 		t.Parallel()
 		_, err := newUndecodableAffiliateListExchange(t).GetInviteeList(t.Context(), &InviteeListRequest{})
 		assert.ErrorContains(t, err, "error decoding invitee list", "GetInviteeList should report a list it cannot decode")
+	})
+
+	t.Run("join times that begin as they end are sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/affiliate/invitee/list", url.Values{"joinTimeBegin": {"1777500000000"}, "joinTimeEnd": {"1777500000000"}}, []map[string]string{{"uid": "1234"}})
+		_, err := ex.GetInviteeList(t.Context(), &InviteeListRequest{JoinTimeBegin: time.UnixMilli(1777500000000), JoinTimeEnd: time.UnixMilli(1777500000000)})
+		require.NoError(t, err, "GetInviteeList must send OKX's inclusive bounds though they are equal")
+	})
+
+	t.Run("join times still to come are refused", func(t *testing.T) {
+		t.Parallel()
+		ahead := time.Now().Add(time.Hour)
+		_, err := e.GetInviteeList(t.Context(), &InviteeListRequest{JoinTimeBegin: ahead, JoinTimeEnd: ahead.Add(time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetInviteeList must refuse join times still to come")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -336,6 +357,7 @@ func TestSetAffiliatePeriod(t *testing.T) {
 		{name: "end alone beside another named period", periodType: "last_30d", end: affiliatePeriodEnd, err: common.ErrDateUnset},
 		{name: "custom period without begin or end", periodType: affiliatePeriodTypeCustom, err: common.ErrDateUnset},
 		{name: "begin after end without a period type", begin: affiliatePeriodEnd, end: affiliatePeriodBegin, err: common.ErrStartAfterEnd},
+		{name: "a period still to come", periodType: affiliatePeriodTypeCustom, begin: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
 		{
 			name:       "begin equal to end",
 			periodType: affiliatePeriodTypeCustom,

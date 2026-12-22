@@ -938,6 +938,27 @@ func TestGetLeadTraderRanks(t *testing.T) {
 	_, err := e.GetLeadTraderRanks(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer)
 
+	for name, arg := range map[string]*LeadTraderRanksRequest{
+		"minAssets": {MinAssets: math.NaN()},
+		"maxAssets": {MaxAssets: math.Inf(1)},
+		"minAum":    {MinAssetsUnderManagement: math.Inf(-1)},
+		"maxAum":    {MaxAssetsUnderManagement: math.NaN()},
+	} {
+		t.Run("non-finite "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetLeadTraderRanks(t.Context(), arg)
+			require.ErrorIs(t, err, errNonFiniteNumber, "GetLeadTraderRanks must refuse a non-finite number")
+			assert.ErrorContains(t, err, name+" is ", "GetLeadTraderRanks should name the parameter it refuses")
+		})
+	}
+
+	t.Run("negative limits are sent for OKX to refuse", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/copytrading/public-lead-traders", url.Values{"minAssets": {"-1"}, "maxAssets": {"-2"}, "minAum": {"-3"}, "maxAum": {"-4"}}, []map[string]string{{"dataVer": "1"}})
+		_, err := ex.GetLeadTraderRanks(t.Context(), &LeadTraderRanksRequest{MinAssets: -1, MaxAssets: -2, MinAssetsUnderManagement: -3, MaxAssetsUnderManagement: -4})
+		require.NoError(t, err, "GetLeadTraderRanks must not error")
+	})
+
 	result, err := e.GetLeadTraderRanks(contextGenerate(), &LeadTraderRanksRequest{
 		InstrumentType:           instTypeSwap,
 		SortType:                 "aum",

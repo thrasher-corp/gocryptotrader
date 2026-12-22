@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with Okx
@@ -294,7 +297,45 @@ func formatDecimal(field string, number float64) (string, error) {
 	if math.IsNaN(number) || math.IsInf(number, 0) {
 		return "", fmt.Errorf("%w: %s is %v", errNonFiniteNumber, field, number)
 	}
-	return strconv.FormatFloat(number, 'f', -1, 64), nil
+	return types.Number(number).String(), nil
+}
+
+// setDecimalParam sets a request number in the plain decimal form OKX reads, leaving out a zero as unset
+func setDecimalParam(params url.Values, name string, number float64) error {
+	if number == 0 {
+		return nil
+	}
+	value, err := formatDecimal(name, number)
+	if err != nil {
+		return err
+	}
+	params.Set(name, value)
+	return nil
+}
+
+// setTimeWindowParams sets the start and end of a request's time window in the milliseconds OKX takes, under the names
+// its endpoint gives them, leaving out an unset one. A listing paged by before and after returns the records newer than
+// before and earlier than after, while the fiat order histories name their start after and their end before. A window of
+// both bounds which common.StartEndTimeCheckSkipZero refuses is refused, unless with an error the endpoint accepts, as
+// one listing future records does a future start and one including both bounds equal ones.
+func setTimeWindowParams(params url.Values, startName string, start time.Time, endName string, end time.Time, accepted ...error) error {
+	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil && !slices.ContainsFunc(accepted, func(target error) bool { return errors.Is(err, target) }) {
+		return fmt.Errorf("%w: %s %s, %s %s", err, startName, start.UTC().Format(time.RFC3339Nano), endName, end.UTC().Format(time.RFC3339Nano))
+	}
+	for _, bound := range []struct {
+		name string
+		time time.Time
+	}{{startName, start}, {endName, end}} {
+		if bound.time.IsZero() {
+			continue
+		}
+		milliseconds, err := common.UnixMilliParam(bound.time)
+		if err != nil {
+			return fmt.Errorf("%s: %w", bound.name, err)
+		}
+		params.Set(bound.name, strconv.FormatUint(milliseconds, 10))
+	}
+	return nil
 }
 
 func getStatusError(statusCode uint64, statusMessage string) error {

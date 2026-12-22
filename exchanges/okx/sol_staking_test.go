@@ -73,6 +73,11 @@ func TestGetSOLStakingPurchaseRedeemHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSOLStakingPurchaseRedeemHistory must reject a nil request")
 	_, err = e.GetSOLStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413170000), Before: time.UnixMilli(1683413172000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSOLStakingPurchaseRedeemHistory must reject a window that starts after it ends")
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetSOLStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413172000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetSOLStakingPurchaseRedeemHistory must reject a window that starts as it ends")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingPurchaseRedeemHistory(contextGenerate(), &StakingPurchaseRedeemHistoryRequest{Type: "redeem", Status: "success", After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413170000), Limit: 10})

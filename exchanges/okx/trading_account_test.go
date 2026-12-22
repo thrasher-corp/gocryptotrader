@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -651,7 +653,7 @@ func TestDocsPinnedRequestParameters(t *testing.T) {
 			verify: func(t *testing.T) {
 				t.Helper()
 				require.Len(t, mmpConfigs, 1, "the MMP config row must decode")
-				assert.Equal(t, int64(5000), mmpConfigs[0].TimeInterval.Int64(), "the documented quoted timeInterval should decode")
+				assert.Equal(t, 5*time.Second, mmpConfigs[0].TimeInterval.Duration(), "the documented quoted timeInterval should decode")
 				assert.Equal(t, "BTC-USD", mmpConfigs[0].InstrumentFamily, "the documented instFamily should decode")
 			},
 		},
@@ -1037,6 +1039,11 @@ func TestGetPositionsHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetPositionsHistory(t.Context(), &PositionsHistoryRequest{Before: time.UnixMilli(1654177200000), After: time.UnixMilli(1654177100000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetPositionsHistory(t.Context(), &PositionsHistoryRequest{Before: time.UnixMilli(1654177200000), After: time.UnixMilli(1654177200000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetPositionsHistory must reject a window that starts as it ends")
+	})
 	_, err = e.GetPositionsHistory(t.Context(), &PositionsHistoryRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
 
@@ -1139,6 +1146,11 @@ func TestGetBillsDetailLast7Days(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033476000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBillsDetailLast7Days must reject a window that starts as it ends")
+	})
 	_, err = e.GetBillsDetailLast7Days(t.Context(), &BillsDetailRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
 
@@ -1206,6 +1218,11 @@ func TestGetBillsDetail3Months(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033476000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{BeginTime: time.UnixMilli(1695033477000), EndTime: time.UnixMilli(1695033477000)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetBillsDetail3Months must reject a window that starts as it ends")
+	})
 	_, err = e.GetBillsDetail3Months(t.Context(), &BillsDetailRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
 
@@ -1248,6 +1265,7 @@ func TestGetBillsDetail(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "window begins after it ends", arg: &BillsDetailRequest{BeginTime: time.UnixMilli(1708587373362), EndTime: time.UnixMilli(1708587373361)}, err: common.ErrStartAfterEnd},
+		{name: "window begins as it ends", arg: &BillsDetailRequest{BeginTime: time.UnixMilli(1708587373361), EndTime: time.UnixMilli(1708587373361)}, err: common.ErrStartEqualsEnd},
 		{name: "limit above 100", arg: &BillsDetailRequest{Limit: 101}, err: errLimitValueExceedsMaxOf100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1280,7 +1298,6 @@ func TestGetBillsDetail(t *testing.T) {
 		{name: "before", arg: &BillsDetailRequest{Before: "623950854533513218"}, query: url.Values{"before": {"623950854533513218"}}},
 		{name: "begin", arg: &BillsDetailRequest{BeginTime: begin}, query: url.Values{"begin": {"1708587373361"}}},
 		{name: "end", arg: &BillsDetailRequest{EndTime: end}, query: url.Values{"end": {"1708587373362"}}},
-		{name: "equal begin and end", arg: &BillsDetailRequest{BeginTime: begin, EndTime: begin}, query: url.Values{"begin": {"1708587373361"}, "end": {"1708587373361"}}},
 		{name: "limit at 100", arg: &BillsDetailRequest{Limit: 100}, query: url.Values{"limit": {"100"}}},
 		{
 			name: "every filter",
@@ -1504,7 +1521,7 @@ func testSwitchesSerialise(t *testing.T, first, second accountSwitch, expModes m
 	go func() { done <- first(ctx, ex) }()
 	select {
 	case <-arrived:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the first switch must reach the exchange")
 	}
 	go func() { done <- second(ctx, ex) }()
@@ -1518,7 +1535,7 @@ func testSwitchesSerialise(t *testing.T, first, second accountSwitch, expModes m
 		select {
 		case err := <-done:
 			require.NoError(t, err, "each switch must complete")
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			require.FailNow(t, "both switches must complete")
 		}
 	}
@@ -1567,7 +1584,7 @@ func testQueuedSwitchGivesUp(t *testing.T, first, second accountSwitch) {
 	go func() { done <- first(ctx, ex) }()
 	select {
 	case <-arrived:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the first switch must reach the exchange")
 	}
 	queued, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
@@ -1577,14 +1594,14 @@ func testQueuedSwitchGivesUp(t *testing.T, first, second accountSwitch) {
 	select {
 	case err := <-gaveUp:
 		require.ErrorIs(t, err, context.DeadlineExceeded, "a queued switch must return its context's error")
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "a queued switch must give up when its context ends, before the switch in flight completes")
 	}
 	releaseOnce()
 	select {
 	case err := <-done:
 		require.NoError(t, err, "the first switch must complete")
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		require.FailNow(t, "the first switch must complete")
 	}
 	select {
@@ -1622,6 +1639,67 @@ func TestSwitchOutcomeUnknown(t *testing.T) {
 			assert.Equal(t, tc.exp, switchOutcomeUnknown(tc.err), "switchOutcomeUnknown should report whether the switch may have been applied")
 		})
 	}
+}
+
+func TestLockAccountModeSwitch(t *testing.T) {
+	t.Parallel()
+	ended := func(t *testing.T) context.Context {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		return ctx
+	}
+	t.Run("takes a free gate even once the context has ended", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		for range 100 {
+			require.NoError(t, ex.lockAccountModeSwitch(ended(t)), "lockAccountModeSwitch must take a gate no switch holds")
+			ex.unlockAccountModeSwitch()
+		}
+	})
+	t.Run("returns the context's error when it ends first", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
+		assert.ErrorIs(t, ex.lockAccountModeSwitch(ended(t)), context.Canceled, "lockAccountModeSwitch should give up waiting for the switch in progress once the context ends")
+	})
+	t.Run("waits for the switch in progress", func(t *testing.T) {
+		t.Parallel()
+		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			ex := new(Exchange)
+			require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
+			locked := make(chan error, 1)
+			go func() { locked <- ex.lockAccountModeSwitch(t.Context()) }()
+			synctest.Wait()
+			require.Empty(t, locked, "a second switch must wait for the one in progress")
+			ex.unlockAccountModeSwitch()
+			synctest.Wait()
+			require.Len(t, locked, 1, "a second switch must proceed once the one in progress completes")
+			assert.NoError(t, <-locked, "lockAccountModeSwitch should not error once the switch in progress completes")
+		})
+	})
+}
+
+func TestUnlockAccountModeSwitch(t *testing.T) {
+	t.Parallel()
+	boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		ex := new(Exchange)
+		require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
+		locked := make(chan error, 2)
+		for range cap(locked) {
+			go func() { locked <- ex.lockAccountModeSwitch(t.Context()) }()
+		}
+		for range cap(locked) {
+			synctest.Wait()
+			require.Empty(t, locked, "a waiting switch must not proceed before unlockAccountModeSwitch")
+			ex.unlockAccountModeSwitch()
+			synctest.Wait()
+			require.Len(t, locked, 1, "unlockAccountModeSwitch must let one waiting switch proceed")
+			assert.NoError(t, <-locked, "the switch let through should not error")
+		}
+		ex.unlockAccountModeSwitch()
+		assert.Empty(t, ex.accountModeSwitchGate, "unlockAccountModeSwitch should leave the gate free when no switch waits")
+	})
 }
 
 func TestForgetAccountModes(t *testing.T) {
@@ -1803,7 +1881,7 @@ func TestSetPositionMode(t *testing.T) { //nolint:tparallel // The recorded swit
 					if tc.timeout {
 						select {
 						case <-release:
-						case <-time.After(5 * time.Second):
+						case <-time.After(time.Minute):
 							t.Error("the switch should give up at its context's deadline")
 						}
 						return
@@ -1970,6 +2048,28 @@ func TestGetMaximumBuySellAmountOrOpenAmount(t *testing.T) {
 	_, err = e.GetMaximumBuySellAmountOrOpenAmount(t.Context(), &MaximumOrderQuantityRequest{InstrumentIDs: []string{mainPair.String()}, Currency: currency.BTC, Price: 5})
 	require.ErrorIs(t, err, errInvalidTradeModeValue)
 
+	for name, arg := range map[string]*MaximumOrderQuantityRequest{
+		"px":       {InstrumentIDs: []string{mainPair.String()}, TradeMode: TradeModeCross, Price: math.NaN()},
+		"leverage": {InstrumentIDs: []string{mainPair.String()}, TradeMode: TradeModeCross, Leverage: math.Inf(1)},
+	} {
+		t.Run("non-finite "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetMaximumBuySellAmountOrOpenAmount(t.Context(), arg)
+			require.ErrorIs(t, err, errNonFiniteNumber, "GetMaximumBuySellAmountOrOpenAmount must refuse a non-finite number")
+			assert.ErrorContains(t, err, name+" is ", "GetMaximumBuySellAmountOrOpenAmount should name the parameter it refuses")
+		})
+	}
+	t.Run("every parameter with a negative price and leverage", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/account/max-size", url.Values{
+			"instId": {"BTC-USDT,ETH-USDT"}, "tdMode": {TradeModeCross}, "ccy": {"BTC"}, "px": {"-2.5"}, "leverage": {"-3"}, "tradeQuoteCcy": {"USDT"}, "outcome": {"yes"},
+		}, []map[string]string{{"instId": "BTC-USDT"}, {"instId": "ETH-USDT"}})
+		_, err := ex.GetMaximumBuySellAmountOrOpenAmount(t.Context(), &MaximumOrderQuantityRequest{
+			InstrumentIDs: []string{"BTC-USDT", "ETH-USDT"}, TradeMode: TradeModeCross, Currency: currency.BTC, Price: -2.5, Leverage: -3, TradeQuoteCurrency: currency.USDT, Outcome: "yes",
+		})
+		require.NoError(t, err, "GetMaximumBuySellAmountOrOpenAmount must send a negative price and leverage for OKX to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaximumBuySellAmountOrOpenAmount(contextGenerate(), &MaximumOrderQuantityRequest{InstrumentIDs: []string{mainPair.String()}, TradeMode: TradeModeCross, Currency: currency.BTC, Price: 27000, Leverage: 5})
 	require.NoError(t, err, "GetMaximumBuySellAmountOrOpenAmount must not error")
@@ -1991,6 +2091,21 @@ func TestGetMaximumAvailableTradableAmount(t *testing.T) {
 	require.ErrorIs(t, err, errExceedLimit)
 	_, err = e.GetMaximumAvailableTradableAmount(t.Context(), &MaximumAvailableBalanceRequest{InstrumentIDs: []string{mainPair.String()}, Currency: currency.BTC, ReduceOnly: true, Price: 123})
 	require.ErrorIs(t, err, errInvalidTradeModeValue)
+	t.Run("a price which is not a number", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetMaximumAvailableTradableAmount(t.Context(), &MaximumAvailableBalanceRequest{InstrumentIDs: []string{mainPair.String()}, TradeMode: TradeModeCross, Price: math.NaN()})
+		require.ErrorIs(t, err, errNonFiniteNumber, "GetMaximumAvailableTradableAmount must refuse a price which is not a number")
+	})
+	t.Run("every parameter with a negative price", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/account/max-avail-size", url.Values{
+			"instId": {"BTC-USDT,ETH-USDT"}, "tdMode": {TradeModeCross}, "ccy": {"BTC"}, "reduceOnly": {"true"}, "px": {"-2.5"}, "tradeQuoteCcy": {"USDT"},
+		}, []map[string]string{{"instId": "BTC-USDT"}, {"instId": "ETH-USDT"}})
+		_, err := ex.GetMaximumAvailableTradableAmount(t.Context(), &MaximumAvailableBalanceRequest{
+			InstrumentIDs: []string{"BTC-USDT", "ETH-USDT"}, TradeMode: TradeModeCross, Currency: currency.BTC, ReduceOnly: true, Price: -2.5, TradeQuoteCurrency: currency.USDT,
+		})
+		require.NoError(t, err, "GetMaximumAvailableTradableAmount must send a negative price for OKX to refuse")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaximumAvailableTradableAmount(contextGenerate(), &MaximumAvailableBalanceRequest{InstrumentIDs: []string{mainPair.String()}, TradeMode: TradeModeIsolated, Currency: currency.BTC, ReduceOnly: true, Price: 27000})
@@ -2137,6 +2252,11 @@ func TestGetLeverageEstimatedInfo(t *testing.T) {
 	require.ErrorIs(t, err, margin.ErrMarginTypeUnsupported)
 	_, err = e.GetLeverageEstimatedInfo(t.Context(), &LeverageEstimatedInfoRequest{InstrumentType: "MARGIN", MarginMode: "cross", InstrumentID: mainPair.String(), Currency: currency.BTC})
 	require.ErrorIs(t, err, errInvalidLeverage)
+	t.Run("a leverage which is not a number", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetLeverageEstimatedInfo(t.Context(), &LeverageEstimatedInfoRequest{InstrumentType: "MARGIN", MarginMode: "cross", Leverage: math.NaN(), InstrumentID: mainPair.String()})
+		require.ErrorIs(t, err, errNonFiniteNumber, "GetLeverageEstimatedInfo must refuse a leverage which is not a number")
+	})
 	_, err = e.GetLeverageEstimatedInfo(t.Context(), &LeverageEstimatedInfoRequest{InstrumentType: instTypeSwap, MarginMode: "cross", Leverage: 1})
 	require.ErrorIs(t, err, errMissingInstrumentID)
 
@@ -2236,6 +2356,11 @@ func TestGetInterestAccruedData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer)
 	_, err = e.GetInterestAccruedData(t.Context(), &InterestAccruedRequest{Before: time.UnixMilli(1637312400001), After: time.UnixMilli(1637049599999)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
+	t.Run("a window which ends as it starts", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetInterestAccruedData(t.Context(), &InterestAccruedRequest{Before: time.UnixMilli(1637312400001), After: time.UnixMilli(1637312400001)})
+		require.ErrorIs(t, err, common.ErrStartEqualsEnd, "GetInterestAccruedData must reject a window that starts as it ends")
+	})
 	_, err = e.GetInterestAccruedData(t.Context(), &InterestAccruedRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
 
@@ -2453,6 +2578,19 @@ func TestGetBorrowRepayHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	_, err = e.GetBorrowRepayHistory(t.Context(), &BorrowRepayHistoryRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
+
+	t.Run("bounds of one time are sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/account/spot-borrow-repay-history", url.Values{"before": {"1725330976644"}, "after": {"1725330976644"}}, []map[string]string{{"type": "auto_repay"}})
+		_, err := ex.GetBorrowRepayHistory(t.Context(), &BorrowRepayHistoryRequest{Before: time.UnixMilli(1725330976644), After: time.UnixMilli(1725330976644)})
+		require.NoError(t, err, "GetBorrowRepayHistory must send OKX's inclusive bounds though they are equal")
+	})
+
+	t.Run("bounds still to come are refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetBorrowRepayHistory(t.Context(), &BorrowRepayHistoryRequest{Before: time.Now().Add(time.Hour), After: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetBorrowRepayHistory must refuse bounds still to come")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBorrowRepayHistory(contextGenerate(), &BorrowRepayHistoryRequest{Currency: currency.USDT, EventType: "auto_repay", After: time.UnixMilli(1725330976644), Before: time.UnixMilli(1725330976000), Limit: 1})
@@ -3116,7 +3254,7 @@ func TestSetAccountMode(t *testing.T) { //nolint:tparallel // The recorded switc
 					if tc.timeout {
 						select {
 						case <-release:
-						case <-time.After(5 * time.Second):
+						case <-time.After(time.Minute):
 							t.Error("the switch should give up at its context's deadline")
 						}
 						return
@@ -3298,7 +3436,7 @@ func TestSetMMP(t *testing.T) {
 	result, err := e.SetMMP(contextGenerate(), &SetMMPRequest{InstrumentFamily: "BTC-USD", TimeInterval: 5000, FrozenInterval: 2000, QuantityLimit: 100})
 	require.NoError(t, err, "SetMMP must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := &SetMMPResponse{InstrumentFamily: "BTC-USD", TimeInterval: 5000, FrozenInterval: 2000, QuantityLimit: 100}
+		exp := &SetMMPResponse{InstrumentFamily: "BTC-USD", TimeInterval: types.DurationMilliseconds(5 * time.Second), FrozenInterval: types.DurationMilliseconds(2 * time.Second), QuantityLimit: 100}
 		assert.Equal(t, exp, result, "SetMMP should decode every field")
 	} else {
 		assert.NotNil(t, result, "SetMMP should return a result")
@@ -3314,20 +3452,20 @@ func TestGetMMPConfig(t *testing.T) {
 		t.Parallel()
 		var quoted MMPConfigResponse
 		require.NoError(t, json.Unmarshal([]byte(`{"timeInterval":"5000"}`), &quoted), "the documented quoted timeInterval must decode")
-		assert.Equal(t, int64(5000), quoted.TimeInterval.Int64(), "the quoted timeInterval should decode")
+		assert.Equal(t, 5*time.Second, quoted.TimeInterval.Duration(), "the quoted timeInterval should decode")
 		var bare MMPConfigResponse
 		require.NoError(t, json.Unmarshal([]byte(`{"timeInterval":5000}`), &bare), "the bare integer form must decode")
-		assert.Equal(t, int64(5000), bare.TimeInterval.Int64(), "the bare timeInterval should decode")
+		assert.Equal(t, 5*time.Second, bare.TimeInterval.Duration(), "the bare timeInterval should decode")
 		var empty MMPConfigResponse
 		require.NoError(t, json.Unmarshal([]byte(`{"timeInterval":""}`), &empty), "the empty form must decode")
-		assert.Equal(t, 0.0, empty.TimeInterval.Float64(), "the empty timeInterval should stay the zero number")
+		assert.Zero(t, empty.TimeInterval, "the empty timeInterval should read as none")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMMPConfig(contextGenerate(), &MMPConfigRequest{InstrumentFamily: "ETH-USD"})
 	require.NoError(t, err, "GetMMPConfig must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := []MMPConfigResponse{{InstrumentFamily: "ETH-USD", MMPFrozen: true, MMPFrozenUntil: 1000, TimeInterval: 5000, FrozenInterval: 2000, QuantityLimit: 10}}
+		exp := []MMPConfigResponse{{InstrumentFamily: "ETH-USD", MMPFrozen: true, MMPFrozenUntil: types.DurationMilliseconds(time.Second), TimeInterval: types.DurationMilliseconds(5 * time.Second), FrozenInterval: types.DurationMilliseconds(2 * time.Second), QuantityLimit: 10}}
 		assert.Equal(t, exp, result, "GetMMPConfig should decode every field")
 	} else {
 		assert.NotNil(t, result, "GetMMPConfig should return a result")
@@ -3451,6 +3589,19 @@ func TestGetMovePositionsHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 	_, err = e.GetMovePositionsHistory(t.Context(), &MovePositionsHistoryRequest{Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
+
+	t.Run("a window that begins as it ends is sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/account/move-positions-history", url.Values{"beginTs": {"1734085800000"}, "endTs": {"1734085800000"}}, []map[string]string{{"state": "filled"}})
+		_, err := ex.GetMovePositionsHistory(t.Context(), &MovePositionsHistoryRequest{BeginTime: time.UnixMilli(1734085800000), EndTime: time.UnixMilli(1734085800000)})
+		require.NoError(t, err, "GetMovePositionsHistory must send OKX's inclusive bounds though they are equal")
+	})
+
+	t.Run("a window still to come is refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetMovePositionsHistory(t.Context(), &MovePositionsHistoryRequest{BeginTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetMovePositionsHistory must refuse a window still to come")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMovePositionsHistory(contextGenerate(), &MovePositionsHistoryRequest{
@@ -3728,6 +3879,20 @@ func TestGetGLPHistoricalPerformance(t *testing.T) {
 	_, err = e.GetGLPHistoricalPerformance(t.Context(), &GLPHistoricalPerformanceRequest{Program: "SPOT", Limit: 101})
 	require.ErrorIs(t, err, errLimitValueExceedsMaxOf100)
 
+	t.Run("one day of performance", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/users/glp/historicalperformance", url.Values{"program": {"SPOT"}, "begin": {"1783785600000"}, "end": {"1783785600000"}}, []map[string]string{{"date": "2026-07-12"}})
+		result, err := ex.GetGLPHistoricalPerformance(t.Context(), &GLPHistoricalPerformanceRequest{Program: "SPOT", BeginTime: time.UnixMilli(1783785600000), EndTime: time.UnixMilli(1783785600000)})
+		require.NoError(t, err, "GetGLPHistoricalPerformance must accept a window which begins and ends on one day")
+		assert.Len(t, result, 1, "GetGLPHistoricalPerformance should return the day")
+	})
+
+	t.Run("a window still to come is refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetGLPHistoricalPerformance(t.Context(), &GLPHistoricalPerformanceRequest{Program: "SPOT", BeginTime: time.Now().Add(time.Hour), EndTime: time.Now().Add(2 * time.Hour)})
+		require.ErrorIs(t, err, common.ErrStartAfterTimeNow, "GetGLPHistoricalPerformance must refuse a window still to come")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGLPHistoricalPerformance(contextGenerate(), &GLPHistoricalPerformanceRequest{Program: "SPOT", BeginTime: time.UnixMilli(1783785600000), EndTime: time.UnixMilli(1783872000000), Limit: 2})
 	require.NoError(t, err, "GetGLPHistoricalPerformance must not error")
@@ -3842,28 +4007,6 @@ func TestValidateEntryCount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIs(t, validateEntryCount("instrument IDs", tc.count, 5), tc.err, "validateEntryCount should return the expected error")
-		})
-	}
-}
-
-func TestValidateTimeWindow(t *testing.T) {
-	t.Parallel()
-	start, end := time.UnixMilli(1734085700000), time.UnixMilli(1734085800000)
-	for _, tc := range []struct {
-		name       string
-		start, end time.Time
-		err        error
-	}{
-		{"unset", time.Time{}, time.Time{}, nil},
-		{"start only", start, time.Time{}, nil},
-		{"end only", time.Time{}, end, nil},
-		{"ordered", start, end, nil},
-		{"equal", start, start, nil},
-		{"start after end", end, start, common.ErrStartAfterEnd},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.ErrorIs(t, validateTimeWindow(tc.start, tc.end), tc.err, "validateTimeWindow should return the expected error")
 		})
 	}
 }

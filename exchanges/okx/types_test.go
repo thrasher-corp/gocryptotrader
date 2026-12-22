@@ -368,6 +368,22 @@ func TestAlgoOrderActionResponseUnmarshalJSON(t *testing.T) {
 	})
 }
 
+func TestAlgoOrderActionResponseError(t *testing.T) {
+	t.Parallel()
+	t.Run("a row stating success", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, (&AlgoOrderActionResponse{AlgoID: "1001"}).Error(), "Error should report nothing")
+	})
+	t.Run("a failed row", func(t *testing.T) {
+		t.Parallel()
+		assert.EqualError(t, (&AlgoOrderActionResponse{StatusCode: 51000, StatusMessage: "Parameter error"}).Error(), "status code: `51000` status message: \"Parameter error\"", "Error should report the row's status")
+	})
+	t.Run("a row stating no status", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorIs(t, (&AlgoOrderActionResponse{AlgoID: "1001", statusCodeMissing: true}).Error(), errMissingStatusCode, "Error should report the missing status")
+	})
+}
+
 func TestSpreadOrderResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -405,6 +421,38 @@ func TestSpreadOrderResponseError(t *testing.T) {
 	assert.NoError(t, (&SpreadOrderResponse{OrderID: "1001"}).Error(), "Error should report nothing for a row stating success")
 	assert.EqualError(t, (&SpreadOrderResponse{StatusCode: 51008, StatusMessage: "insufficient balance"}).Error(), "status code: `51008` status message: \"insufficient balance\"", "Error should report a failed row's status")
 	assert.ErrorIs(t, (&SpreadOrderResponse{OrderID: "1001", statusCodeMissing: true}).Error(), errMissingStatusCode, "Error should report a row stating no status")
+}
+
+func TestSpreadCandlestickResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  SpreadCandlestickResponse
+	}{
+		{
+			name: "completed",
+			data: `["1795230300000","-30.2","-30.1","-31.2","-30.7","0.0165","1"]`,
+			exp:  SpreadCandlestickResponse{Timestamp: types.Time(time.UnixMilli(1795230300000)), Open: -30.2, High: -30.1, Low: -31.2, Close: -30.7, Volume: 0.0165, Confirm: true},
+		},
+		{
+			name: "uncompleted",
+			data: `["1797894000000","-24.3","-24.3","-24.3","-24.3","0","0"]`,
+			exp:  SpreadCandlestickResponse{Timestamp: types.Time(time.UnixMilli(1797894000000)), Open: -24.3, High: -24.3, Low: -24.3, Close: -24.3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got SpreadCandlestickResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &got), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, got, "Unmarshal should decode every field")
+		})
+	}
+	t.Run("non-finite price", func(t *testing.T) {
+		t.Parallel()
+		err := json.Unmarshal([]byte(`["1795230300000","NaN","-30.1","-31.2","-30.7","0.0165","1"]`), new(SpreadCandlestickResponse))
+		assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Unmarshal should refuse a candlestick with a non-finite price")
+	})
 }
 
 func TestDecodeStatusCode(t *testing.T) {

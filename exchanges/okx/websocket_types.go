@@ -604,49 +604,49 @@ type WebsocketAdvanceAlgoOrdersPush struct {
 
 // WebsocketAdvanceAlgoOrder holds an iceberg, TWAP or trailing stop order an algo-advance channel push carries
 type WebsocketAdvanceAlgoOrder struct {
-	InstrumentType         string        `json:"instType"`
-	InstrumentID           currency.Pair `json:"instId"`
-	Currency               currency.Code `json:"ccy"`
-	OrderID                string        `json:"ordId"`
-	AlgoID                 string        `json:"algoId"`
-	ClientOrderID          string        `json:"clOrdId"`
-	Size                   types.Number  `json:"sz"`
-	OrderType              string        `json:"ordType"`
-	Side                   order.Side    `json:"side"`
-	PositionSide           string        `json:"posSide"`
-	TradeMode              string        `json:"tdMode"`
-	SizeType               string        `json:"tgtCcy"`
-	Leverage               types.Number  `json:"lever"`
-	State                  string        `json:"state"`
-	TakeProfitTriggerPrice types.Number  `json:"tpTriggerPx"`
-	TakeProfitOrderPrice   types.Number  `json:"tpOrdPx"`
-	StopLossTriggerPrice   types.Number  `json:"slTriggerPx"`
-	StopLossOrderPrice     types.Number  `json:"slOrdPx"`
-	TriggerPrice           types.Number  `json:"triggerPx"`
-	OrderPrice             types.Number  `json:"ordPx"`
-	ActualSize             types.Number  `json:"actualSz"`
-	ActualPrice            types.Number  `json:"actualPx"`
-	NotionalUSD            types.Number  `json:"notionalUsd"`
-	Tag                    string        `json:"tag"`
-	ActualSide             string        `json:"actualSide"`
-	TriggerTime            types.Time    `json:"triggerTime"`
-	CreationTime           types.Time    `json:"cTime"`
-	PriceVariation         types.Number  `json:"pxVar"`
-	PriceSpread            types.Number  `json:"pxSpread"`
-	SizeLimit              types.Number  `json:"szLimit"`
-	PriceLimit             types.Number  `json:"pxLimit"`
-	TimeInterval           string        `json:"timeInterval"`
-	Count                  types.Number  `json:"count"`
-	CallbackRatio          types.Number  `json:"callbackRatio"`
-	CallbackSpread         types.Number  `json:"callbackSpread"`
-	ActivationPrice        types.Number  `json:"activePx"`
-	MoveTriggerPrice       types.Number  `json:"moveTriggerPx"`
-	FailCode               string        `json:"failCode"`
-	AlgoClientOrderID      string        `json:"algoClOrdId"`
-	ReduceOnly             string        `json:"reduceOnly"` // "true", "false" or "": no bool decoding accepts all three
-	PushTime               types.Time    `json:"pTime"`
-	IsTradeBorrowMode      bool          `json:"isTradeBorrowMode"`
-	TradeQuoteCurrency     currency.Code `json:"tradeQuoteCcy"`
+	InstrumentType         string                `json:"instType"`
+	InstrumentID           currency.Pair         `json:"instId"`
+	Currency               currency.Code         `json:"ccy"`
+	OrderID                string                `json:"ordId"`
+	AlgoID                 string                `json:"algoId"`
+	ClientOrderID          string                `json:"clOrdId"`
+	Size                   types.Number          `json:"sz"`
+	OrderType              string                `json:"ordType"`
+	Side                   order.Side            `json:"side"`
+	PositionSide           string                `json:"posSide"`
+	TradeMode              string                `json:"tdMode"`
+	SizeType               string                `json:"tgtCcy"`
+	Leverage               types.Number          `json:"lever"`
+	State                  string                `json:"state"`
+	TakeProfitTriggerPrice types.Number          `json:"tpTriggerPx"`
+	TakeProfitOrderPrice   types.Number          `json:"tpOrdPx"`
+	StopLossTriggerPrice   types.Number          `json:"slTriggerPx"`
+	StopLossOrderPrice     types.Number          `json:"slOrdPx"`
+	TriggerPrice           types.Number          `json:"triggerPx"`
+	OrderPrice             types.Number          `json:"ordPx"`
+	ActualSize             types.Number          `json:"actualSz"`
+	ActualPrice            types.Number          `json:"actualPx"`
+	NotionalUSD            types.Number          `json:"notionalUsd"`
+	Tag                    string                `json:"tag"`
+	ActualSide             string                `json:"actualSide"`
+	TriggerTime            types.Time            `json:"triggerTime"`
+	CreationTime           types.Time            `json:"cTime"`
+	PriceVariation         types.Number          `json:"pxVar"`
+	PriceSpread            types.Number          `json:"pxSpread"`
+	SizeLimit              types.Number          `json:"szLimit"`
+	PriceLimit             types.Number          `json:"pxLimit"`
+	TimeInterval           types.DurationSeconds `json:"timeInterval"`
+	Count                  types.Number          `json:"count"`
+	CallbackRatio          types.Number          `json:"callbackRatio"`
+	CallbackSpread         types.Number          `json:"callbackSpread"`
+	ActivationPrice        types.Number          `json:"activePx"`
+	MoveTriggerPrice       types.Number          `json:"moveTriggerPx"`
+	FailCode               string                `json:"failCode"`
+	AlgoClientOrderID      string                `json:"algoClOrdId"`
+	ReduceOnly             string                `json:"reduceOnly"` // "true", "false" or "": no bool decoding accepts all three
+	PushTime               types.Time            `json:"pTime"`
+	IsTradeBorrowMode      bool                  `json:"isTradeBorrowMode"`
+	TradeQuoteCurrency     currency.Code         `json:"tradeQuoteCcy"`
 }
 
 // WebsocketSpotGridAlgoOrdersPush holds a grid-orders-spot channel push
@@ -710,17 +710,17 @@ type WebsocketGridRebateTransfer struct {
 
 // WebsocketGridTriggerParameters holds the trigger parameters of a grid algo order
 type WebsocketGridTriggerParameters struct {
-	TriggerAction    string       `json:"triggerAction"`
-	TriggerStrategy  string       `json:"triggerStrategy"`
-	DelaySeconds     uint64       `json:"delaySeconds,string"`
-	TriggerTime      types.Time   `json:"triggerTime"`
-	TriggerType      string       `json:"triggerType"`
-	Timeframe        string       `json:"timeframe"`
-	Threshold        types.Number `json:"thold"`
-	TriggerCondition string       `json:"triggerCond"`
-	TimePeriod       types.Number `json:"timePeriod"`
-	TriggerPrice     types.Number `json:"triggerPx"`
-	StopType         string       `json:"stopType"`
+	TriggerAction    string                `json:"triggerAction"`
+	TriggerStrategy  string                `json:"triggerStrategy"`
+	Delay            types.DurationSeconds `json:"delaySeconds"`
+	TriggerTime      types.Time            `json:"triggerTime"`
+	TriggerType      string                `json:"triggerType"`
+	Timeframe        string                `json:"timeframe"`
+	Threshold        types.Number          `json:"thold"`
+	TriggerCondition string                `json:"triggerCond"`
+	TimePeriod       types.Number          `json:"timePeriod"`
+	TriggerPrice     types.Number          `json:"triggerPx"`
+	StopType         string                `json:"stopType"`
 }
 
 // WebsocketContractGridAlgoOrdersPush holds a grid-orders-contract channel push

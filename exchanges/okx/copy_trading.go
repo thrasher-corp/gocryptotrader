@@ -325,17 +325,17 @@ func (e *Exchange) GetLeadTraderRanks(ctx context.Context, req *LeadTraderRanksR
 	if req.MinLeadDays != 0 {
 		params.Set("minLeadDays", strconv.FormatUint(req.MinLeadDays, 10))
 	}
-	if req.MinAssets > 0 {
-		params.Set("minAssets", strconv.FormatFloat(req.MinAssets, 'f', -1, 64))
+	if err := setDecimalParam(params, "minAssets", req.MinAssets); err != nil {
+		return nil, err
 	}
-	if req.MaxAssets > 0 {
-		params.Set("maxAssets", strconv.FormatFloat(req.MaxAssets, 'f', -1, 64))
+	if err := setDecimalParam(params, "maxAssets", req.MaxAssets); err != nil {
+		return nil, err
 	}
-	if req.MinAssetsUnderManagement > 0 {
-		params.Set("minAum", strconv.FormatFloat(req.MinAssetsUnderManagement, 'f', -1, 64))
+	if err := setDecimalParam(params, "minAum", req.MinAssetsUnderManagement); err != nil {
+		return nil, err
 	}
-	if req.MaxAssetsUnderManagement > 0 {
-		params.Set("maxAum", strconv.FormatFloat(req.MaxAssetsUnderManagement, 'f', -1, 64))
+	if err := setDecimalParam(params, "maxAum", req.MaxAssetsUnderManagement); err != nil {
+		return nil, err
 	}
 	if req.DataVersion != "" {
 		params.Set("dataVer", req.DataVersion)

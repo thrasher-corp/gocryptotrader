@@ -218,18 +218,18 @@ type SetRequestForQuoteMMPRequest struct {
 
 // SetRequestForQuoteMMPResponse holds the block trading maker MMP configuration OKX applied
 type SetRequestForQuoteMMPResponse struct {
-	TimeInterval   types.Number `json:"timeInterval"`   // milliseconds
-	FrozenInterval types.Number `json:"frozenInterval"` // milliseconds
-	CountLimit     types.Number `json:"countLimit"`
+	TimeInterval   types.DurationMilliseconds `json:"timeInterval"`
+	FrozenInterval types.DurationMilliseconds `json:"frozenInterval"`
+	CountLimit     types.Number               `json:"countLimit"`
 }
 
 // RequestForQuoteMMPConfigResponse holds the block trading maker MMP configuration and state
 type RequestForQuoteMMPConfigResponse struct {
-	TimeInterval   types.Number `json:"timeInterval"`   // milliseconds; 0 when MMP is disabled
-	FrozenInterval types.Number `json:"frozenInterval"` // milliseconds
-	CountLimit     types.Number `json:"countLimit"`
-	MMPFrozen      bool         `json:"mmpFrozen"`
-	MMPFrozenUntil types.Number `json:"mmpFrozenUntil"` // milliseconds until MMP is no longer triggered
+	TimeInterval   types.DurationMilliseconds `json:"timeInterval"` // 0 when MMP is disabled
+	FrozenInterval types.DurationMilliseconds `json:"frozenInterval"`
+	CountLimit     types.Number               `json:"countLimit"`
+	MMPFrozen      bool                       `json:"mmpFrozen"`
+	MMPFrozenUntil types.DurationMilliseconds `json:"mmpFrozenUntil"` // time until MMP is no longer triggered
 }
 
 // CreateQuoteRequest holds the parameters of a quote to create in response to an RFQ
