@@ -603,7 +603,7 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
-		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+		if !m.canUseSetup(ws.setup) {
 			continue
 		}
 		if ws.setup.Optional && time.Now().Before(ws.retryAt) {
@@ -831,7 +831,8 @@ func (m *Manager) isolateConnectionFault(err error) bool {
 	return true
 }
 
-// retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due
+// retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due. An AuthenticatedOnly
+// setup keeps its failures and retry time until authenticated endpoints can be used
 func (m *Manager) retryOptionalSetups(ctx context.Context) {
 	for i, ws := range m.snapshotConnectionManager() {
 		m.retryOptionalSetup(ctx, i, ws)
@@ -871,10 +872,11 @@ func (m *Manager) retryOptionalSetup(ctx context.Context, i int, ws *websocket) 
 }
 
 // optionalRetryDue reports whether an optional setup that failed to connect is due to be retried: the manager is
-// enabled and connected, the setup's retry time has passed and nothing has connected it since. The caller must hold m.m
+// enabled and connected, canUseSetup allows the setup, its retry time has passed and nothing has connected it since.
+// The caller must hold m.m
 func (m *Manager) optionalRetryDue(ws *websocket) bool {
-	return m.IsEnabled() && m.IsConnected() && ws.setup.Optional && ws.retryFailures != 0 && !time.Now().Before(ws.retryAt) &&
-		len(m.snapshotManagedConnections(ws)) == 0
+	return m.IsEnabled() && m.IsConnected() && ws.setup.Optional && m.canUseSetup(ws.setup) && ws.retryFailures != 0 &&
+		!time.Now().Before(ws.retryAt) && len(m.snapshotManagedConnections(ws)) == 0
 }
 
 // dialledConnection is a connection whose setup's connector ran without the manager's lock, and the error it returned
@@ -903,7 +905,8 @@ func (m *Manager) dialUnlocked(ctx context.Context, i int, ws *websocket) *diall
 	conn.Wg = &m.Wg
 	dialled := &dialledConnection{conn: conn, err: err}
 	// A shutdown meanwhile closed the shutdown channel the connection's routines stop on, even if the manager has
-	// reconnected since, and another call may have connected the setup or counted a failure for it
+	// reconnected since, and another call may have connected the setup, counted a failure for it or turned off the
+	// authenticated use it needs
 	if m.ShutdownC != shutdownC || !m.optionalRetryDue(ws) {
 		if m.verbose {
 			log.Debugf(log.WebsocketMgr, "%s websocket: [conn:%d] [URL:%s] changed while its retry was dialled, discarding the connection", m.exchangeName, i+1, ws.setup.URL)
@@ -1447,6 +1450,12 @@ func (m *Manager) SetCanUseAuthenticatedEndpoints(b bool) {
 // CanUseAuthenticatedEndpoints gets canUseAuthenticatedEndpoints val in a thread safe manner
 func (m *Manager) CanUseAuthenticatedEndpoints() bool {
 	return m.canUseAuthenticatedEndpoints.Load()
+}
+
+// canUseSetup reports whether AuthenticatedOnly lets a setup be connected and subscribed: a setup with it set only while
+// authenticated endpoints can be used, and any other always. prepareSetup checks RequiresAuthentication
+func (m *Manager) canUseSetup(setup *ConnectionSetup) bool {
+	return !setup.AuthenticatedOnly || m.CanUseAuthenticatedEndpoints()
 }
 
 // checkWebsocketURL checks for a valid websocket url

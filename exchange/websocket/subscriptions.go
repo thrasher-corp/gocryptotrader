@@ -28,6 +28,7 @@ var (
 	errConnectionNotFound        = errors.New("connection not found")
 	errSetupSubscribesNothing    = errors.New("connection setup does not subscribe")
 	errSetupUnsubscribesNothing  = errors.New("connection setup does not unsubscribe")
+	errSetupNeedsAuthentication  = errors.New("connection setup needs authenticated endpoints")
 )
 
 // UnsubscribeChannels unsubscribes from a list of websocket channel
@@ -343,7 +344,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.SubscriptionsNotRequired || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
+		if ws.setup.SubscriptionsNotRequired || !m.canUseSetup(ws.setup) {
 			continue
 		}
 		unconnected := len(m.snapshotManagedConnections(ws)) == 0
@@ -404,7 +405,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 // SubscribeToSetup subscribes to subscriptions on the connections of the setup with the given message filter, using
 // their spare capacity before dialling new connections, for subscriptions made at runtime under multi-connection
-// management
+// management. An AuthenticatedOnly setup is refused while authenticated endpoints cannot be used
 func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs subscription.List) error {
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains an nil element", common.ErrNilPointer)
@@ -417,6 +418,9 @@ func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs 
 	}
 	if ws.setup.SubscriptionsNotRequired {
 		return fmt.Errorf("%s: %w: message filter '%v'", m.exchangeName, errSetupSubscribesNothing, messageFilter)
+	}
+	if !m.canUseSetup(ws.setup) {
+		return fmt.Errorf("%s: %w: message filter '%v'", m.exchangeName, errSetupNeedsAuthentication, messageFilter)
 	}
 	if len(subs) == 0 {
 		return nil
