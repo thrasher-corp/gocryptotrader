@@ -250,6 +250,63 @@ func requireCloseReturns(t *testing.T, closeReporter func()) {
 	}
 }
 
+func TestSetProcessReporterManager(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager()
+	first, second := new(readerReporter), new(readerReporter)
+	manager.SetProcessReporterManager(first)
+	assert.Same(t, first, manager.processReporterManager, "the first reporter manager should be installed")
+	manager.SetProcessReporterManager(second)
+	assert.Same(t, second, manager.processReporterManager, "the second reporter manager should replace the first")
+	manager.SetProcessReporterManager(nil)
+	assert.Nil(t, manager.processReporterManager, "nil should clear the reporter manager")
+}
+
+func TestNewDefaultProcessReporterManager(t *testing.T) {
+	t.Parallel()
+
+	manager, ok := NewDefaultProcessReporterManager().(*defaultProcessReporterManager)
+	require.True(t, ok, "the constructor must return a default process reporter manager")
+	assert.Equal(t, time.Minute, manager.period, "the default reporting period should be one minute")
+	assert.NotSame(t, manager, NewDefaultProcessReporterManager(), "each call should return a distinct manager")
+}
+
+func TestDefaultProcessReporter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Report", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var reporter defaultProcessReporter
+			now := time.Now()
+			reporter.Report(now.Add(-time.Millisecond), nil)
+			reporter.Report(now.Add(-5*time.Millisecond), assert.AnError)
+			reporter.Report(now.Add(-2*time.Millisecond), nil)
+			reporter.Report(now, nil)
+
+			assert.Equal(t, int64(4), reporter.operations, "zero-duration operations should count too")
+			assert.Equal(t, int64(1), reporter.errors, "only failed operations should count as errors")
+			assert.Equal(t, 8*time.Millisecond, reporter.totalProcessingTime, "total time should include all operations")
+			assert.Equal(t, 5*time.Millisecond, reporter.peakProcessingTime, "peak time should retain the longest duration")
+		})
+	})
+
+	t.Run("Close", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			reporter := &defaultProcessReporter{ch: make(chan struct{})}
+			reporter.collector.Go(func() {
+				<-reporter.ch
+				time.Sleep(time.Second)
+			})
+			start := time.Now()
+			requireCloseReturns(t, reporter.Close)
+			assert.Equal(t, time.Second, time.Since(start), "Close should wait for the collector to stop")
+		})
+	})
+}
+
 func TestOperationsPerSecond(t *testing.T) {
 	t.Parallel()
 
