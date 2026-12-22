@@ -25,11 +25,22 @@ The `websocket` package provides methods to manage connections and subscriptions
 - Unified interface for managing data streams
 - Multi-connection management - a system that can be used to manage multiple connections to the same exchange
 - Connection monitoring - a system that can be used to monitor the health of the websocket connections. This can be used to check if the connection is still alive and if it is not, it will attempt to reconnect
-- Traffic monitoring - will reconnect if no message is sent for a period of time defined in your config
+- Traffic monitoring - detects connections that stop receiving messages (see [Traffic monitoring](#traffic-monitoring))
 - Subscription management - a system that can be used to manage subscriptions to various data streams
 - Rate limiting - a system that can be used to rate limit the number of requests sent to the exchange
 - Message ID generation - a system that can be used to generate message IDs for websocket requests
 - Websocket message response matching - can be used to match websocket responses to the requests that were sent
+
+## Traffic monitoring
+
+In single-connection mode, the manager reconnects when it receives no traffic for the configured timeout.
+In multi-connection mode, it replaces only the silent connection. The timeout must be positive and the connection must have a heartbeat.
+The manager waits for at least twice the longest heartbeat interval, even if the configured timeout is shorter.
+
+- If the exchange sends heartbeats, set `PeerHeartbeatInterval` in `ConnectionSetup`.
+- If the client sends pings, call `SetupPingHandler` in the `Connector` before it returns. WebSocket protocol pings count automatically. For application pings, set `ExpectsResponse` only if the exchange answers them.
+
+Without a heartbeat, a quiet managed connection stays open until a connection fault or shutdown.
 
 ## Usage
 

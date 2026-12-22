@@ -4766,7 +4766,7 @@ func TestConnectionReports(t *testing.T) {
 	})
 }
 
-func TestMonitorTraffic(t *testing.T) { //nolint:tparallel // top-level parallel is safe; serial subtests limit websocket CI contention
+func TestManagerMonitorTraffic(t *testing.T) { //nolint:tparallel // top-level parallel is safe; serial subtests limit websocket CI contention
 	t.Parallel()
 
 	newTimeoutSignal := func() <-chan time.Time {
