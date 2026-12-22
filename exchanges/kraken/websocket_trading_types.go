@@ -38,6 +38,8 @@ type WebsocketOrder struct {
 	// references are 32-bit integers that may be negative
 	UserReference int32
 	// Conditional creates a close order for each fill of the order
+	//
+	// Deprecated: Kraken decommissions conditional orders from 1 February 2027, replacing them with add_group
 	Conditional *WebsocketConditionalOrder
 	// DisplayQuantity is an iceberg order's visible quantity, at least a fifteenth of Quantity
 	DisplayQuantity float64

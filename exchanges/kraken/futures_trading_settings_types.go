@@ -16,7 +16,8 @@ type FuturesSelfTradeStrategyResponse struct {
 	// Strategy is REJECT_TAKER, the default, which rejects a taker order that would match a maker order from any
 	// subaccount; CANCEL_MAKER_SELF, which cancels the maker order only when the taker order's account sent it;
 	// CANCEL_MAKER_CHILD, which lets only a master account cancel maker orders, its own and its subaccounts'; or
-	// CANCEL_MAKER_ANY, which lets master accounts and their subaccounts cancel maker orders
+	// CANCEL_MAKER_ANY, which lets master accounts and their subaccounts cancel maker orders. A taker order that maker
+	// protection held cancels the maker order whatever the strategy
 	Strategy   string    `json:"strategy"`
 	ServerTime time.Time `json:"serverTime"`
 }

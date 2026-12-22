@@ -119,6 +119,8 @@ func (e *Exchange) AmendOrder(ctx context.Context, req *AmendOrderRequest) (*Ame
 // take-profit orders, orders with a conditional close order or orders already filled beyond the new volume, which
 // AmendOrder avoids by changing an order in place. An edit Kraken reports failed in the result's status, rather than
 // in its errors, is returned as an error carrying Kraken's message
+//
+// Deprecated: Kraken decommissions Edit Order on 1 February 2027; use AmendOrder
 func (e *Exchange) EditOrder(ctx context.Context, req *EditOrderRequest) (*EditOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

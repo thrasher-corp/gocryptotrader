@@ -81,14 +81,14 @@ type FuturesHistoryOrder struct {
 	AccountUID  string `json:"accountUid"`
 	Tradeable   string `json:"tradeable"`
 	PositionUID string `json:"positionUid"`
-	// Direction is Buy or Sell
+	// Direction is Buy, Sell or Unknown
 	Direction      string       `json:"direction"`
 	Quantity       types.Number `json:"quantity"`
 	FilledQuantity types.Number `json:"filled"`
 	Timestamp      types.Time   `json:"timestamp"`
 	LimitPrice     types.Number `json:"limitPrice"`
 	// OrderType is Limit, IoC, Post, Liquidation, Assignment, Stop, Unwind, Market, Block, CoveredLiquidation,
-	// HedgeImmediateOrCancel, HedgeAssignment, FillOrKill, Rfq or PartialLiquidation
+	// HedgeImmediateOrCancel, HedgeAssignment, FillOrKill, Rfq, PartialLiquidation or Unknown
 	OrderType             string                       `json:"orderType"`
 	ClientOrderID         string                       `json:"clientId"`
 	ReduceOnly            bool                         `json:"reduceOnly"`
@@ -103,7 +103,7 @@ type FuturesHistoryOrder struct {
 // FuturesHistorySpotOrderData holds a spot order's preferences
 type FuturesHistorySpotOrderData struct {
 	Margin bool `json:"margin"`
-	// FeePreference and QuantityPreference are Base or Quote; FeePreference may be empty
+	// FeePreference and QuantityPreference are Base, Quote or Unknown; FeePreference may be empty
 	FeePreference      string `json:"feePreference"`
 	QuantityPreference string `json:"quantityPreference"`
 }
@@ -260,7 +260,7 @@ type FuturesHistoryTrigger struct {
 	AccountID  uint64 `json:"accountId"`
 	AccountUID string `json:"accountUid"`
 	Tradeable  string `json:"tradeable"`
-	// Direction is Buy or Sell
+	// Direction is Buy, Sell or Unknown
 	Direction      string                       `json:"direction"`
 	Quantity       types.Number                 `json:"quantity"`
 	Timestamp      types.Time                   `json:"timestamp"`
@@ -275,9 +275,9 @@ type FuturesHistoryTrigger struct {
 // FuturesHistoryTriggerOptions holds when a trigger order fires and how its prices follow the market
 type FuturesHistoryTriggerOptions struct {
 	TriggerPrice types.Number `json:"triggerPrice"`
-	// TriggerSignal is MarkPrice, LastPrice or SpotPrice
+	// TriggerSignal is MarkPrice, LastPrice, SpotPrice or Unknown
 	TriggerSignal string `json:"triggerSignal"`
-	// TriggerSide is Above or Below
+	// TriggerSide is Above, Below or Unknown
 	TriggerSide         string                            `json:"triggerSide"`
 	TrailingStopOptions FuturesHistoryTrailingStopOptions `json:"trailingStopOptions"`
 	LimitPriceOffset    FuturesHistoryPriceOffset         `json:"limitPriceOffset"`
@@ -286,14 +286,14 @@ type FuturesHistoryTriggerOptions struct {
 // FuturesHistoryTrailingStopOptions holds how far a trailing stop's trigger price may deviate from the market
 type FuturesHistoryTrailingStopOptions struct {
 	MaximumDeviation types.Number `json:"maxDeviation"`
-	// Unit is Percent or QuoteCurrency
+	// Unit is Percent, QuoteCurrency or Unknown
 	Unit string `json:"unit"`
 }
 
 // FuturesHistoryPriceOffset is a triggered order's limit price offset from its trigger price
 type FuturesHistoryPriceOffset struct {
 	PriceOffset types.Number `json:"priceOffset"`
-	// Unit is Percent or QuoteCurrency
+	// Unit is Percent, QuoteCurrency or Unknown
 	Unit string `json:"unit"`
 }
 
@@ -384,18 +384,18 @@ type FuturesHistoryPositionUpdate struct {
 	Fee                  types.Number  `json:"fee"`
 	FeeCurrency          currency.Code `json:"feeCurrency"`
 	RealisedPNL          types.Number  `json:"realizedPnL"`
-	// PositionChange is open, close, increase, decrease, reverse or noChange
+	// PositionChange is open, close, increase, decrease, reverse, noChange or unknown
 	PositionChange string       `json:"positionChange"`
 	ExecutionUID   string       `json:"executionUid"`
 	ExecutionPrice types.Number `json:"executionPrice"`
 	ExecutionSize  types.Number `json:"executionSize"`
-	// TradeType is userExecution, liquidation, partialLiquidation, assignment or unwind
+	// TradeType is userExecution, liquidation, partialLiquidation, assignment, unwind or unknown
 	TradeType              string       `json:"tradeType"`
 	FundingRealisationTime types.Time   `json:"fundingRealizationTime"`
 	RealisedFunding        types.Number `json:"realizedFunding"`
 	SettlementPrice        types.Number `json:"settlementPrice"`
 	Timestamp              types.Time   `json:"timestamp"`
-	// UpdateReason is trade, fundingRealisation or settlement
+	// UpdateReason is trade, fundingRealisation, settlement or unknown
 	UpdateReason string `json:"updateReason"`
 }
 
@@ -521,7 +521,7 @@ type FuturesHistoryPublicExecution struct {
 type FuturesHistoryPublicOrder struct {
 	UID       string `json:"uid"`
 	Tradeable string `json:"tradeable"`
-	// Direction is Buy or Sell
+	// Direction is Buy, Sell or Unknown
 	Direction string `json:"direction"`
 	// Quantity is what remains of the order to fill, which each fill lowers
 	Quantity       types.Number `json:"quantity"`

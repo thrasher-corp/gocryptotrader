@@ -136,6 +136,8 @@ type OrderParameters struct {
 	ExpireTime  time.Time
 	ExpireDelay time.Duration
 	// Close is an order Kraken places once this order fills
+	//
+	// Deprecated: Kraken decommissions conditional orders from 1 February 2027, replacing them with Add Group
 	Close *ConditionalCloseOrder
 }
 

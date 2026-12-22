@@ -52,6 +52,8 @@ func (e *Exchange) WebsocketAddOrder(ctx context.Context, req *WebsocketAddOrder
 
 // WebsocketEditOrder calls edit_order, replacing a live order with a new order carrying the changed parameters and a
 // new order ID. WebsocketAmendOrder changes an order in place, keeping its ID and, where possible, its queue priority
+//
+// Deprecated: Kraken decommissions edit_order on 1 February 2027; use WebsocketAmendOrder
 func (e *Exchange) WebsocketEditOrder(ctx context.Context, req *WebsocketEditOrderRequest) (*WebsocketEditOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

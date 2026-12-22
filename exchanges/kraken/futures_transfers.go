@@ -14,7 +14,8 @@ import (
 )
 
 // FuturesWalletTransfer calls Initiate wallet transfer, moving funds between two margin wallets with the same
-// collateral currency, or between a margin wallet and the cash wallet
+// collateral currency, between a margin wallet and the cash wallet, or between a futures wallet and the Kraken Spot
+// wallet
 func (e *Exchange) FuturesWalletTransfer(ctx context.Context, req *FuturesWalletTransferRequest) error {
 	if err := common.NilGuard(req); err != nil {
 		return err
@@ -27,7 +28,7 @@ func (e *Exchange) FuturesWalletTransfer(ctx context.Context, req *FuturesWallet
 }
 
 // FuturesSubaccountTransfer calls Initiate sub account transfer, moving funds between the account and a subaccount, or
-// between two wallets as FuturesWalletTransfer does
+// between two futures wallets as FuturesWalletTransfer does
 func (e *Exchange) FuturesSubaccountTransfer(ctx context.Context, req *FuturesSubaccountTransferRequest) error {
 	if err := common.NilGuard(req); err != nil {
 		return err
@@ -45,6 +46,8 @@ func (e *Exchange) FuturesSubaccountTransfer(ctx context.Context, req *FuturesSu
 }
 
 // FuturesWithdrawToSpotWallet calls Initiate withdrawal to Spot wallet, which needs a key with withdrawal access
+//
+// Deprecated: use FuturesWalletTransfer with spot as ToWallet
 func (e *Exchange) FuturesWithdrawToSpotWallet(ctx context.Context, req *FuturesWithdrawToSpotWalletRequest) (*FuturesWithdrawToSpotWalletResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

@@ -14,7 +14,8 @@ var (
 
 // FuturesWalletTransferRequest holds the parameters of Initiate wallet transfer
 type FuturesWalletTransferRequest struct {
-	// FromWallet and ToWallet name wallets as Get wallets does, such as cash, flex or fi_ethusd
+	// FromWallet and ToWallet name wallets as Get wallets does, such as cash, flex or fi_ethusd, or the Kraken Spot
+	// wallet as spot, for which the key needs withdrawal access
 	FromWallet string
 	ToWallet   string
 	Currency   currency.Code
@@ -43,6 +44,7 @@ type FuturesWithdrawToSpotWalletRequest struct {
 
 // FuturesWithdrawToSpotWalletResponse holds the reference of a withdrawal to the Spot wallet
 type FuturesWithdrawToSpotWalletResponse struct {
+	// UID is the nil UUID once Kraken settles withdrawals as immediate transfers, which leave nothing to look up
 	UID        string    `json:"uid"`
 	ServerTime time.Time `json:"serverTime"`
 }

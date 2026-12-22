@@ -79,8 +79,9 @@ type ConnectionSetup struct {
 	// Optional marks a setup the other connections do not depend on: a failure to connect it, or the loss of one of its
 	// connections, leaves them up, and the connection monitor retries it after the monitor delay, doubling the delay
 	// after each further failure up to a minute, or the monitor delay when that is longer. The delay is kept across
-	// reconnections until it connects or has no subscriptions to connect for. A retry runs the setup's Connector without
-	// the manager's lock, so a dial to an unreachable host holds up no other call
+	// reconnections until it connects or has no subscriptions to connect for, and the reconnection after the others are
+	// lost leaves a failed setup to its retry. A retry runs the setup's Connector for its first connection without the
+	// manager's locks, as a dial to an unreachable host can take as long as its timeouts allow
 	Optional                bool
 	ConnectionLevelReporter Reporter
 	// MaxSubscriptions is the most subscriptions each connection made from this setup can hold, for endpoints whose

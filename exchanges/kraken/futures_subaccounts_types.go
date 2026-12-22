@@ -9,7 +9,7 @@ import (
 
 var errFuturesSubaccountUIDEmpty = errors.New("subaccount UID is empty")
 
-// FuturesSubaccountsResponse holds the master account's subaccounts
+// FuturesSubaccountsResponse holds the master account's legacy subaccounts
 type FuturesSubaccountsResponse struct {
 	MasterAccountUID string              `json:"masterAccountUid"`
 	Subaccounts      []FuturesSubaccount `json:"subaccounts"`

@@ -1058,6 +1058,241 @@ func TestFlushChannels(t *testing.T) {
 		assert.Equal(t, int32(1), secondGenerations.Load(), "FlushChannels should not generate a setup's subscriptions once its context has ended")
 	})
 
+	// While an incremental flush waits for a setup's host, GetConnection, which exchanges call to send an order, must not
+	// wait for it, nor return a connection the flush is bringing up or closing
+	for _, tc := range []struct {
+		name             string
+		optional         bool
+		maxSubscriptions int
+		tracked          string // The channel TrackOnExistingConnection gives to a connection that has another
+		exp              []string
+	}{
+		{
+			name: "a required setup with one connection",
+			exp: []string{
+				"dial: not connected", "subscribe first: not connected", "flushed: connected",
+				"subscribe second: connected", "flushed: connected",
+				"unsubscribe first: connected", "subscribe third: connected", "flushed: connected",
+				"unsubscribe third: connected", "flushed: connected",
+				"unsubscribe second: not connected", "flushed: not connected",
+			},
+		},
+		{
+			name: "an optional setup that logs in, with a connection for each subscription", optional: true, maxSubscriptions: 1,
+			exp: []string{
+				"dial: not connected", "log in: not connected", "subscribe first: not connected", "flushed: connected",
+				"dial: connected", "log in: connected", "subscribe second: connected", "flushed: connected",
+				"unsubscribe first: connected", "subscribe third: connected", "flushed: connected",
+				"unsubscribe third: not connected", "flushed: connected",
+				"unsubscribe second: not connected", "flushed: not connected",
+			},
+		},
+		{
+			name: "a setup that tracks a subscription on its second connection", maxSubscriptions: 1, tracked: "third",
+			exp: []string{
+				"dial: not connected", "subscribe first: not connected", "flushed: connected",
+				"dial: connected", "subscribe second: connected", "flushed: connected",
+				"unsubscribe first: not connected", "track third: not connected", "flushed: connected",
+				"unsubscribe third: connected", "flushed: connected",
+				"unsubscribe second: not connected", "flushed: not connected",
+			},
+		},
+	} {
+		t.Run("leaves GetConnection free while it flushes "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleTestServer(t)
+			var m *Manager
+			state := func() string {
+				if _, err := m.GetConnection("public"); err != nil {
+					return "public " + err.Error()
+				}
+				_, err := m.GetConnection("account")
+				switch {
+				case err == nil:
+					return "connected"
+				case errors.Is(err, ErrNotConnected):
+					return "not connected"
+				}
+				return err.Error()
+			}
+			var got, channels []string
+			during := func(step string) {
+				if m.connectMu.TryLock() {
+					m.connectMu.Unlock()
+					step += " with connectMu free"
+				}
+				got = append(got, step+": "+state())
+			}
+			account := lifecycleTestSetup(&m, wsURL, "account", func(ctx context.Context, conn Connection) error {
+				during("dial")
+				return dial(ctx, conn)
+			}, func(context.Context) (subscription.List, error) { return channelSubscriptions(channels...), nil })
+			account.Optional, account.MaxSubscriptions = tc.optional, tc.maxSubscriptions
+			if tc.optional {
+				account.Authenticate = func(context.Context, Connection) error { during("log in"); return nil }
+			}
+			if tc.tracked != "" {
+				account.TrackOnExistingConnection = func(_ context.Context, conn Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+					if subs[0].Channel != tc.tracked || conn.Subscriptions().Len() == 0 {
+						return subs, nil, nil
+					}
+					during("track " + tc.tracked)
+					return nil, subs, nil
+				}
+			}
+			subscriber, unsubscriber := account.Subscriber, account.Unsubscriber
+			account.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+				for _, s := range subs {
+					during("subscribe " + s.Channel)
+				}
+				return subscriber(ctx, conn, subs)
+			}
+			account.Unsubscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+				during("unsubscribe " + subs[0].Channel)
+				return unsubscriber(ctx, conn, subs)
+			}
+			m = newLifecycleTestManager(t, account, lifecycleTestSetup(&m, wsURL, "public", dial, func(context.Context) (subscription.List, error) {
+				return channelSubscriptions("public"), nil
+			}))
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			if tc.optional {
+				m.connectionManager[0].retryFailures = 1 // As after a failed dial whose retry is due
+			}
+
+			for _, channels = range [][]string{{"first"}, {"first", "second"}, {"second", "third"}, {"second"}, nil} {
+				err, ok := lifecycleWithin(t, func() error { return m.FlushChannels(t.Context()) })
+				require.Truef(t, ok, "FlushChannels must not hold up GetConnection for channels %q", channels)
+				require.NoErrorf(t, err, "FlushChannels must not error for channels %q", channels)
+				got = append(got, "flushed: "+state())
+			}
+			assert.Equal(t, tc.exp, got, "GetConnection should find the setup connected only while its first connection has subscribed and stays")
+		})
+	}
+
+	// Resubscribing takes a subscription out of its connection's store until the subscriber returns. A flush that ends
+	// meanwhile must keep the connection, as GetConnection can have returned it and the subscription is coming back
+	for _, tc := range []struct {
+		name           string
+		before, after  []string // The channels the flush changes, two a connection
+		dropped, added string   // The one the flush waits to unsubscribe, or to subscribe on another connection
+		resubscribed   []string // Those of the connection meanwhile
+		connection     int
+	}{
+		{
+			name: "the first connection", before: []string{"first", "second"}, after: []string{"first"},
+			dropped: "second", resubscribed: []string{"first"},
+		},
+		{
+			name: "a later connection", before: []string{"first", "second", "third", "fourth"}, after: []string{"first", "second", "third"},
+			dropped: "fourth", resubscribed: []string{"third"}, connection: 1,
+		},
+		{
+			name: "the first connection it refills", before: []string{"old"}, after: []string{"first", "second", "third"},
+			added: "third", resubscribed: []string{"first", "second"},
+		},
+	} {
+		t.Run("keeps "+tc.name+" while its subscriptions are resubscribed", func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleTestServer(t)
+			var m *Manager
+			channels := tc.before
+			account := lifecycleTestSetup(&m, wsURL, "account", dial, func(context.Context) (subscription.List, error) {
+				return channelSubscriptions(channels...), nil
+			})
+			account.MaxSubscriptions = 2
+			var resubscribing atomic.Bool
+			flushWaits, resubscriptionWaits := make(chan struct{}, 1), make(chan struct{}, 1)
+			flushAnswered, resubscriptionAnswered := make(chan struct{}), make(chan struct{})
+			subscriber, unsubscriber := account.Subscriber, account.Unsubscriber
+			account.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+				err := subscriber(ctx, conn, subs)
+				switch {
+				case resubscribing.Load():
+					resubscriptionWaits <- struct{}{}
+					<-resubscriptionAnswered
+				case subs[0].Channel == tc.added:
+					flushWaits <- struct{}{}
+					<-flushAnswered
+				}
+				return err
+			}
+			account.Unsubscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+				if subs[0].Channel == tc.dropped {
+					flushWaits <- struct{}{}
+					<-flushAnswered
+				}
+				return unsubscriber(ctx, conn, subs)
+			}
+			m = newLifecycleTestManager(t, account)
+			answerFlush := sync.OnceFunc(func() { close(flushAnswered) })
+			answerResubscription := sync.OnceFunc(func() { close(resubscriptionAnswered) })
+			t.Cleanup(func() { answerFlush(); answerResubscription() })
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			connections := m.snapshotManagedConnections(m.connectionManager[0])
+			require.Greater(t, len(connections), tc.connection, "Connect must make the connection")
+			conn := connections[tc.connection]
+
+			channels = tc.after
+			flushed, resubscribed := make(chan error, 1), make(chan error, 1)
+			go func() { flushed <- m.FlushChannels(t.Context()) }()
+			_, ok := lifecycleWithin(t, func() struct{} { return <-flushWaits })
+			require.True(t, ok, "FlushChannels must unsubscribe or subscribe the channel it waits for")
+			subs := conn.Subscriptions().Contained(channelSubscriptions(tc.resubscribed...))
+			require.Len(t, subs, len(tc.resubscribed), "the connection must hold the subscriptions to resubscribe")
+			resubscribing.Store(true)
+			go func() { resubscribed <- m.ResubscribeFromConnection(t.Context(), conn, subs) }()
+			_, ok = lifecycleWithin(t, func() struct{} { return <-resubscriptionWaits })
+			require.True(t, ok, "ResubscribeFromConnection must subscribe again")
+			var found Connection
+			err, ok := lifecycleWithin(t, func() (err error) {
+				found, err = m.GetConnection("account")
+				return err
+			})
+			require.True(t, ok, "GetConnection must not wait for the flush")
+			require.NoError(t, err, "GetConnection must find the setup connected")
+			assert.Same(t, connections[0], found, "GetConnection should return the first connection")
+
+			answerFlush()
+			err, ok = lifecycleWithin(t, func() error { return <-flushed })
+			require.True(t, ok, "FlushChannels must return once its host answers")
+			require.NoError(t, err, "FlushChannels must not error")
+			for i, c := range connections {
+				_, managed := m.managedWebsocket(c)
+				assert.Truef(t, managed, "FlushChannels should keep connection %d", i)
+				assert.Falsef(t, connectionLost(c), "FlushChannels should leave connection %d up", i)
+			}
+
+			answerResubscription()
+			err, ok = lifecycleWithin(t, func() error { return <-resubscribed })
+			require.True(t, ok, "ResubscribeFromConnection must return once its host answers")
+			require.NoError(t, err, "ResubscribeFromConnection must not error")
+			assert.Equal(t, tc.resubscribed, subscribedChannels(conn.Subscriptions().List()), "the connection should hold its subscriptions again")
+		})
+	}
+
+	t.Run("closes a later connection left without subscriptions as it refills the first", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		channels := []string{"first", "second"}
+		account := lifecycleTestSetup(&m, wsURL, "account", dial, func(context.Context) (subscription.List, error) {
+			return channelSubscriptions(channels...), nil
+		})
+		account.MaxSubscriptions = 1
+		m = newLifecycleTestManager(t, account)
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		connections := m.snapshotManagedConnections(m.connectionManager[0])
+		require.Len(t, connections, 2, "Connect must make a connection for each subscription")
+
+		channels = []string{"third"}
+		require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+		left := m.snapshotManagedConnections(m.connectionManager[0])
+		require.Len(t, left, 1, "FlushChannels must keep one connection")
+		assert.Same(t, connections[0], left[0], "FlushChannels should keep the first connection")
+		assert.True(t, connectionLost(connections[1]), "FlushChannels should close the connection left without subscriptions")
+	})
+
 	// An optional setup whose retry is due, so the flush dials it: once its connection comes up the flush keeps it and
 	// clears the retry, as a retry would, whether its subscription is accepted or refused, and reports a refusal
 	t.Run("due optional setup connected", func(t *testing.T) {

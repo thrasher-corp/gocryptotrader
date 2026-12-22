@@ -19,9 +19,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
-// SendFuturesOrder calls Send order, placing an order on a futures contract. On a market with maker protection, a
-// limit, IOC, FOK or market order is held for the market's window before it reaches the matching engine, so the
-// response arrives after the hold and ProcessBefore must allow for it
+// SendFuturesOrder calls Send order, placing an order on a futures contract. On a market with maker protection, an
+// order that would take liquidity as it arrives is held for the market's window before it reaches the matching
+// engine, so the response arrives after the hold and ProcessBefore must allow for it
 func (e *Exchange) SendFuturesOrder(ctx context.Context, req *FuturesSendOrderRequest) (*FuturesSendOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -80,8 +80,8 @@ func (e *Exchange) SendFuturesOrder(ctx context.Context, req *FuturesSendOrderRe
 }
 
 // EditFuturesOrder calls Edit order, changing an open order's size or prices. Sending a trailing stop's maximum
-// deviation and unit unchanged has Kraken recalculate its stop price. On a market with maker protection, an edit of an
-// order that could take liquidity is held like a placement
+// deviation and unit unchanged has Kraken recalculate its stop price. On a market with maker protection, an edit that
+// would take liquidity is held like a placement, except that a smaller size applies at once
 func (e *Exchange) EditFuturesOrder(ctx context.Context, req *FuturesEditOrderRequest) (*FuturesEditOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -122,9 +122,9 @@ func (e *Exchange) EditFuturesOrder(ctx context.Context, req *FuturesEditOrderRe
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/editorder", params, futuresAlgorithmHeader(req.AlgorithmID), &resp)
 }
 
-// CancelFuturesOrder calls Cancel order. On a market with maker protection, cancelling a held order that could take
-// liquidity does not stop it trading: it still reaches the matching engine at the end of the hold, only losing its
-// right to rest
+// CancelFuturesOrder calls Cancel order. On a market with maker protection, cancelling a held order does not stop it
+// trading: Kraken answers the cancel at the end of the hold, once the order has taken what liquidity it can, and
+// cancels only what would have rested
 func (e *Exchange) CancelFuturesOrder(ctx context.Context, req *FuturesCancelOrderRequest) (*FuturesCancelOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -145,9 +145,8 @@ func (e *Exchange) CancelFuturesOrder(ctx context.Context, req *FuturesCancelOrd
 }
 
 // CancelAllFuturesOrders calls Cancel all orders, cancelling a contract's open orders, or every open order when the
-// request or its symbol is empty. On a market with maker protection, orders still held are converted to
-// immediate-or-cancel rather than withdrawn, and an order whose edit is held is deliberately left resting until the
-// edit releases
+// request or its symbol is empty. On a market with maker protection, a held order is still matched as submitted when
+// its hold ends, and only what would have rested is cancelled; an order whose edit is held stays in the book until then
 func (e *Exchange) CancelAllFuturesOrders(ctx context.Context, req *FuturesCancelAllOrdersRequest) (*FuturesCancelAllOrdersResponse, error) {
 	params := url.Values{}
 	var headers map[string]string
@@ -168,9 +167,9 @@ func (e *Exchange) CancelAllFuturesOrders(ctx context.Context, req *FuturesCance
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/cancelallorders", params, headers, &resp)
 }
 
-// CancelAllFuturesOrdersAfter calls Dead man's switch, cancelling every order once the timeout passes unless it is
-// called again before then; a zero timeout deactivates the switch. Kraken recommends calling it every 15 to 20 seconds
-// with a 60 second timeout
+// CancelAllFuturesOrdersAfter calls Dead man's switch, cancelling every order as CancelAllFuturesOrders does once the
+// timeout passes, unless it is called again before then; a zero timeout deactivates the switch. Kraken recommends
+// calling it every 15 to 20 seconds with a 60 second timeout
 func (e *Exchange) CancelAllFuturesOrdersAfter(ctx context.Context, req *FuturesCancelAllOrdersAfterRequest) (*FuturesCancelAllOrdersAfterResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -186,9 +185,8 @@ func (e *Exchange) CancelAllFuturesOrdersAfter(ctx context.Context, req *Futures
 }
 
 // FuturesBatchOrder calls Batch order management, placing, editing and cancelling orders in one request, applying
-// the instructions in the order given. On a market with maker protection, the instructions before the first one that
-// could take liquidity are forwarded at once, that one and every later one wait out the hold together, and cancels are
-// always forwarded at once, so a cancel after the order it names converts that order's hold
+// the instructions in the order given. On a market with maker protection, each instruction that would take liquidity
+// is held on its own, while every other one, cancels included, is processed at once wherever it comes in the batch
 func (e *Exchange) FuturesBatchOrder(ctx context.Context, req *FuturesBatchOrderRequest) (*FuturesBatchOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

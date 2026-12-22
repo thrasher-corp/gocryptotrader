@@ -2,6 +2,7 @@ package orderbookmanager
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"strconv"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/dispatch"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
@@ -614,6 +616,146 @@ func TestLoadSnapshotWithOptions(t *testing.T) {
 		require.NoError(t, err, "Get must not error")
 		assert.Equal(t, 25, after.MaxDepth, "the snapshot's options should replace the REST book's")
 		assert.Equal(t, snapshot.Bids, after.Bids, "the snapshot's levels should replace the REST book's")
+	})
+}
+
+func TestProcessSnapshot(t *testing.T) {
+	t.Parallel()
+	require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "EnsureRunning must not error")
+	for _, tc := range []struct {
+		name           string
+		replaceOptions bool
+		maxDepth       int // An existing book's, once a snapshot with another is loaded
+	}{
+		{name: "options kept", maxDepth: 10},
+		{name: "options replaced", replaceOptions: true, maxDepth: 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			name, cp := t.Name(), currency.NewBTCUSDT()
+			bookKey := key.PairAsset{Base: cp.Base.Item, Quote: cp.Quote.Item, Asset: asset.Futures}
+			obl := Orderbook{
+				dataHandler:  stream.NewRelay(1),
+				exchangeName: name,
+				ob:           make(map[key.PairAsset]*orderbook.Depth),
+			}
+			// snapshot returns a new book, so that changing one submitted cannot change the one expected
+			snapshot := func(price float64, maxDepth int) *orderbook.Book {
+				return &orderbook.Book{
+					Exchange:          name,
+					Pair:              cp,
+					Asset:             asset.Futures,
+					Bids:              orderbook.Levels{{Price: price, Amount: 1}},
+					Asks:              orderbook.Levels{{Price: price + 1, Amount: 2}},
+					LastUpdated:       time.Unix(1, 0),
+					LastPushed:        time.Unix(2, 0),
+					RestSnapshot:      true,
+					ValidateOrderbook: true,
+					MaxDepth:          maxDepth,
+				}
+			}
+
+			require.ErrorIs(t, obl.processSnapshot(t.Context(), nil, tc.replaceOptions), common.ErrNilPointer, "processSnapshot must refuse a nil book")
+			require.ErrorIs(t, obl.processSnapshot(t.Context(), snapshot(0, 10), tc.replaceOptions), orderbook.ErrPriceZero, "processSnapshot must validate a snapshot")
+			// Creating a book refuses a snapshot without an exchange, a pair or an asset
+			for _, incomplete := range []*orderbook.Book{
+				{Pair: cp, Asset: asset.Futures},
+				{Exchange: name, Asset: asset.Futures},
+				{Exchange: name, Pair: cp},
+			} {
+				_, err := orderbook.DeployDepth(incomplete.Exchange, incomplete.Pair, incomplete.Asset)
+				require.Error(t, err, "DeployDepth must refuse an incomplete book")
+				require.ErrorIs(t, obl.processSnapshot(t.Context(), incomplete, tc.replaceOptions), err, "processSnapshot must return the error creating a book")
+			}
+			assert.Empty(t, obl.ob, "a refused snapshot should not create a book")
+
+			// Another pair's book lets the exchange be subscribed to before its first snapshot
+			_, err := orderbook.DeployDepth(name, currency.NewBTCUSD(), asset.Futures)
+			require.NoError(t, err, "DeployDepth must not error")
+			pipe, err := orderbook.SubscribeToExchangeOrderbooks(name)
+			require.NoError(t, err, "SubscribeToExchangeOrderbooks must not error")
+			t.Cleanup(func() { assert.NoError(t, pipe.Release(), "Release should not error") })
+			// published reads the book's publication, as one left unread could reach another test's subscriber
+			published := func() {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				depth, err := pipe.Wait[*orderbook.Depth](ctx)
+				require.NoError(t, err, "processSnapshot must publish the book")
+				assert.Same(t, obl.ob[bookKey], depth, "processSnapshot should publish the book it stores")
+			}
+			// load loads a snapshot and checks the book it is stored, published and relayed as, which has expDepth as its
+			// max depth
+			load := func(price float64, maxDepth, expDepth int) {
+				t.Helper()
+				start := time.Now()
+				require.NoError(t, obl.processSnapshot(t.Context(), snapshot(price, maxDepth), tc.replaceOptions), "processSnapshot must not error")
+				published()
+				depth, err := orderbook.GetDepth(name, cp, asset.Futures)
+				require.NoError(t, err, "processSnapshot must add the book to the global store")
+				assert.Same(t, depth, obl.ob[bookKey], "processSnapshot should keep the global store's book")
+				require.Len(t, obl.dataHandler.C, 1, "processSnapshot must relay the book")
+				assert.Same(t, depth, (<-obl.dataHandler.C).Data, "processSnapshot should relay the book it stores")
+				got, err := depth.Retrieve()
+				require.NoError(t, err, "Retrieve must not error")
+				assert.WithinRange(t, got.InsertedAt, start, time.Now(), "processSnapshot should keep the time the snapshot is loaded")
+				exp := snapshot(price, expDepth)
+				exp.RestSnapshot, exp.InsertedAt = false, got.InsertedAt
+				assert.Equal(t, exp, got, "processSnapshot should load the snapshot as a websocket's")
+			}
+
+			load(100, 10, 10)
+			load(200, 25, tc.maxDepth)
+
+			noTime := snapshot(300, 10)
+			noTime.LastUpdated = time.Time{}
+			require.ErrorIs(t, obl.processSnapshot(t.Context(), noTime, tc.replaceOptions), orderbook.ErrLastUpdatedNotSet, "processSnapshot must return the error loading a snapshot")
+			assert.Empty(t, obl.dataHandler.C, "a refused snapshot should not be relayed")
+
+			require.NoError(t, obl.dataHandler.Send(t.Context(), nil), "Send must not error while the relay has room")
+			errRelayFull := errors.Unwrap(obl.dataHandler.Send(t.Context(), nil))
+			require.Error(t, errRelayFull, "Send must refuse a full relay")
+			assert.ErrorIs(t, obl.processSnapshot(t.Context(), snapshot(300, 10), tc.replaceOptions), errRelayFull, "processSnapshot should return the error relaying a book")
+			published()
+		})
+	}
+
+	t.Run("options replaced as other snapshots create the book", func(t *testing.T) {
+		t.Parallel()
+		const loads = 8
+		name, cp := t.Name(), currency.NewBTCUSDT()
+		obl := Orderbook{
+			dataHandler:  stream.NewRelay(loads),
+			exchangeName: name,
+			ob:           make(map[key.PairAsset]*orderbook.Depth),
+		}
+		// Held while the loads start, so that most look the book up before any creates it. Without a second look, one of
+		// those could assign its own options over those replaced
+		obl.m.Lock()
+		var wg sync.WaitGroup
+		for i := range loads {
+			wg.Go(func() {
+				book := &orderbook.Book{Exchange: name, Pair: cp, Asset: asset.Futures, LastUpdated: time.Unix(1, 0), MaxDepth: 10 + i}
+				assert.NoError(t, obl.processSnapshot(t.Context(), book, i == 0), "processSnapshot should not error")
+			})
+		}
+		time.Sleep(10 * time.Millisecond)
+		obl.m.Unlock()
+		loaded := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(loaded)
+		}()
+		select {
+		case <-loaded:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "every processSnapshot must return")
+		}
+		depth, err := orderbook.GetDepth(name, cp, asset.Futures)
+		require.NoError(t, err, "GetDepth must not error")
+		got, err := depth.Retrieve()
+		require.NoError(t, err, "Retrieve must not error")
+		assert.Equal(t, 10, got.MaxDepth, "the book should keep the options of the snapshot that replaces them")
 	})
 }
 

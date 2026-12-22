@@ -2308,7 +2308,7 @@ func reportSeparateFlexWallet(ex *Exchange) {
 	ex.futuresUnifiedWallets = map[accounts.Credentials]bool{*ex.GetDefaultCredentials(): false}
 }
 
-// awaitClosed fails the test with msg unless ch is closed within five seconds
+// awaitClosed fails the test with msg unless ch is closed within testWaitTimeout
 func awaitClosed(t *testing.T, ch <-chan struct{}, msg string) {
 	t.Helper()
 	select {
@@ -2318,7 +2318,7 @@ func awaitClosed(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
-// awaitError returns the error sent on ch, failing the test with msg unless one is sent within five seconds
+// awaitError returns the error sent on ch, failing the test with msg unless one is sent within testWaitTimeout
 func awaitError(t *testing.T, ch <-chan error, msg string) error {
 	t.Helper()
 	select {
@@ -5484,7 +5484,7 @@ func TestModifyOrder(t *testing.T) {
 			{status: "edited"},
 			// The edit filled the order in full
 			{status: "filled"},
-			// A cancel arriving while Kraken held the edit for maker protection had it applied as immediate or cancel
+			// The edit made the order immediate or cancel, and what did not fill was removed
 			{status: "iocWouldNotExecute", err: errOrderEditImmediateOrCancel, notErr: errOrderEditFailed},
 			// Kraken documents every other status as an edit it did not apply
 			{status: "invalidSize", err: errOrderEditFailed, notErr: errOrderEditImmediateOrCancel},
@@ -6841,8 +6841,10 @@ func TestCancelSpotOrders(t *testing.T) {
 				replies: []string{ordersWsReply("cancel_order", `{"order_id":"`+ids[0]+`"}`), ordersWsReply("cancel_order", `{"order_id":"`+ids[1]+`"}`)},
 			})
 			status := make(map[string]string)
-			require.NoError(t, ex.cancelSpotOrders(t.Context(), []string{ids[0], ids[1], ids[0]}, status), "cancelSpotOrders must not error")
+			named := []string{ids[0], ids[1], ids[0]}
+			require.NoError(t, ex.cancelSpotOrders(t.Context(), named, status), "cancelSpotOrders must not error")
 			assert.Equal(t, map[string]string{ids[0]: order.Cancelled.String(), ids[1]: order.Cancelled.String()}, status, "cancelSpotOrders should cancel each order once")
+			assert.Equal(t, []string{ids[0], ids[1], ids[0]}, named, "cancelSpotOrders should leave the caller's IDs as they are")
 		})
 
 		t.Run("over the private websocket across requests", func(t *testing.T) {

@@ -9,7 +9,8 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
 
-// GetFuturesSubaccounts calls Get subaccounts, returning the master account's subaccounts with their balances
+// GetFuturesSubaccounts calls Get subaccounts, returning the master account's legacy subaccounts with their balances.
+// Kraken lists neither secondary accounts nor an Organization's accounts
 func (e *Exchange) GetFuturesSubaccounts(ctx context.Context) (*FuturesSubaccountsResponse, error) {
 	var resp *FuturesSubaccountsResponse
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/subaccounts", nil, nil, &resp)

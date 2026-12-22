@@ -1531,8 +1531,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		case "edited", "filled":
 			// Kraken reports an edit that filled the order in full as filled rather than edited
 		case "iocWouldNotExecute":
-			// A cancel arriving while Kraken held the edit for its maker protection window has it applied as immediate
-			// or cancel, so the edit took effect
+			// The edit made the order immediate or cancel and what did not fill was removed, so the edit took effect
 			return nil, fmt.Errorf("%w: %s", errOrderEditImmediateOrCancel, resp.EditStatus.Status)
 		default:
 			return nil, fmt.Errorf("%w: %s", errOrderEditFailed, resp.EditStatus.Status)
@@ -1687,12 +1686,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 		return resp, nil
 	}
 	// A futures order named more than once is cancelled once, as a repeat can record its failure over the cancellation
-	seen := make(map[string]bool, len(futuresIDs))
-	futuresIDs = slices.DeleteFunc(futuresIDs, func(id string) bool {
-		repeated := seen[id]
-		seen[id] = true
-		return repeated
-	})
+	futuresIDs = slices.DeleteFunc(futuresIDs, make(common.Seen[string], len(futuresIDs)).CheckAndRecord)
 	instructions := make([]FuturesBatchInstruction, len(futuresIDs))
 	for i, id := range futuresIDs {
 		instructions[i] = FuturesBatchInstruction{Cancel: &FuturesBatchCancelInstruction{OrderID: id}}
@@ -1728,12 +1722,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 // still open. An order named more than once is cancelled once, as a repeat would fail and record its failure over the
 // cancellation
 func (e *Exchange) cancelSpotOrders(ctx context.Context, ids []string, status map[string]string) error {
-	seen := make(map[string]bool, len(ids))
-	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
-		repeated := seen[id]
-		seen[id] = true
-		return repeated
-	})
+	ids = slices.DeleteFunc(slices.Clone(ids), make(common.Seen[string], len(ids)).CheckAndRecord)
 	if e.privateWebsocketAvailable() {
 		for chunk := range slices.Chunk(ids, 50) {
 			results, err := e.WebsocketCancelOrders(ctx, &WebsocketCancelOrdersRequest{OrderIDs: chunk})

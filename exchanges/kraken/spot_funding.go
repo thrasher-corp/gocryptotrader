@@ -215,9 +215,8 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, asset currency.Code, re
 }
 
 // WalletTransfer calls Request Wallet Transfer, moving an amount of an asset from the spot wallet to the futures
-// wallet and returning the transfer's reference ID. Transfers the other way are requested through the Derivatives
-// API's withdrawal to the spot wallet. Kraken no longer updates this legacy endpoint and recommends Funding (Beta)
-// instead
+// wallet and returning the transfer's reference ID. FuturesWalletTransfer, with spot as its ToWallet, moves funds the
+// other way. Kraken no longer updates this legacy endpoint and recommends Funding (Beta) instead
 func (e *Exchange) WalletTransfer(ctx context.Context, asset currency.Code, amount float64) (*WalletTransferResponse, error) {
 	if asset.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty

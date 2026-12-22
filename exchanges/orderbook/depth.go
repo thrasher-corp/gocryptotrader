@@ -104,7 +104,7 @@ func (d *Depth) loadUnlessStreamed(incoming *Book) (bool, error) {
 	if incoming.DeferToWebsocketWithin > 0 && d.validationError == nil && !d.restSnapshot && !d.insertedAt.IsZero() && time.Since(d.insertedAt) < incoming.DeferToWebsocketWithin {
 		return false, nil
 	}
-	if err := d.loadSnapshot(incoming, false); err != nil {
+	if err := d.applySnapshot(incoming, false); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -116,18 +116,18 @@ func (d *Depth) loadUnlessStreamed(incoming *Book) (bool, error) {
 func (d *Depth) LoadSnapshotWithOptions(incoming *Book) error {
 	d.m.Lock()
 	defer d.m.Unlock()
-	return d.loadSnapshot(incoming, true)
+	return d.applySnapshot(incoming, true)
 }
 
-// loadSnapshot flushes the bids and asks with a snapshot, first replacing the depth's options with the snapshot's when
+// applySnapshot flushes the bids and asks with a snapshot, first replacing the depth's options with the snapshot's when
 // replaceOptions is set. A snapshot without a time is refused before anything changes
 // NOTE: This requires locking.
-func (d *Depth) loadSnapshot(incoming *Book, replaceOptions bool) error {
+func (d *Depth) applySnapshot(incoming *Book, replaceOptions bool) error {
 	if incoming.LastUpdated.IsZero() {
 		return fmt.Errorf("error loading orderbook snapshot: %s %s %s - %w", d.exchange, d.pair, d.asset, ErrLastUpdatedNotSet)
 	}
 	if replaceOptions {
-		d.assignOptions(incoming)
+		d.setOptions(incoming)
 	}
 	d.lastUpdateID = incoming.LastUpdateID
 	d.lastUpdated = incoming.LastUpdated
@@ -181,13 +181,13 @@ func (d *Depth) IsValid() bool {
 // AssignOptions assigns the initial options for the depth instance
 func (d *Depth) AssignOptions(b *Book) {
 	d.m.Lock()
-	d.assignOptions(b)
+	d.setOptions(b)
 	d.m.Unlock()
 }
 
-// assignOptions replaces the depth's options with a book's
+// setOptions replaces the depth's options with a book's
 // NOTE: This requires locking.
-func (d *Depth) assignOptions(b *Book) {
+func (d *Depth) setOptions(b *Book) {
 	d.options = options{
 		exchange:               b.Exchange,
 		pair:                   b.Pair,

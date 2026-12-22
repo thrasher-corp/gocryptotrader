@@ -124,7 +124,7 @@ func (e *Exchange) CreateFuturesRFQ(ctx context.Context, req *FuturesCreateRFQRe
 		return nil, fmt.Errorf("%w: %d legs", errFuturesRFQTooManyLegs, len(req.Legs))
 	}
 	creation := futuresRFQCreation{Legs: make([]futuresRFQCreationLeg, len(req.Legs))}
-	seen := make(map[string]bool, len(req.Legs))
+	seen := make(common.Seen[string], len(req.Legs))
 	for i := range req.Legs {
 		if !req.Legs[i].Contract.IsPopulated() {
 			return nil, currency.ErrCurrencyPairEmpty
@@ -136,10 +136,9 @@ func (e *Exchange) CreateFuturesRFQ(ctx context.Context, req *FuturesCreateRFQRe
 		if err != nil {
 			return nil, err
 		}
-		if seen[symbol] {
+		if seen.CheckAndRecord(symbol) {
 			return nil, fmt.Errorf("%w: %s", errFuturesRFQDuplicateLeg, symbol)
 		}
-		seen[symbol] = true
 		creation.Legs[i] = futuresRFQCreationLeg{Tradeable: symbol, Size: req.Legs[i].Size}
 	}
 	if !req.Expiry.IsZero() {

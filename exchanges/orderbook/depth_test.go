@@ -244,6 +244,116 @@ func TestLoadSnapshotWithOptions(t *testing.T) {
 	assert.Equal(t, exp, got, "LoadSnapshot should keep the options LoadSnapshotWithOptions replaced")
 }
 
+func TestApplySnapshot(t *testing.T) {
+	t.Parallel()
+	// Each returns a new book, so that changing the levels of one submitted cannot change those expected
+	held := func() *Book {
+		return &Book{
+			Bids:              Levels{{Price: 100, Amount: 1}},
+			Asks:              Levels{{Price: 101, Amount: 1}},
+			Exchange:          "test",
+			Pair:              currency.NewBTCUSD(),
+			Asset:             asset.Spot,
+			LastUpdated:       time.Unix(1, 0),
+			LastPushed:        time.Unix(2, 0),
+			LastUpdateID:      1,
+			ValidateOrderbook: true,
+			MaxDepth:          10,
+		}
+	}
+	incoming := func() *Book {
+		return &Book{
+			Bids:             Levels{{Price: 200, Amount: 2}, {Price: 200, Amount: 3}},
+			Asks:             Levels{{Price: 201, Amount: 4}, {Price: 202, Amount: 5}, {Price: 203, Amount: 6}},
+			Exchange:         "test",
+			Pair:             currency.NewBTCUSD(),
+			Asset:            asset.Spot,
+			LastUpdated:      time.Unix(3, 0),
+			LastPushed:       time.Unix(4, 0),
+			LastUpdateID:     2,
+			PriceDuplication: true,
+			MaxDepth:         25,
+		}
+	}
+	// At the held book's max depth, so that only the other options change
+	sameDepth := func() *Book {
+		b := incoming()
+		b.MaxDepth = held().MaxDepth
+		return b
+	}
+	// An empty book's snapshot, whose missing update ID and push time replace the held book's as its missing levels do
+	empty := func() *Book {
+		return &Book{
+			Bids:        Levels{},
+			Asks:        Levels{},
+			Exchange:    "test",
+			Pair:        currency.NewBTCUSD(),
+			Asset:       asset.Spot,
+			LastUpdated: time.Unix(3, 0),
+		}
+	}
+	for _, tc := range []struct {
+		name           string
+		snapshot       func() *Book
+		replaceOptions bool
+		restSnapshot   bool
+		invalid        bool
+	}{
+		{name: "options kept", snapshot: incoming, restSnapshot: true},
+		{name: "options replaced", snapshot: incoming, replaceOptions: true},
+		{name: "options replaced at the same max depth", snapshot: sameDepth, replaceOptions: true},
+		{name: "options kept over an invalid book", snapshot: incoming, invalid: true},
+		{name: "options replaced over an invalid book", snapshot: incoming, replaceOptions: true, restSnapshot: true, invalid: true},
+		{name: "empty with options kept", snapshot: empty},
+		{name: "empty with options replaced over an invalid book", snapshot: empty, replaceOptions: true, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := NewDepth(id)
+			require.NoError(t, d.LoadSnapshotWithOptions(held()), "LoadSnapshotWithOptions must not error")
+			if tc.invalid {
+				require.ErrorIs(t, d.Invalidate(nil), ErrOrderbookInvalid, "Invalidate must return the depth's error")
+			}
+			apply := func(b *Book) error {
+				d.m.Lock()
+				defer d.m.Unlock()
+				return d.applySnapshot(b, tc.replaceOptions)
+			}
+
+			before, beforeErr := d.Retrieve()
+			beforeOptions := d.options
+			noTime := tc.snapshot()
+			noTime.LastUpdated = time.Time{}
+			require.ErrorIs(t, apply(noTime), ErrLastUpdatedNotSet, "applySnapshot must refuse a snapshot without a time")
+			after, afterErr := d.Retrieve()
+			assert.Equal(t, beforeErr, afterErr, "a refused snapshot should leave a book as valid as it was")
+			assert.Equal(t, before, after, "a refused snapshot should not change the levels")
+			assert.Equal(t, beforeOptions, d.options, "a refused snapshot should not change the options")
+
+			snapshot, exp := tc.snapshot(), tc.snapshot()
+			snapshot.RestSnapshot, exp.RestSnapshot = tc.restSnapshot, tc.restSnapshot
+			if !tc.replaceOptions {
+				exp.PriceDuplication, exp.ValidateOrderbook, exp.MaxDepth = held().PriceDuplication, held().ValidateOrderbook, held().MaxDepth
+			}
+			changed, start := d.Wait(nil), time.Now()
+			require.NoError(t, apply(snapshot), "applySnapshot must not error")
+			// A caller may reuse the levels it submitted
+			clear(snapshot.Bids)
+			clear(snapshot.Asks)
+			select {
+			case <-changed:
+			case <-time.After(5 * time.Second):
+				assert.Fail(t, "applySnapshot should alert a routine waiting for a change")
+			}
+			got, err := d.Retrieve()
+			require.NoError(t, err, "applySnapshot must leave the book valid")
+			assert.WithinRange(t, got.InsertedAt, start, time.Now(), "applySnapshot should record when the snapshot is loaded")
+			exp.InsertedAt = got.InsertedAt
+			assert.Equal(t, exp, got, "applySnapshot should load the snapshot, with its options only when replacing them")
+		})
+	}
+}
+
 func TestLoadUnlessStreamed(t *testing.T) {
 	t.Parallel()
 	websocketBook := &Book{Bids: Levels{{Price: 1, Amount: 1}}, LastUpdated: time.Now(), LastUpdateID: 5}
@@ -410,6 +520,70 @@ func TestAssignOptions(t *testing.T) {
 	assert.True(t, d.ValidateOrderbook(), "ValidateOrderbook should be correct")
 	assert.True(t, d.restSnapshot, "restSnapshot should be correct")
 	assert.True(t, d.idAligned, "idAligned should be correct")
+}
+
+func TestSetOptions(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewBTCUSD().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.ForwardSlashDelimiter})
+	for _, tc := range []struct {
+		name string
+		book Book
+		exp  options
+	}{
+		{
+			name: "identity, update and depth",
+			book: Book{
+				Exchange:     "test",
+				Pair:         pair,
+				Asset:        asset.Futures,
+				LastUpdated:  time.Unix(4, 0),
+				LastPushed:   time.Unix(5, 0),
+				InsertedAt:   time.Unix(6, 0),
+				LastUpdateID: 1337,
+				MaxDepth:     25,
+			},
+			exp: options{
+				exchange:     "test",
+				pair:         pair,
+				asset:        asset.Futures,
+				lastUpdated:  time.Unix(4, 0),
+				lastUpdateID: 1337,
+				maxDepth:     25,
+			},
+		},
+		// Each flag is set alone, so that none can come from another's field
+		{name: "price duplication", book: Book{PriceDuplication: true}, exp: options{priceDuplication: true}},
+		{name: "funding rate", book: Book{IsFundingRate: true}, exp: options{isFundingRate: true}},
+		{name: "validation", book: Book{ValidateOrderbook: true}, exp: options{validateOrderbook: true}},
+		{name: "REST snapshot", book: Book{RestSnapshot: true}, exp: options{restSnapshot: true}},
+		{name: "ID alignment", book: Book{IDAlignment: true}, exp: options{idAligned: true}},
+		{name: "checksum strings", book: Book{ChecksumStringRequired: true}, exp: options{checksumStringRequired: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := NewDepth(id)
+			d.options = options{
+				exchange:               "previous",
+				pair:                   currency.NewBTCUSDT(),
+				asset:                  asset.Spot,
+				lastUpdated:            time.Unix(1, 0),
+				lastPushed:             time.Unix(2, 0),
+				insertedAt:             time.Unix(3, 0),
+				lastUpdateID:           1,
+				priceDuplication:       true,
+				isFundingRate:          true,
+				validateOrderbook:      true,
+				restSnapshot:           true,
+				idAligned:              true,
+				checksumStringRequired: true,
+				maxDepth:               10,
+			}
+			d.m.Lock()
+			d.setOptions(&tc.book)
+			d.m.Unlock()
+			assert.Equal(t, tc.exp, d.options, "setOptions should replace every option, clearing those the book leaves unset")
+		})
+	}
 }
 
 func TestGetName(t *testing.T) {

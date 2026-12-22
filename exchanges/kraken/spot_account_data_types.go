@@ -214,11 +214,13 @@ type OrderInfoResponse struct {
 	Trigger string `json:"trigger"`
 	// Margin is set for an order funded on margin
 	Margin bool `json:"margin"`
-	// Miscellaneous is a comma separated list of notes: stopped, touched, liquidated, partial or amended
+	// Miscellaneous is a comma separated list of notes: stopped, touched, liquidated, creditliquidated, partial or
+	// amended
 	Miscellaneous string `json:"misc"`
 	// SenderSubID identifies an institutional account's sub-account or trader for self trade prevention
 	SenderSubID string `json:"sender_sub_id"`
-	// OrderFlags is a comma separated list of flags: post, fcib, fciq, nompp or viqc
+	// OrderFlags is a comma separated list of flags: post, fcib, fciq, nompp, viqc, iceberg, triggered_by_automation,
+	// instant-settle or ipo
 	OrderFlags string     `json:"oflags"`
 	TradeIDs   []string   `json:"trades"`
 	CloseTime  types.Time `json:"closetm"`
@@ -272,7 +274,7 @@ type ClosedOrdersRequest struct {
 	TimeFilter string
 	// WithoutTakerConsolidation lists a taker trade's fills separately rather than consolidated into one trade
 	WithoutTakerConsolidation bool
-	// WithoutCount skips counting the matching orders, which is noticeably faster for an account with many
+	// WithoutCount sends the deprecated without_count flag, which leaves Count 0 and no longer makes the request faster
 	WithoutCount bool
 	// RebaseMultiplier shows xStocks rebased, the default, in terms of the underlying equity, or base, in SPV tokens
 	RebaseMultiplier string
@@ -281,7 +283,8 @@ type ClosedOrdersRequest struct {
 // ClosedOrdersResponse holds a page of up to 50 closed orders keyed by order ID
 type ClosedOrdersResponse struct {
 	Closed map[string]OrderInfoResponse `json:"closed"`
-	// Count is the number of matching orders, 0 with WithoutCount or cursor pagination
+	// Count is not the number of matching orders. It is Offset plus the orders returned on a page of fewer than 50, 250000
+	// or more on a full page, and 0 with WithoutCount or cursor pagination
 	Count uint64 `json:"count"`
 	// Cursor is only set with cursor pagination while more orders remain
 	Cursor PageCursor `json:"cursor"`
@@ -356,11 +359,12 @@ type TradesHistoryRequest struct {
 	EndTradeID   string
 	// Offset pages through the trades the deprecated way, which WithCursor replaces
 	Offset uint64
-	// WithoutCount skips counting the matching trades, which is noticeably faster for an account with many
+	// WithoutCount sends the deprecated without_count flag, which leaves Count 0 and no longer makes the request faster
 	WithoutCount bool
 	// WithoutTakerConsolidation lists a taker trade's fills separately rather than consolidated into one trade
 	WithoutTakerConsolidation bool
-	// IncludeLedgers adds the IDs of each trade's ledger entries, which slows the request
+	// IncludeLedgers adds the IDs of each trade's ledger entries. It slows the request, and Kraken has deprecated it and
+	// says not to rely on it
 	IncludeLedgers bool
 	// RebaseMultiplier shows xStocks rebased, the default, in terms of the underlying equity, or base, in SPV tokens
 	RebaseMultiplier string
@@ -380,7 +384,8 @@ type TradesHistoryRequest struct {
 
 // TradesHistoryResponse holds a page of trades keyed by trade ID
 type TradesHistoryResponse struct {
-	// Count is the number of matching trades, 0 with WithoutCount or cursor pagination
+	// Count is not the number of matching trades. It is Offset plus the trades returned on a page short of its limit,
+	// 150000 or more on a full page, and 0 with WithoutCount or cursor pagination
 	Count  uint64                       `json:"count"`
 	Trades map[string]TradeInfoResponse `json:"trades"`
 	// Cursor is only set with cursor pagination while more trades remain
@@ -513,8 +518,8 @@ type LedgersRequest struct {
 	ClassifiedAssets []ClassifiedAsset
 	// AssetClass filters the entries by class the deprecated way, which ClassifiedAssets replaces
 	AssetClass string
-	// LedgerType filters the entries by type: all, the default, trade, deposit, withdrawal, transfer, margin,
-	// adjustment, rollover, credit, settled, staking, dividend, sale or nft_rebate
+	// LedgerType filters the entries by type: all, the default, or a comma separated list of ledger types, such as
+	// trade, deposit, staking or equityfee
 	LedgerType string
 	// Start and End bound the entries by time, exclusively and inclusively; StartLedgerID and EndLedgerID bound them
 	// by an entry's time instead
@@ -527,7 +532,7 @@ type LedgersRequest struct {
 	// WithCursor pages through the entries; set Cursor to the previous page's Cursor.Next to request the next page
 	WithCursor bool
 	Cursor     string
-	// WithoutCount skips counting the matching entries, which is noticeably faster for an account with many
+	// WithoutCount sends the deprecated without_count flag, which leaves Count 0 and no longer makes the request faster
 	WithoutCount bool
 	// RebaseMultiplier shows xStocks rebased, the default, in terms of the underlying equity, or base, in SPV tokens
 	RebaseMultiplier string
@@ -543,7 +548,8 @@ type ClassifiedAsset struct {
 // LedgersResponse holds a page of up to 50 ledger entries keyed by ledger ID
 type LedgersResponse struct {
 	Ledger map[string]LedgerEntryResponse `json:"ledger"`
-	// Count is the number of matching entries, 0 with WithoutCount or cursor pagination, for which Kraken sends null
+	// Count is not the number of matching entries. It is Offset plus the entries returned on a page of fewer than 50,
+	// 250000 or more on a full page, and 0 with WithoutCount or cursor pagination, for which Kraken sends null
 	Count uint64 `json:"count"`
 	// Cursor is only set with cursor pagination while more entries remain
 	Cursor PageCursor `json:"cursor"`

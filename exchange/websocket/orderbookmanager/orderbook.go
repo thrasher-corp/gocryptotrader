@@ -43,19 +43,19 @@ func (o *Orderbook) Setup(exchangeName string, dataHandler *stream.Relay, verbos
 
 // LoadSnapshot loads initial snapshot of orderbook data from websocket
 func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) error {
-	return o.loadSnapshot(ctx, book, false)
+	return o.processSnapshot(ctx, book, false)
 }
 
 // LoadSnapshotWithOptions loads a snapshot as LoadSnapshot does, also replacing an existing book's options with the
 // snapshot's, where LoadSnapshot keeps the options of the snapshot that created the book. It is for an exchange whose
 // snapshots of one book can carry different options, such as a book subscribed to again at another depth
 func (o *Orderbook) LoadSnapshotWithOptions(ctx context.Context, book *orderbook.Book) error {
-	return o.loadSnapshot(ctx, book, true)
+	return o.processSnapshot(ctx, book, true)
 }
 
-// loadSnapshot validates a snapshot, creates its book if there is none, loads the snapshot into the book, replacing
+// processSnapshot validates a snapshot, creates its book if there is none, loads the snapshot into the book, replacing
 // its options with the snapshot's when replaceOptions is set, then publishes and relays the book
-func (o *Orderbook) loadSnapshot(ctx context.Context, book *orderbook.Book, replaceOptions bool) error {
+func (o *Orderbook) processSnapshot(ctx context.Context, book *orderbook.Book, replaceOptions bool) error {
 	if err := book.Validate(); err != nil {
 		return err
 	}

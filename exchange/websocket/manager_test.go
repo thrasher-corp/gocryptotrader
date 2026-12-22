@@ -1474,6 +1474,45 @@ func TestConnect(t *testing.T) {
 			assert.Equal(t, int32(1), dials.Load(), "Connect should dial an optional setup at its retry time")
 		})
 	})
+
+	// The reconnection after a loss would otherwise wait for the setup's host, which may still not answer
+	t.Run("optional setup lost before a required one", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		var refused string
+		dials := make(map[string]int)
+		setup := func(filter string, optional bool) *ConnectionSetup {
+			s := lifecycleTestSetup(&m, wsURL, filter, func(ctx context.Context, conn Connection) error {
+				dials[filter]++
+				if filter == refused {
+					return errDastardlyReason
+				}
+				return dial(ctx, conn)
+			}, func(context.Context) (subscription.List, error) { return channelSubscriptions(filter), nil })
+			s.Optional = optional
+			return s
+		}
+		m = newLifecycleTestManager(t, setup("public", false), setup("lost", true), setup("connected", true))
+		connect := func() error {
+			m.connectionManager[1].retryAt = time.Time{} // So its retry time never prevents a dial
+			return m.Connect(t.Context())
+		}
+		require.NoError(t, connect(), "Connect must not error")
+		lost := m.snapshotManagedConnections(m.connectionManager[1])
+		require.Len(t, lost, 1, "Connect must connect the optional setup")
+		require.True(t, m.isolateConnectionFault(t.Context(), &connectionFaultError{connection: lost[0], err: errConnectionFault}), "isolateConnectionFault must handle an optional setup's fault")
+		require.NoError(t, m.shutdownLost(t.Context(), errTrafficTimeout), "shutdownLost must not error")
+		refused = "public"
+		require.ErrorIs(t, connect(), errDastardlyReason, "Connect must return a required setup's failure")
+		refused = ""
+		require.NoError(t, connect(), "Connect must not error once the required setup connects")
+		assert.Equal(t, map[string]int{"public": 3, "lost": 1, "connected": 2}, dials, "Connect should leave only the optional setup that had been lost to its retry until the reconnection")
+
+		require.NoError(t, m.Shutdown(), "Shutdown must not error")
+		require.NoError(t, connect(), "Connect must not error")
+		assert.Equal(t, 2, dials["lost"], "Connect should dial an optional setup due a retry when it is not reconnecting after a loss")
+	})
 }
 
 // newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
@@ -2245,6 +2284,17 @@ func TestManager(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestManagerSetProxyAddress(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits for connectMu", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		require.NoError(t, lifecycleAfterConnectMu(t, m, func() error { return m.SetProxyAddress(t.Context(), "https://192.168.0.1:1337") }), "SetProxyAddress must not error")
+		assert.Equal(t, "https://192.168.0.1:1337", m.GetProxyAddress(), "SetProxyAddress should set the proxy")
+	})
+}
+
 // TestSetCanUseAuthenticatedEndpoints logic test
 func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 	t.Parallel()
@@ -3000,6 +3050,14 @@ func TestSetupNewConnection(t *testing.T) {
 				assert.Nil(t, m.AuthConn, "rejected setup should not set the authenticated connection")
 			})
 		}
+	})
+
+	t.Run("waits for connectMu", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+		require.NoError(t, lifecycleAfterConnectMu(t, m, func() error { return m.SetupNewConnection(&ConnectionSetup{URL: "urlstring"}) }), "SetupNewConnection must not error")
+		assert.NotNil(t, m.Conn, "SetupNewConnection should set the connection")
 	})
 }
 
@@ -4015,11 +4073,33 @@ func TestGetConnection(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotConnected)
 
 	expected := &connection{subscriptions: subscription.NewStore()}
+	expected.setConnectedStatus(true)
 	ws.connectionManager[0].connections = []Connection{expected}
 
 	conn, err := ws.GetConnection("testURL")
 	require.NoError(t, err)
 	assert.Same(t, expected, conn)
+
+	t.Run("setup with several connections", func(t *testing.T) {
+		t.Parallel()
+		first, second := &connection{}, &connection{}
+		m := &Manager{
+			useMultiConnectionManagement: true,
+			connectionManager: []*websocket{{
+				setup:       &ConnectionSetup{MessageFilter: "testURL"},
+				connections: []Connection{first, second},
+			}},
+		}
+		m.setState(connectedState)
+		second.setConnectedStatus(true)
+		_, err := m.GetConnection("testURL")
+		assert.ErrorIs(t, err, ErrNotConnected, "GetConnection should return no connection once the setup's first has been lost")
+		first.setConnectedStatus(true)
+		second.setConnectedStatus(false)
+		conn, err := m.GetConnection("testURL")
+		require.NoError(t, err, "GetConnection must not error while the setup's first connection is up")
+		assert.Same(t, first, conn, "GetConnection should return the setup's first connection")
+	})
 }
 
 func TestTeardown(t *testing.T) {
@@ -4100,7 +4180,7 @@ func TestShutdown(t *testing.T) {
 	wsURL := "ws" + mock.URL[len("http"):] + "/ws"
 	conn, resp, err := dialer.DialContext(t.Context(), wsURL, nil)
 	require.NoError(t, err, "DialContext must not error")
-	defer resp.Body.Close()
+	t.Cleanup(func() { assert.NoError(t, resp.Body.Close(), "handshake response should close") })
 
 	m.AuthConn = nil
 	m.Conn = nil
@@ -4113,11 +4193,11 @@ func TestShutdown(t *testing.T) {
 
 	gwsConnAuth, respAuth, err := dialer.DialContext(t.Context(), wsURL, nil)
 	require.NoError(t, err, "DialContext must not error")
-	defer respAuth.Body.Close()
+	t.Cleanup(func() { assert.NoError(t, respAuth.Body.Close(), "handshake response should close") })
 
 	gwsConnUnAuth, respUnAuth, err := dialer.DialContext(t.Context(), wsURL, nil)
 	require.NoError(t, err, "DialContext must not error")
-	defer respUnAuth.Body.Close()
+	t.Cleanup(func() { assert.NoError(t, respUnAuth.Body.Close(), "handshake response should close") })
 
 	m.connectionManager = nil
 	authConn := &connection{Connection: gwsConnAuth, shutdown: m.ShutdownC}
@@ -4130,6 +4210,14 @@ func TestShutdown(t *testing.T) {
 
 	require.Equal(t, m.ShutdownC, authConn.shutdown, "shutdown channels must be the same after original shutdown channel is closed")
 	require.Equal(t, m.ShutdownC, unauthConn.shutdown, "shutdown channels must be the same after original shutdown channel is closed")
+
+	t.Run("waits for connectMu", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.setState(connectedState)
+		require.NoError(t, lifecycleAfterConnectMu(t, m, m.Shutdown), "Shutdown must not error")
+		assert.False(t, m.IsConnected(), "Shutdown should shut the websocket down")
+	})
 }
 
 func TestShutdownLost(t *testing.T) {
@@ -4158,6 +4246,13 @@ func TestShutdownLost(t *testing.T) {
 		m := NewManager()
 		require.ErrorIs(t, m.shutdownLost(t.Context(), errDastardlyReason), ErrNotConnected, "shutdownLost must error when not connected")
 		assert.Empty(t, drainReports(m), "shutdownLost should report nothing when not connected")
+	})
+
+	t.Run("waits for connectMu", func(t *testing.T) {
+		t.Parallel()
+		m := newConnected(t)
+		require.NoError(t, lifecycleAfterConnectMu(t, m, func() error { return m.shutdownLost(t.Context(), errDastardlyReason) }), "shutdownLost must not error")
+		assert.False(t, m.IsConnected(), "shutdownLost should shut the websocket down")
 	})
 
 	// A Connect holds m.m while it subscribes, then reports any loss restored. A loss reported outside the lock would land
@@ -4361,6 +4456,46 @@ func lifecycleWithin[T any](t *testing.T, call func() T) (T, bool) {
 	}
 }
 
+// lifecycleLock takes the manager's locks in the order connect's callers do, and returns a function that releases them
+func lifecycleLock(m *Manager) (unlock func()) {
+	m.connectMu.Lock()
+	m.m.Lock()
+	return func() {
+		m.m.Unlock()
+		m.connectMu.Unlock()
+	}
+}
+
+// lifecycleFree reports whether m.m is free whenever it is tried over some 50 ms, as holding it while waiting for
+// connectMu could deadlock
+func lifecycleFree(m *Manager) bool {
+	for range 50 {
+		if !m.m.TryLock() {
+			return false
+		}
+		m.m.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	return true
+}
+
+// lifecycleAfterConnectMu returns what call returns, failing the test unless call waits for connectMu, which a retry or a
+// flush holds while it waits for a host, and leaves m.m free for GetConnection meanwhile
+func lifecycleAfterConnectMu[T any](t *testing.T, m *Manager, call func() T) T {
+	t.Helper()
+	m.connectMu.Lock()
+	unlock := sync.OnceFunc(m.connectMu.Unlock)
+	t.Cleanup(unlock)
+	result := make(chan T, 1)
+	go func() { result <- call() }()
+	require.True(t, lifecycleFree(m), "the call must hold m.m only once it has connectMu")
+	require.Empty(t, result, "the call must wait for connectMu")
+	unlock()
+	r, ok := lifecycleWithin(t, func() T { return <-result })
+	require.True(t, ok, "the call must return once it has connectMu")
+	return r
+}
+
 // lifecycleAccountConnection returns what GetConnection returns for the account setup, failing the test once it has not
 // returned within five seconds, as GetConnection takes the manager's lock
 func lifecycleAccountConnection(t *testing.T, m *Manager) (Connection, error) {
@@ -4493,6 +4628,90 @@ func TestConnectionMonitorRetriesOptionalSetup(t *testing.T) {
 		return optional.retryFailures == 0 && len(m.snapshotManagedConnections(optional)) == 1
 	}, 5*time.Second, 10*time.Millisecond, "the connection monitor should connect an optional setup once its retry is due")
 	assert.Equal(t, publicConnections, m.snapshotManagedConnections(public), "the connection monitor should connect an optional setup without reconnecting the others")
+}
+
+func TestObserveConnection(t *testing.T) {
+	t.Parallel()
+
+	// connect returns a connected manager with a required setup and, for each connector, an optional one that is due a
+	// retry, nil dialling the test server, along with a timer and a function running observeConnection once on that timer
+	connect := func(t *testing.T, connectors ...func(context.Context, Connection) error) (m *Manager, timer *time.Timer, observe func()) {
+		t.Helper()
+		wsURL, dial := lifecycleDropServer(t)
+		connectors = append([]func(context.Context, Connection) error{nil}, connectors...)
+		setups := make([]*ConnectionSetup, len(connectors))
+		for i, connector := range connectors {
+			if connector == nil {
+				connector = dial
+			}
+			setups[i] = lifecycleTestSetup(&m, wsURL, i, connector, func(context.Context) (subscription.List, error) {
+				return channelSubscriptions(strconv.Itoa(i)), nil
+			})
+			setups[i].Optional = i != 0
+		}
+		m = newLifecycleTestManager(t, setups...)
+		optional := m.connectionManager[1:]
+		for _, ws := range optional {
+			ws.retryFailures, ws.retryAt = 1, time.Now().Add(time.Hour) // As a failed dial leaves it
+		}
+		err, ok := lifecycleWithin(t, func() error { return m.Connect(t.Context()) })
+		require.True(t, ok, "Connect must leave the optional setups to their retry times")
+		require.NoError(t, err, "Connect must not error")
+		for _, ws := range optional {
+			ws.retryAt = time.Time{}
+		}
+		timer = time.NewTimer(time.Hour)
+		t.Cleanup(func() { timer.Stop() })
+		return m, timer, func() {
+			t.Helper()
+			_, ok := lifecycleWithin(t, func() bool { return m.observeConnection(t.Context(), timer) })
+			require.True(t, ok, "observeConnection must return within five seconds")
+		}
+	}
+
+	t.Run("retries and handles a fault while a retry's dial goes unanswered", func(t *testing.T) {
+		t.Parallel()
+		answer := make(chan struct{})
+		var dials atomic.Int32
+		m, timer, observe := connect(t, func(context.Context, Connection) error {
+			dials.Add(1)
+			<-answer
+			return errDastardlyReason
+		}, nil)
+		unanswered := m.connectionManager[1]
+		t.Cleanup(func() { // Before the manager's own cleanup
+			close(answer)
+			assert.Eventually(t, func() bool { return !unanswered.retrying.Load() }, 5*time.Second, time.Millisecond, "the retry should return once its dial does")
+		})
+		// A pass that waits for one optional setup's dial leaves the one behind it to a later cycle's pass
+		retried := func() bool {
+			return dials.Load() != 0 && len(m.snapshotManagedConnections(m.connectionManager[2])) != 0
+		}
+		for deadline := time.Now().Add(5 * time.Second); !retried(); time.Sleep(10 * time.Millisecond) {
+			require.True(t, time.Now().Before(deadline), "the monitor's cycles must retry the setup that goes unanswered and the one behind it")
+			timer.Reset(0)
+			observe()
+		}
+
+		lost := m.snapshotManagedConnections(m.connectionManager[0])
+		require.Len(t, lost, 1, "Connect must connect the required setup")
+		require.NoError(t, lost[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("drop")), "SendRawMessage must not error")
+		observe()
+		reconnected := m.snapshotManagedConnections(m.connectionManager[0])
+		require.Len(t, reconnected, 1, "observeConnection must reconnect the required setup")
+		assert.NotSame(t, lost[0], reconnected[0], "observeConnection should replace a lost required connection")
+		assert.Equal(t, int32(1), dials.Load(), "the monitor should not dial a setup again while its retry goes unanswered")
+	})
+
+	// Reconnecting in every cycle would otherwise keep an optional setup from ever being retried
+	t.Run("retries after a cycle that reconnects", func(t *testing.T) {
+		t.Parallel()
+		m, timer, observe := connect(t, nil)
+		require.NoError(t, m.shutdownLost(t.Context(), errTrafficTimeout), "shutdownLost must not error")
+		timer.Reset(0)
+		observe()
+		assert.Eventually(t, func() bool { return len(m.snapshotManagedConnections(m.connectionManager[1])) == 1 }, 5*time.Second, 10*time.Millisecond, "observeConnection should retry a due optional setup once it has reconnected the others")
+	})
 }
 
 func TestObserveConnectionIsolatesFaults(t *testing.T) {
@@ -4648,12 +4867,12 @@ func TestOptionalSetupFailed(t *testing.T) {
 	// so each retry's delay depends on the failures counted before it
 	for i, delay := range []time.Duration{20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
 		t.Run("failure "+strconv.Itoa(i+1), func(t *testing.T) {
-			m.m.Lock()
+			unlock := lifecycleLock(m)
 			start := time.Now()
 			err := m.optionalSetupFailed(0, optional, errDastardlyReason)
 			end := time.Now()
 			failures, retryAt := optional.retryFailures, optional.retryAt
-			m.m.Unlock()
+			unlock()
 			assert.ErrorIsf(t, err, errDastardlyReason, "optionalSetupFailed should return the cause of failure %d", i+1)
 			assert.ErrorContainsf(t, err, "retried in "+delay.String()+":", "optionalSetupFailed should report the retry it schedules after failure %d", i+1)
 			assert.Equalf(t, i+1, failures, "optionalSetupFailed should count failure %d", i+1)
@@ -4683,8 +4902,7 @@ func TestOptionalSetupFailed(t *testing.T) {
 		m.trackConnection(conn, optional)
 		failed := make(chan error, 1)
 		go func() {
-			m.m.Lock()
-			defer m.m.Unlock()
+			defer lifecycleLock(m)()
 			failed <- m.optionalSetupFailed(0, optional, errDastardlyReason)
 		}()
 		select {
@@ -4954,6 +5172,15 @@ func TestRetryOptionalSetups(t *testing.T) {
 				kept: true, connections: 1, connected: true,
 			},
 			{
+				name: "retryOptionalSetups again meanwhile",
+				act: func(t *testing.T, h *retryDialTest) {
+					t.Helper()
+					_, ok := lifecycleWithin(t, func() struct{} { h.m.retryOptionalSetups(t.Context()); return struct{}{} })
+					require.True(t, ok, "retryOptionalSetups must return while a setup's earlier retry dials")
+				},
+				kept: true, connections: 1, connected: true,
+			},
+			{
 				name:     "Shutdown meanwhile",
 				act:      shutdown,
 				failures: 1,
@@ -5069,6 +5296,8 @@ func TestRetryOptionalSetups(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					require.FailNow(t, "the retry must return once its connector is released")
 				}
+				assert.False(t, h.optional.retrying.Load(), "the retry should let the next one run once it returns")
+				assert.False(t, h.optional.settling, "the retry should let GetConnection return its setup's connection once it returns")
 
 				m := h.m
 				assert.Same(t, &m.Wg, h.dialled.Wg, "the retry should leave the routines its connection starts once dialled to the manager's wait group")
@@ -5128,6 +5357,131 @@ func TestRetryOptionalSetups(t *testing.T) {
 			})
 		}
 	})
+
+	// A flush or a connect can hold connectMu over many of the monitor's cycles
+	t.Run("returns while an earlier retry waits for the manager's locks", func(t *testing.T) {
+		t.Parallel()
+		required, optional := &websocket{setup: &ConnectionSetup{}}, &websocket{setup: &ConnectionSetup{Optional: true}}
+		m := NewManager()
+		m.connectionManager = []*websocket{required, optional}
+		m.connectMu.Lock()
+		unlock := sync.OnceFunc(m.connectMu.Unlock)
+		t.Cleanup(unlock)
+		var earlier sync.WaitGroup
+		earlier.Go(func() { m.retryOptionalSetups(t.Context()) })
+		require.Eventually(t, optional.retrying.Load, 5*time.Second, time.Millisecond, "the earlier retry must be waiting")
+		_, ok := lifecycleWithin(t, func() struct{} { m.retryOptionalSetups(t.Context()); return struct{}{} })
+		assert.True(t, ok, "retryOptionalSetups should not wait behind an earlier retry")
+		assert.False(t, required.retrying.Load(), "retryOptionalSetups should not retry a required setup")
+		assert.True(t, lifecycleFree(m), "a retry should hold m only once it has connectMu")
+		unlock()
+		_, ok = lifecycleWithin(t, func() struct{} { earlier.Wait(); return struct{}{} })
+		assert.True(t, ok, "the earlier retry should return once it has the locks")
+	})
+
+	t.Run("waits for the manager's locks once dialled", func(t *testing.T) {
+		t.Parallel()
+		h := newRetryDialTest(t, nil)
+		require.True(t, h.m.connectMu.TryLock(), "a retry must leave connectMu free while it dials")
+		h.release <- nil
+		assert.True(t, lifecycleFree(h.m), "a retry should hold m only once it has connectMu again")
+		select {
+		case <-h.retried:
+			assert.Fail(t, "a retry should wait for connectMu once dialled")
+		default:
+		}
+		h.m.connectMu.Unlock()
+		select {
+		case <-h.retried:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the retry must return once it has the locks")
+		}
+		assert.Len(t, h.m.snapshotManagedConnections(h.optional), 1, "the retry should connect its setup once it has the locks")
+	})
+
+	// A host can answer the retry's dial and then neither its login nor its subscriptions
+	for name, steps := range map[string][]string{"logged in": {"log in"}, "subscribed": {"subscribe"}, "logged in and subscribed": {"log in", "subscribe"}} {
+		t.Run("holds up whatever changes connections, but not GetConnection, until it has "+name, func(t *testing.T) {
+			t.Parallel()
+			reached, answers := make(chan string, len(steps)), make(chan struct{}, len(steps))
+			unanswered := func(step string) func() { return sync.OnceFunc(func() { reached <- step; <-answers }) }
+			login, subscribe := unanswered("log in"), unanswered("subscribe")
+			h := newRetryDialTest(t, func(s *ConnectionSetup) {
+				if slices.Contains(steps, "log in") {
+					s.Authenticate = func(context.Context, Connection) error { login(); return nil }
+				}
+				s.SubscriptionsNotRequired = !slices.Contains(steps, "subscribe")
+				subscriber := s.Subscriber
+				s.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+					subscribe()
+					return subscriber(ctx, conn, subs)
+				}
+			})
+			t.Cleanup(func() { close(answers) }) // Before the harness waits for the retry
+			m := h.m
+			m.SetCanUseAuthenticatedEndpoints(true)
+			h.release <- nil
+
+			changes := map[string]func(context.Context) error{
+				"Connect":         m.Connect,
+				"FlushChannels":   m.FlushChannels,
+				"SetProxyAddress": func(ctx context.Context) error { return m.SetProxyAddress(ctx, "") },
+				"SetupNewConnection": func(context.Context) error {
+					return m.SetupNewConnection(h.public.setup)
+				},
+				"Shutdown":     func(context.Context) error { return m.Shutdown() },
+				"shutdownLost": func(ctx context.Context) error { return m.shutdownLost(ctx, errConnectionFault) },
+				"isolateConnectionFault": func(ctx context.Context) error {
+					m.isolateConnectionFault(ctx, &connectionFaultError{err: errConnectionFault})
+					return nil
+				},
+			}
+			returned, waiting := make(chan string, len(changes)), len(changes)
+			for i, step := range steps {
+				select {
+				case got := <-reached:
+					require.Equal(t, step, got, "the retry must reach each step in turn")
+				case <-time.After(5 * time.Second):
+					require.FailNowf(t, "retry stopped", "the retry must %s once dialled", step)
+				}
+				if i == 0 {
+					for call, change := range changes {
+						go func() {
+							_ = change(t.Context())
+							returned <- call
+						}()
+					}
+				}
+				select {
+				case call := <-returned:
+					waiting--
+					assert.Failf(t, "connections changed", "%s should wait for the retry to %s", call, step)
+				case <-time.After(100 * time.Millisecond):
+				}
+				type lookups struct {
+					public                Connection
+					publicErr, accountErr error
+				}
+				got, ok := lifecycleWithin(t, func() (l lookups) {
+					l.public, l.publicErr = m.GetConnection("public")
+					_, l.accountErr = m.GetConnection("account")
+					return l
+				})
+				require.Truef(t, ok, "GetConnection must return before the retry can %s", step)
+				require.NoErrorf(t, got.publicErr, "GetConnection must not error for a connected setup before the retry can %s", step)
+				assert.Samef(t, h.publicConnections[0], got.public, "GetConnection should return another setup's connection before the retry can %s", step)
+				assert.ErrorIsf(t, got.accountErr, ErrNotConnected, "GetConnection should not return the retry's connection before it can %s", step)
+				answers <- struct{}{}
+			}
+			for range waiting {
+				select {
+				case <-returned:
+				case <-time.After(5 * time.Second):
+					require.FailNowf(t, "connections unchanged", "whatever changes connections must return once the retry has %s", name)
+				}
+			}
+		})
+	}
 
 	t.Run("settles without dialling", func(t *testing.T) {
 		t.Parallel()
@@ -5334,9 +5688,9 @@ func TestRetireConnections(t *testing.T) {
 		connections := m.snapshotManagedConnections(ws)
 		require.Len(t, connections, 1, "Connect must connect the first setup")
 		require.NoError(t, connections[0].Shutdown(), "Shutdown must not error")
-		m.m.Lock()
+		unlock := lifecycleLock(m)
 		err := m.retireConnections(ws, connections)
-		m.m.Unlock()
+		unlock()
 		assert.ErrorIs(t, err, net.ErrClosed, "retireConnections should report a connection it fails to shut down")
 		assert.Empty(t, m.snapshotManagedConnections(ws), "retireConnections should unregister a connection it fails to shut down")
 		_, stillRegistered := m.managedWebsocket(connections[0])
@@ -5392,6 +5746,15 @@ func TestObserveConnectionRetiresOtherLostOptionalSetups(t *testing.T) {
 	assert.Zero(t, secondConnections[0].Subscriptions().Len(), "observeConnection should clear the store of an optional connection whose fault was dropped")
 }
 
+func TestConnectionLost(t *testing.T) {
+	t.Parallel()
+	conn := &connection{}
+	assert.True(t, connectionLost(conn), "connectionLost should be true for a connection that is not connected")
+	assert.False(t, connectionLost(struct{ Connection }{conn}), "connectionLost should be false for a connection that does not report its status")
+	conn.setConnectedStatus(true)
+	assert.False(t, connectionLost(conn), "connectionLost should be false for a connected connection")
+}
+
 func TestIsolateConnectionFault(t *testing.T) {
 	t.Parallel()
 	fault := func(conn Connection) error {
@@ -5428,6 +5791,14 @@ func TestIsolateConnectionFault(t *testing.T) {
 		s.Optional = optional
 		return s
 	}
+
+	t.Run("waits for connectMu", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		handled := lifecycleAfterConnectMu(t, m, func() bool { return m.isolateConnectionFault(t.Context(), fault(&connection{})) })
+		assert.True(t, handled, "isolateConnectionFault should handle the fault of a connection that is not registered")
+	})
 
 	t.Run("reports an optional setup lost before retiring it", func(t *testing.T) {
 		t.Parallel()
@@ -6196,8 +6567,11 @@ func TestManagerDialUnlocked(t *testing.T) {
 					return common.GetTypeAssertError("*connection", conn)
 				}
 				dialledConn = c
-				if lockFree = m.m.TryLock(); lockFree {
-					m.m.Unlock()
+				if lockFree = m.connectMu.TryLock(); lockFree {
+					if lockFree = m.m.TryLock(); lockFree {
+						m.m.Unlock()
+					}
+					m.connectMu.Unlock()
 				}
 				ownGroup = c.Wg != &m.Wg
 				c.Wg.Go(func() { <-release })
@@ -6240,16 +6614,18 @@ func TestManagerDialUnlocked(t *testing.T) {
 				cancel()
 			}
 			got, ok := lifecycleWithin(t, func() result {
+				m.connectMu.Lock()
 				m.m.Lock()
 				dialled := m.dialUnlocked(ctx, 0, ws)
-				held := !m.m.TryLock()
+				connectMuFree, mFree := m.connectMu.TryLock(), m.m.TryLock()
 				m.m.Unlock()
-				return result{dialled: dialled, held: held}
+				m.connectMu.Unlock()
+				return result{dialled: dialled, held: !connectMuFree && !mFree}
 			})
 			require.True(t, ok, "dialUnlocked must return within five seconds")
 			require.NotNil(t, dialledConn, "dialUnlocked must run the setup's connector on a new connection")
-			assert.True(t, got.held, "dialUnlocked should return holding the manager's lock")
-			assert.True(t, lockFree, "dialUnlocked should release the manager's lock while the connector runs")
+			assert.True(t, got.held, "dialUnlocked should return holding the manager's locks")
+			assert.True(t, lockFree, "dialUnlocked should release the manager's locks while the connector runs")
 			assert.True(t, ownGroup, "the connector's routines should join a group of their own while it runs")
 			assert.Same(t, &m.Wg, dialledConn.Wg, "the connection's later routines should join the manager's wait group")
 			if tc.kept {
@@ -6425,9 +6801,9 @@ func TestManagerPrepareSetup(t *testing.T) {
 				tc.change(setup)
 			}
 			ws := &websocket{setup: setup, subscriptions: subscription.NewStore()}
-			m.m.Lock()
+			unlock := lifecycleLock(m)
 			subs, dial, subErr, fatal := m.prepareSetup(t.Context(), 2, ws)
-			m.m.Unlock()
+			unlock()
 			assert.Equal(t, tc.subs, subs, "prepareSetup should return the subscriptions generated")
 			assert.Equal(t, tc.dial, dial, "prepareSetup should report whether the setup is dialled")
 			if tc.subErr == "" {
@@ -6465,9 +6841,9 @@ func TestManagerPrepareSetup(t *testing.T) {
 			},
 		}}
 		m := NewManager()
-		m.m.Lock()
+		unlock := lifecycleLock(m)
 		_, _, _, err := m.prepareSetup(context.WithValue(t.Context(), contextKey{}, "caller"), 0, ws)
-		m.m.Unlock()
+		unlock()
 		require.NoError(t, err, "prepareSetup must not error")
 		assert.Equal(t, "caller", seen, "the setup's generator should receive the caller's context")
 	})
@@ -6486,9 +6862,9 @@ func TestManagerPrepareSetup(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		m := NewManager()
-		m.m.Lock()
+		unlock := lifecycleLock(m)
 		subs, dial, _, err := m.prepareSetup(ctx, 0, ws)
-		m.m.Unlock()
+		unlock()
 		assert.ErrorIs(t, err, context.Canceled, "prepareSetup should return the generator's cancellation as a fatal error")
 		assert.Empty(t, subs, "prepareSetup should return no subscriptions once generation is cancelled")
 		assert.False(t, dial, "prepareSetup should not dial once generation is cancelled")
@@ -7125,8 +7501,7 @@ func TestManagerConnectSetup(t *testing.T) {
 
 			type result struct{ subErr, fatal error }
 			got, ok := lifecycleWithin(t, func() result {
-				m.m.Lock()
-				defer m.m.Unlock()
+				defer lifecycleLock(m)()
 				subErr, fatal := m.connectSetup(t.Context(), 2, ws)
 				return result{subErr: subErr, fatal: fatal}
 			})
@@ -7174,8 +7549,7 @@ func TestManagerConnectSetup(t *testing.T) {
 		m.setState(connectedState)
 		type result struct{ subErr, fatal error }
 		got, ok := lifecycleWithin(t, func() result {
-			m.m.Lock()
-			defer m.m.Unlock()
+			defer lifecycleLock(m)()
 			subErr, fatal := m.connectSetup(context.WithValue(t.Context(), contextKey{}, "caller"), 0, m.connectionManager[0])
 			return result{subErr: subErr, fatal: fatal}
 		})
@@ -7613,8 +7987,7 @@ func TestManagerConnectSetupWith(t *testing.T) {
 			}
 			type result struct{ subErr, fatal error }
 			got, ok := lifecycleWithin(t, func() result {
-				m.m.Lock()
-				defer m.m.Unlock()
+				defer lifecycleLock(m)()
 				subErr, fatal := m.connectSetupWith(ctx, 1, ws, dialled)
 				return result{subErr: subErr, fatal: fatal}
 			})
@@ -7686,8 +8059,7 @@ func TestManagerConnectSetupWith(t *testing.T) {
 			ws := m.connectionManager[0]
 			type result struct{ subErr, fatal error }
 			got, ok := lifecycleWithin(t, func() result {
-				m.m.Lock()
-				defer m.m.Unlock()
+				defer lifecycleLock(m)()
 				subErr, fatal := m.connectSetupWith(t.Context(), 0, ws, nil)
 				return result{subErr: subErr, fatal: fatal}
 			})

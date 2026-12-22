@@ -31,8 +31,8 @@ type FuturesSendOrderRequest struct {
 	OrderType string
 	// Size is a number of contracts, whose size differs between contracts
 	Size float64
-	// LimitPrice is also the worst price a stp or take_profit order fills at once triggered, without which it triggers a
-	// market order. A trailing_stop order takes none
+	// LimitPrice is also the worst price a stp or take_profit order fills at once triggered. With neither it nor a limit
+	// price offset, the order triggers a market order. A trailing_stop order takes no LimitPrice
 	LimitPrice float64
 	// StopPrice is required for a stp or take_profit order; a trailing_stop order takes none
 	StopPrice float64
@@ -52,7 +52,7 @@ type FuturesSendOrderRequest struct {
 	LimitPriceOffsetUnit  string
 	// Broker is the IIBAN of the broker the order is sent for, which only Kraken's pre-production environments take
 	Broker string
-	// ProcessBefore rejects the order unless Kraken processes it before then
+	// ProcessBefore rejects the order unless Kraken processes it by then
 	ProcessBefore time.Time
 	// AlgorithmID identifies the algorithm sending the order
 	AlgorithmID string
@@ -151,7 +151,7 @@ type FuturesEditOrderRequest struct {
 	ClientOrderID string
 	Size          float64
 	LimitPrice    float64
-	// StopPrice is required to edit a stp order, whose LimitPrice is then required too
+	// StopPrice is a stp or take_profit order's; a trailing_stop order's cannot be edited
 	StopPrice float64
 	// TrailingStopMaximumDeviation is in TrailingStopDeviationUnit, PERCENT or QUOTE_CURRENCY; a percentage must be from
 	// 0.1 to 50
@@ -174,9 +174,9 @@ type FuturesEditOrderResponse struct {
 type FuturesEditOrderStatus struct {
 	OrderID       string `json:"orderId"`
 	ClientOrderID string `json:"cliOrdId"`
-	// Status is edited, or filled when the edit filled the order in full; iocWouldNotExecute when a cancel arriving while
-	// maker protection held the edit had it applied as immediate or cancel and the rest of the order removed; or why the
-	// edit was refused, such as orderForEditNotFound, wouldNotReducePosition or editAlreadyHeld
+	// Status is edited, or filled when the edit filled the order in full; iocWouldNotExecute when the edit made the order
+	// immediate or cancel and what did not fill was removed; or why the edit was refused, such as orderForEditNotFound,
+	// wouldNotReducePosition or editAlreadyHeld
 	Status       string              `json:"status"`
 	ReceivedTime time.Time           `json:"receivedTime"`
 	OrderEvents  []FuturesOrderEvent `json:"orderEvents"`
@@ -208,7 +208,7 @@ type FuturesCancelOrderStatus struct {
 
 // FuturesCancelAllOrdersRequest holds the parameters of Cancel all orders
 type FuturesCancelAllOrdersRequest struct {
-	// Symbol limits the cancellation to a contract's orders; every open order is cancelled when it is empty
+	// Symbol limits the request to a contract's orders; it covers every open order when empty
 	Symbol      currency.Pair
 	AlgorithmID string
 }
@@ -239,8 +239,7 @@ type FuturesCancelledOrder struct {
 
 // FuturesCancelAllOrdersAfterRequest holds the parameters of Dead man's switch
 type FuturesCancelAllOrdersAfterRequest struct {
-	// Timeout is the whole number of seconds, up to 4294967295, after which every order is cancelled; zero deactivates
-	// the switch
+	// Timeout is the whole number of seconds, up to 4294967295, after which the switch fires; zero deactivates it
 	Timeout     time.Duration
 	AlgorithmID string
 }
@@ -251,7 +250,7 @@ type FuturesCancelAllOrdersAfterResponse struct {
 	ServerTime time.Time                   `json:"serverTime"`
 }
 
-// FuturesDeadMansSwitchStatus holds when Kraken received the request and when the switch will cancel every order
+// FuturesDeadMansSwitchStatus holds when Kraken received the request and when the switch will fire
 type FuturesDeadMansSwitchStatus struct {
 	CurrentTime time.Time `json:"currentTime"`
 	// TriggerTime is zero when the switch is deactivated
@@ -282,7 +281,7 @@ func (s *FuturesDeadMansSwitchStatus) UnmarshalJSON(data []byte) error {
 
 // FuturesBatchOrderRequest holds the parameters of Batch order management
 type FuturesBatchOrderRequest struct {
-	// Instructions are applied in the order given, up to 500
+	// Instructions holds up to 500 instructions, applied as FuturesBatchOrder describes
 	Instructions []FuturesBatchInstruction
 	// Broker is the IIBAN of the broker the orders are sent for, which only Kraken's pre-production environments take
 	Broker        string
