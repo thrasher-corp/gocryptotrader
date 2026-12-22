@@ -2533,7 +2533,7 @@ func (s *RPCServer) WebsocketGetInfo(_ context.Context, r *gctrpc.WebsocketGetIn
 }
 
 // WebsocketSetEnabled enables or disables the websocket client
-func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.WebsocketSetEnabledRequest) (*gctrpc.GenericResponse, error) {
+func (s *RPCServer) WebsocketSetEnabled(_ context.Context, r *gctrpc.WebsocketSetEnabledRequest) (*gctrpc.GenericResponse, error) {
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {
 		return nil, err
@@ -2552,7 +2552,8 @@ func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.Websocket
 	// Enable can start the manager even when the connection or subscription fails.
 	defer exchCfg.SyncWebsocketEnabled(w.IsEnabled)
 	if r.Enable {
-		if err := w.Enable(context.WithoutCancel(ctx)); err != nil {
+		// The monitor reuses this context for reconnects. RPC credential overrides end with the request.
+		if err := w.Enable(s.getRuntimeContext()); err != nil {
 			return nil, err
 		}
 		return &gctrpc.GenericResponse{Status: MsgStatusSuccess, Data: "websocket enabled"}, nil
@@ -2596,7 +2597,7 @@ func (s *RPCServer) WebsocketGetSubscriptions(_ context.Context, r *gctrpc.Webso
 }
 
 // WebsocketSetProxy sets client websocket connection proxy
-func (s *RPCServer) WebsocketSetProxy(ctx context.Context, r *gctrpc.WebsocketSetProxyRequest) (*gctrpc.GenericResponse, error) {
+func (s *RPCServer) WebsocketSetProxy(_ context.Context, r *gctrpc.WebsocketSetProxyRequest) (*gctrpc.GenericResponse, error) {
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {
 		return nil, err
@@ -2607,7 +2608,7 @@ func (s *RPCServer) WebsocketSetProxy(ctx context.Context, r *gctrpc.WebsocketSe
 		return nil, fmt.Errorf("websocket not supported for exchange %s: %w", r.Exchange, err)
 	}
 
-	if err := w.SetProxyAddress(context.WithoutCancel(ctx), r.Proxy); err != nil {
+	if err := w.SetProxyAddress(s.getRuntimeContext(), r.Proxy); err != nil {
 		return nil, err
 	}
 	return &gctrpc.GenericResponse{

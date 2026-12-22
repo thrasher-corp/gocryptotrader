@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -6606,6 +6607,93 @@ func TestWebsocketSetEnabled(t *testing.T) {
 			_, err = s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
 			require.NoError(t, err, "RPC must disable the websocket")
 			assert.False(t, cfg.Features.Enabled.Websocket, "saved configuration should reflect the disabled websocket")
+		})
+	}
+}
+
+func TestWebsocketRPCCredentials(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		override string
+	}{
+		{"request credentials", "key:request,secret:placeholder"},
+		{"request subaccount", "subaccount:request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s, name := newWebsocketTestServer(t, true)
+				s.EnsureRuntimeContext()
+				t.Cleanup(s.cancelRuntimeContext)
+				ex, err := s.GetExchangeByName(name)
+				require.NoError(t, err, "the exchange must be registered")
+				configured := &accounts.Credentials{Key: "configured", Secret: "placeholder", SubAccount: "configured"}
+				ex.GetBase().SetCredentials(configured)
+				w, err := ex.GetWebsocket()
+				require.NoError(t, err, "the websocket manager must exist")
+				cfg, err := s.Config.GetExchangeConfig(name)
+				require.NoError(t, err, "the exchange configuration must exist")
+				cfg.WebsocketTrafficTimeout = time.Hour
+				cfg.ConnectionMonitorDelay = time.Second
+				cfg.API.AuthenticatedWebsocketSupport = true
+				require.NoError(t, w.Setup(&websocket.ManagerSetup{ExchangeConfig: cfg, Features: &protocol.Features{}, UseMultiConnectionManagement: true}), "the managed websocket must initialise")
+				server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
+				var attempts []context.Context
+				require.NoError(t, w.SetupNewConnection(&websocket.ConnectionSetup{
+					URL:           "ws" + strings.TrimPrefix(server.URL, "http"),
+					Authenticated: true,
+					Connector: func(ctx context.Context, conn websocket.Connection) error {
+						conn.SetProxy("") // Keep the proxy reconnect on the in-memory transport.
+						return conn.Dial(ctx, dialer, nil, nil)
+					},
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+					},
+					Subscriber: func(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+						attempts = append(attempts, ctx)
+						return w.AddSuccessfulSubscriptions(conn, subs...)
+					},
+					Handler: func(context.Context, websocket.Connection, []byte) error { return nil },
+				}), "the private setup must register")
+				t.Cleanup(func() {
+					if w.IsEnabled() {
+						assert.NoError(t, w.Disable(), "the websocket should disable")
+					}
+					// The monitor closes the socket and exits on the next tick.
+					synctest.Wait()
+					time.Sleep(cfg.ConnectionMonitorDelay)
+					synctest.Wait()
+					assert.False(t, w.IsConnected(), "the monitor should close the socket")
+				})
+
+				ctx, err := accounts.ParseCredentialsMetadata(t.Context(), metadata.Pairs(string(accounts.ContextCredentialsFlag), tc.override))
+				require.NoError(t, err, "the RPC override must parse")
+				overridden, err := ex.GetCredentials(ctx)
+				require.NoError(t, err, "the request credentials must be valid")
+				require.False(t, configured.Equal(overridden), "the request must select a different account")
+				enableCtx, cancelEnable := context.WithCancel(ctx)
+				_, err = s.WebsocketSetEnabled(enableCtx, &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
+				cancelEnable()
+				require.NoError(t, err, "the RPC must enable the websocket")
+				require.Len(t, attempts, 1, "enabling must subscribe once")
+				assert.NoError(t, attempts[0].Err(), "the initial socket should outlive the enable request")
+				proxyCtx, cancelProxy := context.WithCancel(ctx)
+				_, err = s.WebsocketSetProxy(proxyCtx, &gctrpc.WebsocketSetProxyRequest{Exchange: name, Proxy: "http://proxy.test"})
+				cancelProxy()
+				require.NoError(t, err, "the proxy RPC must reconnect the websocket")
+				require.Len(t, attempts, 2, "reconnecting must subscribe again")
+				assert.NoError(t, attempts[1].Err(), "the replacement should outlive the proxy request")
+				for i, attempt := range attempts {
+					creds, err := ex.GetCredentials(attempt)
+					require.NoError(t, err, "the subscription must have credentials")
+					assert.Truef(t, configured.Equal(creds), "subscription %d should use the configured account", i)
+				}
+				s.RequestShutdown()
+				for i, attempt := range attempts {
+					assert.ErrorIsf(t, attempt.Err(), context.Canceled, "subscription %d should stop with the engine", i)
+				}
+			})
 		})
 	}
 }
