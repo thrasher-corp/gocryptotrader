@@ -2184,6 +2184,73 @@ func TestOverWebsocketAPI(t *testing.T) {
 	assert.False(t, ex.overWebsocketAPI(other, true, false), "a request carrying other credentials should go over REST")
 }
 
+// TestRESTWithWebsocketAuthentication checks that the wrapper methods that keep to REST, though the WebSocket API has
+// their requests too, do so with websocket authentication on: that setting does not mean the WebSocket API is connected
+func TestRESTWithWebsocketAuthentication(t *testing.T) {
+	t.Parallel()
+	p := currency.NewBTCUSDT()
+	end := time.UnixMilli(1794466200000)
+	start := end.Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *Exchange) error
+	}{
+		{name: "FetchTradablePairs", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.FetchTradablePairs(ctx, asset.Spot)
+			return err
+		}},
+		{name: "UpdateTickers", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.UpdateTickers(ctx, asset.Spot)
+		}},
+		{name: "UpdateTicker", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateTicker(ctx, p, asset.Spot)
+			return err
+		}},
+		{name: "UpdateOrderbook", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateOrderbook(ctx, p, asset.Spot)
+			return err
+		}},
+		{name: "UpdateAccountBalances", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+			return err
+		}},
+		{name: "GetRecentTrades", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetRecentTrades(ctx, p, asset.Spot)
+			return err
+		}},
+		{name: "GetHistoricTrades", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetHistoricTrades(ctx, p, asset.Spot, start, end)
+			return err
+		}},
+		{name: "GetOrderHistory of orders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{p}, StartTime: start, EndTime: end})
+			return err
+		}},
+		{name: "GetOrderHistory of OCO order lists", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.OCO, Pairs: currency.Pairs{p}, StartTime: start, EndTime: end})
+			return err
+		}},
+		{name: "GetHistoricCandles", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetHistoricCandles(ctx, p, asset.Spot, kline.OneMin, start, end)
+			return err
+		}},
+		{name: "UpdateOrderExecutionLimits", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.UpdateOrderExecutionLimits(ctx, asset.Spot)
+		}},
+		{name: "GetServerTime", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetServerTime(ctx, asset.Spot)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, replyError(t, -1000, "An unknown error occurred while processing the request."))
+			ex.API.AuthenticatedWebsocketSupport = true
+			assert.ErrorIsf(t, tc.call(t.Context(), ex), errAPIResponse, "%s should return the refusal of its REST request", tc.name)
+		})
+	}
+}
+
 func TestLogOrderIssue(t *testing.T) {
 	// Not parallel: the log hook is process-wide
 	var logged atomic.Value
@@ -3785,13 +3852,13 @@ func TestGetActiveOrders(t *testing.T) {
 	t.Run("an order list of a requested pair the available pairs lack", func(t *testing.T) {
 		t.Parallel()
 		ex := routedTestExchange(t, map[string]http.HandlerFunc{
-			"GET /api/v3/openOrderList": reply(t, url.Values{}, `[{"orderListId":9,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"LTCUSDT"}]`),
+			"GET /api/v3/openOrderList": reply(t, url.Values{}, `[{"orderListId":9,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"LTCUSDT"},{"orderListId":10,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"BTCUSDT"}]`),
 		})
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, false), "StorePairs must not error")
 		requested := currency.NewPairWithDelimiter("LTC", "USDT", currency.DashDelimiter)
 		lists, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.OCO, Pairs: currency.Pairs{requested}})
 		require.NoError(t, err, "GetActiveOrders must not error for OCO order lists")
-		require.Len(t, lists, 1, "GetActiveOrders must return the requested pair's order list")
+		require.Len(t, lists, 1, "GetActiveOrders must return the requested pair's order list alone")
 		assert.True(t, lists[0].Pair.Equal(requested), "GetActiveOrders should give an order list of a requested pair that pair")
 	})
 
@@ -3920,6 +3987,29 @@ func TestFilterOrders(t *testing.T) {
 	require.Len(t, filtered, 1, "a bare stop filter must keep the stop orders")
 	assert.Equal(t, "1", filtered[0].OrderID, "a bare stop filter should keep the stop limit order")
 	assert.Len(t, ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType}, orders), 2, "any type should keep every order")
+
+	mixed := []order.Detail{
+		{Exchange: "test", OrderID: "3", Type: order.StopLimit, Side: order.Sell, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "4", Type: order.StopLimit, Side: order.Buy, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "5", Type: order.StopLimit, Side: order.Sell, Pair: currency.NewPair(currency.LTC, currency.USD), AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "6", Type: order.Limit, Side: order.Sell, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "7", Type: order.Limit, Side: order.Buy, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot},
+	}
+	for _, tc := range []struct {
+		name string
+		typ  order.Type
+		exp  string
+	}{
+		{name: "a type with the request's side and pairs", typ: order.Limit, exp: "6"},
+		{name: "a bare stop type with the request's side and pairs", typ: order.Stop, exp: "3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kept := ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: tc.typ, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, mixed)
+			require.Len(t, kept, 1, "filterOrders must keep only the order of the requested type, side and pair")
+			assert.Equal(t, tc.exp, kept[0].OrderID, "filterOrders should keep the order of the requested type, side and pair")
+		})
+	}
 }
 
 func TestGetOrderHistory(t *testing.T) {
@@ -4014,12 +4104,30 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.WithinDuration(t, time.Now(), windows[1][1], time.Minute, "GetOrderHistory should page a start alone up to the time of the request")
 		})
 
+		t.Run("an ID of 0 counts as none for "+typ.String(), func(t *testing.T) {
+			t.Parallel()
+			fromID, exp := "0", []string{"5", "6"}
+			routes := map[string]http.HandlerFunc{"GET /api/v3/allOrders": reply(t, url.Values{"symbol": {"BTCUSDT"}, "startTime": {"1794380000000"}, "endTime": {"1794466000000"}, "limit": {"1000"}},
+				`[{"symbol":"BTCUSDT","orderId":5,"origQty":"1","executedQty":"1","status":"FILLED","type":"LIMIT","side":"SELL","time":1794370000000,"updateTime":1794400000000},`+
+					`{"symbol":"BTCUSDT","orderId":6,"origQty":"1","executedQty":"1","status":"FILLED","type":"LIMIT","side":"SELL","time":1794400000000,"updateTime":1794470000000}]`)}
+			if typ == order.OCO {
+				fromID, exp = "list-0", []string{"list-9", "list-10"}
+				routes = map[string]http.HandlerFunc{"GET /api/v3/allOrderList": reply(t, url.Values{"startTime": {"1794380000000"}, "endTime": {"1794466000000"}, "limit": {"1000"}},
+					`[{"orderListId":9,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT","transactionTime":1794370000000},`+
+						`{"orderListId":10,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT","transactionTime":1794470000000}]`)}
+			}
+			orders, err := routedTestExchange(t, routes).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Side: order.AnySide, Type: typ, FromOrderID: fromID, StartTime: start, EndTime: end})
+			require.NoError(t, err, "GetOrderHistory must not error for an ID of 0")
+			require.Len(t, orders, 2, "GetOrderHistory must return what Binance.US returns for the window")
+			assert.Equal(t, exp, []string{orders[0].OrderID, orders[1].OrderID}, "GetOrderHistory should return each order whatever its times")
+		})
+
 		t.Run("an end alone from an order ID is one request from that ID for "+typ.String(), func(t *testing.T) {
 			t.Parallel()
 			until := time.UnixMilli(1794400000000)
 			fromID := "8"
 			routes := map[string]http.HandlerFunc{"GET /api/v3/allOrders": reply(t, url.Values{"symbol": {"BTCUSDT"}, "orderId": {"8"}, "limit": {"1000"}},
-				`[{"symbol":"BTCUSDT","orderId":8,"origQty":"1","executedQty":"1","status":"FILLED","type":"MARKET","side":"SELL","time":1794400000000},`+
+				`[{"symbol":"BTCUSDT","orderId":8,"origQty":"1","executedQty":"1","status":"FILLED","type":"MARKET","side":"SELL","time":1794400000000,"updateTime":1794400000001},`+
 					`{"symbol":"BTCUSDT","orderId":9,"origQty":"1","executedQty":"1","status":"FILLED","type":"MARKET","side":"SELL","time":1794400000001}]`)}
 			if typ == order.OCO {
 				fromID = "list-8"
@@ -4082,6 +4190,36 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.Equal(t, exp, got, "GetOrderHistory should return every order from a start alone, in time order")
 		})
 	}
+
+	t.Run("orders placed before the window or last updated after it are kept", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/allOrders": reply(t, nil, `[`+
+				`{"symbol":"BTCUSDT","orderId":14,"origQty":"1","executedQty":"1","status":"FILLED","type":"STOP_LOSS_LIMIT","side":"SELL","time":1794370000000,"updateTime":1794400000000},`+
+				`{"symbol":"BTCUSDT","orderId":15,"origQty":"1","executedQty":"1","status":"FILLED","type":"STOP_LOSS_LIMIT","side":"BUY","time":1794400000000,"updateTime":1794400000000},`+
+				`{"symbol":"BTCUSDT","orderId":16,"origQty":"1","executedQty":"1","status":"FILLED","type":"LIMIT","side":"SELL","time":1794400000000,"updateTime":1794400000000},`+
+				`{"symbol":"BTCUSDT","orderId":17,"origQty":"1","executedQty":"1","status":"FILLED","type":"STOP_LOSS_LIMIT","side":"SELL","time":1794400000000,"updateTime":1794470000000}]`),
+		})
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: order.Stop, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartTime: start, EndTime: end})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		require.Len(t, orders, 2, "GetOrderHistory must return the stop sells Binance.US returns for the window")
+		assert.Equal(t, []string{"14", "17"}, []string{orders[0].OrderID, orders[1].OrderID}, "GetOrderHistory should keep a stop sell whichever of its times is in the window")
+	})
+
+	t.Run("order lists with a transaction time outside the window are kept", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/allOrderList": reply(t, nil, `[`+
+				`{"orderListId":13,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT","transactionTime":1794370000000},`+
+				`{"orderListId":14,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"LTCUSDT","transactionTime":1794400000000},`+
+				`{"orderListId":15,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT","transactionTime":1794470000000}]`),
+		})
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.LTC, currency.USDT)}, false), "StorePairs must not error")
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.OCO, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartTime: start, EndTime: end})
+		require.NoError(t, err, "GetOrderHistory must not error for OCO order lists")
+		require.Len(t, orders, 2, "GetOrderHistory must return the requested pair's order lists Binance.US returns for the window")
+		assert.Equal(t, []string{"list-13", "list-15"}, []string{orders[0].OrderID, orders[1].OrderID}, "GetOrderHistory should keep an order list from either side of the window")
+	})
 
 	t.Run("an order list of a requested pair the available pairs lack", func(t *testing.T) {
 		t.Parallel()

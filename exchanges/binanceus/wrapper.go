@@ -1520,9 +1520,10 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Det
 const orderHistorySpan = 24 * time.Hour
 
 // GetOrderHistory returns the requested pairs' orders of every status: orders from FromOrderID on, or OCO order lists
-// from an order list ID on, which needs the OCO type, filtered to the request's time window, or the orders within the
-// request's time window, requested a day at a time, a start time alone up to now; an end time alone is refused. OCO
-// order lists are listed when the OCO type is requested, for every symbol, as the order list history takes no symbol
+// from an order list ID on, which needs the OCO type, filtered to the request's time window, or the orders Binance.US
+// returns for the request's time window, requested a day at a time, a start time alone up to now. An end time alone needs
+// an order ID, and an ID of 0 counts as none. OCO order lists are listed when the OCO type is requested, for every
+// symbol, as the order list history takes no symbol
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1540,6 +1541,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if isList && req.Type != order.OCO {
 		return nil, fmt.Errorf("%w: %q", errOrderListIDRequiresOCOType, req.FromOrderID)
 	}
+	// Binance.US, or pagedOrderHistory from an order ID, has applied the window by the time the orders are filtered.
+	// Binance.US may go by when an order was last updated rather than by its Date, so applying the window again could
+	// drop orders it returned
+	filter := &order.MultiOrderRequest{Pairs: req.Pairs, Side: req.Side, Type: req.Type}
 	var orders []order.Detail
 	if req.Type == order.OCO {
 		requested, err := e.requestedPairsBySymbol(req.Pairs)
@@ -1552,7 +1557,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		if err != nil {
 			return nil, err
 		}
-		return e.filterOrders(req, e.appendOrderLists(orders, lists, requested)), nil
+		return e.filterOrders(filter, e.appendOrderLists(orders, lists, requested)), nil
 	}
 	for _, p := range req.Pairs {
 		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, orderHistorySpan, 1000, func(start, end time.Time) ([]TradeOrderResponse, error) {
@@ -1568,7 +1573,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			})
 		}
 	}
-	return e.filterOrders(req, orders), nil
+	return e.filterOrders(filter, orders), nil
 }
 
 // pagedOrderHistory fetches the orders between start and end in spans of at most maxSpan, paging forward by time within
