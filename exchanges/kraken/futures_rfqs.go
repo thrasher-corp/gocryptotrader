@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // GetFuturesOpenRFQs calls List all open RFQs
@@ -85,7 +86,8 @@ func (e *Exchange) PlaceFuturesRFQOffer(ctx context.Context, req *FuturesPlaceRF
 		params.Set("askSide", askSide)
 	}
 	var resp *FuturesPlaceRFQOfferResponse
-	return resp, e.futuresRFQRequest(ctx, http.MethodPost, "/api/v3/rfqs/place-offer/"+url.PathEscape(req.RFQUID), params, &resp)
+	// Not retried: a timed-out attempt may have placed the offer, and a retry could place another
+	return resp, e.futuresRFQRequest(request.WithRetryNotAllowed(ctx), http.MethodPost, "/api/v3/rfqs/place-offer/"+url.PathEscape(req.RFQUID), params, &resp)
 }
 
 // CancelFuturesRFQOffer calls Cancel open offer on open RFQ. An offer or RFQ Kraken cannot find returns an APIError
@@ -151,7 +153,8 @@ func (e *Exchange) CreateFuturesRFQ(ctx context.Context, req *FuturesCreateRFQRe
 	params := url.Values{}
 	params.Set("json", string(data))
 	var resp *FuturesRFQUIDResponse
-	return resp, e.futuresRFQRequest(ctx, http.MethodPost, "/api/v3/rfqs/open-rfqs", params, &resp)
+	// Not retried: a timed-out attempt may have opened the RFQ, and a retry could open another
+	return resp, e.futuresRFQRequest(request.WithRetryNotAllowed(ctx), http.MethodPost, "/api/v3/rfqs/open-rfqs", params, &resp)
 }
 
 // CancelFuturesRFQ calls Cancel an open RFQ the account created. An RFQ Kraken cannot find returns an APIError holding
@@ -186,7 +189,8 @@ func (e *Exchange) AcceptFuturesRFQOffer(ctx context.Context, req *FuturesAccept
 		params.Set("askAccepted", strconv.FormatFloat(*req.Ask, 'f', -1, 64))
 	}
 	var resp *FuturesRFQUIDResponse
-	return resp, e.futuresRFQRequest(ctx, http.MethodPost, "/api/v3/rfqs/open-rfqs/accept-offer/"+url.PathEscape(req.RFQUID), params, &resp)
+	// Not retried: a timed-out attempt may have accepted the offer, which a retry could then report as refused
+	return resp, e.futuresRFQRequest(request.WithRetryNotAllowed(ctx), http.MethodPost, "/api/v3/rfqs/open-rfqs/accept-offer/"+url.PathEscape(req.RFQUID), params, &resp)
 }
 
 // futuresRFQRequest sends a signed RFQ request and decodes its response into result, which may be nil. Kraken reports

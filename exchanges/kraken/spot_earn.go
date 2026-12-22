@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // ListEarnStrategies calls List Earn Strategies, returning the strategies available in the account's region. A
@@ -68,7 +69,8 @@ func (e *Exchange) AllocateEarnFunds(ctx context.Context, strategyID string, amo
 		return false, err
 	}
 	var resp bool
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/Earn/Allocate", nil, body, &resp)
+	// Not retried: a timed-out attempt may have allocated the funds, and a retry could allocate them again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/Earn/Allocate", nil, body, &resp)
 }
 
 // DeallocateEarnFunds calls Deallocate Earn Funds, deallocating an amount of a strategy's asset from it. The
@@ -80,7 +82,8 @@ func (e *Exchange) DeallocateEarnFunds(ctx context.Context, strategyID string, a
 		return false, err
 	}
 	var resp bool
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/Earn/Deallocate", nil, body, &resp)
+	// Not retried: a timed-out attempt may have deallocated the funds, and a retry could deallocate them again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/Earn/Deallocate", nil, body, &resp)
 }
 
 // GetEarnAllocationStatus calls Get Allocation Status, reporting whether the last allocation to a strategy is still in

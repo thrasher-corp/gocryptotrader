@@ -375,6 +375,33 @@ func TestEditFuturesOrder(t *testing.T) {
 	}
 }
 
+func TestFuturesEditSetsOpenSize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		size float64
+		mode string
+		exp  bool
+	}{
+		{name: "size in the default mode", size: 2, exp: true},
+		{name: "size below one in the default mode", size: 0.5, exp: true},
+		{name: "size in the relative mode", size: 2, mode: "RELATIVE", exp: true},
+		{name: "size below one in the relative mode", size: 0.5, mode: "RELATIVE", exp: true},
+		{name: "size in the absolute mode", size: 2, mode: "ABSOLUTE"},
+		{name: "size below one in the absolute mode", size: 0.5, mode: "ABSOLUTE"},
+		{name: "size in the absolute mode in lower case, which Kraken does not document", size: 2, mode: "absolute", exp: true},
+		{name: "size in a mode Kraken does not document", size: 2, mode: "SCALED", exp: true},
+		{name: "no size in the default mode"},
+		{name: "no size in the relative mode", mode: "RELATIVE"},
+		{name: "no size in the absolute mode", mode: "ABSOLUTE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, futuresEditSetsOpenSize(tc.size, tc.mode), "futuresEditSetsOpenSize should report whether the size is what stays open")
+		})
+	}
+}
+
 func TestCancelFuturesOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelFuturesOrder(t.Context(), nil)

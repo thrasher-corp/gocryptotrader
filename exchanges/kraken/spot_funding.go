@@ -8,6 +8,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // GetDepositMethods calls Get Deposit Methods, returning the methods an asset can be deposited with. Kraken no longer
@@ -54,6 +55,8 @@ func (e *Exchange) GetDepositAddresses(ctx context.Context, req *DepositAddresse
 	}
 	if req.New {
 		body["new"] = true
+		// Not retried: a timed-out attempt may have generated the address, and a retry could generate another
+		ctx = request.WithRetryNotAllowed(ctx)
 	}
 	if req.Amount > 0 {
 		body["amount"] = strconv.FormatFloat(req.Amount, 'f', -1, 64)
@@ -182,7 +185,8 @@ func (e *Exchange) WithdrawFunds(ctx context.Context, req *WithdrawFundsRequest)
 		body["rebase_multiplier"] = req.RebaseMultiplier
 	}
 	var resp *WithdrawFundsResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/Withdraw", nil, body, &resp)
+	// Not retried: a timed-out attempt may have withdrawn, and a retry could withdraw again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/Withdraw", nil, body, &resp)
 }
 
 // GetRecentWithdrawalsStatus calls Get Status of Recent Withdrawals, returning withdrawals newest first. A paginated
@@ -230,7 +234,8 @@ func (e *Exchange) WalletTransfer(ctx context.Context, asset currency.Code, amou
 	body["to"] = "Futures Wallet"
 	body["amount"] = strconv.FormatFloat(amount, 'f', -1, 64)
 	var resp *WalletTransferResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/WalletTransfer", nil, body, &resp)
+	// Not retried: a timed-out attempt may have moved the funds, and a retry could move them again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/WalletTransfer", nil, body, &resp)
 }
 
 // recentTransfersBody returns the parameters Get Status of Recent Deposits and Get Status of Recent Withdrawals share

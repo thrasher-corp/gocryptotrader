@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // FuturesWalletTransfer calls Initiate wallet transfer, moving funds between two margin wallets with the same
@@ -24,7 +25,8 @@ func (e *Exchange) FuturesWalletTransfer(ctx context.Context, req *FuturesWallet
 	if err != nil {
 		return err
 	}
-	return e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/transfer", params, nil, nil)
+	// Not retried: a timed-out attempt may have moved the funds, and a retry could move them again
+	return e.SendFuturesAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFutures, http.MethodPost, "/api/v3/transfer", params, nil, nil)
 }
 
 // FuturesSubaccountTransfer calls Initiate sub account transfer, moving funds between the account and a subaccount, or
@@ -42,7 +44,8 @@ func (e *Exchange) FuturesSubaccountTransfer(ctx context.Context, req *FuturesSu
 	}
 	params.Set("fromUser", req.FromUser)
 	params.Set("toUser", req.ToUser)
-	return e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/transfer/subaccount", params, nil, nil)
+	// Not retried: a timed-out attempt may have moved the funds, and a retry could move them again
+	return e.SendFuturesAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFutures, http.MethodPost, "/api/v3/transfer/subaccount", params, nil, nil)
 }
 
 // FuturesWithdrawToSpotWallet calls Initiate withdrawal to Spot wallet, which needs a key with withdrawal access
@@ -65,7 +68,8 @@ func (e *Exchange) FuturesWithdrawToSpotWallet(ctx context.Context, req *Futures
 		params.Set("sourceWallet", req.SourceWallet)
 	}
 	var resp *FuturesWithdrawToSpotWalletResponse
-	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/withdrawal", params, nil, &resp)
+	// Not retried: a timed-out attempt may have withdrawn, and a retry could withdraw again
+	return resp, e.SendFuturesAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFutures, http.MethodPost, "/api/v3/withdrawal", params, nil, &resp)
 }
 
 // futuresTransferParams returns the wallet, currency and amount parameters the transfer endpoints share

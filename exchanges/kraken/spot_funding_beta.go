@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // CalculateFundingFees calls Calculate Funding Fees, quoting the fee a funding method charges on an amount. A
@@ -51,7 +52,8 @@ func (e *Exchange) ClaimFundingDepositAddress(ctx context.Context, req *FundingD
 		return nil, errFundingMethodIDEmpty
 	}
 	var resp *FundingDepositAddressResponse
-	return resp, e.SendHeaderAuthenticatedHTTPRequest(ctx, http.MethodPut, "/funding/v1/deposit/address", fundingParams(req.AccountID), map[string]string{"method_id": req.MethodID}, &resp)
+	// Not retried: a timed-out attempt may have reserved an address, and a retry could reserve another
+	return resp, e.SendHeaderAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), http.MethodPut, "/funding/v1/deposit/address", fundingParams(req.AccountID), map[string]string{"method_id": req.MethodID}, &resp)
 }
 
 // CreateFundingAddress calls Create Funding Address, saving a crypto withdrawal address. Addresses saved through the
@@ -85,7 +87,8 @@ func (e *Exchange) CreateFundingAddress(ctx context.Context, req *FundingAddress
 		body["description"] = req.Description
 	}
 	var resp *FundingAddressResponse
-	return resp, e.SendHeaderAuthenticatedHTTPRequest(ctx, http.MethodPost, "/funding/v1/addresses", fundingParams(req.AccountID), body, &resp)
+	// Not retried: a timed-out attempt may have saved the address, which a retry could then report as refused
+	return resp, e.SendHeaderAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), http.MethodPost, "/funding/v1/addresses", fundingParams(req.AccountID), body, &resp)
 }
 
 // CreateFundingWithdrawal calls Create Funding Withdrawal, withdrawing to a saved address. A withdrawal needing an
@@ -145,7 +148,8 @@ func (e *Exchange) CreateFundingWithdrawal(ctx context.Context, req *FundingWith
 		body["expected_address"] = req.ExpectedAddress
 	}
 	var resp *FundingWithdrawalResponse
-	return resp, e.SendHeaderAuthenticatedHTTPRequest(ctx, http.MethodPost, "/funding/v1/withdrawals", fundingParams(req.AccountID), body, &resp)
+	// Not retried: a timed-out attempt may have withdrawn, and a retry could withdraw again
+	return resp, e.SendHeaderAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), http.MethodPost, "/funding/v1/withdrawals", fundingParams(req.AccountID), body, &resp)
 }
 
 // DeleteFundingAddress calls Delete Funding Address, deleting a saved withdrawal address

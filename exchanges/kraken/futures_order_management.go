@@ -17,6 +17,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // SendFuturesOrder calls Send order, placing an order on a futures contract. On a market with maker protection, an
@@ -76,7 +77,8 @@ func (e *Exchange) SendFuturesOrder(ctx context.Context, req *FuturesSendOrderRe
 	}
 	futuresSetProcessBefore(params, req.ProcessBefore)
 	var resp *FuturesSendOrderResponse
-	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/sendorder", params, futuresAlgorithmHeader(req.AlgorithmID), &resp)
+	// Not retried: a timed-out attempt may have placed the order, and a retry could place it again
+	return resp, e.SendFuturesAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFutures, http.MethodPost, "/api/v3/sendorder", params, futuresAlgorithmHeader(req.AlgorithmID), &resp)
 }
 
 // EditFuturesOrder calls Edit order, changing an open order's size or prices. Sending a trailing stop's maximum
@@ -118,8 +120,18 @@ func (e *Exchange) EditFuturesOrder(ctx context.Context, req *FuturesEditOrderRe
 		params.Set("qtyMode", req.QuantityMode)
 	}
 	futuresSetProcessBefore(params, req.ProcessBefore)
+	if futuresEditSetsOpenSize(req.Size, req.QuantityMode) {
+		// Not retried: a timed-out attempt may have set the open size, and a retry would add back what has filled since
+		ctx = request.WithRetryNotAllowed(ctx)
+	}
 	var resp *FuturesEditOrderResponse
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/editorder", params, futuresAlgorithmHeader(req.AlgorithmID), &resp)
+}
+
+// futuresEditSetsOpenSize reports whether an edit's size is what stays open, as it is unless the mode is ABSOLUTE,
+// rather than the order's total size, past fills included
+func futuresEditSetsOpenSize(size float64, quantityMode string) bool {
+	return size != 0 && quantityMode != "ABSOLUTE"
 }
 
 // CancelFuturesOrder calls Cancel order. On a market with maker protection, cancelling a held order does not stop it
@@ -215,6 +227,13 @@ func (e *Exchange) FuturesBatchOrder(ctx context.Context, req *FuturesBatchOrder
 		params.Set("broker", req.Broker)
 	}
 	futuresSetProcessBefore(params, req.ProcessBefore)
+	if slices.ContainsFunc(req.Instructions, func(i FuturesBatchInstruction) bool {
+		return i.Send != nil || (i.Edit != nil && futuresEditSetsOpenSize(i.Edit.Size, i.Edit.QuantityMode))
+	}) {
+		// Not retried: a timed-out attempt may have placed the orders or set an open size, and a retry could place them
+		// again or add back what has filled since
+		ctx = request.WithRetryNotAllowed(ctx)
+	}
 	var resp *FuturesBatchOrderResponse
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v3/batchorder", params, futuresAlgorithmHeader(req.AlgorithmID), &resp)
 }

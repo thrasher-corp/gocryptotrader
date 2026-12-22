@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -40,6 +41,7 @@ var (
 	errUnknownOrderType            = errors.New("unknown order type")
 	errUnknownOrderStatus          = errors.New("unknown order status")
 	errOrderEditFailed             = errors.New("order edit failed")
+	errReadingAssetPairs           = errors.New("error reading asset pairs")
 	errOrderEditImmediateOrCancel  = errors.New("order edit applied as immediate or cancel and its unfilled part removed")
 	errNoDepositMethods            = errors.New("no deposit methods")
 	errDepositMethodUnknown        = errors.New("deposit method not offered")
@@ -1225,6 +1227,12 @@ func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order
 	if len(resp.TransactionIDs) == 0 {
 		return nil, fmt.Errorf("%w: no transaction ID returned", order.ErrPlaceFailed)
 	}
+	if quoteSized {
+		// Kraken is not sent a base amount, and an order that executed as much as the one given would count as finished
+		placed := *s
+		placed.Amount = 0
+		s = &placed
+	}
 	return s.DeriveSubmitResponse(resp.TransactionIDs[0])
 }
 
@@ -1458,8 +1466,8 @@ func futuresTriggerSignal(p order.PriceType) (string, error) {
 }
 
 // ModifyOrder changes an order's quantity and prices. A spot order is amended in place, keeping its ID and, where
-// possible, its queue priority. An edit of a futures stop order should carry its trigger price even when that stays the
-// same, as Kraken documents the stop price as required and OrderManager.Modify fills in only the amount and price. An
+// possible, its queue priority. An edit of a futures stop order (stp) should carry its trigger price even when that
+// stays the same, as Kraken does not say what an edit without it does and OrderManager.Modify does not fill it in. An
 // edit asking for a take profit, stop loss, stop entry, slippage tolerance or new client order ID is refused, as
 // neither Kraken's edits nor the wrapper set them
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
@@ -1838,8 +1846,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 		if err != nil {
 			return resp, err
 		}
-		var unavailable string
-		var lookedUp bool
+		pairOf := e.spotOrderPairs(ctx, currency.Pairs{req.Pair})
 		ids := make([]string, 0, len(open.Open))
 		for id := range open.Open {
 			info := open.Open[id]
@@ -1851,26 +1858,18 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 					continue
 				}
 			}
-			// Without a pair, the orders on pairs missing from the available pairs, such as cancel only pairs, are
-			// cancelled too, and with one missing from them its orders are those listed under its Kraken name
+			// Without a pair, the orders on pairs Kraken no longer lists are cancelled too
 			if !req.Pair.IsEmpty() {
-				pair, err := e.MatchSymbolWithAvailablePairs(info.Description.Pair, asset.Spot, false)
-				switch {
-				case errors.Is(err, currency.ErrPairNotFound):
-					// The named pair's Kraken name is looked up only once an order of the side and type asked for is on a
-					// pair missing from the available pairs
-					if !lookedUp {
-						if unavailable, err = e.unavailableSpotPairName(ctx, req.Pair); err != nil {
-							return resp, err
-						}
-						lookedUp = true
-					}
-					if unavailable == "" || !strings.EqualFold(info.Description.Pair, unavailable) {
+				pair, err := pairOf(info.Description.Pair)
+				if err != nil {
+					// The pair leaves the order out, or Kraken no longer lists the order's. A failed lookup is neither,
+					// though its error can match too
+					if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 						continue
 					}
-				case err != nil:
 					return resp, err
-				case !pair.EqualIncludeReciprocal(req.Pair):
+				}
+				if !pair.EqualIncludeReciprocal(req.Pair) {
 					continue
 				}
 			}
@@ -1904,12 +1903,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 				}
 			}
 			if !req.Pair.IsEmpty() {
-				pair, err := e.MatchSymbolWithAvailablePairs(o.Symbol, asset.Futures, true)
-				if errors.Is(err, currency.ErrPairNotFound) {
-					// The symbol of a product missing from the available pairs still reads as a pair, as it keeps its
-					// delimiter
-					pair, err = currency.NewPairFromString(o.Symbol)
-				}
+				pair, err := e.futuresOrderPair(o.Symbol)
 				if err != nil {
 					return resp, err
 				}
@@ -1931,29 +1925,6 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	default:
 		return resp, fmt.Errorf("%w %q", asset.ErrNotSupported, req.AssetType)
 	}
-}
-
-// unavailableSpotPairName returns Kraken's altname for a spot pair, named either way round, when the pair is missing from
-// the available pairs, such as one Kraken lists as cancel only or post only. It returns "" for an available pair, or one
-// Kraken does not list
-func (e *Exchange) unavailableSpotPairName(ctx context.Context, p currency.Pair) (string, error) {
-	avail, err := e.GetAvailablePairs(asset.Spot)
-	if err != nil {
-		return "", err
-	}
-	if avail.Contains(p, false) {
-		return "", nil
-	}
-	pairs, err := e.GetAssetPairs(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	for name := range pairs {
-		if listed, ok := spotPairFromWebsocketName(pairs[name].WebsocketName); ok && listed.EqualIncludeReciprocal(p) {
-			return pairs[name].AlternativeName, nil
-		}
-	}
-	return "", nil
 }
 
 // cancelAllOrderType returns the order type, as GetActiveOrders reads a listed order's, of the orders a cancellation of
@@ -2008,7 +1979,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", order.ErrOrderNotFound, orderID)
 		}
-		d, err := e.spotOrderDetail(orderID, &info)
+		d, err := e.spotOrderDetail(orderID, &info, e.spotOrderPairs(ctx, nil))
 		if err != nil {
 			return nil, err
 		}
@@ -2023,9 +1994,59 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 	}
 }
 
-// spotOrderDetail converts a spot order. An order on a pair no longer listed returns currency.ErrPairNotFound
-func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse) (*order.Detail, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(info.Description.Pair, asset.Spot, false)
+// spotOrderPairs returns a function naming the pair of an order by the altname Kraken lists it under. Kraken still lists
+// orders on pairs missing from the available pairs, such as its cancel only and post only ones, so those are named from
+// Asset Pairs, read at most once. When a request names the pairs it wants, none of them empty, only an altname one of
+// them could have is looked up there. A pair not looked up, or that Kraken no longer lists, returns
+// currency.ErrPairNotFound
+func (e *Exchange) spotOrderPairs(ctx context.Context, wanted currency.Pairs) func(altname string) (currency.Pair, error) {
+	listed := sync.OnceValues(func() (map[string]currency.Pair, error) {
+		pFmt, err := e.GetPairFormat(asset.Spot, false)
+		if err != nil {
+			return nil, err
+		}
+		assetPairs, err := e.GetAssetPairs(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		pairs := make(map[string]currency.Pair, len(assetPairs))
+		for name := range assetPairs {
+			if pair, ok := spotPairFromWebsocketName(assetPairs[name].WebsocketName); ok {
+				pairs[assetPairs[name].AlternativeName] = pair.Format(pFmt)
+			}
+		}
+		return pairs, nil
+	})
+	return func(altname string) (currency.Pair, error) {
+		pair, err := e.MatchSymbolWithAvailablePairs(altname, asset.Spot, false)
+		if !errors.Is(err, currency.ErrPairNotFound) {
+			return pair, err
+		}
+		// An altname joins its pair's codes, and a request takes a pair either way round. An available pair is never the
+		// missing one, though their codes can join alike, as USD/TGBP's and USDT/GBP's do
+		if len(wanted) != 0 && !slices.ContainsFunc(wanted, func(p currency.Pair) bool {
+			if p.IsEmpty() {
+				return true
+			}
+			joined := strings.EqualFold(altname, p.Base.String()+p.Quote.String()) || strings.EqualFold(altname, p.Quote.String()+p.Base.String())
+			return joined && e.SupportsPair(p, false, asset.Spot) != nil
+		}) {
+			return currency.EMPTYPAIR, err
+		}
+		pairs, listErr := listed()
+		if listErr != nil {
+			return currency.EMPTYPAIR, fmt.Errorf("%w: %w", errReadingAssetPairs, listErr)
+		}
+		if pair, ok := pairs[altname]; ok {
+			return pair, nil
+		}
+		return currency.EMPTYPAIR, err
+	}
+}
+
+// spotOrderDetail converts a spot order, naming its pair with pairOf
+func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse, pairOf func(altname string) (currency.Pair, error)) (*order.Detail, error) {
+	pair, err := pairOf(info.Description.Pair)
 	if err != nil {
 		return nil, err
 	}
@@ -2054,7 +2075,8 @@ func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse) (*or
 			return nil, err
 		}
 	}
-	if slices.Contains(strings.Split(info.OrderFlags, ","), "post") {
+	flags := strings.Split(info.OrderFlags, ",")
+	if slices.Contains(flags, "post") {
 		tif |= order.PostOnly
 	}
 	d := &order.Detail{
@@ -2080,6 +2102,19 @@ func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse) (*or
 		Date:        info.OpenTime.Time(),
 		CloseTime:   info.CloseTime.Time(),
 		LastUpdated: info.OpenTime.Time(),
+	}
+	if slices.Contains(flags, "viqc") {
+		// The flag sizes the volume in the quote currency, while REST documents what executed in the base currency. The
+		// amount is what executed once the order fills, or an estimate at its average price, if any, once it ends
+		// otherwise. It is unknown until then, as an order that executed as much as an estimate would count as finished
+		d.QuoteAmount, d.Amount, d.RemainingAmount = d.Amount, 0, 0
+		switch {
+		case status == order.Filled:
+			d.Amount = executed
+		case status.IsInactive() && d.AverageExecutedPrice > 0:
+			d.Amount = max(d.QuoteAmount/d.AverageExecutedPrice, executed)
+			d.RemainingAmount = decimal.MustFromFloat(d.Amount).Sub(info.VolumeExecuted.Decimal()).InexactFloat64()
+		}
 	}
 	price, secondary := info.Description.Price.absolute(), info.Description.SecondaryPrice.absolute()
 	switch {
@@ -2169,7 +2204,7 @@ func (e *Exchange) futuresOrderInfo(ctx context.Context, orderID string) (*order
 			return nil, err
 		}
 		if d == nil {
-			pair, err := e.MatchSymbolWithAvailablePairs(f.Symbol, asset.Futures, true)
+			pair, err := e.futuresOrderPair(f.Symbol)
 			if err != nil {
 				return nil, err
 			}
@@ -2262,9 +2297,19 @@ func futuresOpenOrderType(o *FuturesOpenOrder) (order.Type, order.TimeInForce, e
 	return t, tif, nil
 }
 
+// futuresOrderPair returns the pair of an order by its contract's symbol, which still names a contract missing from the
+// available pairs, such as a dated one that has expired, as it keeps its delimiter
+func (e *Exchange) futuresOrderPair(symbol string) (currency.Pair, error) {
+	pair, err := e.futuresPair(symbol)
+	if errors.Is(err, currency.ErrPairNotFound) {
+		return currency.NewPairFromString(symbol)
+	}
+	return pair, err
+}
+
 // futuresOpenOrderDetail converts an open futures order
 func (e *Exchange) futuresOpenOrderDetail(o *FuturesOpenOrder) (*order.Detail, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(o.Symbol, asset.Futures, true)
+	pair, err := e.futuresOrderPair(o.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2303,7 +2348,7 @@ func (e *Exchange) futuresOpenOrderDetail(o *FuturesOpenOrder) (*order.Detail, e
 
 // futuresOrderStatusDetail converts a futures order's status
 func (e *Exchange) futuresOrderStatusDetail(s *FuturesOrderStatusDetails) (*order.Detail, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(s.Order.Symbol, asset.Futures, true)
+	pair, err := e.futuresOrderPair(s.Order.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -2540,13 +2585,14 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			return nil, err
 		}
 		orders = make([]order.Detail, 0, len(open.Open))
+		pairOf := e.spotOrderPairs(ctx, req.Pairs)
 		for id := range open.Open {
 			info := open.Open[id]
-			d, err := e.spotOrderDetail(id, &info)
+			d, err := e.spotOrderDetail(id, &info, pairOf)
 			if err != nil {
-				// The pair of an order on a pair missing from the available pairs, such as a cancel only pair, cannot be
-				// named
-				if errors.Is(err, currency.ErrPairNotFound) {
+				// The request's pairs leave the order out, or Kraken no longer lists its pair. A failed lookup is neither,
+				// though its error can match too
+				if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 					continue
 				}
 				return nil, err
@@ -2562,9 +2608,6 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		for i := range open.OpenOrders {
 			d, err := e.futuresOpenOrderDetail(&open.OpenOrders[i])
 			if err != nil {
-				if errors.Is(err, currency.ErrPairNotFound) {
-					continue
-				}
 				return nil, err
 			}
 			orders = append(orders, *d)
@@ -2586,6 +2629,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	switch req.AssetType {
 	case asset.Spot:
 		closedReq := &ClosedOrdersRequest{Start: req.StartTime, End: req.EndTime, WithCursor: true}
+		pairOf := e.spotOrderPairs(ctx, req.Pairs)
 		for {
 			closed, err := e.GetClosedOrders(ctx, closedReq)
 			if err != nil {
@@ -2593,10 +2637,11 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			}
 			for id := range closed.Closed {
 				info := closed.Closed[id]
-				d, err := e.spotOrderDetail(id, &info)
+				d, err := e.spotOrderDetail(id, &info, pairOf)
 				if err != nil {
-					// The pair of an order closed before it was delisted cannot be named
-					if errors.Is(err, currency.ErrPairNotFound) {
+					// The request's pairs leave the order out, or Kraken no longer lists its pair. A failed lookup is
+					// neither, though its error can match too
+					if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 						continue
 					}
 					return nil, err
@@ -2677,9 +2722,6 @@ func (e *Exchange) futuresOrderEventsHistory(ctx context.Context, start, end tim
 		for i := range events.Elements {
 			d, err := e.futuresHistoryEventDetail(&events.Elements[i])
 			if err != nil {
-				if errors.Is(err, currency.ErrPairNotFound) {
-					continue
-				}
 				return nil, err
 			}
 			if d == nil {
@@ -2731,9 +2773,6 @@ func (e *Exchange) futuresTriggerEventsHistory(ctx context.Context, start, end t
 			}
 			d, err := e.futuresHistoryTriggerDetail(t, status)
 			if err != nil {
-				if errors.Is(err, currency.ErrPairNotFound) {
-					continue
-				}
 				return nil, err
 			}
 			if ev.OrderTriggerCancelled != nil {
@@ -2791,7 +2830,7 @@ func (e *Exchange) futuresHistoryEventDetail(el *FuturesHistoryOrderElement) (*o
 
 // futuresHistoryOrderDetail converts an order as a history event reports it, with the status its event gives it
 func (e *Exchange) futuresHistoryOrderDetail(o *FuturesHistoryOrder, status order.Status) (*order.Detail, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(o.Tradeable, asset.Futures, true)
+	pair, err := e.futuresOrderPair(o.Tradeable)
 	if err != nil {
 		return nil, err
 	}
@@ -2840,7 +2879,7 @@ func (e *Exchange) futuresHistoryOrderDetail(o *FuturesHistoryOrder, status orde
 // status the event gives it. The trigger history does not document its order types or say whether a trigger order is a
 // stop, take profit or trailing stop, so its type is left unknown
 func (e *Exchange) futuresHistoryTriggerDetail(t *FuturesHistoryTrigger, status order.Status) (*order.Detail, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(t.Tradeable, asset.Futures, true)
+	pair, err := e.futuresOrderPair(t.Tradeable)
 	if err != nil {
 		return nil, err
 	}

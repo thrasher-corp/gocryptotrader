@@ -1157,11 +1157,21 @@ type finishedSpotOrdersServer struct {
 	reads   [][]string
 	// hold, when set, holds every reply until it is closed, each read being recorded first
 	hold chan struct{}
+	// assetPairs are Asset Pairs' replies, one for each request, which hold leaves alone
+	assetPairs []string
 }
 
 func (s *finishedSpotOrdersServer) handle(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		if r.URL.Path == "/0/public/AssetPairs" && len(s.assetPairs) != 0 {
+			_, _ = w.Write([]byte(s.assetPairs[0]))
+			s.assetPairs = s.assetPairs[1:]
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
 		if !assert.Equal(t, "/0/private/QueryOrders", r.URL.Path, "only orders should be read") {
 			http.Error(w, "unexpected request", http.StatusNotFound)
 			return
@@ -1825,13 +1835,14 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name, info string
+		assetPairs []string
 	}{
-		{"an order of a type it cannot convert", `{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"moon","price":"26599.9"}}`},
-		{"an order on a pair missing from the available pairs", strings.ReplaceAll(closedBuy, "XBTUSD", "XYZUSD")},
+		{name: "an order of a type it cannot convert", info: `{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"moon","price":"26599.9"}}`},
+		{name: "an order on a pair no longer listed", info: strings.ReplaceAll(closedBuy, "XBTUSD", "XYZUSD"), assetPairs: []string{ordersUnavailableAssetPairs}},
 	} {
 		t.Run(tc.name+" dropped beside the orders after it", func(t *testing.T) {
 			t.Parallel()
-			server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{"OZJW0T-MIQ3C-5NATAU", tc.info}, [2]string{finishedSpotOrderID, closedBuy})}}
+			server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{"OZJW0T-MIQ3C-5NATAU", tc.info}, [2]string{finishedSpotOrderID, closedBuy})}, assetPairs: tc.assetPairs}
 			ex := newHTTPTestExchange(t, server.handle(t))
 			assert.Emptyf(t, ex.readFinishedSpotOrders(t.Context(), []string{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}), "readFinishedSpotOrders should not read again %s", tc.name)
 			assert.Equalf(t, [][]string{{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}}, server.readOrders(), "readFinishedSpotOrders should read the orders once beside %s", tc.name)
@@ -1850,6 +1861,8 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		failFirst bool
 		// found has each read answer with the orders at these positions closed, leaving out the others
 		found []int
+		// cancelOnly has the orders found be on a pair missing from the available pairs, looked up once
+		cancelOnly bool
 	}{
 		{name: "no orders"},
 		{name: "49 orders", n: 49},
@@ -1857,6 +1870,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		{name: "51 orders, the second read failing", n: 51},
 		{name: "51 orders, the first read failing", n: 51, failFirst: true},
 		{name: "51 orders, each read finding one", n: 51, found: []int{0, 50}},
+		{name: "51 orders, each read finding one on a cancel only pair", n: 51, found: []int{0, 50}, cancelOnly: true},
 		{name: "2 orders, the first left out", n: 2, found: []int{1}},
 	} {
 		t.Run(tc.name+" read 50 at a time", func(t *testing.T) {
@@ -1871,6 +1885,10 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 				expReads = append(expReads, chunk)
 			}
 			replies, expUnsettled, expRelayed := []string{`{"error":[],"result":{}}`}, exp, []string(nil)
+			info, assetPairs := closedBuy, []string(nil)
+			if tc.cancelOnly {
+				info, assetPairs = strings.ReplaceAll(closedBuy, "XBTUSD", "WAVESUSD"), []string{ordersUnavailableAssetPairs}
+			}
 			switch {
 			case tc.failFirst:
 				replies = []string{`{"error":["EService:Unavailable"]}`, strings.ReplaceAll(queryOrdersReply(t, "closed", 10, 0.6916), finishedSpotOrderID, exp[50])}
@@ -1881,7 +1899,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 					var orders [][2]string
 					for j, id := range chunk {
 						if slices.Contains(tc.found, 50*i+j) {
-							orders, expRelayed = append(orders, [2]string{id, closedBuy}), append(expRelayed, id)
+							orders, expRelayed = append(orders, [2]string{id, info}), append(expRelayed, id)
 							continue
 						}
 						expUnsettled = append(expUnsettled, id)
@@ -1889,7 +1907,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 					replies = append(replies, finishedOrdersReply(orders...))
 				}
 			}
-			server := &finishedSpotOrdersServer{replies: replies}
+			server := &finishedSpotOrdersServer{replies: replies, assetPairs: assetPairs}
 			ex := newHTTPTestExchange(t, server.handle(t))
 			unsettled := ex.readFinishedSpotOrders(t.Context(), ids)
 			assert.Equal(t, expReads, server.readOrders(), "readFinishedSpotOrders should read up to 50 orders a request, in order")
@@ -1907,6 +1925,27 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 			assert.Equal(t, expRelayed, relayedIDs, "readFinishedSpotOrders should relay the finished orders of the reads that succeed")
 		})
 	}
+	t.Run("an order on a cancel only pair read again until its pair is looked up", func(t *testing.T) {
+		t.Parallel()
+		const cancelOnlyID = "OZJW0T-MIQ3C-5NATAU"
+		cancelOnly := [2]string{cancelOnlyID, strings.ReplaceAll(closedBuy, "XBTUSD", "WAVESUSD")}
+		server := &finishedSpotOrdersServer{
+			replies:    []string{finishedOrdersReply(cancelOnly, [2]string{finishedSpotOrderID, closedBuy}), finishedOrdersReply(cancelOnly), finishedOrdersReply(cancelOnly)},
+			assetPairs: []string{`{"error":["EQuery:Unknown asset pair"]}`, "Bad Gateway", ordersUnavailableAssetPairs},
+		}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Equal(t, []string{cancelOnlyID}, ex.readFinishedSpotOrders(t.Context(), []string{cancelOnlyID, finishedSpotOrderID}), "readFinishedSpotOrders should read again only the order whose pair it could not look up")
+		assert.Equal(t, []string{cancelOnlyID}, ex.readFinishedSpotOrders(t.Context(), []string{cancelOnlyID}), "readFinishedSpotOrders should read the order again after a lookup it cannot decode")
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{cancelOnlyID}), "readFinishedSpotOrders should settle the order once its pair is looked up")
+		payloads := relayed(ex)
+		orders := make([]string, len(payloads))
+		for i, p := range payloads {
+			d, ok := p.(*order.Detail)
+			require.Truef(t, ok, "readFinishedSpotOrders must relay order details, not %T", p)
+			orders[i] = d.OrderID + " " + d.Pair.String()
+		}
+		assert.Equal(t, []string{finishedSpotOrderID + " " + wsTestPair.String(), cancelOnlyID + " " + ordersCancelOnlyPair.String()}, orders, "readFinishedSpotOrders should relay each order once, with its pair")
+	})
 	t.Run("an order whose relay fails read again", func(t *testing.T) {
 		t.Parallel()
 		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916)}}

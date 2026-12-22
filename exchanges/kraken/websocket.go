@@ -108,7 +108,8 @@ var defaultSubscriptions = subscription.List{
 // private connection, which streams account data and takes trading requests, and the level 3 order book connection;
 // and of the futures connection, which streams futures market and account data. The private, level 3 and futures
 // connections are optional, as no other connection's feeds depend on them, so one that fails to connect, or drops, is
-// dialled again on its own while the others stay up; losing the public connection reconnects them all
+// dialled again on its own while the others stay up; losing the public connection reconnects them all, except any
+// already waiting for a retry
 func (e *Exchange) connectionSetups(exch *config.Exchange) ([]*websocket.ConnectionSetup, error) {
 	setups := make([]*websocket.ConnectionSetup, 0, 4)
 	for _, c := range []struct {
@@ -1235,6 +1236,7 @@ func spotExecutionFinishedAfterFills(x *WebsocketExecution) bool {
 // its read or relay fails
 func (e *Exchange) readFinishedSpotOrders(ctx context.Context, orderIDs []string) []string {
 	var unsettled []string
+	pairOf := e.spotOrderPairs(ctx, nil)
 	for chunk := range slices.Chunk(orderIDs, 50) {
 		orders, err := e.QueryOrdersInfo(ctx, &QueryOrdersRequest{OrderIDs: chunk})
 		if err != nil {
@@ -1248,9 +1250,12 @@ func (e *Exchange) readFinishedSpotOrders(ctx context.Context, orderIDs []string
 				unsettled = append(unsettled, id)
 				continue
 			}
-			d, err := e.spotOrderDetail(id, &info)
+			d, err := e.spotOrderDetail(id, &info, pairOf)
 			if err != nil {
 				log.Errorf(log.WebsocketMgr, "%s finished spot order %s: %v", e.Name, id, err)
+				if errors.Is(err, errReadingAssetPairs) {
+					unsettled = append(unsettled, id)
+				}
 				continue
 			}
 			if err := e.Websocket.DataHandler.Send(ctx, d); err != nil {

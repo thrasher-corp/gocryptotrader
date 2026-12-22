@@ -8,6 +8,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // CreateSubaccount calls Create Subaccount, returning whether the trading subaccount was created. It needs a master
@@ -20,7 +21,8 @@ func (e *Exchange) CreateSubaccount(ctx context.Context, username, email string)
 		return false, errSubaccountEmailRequired
 	}
 	var created bool
-	err := e.SendAuthenticatedHTTPRequest(ctx, "/0/private/CreateSubaccount", nil, map[string]any{"username": username, "email": email}, &created)
+	// Not retried: a timed-out attempt may have created the subaccount, which a retry could then report as refused
+	err := e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/CreateSubaccount", nil, map[string]any{"username": username, "email": email}, &created)
 	return created, err
 }
 
@@ -49,5 +51,6 @@ func (e *Exchange) AccountTransfer(ctx context.Context, req *SubaccountTransferR
 		body["asset_class"] = req.AssetClass
 	}
 	var resp *SubaccountTransferResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/AccountTransfer", nil, body, &resp)
+	// Not retried: a timed-out attempt may have moved the funds, and a retry could move them again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/AccountTransfer", nil, body, &resp)
 }

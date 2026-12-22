@@ -1804,6 +1804,7 @@ func TestMatchFilter(t *testing.T) {
 }
 
 func TestDetail_IsActive(t *testing.T) {
+	t.Parallel()
 	orders := map[int]Detail{
 		0: {Amount: 0.0, Status: Active},
 		1: {Amount: 1.0, ExecutedAmount: 0.9, Status: Active},
@@ -1835,6 +1836,44 @@ func TestDetail_IsActive(t *testing.T) {
 	} {
 		assert.False(t, (&Detail{Amount: 1.0, Status: s}).IsActive(), s)
 	}
+
+	t.Run("quote-sized orders follow their status", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			detail Detail
+			active bool
+		}{
+			{"open", Detail{QuoteAmount: 100, Status: Open}, true},
+			{"partially filled with a base fill", Detail{QuoteAmount: 100, ExecutedAmount: 0.002, Status: PartiallyFilled}, true},
+			{"partially filled with a base fill above the quote amount", Detail{QuoteAmount: 100, ExecutedAmount: 160, Status: PartiallyFilled}, true},
+			{"partially filled with the quote amount spent", Detail{QuoteAmount: 40, ExecutedAmount: 0.0005, AverageExecutedPrice: 80000, Cost: 40, Status: PartiallyFilled}, true},
+			{"filled", Detail{QuoteAmount: 100, ExecutedAmount: 0.002, Status: Filled}, false},
+			{"unknown status", Detail{QuoteAmount: 100, Status: UnknownStatus}, false},
+			{"base amount set keeps the amount rule", Detail{Amount: 1, QuoteAmount: 100, ExecutedAmount: 1, Status: Active}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tc.active, tc.detail.IsActive(), "IsActive should follow the quote-sized rule")
+			})
+		}
+		for active, statuses := range map[bool][]Status{
+			true:  {New, Open, Pending, Active, PartiallyFilled, PendingCancel, AutoDeleverage, Hidden},
+			false: {PartiallyCancelled, PartiallyFilledCancelled, Filled, Cancelled, Cancelling, InsufficientBalance, MarketUnavailable, Rejected, Expired, Liquidated, STP, AnyStatus, UnknownStatus, Closed},
+		} {
+			for _, s := range statuses {
+				for _, quoteAmount := range []float64{0.5, 1, 100} {
+					for _, executed := range []float64{0, 2} {
+						t.Run(fmt.Sprintf("%s for %v in the quote currency with %v executed", s, quoteAmount, executed), func(t *testing.T) {
+							t.Parallel()
+							d := Detail{QuoteAmount: quoteAmount, ExecutedAmount: executed, Status: s}
+							assert.Equal(t, active, d.IsActive(), "IsActive should follow the order's status")
+						})
+					}
+				}
+			}
+		}
+	})
 }
 
 var activeBenchmark = Detail{Status: Pending, Amount: 1}
@@ -1868,6 +1907,45 @@ func TestDetail_IsInactive(t *testing.T) {
 	} {
 		assert.False(t, d.IsInactive(), d.ClientID+" should not be Inactive")
 	}
+
+	t.Run("quote-sized orders follow their status", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			detail   Detail
+			inactive bool
+		}{
+			{"open", Detail{QuoteAmount: 100, Status: Open}, false},
+			{"partially filled with a base fill", Detail{QuoteAmount: 100, ExecutedAmount: 0.002, Status: PartiallyFilled}, false},
+			{"partially filled with a base fill above the quote amount", Detail{QuoteAmount: 100, ExecutedAmount: 160, Status: PartiallyFilled}, false},
+			{"partially filled with the quote amount spent", Detail{QuoteAmount: 40, ExecutedAmount: 0.0005, AverageExecutedPrice: 80000, Cost: 40, Status: PartiallyFilled}, false},
+			{"filled", Detail{QuoteAmount: 100, ExecutedAmount: 0.002, Status: Filled}, true},
+			{"unknown status", Detail{QuoteAmount: 100, Status: UnknownStatus}, true},
+			{"base amount set keeps the amount rule", Detail{Amount: 1, QuoteAmount: 100, ExecutedAmount: 1, Status: Active}, true},
+			{"base amount set with an unknown status", Detail{Amount: 1, QuoteAmount: 100, Status: UnknownStatus}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tc.inactive, tc.detail.IsInactive(), "IsInactive should follow the quote-sized rule")
+			})
+		}
+		for inactive, statuses := range map[bool][]Status{
+			true:  {PartiallyCancelled, PartiallyFilledCancelled, Filled, Cancelled, Cancelling, InsufficientBalance, MarketUnavailable, Rejected, Expired, Liquidated, STP, AnyStatus, UnknownStatus, Closed},
+			false: {New, Open, Pending, Active, PartiallyFilled, PendingCancel, AutoDeleverage, Hidden},
+		} {
+			for _, s := range statuses {
+				for _, quoteAmount := range []float64{0.5, 1, 100} {
+					for _, executed := range []float64{0, 2} {
+						t.Run(fmt.Sprintf("%s for %v in the quote currency with %v executed", s, quoteAmount, executed), func(t *testing.T) {
+							t.Parallel()
+							d := Detail{QuoteAmount: quoteAmount, ExecutedAmount: executed, Status: s}
+							assert.Equal(t, inactive, d.IsInactive(), "IsInactive should follow the order's status")
+						})
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestStatus_IsInactive(t *testing.T) {

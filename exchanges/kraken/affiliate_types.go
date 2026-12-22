@@ -231,7 +231,7 @@ type AffiliatePayoutHistoryRequest struct {
 }
 
 // AffiliatePayoutHistoryResponse holds a page of payouts, newest first, and totals covering the whole history.
-// Retainer, sub-affiliate carve-out and remediation payouts are left out
+// Retainer and remediation payouts are listed once they are approved
 type AffiliatePayoutHistoryResponse struct {
 	Payouts []AffiliatePayout `json:"items"`
 	// NextCursor requests the next page, and is empty on the last
@@ -249,7 +249,8 @@ type AffiliatePayout struct {
 	Status string `json:"status"`
 	// CreatedAt is when the payout record was created
 	CreatedAt time.Time `json:"created_at"`
-	// Source is revshare, prop, cpa or futures_accelerator_bonus, though values may be added
+	// Source is revshare, prop, cpa, futures_accelerator_bonus, sub_affiliate, retainer or remediation, though values
+	// may be added
 	Source string `json:"source"`
 	// PropPurchaseID is only set for Prop commissions
 	PropPurchaseID string `json:"prop_purchase_id"`

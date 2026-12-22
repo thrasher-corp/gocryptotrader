@@ -10,6 +10,7 @@ import (
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 var (
@@ -51,7 +52,8 @@ func (e *Exchange) AddOrder(ctx context.Context, req *AddOrderRequest) (*AddOrde
 		body["broker"] = req.BrokerIIBAN
 	}
 	var resp *AddOrderResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/AddOrder", nil, body, &resp)
+	// Not retried: a timed-out attempt may have placed the order, and a retry could place it again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/AddOrder", nil, body, &resp)
 }
 
 // AmendOrder calls Amend Order, changing an open order in place: it keeps its identifiers, its fills and, where it can,
@@ -181,7 +183,8 @@ func (e *Exchange) EditOrder(ctx context.Context, req *EditOrderRequest) (*EditO
 		body["validate"] = true
 	}
 	var resp *EditOrderResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, "/0/private/EditOrder", nil, body, &resp); err != nil {
+	// Not retried: a timed-out attempt may have replaced the order, which a retry could then report as refused
+	if err := e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/EditOrder", nil, body, &resp); err != nil {
 		return nil, err
 	}
 	if resp.Status != "" && !strings.EqualFold(resp.Status, "ok") {
@@ -273,7 +276,8 @@ func (e *Exchange) AddOrderBatch(ctx context.Context, req *AddOrderBatchRequest)
 		body["broker"] = req.BrokerIIBAN
 	}
 	var resp *AddOrderBatchResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/AddOrderBatch", nil, body, &resp)
+	// Not retried: a timed-out attempt may have placed the orders, and a retry could place them again
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/AddOrderBatch", nil, body, &resp)
 }
 
 // CancelOrderBatch calls Cancel Order Batch

@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -359,7 +360,8 @@ func (e *Exchange) RequestExportReport(ctx context.Context, req *ExportReportReq
 		body["endtm"] = req.End.Unix()
 	}
 	var resp *ExportReportResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, "/0/private/AddExport", nil, body, &resp)
+	// Not retried: a timed-out attempt may have queued the export, and a retry could queue another
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), "/0/private/AddExport", nil, body, &resp)
 }
 
 // GetExportReportStatus calls Get Export Report Status, returning the status of every export of a report type, trades

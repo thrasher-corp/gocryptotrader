@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -3102,6 +3103,16 @@ func TestGetDepositAddress(t *testing.T) {
 		}
 	})
 
+	t.Run("unanswered request for a new address", func(t *testing.T) {
+		t.Parallel()
+		// The method lists no address before a new one is asked for
+		testUnansweredRequest(t, []string{"/0/private/DepositMethods", "/0/private/DepositAddresses", "/0/private/DepositAddresses"}, func(ctx context.Context, ex *Exchange) error {
+			address, err := ex.GetDepositAddress(ctx, currency.ETH, "", "")
+			assert.Nil(t, address, "GetDepositAddress should return no address")
+			return err
+		}, `{"error":[],"result":[{"method":"Ether (Hex)","limit":false,"gen-address":true}]}`, `{"error":[],"result":[]}`)
+	})
+
 	if !mockTests || e.HTTPRecording {
 		// GetDepositAddress generates an address for a method without one, which changes the account
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -3142,6 +3153,41 @@ func TestGetDepositAddress(t *testing.T) {
 	}
 }
 
+// testUnansweredRequest checks that a call whose request gets no reply before the client gives up sends it once and
+// returns the timeout, which leaves open whether Kraken acted on it, rather than report it refused. The call must send
+// its requests to paths, in order: the last is the unanswered one, and those before it get the replies given
+func testUnansweredRequest(t *testing.T, paths []string, call func(context.Context, *Exchange) error, replies ...string) {
+	t.Helper()
+	// The client's timeout passes in the bubble's time
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			m         sync.Mutex
+			requested []string
+		)
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			// The server learns that the client has given up only once the body is read
+			_, err := io.Copy(io.Discard, r.Body)
+			assert.NoError(t, err, "reading the request body should not error")
+			m.Lock()
+			requested = append(requested, r.URL.Path)
+			n := len(requested)
+			m.Unlock()
+			if n <= len(replies) {
+				_, _ = w.Write([]byte(replies[n-1]))
+				return
+			}
+			<-r.Context().Done()
+		})
+		err := call(t.Context(), ex)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "an unanswered request should return the timeout")
+		assert.NotErrorIs(t, err, order.ErrPlaceFailed, "an unanswered request should not return a failed placement")
+		assert.NotErrorIs(t, err, errAPIResponse, "an unanswered request should not return a refusal")
+		m.Lock()
+		defer m.Unlock()
+		assert.Equal(t, paths, requested, "the requests should go to their endpoints in turn, the unanswered one once")
+	})
+}
+
 // accountTestWithdrawal tests a withdrawal method of a request: its validation, the parameters it sends, which must be
 // exp as JSON without the nonce, and the reference ID it returns
 func accountTestWithdrawal(t *testing.T, name string, withdrawFunds func(*Exchange, context.Context, *withdraw.Request) (*withdraw.ExchangeResponse, error), req *withdraw.Request, exp, referenceID string) {
@@ -3167,6 +3213,15 @@ func accountTestWithdrawal(t *testing.T, name string, withdrawFunds func(*Exchan
 		result, err := withdrawFunds(ex, t.Context(), req)
 		require.NoErrorf(t, err, "%s must not error", name)
 		assert.Equalf(t, &withdraw.ExchangeResponse{ID: referenceID}, result, "%s should return the reference ID", name)
+	})
+
+	t.Run("unanswered request", func(t *testing.T) {
+		t.Parallel()
+		testUnansweredRequest(t, []string{"/0/private/Withdraw"}, func(ctx context.Context, ex *Exchange) error {
+			resp, err := withdrawFunds(ex, ctx, req)
+			assert.Nilf(t, resp, "%s should return no withdrawal", name)
+			return err
+		})
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -3672,6 +3727,25 @@ func ordersFuturesLimitDetail(exch string) order.Detail {
 	}
 }
 
+// ordersFuturesUnlistedDetail returns the recorded history's order a0a9cb93-9edd-4493-a0ab-ffc731aedff5, which is on a
+// contract the available pairs lack, as an exchange named exch converts it
+func ordersFuturesUnlistedDetail(exch string) order.Detail {
+	return order.Detail{
+		Exchange:        exch,
+		AssetType:       asset.Futures,
+		OrderID:         "a0a9cb93-9edd-4493-a0ab-ffc731aedff5",
+		Pair:            futuresUnlistedPair,
+		Side:            order.Buy,
+		Type:            order.Limit,
+		Status:          order.Open,
+		Price:           0.0821,
+		Amount:          2500,
+		RemainingAmount: 2500,
+		Date:            time.UnixMilli(1791504095000),
+		LastUpdated:     time.UnixMilli(1791504095000),
+	}
+}
+
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.SubmitOrder(t.Context(), nil)
@@ -4126,6 +4200,24 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, "OLV3TB-ZQ9KD-4XWBRM", resp.OrderID, "SubmitOrder should place a limit order sized by its base amount")
 	})
 
+	t.Run("spot market buy with a base amount and a quote amount", func(t *testing.T) {
+		t.Parallel()
+		for _, side := range []order.Side{order.Buy, order.Bid, order.Long} {
+			t.Run(side.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newOrdersRequestCheckExchange(t, "/0/private/AddOrder",
+					`{"oflags":"viqc","ordertype":"market","pair":"XBTUSD","type":"buy","volume":"100"}`,
+					`{"error":[],"result":{"descr":{"order":"buy 100.00000000 XBTUSD @ market"},"txid":["O5XWBQ-7MTRC-KD2HZN"]}}`)
+				submit := &order.Submit{Exchange: ex.Name, Pair: spotTestPair, AssetType: asset.Spot, Type: order.Market, Side: side, Amount: 0.00125, QuoteAmount: 100}
+				resp, err := ex.SubmitOrder(t.Context(), submit)
+				require.NoError(t, err, "SubmitOrder must place a market buy given a base amount beside a quote amount")
+				assert.Zero(t, resp.Amount, "SubmitOrder should leave out the base amount Kraken is not sent")
+				assert.Equal(t, 100.0, resp.QuoteAmount, "SubmitOrder should return the quote amount it placed")
+				assert.Equal(t, 0.00125, submit.Amount, "SubmitOrder should leave the caller's order as it was")
+			})
+		}
+	})
+
 	t.Run("spot market bid sized in the quote currency", func(t *testing.T) {
 		t.Parallel()
 		ex := newOrdersRequestCheckExchange(t, "/0/private/AddOrder",
@@ -4460,6 +4552,41 @@ func TestSubmitOrder(t *testing.T) {
 					tc.exp.Trades[i].Exchange = ex.Name
 				}
 				assert.Equal(t, tc.exp, resp, "SubmitOrder should place the order without a trigger reference, with what it executed as placed")
+			})
+		}
+	})
+
+	t.Run("unanswered placement", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			path   string
+			submit *order.Submit
+		}{
+			{
+				name:   "spot order",
+				path:   "/0/private/AddOrder",
+				submit: &order.Submit{Pair: spotTestPair, AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 80000, Amount: 0.5},
+			},
+			{
+				name:   "spot market buy sized in the quote currency",
+				path:   "/0/private/AddOrder",
+				submit: &order.Submit{Pair: spotTestPair, AssetType: asset.Spot, Type: order.Market, Side: order.Buy, QuoteAmount: 5},
+			},
+			{
+				name:   "futures order",
+				path:   "/derivatives/api/v3/sendorder",
+				submit: &order.Submit{Pair: futuresTestPair, AssetType: asset.Futures, Type: order.Limit, Side: order.Buy, Price: 81500, Amount: 0.0005},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testUnansweredRequest(t, []string{tc.path}, func(ctx context.Context, ex *Exchange) error {
+					tc.submit.Exchange = ex.Name
+					resp, err := ex.SubmitOrder(ctx, tc.submit)
+					assert.Nil(t, resp, "SubmitOrder should return no response for a placement whose outcome is unknown")
+					return err
+				})
 			})
 		}
 	})
@@ -7314,7 +7441,11 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 					defer mu.Unlock()
 					slices.Sort(cancelled)
 					assert.Equal(t, tc.exp, cancelled, "CancelAllOrders should cancel the open orders matching the pair, side and order type alone")
-					assert.LessOrEqual(t, assetPairsRequests, 1, "CancelAllOrders should look Kraken's asset pairs up at most once")
+					lookups := 0
+					if c.AssetType == asset.Spot && !available.Contains(c.Pair, false) {
+						lookups = 1
+					}
+					assert.Equal(t, lookups, assetPairsRequests, "CancelAllOrders should look Kraken's asset pairs up once for a missing pair, and not for an available one")
 					exp := map[string]string{}
 					for _, id := range tc.exp {
 						exp[id] = order.Cancelled.String()
@@ -7322,6 +7453,29 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 					assert.Equal(t, order.CancelAllResponse{Status: exp}, resp, "CancelAllOrders should report each order cancelled")
 				})
 			}
+		})
+
+		t.Run("lookup of a named pair missing from the available pairs", func(t *testing.T) {
+			t.Parallel()
+			var lookups atomic.Int32
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/0/private/OpenOrders":
+					_, _ = w.Write([]byte(ordersUnlistedOpenOrders))
+				case "/0/public/AssetPairs":
+					lookups.Add(1)
+					_, _ = w.Write([]byte(`{"error":["EQuery:Unknown asset pair"]}`))
+				default:
+					assert.Failf(t, "no order should be cancelled", "%s", r.URL.Path)
+				}
+			})
+			// The order on the missing pair is a sell one
+			resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot, Pair: ordersCancelOnlyPair, Side: order.Buy})
+			require.NoError(t, err, "CancelAllOrders must not look a pair up for an order of another side")
+			assert.Empty(t, resp.Status, "CancelAllOrders should cancel nothing")
+			assert.Zero(t, lookups.Load(), "CancelAllOrders should look a pair up only for an order of the side asked for")
+			_, err = ex.CancelAllOrders(t.Context(), &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot, Pair: ordersCancelOnlyPair, Side: order.Sell})
+			assert.ErrorIs(t, err, errReadingAssetPairs, "CancelAllOrders should return a failed lookup's error rather than leave the order open")
 		})
 
 		ex := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
@@ -7512,8 +7666,12 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/0/private/QueryTrades" {
+		switch r.URL.Path {
+		case "/0/private/QueryTrades":
 			_, _ = w.Write([]byte(`{"error":["EAPI:Rate limit exceeded"]}`))
+			return
+		case "/0/public/AssetPairs":
+			_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"error":[],"result":{"OAOAF2-9FPNH-WJR3S9":{"cl_ord_id":null,"closetm":1791480299.1204,"cost":"612.50000","descr":{"aclass":"forex","close":"","leverage":"none","order":"sell 500.00000000 WAVESUSD @ limit 1.2250","ordertype":"limit","pair":"WAVESUSD","price":"1.2250","price2":"0","type":"sell"},"expiretm":0,"fee":"1.59250","limitprice":"0.00000","misc":"","oflags":"fcib","opentm":1791480200.3381,"price":"1.2250","reason":null,"refid":null,"sender_sub_id":null,"starttm":0,"status":"closed","stopprice":"0.00000","time_in_force":"gtc","trades":["TXWQSD-V0G15-21EON1"],"userref":null,"vol":"500.00000000","vol_exec":"500.00000000"},` +
@@ -7523,6 +7681,30 @@ func TestGetOrderInfo(t *testing.T) {
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "GetOrderInfo should reject a spot order on a pair no longer listed")
 	_, err = ex.GetOrderInfo(t.Context(), "O6KIO9-Y73RV-6LFAIX", currency.EMPTYPAIR, asset.Spot)
 	assert.ErrorIs(t, err, errAPIResponse, "GetOrderInfo should return the error of the spot order's trades request")
+
+	t.Run("a spot order on a post only pair", func(t *testing.T) {
+		t.Parallel()
+		var lookups atomic.Int32
+		restricted := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/0/public/AssetPairs" {
+				if lookups.Add(1) == 1 {
+					_, _ = w.Write([]byte(`{"error":["EQuery:Unknown asset pair"]}`))
+					return
+				}
+				_, _ = w.Write([]byte(ordersUnavailableAssetPairs))
+				return
+			}
+			assert.Equal(t, "/0/private/QueryOrders", r.URL.Path, "only the order and asset pairs should be requested")
+			_, _ = w.Write([]byte(`{"error":[],"result":{"OK3SN7-GFU3V-6E3ZBM":{"status":"open","opentm":1791480200.3381,"descr":{"pair":"RLUSDEUR","type":"sell","ordertype":"limit","price":"0.8560"},"vol":"500","vol_exec":"0"}}}`))
+		})
+		_, err := restricted.GetOrderInfo(t.Context(), "OK3SN7-GFU3V-6E3ZBM", spotTestPair, asset.Spot)
+		assert.ErrorIs(t, err, errReadingAssetPairs, "GetOrderInfo should return a failed lookup's error")
+		assert.ErrorIs(t, err, errAPIResponse, "GetOrderInfo should return the lookup's own error with it")
+		assert.ErrorIs(t, err, currency.ErrPairNotFound, "GetOrderInfo should return the pair error Kraken's reply maps to")
+		got, err := restricted.GetOrderInfo(t.Context(), "OK3SN7-GFU3V-6E3ZBM", spotTestPair, asset.Spot)
+		require.NoError(t, err, "GetOrderInfo must not error for an order on a pair missing from the available pairs")
+		assert.Equal(t, ordersPostOnlyPair, got.Pair, "GetOrderInfo should name the order's own pair, not the one it is given")
+	})
 
 	ex = newOrdersFillsExchange(t, "", ordersFuturesFills, newHistoryListing([]string{}))
 	got, err := ex.GetOrderInfo(t.Context(), ordersFillsOrderID, currency.EMPTYPAIR, asset.Futures)
@@ -7682,6 +7864,42 @@ var remainingAmountCases = []struct {
 func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e's pair matcher in order
 	t.Parallel()
 	openTime, closeTime := time.UnixMicro(1791421234551200), time.UnixMicro(1791421301012700)
+	// quoteSized returns a market buy sized in dollars, what executed being in bitcoin
+	quoteSized := func(status, flags string, closed time.Time, volume, executed, average, cost types.Number) *OrderInfoResponse {
+		return &OrderInfoResponse{
+			Status:         status,
+			OpenTime:       types.Time(openTime),
+			CloseTime:      types.Time(closed),
+			Description:    OrderDescription{Pair: "XBTUSD", Side: "buy", OrderType: "market"},
+			Volume:         volume,
+			VolumeExecuted: executed,
+			Cost:           cost,
+			AveragePrice:   average,
+			OrderFlags:     flags,
+		}
+	}
+	quoteSizedDetail := func(status order.Status, closed, updated time.Time, quoteAmount, amount, executed, remaining, average, cost float64) *order.Detail {
+		return &order.Detail{
+			Exchange:             e.Name,
+			AssetType:            asset.Spot,
+			OrderID:              "O6KIO9-Y73RV-6LFAIX",
+			Pair:                 wsTestPair,
+			Side:                 order.Buy,
+			Type:                 order.Market,
+			Status:               status,
+			AverageExecutedPrice: average,
+			Amount:               amount,
+			QuoteAmount:          quoteAmount,
+			ExecutedAmount:       executed,
+			RemainingAmount:      remaining,
+			Cost:                 cost,
+			CostAsset:            currency.USD,
+			FeeAsset:             currency.USD,
+			Date:                 openTime,
+			CloseTime:            closed,
+			LastUpdated:          updated,
+		}
+	}
 	for _, tc := range remainingAmountCases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := e.spotOrderDetail("O6KIO9-Y73RV-6LFAIX", &OrderInfoResponse{
@@ -7690,7 +7908,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 				Description:    OrderDescription{Pair: "XBTUSD", Side: "buy", OrderType: "limit", Price: OrderPrice{Value: 81250}},
 				Volume:         types.Number(tc.quantity),
 				VolumeExecuted: types.Number(tc.filled),
-			})
+			}, e.spotOrderPairs(t.Context(), currency.Pairs{spotTestPair}))
 			require.NoErrorf(t, err, "spotOrderDetail must not error for %s", tc.name)
 			assert.Equalf(t, tc.expected, got.RemainingAmount, "spotOrderDetail should report exactly what remains with %s", tc.name)
 		})
@@ -7701,6 +7919,17 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 		info *OrderInfoResponse
 		exp  *order.Detail
 	}{
+		{name: "filled buy sized in the quote currency", info: quoteSized("closed", "viqc,fciq", closeTime, 5, 0.00007816, 63963.2, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, closeTime, 5, 0.00007816, 0.00007816, 0, 63963.2, 4.99936)},
+		{name: "filled buy sized in the quote currency with no average price", info: quoteSized("closed", "viqc", closeTime, 5, 0.00007816, 0, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, closeTime, 5, 0.00007816, 0.00007816, 0, 0, 4.99936)},
+		{name: "partly filled open buy sized in the quote currency", info: quoteSized("open", "nompp,fciq,viqc", time.Time{}, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 24000, 0, 0.1, 0, 80000, 8000)},
+		{name: "partly filled open buy sized in the quote currency with no average price", info: quoteSized("open", "viqc,fciq", time.Time{}, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 100, 0, 0.0005, 0, 0, 0)},
+		{name: "partly filled cancelled buy sized in the quote currency", info: quoteSized("canceled", "viqc", closeTime, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 24000, 0.3, 0.1, 0.2, 80000, 8000)},
+		{name: "partly filled expired buy sized in the quote currency at a price below 1", info: quoteSized("expired", "fciq,viqc,nompp", closeTime, 100, 160, 0.25, 40), exp: quoteSizedDetail(order.Expired, closeTime, closeTime, 100, 400, 160, 240, 0.25, 40)},
+		{name: "cancelled buy sized in the quote currency that filled to its volume at a rounded price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.00125, 80000.1, 100), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 100, 0.00125, 0.00125, 0, 80000.1, 100)},
+		{name: "partly filled cancelled buy sized in the quote currency with no average price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 100, 0, 0.0005, 0, 0, 0)},
+		{name: "open buy sized in the quote currency with nothing filled", info: quoteSized("open", "viqc,fciq", time.Time{}, 5, 0, 0, 0), exp: quoteSizedDetail(order.Open, time.Time{}, openTime, 5, 0, 0, 0, 0, 0)},
+		{name: "cancelled buy sized in the quote currency with nothing filled", info: quoteSized("canceled", "viqc,fciq", closeTime, 5, 0, 0, 0), exp: quoteSizedDetail(order.Cancelled, closeTime, closeTime, 5, 0, 0, 0, 0, 0)},
+		{name: "partly filled open market buy sized in the base currency", info: quoteSized("open", "fciq", time.Time{}, 0.3, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 0, 0.3, 0.1, 0.2, 80000, 8000)},
 		{
 			name: "partly filled open post only order",
 			info: &OrderInfoResponse{
@@ -7816,7 +8045,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := e.spotOrderDetail("O6KIO9-Y73RV-6LFAIX", tc.info)
+			got, err := e.spotOrderDetail("O6KIO9-Y73RV-6LFAIX", tc.info, e.spotOrderPairs(t.Context(), currency.Pairs{spotTestPair}))
 			require.NoErrorf(t, err, "spotOrderDetail must not error for a %s", tc.name)
 			assert.Equalf(t, tc.exp, got, "spotOrderDetail should convert a %s", tc.name)
 		})
@@ -7852,7 +8081,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 				`"order":"sell 10.00000000 XRPEUR @ trailing stop `+tc.price+`","close":""},"vol":"10.00000000","vol_exec":"0.00000000","cost":"0.00000000",`+
 				`"fee":"0.00000000","price":"0.00000000","stopprice":"0.23424000","limitprice":"0.46847000","misc":"","oflags":"fciq","trigger":"index"}`), &info),
 				"Unmarshal must not error for a %s", tc.name)
-			got, err := e.spotOrderDetail("OKKB2W-DFVLB-P3NNO6", &info)
+			got, err := e.spotOrderDetail("OKKB2W-DFVLB-P3NNO6", &info, e.spotOrderPairs(t.Context(), currency.Pairs{spotTestPair}))
 			require.NoErrorf(t, err, "spotOrderDetail must not error for a %s", tc.name)
 			exp := &order.Detail{
 				Exchange:        e.Name,
@@ -7891,7 +8120,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 		t.Run(tc.name, func(t *testing.T) {
 			info := valid
 			tc.modify(&info)
-			_, err := e.spotOrderDetail("O6KIO9-Y73RV-6LFAIX", &info)
+			_, err := e.spotOrderDetail("O6KIO9-Y73RV-6LFAIX", &info, e.spotOrderPairs(t.Context(), currency.Pairs{spotTestPair}))
 			assert.ErrorIsf(t, err, tc.err, "spotOrderDetail should reject %s", tc.name)
 		})
 	}
@@ -8092,19 +8321,16 @@ func newOrdersFillsExchange(t *testing.T, failingPath, fills string, orderEvents
 
 func TestFuturesOrderInfo(t *testing.T) {
 	t.Parallel()
-	ex := newOrdersFillsExchange(t, "", strings.ReplaceAll(ordersFuturesFills, `"PF_XBTUSD"`, `"PF_ZORAUSD"`), newHistoryListing([]string{}))
-	_, err := ex.futuresOrderInfo(t.Context(), ordersFillsOrderID)
-	assert.ErrorIs(t, err, currency.ErrPairNotFound, "futuresOrderInfo should reject fills on a contract no longer listed")
-	// The cases assign ex and err, which the statements after the loop use too, so they run in order
 	for _, path := range []string{"/derivatives/api/v3/openorders", "/derivatives/api/v3/orders/status", "/derivatives/api/v3/fills"} {
 		t.Run(path, func(t *testing.T) {
-			ex = newOrdersFillsExchange(t, path, ordersFuturesFills, newHistoryListing([]string{}))
-			_, err = ex.futuresOrderInfo(t.Context(), ordersFillsOrderID)
+			t.Parallel()
+			ex := newOrdersFillsExchange(t, path, ordersFuturesFills, newHistoryListing([]string{}))
+			_, err := ex.futuresOrderInfo(t.Context(), ordersFillsOrderID)
 			assert.ErrorIsf(t, err, errAPIResponse, "futuresOrderInfo should return the error of %s", path)
 		})
 	}
 	// The order events only add how the order ended, so its fills are returned when they cannot be read
-	ex = newOrdersFillsExchange(t, "/api/history/v3/orders", ordersFuturesFills, newHistoryListing([]string{}))
+	ex := newOrdersFillsExchange(t, "/api/history/v3/orders", ordersFuturesFills, newHistoryListing([]string{}))
 	fillsOnly, err := ex.futuresOrderInfo(t.Context(), ordersFillsOrderID)
 	require.NoError(t, err, "futuresOrderInfo must not error when the order events cannot be read")
 	assert.Equal(t, order.UnknownStatus, fillsOnly.Status, "futuresOrderInfo should return no status when the order events cannot be read")
@@ -8258,6 +8484,57 @@ func TestFuturesOrderInfo(t *testing.T) {
 			queries: []string{query},
 		},
 		{
+			name:  "cancelled on a contract no longer listed",
+			fills: strings.ReplaceAll(ordersFuturesFills, `"PF_XBTUSD"`, `"PF_ZORAUSD"`),
+			pages: [][]string{{strings.ReplaceAll(lastFillEvent, `"PF_XBTUSD"`, `"PF_ZORAUSD"`), strings.ReplaceAll(cancelEvent, `"PF_XBTUSD"`, `"PF_ZORAUSD"`)}},
+			exp: func(exchangeName string) *order.Detail {
+				return &order.Detail{
+					Exchange:        exchangeName,
+					AssetType:       asset.Futures,
+					OrderID:         ordersFillsOrderID,
+					ClientOrderID:   "gct-fills-1",
+					Pair:            futuresUnlistedPair,
+					Side:            order.Buy,
+					Type:            order.Limit,
+					Status:          order.PartiallyFilledCancelled,
+					Price:           81450,
+					Amount:          2,
+					ExecutedAmount:  0.75,
+					RemainingAmount: 1.25,
+					Date:            placed,
+					LastUpdated:     cancelled,
+					Trades:          ordersFuturesFillTrades(exchangeName),
+				}
+			},
+			queries: []string{strings.Replace(query, "PF_XBTUSD", "PF_ZORAUSD", 1)},
+		},
+		{
+			name: "fills on a contract no longer listed, with a newer fill of another order on a listed one and no order events",
+			fills: strings.Replace(strings.ReplaceAll(ordersFuturesFills, `"PF_XBTUSD"`, `"PF_ZORAUSD"`), `"fills":[`, `"fills":[{"cliOrdId":null,"fillTime":"2026-10-09T08:41:30.417Z",`+
+				`"fillType":"maker","fill_id":"4b9d2e7c-6f18-4a53-9c0b-2d7e5f8a1c36","order_id":"a7c3e5d1-4f82-4b96-8e0d-1c5f7a9b3d24","price":81460,"realized_pnl":0,"sequence_id":"58",`+
+				`"side":"sell","size":0.0004,"symbol":"PF_XBTUSD"},`, 1),
+			pages: [][]string{{}},
+			exp: func(exchangeName string) *order.Detail {
+				return &order.Detail{
+					Exchange:      exchangeName,
+					AssetType:     asset.Futures,
+					OrderID:       ordersFillsOrderID,
+					ClientOrderID: "gct-fills-1",
+					Pair:          futuresUnlistedPair,
+					Side:          order.Buy,
+					LastUpdated:   time.Date(2026, 10, 9, 8, 41, 7, 335000000, time.UTC),
+					Trades:        ordersFuturesFillTrades(exchangeName),
+				}
+			},
+			queries: []string{strings.Replace(query, "PF_XBTUSD", "PF_ZORAUSD", 1)},
+		},
+		{
+			name:    "fills on a listed contract named in lower case, with no order events",
+			fills:   strings.ReplaceAll(ordersFuturesFills, `"PF_XBTUSD"`, `"pf_xbtusd"`),
+			pages:   [][]string{{}},
+			queries: []string{query},
+		},
+		{
 			name:    "order events showing no end",
 			fills:   ordersFuturesFills,
 			pages:   [][]string{{lastFillEvent, otherCancelEvent}},
@@ -8367,8 +8644,6 @@ func TestFuturesOrderFinalState(t *testing.T) {
 	quickCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000e", closed, "OrderCancelled", `{"order":`+quickPartlyFilled+`,"reason":"cancelled_by_user"}`)
 	immediateRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-00000000000f", lastFill, "OrderRejected",
 		`{"order":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "IoC", "1.5", "0.5", quickPlaced, lastFill)+`,"reason":"new_user_order"}`)
-	delistedCancelEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000010", closed, "OrderCancelled",
-		`{"order":`+strings.Replace(partlyFilled, `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1)+`,"reason":"cancelled_by_user"}`)
 	editRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000011", lastFill.Add(time.Second), "OrderEditRejected",
 		`{"oldOrder":`+partlyFilled+`,"attemptedOrder":`+futuresHistoryOrderJSON(ordersFillsOrderID, "gct-final-1", "Buy", "Limit", "4.5", "0.5", placed, lastFill.Add(time.Second))+`,"orderError":"insufficient_available_funds"}`)
 	undecodedRejectedEvent := futuresHistoryElement("e2b3c4d5-0001-4000-8000-000000000012", closed, "OrderRejected",
@@ -8570,12 +8845,6 @@ func TestFuturesOrderFinalState(t *testing.T) {
 			queries: []string{query, page(2)},
 		},
 		{
-			name:    "closed by an event on a contract no longer listed",
-			listing: newHistoryListing([]string{openEvent, delistedCancelEvent}),
-			errs:    []error{currency.ErrPairNotFound},
-			queries: []string{query},
-		},
-		{
 			name:    "a later page that cannot be read",
 			listing: &historyListing{pages: map[string]string{"": futuresHistoryPage("page2", openEvent)}},
 			errs:    []error{request.ErrAuthRequestFailed, errAPIResponse},
@@ -8735,6 +9004,7 @@ func TestFuturesOrderFinalState(t *testing.T) {
 		{"an order on an inverse contract", piXBTUSDPair, 1},
 		{"an order on an inverse contract, across pages", piXBTUSDPair, 2},
 		{"an order on another underlying's contract, across pages", currency.NewPairWithDelimiter("PF", "ETHUSD", currency.UnderscoreDelimiter), 2},
+		{"an order on a contract no longer listed", futuresUnlistedPair, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -8936,7 +9206,6 @@ func TestFuturesOpenOrderDetail(t *testing.T) { //nolint:tparallel // the cases 
 		modify func(*FuturesOpenOrder)
 		err    error
 	}{
-		{"an order on a contract no longer listed", func(o *FuturesOpenOrder) { o.Symbol = "PF_ZORAUSD" }, currency.ErrPairNotFound},
 		{"an order without a side", func(o *FuturesOpenOrder) { o.Side = "" }, order.ErrSideIsInvalid},
 		{"an unknown order type", func(o *FuturesOpenOrder) { o.OrderType = "moon" }, errUnknownOrderType},
 	} {
@@ -8947,6 +9216,13 @@ func TestFuturesOpenOrderDetail(t *testing.T) { //nolint:tparallel // the cases 
 			assert.ErrorIsf(t, err, tc.err, "futuresOpenOrderDetail should reject %s", tc.name)
 		})
 	}
+	t.Run("an order on a contract no longer listed", func(t *testing.T) {
+		o := valid
+		o.Symbol = "PF_ZORAUSD"
+		got, err := e.futuresOpenOrderDetail(&o)
+		require.NoError(t, err, "futuresOpenOrderDetail must not error for an order on a contract no longer listed")
+		assert.Equal(t, futuresUnlistedPair, got.Pair, "futuresOpenOrderDetail should name a contract no longer listed by its symbol")
+	})
 }
 
 func TestFuturesOrderStatusDetail(t *testing.T) { //nolint:tparallel // the cases share e's pair matcher in order
@@ -9028,7 +9304,6 @@ func TestFuturesOrderStatusDetail(t *testing.T) { //nolint:tparallel // the case
 		modify func(*FuturesOrderStatusDetails)
 		err    error
 	}{
-		{"an order on a contract no longer listed", func(s *FuturesOrderStatusDetails) { s.Order.Symbol = "PF_ZORAUSD" }, currency.ErrPairNotFound},
 		{"an order without a side", func(s *FuturesOrderStatusDetails) { s.Order.Side = "" }, order.ErrSideIsInvalid},
 		{"an unknown status", func(s *FuturesOrderStatusDetails) { s.Status = "PENDING" }, errUnknownOrderStatus},
 	} {
@@ -9039,6 +9314,21 @@ func TestFuturesOrderStatusDetail(t *testing.T) { //nolint:tparallel // the case
 			assert.ErrorIsf(t, err, tc.err, "futuresOrderStatusDetail should reject %s", tc.name)
 		})
 	}
+	for _, tc := range []struct {
+		name, symbol string
+		exp          currency.Pair
+	}{
+		{"an order on a contract no longer listed", "PF_ZORAUSD", futuresUnlistedPair},
+		{"an order on an available contract in lower case", "pf_xbtusd", futuresTestPair},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := cached
+			o.Symbol = tc.symbol
+			got, err := e.futuresOrderStatusDetail(&FuturesOrderStatusDetails{Order: o, Status: "ENTERED_BOOK"})
+			require.NoError(t, err, "futuresOrderStatusDetail must not error")
+			assert.Equal(t, tc.exp, got.Pair, "futuresOrderStatusDetail should name an available contract by its stored pair and any other by its symbol")
+		})
+	}
 	for _, tc := range remainingAmountCases {
 		t.Run(tc.name, func(t *testing.T) {
 			o := cached
@@ -9046,6 +9336,37 @@ func TestFuturesOrderStatusDetail(t *testing.T) { //nolint:tparallel // the case
 			got, err := e.futuresOrderStatusDetail(&FuturesOrderStatusDetails{Order: o, Status: "ENTERED_BOOK"})
 			require.NoErrorf(t, err, "futuresOrderStatusDetail must not error for %s", tc.name)
 			assert.Equalf(t, tc.expected, got.RemainingAmount, "futuresOrderStatusDetail should report exactly what remains with %s", tc.name)
+		})
+	}
+}
+
+func TestFuturesOrderPair(t *testing.T) {
+	t.Parallel()
+	ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+		assert.Fail(t, "naming a contract should request nothing")
+	})
+	datedPair := currency.NewPairWithDelimiter("FF", "ETHUSD_260925", currency.UnderscoreDelimiter)
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTestPair, datedPair}, false), "StorePairs must not error")
+	for _, tc := range []struct {
+		name, symbol string
+		exp          currency.Pair
+		err          error
+	}{
+		{name: "an available contract", symbol: "PF_XBTUSD", exp: futuresTestPair},
+		{name: "an available contract in lower case", symbol: "pf_xbtusd", exp: futuresTestPair},
+		{name: "an available dated contract in lower case", symbol: "ff_ethusd_260925", exp: datedPair},
+		{name: "a perpetual missing from the available pairs", symbol: "PF_ZORAUSD", exp: futuresUnlistedPair},
+		{name: "a missing perpetual in lower case", symbol: "pf_zorausd", exp: currency.NewPairWithDelimiter("pf", "zorausd", currency.UnderscoreDelimiter)},
+		{name: "a missing inverse perpetual", symbol: "PI_XBTUSD", exp: piXBTUSDPair},
+		{name: "an expired dated contract", symbol: "FF_XBTUSD_260925", exp: currency.NewPairWithDelimiter("FF", "XBTUSD_260925", currency.UnderscoreDelimiter)},
+		{name: "a symbol too short to name a pair", symbol: "PF", err: currency.ErrCreatingPair},
+		{name: "no symbol", err: currency.ErrSymbolStringEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ex.futuresOrderPair(tc.symbol)
+			require.ErrorIs(t, err, tc.err, "futuresOrderPair must return the expected error")
+			assert.Equal(t, tc.exp, got, "futuresOrderPair should name the contract")
 		})
 	}
 }
@@ -9094,91 +9415,120 @@ func TestFuturesOrderTypeFromString(t *testing.T) {
 	assert.ErrorIs(t, err, errUnknownOrderType, "futuresOrderTypeFromString should reject an unknown order type")
 }
 
-func TestUnavailableSpotPairName(t *testing.T) { //nolint:tparallel // the cases share their exchanges and servers in order
+func TestSpotOrderPairs(t *testing.T) {
 	t.Parallel()
-	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, "/0/public/AssetPairs", r.URL.Path, "only Kraken's asset pairs should be requested") {
-			return
-		}
-		// A pair named quote first is unknown to Kraken, as XBT/USDR's USDRXBT is, or another pair's name, as TGBP/USD's
-		// USDTGBP is USDT/GBP's, so every pair is requested
-		assert.Empty(t, r.URL.RawQuery, "Kraken's asset pairs should be requested without a filter")
-		_, _ = w.Write([]byte(`{"error":[],"result":{` +
-			`"WAVESUSD":{"altname":"WAVESUSD","wsname":"WAVES/USD","status":"cancel_only"},` +
-			`"USDTGBP":{"altname":"USDTGBP","wsname":"USDT/GBP","status":"post_only"},` +
-			`"XXBTUSDR":{"altname":"XBTUSDR","wsname":"XBT/USDR","status":"post_only"},` +
-			`"OBOLUSD":{"altname":"OBOLUSD","wsname":"OBOL/USD","status":"cancel_only"},` +
-			`"OBOLUSDT":{"altname":"OBOLUSDT","wsname":"OBOL/USDT","status":"cancel_only"},` +
-			`"OBOLEUR":{"altname":"OBOLEUR","wsname":"OBOL/EUR","status":"cancel_only"},` +
-			`"TGBPUSD":{"altname":"TGBPUSD","wsname":"TGBP/USD","status":"online"},` +
-			`"XXBTZUSD":{"altname":"XBTUSD","wsname":"XBT/USD","status":"online"}}}`))
-	})
-	waves := currency.NewPair(currency.NewCode("WAVES"), currency.USD)
-	tgbp := currency.NewPair(currency.NewCode("TGBP"), currency.USD)
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotTestPair, tgbp}, false), "StorePairs must not error")
-	// The cases share ex and its server in order, so each also checks that a call keeps nothing from the last
+	// TGBP/USD's codes, quote first, join to USDT/GBP's altname
+	tgbpPair := currency.NewPairWithDelimiter("TGBP", "USD", "_")
+	usdtPair := currency.NewPairWithDelimiter("USDT", "GBP", "_")
+	storedPairs := currency.Pairs{wsTestPair, ordersETHUSDPair, tgbpPair}
 	for _, tc := range []struct {
-		pair currency.Pair
-		exp  string
+		name     string
+		wanted   currency.Pairs
+		altnames []string
+		exp      []currency.Pair // the empty pair for a pair left unnamed
+		requests int32
 	}{
-		{pair: waves, exp: "WAVESUSD"},
-		{pair: waves.Swap(), exp: "WAVESUSD"},
-		{pair: currency.NewPair(currency.NewCode("waves"), currency.NewCode("usd")), exp: "WAVESUSD"},
-		{pair: currency.NewPair(currency.USDT, currency.GBP), exp: "USDTGBP"},
-		{pair: currency.NewPair(currency.XBT, currency.NewCode("USDR")), exp: "XBTUSDR"},
-		{pair: currency.NewPair(currency.NewCode("OBOL"), currency.USD), exp: "OBOLUSD"},
-		{pair: currency.NewPair(currency.NewCode("OBOL"), currency.USDT), exp: "OBOLUSDT"},
-		{pair: tgbp},
-		{pair: tgbp.Swap()},
-		{pair: currency.NewPair(currency.NewCode("SC"), currency.NewCode("AUSD"))},
+		{name: "available pairs", altnames: []string{"XBTUSD", "ETHUSD"}, exp: []currency.Pair{wsTestPair, ordersETHUSDPair}},
+		{name: "a cancel only, a post only and a newly online pair", altnames: []string{"WAVESUSD", "RLUSDEUR", "LTCUSD", "XBTUSD", "WAVESUSD"}, exp: []currency.Pair{ordersCancelOnlyPair, ordersPostOnlyPair, currency.NewPairWithDelimiter("LTC", "USD", "_"), wsTestPair, ordersCancelOnlyPair}, requests: 1},
+		{name: "a pair no longer listed", altnames: []string{"XYZUSD", "RLUSDEUR"}, exp: []currency.Pair{currency.EMPTYPAIR, ordersPostOnlyPair}, requests: 1},
+		{name: "a missing pair the wanted ones leave out", wanted: currency.Pairs{spotTestPair, ordersPostOnlyPair}, altnames: []string{"WAVESUSD", "XBTUSD"}, exp: []currency.Pair{currency.EMPTYPAIR, wsTestPair}},
+		{name: "a missing pair wanted in lower case between available ones", wanted: currency.Pairs{spotTestPair, currency.NewPairWithDelimiter("waves", "usd", "-"), ordersETHUSDPair}, altnames: []string{"RLUSDEUR", "WAVESUSD"}, exp: []currency.Pair{currency.EMPTYPAIR, ordersCancelOnlyPair}, requests: 1},
+		{name: "a missing pair wanted reversed, in lower case", wanted: currency.Pairs{currency.NewPairWithDelimiter("usd", "waves", "-")}, altnames: []string{"WAVESUSD"}, exp: []currency.Pair{ordersCancelOnlyPair}, requests: 1},
+		{name: "a missing pair of a long code wanted", wanted: currency.Pairs{currency.NewPairWithDelimiter("AUCTION", "USD", "_")}, altnames: []string{"AUCTIONUSD"}, exp: []currency.Pair{currency.NewPairWithDelimiter("AUCTION", "USD", "_")}, requests: 1},
+		{name: "a missing pair whose name holds a wanted one's, either way round", wanted: currency.Pairs{currency.NewPairWithDelimiter("ION", "USD", "_"), currency.NewPairWithDelimiter("USD", "ION", "_")}, altnames: []string{"AUCTIONUSD"}, exp: []currency.Pair{currency.EMPTYPAIR}},
+		{name: "a missing pair whose name starts with a wanted one's, either way round", wanted: currency.Pairs{currency.NewPairWithDelimiter("OBOL", "USD", "_"), currency.NewPairWithDelimiter("USD", "OBOL", "_")}, altnames: []string{"OBOLUSDT"}, exp: []currency.Pair{currency.EMPTYPAIR}},
+		{name: "available pairs wanted, one of them in lower case with codes joining to a missing one's name quote first", wanted: currency.Pairs{spotTestPair, currency.NewPairWithDelimiter("tgbp", "usd", "-")}, altnames: []string{"USDTGBP", "TGBPUSD"}, exp: []currency.Pair{currency.EMPTYPAIR, tgbpPair}},
+		{name: "an available pair wanted, whose codes join to a missing one's name quote first", wanted: currency.Pairs{tgbpPair}, altnames: []string{"USDTGBP", "TGBPUSD"}, exp: []currency.Pair{currency.EMPTYPAIR, tgbpPair}},
+		{name: "an available pair wanted quote first, whose codes then join to a missing one's name", wanted: currency.Pairs{tgbpPair.Swap()}, altnames: []string{"USDTGBP", "TGBPUSD"}, exp: []currency.Pair{currency.EMPTYPAIR, tgbpPair}},
+		{name: "a missing pair wanted after an available one whose codes join to its name", wanted: currency.Pairs{tgbpPair, usdtPair}, altnames: []string{"USDTGBP", "TGBPUSD"}, exp: []currency.Pair{usdtPair, tgbpPair}, requests: 1},
+		{name: "a missing pair with an empty list wanted", wanted: currency.Pairs{}, altnames: []string{"WAVESUSD"}, exp: []currency.Pair{ordersCancelOnlyPair}, requests: 1},
+		{name: "a missing pair with the empty pair wanted", wanted: currency.Pairs{currency.EMPTYPAIR}, altnames: []string{"WAVESUSD"}, exp: []currency.Pair{ordersCancelOnlyPair}, requests: 1},
 	} {
-		t.Run(tc.pair.Base.String()+"/"+tc.pair.Quote.String(), func(t *testing.T) {
-			name, err := ex.unavailableSpotPairName(t.Context(), tc.pair)
-			require.NoErrorf(t, err, "unavailableSpotPairName must not error for %s", tc.pair)
-			assert.Equalf(t, tc.exp, name, "unavailableSpotPairName should return the name Kraken lists %s under", tc.pair)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/0/public/AssetPairs", r.URL.RequestURI(), "only the asset pairs should be requested, all of them")
+				requests.Add(1)
+				_, _ = w.Write([]byte(ordersUnavailableAssetPairs))
+			})
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, storedPairs, false), "StorePairs must not error")
+			pairOf := ex.spotOrderPairs(t.Context(), tc.wanted)
+			for i, altname := range tc.altnames {
+				got, err := pairOf(altname)
+				if tc.exp[i].IsEmpty() {
+					assert.ErrorIsf(t, err, currency.ErrPairNotFound, "spotOrderPairs should leave %s unnamed", altname)
+				} else {
+					assert.NoErrorf(t, err, "spotOrderPairs should not error for %s", altname)
+				}
+				assert.Equalf(t, tc.exp[i], got, "spotOrderPairs should name %s", altname)
+			}
+			assert.Equal(t, tc.requests, requests.Load(), "spotOrderPairs should request the asset pairs at most once, and only for a missing pair that is wanted")
+			available, err := ex.GetAvailablePairs(asset.Spot)
+			require.NoError(t, err, "GetAvailablePairs must not error")
+			assert.Equal(t, storedPairs, available, "spotOrderPairs should leave the available pairs as they are")
 		})
 	}
-
-	available := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
-		assert.Failf(t, "an available pair's name should not be requested", "%s", r.URL.Path)
+	t.Run("pairs stored in another format", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(ordersUnavailableAssetPairs))
+		})
+		require.NoError(t, ex.CurrencyPairs.StoreFormat(asset.Spot, &currency.PairFormat{Delimiter: "-"}, true), "StoreFormat must not error")
+		got, err := ex.spotOrderPairs(t.Context(), nil)("WAVESUSD")
+		require.NoError(t, err, "spotOrderPairs must not error for a missing pair")
+		assert.Equal(t, "waves-usd", got.String(), "spotOrderPairs should name a missing pair in the format pairs are stored in")
 	})
-	// The cases share available in order, and the statements after the loop call unavailableSpotPairName again
-	for _, p := range []currency.Pair{spotTestPair, spotTestPair.Swap()} {
-		t.Run("available "+p.String(), func(t *testing.T) {
-			name, err := available.unavailableSpotPairName(t.Context(), p)
-			require.NoErrorf(t, err, "unavailableSpotPairName must not error for %s", p)
-			assert.Emptyf(t, name, "unavailableSpotPairName should return no name for the available %s", p)
+	for name, wanted := range map[string]currency.Pairs{
+		"pairs stored without a format and any pair wanted":         nil,
+		"pairs stored without a format and the order's pair wanted": {ordersCancelOnlyPair},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Fail(t, "nothing should be requested")
+			})
+			ex.CurrencyPairs.Pairs[asset.Spot].ConfigFormat = nil
+			_, err := ex.spotOrderPairs(t.Context(), wanted)("WAVESUSD")
+			assert.ErrorIs(t, err, errReadingAssetPairs, "spotOrderPairs should return a missing format as a failed lookup")
+			assert.ErrorIs(t, err, currency.ErrPairFormatIsNil, "spotOrderPairs should return the pair format's error")
 		})
 	}
-
-	failing := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/0/private/OpenOrders":
-			_, _ = w.Write([]byte(`{"error":[],"result":{"open":{` +
-				`"OSELL-LIMIT-WAVES":{"status":"open","opentm":1791421234.5512,"descr":{"pair":"WAVESUSD","type":"sell","ordertype":"limit","price":"1.2250"},"vol":"500","vol_exec":"0"},` +
-				`"OBUY-LIMIT-XBT":{"status":"open","opentm":1791421234.5512,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"80000"},"vol":"1","vol_exec":"0"}}}}`))
-		case "/0/public/AssetPairs":
+	t.Run("order without a pair", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "nothing should be requested")
+		})
+		_, err := ex.spotOrderPairs(t.Context(), nil)("")
+		assert.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "spotOrderPairs should return an error other than a missing pair's without a lookup")
+	})
+	t.Run("request cancelled before a missing pair is met", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "nothing should be requested")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		pairOf := ex.spotOrderPairs(ctx, nil)
+		cancel()
+		_, err := pairOf("WAVESUSD")
+		assert.ErrorIs(t, err, errReadingAssetPairs, "spotOrderPairs should return a cancelled lookup as a failed one")
+		assert.ErrorIs(t, err, context.Canceled, "spotOrderPairs should return the request's cancellation")
+	})
+	t.Run("asset pairs request refused", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
 			_, _ = w.Write([]byte(`{"error":["EGeneral:Temporary lockout"]}`))
-		default:
-			assert.Failf(t, "no order should be cancelled", "%s", r.URL.Path)
+		})
+		pairOf := ex.spotOrderPairs(t.Context(), nil)
+		for _, altname := range []string{"WAVESUSD", "RLUSDEUR"} {
+			_, err := pairOf(altname)
+			assert.ErrorIsf(t, err, errReadingAssetPairs, "spotOrderPairs should tell a failed read of %s's pair apart from a pair no longer listed", altname)
+			assert.ErrorIsf(t, err, errAPIResponse, "spotOrderPairs should return the asset pairs request's error for %s", altname)
 		}
+		assert.Equal(t, int32(1), requests.Load(), "spotOrderPairs should request the asset pairs once")
 	})
-	_, err := failing.unavailableSpotPairName(t.Context(), waves)
-	assert.ErrorIs(t, err, errAPIResponse, "unavailableSpotPairName should return the asset pairs request's error")
-	_, err = failing.CancelAllOrders(t.Context(), &order.Cancel{Exchange: failing.Name, AssetType: asset.Spot, Pair: waves, Side: order.Sell})
-	assert.ErrorIs(t, err, errAPIResponse, "CancelAllOrders should return the asset pairs request's error")
-	// With no order of the side asked for on a pair missing from the available pairs, as XBT/USD's buy is on an available
-	// one, nothing is looked up
-	resp, err := failing.CancelAllOrders(t.Context(), &order.Cancel{Exchange: failing.Name, AssetType: asset.Spot, Pair: waves, Side: order.Buy})
-	require.NoError(t, err, "CancelAllOrders must not look up a pair with no order of the side asked for on a missing pair")
-	assert.Empty(t, resp.Status, "CancelAllOrders should cancel nothing")
-
-	unstored := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
-		assert.Failf(t, "nothing should be requested without the available pairs", "%s", r.URL.Path)
-	})
-	delete(unstored.CurrencyPairs.Pairs, asset.Spot)
-	_, err = unstored.unavailableSpotPairName(t.Context(), waves)
-	assert.ErrorIs(t, err, currency.ErrAssetNotFound, "unavailableSpotPairName should return the available pairs' error")
 }
 
 func TestFuturesOpenOrderType(t *testing.T) {
@@ -9329,10 +9679,47 @@ func TestGetActiveOrders(t *testing.T) {
 		})
 	}
 
+	t.Run("spot orders on pairs missing from the available pairs", func(t *testing.T) {
+		t.Parallel()
+		var lookups atomic.Int32
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/0/public/AssetPairs" {
+				if lookups.Add(1) == 1 {
+					_, _ = w.Write([]byte(`{"error":["EQuery:Unknown asset pair"]}`))
+					return
+				}
+				_, _ = w.Write([]byte(ordersUnavailableAssetPairs))
+				return
+			}
+			assert.Equal(t, "/0/private/OpenOrders", r.URL.Path, "only the open orders and asset pairs should be requested")
+			_, _ = w.Write([]byte(strings.Replace(ordersUnlistedOpenOrders, `"open":{`, `"open":{"O1IJNX-TWAD7-W21QA7":{"status":"open","opentm":1791480200.3381,"descr":{"pair":"RLUSDEUR","type":"sell","ordertype":"limit","price":"0.8560"},"vol":"500","vol_exec":"0"},`, 1)))
+		})
+		got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotTestPair}, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error for an available pair")
+		assert.Equal(t, order.FilteredOrders{ordersStopLossLimitDetail(ex.Name)}, got, "GetActiveOrders should return the available pair's orders")
+		assert.Zero(t, lookups.Load(), "GetActiveOrders should not look up the pairs of orders the request leaves out")
+		_, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		assert.ErrorIs(t, err, errReadingAssetPairs, "GetActiveOrders should return a failed lookup's error rather than leave the orders out")
+		got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error for every pair")
+		pairs := make(map[string]currency.Pair, len(got))
+		for i := range got {
+			pairs[got[i].OrderID] = got[i].Pair
+		}
+		assert.Equal(t, map[string]currency.Pair{
+			"O0IJNX-TWAD7-W21QA7": ordersCancelOnlyPair,
+			"O1IJNX-TWAD7-W21QA7": ordersPostOnlyPair,
+			"OQCLML-BW3P3-BUCMWZ": wsTestPair,
+		}, pairs, "GetActiveOrders should return and name every order")
+		assert.Equal(t, int32(2), lookups.Load(), "GetActiveOrders should look the pairs up once for all of its orders")
+	})
+
 	t.Run("orders on unlisted pairs", func(t *testing.T) {
 		t.Parallel()
 		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
+			case "/0/public/AssetPairs":
+				_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
 			case "/0/private/OpenOrders":
 				_, _ = w.Write([]byte(ordersUnlistedOpenOrders))
 			case "/derivatives/api/v3/openorders":
@@ -9346,10 +9733,43 @@ func TestGetActiveOrders(t *testing.T) {
 		got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 		require.NoError(t, err, "GetActiveOrders must not error for spot")
 		assert.Equal(t, order.FilteredOrders{ordersStopLossLimitDetail(ex.Name)}, got, "GetActiveOrders should return the spot orders on pairs it can name")
-		got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
-		require.NoError(t, err, "GetActiveOrders must not error for futures")
-		assert.Equal(t, order.FilteredOrders{ordersFuturesLimitDetail(ex.Name)}, got, "GetActiveOrders should return the futures orders on contracts it can name")
+		unlisted := ordersFuturesUnlistedDetail(ex.Name)
+		unlisted.OrderID, unlisted.Date = "2398d7e0-ee86-4911-be2c-ef3a4a874153", time.Date(2026, 10, 9, 8, 43, 20, 611000000, time.UTC)
+		unlisted.LastUpdated = unlisted.Date
+		for _, tc := range []struct {
+			name  string
+			pairs currency.Pairs
+			exp   order.FilteredOrders
+		}{
+			{"no pairs", nil, order.FilteredOrders{ordersFuturesLimitDetail(ex.Name), unlisted}},
+			{"the empty pair", currency.Pairs{currency.EMPTYPAIR}, order.FilteredOrders{ordersFuturesLimitDetail(ex.Name), unlisted}},
+			{"a contract missing from the available pairs", currency.Pairs{futuresUnlistedPair}, order.FilteredOrders{unlisted}},
+		} {
+			t.Run("futures with "+tc.name+" asked for", func(t *testing.T) {
+				t.Parallel()
+				got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: tc.pairs})
+				require.NoError(t, err, "GetActiveOrders must not error for futures")
+				assert.Equal(t, tc.exp, got, "GetActiveOrders should return the orders asked for, available contracts or not")
+			})
+		}
 	})
+
+	for _, tc := range []struct {
+		name, fields string
+		err          error
+	}{
+		{"side", `"symbol":"PF_ZORAUSD"`, order.ErrSideIsInvalid},
+		{"symbol", `"side":"buy"`, currency.ErrSymbolStringEmpty},
+	} {
+		t.Run("a futures order with no "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"openOrders":[{"order_id":"2398d7e0-ee86-4911-be2c-ef3a4a874153","orderType":"lmt",` + tc.fields + `,"status":"untouched","limitPrice":0.0821,"unfilledSize":2500}],"result":"success"}`))
+			})
+			_, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+			assert.ErrorIs(t, err, tc.err, "GetActiveOrders should return the error of an order it cannot convert rather than leave it out")
+		})
+	}
 
 	t.Run("orders of a type Kraken places under another", func(t *testing.T) {
 		t.Parallel()
@@ -9487,6 +9907,62 @@ func TestGetOrderHistory(t *testing.T) {
 	failing := newOrdersFailingExchange(t)
 	_, err = failing.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	assert.ErrorIs(t, err, errAPIResponse, "GetOrderHistory should return Get Closed Orders' error")
+
+	t.Run("spot orders on pairs missing from the available pairs", func(t *testing.T) {
+		t.Parallel()
+		page := func(id, pair, cursor string) []byte {
+			return []byte(`{"error":[],"result":{"closed":{"` + id + `":{"status":"canceled","opentm":1791480200.3381,"descr":{"pair":"` + pair + `","type":"sell","ordertype":"limit","price":"1.2250"},"vol":"500","vol_exec":"0"}},"count":2` + cursor + `}}`)
+		}
+		var lookups atomic.Int32
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/0/public/AssetPairs":
+				if lookups.Add(1) == 1 {
+					_, _ = w.Write([]byte(`{"error":["EQuery:Unknown asset pair"]}`))
+					return
+				}
+				_, _ = w.Write([]byte(ordersUnavailableAssetPairs))
+			case "/0/private/ClosedOrders":
+				if strings.Contains(tradingRequestBody(t, r), `"cursor":"page2"`) {
+					_, _ = w.Write(page("O1IJNX-TWAD7-W21QA7", "RLUSDEUR", ""))
+					return
+				}
+				_, _ = w.Write(page("O0IJNX-TWAD7-W21QA7", "WAVESUSD", `,"cursor":{"next":"page2"}`))
+			default:
+				assert.Failf(t, "only Get Closed Orders and Asset Pairs should be called", "%s", r.URL.Path)
+			}
+		})
+		ctx := boundedContext(t)
+		got, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotTestPair}, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error for an available pair")
+		assert.Empty(t, got, "GetOrderHistory should return no order on a pair the request leaves out")
+		assert.Zero(t, lookups.Load(), "GetOrderHistory should not look up the pairs of orders the request leaves out")
+		_, err = ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		assert.ErrorIs(t, err, errReadingAssetPairs, "GetOrderHistory should return a failed lookup's error rather than leave the orders out")
+		got, err = ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error for every pair")
+		detail := func(id string, pair currency.Pair) order.Detail {
+			placed := time.UnixMicro(1791480200338100)
+			return order.Detail{
+				Exchange:        ex.Name,
+				AssetType:       asset.Spot,
+				OrderID:         id,
+				Pair:            pair,
+				Side:            order.Sell,
+				Type:            order.Limit,
+				Status:          order.Cancelled,
+				Price:           1.225,
+				Amount:          500,
+				RemainingAmount: 500,
+				CostAsset:       pair.Quote,
+				FeeAsset:        pair.Quote,
+				Date:            placed,
+				LastUpdated:     placed,
+			}
+		}
+		assert.Equal(t, order.FilteredOrders{detail("O0IJNX-TWAD7-W21QA7", ordersCancelOnlyPair), detail("O1IJNX-TWAD7-W21QA7", ordersPostOnlyPair)}, got, "GetOrderHistory should return the orders of both pages with their pairs")
+		assert.Equal(t, int32(2), lookups.Load(), "GetOrderHistory should look the pairs up once for all of its pages")
+	})
 
 	t.Run("futures trigger orders", func(t *testing.T) {
 		t.Parallel()
@@ -9641,11 +10117,14 @@ func TestGetOrderHistory(t *testing.T) {
 				triggers: triggerPages,
 				exp: func(exchangeName string) order.FilteredOrders {
 					o := orderEventsOnly(exchangeName)
+					delisted := triggerOrder(exchangeName, delistedID, "gct-stop-8", order.Open, 0.5, at(13*time.Minute), at(13*time.Minute))
+					delisted.Pair = futuresUnlistedPair
 					return order.FilteredOrders{
 						o[0], o[1], o[2],
 						triggerOrder(exchangeName, bothListedID, "gct-stop-4", order.Cancelled, 0.5, at(9*time.Minute), at(10*time.Minute)),
 						o[3], o[4],
 						triggerOrder(exchangeName, cancelledStopID, "gct-stop-1", order.Cancelled, 0.5, at(3*time.Minute), at(4*time.Minute)),
+						delisted,
 						triggerOrder(exchangeName, editedStopID, "gct-stop-9", order.Open, 0.75, at(16*time.Minute), at(17*time.Minute)),
 					}
 				},
@@ -10008,7 +10487,7 @@ func TestGetOrderHistory(t *testing.T) {
 			},
 		},
 		{
-			name: "futures orders as their last events across two pages left them, leaving out an order on a contract no longer listed",
+			name: "futures orders as their last events across two pages left them, one on a contract no longer listed among them",
 			req: &order.MultiOrderRequest{
 				AssetType: asset.Futures,
 				Side:      order.AnySide,
@@ -10050,6 +10529,7 @@ func TestGetOrderHistory(t *testing.T) {
 					Date:            time.UnixMilli(1791504090000),
 					LastUpdated:     time.UnixMilli(1791504090001),
 				},
+				ordersFuturesUnlistedDetail(e.Name),
 				{
 					Exchange:        e.Name,
 					AssetType:       asset.Futures,
@@ -10068,6 +10548,18 @@ func TestGetOrderHistory(t *testing.T) {
 					LastUpdated:     time.UnixMilli(1791504160000),
 				},
 			},
+		},
+		{
+			name: "futures orders on a contract no longer listed, asked for by name",
+			req: &order.MultiOrderRequest{
+				AssetType: asset.Futures,
+				Side:      order.AnySide,
+				Type:      order.AnyType,
+				Pairs:     currency.Pairs{futuresUnlistedPair},
+				StartTime: time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC),
+				EndTime:   time.Date(2026, 10, 9, 1, 0, 0, 0, time.UTC),
+			},
+			exp: order.FilteredOrders{ordersFuturesUnlistedDetail(e.Name)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -10356,8 +10848,7 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 			}
 			return
 		}
-		// The recorded events also hold an order Kraken could not find, a rejected edit and an order on a contract no
-		// longer listed, none of which is listed
+		// The recorded events also hold an order Kraken could not find and a rejected edit, neither of which is listed
 		exp := []futuresHistoryEntry{
 			{
 				detail: &order.Detail{
@@ -10398,6 +10889,7 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 				},
 				eventTime: time.UnixMilli(1791504090001),
 			},
+			{detail: new(ordersFuturesUnlistedDetail(e.Name)), eventTime: time.UnixMilli(1791504095000)},
 			{
 				detail: &order.Detail{
 					Exchange:        e.Name,
@@ -10419,7 +10911,7 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 				eventTime: time.UnixMilli(1791504160000),
 			},
 		}
-		assert.Equal(t, []string{"7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e", "44e6100d-b5b9-4b44-9b1b-adf08794d53f"}, got.ids, "futuresOrderEventsHistory should list the window's orders across both pages in the order they first appear")
+		assert.Equal(t, []string{"7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e", "a0a9cb93-9edd-4493-a0ab-ffc731aedff5", "44e6100d-b5b9-4b44-9b1b-adf08794d53f"}, got.ids, "futuresOrderEventsHistory should list the window's orders across both pages in the order they first appear")
 		assert.Equal(t, exp, futuresHistoryEntries(got), "futuresOrderEventsHistory should hold each order as its last event left it")
 		assert.Len(t, got.byID, len(got.ids), "futuresOrderEventsHistory should hold only the orders it lists")
 	})
@@ -10470,9 +10962,11 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 	sixPages := [][]string{
 		{
 			futuresHistoryElement("ev-not-found-early", at(30*time.Second), "OrderNotFound", `{"accountUid":"`+futuresHistoryTestAccount+`","orderId":"Uuid(uuid=`+secondID+`)"}`),
-			placedEvent(strings.Replace(futuresHistoryOrderJSON(delistedID, "gct-events-3", "Buy", "Limit", "2500", "0", at(45*time.Second), at(45*time.Second)), `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1), at(45*time.Second)),
 		},
-		{placedEvent(placedFillsLater, at(time.Minute+time.Millisecond)), placedEvent(placedOnly, at(90*time.Second+time.Millisecond)), placedEvent(filledAtPlacing, at(2*time.Minute))},
+		{
+			placedEvent(strings.Replace(futuresHistoryOrderJSON(delistedID, "gct-events-3", "Buy", "Limit", "2500", "0", at(45*time.Second), at(45*time.Second)), `"PF_XBTUSD"`, `"PF_ZORAUSD"`, 1), at(45*time.Second)),
+			placedEvent(placedFillsLater, at(time.Minute+time.Millisecond)), placedEvent(placedOnly, at(90*time.Second+time.Millisecond)), placedEvent(filledAtPlacing, at(2*time.Minute)),
+		},
 		{},
 		{
 			updatedEvent(filledAtPlacingID, at(2*time.Minute), filledAtPlacing, futuresHistoryOrderJSON(filledAtPlacingID, "gct-events-c", "Buy", "Limit", "1.5", "0.5", at(2*time.Minute), at(2*time.Minute)), "partial_fill"),
@@ -10501,6 +10995,11 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 			Date:            placed,
 			LastUpdated:     updated,
 		}
+	}
+	delistedDetail := func(exchangeName string, placed time.Time) *order.Detail {
+		d := detail(exchangeName, delistedID, "gct-events-3", order.Open, 2500, 0, placed, placed)
+		d.Pair = futuresUnlistedPair
+		return d
 	}
 	const (
 		iocID          = "87b8c9da-ebfc-4ad7-b8e9-1a2b3c4d5e6f"
@@ -10554,11 +11053,12 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 		{
 			name:    "orders across pages, each as its last event left it",
 			listing: newHistoryListing([]string{placedEvent(firstPlaced, at(time.Minute)), placedEvent(secondPlaced, at(2*time.Minute)), notFoundEvent, delistedEvent}, []string{firstFillEvent, secondCancelEvent}),
-			ids:     []string{firstID, secondID},
+			ids:     []string{firstID, secondID, delistedID},
 			exp: func(exchangeName string) []futuresHistoryEntry {
 				return []futuresHistoryEntry{
 					{detail: detail(exchangeName, firstID, "gct-events-1", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(3*time.Minute)), eventTime: at(3 * time.Minute)},
 					{detail: detail(exchangeName, secondID, "gct-events-2", order.Cancelled, 1.5, 0, at(2*time.Minute), at(4*time.Minute)), eventTime: at(4 * time.Minute)},
+					{detail: delistedDetail(exchangeName, at(165*time.Second)), eventTime: at(165 * time.Second)},
 				}
 			},
 			tokens: []string{"", "page2"},
@@ -10606,9 +11106,10 @@ func TestFuturesOrderEventsHistory(t *testing.T) {
 		{
 			name:    "orders across six pages, from a page holding none past an empty page, with an event on two pages",
 			listing: newHistoryListing(sixPages...),
-			ids:     []string{placedFillsLaterID, placedOnlyID, filledAtPlacingID, filledFromBeforeID, cancelledOnlyID, undatedFirstID, listedTwiceID},
+			ids:     []string{delistedID, placedFillsLaterID, placedOnlyID, filledAtPlacingID, filledFromBeforeID, cancelledOnlyID, undatedFirstID, listedTwiceID},
 			exp: func(exchangeName string) []futuresHistoryEntry {
 				return []futuresHistoryEntry{
+					{detail: delistedDetail(exchangeName, at(45*time.Second)), eventTime: at(45 * time.Second)},
 					{detail: detail(exchangeName, placedFillsLaterID, "gct-events-a", order.PartiallyFilled, 0.5, 0.25, at(time.Minute), at(9*time.Minute)), eventTime: at(9 * time.Minute)},
 					{detail: detail(exchangeName, placedOnlyID, "gct-events-b", order.Open, 1, 0, at(90*time.Second), at(90*time.Second+time.Millisecond)), eventTime: at(90*time.Second + time.Millisecond)},
 					{detail: detail(exchangeName, filledAtPlacingID, "gct-events-c", order.PartiallyFilled, 2, 0.5, at(2*time.Minute), at(2*time.Minute)), eventTime: at(2 * time.Minute)},
@@ -10904,9 +11405,11 @@ func TestFuturesTriggerEventsHistory(t *testing.T) {
 	sixPages := [][]string{
 		{
 			event("OrderTriggerEditRejected", at(30*time.Second), `{"oldOrderTrigger":`+editedFromBefore+`,"attemptedOrderTrigger":`+editedFromBefore+`,"reason":"edited_by_user","orderError":"invalid_price"}`),
-			placedEvent(futuresHistoryTriggerJSON(delistedID, "PF_ZORAUSD", "gct-trigger-4", "2500", at(45*time.Second), at(45*time.Second)), at(45*time.Second)),
 		},
-		{placedEvent(triggersLater, at(time.Minute)), placedEvent(cancelledLater, at(90*time.Second)), placedEvent(editedLater, at(2*time.Minute))},
+		{
+			placedEvent(futuresHistoryTriggerJSON(delistedID, "PF_ZORAUSD", "gct-trigger-4", "2500", at(45*time.Second), at(45*time.Second)), at(45*time.Second)),
+			placedEvent(triggersLater, at(time.Minute)), placedEvent(cancelledLater, at(90*time.Second)), placedEvent(editedLater, at(2*time.Minute)),
+		},
 		{},
 		{
 			event("OrderTriggerUpdated", at(3*time.Minute), `{"oldOrderTrigger":`+editedLater+`,"newOrderTrigger":`+edited+`,"reason":"edited_by_user"}`),
@@ -10936,6 +11439,11 @@ func TestFuturesTriggerEventsHistory(t *testing.T) {
 			Date:            placed,
 			LastUpdated:     updated,
 		}
+	}
+	delistedDetail := func(exchangeName string, placed time.Time) *order.Detail {
+		d := detail(exchangeName, delistedID, "gct-trigger-4", order.Open, 2500, placed, placed)
+		d.Pair = futuresUnlistedPair
+		return d
 	}
 	const (
 		buyStopID = "b8c9daeb-fc0d-4e1f-a2b3-c4d5e6f70819"
@@ -10999,11 +11507,12 @@ func TestFuturesTriggerEventsHistory(t *testing.T) {
 		{
 			name:      "trigger orders across pages, each as its last event left it, leaving out one that triggered",
 			listing:   newHistoryListing(pages...),
-			ids:       []string{firstID, cancelledID},
+			ids:       []string{firstID, delistedID, cancelledID},
 			activated: []string{triggeredID},
 			exp: func(exchangeName string) []futuresHistoryEntry {
 				return []futuresHistoryEntry{
 					{detail: detail(exchangeName, firstID, "gct-trigger-1", order.Open, 0.25, at(time.Minute), at(4*time.Minute)), eventTime: at(4 * time.Minute)},
+					{detail: delistedDetail(exchangeName, at(150*time.Second)), eventTime: at(150 * time.Second)},
 					{detail: detail(exchangeName, cancelledID, "gct-trigger-3", order.Cancelled, 0.75, at(5*time.Minute), at(6*time.Minute)), eventTime: at(6 * time.Minute)},
 				}
 			},
@@ -11041,12 +11550,13 @@ func TestFuturesTriggerEventsHistory(t *testing.T) {
 		{
 			name:      "trigger orders across six pages, from a page holding none past an empty page, with an event on two pages",
 			listing:   newHistoryListing(sixPages...),
-			ids:       []string{cancelledLaterID, editedLaterID, editedFromBeforeID, cancelledOnlyID, listedTwiceID, lastPageID},
+			ids:       []string{delistedID, cancelledLaterID, editedLaterID, editedFromBeforeID, cancelledOnlyID, listedTwiceID, lastPageID},
 			activated: []string{triggersLaterID},
 			exp: func(exchangeName string) []futuresHistoryEntry {
 				editedDetail := detail(exchangeName, editedLaterID, "gct-trigger-c-edited", order.Open, 0.4, at(2*time.Minute), at(3*time.Minute))
 				editedDetail.Price, editedDetail.TriggerPrice = 79800, 79900
 				return []futuresHistoryEntry{
+					{detail: delistedDetail(exchangeName, at(45*time.Second)), eventTime: at(45 * time.Second)},
 					{detail: detail(exchangeName, cancelledLaterID, "gct-trigger-b", order.Cancelled, 1, at(90*time.Second), at(8*time.Minute)), eventTime: at(8 * time.Minute)},
 					{detail: editedDetail, eventTime: at(3 * time.Minute)},
 					{detail: detail(exchangeName, editedFromBeforeID, "gct-trigger-d", order.Open, 0.75, at(-30*time.Minute), at(5*time.Minute)), eventTime: at(5 * time.Minute)},
@@ -11432,6 +11942,8 @@ func TestFuturesHistoryEventDetail(t *testing.T) {
 			LastUpdated:     lastUpdated,
 		}
 	}
+	delistedDetail := detail(order.Cancelled, 0, eventTime)
+	delistedDetail.Pair = futuresUnlistedPair
 	repricedDetail := detail(order.Open, 0, updated)
 	repricedDetail.Price = 82000
 	undecodedDetail := detail(order.Open, 0, placed)
@@ -11453,7 +11965,7 @@ func TestFuturesHistoryEventDetail(t *testing.T) {
 		{"rejected after part filled, last updated as the order says", FuturesHistoryOrderEvent{OrderRejected: &FuturesHistoryOrderRejected{Order: partlyFilled}}, detail(order.PartiallyFilledCancelled, 0.25, updated), nil},
 		{"updated with a direction that cannot be decoded", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: unfilled, NewOrder: undecodedSide}}, nil, order.ErrSideIsInvalid},
 		{"carrying no order", FuturesHistoryOrderEvent{OrderNotFound: &FuturesHistoryOrderNotFound{OrderID: "Uuid(uuid=44e6100d-b5b9-4b44-9b1b-adf08794d53f)"}}, nil, nil},
-		{"carrying an order on a contract no longer listed", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: delisted}}, nil, currency.ErrPairNotFound},
+		{"carrying an order on a contract no longer listed", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: delisted}}, delistedDetail, nil},
 		{"cancelled with a direction that cannot be decoded", FuturesHistoryOrderEvent{OrderCancelled: &FuturesHistoryOrderCancelled{Order: undecodedSide}}, nil, order.ErrSideIsInvalid},
 		{"carrying an order naming no contract", FuturesHistoryOrderEvent{OrderPlaced: &FuturesHistoryOrderPlaced{Order: noContract}}, nil, currency.ErrSymbolStringEmpty},
 		{"updated by a fill filling it in full, last updated as the order says", FuturesHistoryOrderEvent{OrderUpdated: &FuturesHistoryOrderUpdated{OldOrder: partlyFilled, NewOrder: filled, Reason: "full_fill"}}, detail(order.Filled, 1.5, updated), nil},
@@ -11522,7 +12034,6 @@ func TestFuturesHistoryTriggerDetail(t *testing.T) { //nolint:tparallel // the c
 		modify func(*FuturesHistoryTrigger)
 		err    error
 	}{
-		{"a trigger order on a contract no longer listed", func(o *FuturesHistoryTrigger) { o.Tradeable = "PF_ZORAUSD" }, currency.ErrPairNotFound},
 		{"a trigger order without a direction", func(o *FuturesHistoryTrigger) { o.Direction = "" }, order.ErrSideIsInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -11532,6 +12043,13 @@ func TestFuturesHistoryTriggerDetail(t *testing.T) { //nolint:tparallel // the c
 			assert.ErrorIsf(t, err, tc.err, "futuresHistoryTriggerDetail should reject %s", tc.name)
 		})
 	}
+	t.Run("a trigger order on a contract no longer listed", func(t *testing.T) {
+		o := trigger
+		o.Tradeable = "PF_ZORAUSD"
+		got, err := e.futuresHistoryTriggerDetail(&o, order.Open)
+		require.NoError(t, err, "futuresHistoryTriggerDetail must not error for a trigger order on a contract no longer listed")
+		assert.Equal(t, futuresUnlistedPair, got.Pair, "futuresHistoryTriggerDetail should name a contract no longer listed by its symbol")
+	})
 }
 
 func TestFuturesHistoryOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e's pair matcher in order
@@ -11602,7 +12120,6 @@ func TestFuturesHistoryOrderDetail(t *testing.T) { //nolint:tparallel // the cas
 		modify func(*FuturesHistoryOrder)
 		err    error
 	}{
-		{"an order on a contract no longer listed", func(o *FuturesHistoryOrder) { o.Tradeable = "PF_ZORAUSD" }, currency.ErrPairNotFound},
 		{"an order without a direction", func(o *FuturesHistoryOrder) { o.Direction = "" }, order.ErrSideIsInvalid},
 		{"an unknown order type", func(o *FuturesHistoryOrder) { o.OrderType = "Moon" }, errUnknownOrderType},
 	} {
@@ -11613,6 +12130,13 @@ func TestFuturesHistoryOrderDetail(t *testing.T) { //nolint:tparallel // the cas
 			assert.ErrorIsf(t, err, tc.err, "futuresHistoryOrderDetail should reject %s", tc.name)
 		})
 	}
+	t.Run("an order on a contract no longer listed", func(t *testing.T) {
+		o := history
+		o.Tradeable = "PF_ZORAUSD"
+		got, err := e.futuresHistoryOrderDetail(&o, order.Open)
+		require.NoError(t, err, "futuresHistoryOrderDetail must not error for an order on a contract no longer listed")
+		assert.Equal(t, futuresUnlistedPair, got.Pair, "futuresHistoryOrderDetail should name a contract no longer listed by its symbol")
+	})
 }
 
 // newOrdersRequestCheckExchange returns an exchange named after the test whose REST endpoints expect one request at
@@ -11941,6 +12465,21 @@ func TestFuturesEditMergedIntoStoredOrder(t *testing.T) {
 		})
 	}
 }
+
+// ordersCancelOnlyPair and ordersPostOnlyPair are pairs the available pairs lack, as they are stored
+var (
+	ordersCancelOnlyPair = currency.NewPairWithDelimiter("WAVES", "USD", "_")
+	ordersPostOnlyPair   = currency.NewPairWithDelimiter("RLUSD", "EUR", "_")
+)
+
+// ordersUnavailableAssetPairs is Asset Pairs' reply listing a cancel only, two post only and three online pairs
+const ordersUnavailableAssetPairs = `{"error":[],"result":{` +
+	`"WAVESUSD":{"altname":"WAVESUSD","wsname":"WAVES/USD","base":"WAVES","quote":"ZUSD","status":"cancel_only"},` +
+	`"RLUSDEUR":{"altname":"RLUSDEUR","wsname":"RLUSD/EUR","base":"RLUSD","quote":"ZEUR","status":"post_only"},` +
+	`"USDTGBP":{"altname":"USDTGBP","wsname":"USDT/GBP","base":"USDT","quote":"ZGBP","status":"post_only"},` +
+	`"AUCTIONUSD":{"altname":"AUCTIONUSD","wsname":"AUCTION/USD","base":"AUCTION","quote":"ZUSD","status":"online"},` +
+	`"XLTCZUSD":{"altname":"LTCUSD","wsname":"LTC/USD","base":"XLTC","quote":"ZUSD","status":"online"},` +
+	`"XXBTZUSD":{"altname":"XBTUSD","wsname":"XBT/USD","base":"XXBT","quote":"ZUSD","status":"online"}}}`
 
 // ordersUnlistedOpenOrders is Get Open Orders' reply holding an order on WAVESUSD, which the available pairs lack, and
 // the recorded open stop loss limit order

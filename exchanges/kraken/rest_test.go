@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -53,6 +55,8 @@ var (
 
 	spotTestPair    = currency.NewPair(currency.XBT, currency.USD)
 	futuresTestPair = currency.NewPairWithDelimiter("PF", "XBTUSD", currency.UnderscoreDelimiter)
+	// futuresUnlistedPair is on a contract the available pairs lack
+	futuresUnlistedPair = currency.NewPairWithDelimiter("PF", "ZORAUSD", currency.UnderscoreDelimiter)
 	// partialTestPairs hold a base or a quote alone, which requests reject rather than send as malformed symbols
 	partialTestPairs = []currency.Pair{{Base: currency.XBT}, {Quote: currency.USD}}
 )
@@ -1277,6 +1281,275 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	err := ex.SendFuturesHTTPRequest(t.Context(), exchange.RestFutures, "/api/v3/tickers/PF_NOPE", &markets)
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "SendFuturesHTTPRequest should match a mapped error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendFuturesHTTPRequest should keep the status error")
+}
+
+// TestTimedOutRequestRetries checks that a write Kraken may have acted on is sent once when its reply comes too late or
+// is a 429, and returns that outcome, while a read, a cancellation or a change that repeating leaves as it is, is sent
+// again
+func TestTimedOutRequestRetries(t *testing.T) {
+	t.Parallel()
+	spotOrder := OrderParameters{OrderType: "limit", Side: "buy", Volume: 0.001, Price: OrderPrice{Value: 60000}}
+	identifiedSpotOrder, secondIdentifiedSpotOrder, referencedSpotOrder := spotOrder, spotOrder, spotOrder
+	identifiedSpotOrder.ClientOrderID, secondIdentifiedSpotOrder.ClientOrderID, referencedSpotOrder.UserReference = "gct-retry-1", "gct-retry-2", 731
+	deadline := time.Now().Add(30 * time.Second)
+	send := FuturesBatchInstruction{Send: &FuturesBatchSendInstruction{OrderTag: "1", Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 1}}
+	identifiedSend := FuturesBatchInstruction{Send: &FuturesBatchSendInstruction{OrderTag: "1", Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 1, ClientOrderID: "gct-retry-1", ReduceOnly: true}}
+	edit := FuturesBatchInstruction{Edit: &FuturesBatchEditInstruction{OrderID: "a", Size: 2, QuantityMode: "ABSOLUTE"}}
+	cancel := FuturesBatchInstruction{Cancel: &FuturesBatchCancelInstruction{OrderID: "b"}}
+	type testCase struct {
+		name string
+		path string
+		// sent is part of the query the request should carry, unescaped
+		sent    string
+		retried bool
+		call    func(context.Context, *Exchange) error
+	}
+	tests := []testCase{
+		{name: "AddOrder", path: "/0/private/AddOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddOrder(ctx, &AddOrderRequest{Pair: spotTestPair, Order: spotOrder})
+			return err
+		}},
+		{name: "AddOrder with a client order ID and a deadline", path: "/0/private/AddOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddOrder(ctx, &AddOrderRequest{Pair: spotTestPair, Order: identifiedSpotOrder, Deadline: deadline})
+			return err
+		}},
+		{name: "AddOrder with a user reference", path: "/0/private/AddOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddOrder(ctx, &AddOrderRequest{Pair: spotTestPair, Order: referencedSpotOrder})
+			return err
+		}},
+		{name: "EditOrder", path: "/0/private/EditOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.EditOrder(ctx, &EditOrderRequest{TransactionID: "a", Pair: spotTestPair, Volume: 0.002})
+			return err
+		}},
+		{name: "EditOrder by user reference", path: "/0/private/EditOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.EditOrder(ctx, &EditOrderRequest{OrderUserReference: 731, NewUserReference: 731, Pair: spotTestPair, Volume: 0.002})
+			return err
+		}},
+		{name: "AddOrderBatch", path: "/0/private/AddOrderBatch", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddOrderBatch(ctx, &AddOrderBatchRequest{Pair: spotTestPair, Orders: []OrderParameters{spotOrder, spotOrder}})
+			return err
+		}},
+		{name: "AddOrderBatch with client order IDs and a deadline", path: "/0/private/AddOrderBatch", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddOrderBatch(ctx, &AddOrderBatchRequest{Pair: spotTestPair, Orders: []OrderParameters{identifiedSpotOrder, secondIdentifiedSpotOrder}, Deadline: deadline})
+			return err
+		}},
+		{name: "SendFuturesOrder", path: "/derivatives/api/v3/sendorder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SendFuturesOrder(ctx, &FuturesSendOrderRequest{Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 1})
+			return err
+		}},
+		{name: "SendFuturesOrder with a client order ID and a deadline", path: "/derivatives/api/v3/sendorder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SendFuturesOrder(ctx, &FuturesSendOrderRequest{Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 1, ClientOrderID: "gct-retry-1", ReduceOnly: true, ProcessBefore: deadline})
+			return err
+		}},
+		{name: "FuturesBatchOrder placing an order", path: "/derivatives/api/v3/batchorder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{send}})
+			return err
+		}},
+		{name: "FuturesBatchOrder placing an order before other instructions", path: "/derivatives/api/v3/batchorder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{send, cancel, edit}})
+			return err
+		}},
+		{name: "FuturesBatchOrder placing an order with a client order ID and a deadline after other instructions", path: "/derivatives/api/v3/batchorder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{cancel, edit, identifiedSend}, ProcessBefore: deadline})
+			return err
+		}},
+		{name: "CreateFuturesRFQ", path: "/derivatives/api/v3/rfqs/open-rfqs", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateFuturesRFQ(ctx, &FuturesCreateRFQRequest{Legs: []FuturesRFQRequestedLeg{{Contract: futuresTestPair, Size: 1}}})
+			return err
+		}},
+		{name: "PlaceFuturesRFQOffer", path: "/derivatives/api/v3/rfqs/place-offer/a", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesRFQOffer(ctx, &FuturesPlaceRFQOfferRequest{RFQUID: "a", Bid: new(60000.0)})
+			return err
+		}},
+		{name: "AcceptFuturesRFQOffer", path: "/derivatives/api/v3/rfqs/open-rfqs/accept-offer/a", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AcceptFuturesRFQOffer(ctx, &FuturesAcceptRFQOfferRequest{RFQUID: "a", Bid: new(60000.0)})
+			return err
+		}},
+		{name: "FuturesWalletTransfer", path: "/derivatives/api/v3/transfer", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.FuturesWalletTransfer(ctx, &FuturesWalletTransferRequest{FromWallet: "cash", ToWallet: "flex", Currency: currency.XBT, Amount: 1})
+		}},
+		{name: "FuturesSubaccountTransfer", path: "/derivatives/api/v3/transfer/subaccount", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.FuturesSubaccountTransfer(ctx, &FuturesSubaccountTransferRequest{FromUser: "a", ToUser: "b", FromWallet: "cash", ToWallet: "cash", Currency: currency.XBT, Amount: 1})
+		}},
+		{name: "FuturesWithdrawToSpotWallet", path: "/derivatives/api/v3/withdrawal", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.FuturesWithdrawToSpotWallet(ctx, &FuturesWithdrawToSpotWalletRequest{Currency: currency.XBT, Amount: 1})
+			return err
+		}},
+		{name: "WithdrawFunds", path: "/0/private/Withdraw", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawFunds(ctx, &WithdrawFundsRequest{Asset: currency.XBT, Key: "cold", Amount: 1})
+			return err
+		}},
+		{name: "WalletTransfer", path: "/0/private/WalletTransfer", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WalletTransfer(ctx, currency.XBT, 1)
+			return err
+		}},
+		{name: "AccountTransfer", path: "/0/private/AccountTransfer", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AccountTransfer(ctx, &SubaccountTransferRequest{Asset: currency.XBT, Amount: 1, FromAccountID: "a", ToAccountID: "b"})
+			return err
+		}},
+		{name: "CreateSubaccount", path: "/0/private/CreateSubaccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateSubaccount(ctx, "trader", "trader@example.com")
+			return err
+		}},
+		{name: "AllocateEarnFunds", path: "/0/private/Earn/Allocate", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AllocateEarnFunds(ctx, "a", 1)
+			return err
+		}},
+		{name: "DeallocateEarnFunds", path: "/0/private/Earn/Deallocate", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DeallocateEarnFunds(ctx, "a", 1)
+			return err
+		}},
+		{name: "GetDepositAddresses generating an address", path: "/0/private/DepositAddresses", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetDepositAddresses(ctx, &DepositAddressesRequest{Asset: currency.XBT, Method: "Bitcoin", New: true})
+			return err
+		}},
+		{name: "ClaimFundingDepositAddress", path: "/funding/v1/deposit/address", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ClaimFundingDepositAddress(ctx, &FundingDepositAddressRequest{MethodID: "a"})
+			return err
+		}},
+		{name: "CreateFundingAddress", path: "/funding/v1/addresses", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateFundingAddress(ctx, &FundingAddressRequest{Scope: FundingScope{MethodID: "a"}, Address: "b", Name: "cold"})
+			return err
+		}},
+		{name: "CreateFundingWithdrawal", path: "/funding/v1/withdrawals", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateFundingWithdrawal(ctx, &FundingWithdrawalRequest{Scope: FundingScope{MethodID: "a"}, AddressID: "b", Asset: FundingAsset{Class: "currency", Name: currency.XBT}, Amount: 1})
+			return err
+		}},
+		{name: "CreateFundingWithdrawal with a fee token", path: "/funding/v1/withdrawals", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateFundingWithdrawal(ctx, &FundingWithdrawalRequest{Scope: FundingScope{MethodID: "a"}, AddressID: "b", Asset: FundingAsset{Class: "currency", Name: currency.XBT}, Amount: 1, FeeToken: "c"})
+			return err
+		}},
+		{name: "RequestExportReport", path: "/0/private/AddExport", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.RequestExportReport(ctx, &ExportReportRequest{Report: "trades", Description: "a"})
+			return err
+		}},
+		{name: "GetOpenOrders", path: "/0/private/OpenOrders", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOpenOrders(ctx, &OpenOrdersRequest{})
+			return err
+		}},
+		{name: "GetDepositAddresses", path: "/0/private/DepositAddresses", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetDepositAddresses(ctx, &DepositAddressesRequest{Asset: currency.XBT, Method: "Bitcoin"})
+			return err
+		}},
+		{name: "ListFundingNetworks", path: "/funding/v1/networks", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ListFundingNetworks(ctx, &FundingNetworksRequest{})
+			return err
+		}},
+		{name: "ListFundingWithdrawals", path: "/funding/v1/withdrawals", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ListFundingWithdrawals(ctx, nil)
+			return err
+		}},
+		{name: "UpdateFundingAddress", path: "/funding/v1/addresses/a", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateFundingAddress(ctx, &FundingAddressUpdateRequest{AddressID: "a", Name: "cold"})
+			return err
+		}},
+		{name: "CancelExistingOrder", path: "/0/private/CancelOrder", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelExistingOrder(ctx, &CancelExistingOrderRequest{TransactionID: "a"})
+			return err
+		}},
+		{name: "AmendOrder", path: "/0/private/AmendOrder", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AmendOrder(ctx, &AmendOrderRequest{TransactionID: "a", OrderQuantity: 0.002})
+			return err
+		}},
+		{name: "EditFuturesOrder setting a price", path: "/derivatives/api/v3/editorder", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.EditFuturesOrder(ctx, &FuturesEditOrderRequest{OrderID: "a", LimitPrice: 60000})
+			return err
+		}},
+		{name: "AddFuturesAssignmentPreference", path: "/derivatives/api/v3/assignmentprogram/add", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddFuturesAssignmentPreference(ctx, &FuturesAddAssignmentPreferenceRequest{ContractType: "flex", TimeFrame: "ALL", AcceptLong: true, Enabled: true})
+			return err
+		}},
+		{name: "CancelFuturesRFQ", path: "/derivatives/api/v3/rfqs/open-rfqs/a", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelFuturesRFQ(ctx, "a")
+			return err
+		}},
+		{name: "SetFuturesLeverageSetting", path: "/derivatives/api/v3/leveragepreferences", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SetFuturesLeverageSetting(ctx, &FuturesLeverageSettingRequest{Symbol: futuresTestPair, MaximumLeverage: 5})
+			return err
+		}},
+	}
+	// An edit's size is what stays open, unless its mode is absolute, where it is the order's total size
+	edits := make([]testCase, 0, 24)
+	for name, mode := range map[string]string{"default": "", "relative": "RELATIVE", "absolute": "ABSOLUTE"} {
+		for _, size := range []float64{0.5, 2} {
+			sizeEdit := FuturesBatchInstruction{Edit: &FuturesBatchEditInstruction{OrderID: "c", Size: size, QuantityMode: mode}}
+			suffix := fmt.Sprintf(" setting a size of %v in the %s mode", size, name)
+			sent, sentInBatch := fmt.Sprintf("orderId=a&size=%v", size), fmt.Sprintf(`{"order":"edit","size":%v,"order_id":"c"}`, size)
+			if mode != "" {
+				sent, sentInBatch = fmt.Sprintf("orderId=a&qtyMode=%s&size=%v", mode, size), fmt.Sprintf(`{"order":"edit","size":%v,"order_id":"c","qtyMode":%q}`, size, mode)
+			}
+			edits = append(edits,
+				testCase{name: "EditFuturesOrder" + suffix, path: "/derivatives/api/v3/editorder", sent: sent, retried: mode == "ABSOLUTE", call: func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.EditFuturesOrder(ctx, &FuturesEditOrderRequest{OrderID: "a", Size: size, QuantityMode: mode})
+					return err
+				}},
+				testCase{name: "FuturesBatchOrder" + suffix, path: "/derivatives/api/v3/batchorder", sent: sentInBatch, retried: mode == "ABSOLUTE", call: func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{sizeEdit}})
+					return err
+				}},
+				testCase{name: "FuturesBatchOrder" + suffix + " before other instructions", path: "/derivatives/api/v3/batchorder", sent: sentInBatch, retried: mode == "ABSOLUTE", call: func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{sizeEdit, edit, cancel}})
+					return err
+				}},
+				testCase{name: "FuturesBatchOrder" + suffix + " after other instructions", path: "/derivatives/api/v3/batchorder", sent: sentInBatch, retried: mode == "ABSOLUTE", call: func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{cancel, edit, sizeEdit}})
+					return err
+				}},
+			)
+		}
+	}
+	for _, tc := range slices.Concat(tests, edits) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, first := range []struct {
+				name  string
+				reply func(http.ResponseWriter, *http.Request)
+				err   error
+				text  string
+			}{
+				{name: "reply too late", reply: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, err: context.DeadlineExceeded},
+				{name: "too many requests", reply: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusTooManyRequests)
+				}, err: request.ErrBadStatus, text: "429"},
+				{name: "too many requests, with a time to retry after", reply: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Retry-After", "1")
+					w.WriteHeader(http.StatusTooManyRequests)
+				}, err: request.ErrBadStatus, text: "429"},
+			} {
+				t.Run(first.name, func(t *testing.T) {
+					t.Parallel()
+					// The client's timeout and the wait before a retry pass in the bubble's time
+					synctest.Test(t, func(t *testing.T) {
+						var requests atomic.Int32
+						ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+							assert.Equal(t, tc.path, r.URL.Path, "the request should go to its endpoint")
+							query, err := url.QueryUnescape(r.URL.RawQuery)
+							assert.NoError(t, err, "QueryUnescape should not error")
+							assert.Contains(t, query, tc.sent, "an edit should carry its size and mode as given")
+							// The server learns that the client has given up only once the body is read
+							_, err = io.Copy(io.Discard, r.Body)
+							assert.NoError(t, err, "reading the request body should not error")
+							if requests.Add(1) == 1 {
+								first.reply(w, r)
+								return
+							}
+							w.WriteHeader(http.StatusBadRequest)
+						})
+						err := tc.call(t.Context(), ex)
+						if tc.retried {
+							assert.ErrorIs(t, err, request.ErrBadStatus, "a request sent again should return its second reply")
+							assert.ErrorContains(t, err, "400", "a request sent again should return its second reply's status")
+							assert.Equal(t, int32(2), requests.Load(), "a request that changes nothing more should be sent again")
+							return
+						}
+						assert.ErrorIs(t, err, first.err, "a request sent once should return the outcome of its one attempt")
+						assert.ErrorContains(t, err, first.text, "a request sent once should return its reply's status")
+						assert.Equal(t, int32(1), requests.Load(), "a request Kraken may have acted on should be sent once")
+					})
+				})
+			}
+		})
+	}
 }
 
 func TestSpotMessagesUnmarshalJSON(t *testing.T) {

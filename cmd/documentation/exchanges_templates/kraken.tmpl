@@ -106,6 +106,11 @@ if err != nil {
 + Derivatives (futures) calls are named after their section, such as GetFuturesTickers, SendFuturesOrder,
 GetFuturesAccounts and the Derivatives History API's GetFuturesOrderEvents.
 
++ An order, transfer, withdrawal or other request that could act twice if Kraken received it twice is sent once. When
+its reply does not come in time, the call returns the timeout, which leaves open whether Kraken acted on it, so check
+before sending it again. Others, such as reads, cancellations and amends, are then sent again, up to three times by
+default.
+
 ### How to do Websocket public/private calls
 
 + The spot websocket uses Kraken's websocket v2 API over three connections: market data subscriptions stream on the
