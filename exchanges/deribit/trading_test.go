@@ -33,6 +33,11 @@ const (
 	mockCancelOrderID     = "ETH-SLIS-12"
 	mockOrderStateID      = "ETH-331562"
 	mockUserTradesOrderID = "ETH-584830574"
+
+	// mockOneCancelsOtherResult answers mockOneCancelsOtherRequest, whose params are mockOneCancelsOtherParams, with the two
+	// orders it places
+	mockOneCancelsOtherResult = `{"oco_orders":[{"order_id":"1","order_type":"limit","instrument_name":"BTC-PERPETUAL","oco_ref":"3"},{"order_id":"2","order_type":"stop_market","instrument_name":"BTC-PERPETUAL","oco_ref":"3"}],"trades":[{"trade_id":"4","order_id":"1"}]}`
+	mockOneCancelsOtherParams = `{"instrument_name":"BTC-PERPETUAL","amount":10,"type":"limit","price":10,"post_only":false,"linked_order_type":"one_cancels_other","trigger_fill_condition":"first_hit","otoco_config":[{"amount":10,"direction":"sell","type":"stop_market","trigger_price":5,"trigger":"last_price"}]}`
 )
 
 // mockOrderMarginIDs are the orders of Deribit's documented private/get_order_margin_by_ids example
@@ -48,6 +53,14 @@ func mockBuyRequest() *OrderRequest {
 // mockSellRequest is the stop limit sell order of Deribit's documented example
 func mockSellRequest() *OrderRequest {
 	return &OrderRequest{InstrumentName: "ETH-PERPETUAL", Amount: 123, Type: "stop_limit", Price: 145.61, TriggerPrice: 145, Trigger: "last_price"}
+}
+
+// mockOneCancelsOtherRequest places a limit order and a stop market order, each cancelling the other
+func mockOneCancelsOtherRequest() *OrderRequest {
+	return &OrderRequest{
+		InstrumentName: "BTC-PERPETUAL", Amount: 10, Type: "limit", Price: 10, LinkedOrderType: "one_cancels_other", TriggerFillCondition: "first_hit",
+		OTOCOConfig: []SecondaryOrder{{Amount: 10, Direction: DirectionSell, Type: "stop_market", TriggerPrice: 5, Trigger: "last_price"}},
+	}
 }
 
 func mockCancelAllByCurrencyRequest() *CancelAllByCurrencyRequest {
@@ -222,6 +235,17 @@ func testPlacedOrderResponse() *OrderWithTradesResponse {
 			ReduceOnly:     true,
 			MarkPrice:      202.79,
 		}},
+	}
+}
+
+// testOneCancelsOtherResponse is mockOneCancelsOtherResult decoded
+func testOneCancelsOtherResponse() *OrderWithTradesResponse {
+	return &OrderWithTradesResponse{
+		OCOOrders: []OrderResponse{
+			{OrderID: "1", OrderType: "limit", InstrumentName: "BTC-PERPETUAL", OCOReference: "3"},
+			{OrderID: "2", OrderType: "stop_market", InstrumentName: "BTC-PERPETUAL", OCOReference: "3"},
+		},
+		Trades: []UserTradeResponse{{TradeID: "4", OrderID: "1"}},
 	}
 }
 
@@ -851,6 +875,16 @@ func TestPlaceOrder(t *testing.T) {
 			exp := method + ` {"instrument_name":"BTC-PERPETUAL","amount":10,"type":"limit","price":10,"post_only":false,"valid_until":1700000000000}`
 			assert.Equalf(t, []string{exp}, sent(), "placeOrder should send the whole order once, its validity in Unix milliseconds, for %s", method)
 		})
+		t.Run(method+" with one order cancelling the other", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				return `{"jsonrpc":"2.0","result":` + mockOneCancelsOtherResult + `}`
+			})
+			result, err := ex.placeOrder(t.Context(), method, mockOneCancelsOtherRequest(), false)
+			require.NoErrorf(t, err, "placeOrder must not error for %s", method)
+			assert.Equalf(t, testOneCancelsOtherResponse(), result, "placeOrder should return both of the orders placed and their trades for %s", method)
+			assert.Equalf(t, []string{method + " " + mockOneCancelsOtherParams}, sent(), "placeOrder should send the pair once for %s", method)
+		})
 	}
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).placeOrder(t.Context(), "private/buy", arg, false)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "placeOrder should reject a null result")
@@ -1298,8 +1332,13 @@ func TestClosePosition(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "ClosePosition must reject a nil request")
 	_, err = e.ClosePosition(t.Context(), &ClosePositionRequest{Type: "market"})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "ClosePosition must reject an empty instrument name")
-	_, err = e.ClosePosition(t.Context(), &ClosePositionRequest{InstrumentName: "BTC-PERPETUAL", Type: "stop_market"})
-	require.ErrorIs(t, err, errInvalidOrderType, "ClosePosition must reject an order type other than limit or market")
+	for _, orderType := range []string{"", "stop_market", "Market"} {
+		t.Run("order type "+subtestName(orderType), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.ClosePosition(t.Context(), &ClosePositionRequest{InstrumentName: "BTC-PERPETUAL", Type: orderType})
+			assert.ErrorIsf(t, err, errInvalidOrderType, "ClosePosition should reject the order type %q, as it takes limit or market alone", orderType)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1531,8 +1570,18 @@ func TestGetMargins(t *testing.T) {
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetMargins must reject an empty instrument name")
 	_, err = e.GetMargins(t.Context(), &MarginsRequest{InstrumentName: "BTC-PERPETUAL", Price: 1})
 	require.ErrorIs(t, err, errInvalidAmount, "GetMargins must reject an empty amount")
-	_, err = e.GetMargins(t.Context(), &MarginsRequest{InstrumentName: "BTC_USDC", Amount: 1, Price: 1, AmountType: "notional"})
-	require.ErrorIs(t, err, errInvalidMarginAmountType, "GetMargins must reject an undocumented amount type")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetMargins(t.Context(), &MarginsRequest{InstrumentName: "BTC-PERPETUAL", Amount: -1, Price: 1})
+		assert.ErrorIs(t, err, errInvalidAmount, "GetMargins should reject a negative amount")
+	})
+	for _, amountType := range []string{"notional", "Base"} {
+		t.Run("amount type "+amountType, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetMargins(t.Context(), &MarginsRequest{InstrumentName: "BTC_USDC", Amount: 1, Price: 1, AmountType: amountType})
+			assert.ErrorIsf(t, err, errInvalidMarginAmountType, "GetMargins should reject the undocumented amount type %q", amountType)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -2011,6 +2060,11 @@ func TestGetOrderMarginByIDs(t *testing.T) {
 	require.ErrorIs(t, err, errOrderIDRequired, "GetOrderMarginByIDs must reject an empty order ID list")
 	_, err = e.GetOrderMarginByIDs(t.Context(), []string{"ETH-349280", ""})
 	require.ErrorIs(t, err, errOrderIDRequired, "GetOrderMarginByIDs must reject an empty order ID in the list")
+	t.Run("an empty order ID before another", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOrderMarginByIDs(t.Context(), []string{"", "ETH-349280"})
+		assert.ErrorIs(t, err, errOrderIDRequired, "GetOrderMarginByIDs should reject an empty order ID before another")
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -2914,7 +2968,7 @@ func TestSetMarketMakerProtectionConfig(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SetMarketMakerProtectionConfig should return the request failure")
 }
 
-func TestCancelAllResponseUnmarshalJSON(t *testing.T) { //nolint:tparallel // Its malformed payloads decode serially into the result decoded before them
+func TestCancelAllResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	var result CancelAllResponse
 	for _, count := range []uint64{4, 14} {
@@ -2934,6 +2988,25 @@ func TestCancelAllResponseUnmarshalJSON(t *testing.T) { //nolint:tparallel // It
 		},
 	}
 	assert.Equal(t, exp, result, "UnmarshalJSON should decode the execution reports and count their orders")
+
+	t.Run("orders in more than one report", func(t *testing.T) {
+		t.Parallel()
+		var reports CancelAllResponse
+		// Reports beside each other share their currency, their type or both, and an empty one has others after it
+		data := `[{"currency":"BTC","type":"limit","result":[{"order_id":"1"}]},{"instrument_name":"ETH-PERPETUAL","currency":"ETH","type":"limit","result":[{"order_id":"2"},{"order_id":"3"}]},{"instrument_name":"ETH-25DEC26","currency":"ETH","type":"limit","result":[{"order_id":"4"}]},{"currency":"ETH","type":"trailing_stop","result":[]},{"currency":"ETH","type":"stop","result":[{"order_id":"5"},{"order_id":"6"},{"order_id":"7"}]}]`
+		require.NoError(t, json.Unmarshal([]byte(data), &reports), "Unmarshal must not error for execution reports")
+		exp := CancelAllResponse{
+			CancelledCount: 7,
+			ExecutionReports: []CancelExecutionReport{
+				{Currency: "BTC", Type: "limit", Result: []OrderResponse{{OrderID: "1"}}},
+				{InstrumentName: "ETH-PERPETUAL", Currency: "ETH", Type: "limit", Result: []OrderResponse{{OrderID: "2"}, {OrderID: "3"}}},
+				{InstrumentName: "ETH-25DEC26", Currency: "ETH", Type: "limit", Result: []OrderResponse{{OrderID: "4"}}},
+				{Currency: "ETH", Type: "trailing_stop", Result: []OrderResponse{}},
+				{Currency: "ETH", Type: "stop", Result: []OrderResponse{{OrderID: "5"}, {OrderID: "6"}, {OrderID: "7"}}},
+			},
+		}
+		assert.Equal(t, exp, reports, "UnmarshalJSON should decode each report and count the orders of all")
+	})
 
 	// The cases decode in order into the result the payloads above filled, so a decoder that keeps what it held fails
 	for _, data := range []string{`"4"`, `{}`, `[4]`, `-1`} {
@@ -3058,13 +3131,23 @@ func TestOrderRequestValidate(t *testing.T) {
 		}},
 		{name: "one triggers other, on each fill", modify: func(o *OrderRequest) { o.LinkedOrderType, o.TriggerFillCondition = "one_triggers_other", "incremental" }},
 		{name: "undocumented linked order type", modify: func(o *OrderRequest) { o.LinkedOrderType = "one_cancels_others" }, err: errInvalidLinkedOrderType},
+		{name: "linked order type that only selects orders", modify: func(o *OrderRequest) { o.LinkedOrderType = "one_cancels_or_triggers_other" }, err: errInvalidLinkedOrderType},
+		{name: "capitalised linked order type", modify: func(o *OrderRequest) { o.LinkedOrderType = "One_triggers_other" }, err: errInvalidLinkedOrderType},
 		{name: "undocumented trigger fill condition", modify: func(o *OrderRequest) { o.TriggerFillCondition = "last_hit" }, err: errInvalidTriggerFillCondition},
+		{name: "capitalised trigger fill condition", modify: func(o *OrderRequest) { o.TriggerFillCondition = "First_hit" }, err: errInvalidTriggerFillCondition},
 		{name: "secondary order without amount", modify: func(o *OrderRequest) { o.OTOCOConfig = []SecondaryOrder{{Direction: DirectionSell}} }, err: errInvalidAmount},
 		{name: "first of two secondary orders without amount", modify: func(o *OrderRequest) {
 			o.OTOCOConfig = []SecondaryOrder{{Direction: DirectionSell}, {Amount: 10, Direction: DirectionSell}}
 		}, err: errInvalidAmount},
 		{name: "second of two secondary orders without amount", modify: func(o *OrderRequest) {
 			o.OTOCOConfig = []SecondaryOrder{{Amount: 10, Direction: DirectionSell}, {Direction: DirectionSell}}
+		}, err: errInvalidAmount},
+		{name: "secondary order without amount after a buy with every field set and a sell", modify: func(o *OrderRequest) {
+			withEveryField := SecondaryOrder{
+				Amount: 10, Direction: DirectionBuy, Type: "take_limit", Label: "gct", Price: 47900, ReduceOnly: true, TimeInForce: "good_til_day",
+				PostOnly: true, RejectPostOnly: true, TriggerPrice: 48000, TriggerOffset: 10, Trigger: "mark_price",
+			}
+			o.OTOCOConfig = []SecondaryOrder{withEveryField, {Amount: 10, Direction: DirectionSell}, {Direction: DirectionSell}}
 		}, err: errInvalidAmount},
 		{
 			name: "linked order",
@@ -3092,6 +3175,22 @@ func TestOrderRequestValidate(t *testing.T) {
 			assert.NoErrorf(t, arg.validate(), "validate should accept a %s order with its trigger price", orderType)
 		})
 	}
+	for _, linkedOrderType := range []string{"one_triggers_other", "one_cancels_other", "one_triggers_one_cancels_other"} {
+		t.Run(linkedOrderType+" on an undocumented fill", func(t *testing.T) {
+			t.Parallel()
+			arg := valid()
+			arg.LinkedOrderType, arg.TriggerFillCondition = linkedOrderType, "last_hit"
+			assert.ErrorIsf(t, arg.validate(), errInvalidTriggerFillCondition, "validate should check the trigger fill condition of a %s order", linkedOrderType)
+		})
+	}
+	for _, condition := range []string{"first_hit", "complete_fill", "incremental"} {
+		t.Run(condition+" with a secondary order without amount", func(t *testing.T) {
+			t.Parallel()
+			arg := valid()
+			arg.TriggerFillCondition, arg.OTOCOConfig = condition, []SecondaryOrder{{Direction: DirectionSell}}
+			assert.ErrorIsf(t, arg.validate(), errInvalidAmount, "validate should check the secondary orders of an order placing them on %s", condition)
+		})
+	}
 	assert.ErrorIs(t, (*OrderRequest)(nil).validate(), common.ErrNilPointer, "validate should reject a nil request")
 }
 
@@ -3104,9 +3203,14 @@ func TestSecondaryOrderValidate(t *testing.T) {
 	}{
 		{name: "valid order", order: SecondaryOrder{Amount: 10, Direction: DirectionSell, Type: "take_limit", Price: 2, TriggerPrice: 1, Trigger: "mark_price"}},
 		{name: "no amount", order: SecondaryOrder{Direction: DirectionSell}, err: errInvalidAmount},
+		{name: "negative amount", order: SecondaryOrder{Amount: -10, Direction: DirectionSell}, err: errInvalidAmount},
+		{name: "amount below one", order: SecondaryOrder{Amount: 0.1, Direction: DirectionSell}},
 		{name: "every number but an amount", order: SecondaryOrder{Direction: DirectionSell, Price: 2, TriggerPrice: 1, TriggerOffset: 3}, err: errInvalidAmount},
+		{name: "no direction", order: SecondaryOrder{Amount: 10}, err: errInvalidDirection},
 		{name: "undocumented direction", order: SecondaryOrder{Amount: 10, Direction: "long"}, err: errInvalidDirection},
+		{name: "capitalised direction", order: SecondaryOrder{Amount: 10, Direction: "Sell"}, err: errInvalidDirection},
 		{name: "undocumented type", order: SecondaryOrder{Amount: 10, Direction: DirectionBuy, Type: "take"}, err: errInvalidOrderType},
+		{name: "undocumented type of a sell", order: SecondaryOrder{Amount: 10, Direction: DirectionSell, Type: "take"}, err: errInvalidOrderType},
 		{name: "take with every text field but its trigger", order: SecondaryOrder{Amount: 10, Direction: DirectionBuy, Type: "take_market", Label: "gct", TimeInForce: "good_til_day", TriggerPrice: 1}, err: errOrderTriggerRequired},
 		{name: "take with every number but its trigger price", order: SecondaryOrder{Amount: 10, Direction: DirectionBuy, Type: "take_limit", Price: 2, Trigger: "last_price", TriggerOffset: 3}, err: errOrderTriggerPriceRequired},
 		{name: "take market without a trigger price", order: SecondaryOrder{Amount: 10, Direction: DirectionBuy, Type: "take_market", Trigger: "last_price"}, err: errOrderTriggerPriceRequired},
@@ -3141,6 +3245,7 @@ func TestCancelQuotesRequestValidate(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no cancel type", arg: &CancelQuotesRequest{QuoteSetID: "futures", InstrumentName: "BTC-PERPETUAL", Kind: KindFuture, Currency: currency.BTC, CurrencyPair: "btc_usd"}, err: errInvalidCancelQuotesType},
+		{name: "capitalised cancel type", arg: &CancelQuotesRequest{CancelType: "All"}, err: errInvalidCancelQuotesType},
 		{name: "delta", arg: &CancelQuotesRequest{CancelType: "delta"}},
 		{name: "all", arg: &CancelQuotesRequest{CancelType: "all"}},
 		{name: "quote set without an ID", arg: &CancelQuotesRequest{CancelType: "quote_set_id", InstrumentName: "BTC-PERPETUAL", Kind: KindFuture, Currency: currency.BTC, CurrencyPair: "btc_usd"}, err: errCancelQuoteSetIDRequired},
@@ -3163,6 +3268,13 @@ func TestCancelQuotesRequestValidate(t *testing.T) {
 				cancelType = tc.arg.CancelType
 			}
 			assert.ErrorIsf(t, tc.arg.validate(), tc.err, "validate should return the expected error for cancel type %q", cancelType)
+		})
+	}
+	for _, cancelType := range []string{"delta", "all", "quote_set_id", "instrument", "currency", "currency_pair"} {
+		t.Run(cancelType+" with an undocumented kind", func(t *testing.T) {
+			t.Parallel()
+			arg := &CancelQuotesRequest{CancelType: cancelType, QuoteSetID: "futures", InstrumentName: "BTC-PERPETUAL", Kind: "perpetual", Currency: currency.BTC, CurrencyPair: "btc_usd"}
+			assert.ErrorIsf(t, arg.validate(), errInvalidKind, "validate should check the kind sent with cancel type %q", cancelType)
 		})
 	}
 }
@@ -3198,6 +3310,10 @@ func TestMassQuoteRequestValidate(t *testing.T) {
 		{name: "no quotes", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default"}, err: errMassQuotesRequired},
 		{name: "quote without instrument", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{QuoteSetID: "futures", Bid: side}}}, err: errInstrumentNameRequired},
 		{name: "quote without side", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL"}}}, err: errMassQuoteSideRequired},
+		{name: "quote without instrument between two others", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Bid: side, Ask: side}, {Bid: side}, {InstrumentName: "ETH-PERPETUAL", Bid: side, Ask: side}}}, err: errInstrumentNameRequired},
+		{name: "quote without side between two others", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Bid: side, Ask: side}, {InstrumentName: "SOL-PERPETUAL"}, {InstrumentName: "ETH-PERPETUAL", Bid: side, Ask: side}}}, err: errMassQuoteSideRequired},
+		{name: "quote without instrument after a bid and an ask", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{QuoteSetID: "futures", InstrumentName: "BTC-PERPETUAL", Bid: side}, {InstrumentName: "ETH-PERPETUAL", Ask: side}, {Bid: side}}}, err: errInstrumentNameRequired},
+		{name: "quote without side after a bid and an ask", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{QuoteSetID: "futures", InstrumentName: "BTC-PERPETUAL", Bid: side}, {InstrumentName: "ETH-PERPETUAL", Ask: side}, {InstrumentName: "SOL-PERPETUAL"}}}, err: errMassQuoteSideRequired},
 		{name: "ask alone", arg: &MassQuoteRequest{QuoteID: "1", MarketMakerProtectionGroup: "default", Quotes: []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Ask: side}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3221,7 +3337,12 @@ func TestMovePositionsRequestValidate(t *testing.T) {
 		{name: "no moves", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2}, err: errPositionMovesRequired},
 		{name: "move without instrument", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{{Amount: 10}}}, err: errInstrumentNameRequired},
 		{name: "move without amount", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{{InstrumentName: "BTC-PERPETUAL", Price: 50000}}}, err: errInvalidAmount},
+		{name: "move without instrument between two others", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{move[0], {Amount: 10}, move[0]}}, err: errInstrumentNameRequired},
+		{name: "move of a negative amount between two others", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{move[0], {InstrumentName: "BTC-PERPETUAL", Amount: -10}, move[0]}}, err: errInvalidAmount},
+		{name: "move without instrument after one without a price and one with", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{move[0], {InstrumentName: "ETH-PERPETUAL", Price: 3000, Amount: 10}, {Amount: 10}}}, err: errInstrumentNameRequired},
+		{name: "move of a negative amount after one without a price and one with", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{move[0], {InstrumentName: "ETH-PERPETUAL", Price: 3000, Amount: 10}, {InstrumentName: "BTC-PERPETUAL", Amount: -10}}}, err: errInvalidAmount},
 		{name: "valid move", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: move}},
+		{name: "move of an amount below one", arg: &MovePositionsRequest{SourceUID: 1, TargetUID: 2, Trades: []PositionMove{{InstrumentName: "BTC-25DEC26-90000-C", Amount: 0.1}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -3291,11 +3412,14 @@ func TestValidateOrderType(t *testing.T) {
 		{name: "stop market", orderType: "stop_market", trigger: "index_price", triggerPrice: 1},
 		{name: "take limit", orderType: "take_limit", trigger: "mark_price", triggerPrice: 1},
 		{name: "take market with a negative trigger price", orderType: "take_market", trigger: "mark_price", triggerPrice: -1},
+		{name: "stop limit with a trigger price below one", orderType: "stop_limit", trigger: "mark_price", triggerPrice: 0.0047},
 		{name: "trailing stop without a trigger price", orderType: "trailing_stop", trigger: "mark_price"},
 		{name: "stop limit without a trigger", orderType: "stop_limit", triggerPrice: 1, err: errOrderTriggerRequired},
 		{name: "trailing stop without a trigger", orderType: "trailing_stop", err: errOrderTriggerRequired},
 		{name: "take market without a trigger price", orderType: "take_market", trigger: "mark_price", err: errOrderTriggerPriceRequired},
 		{name: "undocumented type", orderType: "stop", err: errInvalidOrderType},
+		{name: "every order, which only selects orders", orderType: "all", err: errInvalidOrderType},
+		{name: "every trigger order, which only selects orders", orderType: "trigger_all", trigger: "mark_price", triggerPrice: 1, err: errInvalidOrderType},
 		{name: "capitalised type", orderType: "Limit", err: errInvalidOrderType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3365,10 +3489,13 @@ func TestValidateCancelOrderType(t *testing.T) {
 			assert.NoErrorf(t, validateCancelOrderType(orderType), "validateCancelOrderType should accept %q", orderType)
 		})
 	}
-	for _, orderType := range []string{"stop_all", "one_triggers_other", "one_cancels_other", "one_triggers_one_cancels_other", "one_cancels_or_triggers_other"} {
+	for _, orderType := range []string{
+		"market", "market_limit", "stop_all", "stop_limit", "stop_market", "take_all", "take_limit", "take_market", "trailing_all",
+		"one_triggers_other", "one_cancels_other", "one_triggers_one_cancels_other", "one_cancels_or_triggers_other",
+	} {
 		t.Run("undocumented "+orderType, func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIsf(t, validateCancelOrderType(orderType), errInvalidCancelOrderType, "validateCancelOrderType should reject %q, which only the open orders methods accept", orderType)
+			assert.ErrorIsf(t, validateCancelOrderType(orderType), errInvalidCancelOrderType, "validateCancelOrderType should reject %q, which Deribit does not cancel all orders by", orderType)
 		})
 	}
 }
@@ -3381,7 +3508,7 @@ func TestValidateOpenOrderType(t *testing.T) {
 			assert.NoErrorf(t, validateOpenOrderType(orderType), "validateOpenOrderType should accept %q", orderType)
 		})
 	}
-	for _, orderType := range []string{"stop", "take", "market", "oto", "one_cancels_others"} {
+	for _, orderType := range []string{"stop", "take", "market", "market_limit", "oto", "one_cancels_others"} {
 		t.Run("undocumented "+orderType, func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIsf(t, validateOpenOrderType(orderType), errInvalidOpenOrderType, "validateOpenOrderType should reject %q, which Deribit does not list open orders by", orderType)

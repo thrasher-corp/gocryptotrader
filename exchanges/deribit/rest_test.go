@@ -32,6 +32,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -64,57 +65,6 @@ var e *Exchange
 // counterparty signature, quote set, MMP group or order label that no account should hold, so that Deribit refuses it or
 // finds nothing by it
 var liveForeignName = "gct-live-test-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-
-// testExchangeConfig is Deribit's configuration from testdata/configtest.json, loaded once; testexch.Setup loads every
-// exchange's configuration each time, which serialises the hundreds of exchanges the tests set up on its locks
-var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
-	root, err := testutils.RootPathFromCWD()
-	if err != nil {
-		return nil, err
-	}
-	cfg := &config.Config{}
-	if err := cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true); err != nil {
-		return nil, err
-	}
-	exchCfg, err := cfg.GetExchangeConfig("Deribit")
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(exchCfg)
-})
-
-// setupTestExchange sets an exchange up as testexch.Setup does, from its own copy of Deribit's test configuration
-func setupTestExchange(ex *Exchange) error {
-	exchCfg, err := testExchangeConfigCopy()
-	if err != nil {
-		return err
-	}
-	return setupTestExchangeFromConfig(ex, exchCfg)
-}
-
-// testExchangeConfigCopy returns a copy of Deribit's test configuration, for a test to change before setting an exchange
-// up from it
-func testExchangeConfigCopy() (*config.Exchange, error) {
-	raw, err := testExchangeConfig()
-	if err != nil {
-		return nil, err
-	}
-	var exchCfg config.Exchange
-	if err := json.Unmarshal(raw, &exchCfg); err != nil {
-		return nil, err
-	}
-	return &exchCfg, nil
-}
-
-// setupTestExchangeFromConfig sets an exchange up as testexch.Setup does, from a configuration
-func setupTestExchangeFromConfig(ex *Exchange, exchCfg *config.Exchange) error {
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store, which never
-	// releases it
-	ex.Accounts = accounts.MustNewAccounts(ex)
-	return ex.Setup(exchCfg)
-}
 
 type logEntry struct{ header, message string }
 
@@ -162,10 +112,10 @@ func captureLogs(t *testing.T) func() []logEntry {
 func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
 	server := httptest.NewTestServer(t, handler)
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
@@ -222,21 +172,14 @@ func newTimeoutServerExchange(t *testing.T) (*Exchange, *countingTransport) {
 	}))
 	t.Cleanup(func() { close(unanswered) })
 	ex := new(Exchange)
-	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
 	transport := &countingTransport{base: server.Client().Transport}
 	require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport, Timeout: 100 * time.Millisecond}), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
 	return ex, transport
-}
-
-// setTestCredentials enables authenticated support with the given credentials
-func setTestCredentials(ex *Exchange, creds *accounts.Credentials) {
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(creds)
 }
 
 // skipLiveIfSecurityKeyChallenged skips a live case that Deribit answered with a security key challenge, as it does for
@@ -1124,6 +1067,29 @@ func TestHTTPRequestItem(t *testing.T) {
 			assert.Equalf(t, exp, item, "httpRequestItem should build %s", tc.name)
 		})
 	}
+
+	type settings struct {
+		verbose, debugging, recording bool
+		sliceLimit                    int
+	}
+	for name, exp := range map[string]settings{
+		"verbose alone":                  {verbose: true},
+		"HTTP debugging alone":           {debugging: true},
+		"HTTP recording alone":           {recording: true},
+		"a limit on recorded data alone": {sliceLimit: 5},
+		"every setting":                  {verbose: true, debugging: true, recording: true, sliceLimit: 5},
+	} {
+		for kind, creds := range map[string]*accounts.Credentials{"an unsigned request": nil, "a signed request": {Key: testClientID, Secret: testClientSecret}} {
+			t.Run(kind+" with "+name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				ex.Verbose, ex.HTTPDebugging, ex.HTTPRecording, ex.HTTPMockDataSliceLimit = exp.verbose, exp.debugging, exp.recording, exp.sliceLimit
+				item, err := ex.httpRequestItem(apiURL, "/api/v2/public/get_time", []byte(`{}`), nil, creds)
+				require.NoErrorf(t, err, "httpRequestItem must not error for %s with %s", kind, name)
+				assert.Equalf(t, exp, settings{item.Verbose, item.HTTPDebugging, item.HTTPRecording, item.HTTPMockDataSliceLimit}, "httpRequestItem should give %s the exchange's settings with %s", kind, name)
+			})
+		}
+	}
 }
 
 func TestSendHTTPQueryRequest(t *testing.T) {
@@ -1183,6 +1149,22 @@ func TestSendHTTPQueryRequest(t *testing.T) {
 
 	err = newUnavailableServerExchange(t).sendHTTPQueryRequest(t.Context(), "public/get_index_price", nil, &result)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "sendHTTPQueryRequest should return a request failure without an error object")
+
+	t.Run("a non-matching engine request", func(t *testing.T) {
+		t.Parallel()
+		ex, noDelay := newRateLimitedServerExchange(t, `{"jsonrpc":"2.0","result":{}}`)
+		var result *IndexPriceResponse
+		assert.NoError(t, ex.sendHTTPQueryRequest(noDelay, "public/get_index_price", nil, &result), "sendHTTPQueryRequest should wait on the non-matching engine limit alone")
+	})
+
+	t.Run("no endpoint", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.API.Endpoints = ex.NewEndpoints()
+		var result *IndexPriceResponse
+		err := ex.sendHTTPQueryRequest(t.Context(), "public/get_index_price", nil, &result)
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "sendHTTPQueryRequest should error without an endpoint")
+	})
 
 	t.Run("missing, null and empty results", func(t *testing.T) {
 		t.Parallel()
@@ -1255,6 +1237,22 @@ func TestSendRequest(t *testing.T) {
 	var serverTime types.Time
 	require.NoError(t, ws.sendRequest(t.Context(), true, nonMatchingEPL, "public/get_time", nil, &serverTime), "sendRequest must not error over the websocket")
 	assert.NotZero(t, serverTime, "sendRequest should decode the websocket result")
+
+	for _, method := range []string{"public/get_time", "private/buy"} {
+		t.Run(method+" over HTTP waits on the limit it is given", func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			ex, noDelay := newLimitedServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, err := w.Write([]byte(`{"jsonrpc":"2.0","result":"ok"}`))
+				assert.NoError(t, err, "Writing the response should not error")
+			}), map[request.EndpointLimit]int{matchingEPL: 1})
+			var result string
+			require.NoErrorf(t, ex.sendRequest(noDelay, false, matchingEPL, method, nil, &result), "sendRequest must not error for %s under a limit that admits it", method)
+			assert.ErrorIsf(t, ex.sendRequest(noDelay, false, nonMatchingEPL, method, nil, &result), request.ErrDelayNotAllowed, "sendRequest should not send %s under a limit that has no request left", method)
+			assert.Equalf(t, int32(1), requests.Load(), "sendRequest should send %s once", method)
+		})
+	}
 }
 
 func TestSendRequestMatchOKResponse(t *testing.T) {
@@ -1327,7 +1325,7 @@ func TestRetryRequest(t *testing.T) {
 			return retry
 		})
 		assert.ErrorIs(t, err, retry, "retryRequest should return the last retry error")
-		assert.Equal(t, maximumRequestAttempts, attempts, "retryRequest should stop at the maximum number of attempts")
+		assert.Equal(t, 5, attempts, "retryRequest should stop at the maximum number of attempts")
 
 		attempts = 0
 		other := &APIError{Code: 10028, Message: "too_many_requests"}
@@ -1352,6 +1350,50 @@ func TestRetryRequest(t *testing.T) {
 			return retry
 		})
 		assert.ErrorIs(t, err, context.Canceled, "retryRequest should stop waiting once the context is done")
+	})
+
+	t.Run("a context done while it waits to send again", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			var attempts int
+			err := retryRequest(ctx, func() error {
+				attempts++
+				return &APIError{Code: errorCodeRetry, Message: "retry"}
+			})
+			assert.ErrorIs(t, err, context.DeadlineExceeded, "retryRequest should return the context's error")
+			assert.Equal(t, 1, attempts, "retryRequest should not send the request again once the context is done")
+			assert.Equal(t, 50*time.Millisecond, time.Since(start), "retryRequest should stop waiting as soon as the context is done")
+		})
+	})
+	t.Run("an answer to the last attempt", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			var sentAfter []time.Duration
+			err := retryRequest(t.Context(), func() error {
+				sentAfter = append(sentAfter, time.Since(start))
+				if len(sentAfter) < 5 {
+					return &APIError{Code: errorCodeRetry, Message: "retry"}
+				}
+				return nil
+			})
+			require.NoError(t, err, "retryRequest must succeed when Deribit answers the last attempt")
+			assert.Equal(t, []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, time.Second}, sentAfter, "retryRequest should wait 100ms longer before each attempt than before the last")
+		})
+	})
+	t.Run("a retry asked for by every attempt's own error", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			err := retryRequest(t.Context(), func() error {
+				attempts++
+				return &APIError{Code: errorCodeRetry, Message: "retry " + strconv.Itoa(attempts)}
+			})
+			assert.EqualError(t, err, "code 10040: retry 5", "retryRequest should return the last attempt's error")
+		})
 	})
 }
 

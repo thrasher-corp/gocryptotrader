@@ -1,7 +1,6 @@
 package deribit
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,7 +29,7 @@ func (a APIKeyScopes) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes scopes sent as a space separated string or as a list
 func (a *APIKeyScopes) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if len(data) > 0 && data[0] == '"' {

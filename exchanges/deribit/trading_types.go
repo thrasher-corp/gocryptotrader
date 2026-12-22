@@ -86,9 +86,12 @@ type SecondaryOrder struct {
 	Trigger string `json:"trigger,omitempty"`
 }
 
-// OrderWithTradesResponse contains an order placed, edited or closing a position, and the trades it made at once
+// OrderWithTradesResponse contains an order placed, edited or closing a position, or the pair of orders a
+// one_cancels_other request places, and the trades made at once
 type OrderWithTradesResponse struct {
 	Order OrderResponse `json:"order"`
+	// OCOOrders holds the two orders of a one_cancels_other request, which Deribit returns in place of Order
+	OCOOrders []OrderResponse `json:"oco_orders"`
 	// Trades can be empty for a filled spot order routed to Coinbase Exchange, whose fills arrive asynchronously on the
 	// user.trades channel
 	Trades []UserTradeResponse `json:"trades"`

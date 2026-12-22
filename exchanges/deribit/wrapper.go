@@ -814,7 +814,7 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 	}
 	overWebsocket := e.websocketForWrapper(false)
 	var trades []trade.Data
-	seen := make(map[string]struct{})
+	seen := make(common.Seen[string])
 	for {
 		resp, err := e.getLastTradesByInstrumentAndTime(ctx, &LastTradesByInstrumentAndTimeRequest{
 			InstrumentName: name,
@@ -828,10 +828,9 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 		}
 		for i := range resp.Trades {
 			// Each page starts at the last page's final timestamp, which repeats the trades sharing it
-			if _, ok := seen[resp.Trades[i].TradeID]; ok {
+			if seen.CheckAndRecord(resp.Trades[i].TradeID) {
 				continue
 			}
-			seen[resp.Trades[i].TradeID] = struct{}{}
 			converted, err := e.tradeData(&resp.Trades[i], p, a)
 			if err != nil {
 				return nil, err
@@ -974,7 +973,8 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 	resp.Status = placementStatus(detail.Status)
 	resp.Price = detail.Price
-	resp.TriggerPrice = detail.TriggerPrice
+	// Deribit documents an order's trigger price only for futures trigger orders, so a spot order's reply may leave it out
+	resp.TriggerPrice = cmp.Or(detail.TriggerPrice, req.TriggerPrice)
 	resp.AverageExecutedPrice = detail.AverageExecutedPrice
 	resp.RemainingAmount = detail.RemainingAmount
 	resp.Date = detail.Date
@@ -1036,11 +1036,11 @@ func submitOrderRequest(s *order.Submit) (*OrderRequest, error) {
 		ReduceOnly:     s.ReduceOnly,
 	}
 	switch s.Type {
-	case order.Limit, order.StopLimit, order.TakeProfit:
+	case order.Limit, order.StopLimit, order.TakeProfit, order.TakeProfitLimit:
 		req.Price = s.Price
 	}
 	switch s.Type {
-	case order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket, order.TrailingStop:
+	case order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop:
 		if req.Trigger, err = triggerParam(s.TriggerPriceType); err != nil {
 			return nil, err
 		}
@@ -1055,7 +1055,8 @@ func submitOrderRequest(s *order.Submit) (*OrderRequest, error) {
 	return req, nil
 }
 
-// orderTypeParam returns the order type an order is placed as
+// orderTypeParam returns the order type an order is placed as; a take profit naming neither a limit nor a market order is
+// placed as a limit order
 func orderTypeParam(t order.Type) (string, error) {
 	switch t {
 	case order.Limit:
@@ -1066,7 +1067,7 @@ func orderTypeParam(t order.Type) (string, error) {
 		return OrderTypeStopLimit, nil
 	case order.StopMarket:
 		return OrderTypeStopMarket, nil
-	case order.TakeProfit:
+	case order.TakeProfit, order.TakeProfitLimit:
 		return OrderTypeTakeLimit, nil
 	case order.TakeProfitMarket:
 		return OrderTypeTakeMarket, nil
@@ -1232,7 +1233,8 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	resp.TimeInForce = detail.TimeInForce
 	resp.Price = detail.Price
 	resp.Amount = detail.Amount
-	resp.TriggerPrice = detail.TriggerPrice
+	// The reply may leave the trigger price out, as SubmitOrder's may
+	resp.TriggerPrice = cmp.Or(detail.TriggerPrice, m.TriggerPrice)
 	resp.RemainingAmount = detail.RemainingAmount
 	resp.Date = detail.Date
 	resp.LastUpdated = detail.LastUpdated
@@ -1470,7 +1472,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	}
 	overWebsocket := e.websocketForWrapper(true)
 	var history []OrderResponse
-	seen := make(map[string]struct{})
+	seen := make(common.Seen[string])
 	for _, pair := range req.Pairs {
 		name, err := e.pairInstrument(pair, req.AssetType)
 		if err != nil {
@@ -1490,11 +1492,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			// An order closed in the last 30 minutes can be a recent and a historical record at once; the recent record,
 			// requested first, is kept
 			for i := range resp.Orders {
-				if _, ok := seen[resp.Orders[i].OrderID]; ok {
-					continue
+				if !seen.CheckAndRecord(resp.Orders[i].OrderID) {
+					history = append(history, resp.Orders[i])
 				}
-				seen[resp.Orders[i].OrderID] = struct{}{}
-				history = append(history, resp.Orders[i])
 			}
 		}
 	}
@@ -2277,7 +2277,7 @@ func parseOrderType(orderType string) (order.Type, error) {
 	case OrderTypeStopMarket:
 		return order.StopMarket, nil
 	case OrderTypeTakeLimit:
-		return order.TakeProfit, nil
+		return order.TakeProfitLimit, nil
 	case OrderTypeTakeMarket:
 		return order.TakeProfitMarket, nil
 	case OrderTypeTrailingStop:

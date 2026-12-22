@@ -116,7 +116,7 @@ type APIError struct {
 // Error returns the error's code and message, followed by its details when Deribit sent any
 func (a *APIError) Error() string {
 	msg := "code " + strconv.FormatInt(a.Code, 10) + ": " + a.Message
-	if data := bytes.TrimSpace(a.Data); len(data) > 0 && !bytes.Equal(data, []byte("null")) {
+	if data := bytes.TrimSpace(a.Data); len(data) > 0 && string(data) != json.Null {
 		msg += " " + string(data)
 	}
 	return msg
@@ -131,7 +131,7 @@ type OrderPrice struct {
 
 // UnmarshalJSON decodes a price number, or the market_price string of an open trigger market order
 func (o *OrderPrice) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if len(data) > 0 && data[0] == '"' {
@@ -301,7 +301,7 @@ type ObscuredUserID string
 
 // UnmarshalJSON decodes an obscured user ID from a string or an integer
 func (o *ObscuredUserID) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if len(data) > 0 && data[0] == '"' {
@@ -397,7 +397,7 @@ type OrderIDRequest struct {
 // unmarshalTuple decodes a JSON array into exactly as many targets as are supplied; null leaves the targets unchanged,
 // as the json package does
 func unmarshalTuple(data []byte, targets ...any) error {
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if string(bytes.TrimSpace(data)) == json.Null {
 		return nil
 	}
 	var elements []json.RawMessage

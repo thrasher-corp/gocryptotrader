@@ -92,6 +92,13 @@ func TestAuthenticate(t *testing.T) {
 		{"a refresh token", &AuthenticateRequest{GrantType: GrantTypeRefreshToken, RefreshToken: mockRefreshToken, State: "state"}, `public/auth {"grant_type":"refresh_token","refresh_token":"` + mockRefreshToken + `","state":"state"}`},
 	})
 
+	t.Run("a non-matching engine request", func(t *testing.T) {
+		t.Parallel()
+		ex, noDelay := newRateLimitedServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":"token"}}`)
+		_, err := ex.Authenticate(noDelay, &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: testClientID, ClientSecret: testClientSecret})
+		assert.NoError(t, err, "Authenticate should wait on the non-matching engine limit alone")
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":""}}`).Authenticate(t.Context(), arg)
 	assert.ErrorIs(t, err, errNoAccessToken, "Authenticate should reject a result without an access token")
 	_, err = newUnavailableServerExchange(t).Authenticate(t.Context(), arg)
@@ -107,7 +114,9 @@ func TestAuthenticateRequestValidate(t *testing.T) {
 		err  error
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
+		{name: "no grant type", arg: &AuthenticateRequest{ClientID: "id", ClientSecret: "secret"}, err: errInvalidGrantType},
 		{name: "undocumented grant type", arg: &AuthenticateRequest{GrantType: "password"}, err: errInvalidGrantType},
+		{name: "capitalised grant type", arg: &AuthenticateRequest{GrantType: "Client_credentials", ClientID: "id", ClientSecret: "secret"}, err: errInvalidGrantType},
 		{name: "credentials without client ID", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientSecret: "secret", State: "state", Scope: "scope"}, err: errClientIDRequired},
 		{name: "credentials without secret", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: "id", State: "state", Scope: "scope"}, err: errClientSecretRequired},
 		{name: "credentials", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: "id", ClientSecret: "secret"}},

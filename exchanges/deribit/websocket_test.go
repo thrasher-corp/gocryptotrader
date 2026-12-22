@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -31,6 +33,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -136,7 +139,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 		}
 		ex, venue := newWebsocketTestExchange(t)
 		// The cases share the mock, which answers only the next request of a method as told, so they run serially
-		for _, method := range []string{"public/ticker", "private/get_position"} {
+		for _, method := range []string{"public/get_index_price", "private/get_position"} {
 			t.Run(method, func(t *testing.T) {
 				testResultShapes(t, "SendWebsocketRequest", false, func(t *testing.T, reply string, result any) error {
 					t.Helper()
@@ -160,7 +163,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 		assert.ErrorAs(t, err, &challenge, "SendWebsocketRequest should return the security key challenge of a private method without a result wanted")
 		venue.answerNext("public/ticker", challenged)
 		var fields map[string]any
-		require.NoError(t, ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, "public/ticker", nil, &fields), "SendWebsocketRequest must not error for a public method's result holding the challenge's fields")
+		require.NoError(t, ex.SendWebsocketRequest(t.Context(), tickerOrderBookEPL, "public/ticker", nil, &fields), "SendWebsocketRequest must not error for a public method's result holding the challenge's fields")
 		assert.Equal(t, true, fields["security_key_authorization_required"], "SendWebsocketRequest should decode a public method's result holding the challenge's fields as its result")
 	})
 
@@ -176,6 +179,18 @@ func TestSendWebsocketRequest(t *testing.T) {
 		requests := venue.received("public/get_time")
 		require.Len(t, requests, 1, "SendWebsocketRequest must send one request")
 		assert.Empty(t, requests[0].Params, "SendWebsocketRequest should not add the authorisation to a public method")
+	})
+
+	t.Run("security key authorisation of params that are not an object", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's requests are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		ctx := WithSecurityKeyAuthorisation(t.Context(), testSecurityKeyChallenge, testSecurityKeyCode)
+		err := ex.SendWebsocketRequest(ctx, nonMatchingEPL, "private/get_position", []string{"BTC-PERPETUAL"}, nil)
+		assert.ErrorIs(t, err, errSecurityKeyParams, "SendWebsocketRequest should refuse params it cannot add the authorisation to")
+		assert.Empty(t, venue.received("private/get_position"), "SendWebsocketRequest should not send a private request without its authorisation")
 	})
 
 	t.Run("each attempt within the ticker and order book limit and the non-matching engine limit", func(t *testing.T) {
@@ -270,7 +285,7 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 		testResultShapes(t, "sendWebsocketRequest", false, func(t *testing.T, reply string, result any) error {
 			t.Helper()
 			shapesVenue.answerNext("public/ticker", reply)
-			return shapes.sendWebsocketRequest(t.Context(), conn, nonMatchingEPL, "public/ticker", nil, result)
+			return shapes.sendWebsocketRequest(t.Context(), conn, tickerOrderBookEPL, "public/ticker", nil, result)
 		})
 	})
 	if mockTests {
@@ -683,10 +698,23 @@ func TestWebsocketLogin(t *testing.T) {
 	unsupported.API.AuthenticatedWebsocketSupport = false
 	assert.ErrorIs(t, unsupported.wsLogin(t.Context(), undialledConnection(t, unsupported)), exchange.ErrAuthenticationSupportNotEnabled, "wsLogin should need websocket authentication support")
 
-	uncredentialled := newTestExchange(t)
-	uncredentialled.API.AuthenticatedWebsocketSupport = true
-	uncredentialled.SetCredentials(&accounts.Credentials{})
-	assert.Error(t, uncredentialled.wsLogin(t.Context(), undialledConnection(t, uncredentialled)), "wsLogin should need credentials")
+	for _, tc := range []struct {
+		name          string
+		skipAuthCheck bool
+		err           error
+	}{
+		{name: "credentials the exchange refuses", err: exchange.ErrCredentialsAreEmpty},
+		{name: "credentials it cannot sign with", skipAuthCheck: true, err: errSignatureCredentials},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.API.AuthenticatedWebsocketSupport = true
+			ex.SkipAuthCheck = tc.skipAuthCheck
+			ex.SetCredentials(&accounts.Credentials{})
+			assert.ErrorIsf(t, ex.wsLogin(t.Context(), undialledConnection(t, ex)), tc.err, "wsLogin should reject %s", tc.name)
+		})
+	}
 }
 
 func TestWebsocketHandleData(t *testing.T) {
@@ -1312,6 +1340,35 @@ func TestGenerateSubscriptions(t *testing.T) {
 	require.NoError(t, err, "generateSubscriptions must not error unauthenticated")
 	assert.False(t, slices.ContainsFunc(subs, func(s *subscription.Subscription) bool { return s.Authenticated }), "generateSubscriptions should leave out private channels without authentication")
 
+	t.Run("default subscriptions", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+			require.NotNil(t, c.Features, "the test configuration must hold Deribit's features")
+			c.Features.Subscriptions = nil
+		}), "SetupWithConfig must not error")
+		setWrapperTestPairs(t, ex, asset.Futures, currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter))
+		setWrapperTestPairs(t, ex, asset.Spot, currency.NewPairWithDelimiter("ETH", "BTC", currency.UnderscoreDelimiter))
+		// Loading which spot pairs Deribit routes to Coinbase Exchange here saves asking Deribit for them
+		_, err := ex.tradablePairs(asset.Spot, []InstrumentResponse{{InstrumentName: "ETH_BTC", IsActive: true}})
+		require.NoError(t, err, "tradablePairs must not error")
+		marketData := []string{
+			"chart.trades.BTC-PERPETUAL.1D", "book.BTC-PERPETUAL.100ms", "ticker.BTC-PERPETUAL.100ms", "trades.BTC-PERPETUAL.100ms",
+			"chart.trades.ETH_BTC.1D", "book.ETH_BTC.100ms", "ticker.ETH_BTC.100ms", "trades.ETH_BTC.100ms",
+		}
+		subs, err := ex.generateSubscriptions(t.Context())
+		require.NoError(t, err, "generateSubscriptions must not error unauthenticated")
+		assert.ElementsMatch(t, marketData, subs.QualifiedChannels(), "generateSubscriptions should subscribe each pair's market data by default")
+
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		subs, err = ex.generateSubscriptions(t.Context())
+		require.NoError(t, err, "generateSubscriptions must not error authenticated")
+		assert.ElementsMatch(t, slices.Concat(marketData, []string{
+			"user.orders.BTC-PERPETUAL.100ms", "user.trades.BTC-PERPETUAL.100ms",
+			"user.orders.ETH_BTC.100ms", "user.trades.ETH_BTC.100ms",
+		}), subs.QualifiedChannels(), "generateSubscriptions should also subscribe each pair's orders and trades by default once authenticated")
+	})
+
 	// spotSubscriptions enables only a Coinbase-routed and a matched spot pair, and subscribes the channels given
 	spotSubscriptions := func(t *testing.T, ex *Exchange, channels ...string) {
 		t.Helper()
@@ -1675,17 +1732,113 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 		{name: "trades of a kind", sub: &subscription.Subscription{Channel: ChannelTrades, Interval: kline.HundredMilliseconds, Params: map[string]any{"kind": KindFuture}}, exp: []string{"trades.future.any.100ms"}},
 		{name: "futures incremental ticker", sub: &subscription.Subscription{Channel: ChannelIncrementalTicker, Asset: asset.Futures, Pairs: currency.Pairs{perp}}, exp: []string{"incremental_ticker.BTC-PERPETUAL"}},
 		{name: "price index", sub: &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}}, exp: []string{"deribit_price_index.btc_usd"}},
+		{name: "price index with an asset", sub: &subscription.Subscription{Channel: ChannelPriceIndex, Asset: asset.Futures, Pairs: currency.Pairs{perp}, Params: map[string]any{"index_name": "btc_usd"}}, exp: []string{"deribit_price_index.btc_usd"}},
 		{name: "portfolio", sub: &subscription.Subscription{Channel: subscription.MyAccountChannel, Authenticated: true}, exp: []string{"user.portfolio.any"}},
 		{name: "block trade confirmations", sub: &subscription.Subscription{Channel: ChannelBlockTradeConfirmations, Authenticated: true}, exp: []string{"block_trade_confirmations"}},
 		{name: "block trade confirmations of a currency", sub: &subscription.Subscription{Channel: ChannelBlockTradeConfirmations, Authenticated: true, Params: map[string]any{"currency": "eth"}}, exp: []string{"block_trade_confirmations.ETH"}},
 		{name: "platform state", sub: &subscription.Subscription{Channel: ChannelPlatformState}, exp: []string{"platform_state"}},
 		{name: "instrument state of a kind", sub: &subscription.Subscription{Channel: ChannelInstrumentState, Params: map[string]any{"kind": KindOption}}, exp: []string{"instrument.state.option.any"}},
+		{name: "instrument state of a currency", sub: &subscription.Subscription{Channel: ChannelInstrumentState, Params: map[string]any{"currency": "BTC"}}, exp: []string{"instrument.state.any.BTC"}},
+		{name: "own trades of a currency", sub: &subscription.Subscription{Channel: subscription.MyTradesChannel, Authenticated: true, Interval: kline.HundredMilliseconds, Params: map[string]any{"currency": "BTC"}}, exp: []string{"user.trades.any.BTC.100ms"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			subs, err := subscription.List{tc.sub}.ExpandTemplates(ex)
 			require.NoErrorf(t, err, "ExpandTemplates must not error for %s", tc.sub.Channel)
 			assert.Equalf(t, tc.exp, subs.QualifiedChannels(), "GetSubscriptionTemplate should qualify %s", tc.sub.Channel)
+		})
+	}
+
+	// Deribit's documented channels, and the name each takes for a subscription with a pair, for one with a kind, currency
+	// and index, and for one without params. A channel that takes no instrument has its second name for a pair too, and one
+	// without its second or third name rejects that subscription
+	documented := map[string]struct {
+		instrument, filtered, unfiltered string
+		private                          bool
+	}{
+		"platform_state":                      {filtered: "platform_state", unfiltered: "platform_state"},
+		"platform_state.public_methods_state": {filtered: "platform_state.public_methods_state", unfiltered: "platform_state.public_methods_state"},
+		"announcements":                       {filtered: "announcements", unfiltered: "announcements"},
+		"book":                                {instrument: "book.BTC-PERPETUAL.100ms"},
+		"ticker":                              {instrument: "ticker.BTC-PERPETUAL.100ms"},
+		"incremental_ticker":                  {instrument: "incremental_ticker.BTC-PERPETUAL"},
+		"perpetual":                           {instrument: "perpetual.BTC-PERPETUAL.100ms"},
+		"quote":                               {instrument: "quote.BTC-PERPETUAL"},
+		"trades":                              {instrument: "trades.BTC-PERPETUAL.100ms", filtered: "trades.future_combo.BTC.100ms"},
+		"block_trade_confirmations":           {filtered: "block_trade_confirmations.BTC", unfiltered: "block_trade_confirmations", private: true},
+		"deribit_price_index":                 {filtered: "deribit_price_index.btc_usd"},
+		"deribit_price_ranking":               {filtered: "deribit_price_ranking.btc_usd"},
+		"deribit_price_statistics":            {filtered: "deribit_price_statistics.btc_usd"},
+		"deribit_volatility_index":            {filtered: "deribit_volatility_index.btc_usd"},
+		"markprice.options":                   {filtered: "markprice.options.btc_usd"},
+		"estimated_expiration_price":          {filtered: "estimated_expiration_price.btc_usd"},
+		"chart.trades":                        {instrument: "chart.trades.BTC-PERPETUAL.1D"},
+		"instrument.creation":                 {filtered: "instrument.creation.future_combo.BTC", unfiltered: "instrument.creation.any.any"},
+		"instrument.state":                    {filtered: "instrument.state.future_combo.BTC", unfiltered: "instrument.state.any.any"},
+		"user.mmp_trigger":                    {filtered: "user.mmp_trigger.btc_usd", private: true},
+		"user.portfolio":                      {filtered: "user.portfolio.BTC", unfiltered: "user.portfolio.any", private: true},
+		"user.trades":                         {instrument: "user.trades.BTC-PERPETUAL.100ms", filtered: "user.trades.future_combo.BTC.100ms", unfiltered: "user.trades.any.any.100ms", private: true},
+		"user.combo_trades":                   {instrument: "user.combo_trades.BTC-PERPETUAL.100ms", filtered: "user.combo_trades.future_combo.BTC.100ms", unfiltered: "user.combo_trades.combo.any.100ms", private: true},
+		"user.orders":                         {instrument: "user.orders.BTC-PERPETUAL.100ms", filtered: "user.orders.future_combo.BTC.100ms", unfiltered: "user.orders.any.any.100ms", private: true},
+		"user.changes":                        {instrument: "user.changes.BTC-PERPETUAL.100ms", filtered: "user.changes.future_combo.BTC.100ms", unfiltered: "user.changes.any.any.100ms", private: true},
+		"user.access_log":                     {filtered: "user.access_log", unfiltered: "user.access_log", private: true},
+		"user.lock":                           {filtered: "user.lock", unfiltered: "user.lock", private: true},
+		"user.liquidation":                    {filtered: "user.liquidation", unfiltered: "user.liquidation", private: true},
+		"user.isolated.liquidation":           {filtered: "user.isolated.liquidation", unfiltered: "user.isolated.liquidation", private: true},
+		"user.lsp":                            {filtered: "user.lsp", unfiltered: "user.lsp", private: true},
+		"block_rfq.maker":                     {filtered: "block_rfq.maker.BTC", unfiltered: "block_rfq.maker.any", private: true},
+		"block_rfq.taker":                     {filtered: "block_rfq.taker.BTC", unfiltered: "block_rfq.taker.any", private: true},
+		"block_rfq.maker.quotes":              {filtered: "block_rfq.maker.quotes.BTC", unfiltered: "block_rfq.maker.quotes.any", private: true},
+		"block_rfq.trades":                    {filtered: "block_rfq.trades.BTC", unfiltered: "block_rfq.trades.any"},
+	}
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(documented)), slices.Collect(maps.Keys(websocketChannels)), "websocketChannels should list each documented channel")
+	for channel, exp := range documented {
+		t.Run(channel, func(t *testing.T) {
+			t.Parallel()
+			unfiltered := &subscription.Subscription{Channel: channel, Authenticated: true, Interval: kline.HundredMilliseconds}
+			if channel == ChannelChartTrades {
+				unfiltered.Interval = kline.OneDay
+			}
+			filtered := unfiltered.Clone()
+			filtered.Params = map[string]any{"kind": KindFutureCombo, "currency": "BTC", "index_name": "btc_usd"}
+			ofInstrument := filtered.Clone()
+			ofInstrument.Asset, ofInstrument.Pairs = asset.Futures, currency.Pairs{perp}
+			missing := errChannelParameter
+			if exp.filtered == "" {
+				missing = errChannelNeedsInstrument
+			}
+			for _, tc := range []struct {
+				name string
+				sub  *subscription.Subscription
+				exp  string
+			}{
+				{name: "of an instrument", sub: ofInstrument, exp: cmp.Or(exp.instrument, exp.filtered)},
+				{name: "of a kind, currency and index", sub: filtered, exp: exp.filtered},
+				{name: "without params", sub: unfiltered, exp: exp.unfiltered},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					subs, err := subscription.List{tc.sub}.ExpandTemplates(ex)
+					if tc.exp == "" {
+						assert.ErrorIsf(t, err, missing, "GetSubscriptionTemplate should reject %s %s", channel, tc.name)
+						return
+					}
+					require.NoErrorf(t, err, "ExpandTemplates must not error for %s %s", channel, tc.name)
+					assert.Equalf(t, []string{tc.exp}, subs.QualifiedChannels(), "GetSubscriptionTemplate should qualify %s %s", channel, tc.name)
+				})
+			}
+
+			unauthenticated := ofInstrument.Clone()
+			unauthenticated.Authenticated = false
+			t.Run("without authentication", func(t *testing.T) {
+				t.Parallel()
+				_, err := subscription.List{unauthenticated}.ExpandTemplates(ex)
+				if exp.private {
+					assert.ErrorIsf(t, err, errChannelNeedsAuthentication, "GetSubscriptionTemplate should need an authenticated subscription to %s", channel)
+				} else {
+					assert.NoErrorf(t, err, "GetSubscriptionTemplate should not need an authenticated subscription to %s", channel)
+				}
+			})
 		})
 	}
 
@@ -1882,6 +2035,8 @@ func TestBookGroup(t *testing.T) {
 		{name: "float", params: map[string]any{"group": float64(25)}, exp: "25"},
 		{name: "integer", params: map[string]any{"group": 2}, exp: "2"},
 		{name: "fraction", params: map[string]any{"group": float64(2.5)}, err: errChannelParameter},
+		{name: "empty", params: map[string]any{"group": ""}, err: errChannelParameter},
+		{name: "capitalised none", params: map[string]any{"group": "None"}, err: errChannelParameter},
 		{name: "unsupported number", params: map[string]any{"group": "4"}, err: errChannelParameter},
 		{name: "boolean", params: map[string]any{"group": true}, err: errChannelParameter},
 	} {
@@ -2274,7 +2429,7 @@ func TestRefuseHeldSubscriptions(t *testing.T) {
 
 func TestSubscriptionsScaleConnections(t *testing.T) {
 	t.Parallel()
-	subs := make(subscription.List, maximumChannelsPerConnection+1)
+	subs := make(subscription.List, 501)
 	for i := range subs {
 		subs[i] = &subscription.Subscription{Enabled: true, Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "index_" + strconv.Itoa(i)}}
 	}
@@ -2282,7 +2437,7 @@ func TestSubscriptionsScaleConnections(t *testing.T) {
 	assert.Len(t, ex.Websocket.GetSubscriptions(), len(subs), "the manager should hold every subscription")
 	require.Equal(t, 3, venue.connectionCount(), "the manager must open a second subscription connection for the channels past the first one's limit")
 	assert.Empty(t, venue.receivedOn(requestVenueConnection, "public/subscribe"), "the manager should subscribe nothing on the request connection")
-	for connection, exp := range map[int]int{subscriptionVenueConnection: maximumChannelsPerConnection, subscriptionVenueConnection + 1: 1} {
+	for connection, exp := range map[int]int{subscriptionVenueConnection: 500, subscriptionVenueConnection + 1: 1} {
 		t.Run("connection "+strconv.Itoa(connection), func(t *testing.T) {
 			t.Parallel()
 			requests := venue.receivedOn(connection, "public/subscribe")
@@ -2310,6 +2465,8 @@ func TestRefuseBookConflicts(t *testing.T) {
 		{name: "plain and grouped requested", requested: []string{"book.BTC-PERPETUAL.100ms", "book.BTC-PERPETUAL.none.10.100ms", "book.ETH-PERPETUAL.100ms", "ticker.BTC-PERPETUAL.100ms"}, allowed: []string{"book.ETH-PERPETUAL.100ms", "ticker.BTC-PERPETUAL.100ms"}, refused: 2},
 		{name: "two intervals requested", requested: []string{"book.BTC-PERPETUAL.100ms", "book.BTC-PERPETUAL.agg2"}, allowed: []string{}, refused: 2},
 		{name: "two groupings requested", requested: []string{"book.BTC-PERPETUAL.none.10.100ms", "book.BTC-PERPETUAL.5.1.100ms"}, allowed: []string{}, refused: 2},
+		{name: "three requested", requested: []string{"book.BTC-PERPETUAL.100ms", "book.BTC-PERPETUAL.agg2", "book.BTC-PERPETUAL.none.10.100ms"}, allowed: []string{}, refused: 3},
+		{name: "books of two instruments held", held: []string{"book.BTC-PERPETUAL.100ms", "book.ETH-PERPETUAL.100ms"}, requested: []string{"book.BTC-PERPETUAL.agg2", "book.ETH-PERPETUAL.agg2"}, allowed: []string{}, refused: 2},
 		{name: "grouped while plain held", held: []string{"book.BTC-PERPETUAL.100ms"}, requested: []string{"book.BTC-PERPETUAL.none.10.100ms", "book.ETH-PERPETUAL.none.10.100ms"}, allowed: []string{"book.ETH-PERPETUAL.none.10.100ms"}, refused: 1},
 		{name: "plain while grouped held", held: []string{"book.BTC-PERPETUAL.none.10.100ms"}, requested: []string{"book.BTC-PERPETUAL.raw"}, allowed: []string{}, refused: 1},
 		{name: "held book channel requested", held: []string{"book.BTC-PERPETUAL.100ms"}, requested: []string{"book.BTC-PERPETUAL.100ms"}, allowed: []string{"book.BTC-PERPETUAL.100ms"}},
@@ -2318,7 +2475,9 @@ func TestRefuseBookConflicts(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			newSub := func(channel string) *subscription.Subscription {
-				return &subscription.Subscription{Enabled: true, Channel: notificationChannelName(channel), QualifiedChannel: channel}
+				sub := &subscription.Subscription{Enabled: true, Channel: notificationChannelName(channel), QualifiedChannel: channel}
+				sub.SetKey(subscription.QualifiedKey{Subscription: sub})
+				return sub
 			}
 			for _, channel := range tc.held {
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, newSub(channel)), "AddSuccessfulSubscriptions must not error")

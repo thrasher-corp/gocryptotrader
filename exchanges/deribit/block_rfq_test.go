@@ -459,14 +459,31 @@ func TestAcceptBlockRFQ(t *testing.T) {
 	arg.Amount = 0
 	_, err = e.AcceptBlockRFQ(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "AcceptBlockRFQ must reject an empty amount")
-	arg = mockAcceptBlockRFQRequest()
-	arg.Direction = "long"
-	_, err = e.AcceptBlockRFQ(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidDirection, "AcceptBlockRFQ must reject an undocumented direction")
-	arg = mockAcceptBlockRFQRequest()
-	arg.TimeInForce = "immediate_or_cancel"
-	_, err = e.AcceptBlockRFQ(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidBlockRFQTimeInForce, "AcceptBlockRFQ must reject a time in force Deribit does not accept for a Block RFQ")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		negative := mockAcceptBlockRFQRequest()
+		negative.Amount = -25
+		_, err := e.AcceptBlockRFQ(t.Context(), negative)
+		assert.ErrorIs(t, err, errInvalidAmount, "AcceptBlockRFQ should reject a negative amount")
+	})
+	for _, direction := range []string{"", "long", "Buy"} {
+		t.Run("direction "+subtestName(direction), func(t *testing.T) {
+			t.Parallel()
+			refused := mockAcceptBlockRFQRequest()
+			refused.Direction = direction
+			_, err := e.AcceptBlockRFQ(t.Context(), refused)
+			assert.ErrorIsf(t, err, errInvalidDirection, "AcceptBlockRFQ should reject the undocumented direction %q", direction)
+		})
+	}
+	for _, timeInForce := range []string{"", "immediate_or_cancel", "Fill_or_kill"} {
+		t.Run("time in force "+subtestName(timeInForce), func(t *testing.T) {
+			t.Parallel()
+			refused := mockAcceptBlockRFQRequest()
+			refused.TimeInForce = timeInForce
+			_, err := e.AcceptBlockRFQ(t.Context(), refused)
+			assert.ErrorIsf(t, err, errInvalidBlockRFQTimeInForce, "AcceptBlockRFQ should reject the time in force %q, which Deribit does not accept for a Block RFQ", timeInForce)
+		})
+	}
 	arg = mockAcceptBlockRFQRequest()
 	arg.Hedge = &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy, Price: 70000}
 	_, err = e.AcceptBlockRFQ(t.Context(), arg)
@@ -506,6 +523,11 @@ func TestAcceptBlockRFQ(t *testing.T) {
 			&AcceptBlockRFQRequest{BlockRFQID: 7, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: "buy", Ratio: 1}}, Price: 0.03, Amount: 25, Direction: "sell", TimeInForce: "fill_or_kill"},
 			`private/accept_block_rfq {"block_rfq_id":7,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1}],"price":0.03,"amount":25,"direction":"sell","time_in_force":"fill_or_kill"}`,
 		},
+		{
+			"an amount below one",
+			&AcceptBlockRFQRequest{BlockRFQID: 7, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: "buy", Ratio: 1}}, Price: 0.03, Amount: 0.1, Direction: "sell", TimeInForce: "fill_or_kill"},
+			`private/accept_block_rfq {"block_rfq_id":7,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1}],"price":0.03,"amount":0.1,"direction":"sell","time_in_force":"fill_or_kill"}`,
+		},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).AcceptBlockRFQ(t.Context(), mockAcceptBlockRFQRequest())
@@ -544,7 +566,7 @@ func TestAddBlockRFQQuote(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(lastParams()), &sent), "Unmarshal must not error for the params sent")
 		assert.Equal(t, 0.5, sent.Amount, "AddBlockRFQQuote should send an amount below one")
 	})
-	for name, direction := range map[string]string{"an empty": "", "an undocumented": "long"} {
+	for name, direction := range map[string]string{"an empty": "", "an undocumented": "long", "a capitalised": "Sell"} {
 		t.Run(name+" direction", func(t *testing.T) {
 			t.Parallel()
 			quote := mockAddBlockRFQQuoteRequest()
@@ -565,10 +587,15 @@ func TestAddBlockRFQQuote(t *testing.T) {
 	arg.Label = strings.Repeat("a", maximumBlockRFQLabelLength+1)
 	_, err = e.AddBlockRFQQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errBlockRFQLabelTooLong, "AddBlockRFQQuote must reject a label over 64 characters")
-	arg = mockAddBlockRFQQuoteRequest()
-	arg.ExecutionInstruction = "fill_or_kill"
-	_, err = e.AddBlockRFQQuote(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidBlockRFQExecutionInstruction, "AddBlockRFQQuote must reject an undocumented execution instruction")
+	for _, instruction := range []string{"fill_or_kill", "All_or_none"} {
+		t.Run("execution instruction "+instruction, func(t *testing.T) {
+			t.Parallel()
+			quote := mockAddBlockRFQQuoteRequest()
+			quote.ExecutionInstruction = instruction
+			_, err := e.AddBlockRFQQuote(t.Context(), quote)
+			assert.ErrorIsf(t, err, errInvalidBlockRFQExecutionInstruction, "AddBlockRFQQuote should reject the undocumented execution instruction %q", instruction)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -831,6 +858,13 @@ func TestEditBlockRFQQuote(t *testing.T) {
 	arg.Amount, arg.Price = 0, 12.5
 	_, err = e.EditBlockRFQQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "EditBlockRFQQuote must reject an empty amount")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		negative := mockEditBlockRFQQuoteRequest()
+		negative.Amount = -25
+		_, err := e.EditBlockRFQQuote(t.Context(), negative)
+		assert.ErrorIs(t, err, errInvalidAmount, "EditBlockRFQQuote should reject a negative amount")
+	})
 	arg = mockEditBlockRFQQuoteRequest()
 	arg.Legs[0].InstrumentName = ""
 	_, err = e.EditBlockRFQQuote(t.Context(), arg)
@@ -865,6 +899,11 @@ func TestEditBlockRFQQuote(t *testing.T) {
 			"a quote named by its ID",
 			&EditBlockRFQQuoteRequest{BlockRFQQuoteID: 8, Amount: 100, Legs: []BlockRFQLeg{{InstrumentName: "BTC-FS-27NOV26_PERP", Direction: DirectionBuy, Ratio: 1}}, Price: 12.5},
 			`private/edit_block_rfq_quote {"block_rfq_quote_id":8,"amount":100,"legs":[{"instrument_name":"BTC-FS-27NOV26_PERP","direction":"buy","ratio":1}],"price":12.5}`,
+		},
+		{
+			"an amount below one",
+			&EditBlockRFQQuoteRequest{BlockRFQQuoteID: 8, Amount: 0.1, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: DirectionBuy, Ratio: 1, Price: 0.05}}},
+			`private/edit_block_rfq_quote {"block_rfq_quote_id":8,"amount":0.1,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1,"price":0.05}]}`,
 		},
 		{
 			"a quote named by its Block RFQ and label",
@@ -1010,8 +1049,13 @@ func TestGetBlockRFQs(t *testing.T) {
 	})
 	_, err := e.GetBlockRFQs(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBlockRFQs must reject a nil request")
-	_, err = e.GetBlockRFQs(t.Context(), &GetBlockRFQsRequest{State: "created"})
-	require.ErrorIs(t, err, errInvalidBlockRFQState, "GetBlockRFQs must reject a state Deribit does not filter by")
+	for _, state := range []string{"created", "Open"} {
+		t.Run("state "+state, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetBlockRFQs(t.Context(), &GetBlockRFQsRequest{State: state})
+			assert.ErrorIsf(t, err, errInvalidBlockRFQState, "GetBlockRFQs should reject the state %q, which Deribit does not filter by", state)
+		})
+	}
 	_, err = e.GetBlockRFQs(t.Context(), &GetBlockRFQsRequest{Role: "Maker"})
 	require.ErrorIs(t, err, errInvalidBlockRFQRole, "GetBlockRFQs must reject an undocumented role")
 
@@ -1108,6 +1152,16 @@ func TestValidateBlockRFQLegs(t *testing.T) {
 			legs := []BlockRFQLeg{mockAcceptBlockRFQRequest().Legs[0], tc.leg}
 			assert.ErrorIsf(t, validateBlockRFQLegs(legs), tc.err, "validateBlockRFQLegs should return the expected error for a second leg with %s", tc.name)
 		})
+		t.Run(tc.name+" in the first leg", func(t *testing.T) {
+			t.Parallel()
+			legs := []BlockRFQLeg{tc.leg, mockAcceptBlockRFQRequest().Legs[0]}
+			assert.ErrorIsf(t, validateBlockRFQLegs(legs), tc.err, "validateBlockRFQLegs should return the expected error for a first leg with %s", tc.name)
+		})
+		t.Run(tc.name+" in a leg after a buy without a price and a sell with one", func(t *testing.T) {
+			t.Parallel()
+			legs := []BlockRFQLeg{{InstrumentName: "BTC-8NOV24-70000-C", Direction: DirectionBuy, Ratio: 1}, {InstrumentName: "BTC-8NOV24-72000-C", Direction: DirectionSell, Ratio: 1, Price: 0.01}, tc.leg}
+			assert.ErrorIsf(t, validateBlockRFQLegs(legs), tc.err, "validateBlockRFQLegs should return the expected error for a third leg with %s", tc.name)
+		})
 	}
 }
 
@@ -1122,14 +1176,26 @@ func TestValidateCreateBlockRFQLegs(t *testing.T) {
 	}{
 		{name: "empty instrument", leg: CreateBlockRFQLeg{Amount: 10000, Direction: DirectionBuy}, err: errInstrumentNameRequired},
 		{name: "empty direction", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: 10000}, err: errInvalidDirection},
+		{name: "capitalised direction", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: 10000, Direction: "Sell"}, err: errInvalidDirection},
 		{name: "undocumented direction", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: 10000, Direction: "long"}, err: errInvalidDirection},
 		{name: "zero amount", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy}, err: errInvalidAmount},
 		{name: "negative amount", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: -10000, Direction: DirectionBuy}, err: errInvalidAmount},
+		{name: "amount below one", leg: CreateBlockRFQLeg{InstrumentName: "BTC-27NOV26-90000-C", Amount: 0.1, Direction: DirectionBuy}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			legs := []CreateBlockRFQLeg{mockCreateBlockRFQRequest().Legs[0], tc.leg}
 			assert.ErrorIsf(t, validateCreateBlockRFQLegs(legs), tc.err, "validateCreateBlockRFQLegs should return the expected error for a second leg with %s", tc.name)
+		})
+		t.Run(tc.name+" in the first leg", func(t *testing.T) {
+			t.Parallel()
+			legs := []CreateBlockRFQLeg{tc.leg, mockCreateBlockRFQRequest().Legs[0]}
+			assert.ErrorIsf(t, validateCreateBlockRFQLegs(legs), tc.err, "validateCreateBlockRFQLegs should return the expected error for a first leg with %s", tc.name)
+		})
+		t.Run(tc.name+" in a leg after a buy and a sell", func(t *testing.T) {
+			t.Parallel()
+			legs := []CreateBlockRFQLeg{{InstrumentName: "BTC-15NOV24", Amount: 20000, Direction: DirectionBuy}, {InstrumentName: "BTC-15NOV24", Amount: 20000, Direction: DirectionSell}, tc.leg}
+			assert.ErrorIsf(t, validateCreateBlockRFQLegs(legs), tc.err, "validateCreateBlockRFQLegs should return the expected error for a third leg with %s", tc.name)
 		})
 	}
 }
@@ -1146,7 +1212,11 @@ func TestValidateBlockRFQHedge(t *testing.T) {
 		{name: "empty instrument", hedge: &BlockRFQHedge{Direction: DirectionBuy, Price: 70000, Amount: 10}, err: errInstrumentNameRequired},
 		{name: "empty direction", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Price: 70000, Amount: 10}, err: errInvalidDirection},
 		{name: "undocumented direction", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: "long", Price: 70000, Amount: 10}, err: errInvalidDirection},
+		{name: "capitalised direction", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: "Sell", Price: 70000, Amount: 10}, err: errInvalidDirection},
 		{name: "zero amount", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy, Price: 70000}, err: errInvalidAmount},
+		{name: "zero amount to sell", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionSell, Price: 70000}, err: errInvalidAmount},
+		{name: "negative amount", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy, Price: 70000, Amount: -10}, err: errInvalidAmount},
+		{name: "amount below one", hedge: &BlockRFQHedge{InstrumentName: "ETH_USDC-PERPETUAL", Direction: DirectionBuy, Price: 3000, Amount: 0.1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1171,24 +1241,35 @@ func TestValidateBlockRFQTradeAllocations(t *testing.T) {
 		{name: "neither user nor client", allocation: BlockRFQTradeAllocation{Amount: 10000}, err: errBlockRFQAllocationTargetRequired},
 		{name: "zero amount", allocation: BlockRFQTradeAllocation{UserID: 57874}, err: errInvalidAmount},
 		{name: "negative amount", allocation: BlockRFQTradeAllocation{ClientInfo: &BlockRFQAllocationClient{ClientID: 1, ClientLinkID: 2}, Amount: -1}, err: errInvalidAmount},
+		{name: "amount below one", allocation: BlockRFQTradeAllocation{UserID: 57874, Amount: 0.1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			allocations := []BlockRFQTradeAllocation{valid[0], tc.allocation}
 			assert.ErrorIsf(t, validateBlockRFQTradeAllocations(allocations), tc.err, "validateBlockRFQTradeAllocations should return the expected error for a second allocation with %s", tc.name)
 		})
+		t.Run(tc.name+" in the first allocation", func(t *testing.T) {
+			t.Parallel()
+			allocations := []BlockRFQTradeAllocation{tc.allocation, valid[0]}
+			assert.ErrorIsf(t, validateBlockRFQTradeAllocations(allocations), tc.err, "validateBlockRFQTradeAllocations should return the expected error for a first allocation with %s", tc.name)
+		})
+		t.Run(tc.name+" in an allocation after a user's and a client's", func(t *testing.T) {
+			t.Parallel()
+			allocations := []BlockRFQTradeAllocation{valid[0], valid[1], tc.allocation}
+			assert.ErrorIsf(t, validateBlockRFQTradeAllocations(allocations), tc.err, "validateBlockRFQTradeAllocations should return the expected error for a third allocation with %s", tc.name)
+		})
 	}
 }
 
 func TestValidateBlockRFQLabel(t *testing.T) {
 	t.Parallel()
-	for _, label := range []string{"", mockBlockRFQQuoteLabel, strings.Repeat("a", maximumBlockRFQLabelLength), strings.Repeat("é", maximumBlockRFQLabelLength)} {
+	for _, label := range []string{"", mockBlockRFQQuoteLabel, strings.Repeat("a", 64), strings.Repeat("é", 64)} {
 		t.Run(subtestName(label), func(t *testing.T) {
 			t.Parallel()
 			assert.NoErrorf(t, validateBlockRFQLabel(label), "validateBlockRFQLabel should accept label %q of up to 64 characters", label)
 		})
 	}
-	assert.ErrorIs(t, validateBlockRFQLabel(strings.Repeat("a", maximumBlockRFQLabelLength+1)), errBlockRFQLabelTooLong, "validateBlockRFQLabel should reject a label over 64 characters")
+	assert.ErrorIs(t, validateBlockRFQLabel(strings.Repeat("a", 65)), errBlockRFQLabelTooLong, "validateBlockRFQLabel should reject a label over 64 characters")
 }
 
 func TestValidateBlockRFQQuoteIdentifier(t *testing.T) {

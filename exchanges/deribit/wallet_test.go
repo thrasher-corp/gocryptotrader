@@ -1205,6 +1205,7 @@ func TestListAddressBeneficiaries(t *testing.T) {
 			updatedBefore: later.Add(2 * time.Nanosecond),
 			sent:          `{"created_before":1700000001000,"created_after":1700000001000,"updated_before":1700000002000,"updated_after":1700000002000}`,
 		},
+		{name: "an update range without an end", updatedAfter: earlier, sent: `{"updated_after":1700000001000}`},
 		{name: "a creation range ending a nanosecond before it starts", createdAfter: later.Add(2 * time.Nanosecond), createdBefore: later.Add(time.Nanosecond), err: common.ErrStartAfterEnd},
 		{name: "an update range ending a nanosecond before it starts", updatedAfter: later.Add(2 * time.Nanosecond), updatedBefore: later.Add(time.Nanosecond), err: common.ErrStartAfterEnd},
 	} {
@@ -1315,8 +1316,13 @@ func TestRemoveFromAddressBook(t *testing.T) {
 	t.Parallel()
 	err := e.RemoveFromAddressBook(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "RemoveFromAddressBook must reject a nil request")
-	err = e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: mockLegacyAddress})
-	require.ErrorIs(t, err, errInvalidAddressBookType, "RemoveFromAddressBook must reject an address book type it cannot remove")
+	for _, addressBookType := range []string{AddressBookTypeDepositSource, AddressBookTypeDeposit} {
+		t.Run("type "+addressBookType, func(t *testing.T) {
+			t.Parallel()
+			err := e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: addressBookType, Address: mockLegacyAddress})
+			assert.ErrorIsf(t, err, errInvalidAddressBookType, "RemoveFromAddressBook should reject address book type %s, which it cannot remove", addressBookType)
+		})
+	}
 	err = e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.XRP, Type: AddressBookTypeTransfer, Network: "networks/xrp-mainnet", Tag: "1234"})
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "RemoveFromAddressBook must reject a request without an address or entry ID")
 
@@ -1456,8 +1462,13 @@ func TestSetAddressRequiresSecurityKey(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetAddressRequiresSecurityKey must reject a nil request")
 	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Type: AddressBookTypeWithdrawal, Address: mockLegacyAddress})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SetAddressRequiresSecurityKey must reject an empty currency")
-	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: mockLegacyAddress})
-	require.ErrorIs(t, err, errInvalidAddressBookType, "SetAddressRequiresSecurityKey must reject an address book type it cannot set")
+	for _, addressBookType := range []string{AddressBookTypeDepositSource, AddressBookTypeDeposit} {
+		t.Run("type "+addressBookType, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: addressBookType, Address: mockLegacyAddress})
+			assert.ErrorIsf(t, err, errInvalidAddressBookType, "SetAddressRequiresSecurityKey should reject address book type %s, which it cannot set", addressBookType)
+		})
+	}
 	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Network: "networks/xrp-mainnet", Tag: "1234"})
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "SetAddressRequiresSecurityKey must reject a request without an address or entry ID")
 
@@ -1659,6 +1670,20 @@ func TestSubmitTransferBetweenSubaccounts(t *testing.T) {
 	arg.Amount = 0
 	_, err = e.SubmitTransferBetweenSubaccounts(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "SubmitTransferBetweenSubaccounts must reject a zero amount")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		negative := testSubmitTransferBetweenSubaccountsRequest()
+		negative.Amount = -1
+		_, err := e.SubmitTransferBetweenSubaccounts(t.Context(), negative)
+		assert.ErrorIs(t, err, errInvalidAmount, "SubmitTransferBetweenSubaccounts should reject a negative amount")
+	})
+	t.Run("amount below one", func(t *testing.T) {
+		t.Parallel()
+		ex, lastParams := newTradingParamsCaptureExchange(t, `{"jsonrpc":"2.0","result":{}}`)
+		_, err := ex.SubmitTransferBetweenSubaccounts(t.Context(), &SubmitTransferBetweenSubaccountsRequest{Currency: currency.ETH, Amount: 0.5, Destination: mockDestinationSubaccountID})
+		require.NoError(t, err, "SubmitTransferBetweenSubaccounts must not error for an amount below one")
+		assert.JSONEq(t, `{"currency":"ETH","amount":0.5,"destination":20}`, lastParams(), "SubmitTransferBetweenSubaccounts should send an amount below one")
+	})
 	arg = testSubmitTransferBetweenSubaccountsRequest()
 	arg.Destination = 0
 	_, err = e.SubmitTransferBetweenSubaccounts(t.Context(), arg)
@@ -1761,6 +1786,18 @@ func TestSubmitTransferToUser(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SubmitTransferToUser must reject an empty currency")
 	_, err = e.SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.ETH, Destination: mockUserTransferDestination})
 	require.ErrorIs(t, err, errInvalidAmount, "SubmitTransferToUser must reject a zero amount")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.ETH, Amount: -1, Destination: mockUserTransferDestination})
+		assert.ErrorIs(t, err, errInvalidAmount, "SubmitTransferToUser should reject a negative amount")
+	})
+	t.Run("amount below one", func(t *testing.T) {
+		t.Parallel()
+		ex, lastParams := newTradingParamsCaptureExchange(t, `{"jsonrpc":"2.0","result":{}}`)
+		_, err := ex.SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.ETH, Amount: 0.5, Destination: mockUserTransferDestination})
+		require.NoError(t, err, "SubmitTransferToUser must not error for an amount below one")
+		assert.JSONEq(t, `{"currency":"ETH","amount":0.5,"destination":"`+mockUserTransferDestination+`"}`, lastParams(), "SubmitTransferToUser should send an amount below one")
+	})
 	_, err = e.SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.ETH, Amount: 1})
 	require.ErrorIs(t, err, errTransferDestinationRequired, "SubmitTransferToUser must reject an empty destination")
 
@@ -1925,6 +1962,13 @@ func TestWithdraw(t *testing.T) {
 	arg.Amount = 0
 	_, err = e.Withdraw(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "Withdraw must reject a zero amount")
+	t.Run("a negative amount", func(t *testing.T) {
+		t.Parallel()
+		negative := testLegacyWithdrawRequest()
+		negative.Amount = -0.4
+		_, err := e.Withdraw(t.Context(), negative)
+		assert.ErrorIs(t, err, errInvalidAmount, "Withdraw should reject a negative amount")
+	})
 	arg = testLegacyWithdrawRequest()
 	arg.Address, arg.Network, arg.Tag = "", "networks/bitcoin-mainnet", "1234"
 	_, err = e.Withdraw(t.Context(), arg)
@@ -2060,19 +2104,29 @@ func TestValidateAddressBookEntry(t *testing.T) {
 
 func TestValidateBeneficiaryTypes(t *testing.T) {
 	t.Parallel()
-	for _, entityType := range []string{"", BeneficiaryEntityTypeOrganisation, BeneficiaryEntityTypeIndividual} {
+	for _, entityType := range []string{"", "organization", "individual"} {
 		t.Run(subtestName(entityType), func(t *testing.T) {
 			t.Parallel()
-			for _, walletType := range []string{"", BeneficiaryWalletTypeExchange, BeneficiaryWalletTypeSelfHosted} {
+			for _, walletType := range []string{"", "exchange", "self_hosted"} {
 				t.Run(subtestName(walletType), func(t *testing.T) {
 					t.Parallel()
 					assert.NoErrorf(t, validateBeneficiaryTypes(entityType, walletType), "validateBeneficiaryTypes should accept entity type %q and wallet type %q", entityType, walletType)
 				})
 			}
+			for _, walletType := range []string{"hosted", "Exchange"} {
+				t.Run("undocumented wallet type "+walletType, func(t *testing.T) {
+					t.Parallel()
+					assert.ErrorIsf(t, validateBeneficiaryTypes(entityType, walletType), errInvalidBeneficiaryWalletType, "validateBeneficiaryTypes should reject entity type %q with the undocumented wallet type %q", entityType, walletType)
+				})
+			}
 		})
 	}
-	assert.ErrorIs(t, validateBeneficiaryTypes("organisation", ""), errInvalidBeneficiaryEntityType, "validateBeneficiaryTypes should reject an entity type Deribit does not document")
-	assert.ErrorIs(t, validateBeneficiaryTypes("", "hosted"), errInvalidBeneficiaryWalletType, "validateBeneficiaryTypes should reject a wallet type Deribit does not document")
+	for _, entityType := range []string{"organisation", "Individual"} {
+		t.Run("undocumented entity type "+entityType, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, validateBeneficiaryTypes(entityType, ""), errInvalidBeneficiaryEntityType, "validateBeneficiaryTypes should reject the undocumented entity type %q", entityType)
+		})
+	}
 }
 
 func TestValidateIdempotencyNonce(t *testing.T) {
@@ -2182,7 +2236,12 @@ func TestUpdateInAddressBookResponseUnmarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`"ok"`), &result), "Unmarshal must not error for an acknowledgement after an entry")
 	assert.Nil(t, result.Entry, "UnmarshalJSON should clear a previously decoded entry for an acknowledgement")
 
-	assert.ErrorIs(t, json.Unmarshal([]byte(`"failed"`), &result), errUnexpectedResult, "UnmarshalJSON should reject an acknowledgement other than ok")
+	for _, acknowledgement := range []string{"", "failed", "OK"} {
+		t.Run("acknowledgement "+subtestName(acknowledgement), func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, json.Unmarshal([]byte(`"`+acknowledgement+`"`), new(UpdateInAddressBookResponse)), errUnexpectedResult, "UnmarshalJSON should reject the acknowledgement %q", acknowledgement)
+		})
+	}
 	assert.Error(t, json.Unmarshal([]byte(`[]`), &result), "UnmarshalJSON should reject a result that is neither an acknowledgement nor an entry")
 	t.Run("an acknowledgement cut short", func(t *testing.T) {
 		t.Parallel()

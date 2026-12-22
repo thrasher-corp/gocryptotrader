@@ -52,15 +52,11 @@ func authorisedParams(ctx context.Context, params any) (any, error) {
 	if !ok {
 		return params, nil
 	}
-	merged := make(map[string]json.RawMessage)
+	var merged map[string]json.RawMessage
 	for _, fields := range []any{params, authorisation} {
 		encoded, err := json.Marshal(fields)
 		if err != nil {
 			return nil, err
-		}
-		// Decoding null would discard the fields merged so far
-		if bytes.Equal(encoded, []byte("null")) {
-			continue
 		}
 		if err := json.Unmarshal(encoded, &merged); err != nil {
 			return nil, fmt.Errorf("%w: %w", errSecurityKeyParams, err)

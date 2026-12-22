@@ -74,11 +74,13 @@ sent this way, and the challenge is returned instead.
 + Amounts are in Deribit's units: USD for inverse perpetuals and futures, and the base currency for options, linear
   perpetuals and futures, and spot.
 + `SubmitOrder` places limit, market, stop limit, stop market, take profit limit, take profit market and trailing stop
-  orders. Trigger orders trigger on the last price unless `TriggerPriceType` selects the index or mark price, and a
-  trailing stop needs a `TrackingMode` of `order.Distance` with its distance as the `TrackingValue`. An order placed
-  filled or closed is reported as new, as the response carries no executed amount, so the order manager keeps it
-  active rather than storing it finished with nothing executed. An order whose pair names another asset's instrument,
-  such as an options order for `BTC-PERPETUAL`, is refused, as Deribit would place it on that instrument.
+  orders. `order.TakeProfit` is placed as a take profit limit order, which lookups, edits and updates then report as
+  `order.TakeProfitLimit`, the type to filter orders by. Trigger orders trigger on the last price unless
+  `TriggerPriceType` selects the index or mark price, and a trailing stop needs a `TrackingMode` of `order.Distance`
+  with its distance as the `TrackingValue`. An order placed filled or closed is reported as new, as the response carries
+  no executed amount, so the order manager keeps it active rather than storing it finished with nothing executed. An
+  order whose pair names another asset's instrument, such as an options order for `BTC-PERPETUAL`, is refused, as
+  Deribit would place it on that instrument.
 + An order asking for a quote amount, a nonzero leverage other than one, a margin type other than cash for spot, or
   a take profit or stop loss attached through `RiskManagementModes` is refused, as Deribit sizes orders by amount,
   margins them under the account's margin model and attaches a take profit or stop loss only as a linked order.

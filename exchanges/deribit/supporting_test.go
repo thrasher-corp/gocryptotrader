@@ -68,8 +68,13 @@ func TestGetStatus(t *testing.T) {
 
 func TestTestConnection(t *testing.T) {
 	t.Parallel()
-	_, err := e.TestConnection(t.Context(), "bogus")
-	require.ErrorIs(t, err, errInvalidExpectedResult, "TestConnection must reject an undocumented expected result")
+	for _, expectedResult := range []string{"bogus", "Exception"} {
+		t.Run("expected result "+expectedResult, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.TestConnection(t.Context(), expectedResult)
+			assert.ErrorIsf(t, err, errInvalidExpectedResult, "TestConnection should reject the undocumented expected result %q", expectedResult)
+		})
+	}
 
 	result, err := e.TestConnection(t.Context(), "")
 	require.NoError(t, err, "TestConnection must not error")

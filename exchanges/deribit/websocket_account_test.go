@@ -19,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketHandleOrders(t *testing.T) {
@@ -289,7 +290,7 @@ func TestWebsocketHandleUserChanges(t *testing.T) {
 func newAccountTestExchange(t *testing.T, saved ...*accounts.SubAccount) *Exchange {
 	t.Helper()
 	ex := newTestExchange(t)
-	setTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
 	if len(saved) > 0 {
 		require.NoError(t, ex.Accounts.Save(t.Context(), saved, true), "Save must not error")
 	}
@@ -422,6 +423,15 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 		balance, err = savedBalance(t, ex, asset.Spot, currency.ETH)
 		require.NoError(t, err, "the other currency's balance must still be saved")
 		assert.Equal(t, eth, balance, "wsHandlePortfolio should leave the other currencies' balances as they are")
+	})
+
+	t.Run("older than the balance saved", func(t *testing.T) {
+		t.Parallel()
+		newer := accounts.Balance{Currency: currency.BTC, Total: 5, Free: 5, UpdatedAt: time.Now().Add(time.Hour)}
+		ex := newAccountTestExchange(t, &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: newer}})
+		assert.ErrorContains(t, ex.wsHandlePortfolio(t.Context(), notification(channel, btcPortfolio)), "out of sequence", "wsHandlePortfolio should return a balance the account store refuses")
+		assertNothingRelayed(t, ex)
+		assert.Empty(t, ex.walletNotified, "wsHandlePortfolio should not record a notification whose balance was not saved")
 	})
 
 	t.Run("errors", func(t *testing.T) {

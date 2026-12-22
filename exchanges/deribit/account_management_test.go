@@ -953,8 +953,13 @@ func TestChangeMarginModel(t *testing.T) {
 	t.Parallel()
 	_, err := e.ChangeMarginModel(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ChangeMarginModel must reject a nil request")
-	_, err = e.ChangeMarginModel(t.Context(), &ChangeMarginModelRequest{MarginModel: "cross"})
-	require.ErrorIs(t, err, errInvalidMarginModel, "ChangeMarginModel must reject an undocumented margin model")
+	for _, model := range []string{"", "cross", "Cross_pm"} {
+		t.Run("margin model "+subtestName(model), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.ChangeMarginModel(t.Context(), &ChangeMarginModelRequest{MarginModel: model})
+			assert.ErrorIsf(t, err, errInvalidMarginModel, "ChangeMarginModel should reject the undocumented margin model %q", model)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1115,14 +1120,34 @@ func TestCreateAPIKey(t *testing.T) {
 
 func TestValidateAPIKeyFeatures(t *testing.T) {
 	t.Parallel()
-	for _, features := range [][]string{nil, {EnabledFeatureRestrictedBlockTrades}, {EnabledFeatureRestrictedBlockTrades, EnabledFeatureBlockTradeApproval}} {
+	for _, features := range [][]string{
+		nil,
+		{EnabledFeatureRestrictedBlockTrades},
+		{EnabledFeatureBlockTradeApproval},
+		{EnabledFeatureRestrictedBlockTrades, EnabledFeatureBlockTradeApproval},
+		{EnabledFeatureBlockTradeApproval, EnabledFeatureRestrictedBlockTrades},
+	} {
 		t.Run(subtestName(strings.Join(features, ",")), func(t *testing.T) {
 			t.Parallel()
 			assert.NoErrorf(t, validateAPIKeyFeatures(features), "validateAPIKeyFeatures should accept features %v", features)
 		})
 	}
-	err := validateAPIKeyFeatures([]string{EnabledFeatureBlockTradeApproval, "Block_Trade_Approval"})
-	assert.ErrorIs(t, err, errInvalidAPIKeyFeature, "validateAPIKeyFeatures should reject a feature Deribit does not document")
+	for name, tc := range map[string]struct {
+		features []string
+		named    string
+	}{
+		"undocumented first":                         {features: []string{"Block_Trade_Approval", EnabledFeatureBlockTradeApproval}, named: `"Block_Trade_Approval"`},
+		"undocumented last":                          {features: []string{EnabledFeatureBlockTradeApproval, "Block_Trade_Approval"}, named: `"Block_Trade_Approval"`},
+		"undocumented after restricted block trades": {features: []string{EnabledFeatureRestrictedBlockTrades, "Block_Trade_Approval"}, named: `"Block_Trade_Approval"`},
+		"empty last":                                 {features: []string{EnabledFeatureBlockTradeApproval, ""}, named: `""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := validateAPIKeyFeatures(tc.features)
+			require.ErrorIsf(t, err, errInvalidAPIKeyFeature, "validateAPIKeyFeatures must reject features %q, one of which Deribit does not document", tc.features)
+			assert.ErrorContains(t, err, tc.named, "validateAPIKeyFeatures should name the feature Deribit does not document")
+		})
+	}
 }
 
 func TestCreateSubaccount(t *testing.T) {
@@ -1883,8 +1908,13 @@ func TestGetPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPositions(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetPositions must reject a nil request")
-	_, err = e.GetPositions(t.Context(), &GetPositionsRequest{Kind: KindSpot})
-	require.ErrorIs(t, err, errInvalidKind, "GetPositions must reject spot, which holds balances rather than positions")
+	for _, kind := range []string{KindSpot, KindCombo, KindAny, "Future"} {
+		t.Run("kind "+kind, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetPositions(t.Context(), &GetPositionsRequest{Kind: kind})
+			assert.ErrorIsf(t, err, errInvalidKind, "GetPositions should reject kind %s, which Deribit lists no positions by", kind)
+		})
+	}
 
 	arg := &GetPositionsRequest{Currency: currency.BTC, Kind: KindFuture}
 
@@ -2439,7 +2469,13 @@ func TestSetDisabledTradingProducts(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDisabledTradingProducts must reject a nil request")
 	err = e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{TradingProducts: []string{TradingProductSpots}})
 	require.ErrorIs(t, err, errTradingProductsUserIDRequired, "SetDisabledTradingProducts must reject an empty user ID")
-	for name, products := range map[string][]string{"first": {"spot", TradingProductSpots}, "last": {TradingProductSpots, "spot"}} {
+	for name, products := range map[string][]string{
+		"first":                         {"spot", TradingProductSpots},
+		"last":                          {TradingProductSpots, "spot"},
+		"after each documented product": {TradingProductPerpetual, TradingProductFutures, TradingProductOptions, TradingProductFutureCombos, TradingProductOptionCombos, TradingProductSpots, "spot"},
+		"with a capital":                {TradingProductSpots, "Spots"},
+		"without a name":                {TradingProductSpots, ""},
+	} {
 		t.Run("an undocumented product listed "+name, func(t *testing.T) {
 			t.Parallel()
 			err := e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: mockAccountSubaccountID, TradingProducts: products})
@@ -2576,6 +2612,7 @@ func TestSetMember(t *testing.T) {
 	testSentRequests(t, (*Exchange).SetMember, WebsocketAPI.SetMember, "{}", []sentRequest[SetMemberRequest]{
 		{"every parameter", &SetMemberRequest{ID: 5, Name: "trader", IsActive: new(true), Accounts: []uint64{7, 8}}, `private/set_member {"member_id":5,"name":"trader","is_active":true,"accounts":[7,8]}`},
 		{"a new member", &SetMemberRequest{Name: "trader", Accounts: []uint64{7}}, `private/set_member {"name":"trader","accounts":[7]}`},
+		{"a new member made active", &SetMemberRequest{Name: "trader", IsActive: new(true), Accounts: []uint64{7}}, `private/set_member {"name":"trader","is_active":true,"accounts":[7]}`},
 		{"a member made inactive", &SetMemberRequest{ID: 5, Name: "trader", IsActive: new(false), Accounts: []uint64{7, 8}}, `private/set_member {"member_id":5,"name":"trader","is_active":false,"accounts":[7,8]}`},
 	})
 
@@ -2590,8 +2627,13 @@ func TestSetSelfTradingConfig(t *testing.T) {
 	t.Parallel()
 	err := e.SetSelfTradingConfig(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetSelfTradingConfig must reject a nil request")
-	err = e.SetSelfTradingConfig(t.Context(), &SetSelfTradingConfigRequest{Mode: "reject_maker"})
-	require.ErrorIs(t, err, errInvalidSelfTradingMode, "SetSelfTradingConfig must reject an undocumented mode")
+	for _, mode := range []string{"", "reject_maker", "Reject_taker"} {
+		t.Run("mode "+subtestName(mode), func(t *testing.T) {
+			t.Parallel()
+			err := e.SetSelfTradingConfig(t.Context(), &SetSelfTradingConfigRequest{Mode: mode})
+			assert.ErrorIsf(t, err, errInvalidSelfTradingMode, "SetSelfTradingConfig should reject the undocumented mode %q", mode)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -2714,8 +2756,13 @@ func TestToggleSubaccountLogin(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "ToggleSubaccountLogin must reject a nil request")
 	err = e.ToggleSubaccountLogin(t.Context(), &ToggleSubaccountLoginRequest{State: SubaccountLoginEnable})
 	require.ErrorIs(t, err, errSubaccountIDRequired, "ToggleSubaccountLogin must reject an empty subaccount ID")
-	err = e.ToggleSubaccountLogin(t.Context(), &ToggleSubaccountLoginRequest{SubaccountID: mockAccountSubaccountID, State: "true"})
-	require.ErrorIs(t, err, errInvalidSubaccountLoginState, "ToggleSubaccountLogin must reject an undocumented state")
+	for _, state := range []string{"", "true", "Enable"} {
+		t.Run("state "+subtestName(state), func(t *testing.T) {
+			t.Parallel()
+			err := e.ToggleSubaccountLogin(t.Context(), &ToggleSubaccountLoginRequest{SubaccountID: mockAccountSubaccountID, State: state})
+			assert.ErrorIsf(t, err, errInvalidSubaccountLoginState, "ToggleSubaccountLogin should reject the undocumented state %q", state)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()

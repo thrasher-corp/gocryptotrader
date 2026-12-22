@@ -196,7 +196,7 @@ type jsonRPCReply struct {
 // UnmarshalJSON decodes the envelope and then its result, unless the result is missing or null, which leaves the
 // caller's result as it was
 func (r *jsonRPCReply) UnmarshalJSON(data []byte) error {
-	if err := json.Unmarshal(data, &r.JSONRPCResponse); err != nil || len(r.Result) == 0 || string(r.Result) == "null" {
+	if err := json.Unmarshal(data, &r.JSONRPCResponse); err != nil || len(r.Result) == 0 || string(r.Result) == json.Null {
 		return err
 	}
 	if r.private {
@@ -218,7 +218,7 @@ func (r *jsonRPCReply) missingResult() bool {
 	if len(r.Result) == 0 {
 		return true
 	}
-	if string(r.Result) != "null" {
+	if string(r.Result) != json.Null {
 		return false
 	}
 	v := reflect.ValueOf(r.result)

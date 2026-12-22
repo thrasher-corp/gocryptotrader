@@ -55,8 +55,9 @@ var (
 	errInvalidCancelAllResult                         = errors.New("invalid cancel all result")
 )
 
-// Buy places a buy order and returns it with the trades it made at once; spot orders routed to Coinbase Exchange fill
-// asynchronously, so their trades arrive on the user.trades channel instead
+// Buy places a buy order and returns it with the trades it made at once, or a one_cancels_other request's two orders as
+// OCOOrders; spot orders routed to Coinbase Exchange fill asynchronously, so their trades arrive on the user.trades
+// channel instead
 func (e *Exchange) Buy(ctx context.Context, arg *OrderRequest) (*OrderWithTradesResponse, error) {
 	return e.placeOrder(ctx, "private/buy", arg, false)
 }
@@ -760,8 +761,9 @@ func (e *Exchange) resetMarketMakerProtection(ctx context.Context, arg *MarketMa
 	return e.sendRequestMatchOKResponse(ctx, overWebsocket, "private/reset_mmp", arg)
 }
 
-// Sell places a sell order and returns it with the trades it made at once; spot orders routed to Coinbase Exchange fill
-// asynchronously, so their trades arrive on the user.trades channel instead
+// Sell places a sell order and returns it with the trades it made at once, or a one_cancels_other request's two orders
+// as OCOOrders; spot orders routed to Coinbase Exchange fill asynchronously, so their trades arrive on the user.trades
+// channel instead
 func (e *Exchange) Sell(ctx context.Context, arg *OrderRequest) (*OrderWithTradesResponse, error) {
 	return e.placeOrder(ctx, "private/sell", arg, false)
 }

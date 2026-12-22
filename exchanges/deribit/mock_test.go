@@ -5,6 +5,7 @@
 package deribit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -31,9 +32,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -44,6 +48,39 @@ const (
 var errWebsocketVenueRequest = errors.New("unexpected request to the mock websocket")
 
 var mockTests = true
+
+// methodLimits holds the endpoint limit of each method that is not limited as a non-matching engine request
+var methodLimits = map[string]request.EndpointLimit{
+	"private/add_block_rfq_quote":            matchingEPL,
+	"private/buy":                            matchingEPL,
+	"private/cancel":                         matchingEPL,
+	"private/cancel_all":                     matchingEPL,
+	"private/cancel_all_block_rfq_quotes":    matchingEPL,
+	"private/cancel_all_by_currency":         matchingEPL,
+	"private/cancel_all_by_currency_pair":    matchingEPL,
+	"private/cancel_all_by_instrument":       matchingEPL,
+	"private/cancel_all_by_kind_or_type":     matchingEPL,
+	"private/cancel_block_rfq_quote":         matchingEPL,
+	"private/cancel_by_label":                matchingEPL,
+	"private/cancel_quotes":                  matchingEPL,
+	"private/close_position":                 matchingEPL,
+	"private/edit":                           matchingEPL,
+	"private/edit_block_rfq_quote":           matchingEPL,
+	"private/edit_by_label":                  matchingEPL,
+	"private/execute_block_trade":            matchingEPL,
+	"private/get_transaction_log":            transactionLogEPL,
+	"private/mass_quote":                     massQuoteEPL,
+	"private/move_positions":                 movePositionsEPL,
+	"private/sell":                           matchingEPL,
+	"private/simulate_portfolio":             simulatePortfolioEPL,
+	"private/subscribe":                      subscribeEPL,
+	"private/verify_block_trade":             matchingEPL,
+	"public/get_instruments":                 getInstrumentsEPL,
+	"public/get_order_book":                  tickerOrderBookEPL,
+	"public/get_order_book_by_instrument_id": tickerOrderBookEPL,
+	"public/subscribe":                       subscribeEPL,
+	"public/ticker":                          tickerOrderBookEPL,
+}
 
 func TestMain(m *testing.M) {
 	e = new(Exchange)
@@ -57,19 +94,14 @@ func TestMain(m *testing.M) {
 // recordings and whose private method responses follow Deribit's documented examples, as no account has been recorded;
 // any edits change the configuration the exchange is set up from
 func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
-	exchCfg, err := testExchangeConfigCopy()
-	if err != nil {
+	if err := testexch.SetupWithConfig(ex, func(exchCfg *config.Exchange) {
+		for _, edit := range edits {
+			edit(exchCfg)
+		}
+	}); err != nil {
 		return err
 	}
-	for _, edit := range edits {
-		edit(exchCfg)
-	}
-	if err := setupTestExchangeFromConfig(ex, exchCfg); err != nil {
-		return err
-	}
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
 	return testexch.MockHTTPInstance(ex)
 }
 
@@ -358,6 +390,7 @@ func connectWebsocketTestExchange(t *testing.T, authenticated bool, subs subscri
 	ex := new(Exchange)
 	require.NoError(t, setupMockExchange(ex, edits...), "setupMockExchange must not error")
 	ex.Name = t.Name()
+	venue.checkLimits(t, ex)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs(url), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subs
 	if subs == nil {
@@ -417,6 +450,68 @@ type venueAnswering struct {
 	delay  time.Duration
 	hold   <-chan struct{}
 	notice []byte
+}
+
+// restReporter records the Deribit method of each REST request that gets a response, as a requester's reporter
+type restReporter struct {
+	mu      sync.Mutex
+	methods []string
+}
+
+// Latency records the method at the end of a request's path
+func (r *restReporter) Latency(_, _, path string, _ time.Duration) {
+	_, method, _ := strings.Cut(path, apiPath)
+	method, _, _ = strings.Cut(method, "?")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.methods = append(r.methods, method)
+}
+
+// checkLimits gives ex endpoint limits that count the requests they admit, and checks when the test ends that each limit
+// admitted at least its own methods' requests, over REST and to the mock, unless the test has given ex other limits to
+// check. A limit can admit more, such as a request cancelled before it is sent
+func (v *websocketVenue) checkLimits(t *testing.T, ex *Exchange) {
+	t.Helper()
+	const capacity = 1000
+	limiters := make(map[request.EndpointLimit]*rate.Limiter, len(rateLimits))
+	limits := make(request.RateLimitDefinitions, len(rateLimits))
+	for key := range rateLimits {
+		epl, ok := key.(request.EndpointLimit)
+		require.Truef(t, ok, "rateLimits must key its limits by endpoint limit, not %T", key)
+		limiters[epl] = rate.NewLimiter(rate.Every(time.Hour), capacity)
+		limits[epl] = request.GetRateLimiterWithWeight(limiters[epl], 1)
+	}
+	overREST := new(restReporter)
+	request.WithLimiter(limits)(ex.Requester)
+	request.WithReporter(overREST)(ex.Requester)
+	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+	requester := ex.Requester
+	t.Cleanup(func() {
+		if ex.Requester != requester {
+			return
+		}
+		sent := make(map[request.EndpointLimit]int)
+		overREST.mu.Lock()
+		for _, method := range overREST.methods {
+			sent[cmp.Or(methodLimits[method], nonMatchingEPL)]++
+		}
+		overREST.mu.Unlock()
+		v.mu.Lock()
+		for i := range v.requests {
+			sent[cmp.Or(methodLimits[v.requests[i].Method], nonMatchingEPL)]++
+		}
+		v.mu.Unlock()
+		admitted := make(map[request.EndpointLimit]int, len(limiters))
+		for epl, limiter := range limiters {
+			admitted[epl] = capacity - int(limiter.Tokens())
+		}
+		// A request under the ticker and order book limit is charged to the non-matching engine limit too. Left in, that
+		// charge would hide another method's request sent under the ticker and order book limit by mistake
+		admitted[nonMatchingEPL] -= admitted[tickerOrderBookEPL]
+		for epl, n := range sent {
+			assert.GreaterOrEqualf(t, admitted[epl], n, "endpoint limit %d should have admitted each request of its methods", epl)
+		}
+	})
 }
 
 // push has the mock send a message on a connection, numbered as receivedOn numbers them, as Deribit sends a
@@ -760,7 +855,7 @@ func recordedResponse(method string, params json.RawMessage) (json.RawMessage, e
 // decodeParams decodes params for comparison, treating absent params as empty
 func decodeParams(params json.RawMessage) (map[string]any, error) {
 	decoded := map[string]any{}
-	if len(params) == 0 || string(params) == "null" {
+	if len(params) == 0 || string(params) == json.Null {
 		return decoded, nil
 	}
 	return decoded, json.Unmarshal(params, &decoded)

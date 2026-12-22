@@ -210,7 +210,15 @@ func TestValidateComboTrades(t *testing.T) {
 		{name: "a trade without an amount", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Direction: DirectionBuy}}, err: errInvalidAmount},
 		{name: "a trade with a negative amount", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: -10, Direction: DirectionSell}}, err: errInvalidAmount},
 		{name: "a trade without a direction", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10}}, err: errInvalidDirection},
+		{name: "a trade with a capitalised direction", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10, Direction: "Sell"}}, err: errInvalidDirection},
+		{name: "a second trade without an instrument", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionBuy}, {Amount: 10, Direction: DirectionSell}}, err: errInstrumentNameRequired},
+		{name: "a second trade without an amount", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Direction: DirectionSell}}, err: errInvalidAmount},
+		{name: "a first trade without an instrument", trades: []ComboTrade{{Amount: 10, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionSell}}, err: errInstrumentNameRequired},
+		{name: "a first trade without an amount", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionSell}}, err: errInvalidAmount},
+		{name: "a first trade without a direction", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionSell}}, err: errInvalidDirection},
 		{name: "an invalid second trade", trades: []ComboTrade{{InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: "long"}}, err: errInvalidDirection},
+		{name: "a trade without an instrument after a buy and a sell", trades: []ComboTrade{{InstrumentName: mockMarketDataOption, Amount: 1, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionSell}, {Amount: 10, Direction: DirectionBuy}}, err: errInstrumentNameRequired},
+		{name: "a trade of an amount below one", trades: []ComboTrade{{InstrumentName: mockMarketDataOption, Amount: 0.1, Direction: DirectionBuy}}},
 		{name: "valid trades", trades: []ComboTrade{{InstrumentName: mockMarketDataOption, Amount: 1, Direction: DirectionBuy}, {InstrumentName: marketDataPerpetual, Amount: 10, Direction: DirectionSell}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -277,8 +285,13 @@ func TestGetComboIDs(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetComboIDs must reject a nil request")
 	_, err = e.GetComboIDs(t.Context(), &ComboIDsRequest{State: ComboStateActive})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetComboIDs must reject an empty currency")
-	_, err = e.GetComboIDs(t.Context(), &ComboIDsRequest{Currency: currency.BTC, State: "closed"})
-	require.ErrorIs(t, err, errInvalidComboState, "GetComboIDs must reject a state public clients cannot select")
+	for _, state := range []string{"closed", "Active"} {
+		t.Run("state "+state, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetComboIDs(t.Context(), &ComboIDsRequest{Currency: currency.BTC, State: state})
+			assert.ErrorIsf(t, err, errInvalidComboState, "GetComboIDs should reject the state %q, which public clients cannot select", state)
+		})
+	}
 
 	arg := &ComboIDsRequest{Currency: currency.BTC, State: ComboStateActive}
 	result, err := e.GetComboIDs(t.Context(), arg)

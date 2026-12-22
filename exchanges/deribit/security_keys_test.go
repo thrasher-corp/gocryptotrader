@@ -2,6 +2,7 @@ package deribit
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,6 +50,14 @@ func TestWithSecurityKeyAuthorisation(t *testing.T) {
 	assert.Equal(t, exp, ctx.Value(securityKeyAuthorisationKey{}), "WithSecurityKeyAuthorisation should hold the authorisation in the context")
 }
 
+var errUnencodableParams = errors.New("params cannot be encoded")
+
+// unencodableParams are params whose encoding fails
+type unencodableParams struct{}
+
+// MarshalJSON returns errUnencodableParams
+func (unencodableParams) MarshalJSON() ([]byte, error) { return nil, errUnencodableParams }
+
 func TestAuthorisedParams(t *testing.T) {
 	t.Parallel()
 	params := &InstrumentNameRequest{InstrumentName: "BTC-PERPETUAL"}
@@ -78,10 +87,29 @@ func TestAuthorisedParams(t *testing.T) {
 		})
 	}
 
+	t.Run("an ID a float cannot hold", func(t *testing.T) {
+		t.Parallel()
+		got, err := authorisedParams(ctx, map[string]uint64{"id": 9007199254740993})
+		require.NoError(t, err, "authorisedParams must not error")
+		encoded, err := json.Marshal(got)
+		require.NoError(t, err, "Marshal must not error")
+		var decoded struct {
+			ID uint64 `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(encoded, &decoded), "Unmarshal must not error")
+		assert.Equal(t, uint64(9007199254740993), decoded.ID, "authorisedParams should keep every digit of an ID")
+	})
+
+	t.Run("params that fail to marshal", func(t *testing.T) {
+		t.Parallel()
+		_, err := authorisedParams(ctx, unencodableParams{})
+		assert.ErrorIs(t, err, errUnencodableParams, "authorisedParams should return the error params give when marshalled")
+	})
+
 	_, err = authorisedParams(ctx, []string{"BTC"})
 	assert.ErrorIs(t, err, errSecurityKeyParams, "authorisedParams should reject params that are not an object")
 	_, err = authorisedParams(ctx, make(chan int))
-	assert.Error(t, err, "authorisedParams should error for params that cannot be marshalled")
+	assert.ErrorContains(t, err, "unsupported type: chan int", "authorisedParams should say why params cannot be marshalled")
 }
 
 func TestPrivateResultUnmarshalJSON(t *testing.T) {

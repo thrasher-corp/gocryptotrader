@@ -76,8 +76,13 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "wsHandleOrderbook must reject a change before any snapshot")
 	assert.Equal(t, 1, strings.Count(err.Error(), orderbook.ErrDepthNotFound.Error()), "wsHandleOrderbook should report a missing book once, though it cannot be invalidated either")
 
-	err = other.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"type":"bogus","instrument_name":"BTC-PERPETUAL","bids":[],"asks":[]}`))
-	assert.ErrorIs(t, err, errMalformedNotification, "wsHandleOrderbook should reject an unknown notification type")
+	for _, bookType := range []string{"", "bogus", "Snapshot"} {
+		t.Run("notification type "+subtestName(bookType), func(t *testing.T) {
+			t.Parallel()
+			err := newTestExchange(t).wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"type":"`+bookType+`","instrument_name":"BTC-PERPETUAL","bids":[],"asks":[]}`))
+			assert.ErrorIsf(t, err, errMalformedNotification, "wsHandleOrderbook should reject the unknown notification type %q", bookType)
+		})
+	}
 	err = other.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"type":"snapshot","instrument_name":"BTC","bids":[],"asks":[]}`))
 	assert.ErrorIs(t, err, errUnsupportedInstrumentFormat, "wsHandleOrderbook should reject an instrument it cannot resolve")
 	err = other.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"type":"snapshot","instrument_name":"BTC-PERPETUAL","bids":[["new",1]],"asks":[]}`))
@@ -189,6 +194,36 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 		assert.Equal(t, orderbook.Levels{{Price: 78318.01, Amount: 0.00006101}, {Price: 78316.67, Amount: 0.00000771}, {Price: 75534.72, Amount: 0.00000001}, {Price: 0.01, Amount: 11282.6}}, book.Bids, "wsHandleOrderbook should keep a snapshot's bids with small amounts or prices")
 		assert.Equal(t, orderbook.Levels{{Price: 78318.02, Amount: 0.00638699}, {Price: 78469.95, Amount: 0.00000001}}, book.Asks, "wsHandleOrderbook should keep a snapshot's asks with small amounts")
 	})
+
+	for name, tc := range map[string]struct {
+		interval      kline.Interval
+		authenticated bool
+	}{
+		"100ms": {interval: kline.HundredMilliseconds},
+		"agg2":  {interval: kline.ThousandMilliseconds},
+		"raw":   {interval: kline.Raw, authenticated: true},
+	} {
+		t.Run("a change for a book at "+name+" a refused resubscription left invalid", func(t *testing.T) {
+			t.Parallel()
+			ex, venue := connectWebsocketTestExchange(t, true, subscription.List{{Enabled: true, Authenticated: tc.authenticated, Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{perp}, Interval: tc.interval}})
+			bookChannel, subscribe, unsubscribe := "book.BTC-PERPETUAL."+name, "public/subscribe", "public/unsubscribe"
+			if tc.authenticated {
+				subscribe, unsubscribe = "private/subscribe", "private/unsubscribe"
+			}
+			conn, sub := subscriptionConnection(t, ex), heldSubscription(ex, bookChannel)
+			require.NotNil(t, sub, "the manager must hold the book's subscription")
+			require.NoError(t, ex.wsHandleOrderbook(t.Context(), conn, bookChannel, notification(bookChannel, `{"timestamp":1792107433616,"type":"snapshot","change_id":178645851489,"instrument_name":"BTC-PERPETUAL","bids":[["new",82141.0,66900.0]],"asks":[["new",82141.5,59940.0]]}`)), "wsHandleOrderbook must not error for a snapshot")
+			venue.refuse(unsubscribe, 1)
+			require.ErrorIs(t, ex.wsHandleOrderbook(t.Context(), conn, bookChannel, notification(bookChannel, `{"timestamp":1792107433716,"type":"change","prev_change_id":178645851490,"change_id":178645851491,"instrument_name":"BTC-PERPETUAL","bids":[["change",82141.0,10.0]],"asks":[]}`)), errOrderbookOutOfSequence, "wsHandleOrderbook must reject a change following one it missed")
+			require.Eventually(t, func() bool {
+				return len(venue.received(unsubscribe)) == 1 && sub.State() == subscription.SubscribedState
+			}, 5*time.Second, 10*time.Millisecond, "a book Deribit did not unsubscribe must be left subscribed")
+			require.ErrorIs(t, ex.wsHandleOrderbook(t.Context(), conn, bookChannel, notification(bookChannel, `{"timestamp":1792107433816,"type":"change","prev_change_id":178645851491,"change_id":178645851492,"instrument_name":"BTC-PERPETUAL","bids":[["change",82141.0,20.0]],"asks":[]}`)), orderbook.ErrOrderbookInvalid, "wsHandleOrderbook must reject a change for an invalid book")
+			assert.Eventually(t, func() bool {
+				return len(venue.received(unsubscribe)) == 2 && len(venue.received(subscribe)) == 2 && sub.State() == subscription.SubscribedState
+			}, 5*time.Second, 10*time.Millisecond, "the next change should resubscribe a book left invalid")
+		})
+	}
 }
 
 func TestOrderbookChangeLevels(t *testing.T) {
@@ -201,6 +236,12 @@ func TestOrderbookChangeLevels(t *testing.T) {
 	})
 	assert.Equal(t, orderbook.Levels{{Price: -1, Amount: 4}, {Price: 100, Amount: 1}, {Price: 101, Amount: 2}, {Price: 102}}, levels, "orderbookChangeLevels should zero a deleted level's amount, which removes it")
 	assert.Empty(t, orderbookChangeLevels(nil), "orderbookChangeLevels should return no levels for no changes")
+
+	t.Run("a deleted level before another", func(t *testing.T) {
+		t.Parallel()
+		levels := orderbookChangeLevels([]WebsocketOrderbookChange{{Action: bookDelete, Price: -2, Amount: 5}, {Action: "new", Price: -1, Amount: 4}})
+		assert.Equal(t, orderbook.Levels{{Price: -2}, {Price: -1, Amount: 4}}, levels, "orderbookChangeLevels should zero the deleted level's amount alone")
+	})
 }
 
 func TestResubscribeChannel(t *testing.T) {
@@ -1123,6 +1164,15 @@ func TestWebsocketHandleQuote(t *testing.T) {
 		assert.Equal(t, exp, stored, "wsHandleQuote should keep the stored ticker's other fields")
 	})
 
+	t.Run("an option's quote, whose prices and amounts have fractions", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		const channel = "quote.BTC-25DEC26-45000-C"
+		require.NoError(t, ex.wsHandleQuote(t.Context(), notification(channel, `{"timestamp":1792107433899,"instrument_name":"BTC-25DEC26-45000-C","best_ask_price":0.0415,"best_bid_price":0.041,"best_ask_amount":0.3,"best_bid_amount":12.5}`)), "wsHandleQuote must not error")
+		exp := &ticker.Price{ExchangeName: ex.Name, Pair: currency.NewPairWithDelimiter("BTC", "25DEC26-45000-C", currency.DashDelimiter), AssetType: asset.Options, Bid: 0.041, BidSize: 12.5, Ask: 0.0415, AskSize: 0.3, LastUpdated: time.UnixMilli(1792107433899)}
+		assert.Equal(t, exp, relayed(t, ex), "wsHandleQuote should keep the quote's fractions")
+	})
+
 	for name, tc := range map[string]struct {
 		quote string
 		exp   ticker.Price
@@ -1293,6 +1343,8 @@ func TestWebsocketHandleIncrementalTicker(t *testing.T) {
 			ex := newTestExchange(t)
 			assert.ErrorIsf(t, send(t, ex, tc.instrument, tc.data), tc.err, "wsHandleData should reject %s", tc.name)
 			assertNothingRelayed(t, ex)
+			require.Truef(t, ex.incrementalTickersMtx.TryLock(), "wsHandleData must not keep the tickers locked after %s", tc.name)
+			ex.incrementalTickersMtx.Unlock()
 		})
 	}
 }
@@ -1483,6 +1535,11 @@ func TestWebsocketIncrementalTickerTickerPrice(t *testing.T) {
 		OpenInterest: 863084480,
 	}
 	assert.Equal(t, exp, state.tickerPrice("Deribit", pair, asset.Futures), "tickerPrice should map the merged state, leaving the ask the state lacks at zero")
+	t.Run("an open interest with a fraction", func(t *testing.T) {
+		t.Parallel()
+		state := &WebsocketIncrementalTicker{OpenInterest: new(696.4)}
+		assert.Equal(t, 696.4, state.tickerPrice("Deribit", pair, asset.Options).OpenInterest, "tickerPrice should keep the open interest's fraction")
+	})
 }
 
 // Not parallel: its saving cases enable the process-wide trade database
@@ -1617,10 +1674,21 @@ func TestWebsocketHandleCandle(t *testing.T) {
 		item.Candles = []kline.Candle{{Time: time.UnixMilli(1797901860000), Open: 44814, High: 44824, Low: 44809.5, Close: 44818, Volume: 7.91610229, QuoteVolume: 354790}}
 		assert.Equal(t, item, relayed(t, between), "wsHandleCandle should relay each of the candle's prices in its place")
 	})
+	t.Run("a linear perpetual's candle, whose prices and cost have fractions", func(t *testing.T) {
+		t.Parallel()
+		linear := newTestExchange(t)
+		const channel = "chart.trades.XRP_USDC-PERPETUAL.1"
+		require.NoError(t, linear.wsHandleCandle(t.Context(), channel, notification(channel, `{"close":2.3145,"high":2.3151,"low":2.3137,"open":2.3139,"tick":1797901860000,"cost":4629.5,"volume":2000.5}`)), "wsHandleCandle must not error")
+		item := exp
+		item.Exchange, item.Pair = linear.Name, currency.NewPairWithDelimiter("XRP", "USDC-PERPETUAL", currency.UnderscoreDelimiter)
+		item.Candles = []kline.Candle{{Time: time.UnixMilli(1797901860000), Open: 2.3139, High: 2.3151, Low: 2.3137, Close: 2.3145, Volume: 2000.5, QuoteVolume: 4629.5}}
+		assert.Equal(t, item, relayed(t, linear), "wsHandleCandle should keep the candle's fractions")
+	})
 
 	// The refused channels run serially on ex, so a refusal that leaves something behind for the next fails
 	for channel, expErr := range map[string]error{
 		"chart.trades":                      errMalformedNotification,
+		"chart.trades.BTC-PERPETUAL":        errMalformedNotification,
 		"chart.trades.BTC-PERPETUAL.2":      kline.ErrUnsupportedInterval,
 		"chart.trades.BTC-PERPETUAL.weekly": kline.ErrInvalidInterval,
 		"chart.trades.BTC.1":                errUnsupportedInstrumentFormat,

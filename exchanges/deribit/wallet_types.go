@@ -216,7 +216,7 @@ type WithdrawalID string
 
 // UnmarshalJSON decodes a numeric or string withdrawal ID
 func (w *WithdrawalID) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if len(data) > 0 && data[0] == '"' {

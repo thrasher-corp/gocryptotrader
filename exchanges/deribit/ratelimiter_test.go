@@ -14,6 +14,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"golang.org/x/time/rate"
 )
@@ -24,9 +26,9 @@ import (
 func newLimitedServerExchange(t *testing.T, handler http.Handler, tokens map[request.EndpointLimit]int) (*Exchange, context.Context) {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
-	setTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
 	server := httptest.NewTestServer(t, handler)
 	limits := make(request.RateLimitDefinitions, len(rateLimits))
 	for key := range rateLimits {

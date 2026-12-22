@@ -382,8 +382,13 @@ func TestGetBookSummaryByCurrency(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBookSummaryByCurrency must reject a nil request")
 	_, err = e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Kind: KindOption})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetBookSummaryByCurrency must reject an empty currency")
-	_, err = e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Currency: currency.BTC, Kind: KindCombo})
-	require.ErrorIs(t, err, errInvalidKind, "GetBookSummaryByCurrency must reject a kind it does not accept")
+	for _, kind := range []string{KindCombo, KindAny} {
+		t.Run("kind "+kind, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Currency: currency.BTC, Kind: kind})
+			assert.ErrorIsf(t, err, errInvalidKind, "GetBookSummaryByCurrency should reject kind %s, which it does not accept", kind)
+		})
+	}
 
 	result, err := e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Currency: currency.BTC, Kind: KindOption})
 	require.NoError(t, err, "GetBookSummaryByCurrency must not error")
@@ -625,8 +630,13 @@ func TestGetExpirations(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetExpirations(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetExpirations must reject a nil request")
-	_, err = e.GetExpirations(t.Context(), &ExpirationsRequest{Kind: KindSpot})
-	require.ErrorIs(t, err, errInvalidKind, "GetExpirations must reject a kind it does not accept")
+	for _, kind := range []string{KindSpot, KindFutureCombo, KindOptionCombo, KindCombo} {
+		t.Run("kind "+kind, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetExpirations(t.Context(), &ExpirationsRequest{Kind: kind})
+			assert.ErrorIsf(t, err, errInvalidKind, "GetExpirations should reject kind %s, which it does not accept", kind)
+		})
+	}
 
 	result, err := e.GetExpirations(t.Context(), &ExpirationsRequest{Currency: currency.ANY, Kind: KindFuture})
 	require.NoError(t, err, "GetExpirations must not error for every currency")
@@ -732,8 +742,13 @@ func TestGetFundingChartData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingChartData must reject a nil request")
 	_, err = e.GetFundingChartData(t.Context(), &FundingChartDataRequest{Length: FundingChartLength8Hour})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetFundingChartData must reject an empty instrument name")
-	_, err = e.GetFundingChartData(t.Context(), &FundingChartDataRequest{InstrumentName: marketDataPerpetual, Length: "2h"})
-	require.ErrorIs(t, err, errInvalidFundingChartLength, "GetFundingChartData must reject a length Deribit does not chart")
+	for _, length := range []string{"", "2h", "8H"} {
+		t.Run("length "+subtestName(length), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetFundingChartData(t.Context(), &FundingChartDataRequest{InstrumentName: marketDataPerpetual, Length: length})
+			assert.ErrorIsf(t, err, errInvalidFundingChartLength, "GetFundingChartData should reject the length %q, which Deribit does not chart", length)
+		})
+	}
 
 	arg := &FundingChartDataRequest{InstrumentName: marketDataPerpetual, Length: FundingChartLength8Hour}
 	result, err := e.GetFundingChartData(t.Context(), arg)
@@ -933,8 +948,13 @@ func TestGetIndexChartData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetIndexChartData must reject a nil request")
 	_, err = e.GetIndexChartData(t.Context(), &IndexChartDataRequest{Range: IndexChartRangeOneHour})
 	require.ErrorIs(t, err, errIndexNameRequired, "GetIndexChartData must reject an empty index name")
-	_, err = e.GetIndexChartData(t.Context(), &IndexChartDataRequest{IndexName: marketDataIndexName, Range: "2h"})
-	require.ErrorIs(t, err, errInvalidIndexChartRange, "GetIndexChartData must reject a range Deribit does not chart")
+	for _, chartRange := range []string{"", "2h", "1H"} {
+		t.Run("range "+subtestName(chartRange), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetIndexChartData(t.Context(), &IndexChartDataRequest{IndexName: marketDataIndexName, Range: chartRange})
+			assert.ErrorIsf(t, err, errInvalidIndexChartRange, "GetIndexChartData should reject the range %q, which Deribit does not chart", chartRange)
+		})
+	}
 
 	arg := &IndexChartDataRequest{IndexName: marketDataIndexName, Range: IndexChartRangeOneHour}
 	result, err := e.GetIndexChartData(t.Context(), arg)
@@ -2370,8 +2390,13 @@ func TestOrderBookLevelUnmarshalJSON(t *testing.T) {
 
 func TestGetSupportedIndexNames(t *testing.T) {
 	t.Parallel()
-	_, err := e.GetSupportedIndexNames(t.Context(), "future")
-	require.ErrorIs(t, err, errInvalidIndexType, "GetSupportedIndexNames must reject a type Deribit does not document")
+	for _, indexType := range []string{"future", "Spot"} {
+		t.Run("type "+indexType, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetSupportedIndexNames(t.Context(), indexType)
+			assert.ErrorIsf(t, err, errInvalidIndexType, "GetSupportedIndexNames should reject the undocumented type %q", indexType)
+		})
+	}
 
 	result, err := e.GetSupportedIndexNames(t.Context(), IndexTypeSpot)
 	require.NoError(t, err, "GetSupportedIndexNames must not error")
@@ -2497,6 +2522,13 @@ func TestGetTradingViewChartData(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTradingViewChartData should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetTradingViewChartData(t.Context(), testTradingViewChartDataRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTradingViewChartData should return the request failure")
+
+	t.Run("a non-matching engine request", func(t *testing.T) {
+		t.Parallel()
+		ex, noDelay := newRateLimitedServerExchange(t, `{"jsonrpc":"2.0","result":{}}`)
+		_, err := ex.GetTradingViewChartData(noDelay, testTradingViewChartDataRequest())
+		assert.NoError(t, err, "GetTradingViewChartData should wait on the non-matching engine limit alone")
+	})
 }
 
 func TestTradingViewResolution(t *testing.T) {

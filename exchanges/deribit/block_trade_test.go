@@ -910,16 +910,28 @@ func TestValidateBlockTradeLegs(t *testing.T) {
 		{name: "empty instrument", leg: BlockTradeLeg{Direction: DirectionBuy, Price: 0.0707, Amount: 1.2}, err: errInstrumentNameRequired},
 		{name: "empty direction", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Price: 0.0707, Amount: 1.2}, err: errInvalidDirection},
 		{name: "capitalised direction", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: "Buy", Price: 0.0707, Amount: 1.2}, err: errInvalidDirection},
+		{name: "undocumented direction", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: "long", Price: 0.0707, Amount: 1.2}, err: errInvalidDirection},
 		{name: "zero amount", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionBuy, Price: 0.0707}, err: errInvalidAmount},
 		{name: "negative amount", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionSell, Price: 0.0707, Amount: -1.2}, err: errInvalidAmount},
 		{name: "combo at a price below zero", leg: BlockTradeLeg{InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionBuy, Price: -2.5, Amount: 1000}},
 		{name: "negative amount at a price below zero", leg: BlockTradeLeg{InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionBuy, Price: -2.5, Amount: -1000}, err: errInvalidAmount},
 		{name: "negative amount above minus one", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionSell, Price: 0.0707, Amount: -0.1}, err: errInvalidAmount},
+		{name: "amount below one", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionSell, Price: 0.0707, Amount: 0.1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			legs := []BlockTradeLeg{mockBlockTradeLegs()[0], tc.leg}
 			assert.ErrorIsf(t, validateBlockTradeLegs(legs), tc.err, "validateBlockTradeLegs should return the expected error for a second leg with %s", tc.name)
+		})
+		t.Run(tc.name+" in the first leg", func(t *testing.T) {
+			t.Parallel()
+			legs := []BlockTradeLeg{tc.leg, mockBlockTradeLegs()[0]}
+			assert.ErrorIsf(t, validateBlockTradeLegs(legs), tc.err, "validateBlockTradeLegs should return the expected error for a first leg with %s", tc.name)
+		})
+		t.Run(tc.name+" in a leg after a buy, a sell below zero and a sell at zero", func(t *testing.T) {
+			t.Parallel()
+			legs := []BlockTradeLeg{mockBlockTradeLegs()[0], {InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionSell, Price: -2.5, Amount: 1000}, {InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionSell, Amount: 1000}, tc.leg}
+			assert.ErrorIsf(t, validateBlockTradeLegs(legs), tc.err, "validateBlockTradeLegs should return the expected error for a fourth leg with %s", tc.name)
 		})
 	}
 }

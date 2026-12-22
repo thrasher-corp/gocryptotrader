@@ -37,6 +37,20 @@ func TestWebsocketAPIBuy(t *testing.T) {
 		assert.Equal(t, testPlacedOrderResponse(), result, "WebsocketAPI.Buy should decode every field")
 	})
 
+	t.Run("one order cancelling the other", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the pair of orders in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/buy", `{"result":`+mockOneCancelsOtherResult+`}`)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().Buy(t.Context(), mockOneCancelsOtherRequest())
+		require.NoError(t, err, "WebsocketAPI.Buy must not error")
+		assert.Equal(t, testOneCancelsOtherResponse(), result, "WebsocketAPI.Buy should return both of the orders placed and their trades")
+		assert.Equal(t, []string{"private/buy " + mockOneCancelsOtherParams}, venue.sentSince(before), "WebsocketAPI.Buy should send the pair once")
+	})
+
 	_, err := newTestExchange(t).WebsocketAPI().Buy(t.Context(), mockBuyRequest())
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.Buy should error without an authenticated connection")
 }
@@ -1320,6 +1334,20 @@ func TestWebsocketAPISell(t *testing.T) {
 		result, err := ex.WebsocketAPI().Sell(t.Context(), mockSellRequest())
 		require.NoError(t, err, "WebsocketAPI.Sell must not error")
 		assert.Equal(t, testPlacedOrderResponse(), result, "WebsocketAPI.Sell should decode every field")
+	})
+
+	t.Run("one order cancelling the other", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the pair of orders in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/sell", `{"result":`+mockOneCancelsOtherResult+`}`)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().Sell(t.Context(), mockOneCancelsOtherRequest())
+		require.NoError(t, err, "WebsocketAPI.Sell must not error")
+		assert.Equal(t, testOneCancelsOtherResponse(), result, "WebsocketAPI.Sell should return both of the orders placed and their trades")
+		assert.Equal(t, []string{"private/sell " + mockOneCancelsOtherParams}, venue.sentSince(before), "WebsocketAPI.Sell should send the pair once")
 	})
 
 	_, err := newTestExchange(t).WebsocketAPI().Sell(t.Context(), mockSellRequest())

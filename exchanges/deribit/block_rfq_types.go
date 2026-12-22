@@ -134,7 +134,7 @@ type CancelAllBlockRFQQuotesResponse struct {
 
 // UnmarshalJSON decodes the count of cancelled quotes, or a detailed request's list of reports
 func (c *CancelAllBlockRFQQuotesResponse) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(data, []byte("null")) {
+	if string(data) == json.Null {
 		return nil
 	}
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
