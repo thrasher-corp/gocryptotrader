@@ -161,6 +161,9 @@ type TransferResponse struct {
 	UpdatedTimestamp types.Time `json:"updated_timestamp"`
 	// Nonce is the idempotency nonce the transfer was requested with
 	Nonce string `json:"nonce"`
+	Note  string `json:"note"`
+	// SourceAccountID is the source account's ID, sent for a submitted subaccount transfer
+	SourceAccountID uint64 `json:"source"`
 }
 
 // CancelWithdrawalRequest cancels a withdrawal that has not been processed
@@ -208,6 +211,10 @@ type WithdrawalResponse struct {
 	// ClearanceState is the compliance clearance state, left out until a clearance decision is recorded
 	ClearanceState string `json:"clearance_state"`
 	Note           string `json:"note"`
+	// CompletedWithdrawals is how many withdrawals to the address have completed
+	CompletedWithdrawals uint64 `json:"completed"`
+	// ExecutionTimestamp is set only for a confirmed withdrawal
+	ExecutionTimestamp types.Time `json:"execution_timestamp"`
 }
 
 // WithdrawalID identifies a withdrawal; a legacy wallet type withdrawal's numeric ID decodes as its decimal text, and a

@@ -1039,6 +1039,10 @@ func testTransfers() *TransfersResponse {
 
 func TestGetTransfers(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]TransferResponse{
+		`"note":"note"`:  {Note: "note"},
+		`"source":57874`: {SourceAccountID: 57874},
+	})
 	_, err := e.GetTransfers(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTransfers must reject a nil request")
 
@@ -1090,6 +1094,8 @@ func testWithdrawals() *WithdrawalsResponse {
 func TestGetWithdrawals(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]WithdrawalResponse{
+		`"completed":3`:                       {CompletedWithdrawals: 3},
+		`"execution_timestamp":1792107442822`: {ExecutionTimestamp: types.Time(time.UnixMilli(1792107442822))},
 		`"clearance_state":"in_progress"`:     {ClearanceState: "in_progress"},
 		`"confirmed_timestamp":1792107442821`: {ConfirmedTimestamp: types.Time(time.UnixMilli(1792107442821))},
 		`"destination_ctn_id":"destination"`:  {DestinationCoinbaseTransferNetworkID: "destination"},

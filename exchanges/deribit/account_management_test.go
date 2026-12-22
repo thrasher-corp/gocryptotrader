@@ -1961,6 +1961,7 @@ func TestGetSubaccounts(t *testing.T) {
 	testReplyFields(t, map[string]SubaccountResponse{
 		`"disabled_trading_products":["spots","futures"]`:  {DisabledTradingProducts: []string{"spots", "futures"}},
 		`"not_confirmed_email":"new@example.com"`:          {NotConfirmedEmail: "new@example.com"},
+		`"portfolio":{"btc":{"locked_balance":0.75}}`:      {Portfolio: map[string]SubaccountPortfolio{"btc": {LockedBalance: 0.75}}},
 		`"proof_id":"proof"`:                               {ProofID: "proof"},
 		`"proof_id_signature":"signature"`:                 {ProofIDSignature: "signature"},
 		`"receive_notifications":true`:                     {ReceiveNotifications: true},
@@ -1971,6 +1972,7 @@ func TestGetSubaccounts(t *testing.T) {
 	})
 	testReplyFields(t, map[string]SubaccountPortfolio{
 		`"additional_reserve":0.25`: {AdditionalReserve: 0.25},
+		`"locked_balance":0.75`:     {LockedBalance: 0.75},
 		`"spot_reserve":0.5`:        {SpotReserve: 0.5},
 	})
 	testReplyFields(t, map[string]TradingProductDetail{
@@ -2296,13 +2298,17 @@ func TestListCustodyAccounts(t *testing.T) {
 func TestPMESimulate(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]PMECurrencyParameters{
-		`"correlation_set":true`:   {CorrelationSet: true},
-		`"haircut":0.05`:           {Haircut: 0.05},
-		`"max_offsetable_pnl":100`: {MaximumOffsetableProfitLoss: 100},
-		`"pnl_offset":0.9`:         {ProfitLossOffset: 0.9},
+		`"delta_shock_pooling_factor":0.75`: {DeltaShockPoolingFactor: 0.75},
+		`"correlation_set":true`:            {CorrelationSet: true},
+		`"haircut":0.05`:                    {Haircut: 0.05},
+		`"max_offsetable_pnl":100`:          {MaximumOffsetableProfitLoss: 100},
+		`"pnl_offset":0.9`:                  {ProfitLossOffset: 0.9},
 	})
 	testReplyFields(t, map[string]PMEInitialMarginDetails{
 		`"spot_margin":1.5`: {SpotMargin: 1.5},
+	})
+	testReplyFields(t, map[string]PMESimulateResponse{
+		`"pre_aggregated_risk_vectors":{"btc_btc":{"standard":[-0.5]}}`: {PreAggregatedRiskVectors: json.RawMessage(`{"btc_btc":{"standard":[-0.5]}}`)},
 	})
 	testReplyFields(t, map[string]PMERiskMatrixMarginDetails{
 		`"correlation_contingency":2.5`: {CorrelationContingency: 2.5},

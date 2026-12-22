@@ -1102,7 +1102,30 @@ func assertMovement(tb testing.TB, expected, movement *Movement) {
 	assert.Equal(tb, expected.FullBookSideConsumed, movement.FullBookSideConsumed, "FullBookSideConsumed should be correct")
 }
 
-func TestGetBaseAmountFromNominalSlippage(t *testing.T) {
+func TestLevelAmountAtTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		level                 Level
+		target, amount, value float64
+		exp                   float64
+	}{
+		{name: "part of a bid", level: Level{Price: 0.5, Amount: 3}, target: 1, amount: 2, value: 3, exp: 2},
+		{name: "part of an ask", level: Level{Price: 3, Amount: 3}, target: 2, amount: 4, value: 6, exp: 2},
+		{name: "part of a bid at a negative price", level: Level{Price: -1, Amount: 3}, target: 1, amount: 2, value: 4, exp: 1},
+		{name: "no more of a bid than it holds", level: Level{Price: 0.5, Amount: 1.5}, target: 1, amount: 2, value: 3, exp: 1.5},
+		{name: "no more of an ask than it holds", level: Level{Price: 3, Amount: 1.5}, target: 2, amount: 4, value: 6, exp: 1.5},
+		{name: "none of a bid once the average is past the target", level: Level{Price: 0.5, Amount: 3}, target: 1, amount: 2, value: 1.5},
+		{name: "none of an ask once the average is past the target", level: Level{Price: 3, Amount: 3}, target: 2, amount: 4, value: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.InDelta(t, tc.exp, tc.level.amountAtTarget(tc.target, tc.amount, tc.value), accuracy10dp, "amountAtTarget should return what brings the average cost to the target")
+		})
+	}
+}
+
+func TestHitBidsByNominalSlippage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		Name            string
@@ -1189,6 +1212,196 @@ func TestGetBaseAmountFromNominalSlippage(t *testing.T) {
 				EndPrice:         10000,
 			},
 		},
+		{
+			Name:            "best bid further away than the slippage",
+			BidLiquidity:    Levels{{Price: 9900, Amount: 2}, {Price: 9800, Amount: 3}},
+			NominalSlippage: 0.5,
+			ReferencePrice:  10000,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best bid a price step past the slippage limit",
+			BidLiquidity:    Levels{{Price: 1484999999, Amount: 2}},
+			NominalSlippage: 1,
+			ReferencePrice:  1500000000,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best bid just past the slippage limit of a small reference price",
+			BidLiquidity:    Levels{{Price: 0.0000009899999999, Amount: 2}},
+			NominalSlippage: 1,
+			ReferencePrice:  0.000001,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:           "best bid below the reference price without slippage",
+			BidLiquidity:   Levels{{Price: 9900, Amount: 2}},
+			ReferencePrice: 10000,
+			ExpectedError:  errNoLiquidity,
+		},
+		{
+			Name:            "best bid of zero further away than the slippage",
+			BidLiquidity:    Levels{{Price: 0, Amount: 2}, {Price: -1, Amount: 3}},
+			NominalSlippage: 1,
+			ReferencePrice:  0.5,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best bid of zero within the slippage",
+			BidLiquidity:    Levels{{Price: 0, Amount: 2}, {Price: -1, Amount: 3}},
+			NominalSlippage: 100,
+			ReferencePrice:  0.5,
+			ExpectedShift: &Movement{
+				Sold:              2,
+				NominalPercentage: 100,
+				StartPrice:        0.5,
+			},
+		},
+		{
+			Name:            "bid past the slippage limit taken whole while the average stays within it",
+			BidLiquidity:    Levels{{Price: 1, Amount: 9}, {Price: 0.5, Amount: 1}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 10,
+				Purchased:            9.5,
+				AverageOrderCost:     0.95,
+				NominalPercentage:    5,
+				StartPrice:           1,
+				EndPrice:             0.5,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "part of a bid past the slippage limit, behind less than one unit",
+			BidLiquidity:    Levels{{Price: 1, Amount: 0.5}, {Price: 0.5, Amount: 0.5}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              0.625,
+				Purchased:         0.5625,
+				AverageOrderCost:  0.9,
+				NominalPercentage: 10,
+				StartPrice:        1,
+				EndPrice:          0.5,
+			},
+		},
+		{
+			Name:            "part of a zero bid past the slippage limit",
+			BidLiquidity:    Levels{{Price: 2, Amount: 1}, {Price: 0, Amount: 5}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              20.0 / 9,
+				Purchased:         2,
+				AverageOrderCost:  0.9,
+				NominalPercentage: 10,
+				StartPrice:        1,
+			},
+		},
+		{
+			Name:            "best bid at the slippage limit, which rounding puts past it",
+			BidLiquidity:    Levels{{Price: 0.7, Amount: 5}, {Price: 0.6, Amount: 5}},
+			NominalSlippage: 30,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              5,
+				Purchased:         3.5,
+				AverageOrderCost:  0.7,
+				NominalPercentage: 30,
+				StartPrice:        1,
+				EndPrice:          0.6,
+			},
+		},
+		{
+			Name:            "best bid at a slippage limit that rounds to more than its price",
+			BidLiquidity:    Levels{{Price: 0.82, Amount: 5}},
+			NominalSlippage: 18,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 5,
+				Purchased:            4.1,
+				AverageOrderCost:     0.82,
+				NominalPercentage:    18,
+				StartPrice:           1,
+				EndPrice:             0.82,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "best bid within the slippage limit, which rounding puts past it",
+			BidLiquidity:    Levels{{Price: 0.7000000000000001, Amount: 25}},
+			NominalSlippage: 30,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 25,
+				Purchased:            17.5,
+				AverageOrderCost:     0.7,
+				NominalPercentage:    30,
+				StartPrice:           1,
+				EndPrice:             0.7,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "best bid no further past the slippage limit than rounding is allowed",
+			BidLiquidity:    Levels{{Price: 0.9899999999995, Amount: 5}},
+			NominalSlippage: 1,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 5,
+				Purchased:            4.95,
+				AverageOrderCost:     0.99,
+				NominalPercentage:    1,
+				StartPrice:           1,
+				EndPrice:             0.99,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "best bid at a slippage limit of almost the whole price",
+			BidLiquidity:    Levels{{Price: 0.00001, Amount: 5}},
+			NominalSlippage: 99.999,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 5,
+				Purchased:            0.00005,
+				AverageOrderCost:     0.00001,
+				NominalPercentage:    99.999,
+				StartPrice:           1,
+				EndPrice:             0.00001,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "bid at the slippage limit behind a sliver, which rounding puts past it",
+			BidLiquidity:    Levels{{Price: 1, Amount: 1e-13}, {Price: 0.7, Amount: 1e4}},
+			NominalSlippage: 30,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 1e4,
+				Purchased:            7e3,
+				AverageOrderCost:     0.7,
+				NominalPercentage:    30,
+				StartPrice:           1,
+				EndPrice:             0.7,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "all of a bid past the slippage limit, and no more than it holds",
+			BidLiquidity:    Levels{{Price: 125, Amount: 1e6}, {Price: 115, Amount: 7e6}, {Price: 110, Amount: 1e6}},
+			NominalSlippage: 7,
+			ReferencePrice:  125,
+			ExpectedShift: &Movement{
+				Sold:              8e6,
+				Purchased:         9.3e8,
+				AverageOrderCost:  116.25,
+				NominalPercentage: 7,
+				StartPrice:        125,
+				EndPrice:          115,
+			},
+		},
 	}
 
 	for _, tt := range cases {
@@ -1202,6 +1415,7 @@ func TestGetBaseAmountFromNominalSlippage(t *testing.T) {
 			if tt.ExpectedError != nil {
 				assert.ErrorIs(t, err, tt.ExpectedError, "Should error correctly")
 			} else {
+				require.NoError(t, err, "hitBidsByNominalSlippage must not error")
 				assertMovement(t, tt.ExpectedShift, base)
 			}
 		})
@@ -1414,7 +1628,7 @@ func TestGetMovementByQuoteAmount(t *testing.T) {
 	}
 }
 
-func TestGetQuoteAmountFromNominalSlippage(t *testing.T) {
+func TestLiftAsksByNominalSlippage(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		Name            string
@@ -1510,6 +1724,170 @@ func TestGetQuoteAmountFromNominalSlippage(t *testing.T) {
 				EndPrice:         10000,
 			},
 		},
+		{
+			Name:            "best ask further away than the slippage",
+			AskLiquidity:    Levels{{Price: 10100, Amount: 2}, {Price: 10200, Amount: 3}},
+			NominalSlippage: 0.5,
+			ReferencePrice:  10000,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best ask a price step past the slippage limit",
+			AskLiquidity:    Levels{{Price: 1515000001, Amount: 2}},
+			NominalSlippage: 1,
+			ReferencePrice:  1500000000,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best ask just past the slippage limit of a small reference price",
+			AskLiquidity:    Levels{{Price: 0.0000010100000001, Amount: 2}},
+			NominalSlippage: 1,
+			ReferencePrice:  0.000001,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:            "best ask just past a slippage limit far above the reference price",
+			AskLiquidity:    Levels{{Price: 101.0000000001, Amount: 2}},
+			NominalSlippage: 10000,
+			ReferencePrice:  1,
+			ExpectedError:   errNoLiquidity,
+		},
+		{
+			Name:           "best ask above the reference price without slippage",
+			AskLiquidity:   Levels{{Price: 10100, Amount: 2}},
+			ReferencePrice: 10000,
+			ExpectedError:  errNoLiquidity,
+		},
+		{
+			Name:            "best ask of zero below the reference price",
+			AskLiquidity:    Levels{{Price: 0, Amount: 2}, {Price: 1, Amount: 2}},
+			NominalSlippage: 1,
+			ReferencePrice:  0.5,
+			ExpectedShift: &Movement{
+				Sold:                 2,
+				Purchased:            4,
+				AverageOrderCost:     0.5,
+				StartPrice:           0.5,
+				EndPrice:             1,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "part of an ask past the slippage limit, behind less than one unit",
+			AskLiquidity:    Levels{{Price: 1, Amount: 0.5}, {Price: 1.5, Amount: 0.5}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              0.6875,
+				Purchased:         0.625,
+				AverageOrderCost:  1.1,
+				NominalPercentage: 10,
+				StartPrice:        1,
+				EndPrice:          1.5,
+			},
+		},
+		{
+			Name:            "part of an ask past the slippage limit, behind one at zero",
+			AskLiquidity:    Levels{{Price: 0, Amount: 1}, {Price: 2, Amount: 5}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              22.0 / 9,
+				Purchased:         20.0 / 9,
+				AverageOrderCost:  1.1,
+				NominalPercentage: 10,
+				StartPrice:        1,
+				EndPrice:          2,
+			},
+		},
+		{
+			Name:            "best ask at the slippage limit, which rounding puts past it",
+			AskLiquidity:    Levels{{Price: 1.1, Amount: 5}, {Price: 1.2, Amount: 5}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:              5.5,
+				Purchased:         5,
+				AverageOrderCost:  1.1,
+				NominalPercentage: 10,
+				StartPrice:        1,
+				EndPrice:          1.2,
+			},
+		},
+		{
+			Name:            "best ask at a slippage limit that rounds to less than its price",
+			AskLiquidity:    Levels{{Price: 1.36, Amount: 5}},
+			NominalSlippage: 36,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 6.8,
+				Purchased:            5,
+				AverageOrderCost:     1.36,
+				NominalPercentage:    36,
+				StartPrice:           1,
+				EndPrice:             1.36,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "best ask within the slippage limit, which rounding puts past it",
+			AskLiquidity:    Levels{{Price: 1.3399999999999999, Amount: 25}},
+			NominalSlippage: 34,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 33.5,
+				Purchased:            25,
+				AverageOrderCost:     1.34,
+				NominalPercentage:    34,
+				StartPrice:           1,
+				EndPrice:             1.34,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "best ask no further past the slippage limit than rounding is allowed",
+			AskLiquidity:    Levels{{Price: 1.0100000000005, Amount: 5}},
+			NominalSlippage: 1,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 5.05,
+				Purchased:            5,
+				AverageOrderCost:     1.01,
+				NominalPercentage:    1,
+				StartPrice:           1,
+				EndPrice:             1.01,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "ask at the slippage limit behind a sliver at zero, which rounding puts past it",
+			AskLiquidity:    Levels{{Price: 0, Amount: 1e-13}, {Price: 1.1, Amount: 1e4}},
+			NominalSlippage: 10,
+			ReferencePrice:  1,
+			ExpectedShift: &Movement{
+				Sold:                 1.1e4,
+				Purchased:            1e4,
+				AverageOrderCost:     1.1,
+				NominalPercentage:    10,
+				StartPrice:           1,
+				EndPrice:             1.1,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
+			Name:            "all of an ask past the slippage limit, and no more than it holds",
+			AskLiquidity:    Levels{{Price: 475, Amount: 1e6}, {Price: 513, Amount: 7e6}, {Price: 520, Amount: 1e6}},
+			NominalSlippage: 7,
+			ReferencePrice:  475,
+			ExpectedShift: &Movement{
+				Sold:              4.066e9,
+				Purchased:         8e6,
+				AverageOrderCost:  508.25,
+				NominalPercentage: 7,
+				StartPrice:        475,
+				EndPrice:          513,
+			},
+		},
 	}
 
 	for _, tt := range cases {
@@ -1523,6 +1901,7 @@ func TestGetQuoteAmountFromNominalSlippage(t *testing.T) {
 			if tt.ExpectedError != nil {
 				assert.ErrorIs(t, err, tt.ExpectedError, "Should error correctly")
 			} else {
+				require.NoError(t, err, "liftAsksByNominalSlippage must not error")
 				assertMovement(t, tt.ExpectedShift, quote)
 			}
 		})

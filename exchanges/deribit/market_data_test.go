@@ -375,8 +375,14 @@ func testOptionBookSummaries() []BookSummaryResponse {
 func TestGetBookSummaryByCurrency(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]BookSummaryResponse{
-		`"current_funding":0.0001`: {CurrentFunding: 0.0001},
-		`"interest_rate":0.05`:     {InterestRate: 0.05},
+		`"volume_delayed":0.25`:           {VolumeDelayed: 0.25},
+		`"volume_delayed_notional":20.5`:  {VolumeDelayedNotional: 20.5},
+		`"volume_delayed_usd":21.75`:      {VolumeDelayedUSD: 21.75},
+		`"volume_realtime":0.75`:          {VolumeRealtime: 0.75},
+		`"volume_realtime_notional":60.5`: {VolumeRealtimeNotional: 60.5},
+		`"volume_realtime_usd":62.25`:     {VolumeRealtimeUSD: 62.25},
+		`"current_funding":0.0001`:        {CurrentFunding: 0.0001},
+		`"interest_rate":0.05`:            {InterestRate: 0.05},
 	})
 	_, err := e.GetBookSummaryByCurrency(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBookSummaryByCurrency must reject a nil request")
@@ -2006,10 +2012,11 @@ func testLastPerpetualTrades() *LastTradesResponse {
 func TestGetLastTradesByInstrument(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]PublicTrade{
-		`"block_rfq_id":22`:          {BlockRFQID: 22},
-		`"block_trade_id":"BLOCK-1"`: {BlockTradeID: "BLOCK-1"},
-		`"block_trade_leg_count":2`:  {BlockTradeLegCount: 2},
-		`"liquidation":"M"`:          {Liquidation: "M"},
+		`"block_delayed":1797840000000`: {BlockDelayedUntil: types.Time(time.UnixMilli(1797840000000))},
+		`"block_rfq_id":22`:             {BlockRFQID: 22},
+		`"block_trade_id":"BLOCK-1"`:    {BlockTradeID: "BLOCK-1"},
+		`"block_trade_leg_count":2`:     {BlockTradeLegCount: 2},
+		`"liquidation":"M"`:             {Liquidation: "M"},
 	})
 	_, err := e.GetLastTradesByInstrument(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLastTradesByInstrument must reject a nil request")
@@ -2780,6 +2787,14 @@ func testInstrumentTickers() map[string]*TickerResponse {
 
 func TestGetTicker(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]TickerStats{
+		`"volume_delayed":0.25`:           {VolumeDelayed: 0.25},
+		`"volume_delayed_notional":20.5`:  {VolumeDelayedNotional: 20.5},
+		`"volume_delayed_usd":21.75`:      {VolumeDelayedUSD: 21.75},
+		`"volume_realtime":0.75`:          {VolumeRealtime: 0.75},
+		`"volume_realtime_notional":60.5`: {VolumeRealtimeNotional: 60.5},
+		`"volume_realtime_usd":62.25`:     {VolumeRealtimeUSD: 62.25},
+	})
 	testReplyFields(t, map[string]TickerResponse{
 		`"anchor_max_price":30300`:  {AnchorMaxPrice: 30300},
 		`"anchor_min_price":29700`:  {AnchorMinPrice: 29700},

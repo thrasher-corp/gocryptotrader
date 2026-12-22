@@ -45,6 +45,9 @@ var (
 	errTradePagingStalled     = errors.New("trades sharing one timestamp fill a whole page")
 	errDepositAddressNetwork  = errors.New("deposit address is on another network")
 	errQuoteAmountUnsupported = errors.New("quote amount not supported, as Deribit sizes orders by amount")
+	errSlippageUnsupported    = errors.New("slippage tolerance not supported")
+	errEndTimeUnsupported     = errors.New("end time not supported")
+	errTriggerUnsupported     = errors.New("trigger price not supported for a limit or market order")
 	errAssetMismatch          = errors.New("instrument does not belong to the order's asset")
 )
 
@@ -218,6 +221,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		ExchangeConfig:                         exch,
 		Features:                               &e.Features.Supports.WebsocketCapabilities,
 		UseMultiConnectionManagement:           true,
+		FillsFeed:                              e.Features.Enabled.FillsFeed,
 		MaxWebsocketSubscriptionsPerConnection: maximumChannelsPerConnection,
 	})
 	if err != nil {
@@ -545,12 +549,12 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	return orderbook.Get(e.Name, p, a)
 }
 
-// orderBookLevels converts book levels, which Deribit sends best first, leaving out a combo's levels at a zero price,
-// which its spread can be quoted at but a book cannot hold, and the levels without an amount some spot books hold
+// orderBookLevels converts book levels, which Deribit sends best first, leaving out the levels without an amount some
+// spot books hold
 func orderBookLevels(levels []OrderBookLevel) orderbook.Levels {
 	converted := make(orderbook.Levels, 0, len(levels))
 	for i := range levels {
-		if levels[i].Price != 0 && levels[i].Amount > 0 {
+		if levels[i].Amount > 0 {
 			converted = append(converted, orderbook.Level{Price: levels[i].Price, Amount: levels[i].Amount})
 		}
 	}
@@ -1002,7 +1006,9 @@ func placementStatus(s order.Status) order.Status {
 // submitOrderRequest returns the order request placing an order, but its instrument. Deribit sizes an order by
 // amount, margins it under the account's margin model and attaches a take profit or stop loss only as a linked
 // order, so an order asking for a quote amount, a nonzero leverage other than one, a margin type other than cash for
-// spot, or a take profit or stop loss attached through RiskManagementModes is refused rather than placed without it
+// spot, or a take profit or stop loss attached through RiskManagementModes is refused rather than placed without it. A
+// slippage tolerance or an end time, which Deribit's orders have no setting for, is refused too, as is a trigger price on
+// a limit or market order
 func submitOrderRequest(s *order.Submit) (*OrderRequest, error) {
 	if s.QuoteAmount != 0 {
 		return nil, fmt.Errorf("%w: %v", errQuoteAmountUnsupported, s.QuoteAmount)
@@ -1011,11 +1017,20 @@ func submitOrderRequest(s *order.Submit) (*OrderRequest, error) {
 	if s.Leverage != 0 && s.Leverage != 1 {
 		return nil, fmt.Errorf("%w: %v", order.ErrSubmitLeverageNotSupported, s.Leverage)
 	}
-	if s.MarginType != margin.Unset && (s.MarginType != margin.NoMargin || s.AssetType != asset.Spot) {
-		return nil, fmt.Errorf("%w: %s for a %s order", margin.ErrMarginTypeUnsupported, s.MarginType, s.AssetType)
+	if err := validateMarginType(s.AssetType, s.MarginType); err != nil {
+		return nil, err
 	}
 	if s.RiskManagementModes != (order.RiskManagementModes{}) {
 		return nil, fmt.Errorf("%w: a take profit or stop loss placed with an order", common.ErrNotYetImplemented)
+	}
+	if s.SlippageTolerance != 0 {
+		return nil, fmt.Errorf("%w: %v", errSlippageUnsupported, s.SlippageTolerance)
+	}
+	if !s.EndTime.IsZero() {
+		return nil, fmt.Errorf("%w: %s", errEndTimeUnsupported, s.EndTime)
+	}
+	if s.TriggerPrice != 0 && (s.Type == order.Limit || s.Type == order.Market) {
+		return nil, fmt.Errorf("%w: %v", errTriggerUnsupported, s.TriggerPrice)
 	}
 	orderType, err := orderTypeParam(s.Type)
 	if err != nil {
@@ -1053,6 +1068,15 @@ func submitOrderRequest(s *order.Submit) (*OrderRequest, error) {
 		req.TriggerOffset = s.TrackingValue
 	}
 	return req, nil
+}
+
+// validateMarginType refuses a margin type an asset's orders cannot have: Deribit margins them under the account's margin
+// model, so only cash can be named, and only for spot
+func validateMarginType(a asset.Item, m margin.Type) error {
+	if m != margin.Unset && (m != margin.NoMargin || a != asset.Spot) {
+		return fmt.Errorf("%w: %s for a %s order", margin.ErrMarginTypeUnsupported, m, a)
+	}
+	return nil
 }
 
 // orderTypeParam returns the order type an order is placed as; a take profit naming neither a limit nor a market order is
@@ -1140,15 +1164,21 @@ func tradeHistory(exchangeName string, t *UserTradeResponse) (order.TradeHistory
 // ModifyOrder edits an open order, identified by its ID or by its label in the pair; an amount left unset keeps the
 // order's amount, as Deribit requires an amount or a contract count with every edit, and a time in force without post
 // only keeps the order's post-only setting. A take profit or stop loss attached through RiskManagementModes is
-// refused, as Deribit attaches neither with an edit. An edit that leaves the order filled or closed reports no status,
-// as the response carries no executed amount, so the order manager keeps the order active rather than storing it
-// finished with nothing executed
+// refused, as Deribit attaches neither with an edit, and so are a slippage tolerance and an index or mark price trigger,
+// which no edit takes. An edit that leaves the order filled or closed reports no status, as the response carries no
+// executed amount, so the order manager keeps the order active rather than storing it finished with nothing executed
 func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.ModifyResponse, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	if m.RiskManagementModes != (order.RiskManagementModes{}) {
 		return nil, fmt.Errorf("%w: a take profit or stop loss edited with an order", common.ErrFunctionNotSupported)
+	}
+	if m.SlippageTolerance != 0 {
+		return nil, fmt.Errorf("%w: %v", errSlippageUnsupported, m.SlippageTolerance)
+	}
+	if m.TriggerPriceType != order.LastPrice {
+		return nil, fmt.Errorf("%w: a trigger price type edited with an order, %s", common.ErrFunctionNotSupported, m.TriggerPriceType)
 	}
 	overWebsocket := e.websocketForWrapper(true)
 	var postOnly *bool
@@ -1256,7 +1286,8 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 }
 
 // CancelAllOrders cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty. Deribit
-// cancels them on both sides together, so a cancellation of one side's orders is refused
+// cancels them whatever their side or time in force, so a cancellation of one side's or one time in force's orders is
+// refused, as is one of a margin type the asset's orders cannot have
 func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.CancelAllResponse, error) {
 	var resp order.CancelAllResponse
 	if err := c.Validate(); err != nil {
@@ -1264,6 +1295,12 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 	}
 	if c.Side != order.UnknownSide && c.Side != order.AnySide {
 		return resp, fmt.Errorf("%w: cancelling the orders of one side, %s", common.ErrFunctionNotSupported, c.Side)
+	}
+	if c.TimeInForce != order.UnknownTIF {
+		return resp, fmt.Errorf("%w: cancelling the orders of one time in force, %s", common.ErrFunctionNotSupported, c.TimeInForce)
+	}
+	if err := validateMarginType(c.AssetType, c.MarginType); err != nil {
+		return resp, err
 	}
 	orderType, err := cancelOrderTypeParam(c.Type)
 	if err != nil {
@@ -1752,10 +1789,14 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 // GetFuturesPositionSummary returns the account's position in a future. Sizes are in the base currency, the notional
 // size its value at the mark price, and the contract size the number of contracts. The unrealised profit and loss is
 // Deribit's total profit and loss, which it reckons from the position's average price and so leaves the realised
-// profit out
+// profit out. The figures rest on Deribit's current position and mark price, so a request to calculate them offline is
+// refused
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
+	}
+	if r.CalculateOffline {
+		return nil, common.ErrCannotCalculateOffline
 	}
 	if r.Asset != asset.Futures {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, r.Asset)
@@ -1830,36 +1871,30 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, keys ...key.PairAsset) (
 	return resp, nil
 }
 
-// GetCurrencyTradeURL returns the URL to the exchange's trade page for the given asset and currency pair
+// GetCurrencyTradeURL returns the URL to the exchange's trade page for the given asset and currency pair. An option's
+// page is that of its underlying and expiry, and an option combo's that of its underlying, such as BTC, or XRP_USDC when
+// linear
 func (e *Exchange) GetCurrencyTradeURL(_ context.Context, a asset.Item, cp currency.Pair) (string, error) {
-	if cp.IsEmpty() {
-		return "", currency.ErrCurrencyPairEmpty
+	instrument, err := e.pairInstrument(cp, a)
+	if err != nil {
+		return "", err
 	}
+	underlying, contract, _ := strings.Cut(instrument, currency.DashDelimiter)
 	switch a {
 	case asset.Futures:
-		isPerp, err := e.IsPerpetualFutureCurrency(a, cp)
-		if err != nil {
-			return "", err
-		}
-		if isPerp {
-			return tradeBaseURL + tradeFutures + cp.Base.Upper().String() + currency.UnderscoreDelimiter + cp.Quote.Upper().String(), nil
-		}
-		return tradeBaseURL + tradeFutures + cp.Upper().String(), nil
+		return tradeBaseURL + tradeFutures + instrument, nil
 	case asset.Spot:
-		cp.Delimiter = currency.UnderscoreDelimiter
-		return tradeBaseURL + tradeSpot + cp.Upper().String(), nil
+		return tradeBaseURL + tradeSpot + instrument, nil
 	case asset.Options:
-		baseString := cp.Base.Upper().String()
-		quoteString := cp.Quote.Upper().String()
-		if _, optionType, found := strings.CutLast(quoteString, currency.DashDelimiter); found && (optionType == "C" || optionType == "P") {
-			expiry, _, _ := strings.Cut(quoteString, currency.DashDelimiter)
-			return tradeBaseURL + tradeOptions + baseString + "/" + baseString + currency.DashDelimiter + expiry, nil
+		if _, optionType, found := strings.CutLast(contract, currency.DashDelimiter); found && (optionType == "C" || optionType == "P") {
+			expiry, _, _ := strings.Cut(contract, currency.DashDelimiter)
+			return tradeBaseURL + tradeOptions + underlying + "/" + underlying + currency.DashDelimiter + expiry, nil
 		}
-		return tradeBaseURL + tradeOptions + baseString, nil
+		return tradeBaseURL + tradeOptions + underlying, nil
 	case asset.FutureCombo:
-		return tradeBaseURL + tradeFuturesCombo + cp.Upper().String(), nil
+		return tradeBaseURL + tradeFuturesCombo + instrument, nil
 	case asset.OptionCombo:
-		return tradeBaseURL + tradeOptionsCombo + cp.Base.Upper().String(), nil
+		return tradeBaseURL + tradeOptionsCombo + underlying, nil
 	default:
 		return "", fmt.Errorf("%w %q", asset.ErrNotSupported, a)
 	}

@@ -1251,6 +1251,23 @@ func TestWebsocketAPIMassQuote(t *testing.T) {
 		assert.Equal(t, exp, result, "WebsocketAPI.MassQuote should return a quote's amount as Deribit gives it")
 	})
 
+	t.Run("an error with its code and message beside it", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the error in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/mass_quote", `{"result":{"orders":[],"trades":[],"errors":[{"instrument_name":"BTC-PERPETUAL","side":"ask","error":{"data":{"reason":"price"}},"code":10007,"message":"price_too_high 43666.4288"}]}}`)
+		result, err := ex.WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
+		require.NoError(t, err, "WebsocketAPI.MassQuote must not error for a quote side Deribit rejected")
+		exp := &MassQuoteResponse{
+			Orders: []OrderResponse{},
+			Trades: []UserTradeResponse{},
+			Errors: []MassQuoteError{{InstrumentName: "BTC-PERPETUAL", Side: "ask", Error: &APIError{Data: json.RawMessage(`{"reason":"price"}`)}, Code: 10007, Message: "price_too_high 43666.4288"}},
+		}
+		assert.Equal(t, exp, result, "WebsocketAPI.MassQuote should decode an error's code and message sent beside it")
+	})
+
 	_, err = newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.MassQuote should error without an authenticated connection")
 }

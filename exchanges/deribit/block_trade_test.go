@@ -298,7 +298,7 @@ func testDocumentedBrokerTrades() *BrokerTradesResponse {
 		History: []BrokerTrade{{
 			ID:        "BLOCK-7",
 			Timestamp: types.Time(time.UnixMilli(1747239767111)),
-			Trades: []UserTradeResponse{{
+			Trades: []BrokerBlockTrade{{
 				TradeID:            "7",
 				TradeSequence:      7,
 				InstrumentName:     "BTC-PERPETUAL",
@@ -653,6 +653,43 @@ func TestGetBrokerTrades(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testDocumentedBrokerTrades(), result, "GetBrokerTrades should decode every field")
+	})
+
+	t.Run("trades sent as block trades", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"history":[{"id":"BLOCK-7","timestamp":1747239767111,"trades":[{"id":"BLOCK-8","timestamp":1747239767112,"trades":[`+
+			`{"timestamp":1747239767113,"amount":100000,"direction":"buy","price":102079.75,"index_price":102080,"instrument_name":"BTC-PERPETUAL","trade_seq":7,"mark_price":102081.5,"tick_direction":1,"contracts":10000,"trade_id":"9","block_trade_id":"BLOCK-8","block_trade_leg_count":2},`+
+			`{"timestamp":1747239767114,"amount":5,"direction":"sell","price":0.05,"iv":55.5,"instrument_name":"BTC-25DEC26-100000-C","trade_seq":3,"trade_id":"10","block_trade_id":"BLOCK-8","block_trade_leg_count":2}],`+
+			`"app_name":"Example Application","broker_code":"2krM7sJsx","broker_name":"Test Broker"}],"maker":{"user_id":"****009","client_id":2},"taker":{"user_id":"****008","client_id":1}}],"next_start_id":6}}`)
+		result, err := ex.GetBrokerTrades(t.Context(), mockGetBrokerTradesRequest())
+		require.NoError(t, err, "GetBrokerTrades must not error for trades sent as block trades")
+		exp := &BrokerTradesResponse{
+			History: []BrokerTrade{{
+				ID:        "BLOCK-7",
+				Timestamp: types.Time(time.UnixMilli(1747239767111)),
+				Trades: []BrokerBlockTrade{{
+					ID:        "BLOCK-8",
+					Timestamp: types.Time(time.UnixMilli(1747239767112)),
+					Trades: []UserTradeResponse{
+						{
+							TradeID: "9", TradeSequence: 7, InstrumentName: "BTC-PERPETUAL", Timestamp: types.Time(time.UnixMilli(1747239767113)), Direction: DirectionBuy, TickDirection: 1,
+							IndexPrice: 102080, Price: 102079.75, Amount: 100000, Contracts: 10000, MarkPrice: 102081.5, BlockTradeID: "BLOCK-8", BlockTradeLegCount: 2,
+						},
+						{
+							TradeID: "10", TradeSequence: 3, InstrumentName: "BTC-25DEC26-100000-C", Timestamp: types.Time(time.UnixMilli(1747239767114)), Direction: DirectionSell,
+							Price: 0.05, Amount: 5, ImpliedVolatility: 55.5, BlockTradeID: "BLOCK-8", BlockTradeLegCount: 2,
+						},
+					},
+					AppName:    "Example Application",
+					BrokerCode: "2krM7sJsx",
+					BrokerName: "Test Broker",
+				}},
+				Maker: BrokerTradeParty{ClientID: 2, UserID: "****009"},
+				Taker: BrokerTradeParty{ClientID: 1, UserID: "****008"},
+			}},
+			NextStartID: 6,
+		}
+		assert.Equal(t, exp, result, "GetBrokerTrades should decode every field of a block trade")
 	})
 
 	testSentRequests(t, (*Exchange).GetBrokerTrades, WebsocketAPI.GetBrokerTrades, "{}", []sentRequest[GetBrokerTradesRequest]{

@@ -811,8 +811,12 @@ type MassQuotePendingRequest struct {
 type MassQuoteError struct {
 	InstrumentName string `json:"instrument_name"`
 	// Side is bid or ask
-	Side  string    `json:"side"`
-	Error *APIError `json:"error"`
+	Side string `json:"side"`
+	// Error holds the error's code and message in Deribit's example, while its schema places them beside it, as Code and
+	// Message
+	Error   *APIError `json:"error"`
+	Code    int64     `json:"code"`
+	Message string    `json:"message"`
 }
 
 // MovePositionsRequest moves positions between subaccounts; Deribit allows 100 moves a week

@@ -184,13 +184,25 @@ type BrokerTradesResponse struct {
 	NextStartID uint64 `json:"next_start_id"`
 }
 
-// BrokerTrade contains a broker block trade, its legs' trades and its parties
+// BrokerTrade contains a broker block trade, its trades and its parties
 type BrokerTrade struct {
-	ID        string              `json:"id"`
-	Timestamp types.Time          `json:"timestamp"`
-	Trades    []UserTradeResponse `json:"trades"`
-	Maker     BrokerTradeParty    `json:"maker"`
-	Taker     BrokerTradeParty    `json:"taker"`
+	ID        string             `json:"id"`
+	Timestamp types.Time         `json:"timestamp"`
+	Trades    []BrokerBlockTrade `json:"trades"`
+	Maker     BrokerTradeParty   `json:"maker"`
+	Taker     BrokerTradeParty   `json:"taker"`
+}
+
+// BrokerBlockTrade contains one of a broker block trade's trades. Deribit documents each as a block trade holding its
+// legs' trades, while its example lists the legs' trades themselves, so either form is accepted
+type BrokerBlockTrade struct {
+	// UserTradeResponse is a leg's trade; a block trade sets only its Timestamp
+	UserTradeResponse
+	ID         string              `json:"id"`
+	Trades     []UserTradeResponse `json:"trades"`
+	AppName    string              `json:"app_name"`
+	BrokerCode string              `json:"broker_code"`
+	BrokerName string              `json:"broker_name"`
 }
 
 // BlockTradeSignatureRequest contains the signature of a private/invalidate_block_trade_signature request

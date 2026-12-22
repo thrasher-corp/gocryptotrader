@@ -120,6 +120,13 @@ type WebsocketIncrementalTickerStats struct {
 	Volume         *float64 `json:"volume"`
 	VolumeUSD      *float64 `json:"volume_usd"`
 	VolumeNotional *float64 `json:"volume_notional"`
+	// Each volume has a realtime part and a delayed one, as TickerStats describes
+	VolumeRealtime         *float64 `json:"volume_realtime"`
+	VolumeDelayed          *float64 `json:"volume_delayed"`
+	VolumeRealtimeUSD      *float64 `json:"volume_realtime_usd"`
+	VolumeDelayedUSD       *float64 `json:"volume_delayed_usd"`
+	VolumeRealtimeNotional *float64 `json:"volume_realtime_notional"`
+	VolumeDelayedNotional  *float64 `json:"volume_delayed_notional"`
 }
 
 // WebsocketIncrementalTickerGreeks holds the option greeks an incremental_ticker message carries, each nil

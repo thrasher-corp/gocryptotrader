@@ -161,6 +161,9 @@ func (o *OrderPrice) UnmarshalJSON(data []byte) error {
 // OrderResponse contains an order, as trading and account methods and the user.orders notifications report it
 type OrderResponse struct {
 	OrderID string `json:"order_id"`
+	// UserID is the ID of the main account or subaccount that owns the order, sent with the open orders of the subaccounts'
+	// details
+	UserID uint64 `json:"user_id"`
 	// OrderState can be open, filled, rejected, cancelled, untriggered or triggered, or speed_bumped in an open order
 	// listing while the order waits out its speed bump
 	OrderState string `json:"order_state"`
@@ -277,15 +280,20 @@ type UserTradeResponse struct {
 	BlockTradeLegCount uint64 `json:"block_trade_leg_count"`
 	BlockRFQID         uint64 `json:"block_rfq_id"`
 	BlockRFQQuoteID    uint64 `json:"block_rfq_quote_id"`
+	// BlockDelayedUntil is when Deribit publishes a Block RFQ trade whose publication it delays
+	BlockDelayedUntil types.Time `json:"block_delayed"`
 	// ReduceOnly and PostOnly have been documented as strings and as booleans, so either form is accepted
 	ReduceOnly            types.Boolean `json:"reduce_only"`
 	PostOnly              types.Boolean `json:"post_only"`
 	MarketMakerProtection bool          `json:"mmp"`
 	RiskReducing          bool          `json:"risk_reducing"`
 	SelfTrade             bool          `json:"self_trade"`
-	API                   bool          `json:"api"`
-	ProfitLoss            float64       `json:"profit_loss"`
-	MarkPrice             float64       `json:"mark_price"`
+	// MatchingID is the ID of the account's order a self-trade matched. For any other trade it is empty, or None in
+	// Deribit's private/execute_block_trade example
+	MatchingID string  `json:"matching_id"`
+	API        bool    `json:"api"`
+	ProfitLoss float64 `json:"profit_loss"`
+	MarkPrice  float64 `json:"mark_price"`
 	// Legs holds a combo trade's leg trades, which Deribit includes only when combo trades alone are requested
 	Legs             []UserTradeResponse `json:"legs"`
 	ComboID          string              `json:"combo_id"`

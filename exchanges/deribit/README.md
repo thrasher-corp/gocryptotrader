@@ -84,19 +84,22 @@ sent this way, and the challenge is returned instead.
 + An order asking for a quote amount, a nonzero leverage other than one, a margin type other than cash for spot, or
   a take profit or stop loss attached through `RiskManagementModes` is refused, as Deribit sizes orders by amount,
   margins them under the account's margin model and attaches a take profit or stop loss only as a linked order.
+  A slippage tolerance or an end time, which Deribit's orders have no setting for, is refused too, as is a trigger
+  price on a limit or market order.
 + Post only orders are rejected rather than repriced when they would take liquidity, as spot routed to Coinbase Exchange
   requires.
 + `ModifyOrder` edits an order identified by its ID, or by its label in a pair. Deribit requires an amount or a
   contract count with every edit, so when the modification leaves the amount unset, the order is fetched first and
   keeps its amount. A time in force without post only keeps the order's post-only setting. A take profit or stop loss
-  attached through `RiskManagementModes` is refused, as Deribit attaches neither with an edit. An edit that leaves the
-  order filled or closed reports no status, as the response carries no executed amount, so the order manager keeps
-  the order active rather than storing it finished with nothing executed.
+  attached through `RiskManagementModes` is refused, as Deribit attaches neither with an edit, and so are a slippage
+  tolerance and an index or mark price trigger, which no edit takes. An edit that leaves the order filled or closed
+  reports no status, as the response carries no executed amount, so the order manager keeps the order active rather than
+  storing it finished with nothing executed.
 + `CancelBatchOrders` is not supported, as Deribit cancels no list of order IDs; `CancelOrder` cancels each order.
-  `CancelAllOrders` cancels a pair's orders, or every order of the asset when the pair is empty, on both sides
-  together, so a cancellation of one side's orders is refused. Deribit cancels stop and take profit orders only as
-  whole groups, so `order.Stop` cancels every stop order, and stop limit, stop market and take profit types are
-  refused.
+  `CancelAllOrders` cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty,
+  whatever their side or time in force, so a cancellation of one side's or one time in force's orders is refused, as is
+  one of a margin type the asset's orders cannot have. Deribit cancels stop and take profit orders only as whole groups,
+  so `order.Stop` cancels every stop order, and stop limit, stop market and take profit types are refused.
 + `GetActiveOrders` returns the open orders of the requested pairs, or of every pair of the asset when none are
   requested. `GetOrderHistory` returns the latest 1000 recent and the latest 1000 historical orders of each requested
   pair, each order once, including those that never filled; Deribit keeps an order as a recent record for 30 minutes
@@ -145,7 +148,8 @@ commission is zero, and fee tier discounts.
 + Deribit serves no trade tape for the spot it routes to Coinbase Exchange, such as `BTC_USDC`, so `GetRecentTrades` and
   `GetHistoricTrades` fail for it, and its trades and candles are left out of subscriptions, as are spot trades by kind
   for every currency or for a routed pair's base or quote.
-+ A combo's spread can be quoted at a zero price, which an orderbook cannot hold, so such levels are left out.
++ A combo's price depends on each leg's direction and size, so its orderbook can hold levels at zero and negative
+  prices.
 + Candles of 1 minute to 2 hours are fetched directly and longer ones are built from them, as Deribit aligns its 3 hour
   and longer candles to 08:00 UTC. A candle's quote volume is Deribit's cost, which it sends as zero for option combos.
 + Funding rates are the hourly rates Deribit records at the end of each hour, so `GetLatestFundingRates` expects the
@@ -157,8 +161,9 @@ The standard channels use these Deribit channels: tickers `ticker`, orderbooks `
 `trades`, account orders `user.orders`, account trades `user.trades` and account balances `user.portfolio`. Any other
 channel is subscribed by using its name, such as `deribit_price_index` or `user.changes`, as the subscription's
 channel; `user.changes` relays its orders and trades as `user.orders` and `user.trades` do, then the notification for
-its positions. An instrument's channels are subscribed for each enabled pair of the subscription's asset, and the
-other channels take their options from the subscription's parameters:
+its positions. The account's trades are relayed as fills only with `fillsFeed` enabled in the configuration, though a
+`user.changes` notification holds its trades either way. An instrument's channels are subscribed for each enabled pair
+of the subscription's asset, and the other channels take their options from the subscription's parameters:
 
 + `kind` and `currency` select the instruments of a channel such as `trades` subscribed without an asset, and default
   to `any`, except that `user.combo_trades` defaults its kind to `combo`, Deribit's kind for every combo, and `trades`

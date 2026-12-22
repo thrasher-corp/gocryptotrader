@@ -46,7 +46,10 @@ type AccessTokenResponse struct {
 	EnabledFeatures []string `json:"enabled_features"`
 	// MandatoryTwoFactorAuthenticationStatus is enabled when privileged methods need two-factor authentication
 	MandatoryTwoFactorAuthenticationStatus string `json:"mandatory_tfa_status"`
-	GoogleLogin                            bool   `json:"google_login"`
+	// AppleLogin, CoinbaseLogin and GoogleLogin report which login the access token was acquired through
+	AppleLogin    bool `json:"apple_login"`
+	CoinbaseLogin bool `json:"coinbase_login"`
+	GoogleLogin   bool `json:"google_login"`
 }
 
 // ExchangeTokenRequest requests a token for another subject, such as a subaccount

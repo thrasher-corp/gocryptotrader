@@ -136,6 +136,95 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 		assert.Equal(t, orderbook.Levels{{Price: -2, Amount: 1000}, {Price: -1.5, Amount: 200}}, book.Asks, "wsHandleOrderbook should keep a combo's asks below zero")
 	})
 
+	t.Run("combos quoted at a zero price", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		// Trimmed from live combo books. The cases run serially and in order, as each change lands on the book before it
+		for _, tc := range []struct {
+			name, instrument, interval, data string
+			bids, asks                       orderbook.Levels
+		}{
+			{
+				name: "snapshot with a zero ask", instrument: "XRP_USDC-CSR12-25DEC26-1d15_1d25", interval: "100ms",
+				data: `"timestamp":1797949295034,"type":"snapshot","change_id":243122319497,"bids":[["new",-0.0005,50000.0],["new",-0.002,50000.0]],"asks":[["new",0.0,25000.0],["new",0.0015,25000.0]]`,
+				bids: orderbook.Levels{{Price: -0.0005, Amount: 50000}, {Price: -0.002, Amount: 50000}},
+				asks: orderbook.Levels{{Price: 0, Amount: 25000}, {Price: 0.0015, Amount: 25000}},
+			},
+			{
+				name: "snapshot with a zero bid", instrument: "ETH-FS-25DEC26_PERP", interval: "100ms",
+				data: `"timestamp":1797949295034,"type":"snapshot","change_id":146467600283,"bids":[["new",0.0,75000.0],["new",-0.1,500.0]],"asks":[["new",0.05,202166.0],["new",0.35,225000.0]]`,
+				bids: orderbook.Levels{{Price: 0, Amount: 75000}, {Price: -0.1, Amount: 500}},
+				asks: orderbook.Levels{{Price: 0.05, Amount: 202166}, {Price: 0.35, Amount: 225000}},
+			},
+			{
+				name: "snapshot without a zero price", instrument: "BTC-CSR12-25DEC26-49000_51000", interval: "100ms",
+				data: `"timestamp":1797949296035,"type":"snapshot","change_id":188419227701,"bids":[["new",-0.0001,46.0],["new",-0.0002,0.1]],"asks":[["new",0.0004,1.0]]`,
+				bids: orderbook.Levels{{Price: -0.0001, Amount: 46}, {Price: -0.0002, Amount: 0.1}},
+				asks: orderbook.Levels{{Price: 0.0004, Amount: 1}},
+			},
+			{
+				name: "change adding a zero bid", instrument: "BTC-CSR12-25DEC26-49000_51000", interval: "100ms",
+				data: `"timestamp":1797949301036,"type":"change","prev_change_id":188419227701,"change_id":188419236024,"bids":[["new",0.0,1.0],["change",-0.0001,45.0]],"asks":[]`,
+				bids: orderbook.Levels{{Price: 0, Amount: 1}, {Price: -0.0001, Amount: 45}, {Price: -0.0002, Amount: 0.1}},
+				asks: orderbook.Levels{{Price: 0.0004, Amount: 1}},
+			},
+			{
+				name: "change deleting a zero bid", instrument: "BTC-CSR12-25DEC26-49000_51000", interval: "100ms",
+				data: `"timestamp":1797949305236,"type":"change","prev_change_id":188419236024,"change_id":188419242280,"bids":[["delete",0.0,0.0],["change",-0.0001,46.0]],"asks":[]`,
+				bids: orderbook.Levels{{Price: -0.0001, Amount: 46}, {Price: -0.0002, Amount: 0.1}},
+				asks: orderbook.Levels{{Price: 0.0004, Amount: 1}},
+			},
+			{
+				name: "grouped book with a zero bid", instrument: "ETH-FS-25DEC26_PERP", interval: "none.10.100ms",
+				data: `"timestamp":1797950325034,"change_id":146468799230,"bids":[[0.0,75000.0],[-0.1,500.0]],"asks":[[0.05,200500.0],[0.3,600000.0]]`,
+				bids: orderbook.Levels{{Price: 0, Amount: 75000}, {Price: -0.1, Amount: 500}},
+				asks: orderbook.Levels{{Price: 0.05, Amount: 200500}, {Price: 0.3, Amount: 600000}},
+			},
+			{
+				name: "grouped book with a zero ask", instrument: "BTC-FS-25DEC26_PERP", interval: "none.20.100ms",
+				data: `"timestamp":1797950325032,"change_id":188420678994,"bids":[[-0.5,25000.0],[-1.0,60000.0]],"asks":[[0.0,3480800.0],[10.0,5000.0]]`,
+				bids: orderbook.Levels{{Price: -0.5, Amount: 25000}, {Price: -1, Amount: 60000}},
+				asks: orderbook.Levels{{Price: 0, Amount: 3480800}, {Price: 10, Amount: 5000}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, pair, err := getAssetPairByInstrument(tc.instrument)
+				require.NoError(t, err, "getAssetPairByInstrument must not error")
+				bookChannel := "book." + tc.instrument + "." + tc.interval
+				require.NoError(t, ex.wsHandleOrderbook(t.Context(), nil, bookChannel, notification(bookChannel, `{"instrument_name":"`+tc.instrument+`",`+tc.data+`}`)), "wsHandleOrderbook must not error for a combo quoted at a zero price")
+				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, a)
+				require.NoError(t, err, "GetOrderbook must not error for a combo quoted at a zero price")
+				assert.Equal(t, tc.bids, book.Bids, "wsHandleOrderbook should keep every bid a combo is quoted at")
+				assert.Equal(t, tc.asks, book.Asks, "wsHandleOrderbook should keep every ask a combo is quoted at")
+			})
+		}
+	})
+
+	for a, pair := range refusalTestPairs(t) {
+		for _, validated := range []bool{true, false} {
+			for interval, data := range map[string]string{
+				"100ms":         `"type":"snapshot","bids":[["new",1,10],["new",0,20]],"asks":[["new",2,30]]`,
+				"none.10.100ms": `"bids":[[1,10],[0,20]],"asks":[[2,30]]`,
+			} {
+				t.Run(a.String()+" book."+interval+" with a zero bid, with validation "+strconv.FormatBool(validated), func(t *testing.T) {
+					t.Parallel()
+					ex := newTestExchange(t)
+					ex.ValidateOrderbook = validated
+					bookChannel := "book." + pair.String() + "." + interval
+					err := ex.wsHandleOrderbook(t.Context(), nil, bookChannel, notification(bookChannel, `{"timestamp":1797949295034,"change_id":7,"instrument_name":"`+pair.String()+`",`+data+`}`))
+					if validated && !a.IsMultiLeg() {
+						assert.ErrorIs(t, err, orderbook.ErrPriceZero, "wsHandleOrderbook should refuse a zero price outside a combo")
+						return
+					}
+					require.NoError(t, err, "wsHandleOrderbook must not error for a zero price of a combo, or when validation is off")
+					book, err := ex.Websocket.Orderbook.GetOrderbook(pair, a)
+					require.NoError(t, err, "GetOrderbook must not error for a book holding a zero price")
+					assert.Equal(t, orderbook.Levels{{Price: 1, Amount: 10}, {Price: 0, Amount: 20}}, book.Bids, "wsHandleOrderbook should keep every bid it is sent")
+				})
+			}
+		}
+	}
+
 	t.Run("snapshot out of order refused", func(t *testing.T) {
 		// Leaving out the levels without an amount still leaves the book's other checks to refuse a snapshot
 		err := other.wsHandleOrderbook(t.Context(), nil, "book.ETH-PERPETUAL.100ms", notification("book.ETH-PERPETUAL.100ms", `{"timestamp":1792107433716,"type":"snapshot","change_id":3,"instrument_name":"ETH-PERPETUAL","bids":[["new",2500.0,1.0],["new",2501.0,1.0]],"asks":[]}`))
@@ -1351,6 +1440,14 @@ func TestWebsocketHandleIncrementalTicker(t *testing.T) {
 
 func TestWebsocketIncrementalTickerUnmarshal(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]WebsocketIncrementalTickerStats{
+		`"volume_delayed":0.25`:           {VolumeDelayed: new(0.25)},
+		`"volume_delayed_notional":20.5`:  {VolumeDelayedNotional: new(20.5)},
+		`"volume_delayed_usd":21.75`:      {VolumeDelayedUSD: new(21.75)},
+		`"volume_realtime":0.75`:          {VolumeRealtime: new(0.75)},
+		`"volume_realtime_notional":60.5`: {VolumeRealtimeNotional: new(60.5)},
+		`"volume_realtime_usd":62.25`:     {VolumeRealtimeUSD: new(62.25)},
+	})
 	testReplyFields(t, map[string]WebsocketIncrementalTicker{
 		`"current_funding":0.0001`: {CurrentFunding: new(0.0001)},
 		`"delivery_price":30001.5`: {DeliveryPrice: new(30001.5)},

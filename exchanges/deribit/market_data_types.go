@@ -120,6 +120,14 @@ type BookSummaryResponse struct {
 	Volume         float64 `json:"volume"`
 	VolumeUSD      float64 `json:"volume_usd"`
 	VolumeNotional float64 `json:"volume_notional"`
+	// Each volume has a realtime part and a delayed one, that of Block RFQ trades published late, which Deribit adds 8
+	// hours after they trade
+	VolumeRealtime         float64 `json:"volume_realtime"`
+	VolumeDelayed          float64 `json:"volume_delayed"`
+	VolumeRealtimeUSD      float64 `json:"volume_realtime_usd"`
+	VolumeDelayedUSD       float64 `json:"volume_delayed_usd"`
+	VolumeRealtimeNotional float64 `json:"volume_realtime_notional"`
+	VolumeDelayedNotional  float64 `json:"volume_delayed_notional"`
 	// OpenInterest is in USD for perpetuals and inverse futures, and in the base currency for options and linear
 	// futures
 	OpenInterest           float64 `json:"open_interest"`
@@ -635,6 +643,8 @@ type PublicTrade struct {
 	BlockTradeID       string `json:"block_trade_id"`
 	BlockTradeLegCount uint64 `json:"block_trade_leg_count"`
 	BlockRFQID         uint64 `json:"block_rfq_id"`
+	// BlockDelayedUntil is when Deribit publishes a Block RFQ trade whose publication it delays
+	BlockDelayedUntil types.Time `json:"block_delayed"`
 	// ComboID and ComboTradeID identify the combo trade a leg trade belongs to
 	ComboID      string `json:"combo_id"`
 	ComboTradeID string `json:"combo_trade_id"`
@@ -856,6 +866,14 @@ type TickerStats struct {
 	Volume         float64 `json:"volume"`
 	VolumeUSD      float64 `json:"volume_usd"`
 	VolumeNotional float64 `json:"volume_notional"`
+	// Each volume has a realtime part and a delayed one, that of Block RFQ trades published late, which Deribit adds 8
+	// hours after they trade
+	VolumeRealtime         float64 `json:"volume_realtime"`
+	VolumeDelayed          float64 `json:"volume_delayed"`
+	VolumeRealtimeUSD      float64 `json:"volume_realtime_usd"`
+	VolumeDelayedUSD       float64 `json:"volume_delayed_usd"`
+	VolumeRealtimeNotional float64 `json:"volume_realtime_notional"`
+	VolumeDelayedNotional  float64 `json:"volume_delayed_notional"`
 }
 
 // Greeks contains an option's Black-Scholes sensitivities; Theta is the lesser of the one day and lifetime theta

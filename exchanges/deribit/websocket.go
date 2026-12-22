@@ -484,7 +484,8 @@ func wsRelay[T any](ctx context.Context, e *Exchange, respRaw []byte) error {
 }
 
 // generateSubscriptions returns the configured subscriptions with their channels qualified, leaving out those Deribit
-// refuses for the spot it routes to Coinbase Exchange
+// refuses for the spot it routes to Coinbase Exchange. When that spot cannot be loaded they are returned too, with a
+// partial generation error, as Deribit refuses them alone
 func (e *Exchange) generateSubscriptions(ctx context.Context) (subscription.List, error) {
 	subs, err := e.expandSubscriptions(e.Features.Subscriptions)
 	if err != nil {
@@ -503,7 +504,7 @@ func (e *Exchange) generateSubscriptions(ctx context.Context) (subscription.List
 				_, err = e.tradablePairs(asset.Spot, instruments)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("loading the spot instruments Deribit routes to Coinbase Exchange: %w", err)
+				return subs, fmt.Errorf("%w: loading the spot instruments Deribit routes to Coinbase Exchange: %w", websocket.ErrSubscriptionPartial, err)
 			}
 		}
 	}

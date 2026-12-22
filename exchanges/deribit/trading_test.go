@@ -2123,6 +2123,7 @@ func TestGetOrderMarginByIDs(t *testing.T) {
 func TestGetOrderState(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]OrderResponse{
+		`"user_id":57874`:                                      {UserID: 57874},
 		`"advanced":"usd"`:                                     {Advanced: "usd"},
 		`"app_name":"gct"`:                                     {AppName: "gct"},
 		`"auto_replaced":true`:                                 {AutoReplaced: true},
@@ -2664,6 +2665,8 @@ func TestGetUserTradesByOrder(t *testing.T) {
 		`"starbase_order_id":18`:                                   {StarbaseOrderID: 18},
 		`"starbase_timestamp":1792107442821580489`:                 {StarbaseTimestamp: types.Time(time.Unix(0, 1792107442821580489))},
 		`"trade_allocations":[{"user_id":7,"amount":0.5,"fee":0.0001}]`: {TradeAllocations: []TradeAllocation{{UserID: "7", Amount: 0.5, Fee: 0.0001}}},
+		`"block_delayed":1797840000000`:                                 {BlockDelayedUntil: types.Time(time.UnixMilli(1797840000000))},
+		`"matching_id":"BTC-17"`:                                        {MatchingID: "BTC-17"},
 	})
 	_, err := e.GetUserTradesByOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserTradesByOrder must reject a nil request")

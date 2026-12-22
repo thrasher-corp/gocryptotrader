@@ -116,6 +116,59 @@ func TestValidate(t *testing.T) {
 	b.Bids = []Level{{Price: 100, Amount: 1}, {Price: 0, Amount: 100}}
 	err = b.Validate()
 	require.ErrorIs(t, err, ErrPriceZero)
+
+	for _, a := range asset.Supported() {
+		for side, levels := range map[string]Levels{
+			"bid": {{Price: 2, Amount: 1}, {Amount: 1}, {Price: -2, Amount: 1}},
+			"ask": {{Price: -2, Amount: 1}, {Amount: 1}, {Price: 2, Amount: 1}},
+		} {
+			t.Run(a.String()+" "+side+" at a zero price", func(t *testing.T) {
+				t.Parallel()
+				check := func(levels Levels) error {
+					b := Book{Exchange: "TestExchange", Asset: a, Pair: currency.NewBTCUSD(), ValidateOrderbook: true, Bids: levels}
+					if side == "ask" {
+						b.Bids, b.Asks = nil, levels
+					}
+					return b.Validate()
+				}
+				switch a {
+				case asset.FutureCombo, asset.OptionCombo, asset.Spread:
+					assert.NoErrorf(t, check(levels), "Validate should accept a zero price for %s, whose legs can cancel out", a)
+					slices.Reverse(levels)
+					assert.ErrorIsf(t, check(levels), errPriceOutOfOrder, "Validate should still check the order of prices around zero for %s", a)
+					assert.ErrorIsf(t, check(Levels{{}}), errAmountInvalid, "Validate should still check the amount at a zero price for %s", a)
+					assert.ErrorIsf(t, check(Levels{{Amount: 1}, {Amount: 2}}), errDuplication, "Validate should still refuse two levels at a zero price for %s", a)
+				default:
+					assert.ErrorIsf(t, check(levels), ErrPriceZero, "Validate should refuse a zero price for %s", a)
+				}
+			})
+		}
+	}
+}
+
+func Test_validate(t *testing.T) {
+	t.Parallel()
+	zero, one := Levels{{Amount: 1}}, Levels{{Price: 1, Amount: 1}}
+	for _, tc := range []struct {
+		name    string
+		book    Book
+		refused string
+	}{
+		{name: "combo at a zero price on both sides", book: Book{Asset: asset.FutureCombo, Bids: zero, Asks: zero}},
+		{name: "future with a zero bid", book: Book{Asset: asset.Futures, Bids: zero, Asks: one}, refused: "Bids"},
+		{name: "future with a zero ask", book: Book{Asset: asset.Futures, Bids: one, Asks: zero}, refused: "Asks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := validate(&tc.book)
+			if tc.refused == "" {
+				assert.NoError(t, err, "validate should accept a zero price, as the legs can cancel out")
+				return
+			}
+			assert.ErrorIs(t, err, ErrPriceZero, "validate should refuse a zero price, though ValidateOrderbook is unset")
+			assert.ErrorContains(t, err, "for "+tc.refused, "validate should name the side it refuses")
+		})
+	}
 }
 
 func TestTotalBidsAmount(t *testing.T) {
@@ -677,24 +730,30 @@ func TestReverse(t *testing.T) {
 func TestCheckAlignment(t *testing.T) {
 	t.Parallel()
 	itemWithFunding := Levels{{Amount: 1337, Price: 0, Period: 1337}}
-	err := checkAlignment(itemWithFunding, true, true, false, false, isDsc, "Bitfinex")
+	err := checkAlignment(itemWithFunding, true, true, false, false, false, isDsc, "Bitfinex")
 	if err != nil {
 		t.Error(err)
 	}
-	err = checkAlignment(itemWithFunding, false, true, false, false, isDsc, "Bitfinex")
+	err = checkAlignment(itemWithFunding, false, true, false, false, false, isDsc, "Bitfinex")
 	require.ErrorIs(t, err, ErrPriceZero)
 
-	err = checkAlignment(itemWithFunding, true, true, false, false, isDsc, "Binance")
+	err = checkAlignment(itemWithFunding, true, true, false, false, false, isDsc, "Binance")
 	require.ErrorIs(t, err, ErrPriceZero)
 
 	itemWithFunding[0].Price = 1337
-	err = checkAlignment(itemWithFunding, true, true, false, true, isDsc, "Binance")
+	err = checkAlignment(itemWithFunding, true, true, false, true, false, isDsc, "Binance")
 	require.ErrorIs(t, err, errChecksumStringNotSet)
 
 	itemWithFunding[0].StrAmount = "1337.0000000"
 	itemWithFunding[0].StrPrice = "1337.0000000"
-	err = checkAlignment(itemWithFunding, true, true, false, true, isDsc, "Binance")
+	err = checkAlignment(itemWithFunding, true, true, false, true, false, isDsc, "Binance")
 	require.NoError(t, err)
+
+	t.Run("zero price of an asset with several legs", func(t *testing.T) {
+		t.Parallel()
+		err := checkAlignment(Levels{{Amount: 1337, Price: 0}}, false, false, false, false, true, isDsc, "Binance")
+		assert.NoError(t, err, "checkAlignment should accept a zero price, as the legs can cancel out")
+	})
 }
 
 func TestLevelsArrayPriceAmountUnmarshalJSON(t *testing.T) {

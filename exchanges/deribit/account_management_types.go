@@ -168,7 +168,8 @@ type SubaccountPortfolio struct {
 	// model only
 	AdditionalReserve float64 `json:"additional_reserve"`
 	// SpotReserve is reserved by open spot orders
-	SpotReserve float64 `json:"spot_reserve"`
+	SpotReserve   float64 `json:"spot_reserve"`
+	LockedBalance float64 `json:"locked_balance"`
 }
 
 // TradingProductDetail contains whether a trading product is enabled for an account and can be overwritten
@@ -764,6 +765,9 @@ type SimulatePortfolioRequest struct {
 // instrument and currency, the resulting margins, and the portfolio, index prices and tickers simulated
 type PMESimulateResponse struct {
 	ModelParameters PMEModelParameters `json:"model_params"`
+	// PreAggregatedRiskVectors holds AggregatedRiskVectors before the profit and loss offset and the extended dampener are
+	// applied. Deribit documents no fields for it, so it is kept as sent
+	PreAggregatedRiskVectors json.RawMessage `json:"pre_aggregated_risk_vectors"`
 	// AggregatedRiskVectors is keyed by base and settlement currency, such as btc_btc
 	AggregatedRiskVectors map[string]PMERiskVectors `json:"aggregated_risk_vectors"`
 	// InitialRiskVectors is keyed by instrument
@@ -818,6 +822,7 @@ type PMECurrencyParameters struct {
 	MaximumOffsetableProfitLoss float64 `json:"max_offsetable_pnl"`
 	ProfitLossOffset            float64 `json:"pnl_offset"`
 	CorrelationSet              bool    `json:"correlation_set"`
+	DeltaShockPoolingFactor     float64 `json:"delta_shock_pooling_factor"`
 }
 
 // PMEGeneralParameters contains the portfolio margin model's general parameters

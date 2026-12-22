@@ -50,6 +50,8 @@ func testAuthenticateRequest(t *testing.T) *AuthenticateRequest {
 func TestAuthenticate(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]AccessTokenResponse{
+		`"apple_login":true`:               {AppleLogin: true},
+		`"coinbase_login":true`:            {CoinbaseLogin: true},
 		`"google_login":true`:              {GoogleLogin: true},
 		`"mandatory_tfa_status":"enabled"`: {MandatoryTwoFactorAuthenticationStatus: "enabled"},
 		`"sid":"gct"`:                      {SessionID: "gct"},

@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 )
 
 func newSnapshot(length int) *Book {
@@ -84,6 +86,57 @@ func TestProcessUpdate(t *testing.T) {
 	d.validateOrderbook = false // Disable verification
 	err = d.ProcessUpdate(&Update{UpdateTime: time.Now(), Asks: Levels{{Price: 1337.5, Amount: 69420, ID: 69420}}, ExpectedChecksum: 1337, GenerateChecksum: func(*Book) uint32 { return 1337 }})
 	require.NoError(t, err, "must not error when ValidateOrderbook is false")
+
+	for _, a := range asset.Supported() {
+		t.Run(a.String()+" at a zero price", func(t *testing.T) {
+			t.Parallel()
+			below, above := Level{Price: -1, Amount: 1}, Level{Price: 1, Amount: 1}
+			newDepth := func(t *testing.T, bids, asks Levels) *Depth {
+				t.Helper()
+				d := NewDepth(id)
+				d.AssignOptions(&Book{Exchange: "TestExchange", Pair: currency.NewBTCUSD(), Asset: a, ValidateOrderbook: true})
+				require.NoError(t, d.LoadSnapshot(&Book{Bids: bids, Asks: asks, LastUpdated: time.Now()}), "LoadSnapshot must not error")
+				return d
+			}
+
+			if a != asset.FutureCombo && a != asset.OptionCombo && a != asset.Spread {
+				for side, u := range map[string]*Update{"bid": {Bids: Levels{{Amount: 2}}}, "ask": {Asks: Levels{{Amount: 2}}}} {
+					t.Run("insert "+side, func(t *testing.T) {
+						t.Parallel()
+						u.UpdateTime = time.Now()
+						d := newDepth(t, Levels{below}, Levels{above})
+						assert.ErrorIsf(t, d.ProcessUpdate(u), ErrPriceZero, "ProcessUpdate should refuse a zero %s for %s", side, a)
+						assert.Falsef(t, d.IsValid(), "ProcessUpdate should invalidate a %s book given a zero %s", a, side)
+					})
+				}
+				return
+			}
+
+			for _, tc := range []struct {
+				name             string
+				bids, asks       Levels
+				update           Update
+				expBids, expAsks Levels
+			}{
+				{name: "insert bid", bids: Levels{below}, asks: Levels{above}, update: Update{Bids: Levels{{Amount: 2}}}, expBids: Levels{{Amount: 2}, below}, expAsks: Levels{above}},
+				{name: "insert ask", bids: Levels{below}, asks: Levels{above}, update: Update{Asks: Levels{{Amount: 2}}}, expBids: Levels{below}, expAsks: Levels{{Amount: 2}, above}},
+				{name: "amend bid", bids: Levels{{Amount: 2}, below}, asks: Levels{above}, update: Update{Bids: Levels{{Amount: 3}}}, expBids: Levels{{Amount: 3}, below}, expAsks: Levels{above}},
+				{name: "move bid to asks", bids: Levels{{Amount: 2}, below}, asks: Levels{above}, update: Update{Bids: Levels{{}}, Asks: Levels{{Amount: 4}}}, expBids: Levels{below}, expAsks: Levels{{Amount: 4}, above}},
+				{name: "delete ask", bids: Levels{below}, asks: Levels{{Amount: 2}, above}, update: Update{Asks: Levels{{}}}, expBids: Levels{below}, expAsks: Levels{above}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					tc.update.UpdateTime = time.Now()
+					d := newDepth(t, tc.bids, tc.asks)
+					require.NoErrorf(t, d.ProcessUpdate(&tc.update), "ProcessUpdate must accept a zero price for %s", a)
+					b, err := d.Retrieve()
+					require.NoError(t, err, "Retrieve must not error")
+					assert.Equal(t, tc.expBids, b.Bids, "bids should be correct after the update")
+					assert.Equal(t, tc.expAsks, b.Asks, "asks should be correct after the update")
+				})
+			}
+		})
+	}
 }
 
 func TestUpdate(t *testing.T) {

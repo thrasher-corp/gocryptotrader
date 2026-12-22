@@ -1460,14 +1460,25 @@ func TestGenerateSubscriptions(t *testing.T) {
 		assert.Nil(t, ex.coinbaseRoutedSpot, "generateSubscriptions should leave the routed spot unloaded")
 	})
 
-	t.Run("loading fails", func(t *testing.T) {
-		t.Parallel()
-		ex := newUnavailableServerExchange(t)
-		spotSubscriptions(t, ex, subscription.AllTradesChannel)
-		_, err := ex.generateSubscriptions(t.Context())
-		assert.ErrorIs(t, err, request.ErrBadStatus, "generateSubscriptions should return the failure to load the spot instruments")
-		assert.Nil(t, ex.coinbaseRoutedSpot, "generateSubscriptions should leave the routed spot unloaded, for the next generation to load")
-	})
+	for _, tc := range []struct {
+		name     string
+		channels []string
+		exp      []string
+	}{
+		{"trades alone", []string{subscription.AllTradesChannel}, []string{"trades.BTC_USDC.100ms", "trades.ETH_BTC.100ms"}},
+		{"tickers, trades and candles", []string{subscription.TickerChannel, subscription.AllTradesChannel, subscription.CandlesChannel}, slices.Concat(streamed, []string{"trades.BTC_USDC.100ms", "chart.trades.BTC_USDC.1D"})},
+	} {
+		t.Run("loading fails for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newUnavailableServerExchange(t)
+			spotSubscriptions(t, ex, tc.channels...)
+			subs, err := ex.generateSubscriptions(t.Context())
+			assert.ErrorIs(t, err, request.ErrBadStatus, "generateSubscriptions should return the failure to load the spot instruments")
+			assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should leave the other channels to connect")
+			assert.ElementsMatch(t, tc.exp, subs.QualifiedChannels(), "generateSubscriptions should return every channel, for Deribit to refuse those of the spot it routes")
+			assert.Nil(t, ex.coinbaseRoutedSpot, "generateSubscriptions should leave the routed spot unloaded, for the next generation to load")
+		})
+	}
 
 	t.Run("loading cancelled", func(t *testing.T) {
 		t.Parallel()
