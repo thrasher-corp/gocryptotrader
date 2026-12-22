@@ -189,8 +189,8 @@ func TestRemove(t *testing.T) {
 	assert.ErrorIs(t, s.Remove(&ExactKey{&Subscription{Channel: CandlesChannel, Pairs: currency.Pairs{btcusdtPair, ethusdcPair}}}), ErrNotFound, "Should error correctly when called twice ")
 }
 
-// TestList exercises the List and Len methods
-func TestList(t *testing.T) {
+// TestStoreList exercises the List and Len methods
+func TestStoreList(t *testing.T) {
 	t.Parallel()
 	assert.Empty(t, (*Store)(nil).List(), "Should return an empty List when called on nil")
 	assert.Empty(t, (&Store{}).List(), "Should return an empty List when called on Store without map")

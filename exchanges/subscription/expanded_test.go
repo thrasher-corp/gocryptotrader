@@ -74,3 +74,83 @@ func TestExpandedListFilter(t *testing.T) {
 	assert.Same(t, a, f.List()[0], "filter should retain the instance of kept subscriptions")
 	assert.Equal(t, 2, x.Len(), "filter should not mutate the source list")
 }
+
+// TestExpandedListList ensures List hands back the underlying list, as reconciliation needs the same instances
+func TestExpandedListList(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, ExpandedList{}.List(), "a zero ExpandedList should hold no subscriptions")
+
+	l := List{
+		{Channel: TickerChannel, QualifiedChannel: "spot.ticker"},
+		{Channel: MyOrdersChannel, QualifiedChannel: "spot.orders", Authenticated: true},
+		{Channel: OrderbookChannel, QualifiedChannel: "spot.orderbook"},
+	}
+	got := ExpandedList{list: l[:len(l)-1]}.List()
+	require.Len(t, got, len(l)-1, "List must return the list's subscriptions and nothing beyond them")
+	assert.Same(t, &l[0], &got[0], "List should return the underlying slice without copying it")
+	for i := range got {
+		assert.Samef(t, l[i], got[i], "List should return subscription %d itself", i)
+	}
+}
+
+// TestExpandedListLen ensures Len counts subscriptions, the unit connection capacity is counted in
+func TestExpandedListLen(t *testing.T) {
+	t.Parallel()
+
+	twoPairs := &Subscription{QualifiedChannel: "spot.ticker"}
+	twoPairs.AddPairs(btcusdtPair, ethusdcPair)
+	for _, tc := range []struct {
+		name string
+		list List
+		want int
+	}{
+		{name: "zero value", want: 0},
+		{name: "empty list with spare capacity", list: make(List, 0, 4), want: 0},
+		{name: "one subscription for two pairs", list: List{twoPairs}, want: 1},
+		{name: "two subscriptions to one channel", list: List{{QualifiedChannel: "spot.ticker"}, {QualifiedChannel: "spot.ticker"}}, want: 2},
+		{name: "private subscription", list: List{{QualifiedChannel: "spot.orders", Authenticated: true}}, want: 1},
+		{name: "spare capacity", list: append(make(List, 0, 8), twoPairs, &Subscription{QualifiedChannel: "spot.orderbook"}, &Subscription{QualifiedChannel: "spot.candles"}), want: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, ExpandedList{list: tc.list}.Len(), "Len should count every subscription once")
+		})
+	}
+}
+
+func TestExpandedListEmpty(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		list List
+		want bool
+	}{
+		{name: "zero value", want: true},
+		{name: "empty list with spare capacity", list: make(List, 0, 4), want: true},
+		{name: "one subscription", list: List{{QualifiedChannel: "spot.ticker"}}, want: false},
+		{name: "private subscription", list: List{{QualifiedChannel: "spot.orders", Authenticated: true}}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, ExpandedList{list: tc.list}.Empty(), "Empty should report whether the list holds no subscriptions")
+		})
+	}
+}
+
+func TestExpandedListStrings(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, ExpandedList{}.Strings(), "a zero ExpandedList should have no strings")
+
+	l := List{
+		{Channel: TickerChannel, Asset: asset.Spot, QualifiedChannel: "spot.ticker"},
+		{Key: 42, Channel: CandlesChannel, Asset: asset.Spot, QualifiedChannel: "spot.candles"},
+		{Channel: MyOrdersChannel, Asset: asset.Spot, QualifiedChannel: "spot.orders", Authenticated: true},
+		{Channel: TickerChannel, Asset: asset.Spot, QualifiedChannel: "spot.ticker"},
+		{Channel: OrderbookChannel, Asset: asset.Spot, QualifiedChannel: "spot.orderbook"},
+	}
+	exp := []string{"42: candles spot ", "myOrders spot ", "ticker spot ", "ticker spot "}
+	assert.Equal(t, exp, ExpandedList{list: l[:len(l)-1]}.Strings(), "Strings should return the string of each of the list's subscriptions in sorted order")
+}

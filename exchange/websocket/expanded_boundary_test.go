@@ -95,6 +95,8 @@ func TestConnectDrivesTheExpandedBoundary(t *testing.T) {
 	newManager := func(t *testing.T, gen func(context.Context) (subscription.List, error), connected *bool) *Manager {
 		t.Helper()
 		m := NewManager()
+		// Keeps Connect from starting a monitor, which would call the connector again and race with a case's read of connected
+		m.connectionMonitorRunning.Store(true)
 		setup := newDefaultSetup()
 		setup.UseMultiConnectionManagement = true
 		require.NoError(t, m.Setup(setup), "Setup must not error")
