@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -197,6 +199,60 @@ func TestWithdrawCrypto(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result.ID, "WithdrawCrypto should return a withdrawal ID")
+}
+
+func TestGetCryptoWithdrawalAddressList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sends only the signing parameters", func(t *testing.T) {
+		t.Parallel()
+		ex := signedRequestExchange(t, http.MethodGet, "/sapi/v1/capital/withdraw/address/list", url.Values{}, `[]`)
+		result, err := ex.GetCryptoWithdrawalAddressList(t.Context())
+		require.NoError(t, err, "GetCryptoWithdrawalAddressList must not error")
+		assert.Equal(t, []WithdrawalAddressResponse{}, result, "GetCryptoWithdrawalAddressList should decode an empty whitelist")
+	})
+
+	t.Run("draws on the documented weight", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			writeResponse(t, w, `[]`)
+		})
+		// With no other limit on the requester, a request drawing on another one errors
+		request.WithLimiter(request.RateLimitDefinitions{withdrawalAddressListRate: newRateLimits()[withdrawalAddressListRate]})(ex.Requester)
+		_, err := ex.GetCryptoWithdrawalAddressList(t.Context())
+		require.NoError(t, err, "GetCryptoWithdrawalAddressList must draw on its own limit")
+		assert.Equal(t, endpointCost{ipPool, 10}, endpointCosts[withdrawalAddressListRate], "GetCryptoWithdrawalAddressList should draw its documented weight from the IP pool")
+		assert.Equal(t, int32(1), requests.Load(), "GetCryptoWithdrawalAddressList should send exactly one request")
+	})
+
+	t.Run("returns the refusal of a sub-account's API key", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			writeResponse(t, w, `{"code":-71015,"msg":"This endpoint is not available to sub-account API keys."}`)
+		})
+		_, err := ex.GetCryptoWithdrawalAddressList(t.Context())
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "GetCryptoWithdrawalAddressList must return Binance.US's refusal")
+		assert.Equal(t, &APIError{Code: -71015, Message: "This endpoint is not available to sub-account API keys."}, apiErr, "GetCryptoWithdrawalAddressList should return the refusal's code and message")
+	})
+
+	t.Run("returns the whitelist", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetCryptoWithdrawalAddressList(t.Context())
+		require.NoError(t, err, "GetCryptoWithdrawalAddressList must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := []WithdrawalAddressResponse{
+				{Address: "0x5a52E96BAcdaBb82fd05763E25335261B270Efcb", Coin: currency.USDC, Name: "Treasury USDC", Network: "ETH", WhiteStatus: true},
+				{Address: "0x8894E0a0c962CB723c1976a4421c95949bE2D4E3", Name: "Treasury EVM", Network: "EVM", WhiteStatus: true},
+				{Address: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", AddressTag: "100345", Coin: currency.XRP, Name: "Treasury XRP", Network: "XRP", Origin: "Example Exchange", OriginType: "exchange", WhiteStatus: true},
+			}
+			assert.Equal(t, exp, result, "GetCryptoWithdrawalAddressList should decode every field")
+		}
+	})
 }
 
 func TestWithdrawalHistory(t *testing.T) {

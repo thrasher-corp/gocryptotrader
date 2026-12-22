@@ -113,6 +113,7 @@ const (
 	openOrderListsRate
 
 	// Wallet, convert dust and credit line endpoints heavier than 1
+	withdrawalAddressListRate
 	convertDustRate
 	creditLineAccountRate
 
@@ -184,8 +185,9 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	allOrderListsRate:             {ipPool, 10},
 	openOrderListsRate:            {ipPool, 3},
 
-	convertDustRate:       {ipPool, 10},
-	creditLineAccountRate: {ipPool, 10},
+	withdrawalAddressListRate: {ipPool, 10},
+	convertDustRate:           {ipPool, 10},
+	creditLineAccountRate:     {ipPool, 10},
 
 	websocketAPIConnectRate:        {ipPool, 2},
 	userDataStreamSubscriptionRate: {ipPool, 2},

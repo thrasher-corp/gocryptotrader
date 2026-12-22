@@ -85,6 +85,13 @@ func (e *Exchange) WithdrawCrypto(ctx context.Context, req *WithdrawRequest) (*W
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/capital/withdraw/apply", params, defaultRate, &resp)
 }
 
+// GetCryptoWithdrawalAddressList returns the account's whitelisted crypto withdrawal addresses. Binance.US refuses a
+// sub-account's API key
+func (e *Exchange) GetCryptoWithdrawalAddressList(ctx context.Context) ([]WithdrawalAddressResponse, error) {
+	var resp []WithdrawalAddressResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/capital/withdraw/address/list", nil, withdrawalAddressListRate, &resp)
+}
+
 // WithdrawalHistory returns the account's crypto withdrawals of a coin, by default those of the last 90 days
 func (e *Exchange) WithdrawalHistory(ctx context.Context, req *WithdrawalHistoryRequest) ([]WithdrawalRecordResponse, error) {
 	if err := common.NilGuard(req); err != nil {

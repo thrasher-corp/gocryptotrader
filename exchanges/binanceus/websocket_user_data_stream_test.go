@@ -371,22 +371,36 @@ func TestSubscribeUserDataStream(t *testing.T) {
 
 	t.Run("does not need REST authentication", func(t *testing.T) {
 		t.Parallel()
-		venue := new(userDataStreamVenue)
-		ex := newUserDataTestExchange(t, venue)
 		configured := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
 		other := &accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"}
-		ex.SetCredentials(configured)
-		ex.API.AuthenticatedSupport = false
-		called := time.Now()
-		for _, ctx := range []context.Context{t.Context(), accounts.DeployCredentialsToContext(t.Context(), other)} {
-			resp, err := ex.subscribeUserDataStream(ctx, ex.wsAPI.get())
-			require.NoError(t, err, "subscribeUserDataStream must not error with REST authentication off")
-			assert.NotNil(t, resp, "subscribeUserDataStream should return the subscription")
+		for _, tc := range []struct {
+			name    string
+			signers []*accounts.Credentials
+		}{
+			{name: "for the configured account", signers: []*accounts.Credentials{configured}},
+			{name: "for the account its context carries, after the configured account", signers: []*accounts.Credentials{configured, other}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				venue := new(userDataStreamVenue)
+				ex := newUserDataTestExchange(t, venue)
+				ex.SetCredentials(configured)
+				ex.API.AuthenticatedSupport = false
+				for i, signer := range tc.signers {
+					ctx := t.Context()
+					if signer != configured {
+						ctx = accounts.DeployCredentialsToContext(ctx, signer)
+					}
+					called := time.Now()
+					resp, err := ex.subscribeUserDataStream(ctx, ex.wsAPI.get())
+					require.NoError(t, err, "subscribeUserDataStream must not error with REST authentication off")
+					assert.NotNil(t, resp, "subscribeUserDataStream should return the subscription")
+					subscribed := venue.subscriptions()
+					require.Len(t, subscribed, i+1, "the venue must receive every subscription")
+					assertSignedBy(t, subscribed[i], signer, called)
+				}
+			})
 		}
-		subscribed := venue.subscriptions()
-		require.Len(t, subscribed, 2, "the venue must receive both subscriptions")
-		assertSignedBy(t, subscribed[0], configured, called)
-		assertSignedBy(t, subscribed[1], other, called)
 	})
 
 	t.Run("draws on the User Data Stream subscription limit", func(t *testing.T) {

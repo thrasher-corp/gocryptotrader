@@ -83,6 +83,19 @@ type WithdrawResponse struct {
 	ID string `json:"id"`
 }
 
+// WithdrawalAddressResponse holds a whitelisted crypto withdrawal address. An entry may cover every coin on a network,
+// or on every EVM-compatible network, so match one by its network and address, not by its coin alone
+type WithdrawalAddressResponse struct {
+	Address     string        `json:"address"`
+	AddressTag  string        `json:"addressTag"`  // The memo some networks need
+	Coin        currency.Code `json:"coin"`        // Empty when the entry covers every coin
+	Name        string        `json:"name"`        // The account's label for the address
+	Network     string        `json:"network"`     // EVM when the entry covers every EVM-compatible network
+	Origin      string        `json:"origin"`      // Who holds the address, such as an exchange, when recorded
+	OriginType  string        `json:"originType"`  // The kind of holder
+	WhiteStatus bool          `json:"whiteStatus"` // Always true, as Binance.US returns whitelisted addresses only
+}
+
 // WithdrawalHistoryRequest holds the parameters of a crypto withdrawal history request
 type WithdrawalHistoryRequest struct {
 	Coin            currency.Code

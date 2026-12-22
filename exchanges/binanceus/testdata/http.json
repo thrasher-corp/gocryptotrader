@@ -1754,6 +1754,47 @@
     }
    ]
   },
+  "/sapi/v1/capital/withdraw/address/list": {
+   "GET": [
+    {
+     "data": [
+      {
+       "address": "0x5a52E96BAcdaBb82fd05763E25335261B270Efcb",
+       "addressTag": "",
+       "coin": "USDC",
+       "name": "Treasury USDC",
+       "network": "ETH",
+       "origin": "",
+       "originType": "",
+       "whiteStatus": true
+      },
+      {
+       "address": "0x8894E0a0c962CB723c1976a4421c95949bE2D4E3",
+       "addressTag": "",
+       "coin": "",
+       "name": "Treasury EVM",
+       "network": "EVM",
+       "origin": "",
+       "originType": "",
+       "whiteStatus": true
+      },
+      {
+       "address": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+       "addressTag": "100345",
+       "coin": "XRP",
+       "name": "Treasury XRP",
+       "network": "XRP",
+       "origin": "Example Exchange",
+       "originType": "exchange",
+       "whiteStatus": true
+      }
+     ],
+     "queryString": "recvWindow=5000\u0026signature=x\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
   "/sapi/v1/capital/withdraw/apply": {
    "POST": [
     {

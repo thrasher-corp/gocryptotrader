@@ -1378,6 +1378,20 @@ func TestSendAPIKeyWebsocketAPIRequest(t *testing.T) {
 		require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(ctx, defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must send the key of the account its context carries")
 	})
 
+	t.Run("does not need REST authentication for the account its context carries", func(t *testing.T) {
+		t.Parallel()
+		ex := newLocalTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"})
+		ex.API.AuthenticatedSupport = false
+		useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), websocketAPIMock)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		// The mock expects this API key
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		var resp *ListenKeyResponse
+		require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(ctx, defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must send the key of the account its context carries")
+		assert.Equal(t, websocketAPIFixtureResult[*ListenKeyResponse](t, "userDataStream.start", 0), resp, "SendAPIKeyWebsocketAPIRequest should decode the result")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true)
 	var resp *ListenKeyResponse
 	require.NoError(t, ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, &resp), "SendAPIKeyWebsocketAPIRequest must not error")
