@@ -368,6 +368,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			return e.wsHandleTradeData(conn, resp)
 		},
 		Authenticate:             e.WebsocketAuthenticateTradeConnection,
+		AuthenticatedOnly:        true,
 		MessageFilter:            OutboundTradeConnection,
 		SubscriptionsNotRequired: true,
 	}); err != nil {
