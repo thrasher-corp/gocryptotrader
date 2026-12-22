@@ -17402,7 +17402,7 @@ func testHistoricalFundingRates(t *testing.T, root string, pair currency.Pair, s
 	}
 	paidPages := slices.Concat(fullAdded, lastAdded)
 	paidPages[0].Payment, paidPages[500].Payment, paidPages[1000].Payment = d(-0.0101), d(-0.00000001), d(0.0305)
-	for _, tc := range []struct {
+	for _, tc := range []*struct {
 		name     string
 		end      time.Time
 		payments bool
