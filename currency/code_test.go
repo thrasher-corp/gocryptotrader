@@ -538,9 +538,13 @@ func TestLookup(t *testing.T) {
 		{name: "upper case", code: "CATS", exp: cats.Item, upperCase: true},
 		{name: "lower case", code: "cats", exp: cats.Item},
 		{name: "mixed case", code: "caTs", exp: cats.Item, upperCase: true},
+		{name: "A as the only capital", code: "Az", exp: b.Register("AZ", Unset).Item, upperCase: true},
+		{name: "Z as the only capital", code: "aZ", exp: b.Register("AZ", Unset).Item, upperCase: true},
+		{name: "characters either side of both letter ranges", code: "a@[`{z", exp: b.Register("A@[`{Z", Unset).Item},
 		{name: "32 bytes", code: strings.ToLower(exact), exp: exactCode.Item},
 		{name: "not registered", code: "dogs"},
 		{name: "non-ASCII", code: "über"},
+		{name: "non-ASCII capital", code: "Über"},
 		{name: "longer than 32 bytes", code: long},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
