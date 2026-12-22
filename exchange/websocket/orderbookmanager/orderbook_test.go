@@ -504,31 +504,44 @@ func TestRelay(t *testing.T) {
 	// Not parallel: the log hook and log config are process-wide
 	logged := captureLogs(t)
 	errorHeader := gctlog.GenDefaultSettings().AdvancedSettings.Headers.Error
-	cp, err := getExclusivePair()
-	require.NoError(t, err, "getExclusivePair must not error")
-	depth, err := orderbook.DeployDepth("TestRelay", cp, asset.Spot)
-	require.NoError(t, err, "DeployDepth must not error")
-	for _, verbose := range []bool{false, true} {
-		obl := &Orderbook{exchangeName: "TestRelay", dataHandler: stream.NewRelay(1), verbose: verbose}
-		obl.relay(t.Context(), depth)
-		require.Len(t, obl.dataHandler.C, 1, "relay must send the depth to an empty relay")
-		payload := <-obl.dataHandler.C
-		assert.Same(t, depth, payload.Data, "relay should send the depth")
-
-		require.NoError(t, obl.dataHandler.Send(t.Context(), "full"), "Send must not error while filling the relay")
-		logged()
-		obl.relay(t.Context(), depth)
-		require.Len(t, obl.dataHandler.C, 1, "relay must leave a full relay as it was")
-		payload = <-obl.dataHandler.C
-		assert.Equal(t, "full", payload.Data, "relay should not replace what a full relay holds")
-		var dropped []logLine
+	// A synchronisation another test started may still be logging, so only lines naming this test's exchange count
+	relayLogged := func() (lines []logLine) {
 		for _, line := range logged() {
-			if strings.Contains(line.message, "TestRelay websocket orderbook manager") {
-				dropped = append(dropped, line)
+			if strings.Contains(line.message, "TestRelay") {
+				lines = append(lines, line)
 			}
 		}
-		require.Lenf(t, dropped, 1, "relay must log the book a full relay drops when verbose is %v", verbose)
-		assert.Equalf(t, errorHeader, dropped[0].header, "relay should log the book a full relay drops at ERROR when verbose is %v", verbose)
+		return lines
+	}
+	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+		cp, err := getExclusivePair()
+		require.NoError(t, err, "getExclusivePair must not error")
+		depth, err := orderbook.DeployDepth("TestRelay", cp, a)
+		require.NoError(t, err, "DeployDepth must not error")
+		for _, verbose := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s book, verbose %v", a, verbose), func(t *testing.T) {
+				obl := &Orderbook{exchangeName: "TestRelay", dataHandler: stream.NewRelay(1), verbose: verbose}
+				logged()
+				obl.relay(t.Context(), depth)
+				require.Len(t, obl.dataHandler.C, 1, "relay must send the depth to an empty relay")
+				payload := <-obl.dataHandler.C
+				assert.Same(t, depth, payload.Data, "relay should send the depth")
+				assert.Empty(t, relayLogged(), "relay should not log a book it sends")
+
+				require.NoError(t, obl.dataHandler.Send(t.Context(), "full"), "Send must not error while filling the relay")
+				refusal := obl.dataHandler.Send(t.Context(), depth)
+				require.Error(t, refusal, "Send must error once the relay is full")
+				obl.relay(t.Context(), depth)
+				require.Len(t, obl.dataHandler.C, 1, "relay must leave a full relay as it was")
+				payload = <-obl.dataHandler.C
+				assert.Equal(t, "full", payload.Data, "relay should not replace what a full relay holds")
+				exp := []logLine{{
+					header:  errorHeader,
+					message: fmt.Sprintf("TestRelay websocket orderbook manager: failed to relay orderbook for %s %s: %s", cp, a, refusal),
+				}}
+				assert.Equal(t, exp, relayLogged(), "relay should log the book a full relay drops once, at ERROR, naming its pair and asset")
+			})
+		}
 	}
 }
 

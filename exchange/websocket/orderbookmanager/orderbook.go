@@ -104,10 +104,10 @@ func (o *Orderbook) updateDepth(ctx context.Context, depth *orderbook.Depth, u *
 
 // relay sends a book the store holds to the data handler. The store keeps the book whether or not the data handler
 // takes it, so a data handler too full to take it is logged rather than returned: callers treat a returned error as the
-// book being out of sync, and would invalidate it and fetch it again for every update while the data handler stays full
+// book being out of sync, and would invalidate it and fetch it again and again while the data handler stays full
 func (o *Orderbook) relay(ctx context.Context, depth *orderbook.Depth) {
 	if err := o.dataHandler.Send(ctx, depth); err != nil {
-		log.Errorf(log.WebsocketMgr, "%s websocket orderbook manager: %v", o.exchangeName, err)
+		log.Errorf(log.WebsocketMgr, "%s websocket orderbook manager: failed to relay orderbook for %v %v: %v", o.exchangeName, depth.Pair(), depth.Asset(), err)
 	}
 }
 

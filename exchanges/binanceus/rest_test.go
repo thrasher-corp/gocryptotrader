@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,8 +54,7 @@ func newTestServerExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})
 	server := httptest.NewTestServer(t, capRequests(t, handler))
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -501,6 +501,8 @@ func TestAPIErrorUnwrap(t *testing.T) {
 func TestSetTimeRangeParams(t *testing.T) {
 	t.Parallel()
 	start, end := time.UnixMilli(1794390000000), time.UnixMilli(1794390834232)
+	epoch, last := time.UnixMilli(0), time.UnixMilli(math.MaxInt64)
+	zeroElsewhere := time.Time{}.In(time.FixedZone("AEST", 36000))
 	for _, tc := range []struct {
 		name       string
 		start, end time.Time
@@ -508,19 +510,28 @@ func TestSetTimeRangeParams(t *testing.T) {
 		err        error
 	}{
 		{name: "neither", exp: url.Values{}},
+		{name: "neither, in another location", start: zeroElsewhere, end: zeroElsewhere, exp: url.Values{}},
 		{name: "start only", start: start, exp: url.Values{"startTime": {"1794390000000"}}},
+		{name: "start only, the end unset in another location", start: start, end: zeroElsewhere, exp: url.Values{"startTime": {"1794390000000"}}},
 		{name: "end only", end: end, exp: url.Values{"endTime": {"1794390834232"}}},
 		{name: "both", start: start, end: end, exp: url.Values{"startTime": {"1794390000000"}, "endTime": {"1794390834232"}}},
 		{name: "equal", start: end, end: end, exp: url.Values{"startTime": {"1794390834232"}, "endTime": {"1794390834232"}}},
+		{name: "both at the epoch", start: epoch, end: epoch, exp: url.Values{"startTime": {"0"}, "endTime": {"0"}}},
+		{name: "first and last milliseconds", start: epoch, end: last.Add(time.Millisecond - time.Nanosecond), exp: url.Values{"startTime": {"0"}, "endTime": {"9223372036854775807"}}},
 		{name: "reversed", start: end, end: start, err: common.ErrStartAfterEnd},
+		{name: "reversed within a millisecond", start: end.Add(time.Nanosecond), end: end, err: common.ErrStartAfterEnd},
+		{name: "start before 1970", start: epoch.Add(-time.Nanosecond), end: end, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "end before 1970", end: epoch.Add(-time.Nanosecond), err: common.ErrTimeBeforeUnixEpoch},
+		{name: "start past the last millisecond", start: last.Add(time.Millisecond), err: common.ErrTimeTooLate},
+		{name: "end past the last millisecond", start: start, end: last.Add(time.Millisecond), err: common.ErrTimeTooLate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			params := url.Values{}
 			err := setTimeRangeParams(params, tc.start, tc.end)
 			if tc.err != nil {
-				require.ErrorIs(t, err, tc.err, "setTimeRangeParams must reject a reversed range")
-				assert.Empty(t, params, "setTimeRangeParams should set nothing for a reversed range")
+				require.ErrorIs(t, err, tc.err, "setTimeRangeParams must reject the range")
+				assert.Empty(t, params, "setTimeRangeParams should set nothing for a range it rejects")
 				return
 			}
 			require.NoError(t, err, "setTimeRangeParams must not error")

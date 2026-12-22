@@ -365,7 +365,7 @@ func (e *Exchange) sendOnWebsocketAPIConnection(ctx context.Context, conn websoc
 		}
 		return nil
 	}
-	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+	if len(resp.Result) == 0 || string(resp.Result) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(resp.Result, result)

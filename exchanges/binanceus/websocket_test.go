@@ -107,7 +107,7 @@ func streamsMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	tb.Helper()
 	var req WebsocketPayloadRequest
 	require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
-	result := "null"
+	result := json.Null
 	for _, p := range req.Params {
 		switch {
 		case strings.Contains(p, "fail"):

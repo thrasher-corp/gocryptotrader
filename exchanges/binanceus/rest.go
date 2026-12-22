@@ -182,7 +182,7 @@ func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, aut
 		return checkNoData(raw)
 	}
 	// The request layer rejects an empty body itself, so only a null body is left to catch
-	if string(raw) == "null" {
+	if string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(raw, result)
@@ -268,16 +268,24 @@ var errorCodeToErrorMap = map[int64]error{
 
 // setTimeRangeParams validates a query's time range and sets its bounds in milliseconds. An unset bound is left out, so
 // the endpoint applies its documented default window. Binance.US takes both bounds as inclusive, so equal bounds ask for
-// the records of one millisecond; only a reversed window is rejected
+// the records of one millisecond; only a reversed window, or a bound common.UnixMilliParam refuses, is rejected
 func setTimeRangeParams(params url.Values, startTime, endTime time.Time) error {
 	if !startTime.IsZero() && !endTime.IsZero() && startTime.After(endTime) {
 		return common.ErrStartAfterEnd
 	}
+	start, err := common.UnixMilliParam(startTime)
+	if err != nil {
+		return err
+	}
+	end, err := common.UnixMilliParam(endTime)
+	if err != nil {
+		return err
+	}
 	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+		params.Set("startTime", strconv.FormatUint(start, 10))
 	}
 	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+		params.Set("endTime", strconv.FormatUint(end, 10))
 	}
 	return nil
 }

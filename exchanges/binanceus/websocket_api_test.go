@@ -146,13 +146,11 @@ func newWebsocketTestExchange(tb testing.TB) *Exchange {
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
 	ex.Name = tb.Name()
 	ex.Config.Name = ex.Name
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
+	creds := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
 	if !mockTests && apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		ex.SetCredentials(apiCredentials)
-	} else {
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		creds = apiCredentials
 	}
+	sharedtestvalues.SetTestCredentials(ex, creds)
 	if mockTests {
 		require.NoError(tb, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		// A websocket set up from the exchange limits unsigned WebSocket API requests itself, so mock tests running in
@@ -1346,8 +1344,7 @@ func TestSendAPIKeyWebsocketAPIRequest(t *testing.T) {
 	require.NotNil(t, resp, "SendAPIKeyWebsocketAPIRequest must decode the result")
 	assert.NotEmpty(t, resp.ListenKey, "SendAPIKeyWebsocketAPIRequest should decode the listen key")
 
-	ex.SetCredentials(&accounts.Credentials{})
-	ex.API.AuthenticatedSupport = true
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{})
 	ex.SkipAuthCheck = false
 	err = ex.SendAPIKeyWebsocketAPIRequest(t.Context(), defaultRate, "userDataStream.start", nil, nil)
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAPIKeyWebsocketAPIRequest should error without credentials")
