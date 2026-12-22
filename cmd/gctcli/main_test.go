@@ -518,6 +518,7 @@ func (s getInfoServer) GetInfo(context.Context, *gctrpc.GetInfoRequest) (*gctrpc
 }
 
 func TestRejectPositionalArguments(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	errBefore := errors.New("before called")
 	tests := []struct {
 		name    string

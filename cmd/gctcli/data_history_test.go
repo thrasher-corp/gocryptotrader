@@ -111,6 +111,7 @@ var getDataHistoryJobSummaryTests = []commandTest{
 func TestGetDataHistoryJobSummary(t *testing.T) {
 	testCommands(t, getDataHistoryJobSummaryTests)
 
+	// RunContext writes urfave/cli's package-level help flag, so this case doesn't run in parallel
 	t.Run("without a nickname", func(t *testing.T) {
 		err := testApp().RunContext(t.Context(), []string{"gctcli", "datahistory", "getjobstatussummary"})
 		assert.ErrorContains(t, err, `"nickname" not set`, "command should name the missing flag")
@@ -133,6 +134,7 @@ var setPrerequisiteJobTests = []commandTest{
 func TestSetPrerequisiteJob(t *testing.T) {
 	testCommands(t, setPrerequisiteJobTests)
 
+	// RunContext writes urfave/cli's package-level help flag, so the cases below run in order
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -165,6 +167,7 @@ func testHelpWithoutFlags(t *testing.T, command string) {
 }
 
 func TestGetDataHistoryJob(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	tests := []struct {
 		name    string
 		args    []string
@@ -191,6 +194,7 @@ func TestGetDataHistoryJob(t *testing.T) {
 }
 
 func TestDataHistoryJobRequest(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	tests := []struct {
 		name        string
 		commandName string
@@ -225,6 +229,7 @@ func TestDataHistoryJobRequest(t *testing.T) {
 }
 
 func TestDataHistoryJobIdentifier(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	tests := []struct {
 		name         string
 		args         []string
@@ -264,6 +269,7 @@ func TestDataHistoryJobIdentifier(t *testing.T) {
 }
 
 func TestSetDataHistoryJobStatus(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	for _, name := range []string{"deletejob", "pausejob", "unpausejob"} {
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
