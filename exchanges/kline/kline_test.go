@@ -1864,3 +1864,26 @@ func TestIntervalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &s), "Unmarshal must not error on marshalled output")
 	assert.Equal(t, FourHour, s.Interval, "Interval should round-trip through JSON")
 }
+
+func TestSupportedIntervals(t *testing.T) {
+	t.Parallel()
+	assert.IsIncreasing(t, SupportedIntervals, "SupportedIntervals should run from the shortest interval to the longest")
+	seen := make(common.Seen[Interval], len(SupportedIntervals))
+	words := make(common.Seen[string], len(SupportedIntervals))
+	for _, interval := range SupportedIntervals {
+		word := interval.Word()
+		assert.Falsef(t, seen.CheckAndRecord(interval), "interval %s should only be listed once", word)
+		assert.NotEqualf(t, "notfound", word, "interval %s should have a word for the config builder's menu", interval)
+		assert.Falsef(t, words.CheckAndRecord(word), "word %s should only appear once in the config builder's menu", word)
+	}
+	for _, interval := range []Interval{ThirtySecond, TwoDay, ThreeWeek} {
+		t.Run(interval.Word(), func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, SupportedIntervals, interval, "interval should be supported")
+		})
+	}
+	t.Run("ninemonth not listed", func(t *testing.T) {
+		t.Parallel()
+		assert.NotContains(t, SupportedIntervals, NineMonth, "NineMonth should not be listed, as no exchange supports it")
+	})
+}
