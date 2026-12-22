@@ -61,6 +61,7 @@ var (
 	errSigningPayloadObject = errors.New("signed request body must encode as a JSON object")
 	errPositionSideRequired = errors.New("position side required")
 	errNullData             = errors.New("null data")
+	errEmptyBody            = errors.New("empty body")
 )
 
 // GetSystemTime returns the server time
@@ -213,20 +214,24 @@ func (e *Exchange) SendAuthJSONBodyHTTPRequest(ctx context.Context, ePath exchan
 // without Retry-After, which the requester's retry policy does not retry, so when the requester returns a public
 // request's 100410 refusal without an error of its own and ctx allows retries, the request is passed to the requester
 // again after its default backoff, while the requester has built it no more than request.DefaultMaxRetryAttempts times,
-// its own retries included; if ctx ends during that wait, the refusal is returned with ctx's error
+// its own retries included; if ctx ends during that wait, the refusal is returned with ctx's error. A success status
+// without a body, as a 204 or a Content-Length of 0 shows, returns common.ErrNoResponse whether or not a result is
+// wanted, with errEmptyBody unless it is a 204: BingX documents an empty 200 as a success, and a 204 as a failure, for
+// extending or closing a listen key
 func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, auth request.AuthType, result any, newItem func() (*request.Item, error)) error {
 	var raw json.RawMessage
+	var header http.Header
 	var built int
 	backoff := request.DefaultBackoff()
 	for {
 		err := e.SendPayload(ctx, f, func() (*request.Item, error) {
-			raw = nil
+			raw, header = nil, make(http.Header)
 			item, err := newItem()
 			if err != nil {
 				return nil, err
 			}
 			built++
-			item.Result = &raw
+			item.Result, item.HeaderResponse = &raw, &header
 			return item, nil
 		}, auth)
 		if err != nil && built == 0 && ctx.Err() == nil {
@@ -248,6 +253,10 @@ func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, aut
 			continue
 		}
 		if err != nil {
+			// The requester decodes any body but a 204's, so an empty one fails with the JSON package's own error
+			if header.Get("Content-Length") == "0" && !errors.Is(err, request.ErrBadStatus) {
+				return fmt.Errorf("%w: %w: %w", common.ErrNoResponse, errEmptyBody, err)
+			}
 			return err
 		}
 		return decodeResponse(raw, result)
@@ -431,12 +440,16 @@ func isEmptyJSON(value []byte) bool {
 }
 
 // decodeResponse decodes a successful response into result: the data member of an enveloped response, or the whole
-// body of the endpoints that reply without the envelope, such as the transfer and deposit records
+// body of the endpoints that reply without the envelope, such as the transfer and deposit records. Without a result to
+// decode into, any body is enough
 func decodeResponse(raw json.RawMessage, result any) error {
+	if len(raw) == 0 {
+		return common.ErrNoResponse
+	}
 	if result == nil {
 		return nil
 	}
-	if len(raw) == 0 || string(raw) == json.Null {
+	if string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	if raw[0] == '{' {
@@ -589,16 +602,25 @@ func spotWebsocketIntervalToString(interval kline.Interval) (string, error) {
 }
 
 // setTimeRange validates a query's time range and sets its bounds in milliseconds under the keys the endpoint uses.
-// An unset bound is left out, so the endpoint applies its documented default
+// An unset bound is left out, so the endpoint applies its documented default, and one before 1970 or too late for a
+// millisecond timestamp is refused
 func setTimeRange(params url.Values, startKey, endKey string, start, end time.Time) error {
 	if !start.IsZero() && !end.IsZero() && start.After(end) {
 		return fmt.Errorf("%w: %w", errInvalidTimeRange, common.ErrStartAfterEnd)
 	}
+	startTime, err := common.UnixMilliParam(start)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errInvalidTimeRange, startKey, err)
+	}
+	endTime, err := common.UnixMilliParam(end)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errInvalidTimeRange, endKey, err)
+	}
 	if !start.IsZero() {
-		params.Set(startKey, strconv.FormatInt(start.UnixMilli(), 10))
+		params.Set(startKey, strconv.FormatUint(startTime, 10))
 	}
 	if !end.IsZero() {
-		params.Set(endKey, strconv.FormatInt(end.UnixMilli(), 10))
+		params.Set(endKey, strconv.FormatUint(endTime, 10))
 	}
 	return nil
 }

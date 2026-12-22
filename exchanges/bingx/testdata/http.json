@@ -7214,8 +7214,8 @@
     }
    ]
   },
-  "/openApi/wallets/v1/capital/deposit/querySubAddress": {
-   "GET": [
+  "/openApi/wallets/v1/capital/deposit/createSubAddress": {
+   "POST": [
     {
      "data": {
       "code": 0,

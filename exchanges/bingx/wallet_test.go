@@ -194,17 +194,17 @@ func TestWithdraw(t *testing.T) {
 			_, _ = io.WriteString(w, `{"code":0,"timestamp":1702619168218,"data":{"id":"125*****4","withdrawOrderId":"abc123"}}`)
 		})
 		result, err := ex.Withdraw(t.Context(), &WithdrawRequest{
-			Coin:               currency.NewCode("usdt"),
-			Network:            "TRC20",
-			Address:            "TR****zc",
-			AddressTag:         "memo 1",
-			Amount:             12.5,
-			WalletType:         WalletTypeSpot,
-			WithdrawOrderID:    "abc123",
-			VASPEntityID:       VASPEntityIDUpbit,
-			RecipientLastName:  "Kim",
-			RecipientFirstName: "Minsu",
-			DateOfBirth:        time.Date(1999, 9, 9, 0, 30, 0, 0, time.FixedZone("KST", 9*60*60)),
+			Coin:                                currency.NewCode("usdt"),
+			Network:                             "TRC20",
+			Address:                             "TR****zc",
+			AddressTag:                          "memo 1",
+			Amount:                              12.5,
+			WalletType:                          WalletTypeSpot,
+			WithdrawOrderID:                     "abc123",
+			VirtualAssetServiceProviderEntityID: VirtualAssetServiceProviderEntityIDUpbit,
+			RecipientLastName:                   "Kim",
+			RecipientFirstName:                  "Minsu",
+			DateOfBirth:                         time.Date(1999, 9, 9, 0, 30, 0, 0, time.FixedZone("KST", 9*60*60)),
 		})
 		require.NoError(t, err, "Withdraw must not error")
 		assert.Equal(t, &WithdrawResponse{ID: "125*****4", WithdrawOrderID: "abc123"}, result, "Withdraw should decode every field")

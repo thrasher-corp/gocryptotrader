@@ -15,6 +15,7 @@ func TestConvertOrderStatus(t *testing.T) {
 	t.Parallel()
 	for status, exp := range map[string]order.Status{
 		"NEW":              order.New,
+		"WORKING":          order.Open,
 		"PENDING":          order.Pending,
 		"PARTIALLY_FILLED": order.PartiallyFilled,
 		"PARTIALLYFILLED":  order.PartiallyFilled,
@@ -23,6 +24,7 @@ func TestConvertOrderStatus(t *testing.T) {
 		"CANCELLED":        order.Cancelled,
 		"EXPIRED":          order.Expired,
 		"FAILED":           order.Rejected,
+		"TRIGGERED":        order.UnknownStatus,
 		"Unknown":          order.UnknownStatus,
 	} {
 		t.Run(status, func(t *testing.T) {
@@ -93,6 +95,7 @@ func TestConvertTimeInForce(t *testing.T) {
 		TimeInForceFillOrKill:        order.FillOrKill,
 		TimeInForcePostOnly:          order.PostOnly,
 		"":                           order.UnknownTIF,
+		"Unknown":                    order.UnknownTIF,
 	} {
 		t.Run(string(timeInForce), func(t *testing.T) {
 			t.Parallel()

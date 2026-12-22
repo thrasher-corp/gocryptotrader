@@ -457,6 +457,27 @@ func TestCreateSubAccountDepositAddress(t *testing.T) {
 		})
 	}
 
+	t.Run("documented reply without an address", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method, "method should be POST")
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{}}`)
+		})
+		result, err := ex.CreateSubAccountDepositAddress(t.Context(), &CreateSubAccountDepositAddressRequest{Coin: currency.USDT, SubUID: 16769999, Network: "TRC20", WalletType: WalletTypeFund})
+		require.NoError(t, err, "CreateSubAccountDepositAddress must not error for a creation BingX accepted")
+		assert.Equal(t, new(CreateSubAccountDepositAddressResponse), result, "CreateSubAccountDepositAddress should return an empty address, to be queried")
+	})
+
+	t.Run("with the budget of address lookups spent", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{}}`)
+		})
+		ctx := wrapperRefuseByRateLimit(t, ex, subAccountDepositAddressRate)
+		_, err := ex.CreateSubAccountDepositAddress(ctx, &CreateSubAccountDepositAddressRequest{Coin: currency.USDT, SubUID: 16769999, Network: "TRC20", WalletType: WalletTypeFund})
+		assert.NoError(t, err, "CreateSubAccountDepositAddress should take a budget of its own, as BingX documents")
+	})
+
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -695,7 +716,6 @@ func TestSubMotherAccountAssetTransfer(t *testing.T) {
 		{name: "no to UID", modify: func(r *SubMotherAccountAssetTransferRequest) { r.ToUID = 0 }, err: errAccountUIDRequired},
 		{name: "no to type", modify: func(r *SubMotherAccountAssetTransferRequest) { r.ToType = 0 }, err: errSubAccountTypeRequired},
 		{name: "no to account type", modify: func(r *SubMotherAccountAssetTransferRequest) { r.ToAccountType = 0 }, err: errWalletTypeRequired},
-		{name: "no remark", modify: func(r *SubMotherAccountAssetTransferRequest) { r.Remark = "" }, err: errTransferRemarkRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -712,17 +732,23 @@ func TestSubMotherAccountAssetTransfer(t *testing.T) {
 		assert.ErrorIs(t, err, common.ErrNilPointer, "SubMotherAccountAssetTransfer should reject a nil request")
 	})
 
-	t.Run("reply without a nested envelope", func(t *testing.T) {
-		t.Parallel()
-		ex := accountWalletJSONBodyExchange(t, "/openApi/account/transfer/v1/subAccount/transferAsset",
-			`{"assetName":"USDT","transferAmount":1.1,"fromUid":25472377,"fromType":2,"fromAccountType":2,"toUid":25316652,"toType":1,"toAccountType":1,"remark":"rebalance"}`,
-			`{"code":0,"timestamp":1719494258281,"data":{"tranId":"1051323892566796963873"}}`)
-		req := valid
-		result, err := ex.SubMotherAccountAssetTransfer(t.Context(), &req)
-		require.NoError(t, err, "SubMotherAccountAssetTransfer must not error")
-		assert.Equal(t, &SubMotherAccountAssetTransferResponse{TransactionID: "1051323892566796963873"}, result, "SubMotherAccountAssetTransfer should decode an unnested reply")
-		assert.Equal(t, "usdt", req.AssetName.String(), "the request's asset should be left as it was")
-	})
+	for _, tc := range []struct {
+		name, remark, members string
+	}{
+		{"reply without a nested envelope", "rebalance", `{"assetName":"USDT","transferAmount":1.1,"fromUid":25472377,"fromType":2,"fromAccountType":2,"toUid":25316652,"toType":1,"toAccountType":1,"remark":"rebalance"}`},
+		{"no remark", "", `{"assetName":"USDT","transferAmount":1.1,"fromUid":25472377,"fromType":2,"fromAccountType":2,"toUid":25316652,"toType":1,"toAccountType":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := accountWalletJSONBodyExchange(t, "/openApi/account/transfer/v1/subAccount/transferAsset", tc.members, `{"code":0,"timestamp":1719494258281,"data":{"tranId":"1051323892566796963873"}}`)
+			req := valid
+			req.Remark = tc.remark
+			result, err := ex.SubMotherAccountAssetTransfer(t.Context(), &req)
+			require.NoError(t, err, "SubMotherAccountAssetTransfer must not error")
+			assert.Equal(t, &SubMotherAccountAssetTransferResponse{TransactionID: "1051323892566796963873"}, result, "SubMotherAccountAssetTransfer should decode an unnested reply")
+			assert.Equal(t, "usdt", req.AssetName.String(), "the request's asset should be left as it was")
+		})
+	}
 
 	t.Run("error in the nested envelope", func(t *testing.T) {
 		t.Parallel()

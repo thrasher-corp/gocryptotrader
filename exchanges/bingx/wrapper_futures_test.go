@@ -557,20 +557,84 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					"GET /openApi/swap/v2/user/income": {`{"code":0,"data":[
 						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"-0.5","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(8*time.Hour+time.Second)) + `},
 						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"0.25","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(16*time.Hour)) + `},
-						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"9","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(20*time.Hour)) + `}]}`},
+						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"9","asset":"` + settlement + `","time":` + wrapperMilliseconds(start.Add(20*time.Hour)) + `},
+						{"symbol":"` + symbol + `","incomeType":"FUNDING_FEE","income":"-0.125","asset":"` + settlement + `","time":` + wrapperMilliseconds(end.Add(15*time.Second)) + `}]}`},
 				})
 				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: a, Pair: pair, StartDate: start, EndDate: end, IncludePayments: true})
 				require.NoError(t, err, "GetHistoricalFundingRates must not error")
 				require.Len(t, rates.FundingRates, 3, "GetHistoricalFundingRates must return every rate in the range")
-				assert.Equal(t, []string{"-0.5", "0.25", "0"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.FundingRates[1].Payment, rates.FundingRates[2].Payment), "GetHistoricalFundingRates should add each fee to the rate it was paid at, leaving out fees half an interval from every rate")
-				assert.Equal(t, "-0.25", rates.PaymentSum.String(), "GetHistoricalFundingRates should sum the fees paid at the rates")
+				assert.Equal(t, []string{"-0.5", "0.25", "-0.125"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.FundingRates[1].Payment, rates.FundingRates[2].Payment), "GetHistoricalFundingRates should add each fee to the rate it was paid at, leaving out fees half an interval from every rate")
+				assert.Equal(t, "-0.375", rates.PaymentSum.String(), "GetHistoricalFundingRates should sum the fees paid at the rates")
 				assert.Equal(t, pair.Quote, rates.PaymentCurrency, "GetHistoricalFundingRates should report payments in the settlement currency")
 				assert.True(t, rates.PredictedUpcomingRate.Time.IsZero(), "GetHistoricalFundingRates should leave out a predicted rate not requested")
 				got := requests()
 				require.Len(t, got, 4, "GetHistoricalFundingRates must request the rates back to the range's start, the current rate and the payments")
-				assert.Equal(t, url.Values{"symbol": {symbol}, "currency": {settlement}, "incomeType": {"FUNDING_FEE"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(end)}, "limit": {"1000"}}, got[3].params, "GetHistoricalFundingRates should request the range's funding fees in the settlement currency")
+				assert.Equal(t, url.Values{"symbol": {symbol}, "currency": {settlement}, "incomeType": {"FUNDING_FEE"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(end.Add(10 * time.Minute))}, "limit": {"1000"}}, got[3].params, "GetHistoricalFundingRates should request the funding fees of the range's settlements in the settlement currency")
 			})
 		}
+	})
+
+	t.Run("payment recorded after its settlement", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name              string
+			settled, rangeEnd time.Time
+			// bounds are those of the payment requests, each starting where the one before it ends
+			bounds []time.Time
+		}{
+			{"whole window ending on the settlement", end, end, []time.Time{end.Add(-fundingFlowWindow), end, end.Add(10 * time.Minute)}},
+			{"whole window ending before the payment is recorded", end, end.Add(time.Second), []time.Time{end.Add(time.Second - fundingFlowWindow), end.Add(time.Second), end.Add(10 * time.Minute)}},
+			{"whole window ending before the next settlement", end.Add(-8 * time.Hour), end.Add(-time.Second), []time.Time{end.Add(-time.Second - fundingFlowWindow), end.Add(-time.Second)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// Each reply holds the payments recorded within its window
+				earlier := tc.settled.Add(-8 * time.Hour)
+				flows := make([]string, len(tc.bounds)-1)
+				for i := range flows {
+					paid := make([]string, 0, 2)
+					for income, settled := range map[string]time.Time{"-0.25": earlier, "-0.5": tc.settled} {
+						if recorded := settled.Add(15 * time.Second); !recorded.Before(tc.bounds[i]) && recorded.Before(tc.bounds[i+1]) {
+							paid = append(paid, `{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"`+income+`","asset":"USDT","time":`+wrapperMilliseconds(recorded)+`}`)
+						}
+					}
+					flows[i] = `{"code":0,"data":[` + strings.Join(paid, ",") + `]}`
+				}
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(earlier, tc.settled), wrapperFundingRatePage()},
+					"GET /openApi/swap/v2/quote/premiumIndex": {premium},
+					"GET /openApi/swap/v2/user/income":        flows,
+				})
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: tc.rangeEnd.Add(-fundingFlowWindow), EndDate: tc.rangeEnd, IncludePayments: true})
+				require.NoError(t, err, "GetHistoricalFundingRates must not error")
+				require.Len(t, rates.FundingRates, 2, "GetHistoricalFundingRates must return the range's rates")
+				assert.Equal(t, []string{"-0.25", "-0.5"}, wrapperDecimals(rates.FundingRates[0].Payment, rates.FundingRates[1].Payment), "GetHistoricalFundingRates should add each payment to its settlement's rate")
+				assert.Equal(t, "-0.75", rates.PaymentSum.String(), "GetHistoricalFundingRates should sum the payments of every window")
+				got := requests()
+				require.Len(t, got, 2+len(tc.bounds), "GetHistoricalFundingRates must request each window's payments once")
+				for i := range tc.bounds[1:] {
+					assert.Equalf(t, wrapperMilliseconds(tc.bounds[i]), got[3+i].params.Get("startTime"), "payment request %d should start with its window", i+1)
+					assert.Equalf(t, wrapperMilliseconds(tc.bounds[i+1]), got[3+i].params.Get("endTime"), "payment request %d should end with its window, or ten minutes after the last settlement", i+1)
+				}
+			})
+		}
+		t.Run("settlement a minute ago", func(t *testing.T) {
+			t.Parallel()
+			started := time.Now()
+			settled := started.Add(-time.Minute).Truncate(time.Millisecond)
+			ex, requests := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(settled), wrapperFundingRatePage()},
+				"GET /openApi/swap/v2/quote/premiumIndex": {premium},
+				"GET /openApi/swap/v2/user/income":        {`{"code":0,"data":[]}`},
+			})
+			_, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: settled.Add(-24 * time.Hour), EndDate: settled, IncludePayments: true})
+			require.NoError(t, err, "GetHistoricalFundingRates must not error")
+			got := requests()
+			require.Len(t, got, 4, "GetHistoricalFundingRates must request the payments once")
+			requestEnd, err := strconv.ParseInt(got[3].params.Get("endTime"), 10, 64)
+			require.NoError(t, err, "endTime must be a number")
+			assert.WithinRange(t, time.UnixMilli(requestEnd), started.Truncate(time.Millisecond), time.Now(), "GetHistoricalFundingRates should request payments up to now rather than from times to come")
+		})
 	})
 
 	t.Run("payments by funding interval", func(t *testing.T) {
@@ -1464,7 +1528,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		assert.Equal(t, currency.BTC, summary.Currency, "GetFuturesPositionSummary should report the coin-M position in its base coin")
 		assert.Equal(t, futures.Inverse, summary.ContractSettlementType, "GetFuturesPositionSummary should report an inverse contract")
 		assert.Equal(t,
-			[]string{"4", "0.00110845", "2024.7812708419876", "0.00110845", "66098.9", "3", "67662", "-0.00010485", "0.14438227", "0.14317271", "0.00120956", "0"},
+			[]string{"4", "0.00110845", "2024.7812708419876", "0.00110845", "66098.9", "3", "67662", "-0.00010485", "0.14438227", "0.14317271", "0.00110845", "0"},
 			wrapperDecimals(summary.Leverage, summary.InitialMarginRequirement, summary.EstimatedLiquidationPrice, summary.CollateralUsed, summary.MarkPrice, summary.CurrentSize, summary.AverageOpenPrice, summary.UnrealisedPNL, summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance, summary.IsolatedMargin),
 			"GetFuturesPositionSummary should convert the coin-M position and balance")
 	})
@@ -1480,7 +1544,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
 				summary, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: a, Pair: assetToTradablePairMap[a]})
-				if errors.Is(err, futures.ErrNoPositionsFound) || errors.Is(err, errPositionDirectionRequired) {
+				if errors.Is(err, futures.ErrNoPositionsFound) || errors.Is(err, errPositionDirectionRequired) || errors.Is(err, errSeveralPositions) {
 					return
 				}
 				require.NoErrorf(t, err, "GetFuturesPositionSummary must not error for %s", a)
@@ -1503,7 +1567,7 @@ func TestSwapPositionSummary(t *testing.T) {
 	ex, requests := wrapperTestServer(t, map[string][]string{
 		"GET /openApi/swap/v2/user/positions": {wrapperSwapPositionsReply, wrapperSwapPositionsReply, wrapperSwapPositionsReply, wrapperSwapPositionsReply, `{"code":100500,"msg":"busy"}`, wrapperSwapPositionsReply, wrapperSwapPositionsReply},
 		"GET /openApi/swap/v3/user/balance": {
-			`{"code":0,"data":[{"asset":"USDC","balance":"5"},{"asset":"USDT","balance":"100","availableMargin":"60"}]}`,
+			`{"code":0,"data":[{"asset":"USDC","balance":"5"},{"asset":"USDT","balance":"100","availableMargin":"60","usedMargin":"26","freezedMargin":"15.5"}]}`,
 			`{"code":0,"data":[{"asset":"USDC","balance":"5"}]}`,
 			`{"code":100500,"msg":"busy"}`,
 			`{"code":0,"data":[{"asset":"USDT","balance":"100","availableMargin":"60"}]}`,
@@ -1518,9 +1582,31 @@ func TestSwapPositionSummary(t *testing.T) {
 	assert.Equal(t, currency.USDT, summary.Currency, "swapPositionSummary should report the position in its settlement currency")
 	assert.Equal(t, futures.Linear, summary.ContractSettlementType, "swapPositionSummary should report a linear contract")
 	assert.Equal(t,
-		[]string{"35000", "20", "20", "60000", "21", "70003", "0.5", "70000", "1.5", "-0.2", "100", "60", "40", "21"},
+		[]string{"35000", "20", "20", "60000", "21", "70003", "0.5", "70000", "1.5", "-0.2", "100", "60", "41.5", "21"},
 		wrapperDecimals(summary.NotionalSize, summary.Leverage, summary.InitialMarginRequirement, summary.EstimatedLiquidationPrice, summary.CollateralUsed, summary.MarkPrice, summary.CurrentSize, summary.AverageOpenPrice, summary.UnrealisedPNL, summary.RealisedPNL, summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance, summary.IsolatedMargin),
 		"swapPositionSummary should convert the long position and the USDT balance")
+
+	for _, tc := range []struct {
+		name, profit, balance string
+		exp                   []string
+	}{
+		{"cross position in profit", "40", `"balance":"100","availableMargin":"115","usedMargin":"20","frozenMargin":"5"`, []string{"100", "115", "25"}},
+		// The amounts of BingX's balance example
+		{"cross position at a loss with nothing held for orders", "-40.7993", `"balance":"115.0075","availableMargin":"50.8608","usedMargin":"23.3473","frozenMargin":"0.0000"`, []string{"115.0075", "50.8608", "23.3473"}},
+		{"margin a float64 cannot sum exactly", "0", `"balance":"1","availableMargin":"0.7","usedMargin":"0.1","frozenMargin":"0.2"`, []string{"1", "0.7", "0.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cross, _ := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v2/user/positions":  {`{"code":0,"data":[{"symbol":"BTC-USDC","positionSide":"SHORT","isolated":false,"positionAmt":"0.1","unrealizedProfit":"` + tc.profit + `"}]}`},
+				"GET /openApi/swap/v3/user/balance":    {`{"code":0,"data":[{"asset":"USDT","balance":"7","usedMargin":"1","frozenMargin":"2"},{"asset":"USDC",` + tc.balance + `}]}`},
+				"GET /openApi/swap/v1/trade/assetMode": {`{"code":0,"data":{"assetMode":"singleAssetMode"}}`},
+			})
+			summary, err := cross.swapPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDCMarginedFutures, Pair: testUSDCMarginedPair})
+			require.NoError(t, err, "swapPositionSummary must not error")
+			assert.Equal(t, tc.exp, wrapperDecimals(summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance), "swapPositionSummary should report the margin in use and held for orders as frozen, whatever the profit or loss")
+		})
+	}
 
 	_, err = ex.swapPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: pair, Direction: order.Short})
 	assert.ErrorIs(t, err, currency.ErrCurrencyNotFound, "swapPositionSummary should report a position without collateral")
@@ -1536,6 +1622,42 @@ func TestSwapPositionSummary(t *testing.T) {
 	assert.ErrorIs(t, err, futures.ErrNoPositionsFound, "swapPositionSummary should report a pair without a position")
 	_, err = new(Exchange).swapPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: pair})
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "swapPositionSummary should return the symbol formatting error")
+
+	for _, tc := range []struct {
+		name      string
+		req       *futures.PositionSummaryRequest
+		positions string
+	}{
+		{
+			"several USDT-M longs among shorts", &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: pair, Direction: order.Long},
+			`{"positionId":"101","symbol":"BTC-USDT","positionSide":"LONG","isolated":true,"positionAmt":"0.001"},
+			{"positionId":"102","symbol":"BTC-USDT","positionSide":"SHORT","isolated":true,"positionAmt":"0.002"},
+			{"positionId":"103","symbol":"BTC-USDT","positionSide":"LONG","isolated":true,"positionAmt":"0.003"},
+			{"positionId":"106","symbol":"BTC-USDT","positionSide":"SHORT","isolated":true,"positionAmt":"0.004"}`,
+		},
+		{
+			"several USDT-M shorts after a long", &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: pair, Direction: order.Short},
+			`{"positionId":"107","symbol":"BTC-USDT","positionSide":"LONG","isolated":true,"positionAmt":"0.001"},
+			{"positionId":"108","symbol":"BTC-USDT","positionSide":"SHORT","isolated":true,"positionAmt":"0.002"},
+			{"positionId":"109","symbol":"BTC-USDT","positionSide":"SHORT","isolated":true,"positionAmt":"0.003"}`,
+		},
+		{
+			"several USDC-M shorts without a direction", &futures.PositionSummaryRequest{Asset: asset.USDCMarginedFutures, Pair: testUSDCMarginedPair},
+			`{"positionId":"104","symbol":"BTC-USDC","positionSide":"SHORT","isolated":true,"positionAmt":"0.001"},
+			{"positionId":"105","symbol":"BTC-USDC","positionSide":"SHORT","isolated":true,"positionAmt":"0.002"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v2/user/positions":  {`{"code":0,"data":[` + tc.positions + `]}`},
+				"GET /openApi/swap/v3/user/balance":    {`{"code":0,"data":[{"asset":"USDT","balance":"100"},{"asset":"USDC","balance":"100"}]}`},
+				"GET /openApi/swap/v1/trade/assetMode": {`{"code":0,"data":{"assetMode":"singleAssetMode"}}`},
+			})
+			_, err := ex.swapPositionSummary(t.Context(), tc.req)
+			assert.ErrorIs(t, err, errSeveralPositions, "swapPositionSummary should not summarise a side with several positions")
+		})
+	}
 }
 
 func TestCoinMarginedPositionSummary(t *testing.T) {
@@ -1545,13 +1667,13 @@ func TestCoinMarginedPositionSummary(t *testing.T) {
 	bothSides := `{"code":0,"data":[{"symbol":"BTC-USD","positionSide":"LONG","positionAmt":"1"},{"symbol":"BTC-USD","positionSide":"Short","positionAmt":"2"}]}`
 	ex, _ := wrapperTestServer(t, map[string][]string{
 		"GET /openApi/cswap/v1/user/positions": {positions, positions, positions, `{"code":100500,"msg":"busy"}`, bothSides},
-		"GET /openApi/cswap/v1/user/balance":   {`{"code":0,"data":[{"asset":"BTC","balance":"0.1","availableMargin":"0.09"}]}`, `{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`},
+		"GET /openApi/cswap/v1/user/balance":   {`{"code":0,"data":[{"asset":"BTC","balance":"0.1","availableMargin":"0.09","usedMargin":"0.0033","freezedMargin":"0.0066"}]}`, `{"code":0,"data":[]}`, `{"code":100500,"msg":"busy"}`},
 	})
 	summary, err := ex.coinMarginedPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: pair})
 	require.NoError(t, err, "coinMarginedPositionSummary must not error")
 	assert.Equal(t, margin.Isolated, summary.MarginType, "coinMarginedPositionSummary should report an isolated position")
 	assert.Equal(t,
-		[]string{"5", "0.002", "90000", "0.002", "70001", "7", "70000", "0.0001", "0.1", "0.09", "0.01", "0.002"},
+		[]string{"5", "0.002", "90000", "0.002", "70001", "7", "70000", "0.0001", "0.1", "0.09", "0.0099", "0.002"},
 		wrapperDecimals(summary.Leverage, summary.InitialMarginRequirement, summary.EstimatedLiquidationPrice, summary.CollateralUsed, summary.MarkPrice, summary.CurrentSize, summary.AverageOpenPrice, summary.UnrealisedPNL, summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance, summary.IsolatedMargin),
 		"coinMarginedPositionSummary should convert the position, its side in any case, and the balance")
 	_, err = ex.coinMarginedPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: pair, Direction: order.Short})

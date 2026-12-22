@@ -121,8 +121,8 @@ func (e *Exchange) Withdraw(ctx context.Context, req *WithdrawRequest) (*Withdra
 	if req.WithdrawOrderID != "" {
 		params.Set("withdrawOrderId", req.WithdrawOrderID)
 	}
-	if req.VASPEntityID != "" {
-		params.Set("vaspEntityId", string(req.VASPEntityID))
+	if req.VirtualAssetServiceProviderEntityID != "" {
+		params.Set("vaspEntityId", string(req.VirtualAssetServiceProviderEntityID))
 	}
 	if req.RecipientLastName != "" {
 		params.Set("recipientLastName", req.RecipientLastName)

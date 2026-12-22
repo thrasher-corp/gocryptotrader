@@ -349,7 +349,7 @@ type WebsocketSpotAccount struct {
 }
 
 // WebsocketSpotBalance is a balance of a spot account balance event. The docs describe both cw and wb as the asset's
-// total after the change
+// available balance after the change, which leaves out lk, its frozen amount
 type WebsocketSpotBalance struct {
 	Asset              currency.Code `json:"a"`
 	BalanceChange      types.Number  `json:"bc"`
@@ -358,18 +358,18 @@ type WebsocketSpotBalance struct {
 	FrozenAssets       types.Number  `json:"lk"`
 }
 
-// WebsocketPerpetualOrderUpdate is a USDT-M or coin-M perpetual order event: ORDER_TRADE_UPDATE, or TRADE_UPDATE as the
-// USDT-M docs example names it
+// WebsocketPerpetualOrderUpdate is a USDT-M or coin-M perpetual order event, ORDER_TRADE_UPDATE
 type WebsocketPerpetualOrderUpdate struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"`
-	// PushTime is undocumented and sent by the USDT-M docs example alone
+	// PushTime is undocumented
 	PushTime types.Time              `json:"T"`
 	Order    WebsocketPerpetualOrder `json:"o"`
 }
 
-// WebsocketPerpetualOrder is the order of a perpetual order event. It reports a fill's fee, but not the fill's own
-// quantity or price
+// WebsocketPerpetualOrder is the order of a perpetual order event. Its average price, filled quantity and fee are the
+// order's so far, not its latest fill's. BingX says so of the fee on the stream USDT-M and USDC-M share; its coin-M
+// docs leave that open
 type WebsocketPerpetualOrder struct {
 	Symbol        string        `json:"s"`
 	ClientOrderID string        `json:"c"`
@@ -449,12 +449,12 @@ type WebsocketPerpetualConfig struct {
 	Symbol        string `json:"s"`
 	LongLeverage  uint64 `json:"l"`
 	ShortLeverage uint64 `json:"S"`
-	// MarginMode is cross or isolated, in either case
+	// MarginMode is cross, isolated or separate_isolated, in either case
 	MarginMode string `json:"mt"`
 }
 
-// WebsocketListenKeyExpired is the event an account connection may receive when its listen key expires. It is
-// undocumented, so only its event type and time are read
+// WebsocketListenKeyExpired is the event an account connection receives when its listen key expires. The key it may
+// carry is left out
 type WebsocketListenKeyExpired struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"`

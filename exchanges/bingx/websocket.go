@@ -30,7 +30,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -65,17 +64,17 @@ const (
 	websocketListenKeyKeepaliveInterval = 30 * time.Minute
 
 	// A failed extension is tried again after websocketListenKeyExtensionRetryDelay, then after twice the last wait
-	// each time, while the attempt comes at least that first delay before the key expires
+	// each time, while the attempt comes more than that first delay before the key expires
 	websocketListenKeyExtensionRetryDelay = time.Minute
 
 	// A failed listen key request makes the next attempt wait websocketListenKeyRetryDelay, and each failure after
-	// it twice the last wait, up to websocketListenKeyRetryMaxDelay
+	// it twice the last wait, up to websocketListenKeyRetryMaxDelay. A flush scheduled for a refused dial is due after
+	// the first delay each time
 	websocketListenKeyRetryDelay    = 5 * time.Second
 	websocketListenKeyRetryMaxDelay = 5 * time.Minute
 
-	// A perpetual account connection's open order read, and the lookups of orders it holds events of, are sent once and
-	// ended websocketOpenOrderReadTimeout after the read begins, as the connection holds its order events until they end
-	websocketOpenOrderReadTimeout = 5 * time.Second
+	// A spot account connection's order fee lookup is sent once and ended websocketOrderLookupTimeout after it begins
+	websocketOrderLookupTimeout = 5 * time.Second
 )
 
 var (
@@ -143,18 +142,16 @@ type websocketState struct {
 	keepers    map[string]*websocketListenKeyKeeper
 	keyRetries map[string]websocketListenKeyRetry
 	recovering <-chan struct{}
-	// reconnectAt is when the flush bringing back the account streams left out while listen key requests wait runs,
-	// zero when none is due; reconnects numbers the flushes scheduled, so a superseded one does not run
+	// reconnectAt is when the flush bringing back the account streams that a listen key wait or a refused dial left out
+	// runs, zero when none is due; reconnects numbers the flushes scheduled, so a superseded one does not run
 	reconnectAt time.Time
 	reconnects  uint64
 	// background counts the recoveries, scheduled flushes and balance refreshes, which run apart from the manager's
-	// wait group
+	// wait group, and the spot order lookups, which it counts too
 	background sync.WaitGroup
 
 	booksMu sync.Mutex
 	books   map[key.PairAsset]websocketBookFeed
-
-	orderRelay perpetualOrderRelay
 
 	// keepaliveInterval is the time between listen key extensions, websocketListenKeyKeepaliveInterval when zero
 	keepaliveInterval time.Duration
@@ -162,11 +159,11 @@ type websocketState struct {
 	keyValidity time.Duration
 	// extensionRetryDelay is the first wait after a failed extension, websocketListenKeyExtensionRetryDelay when zero
 	extensionRetryDelay time.Duration
-	// retryDelay is the first wait after a failed listen key request, websocketListenKeyRetryDelay when zero
+	// retryDelay is the first wait after a failed listen key request, and the delay of a flush scheduled for a refused
+	// dial, websocketListenKeyRetryDelay when zero
 	retryDelay time.Duration
-	// openOrderReadTimeout bounds an account connection's open order read and order lookups, perpetual and spot,
-	// websocketOpenOrderReadTimeout when zero
-	openOrderReadTimeout time.Duration
+	// orderLookupTimeout bounds a spot account connection's order fee lookup, websocketOrderLookupTimeout when zero
+	orderLookupTimeout time.Duration
 	// netDialContext dials the connections' sockets, the system's dialer when nil
 	netDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -186,16 +183,8 @@ type websocketConnection struct {
 	// account is the asset keying the product whose account events an account connection streams, as wsProduct returns
 	// it, asset.Empty on market connections
 	account asset.Item
-	// fees totals the fees of the open orders a perpetual account connection streams, whose events report each fill's
-	// fee alone
-	fees perpetualOrderFeeTotals
 	// spotFees keeps the fees of the orders a spot account connection streams
 	spotFees spotOrderFees
-	// heldOrders holds a perpetual account connection's order events while it reads its open orders, so their fills add
-	// to the totals the read starts; holding is set until the read ends, and held keeps the events in their order
-	heldOrders sync.Mutex
-	holding    bool
-	held       [][]byte
 
 	mu               sync.Mutex
 	inFlightID       string
@@ -361,8 +350,7 @@ func (e *Exchange) wsConnectMarket(ctx context.Context, conn websocket.Connectio
 // created for, which it keeps, so the balances its events store and refresh are that account's whatever the exchange's
 // default credentials become. Once a perpetual product's account connection is up, the balances of each enabled asset
 // it streams are refreshed for the connection's session, fetching the changes made while it was disconnected, which
-// include those of a refresh the end of the previous session cut off, and its open orders are read to start their fee
-// totals
+// include those of a refresh the end of the previous session cut off
 func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connection, a asset.Item, ePath exchange.URL) error {
 	session := e.Websocket.ShutdownC
 	keeper, err := e.wsListenKey(ctx, ePath, session)
@@ -371,71 +359,21 @@ func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connecti
 	}
 	if err := conn.Dial(ctx, e.wsDialer(), http.Header{}, url.Values{"listenKey": {keeper.key}}); err != nil {
 		e.wsEndKeeperDial(keeper, nil)
+		// The connection monitor retries a failed connection attempt, but not a failed flush
+		if e.Websocket.IsConnected() {
+			e.wsScheduleAccountReconnect(ctx, time.Now().Add(cmp.Or(e.wsState.retryDelay, websocketListenKeyRetryDelay)))
+		}
 		return fmt.Errorf("%w: %s", errWebsocketAccountDial, wsRedact(err.Error(), keeper.key))
 	}
-	state := e.wsTrackConnection(conn, session, false, a, keeper.credentials)
+	e.wsTrackConnection(conn, session, false, a, keeper.credentials)
 	e.wsEndKeeperDial(keeper, conn)
 	if a == asset.USDTMarginedFutures || a == asset.CoinMarginedFutures {
 		ctx = accounts.DeployCredentialsToContext(ctx, keeper.credentials)
 		for _, streamed := range wsProductAssets(a) {
 			e.refreshBalances(ctx, streamed, session)
 		}
-		e.wsReadOpenOrderFees(ctx, state)
 	}
 	return nil
-}
-
-// wsReadOpenOrderFees reads the open orders of a perpetual account connection's account once the connection is up, of
-// each asset it streams in one read, so the fee totals of the orders placed before it start from the fees each had paid
-// rather than from the first fill it streams. The connection's order events are held until the read ends and then
-// handled in turn, so their fills add to the totals the read starts, while its other frames, heartbeats included, are
-// handled as they arrive. A held fill of an order the read did not list, such as one that closed while the read was in
-// flight, would start a total without the fills before the connection came up, so that order is looked up before its
-// events are handled. The read and the lookups are sent once and end websocketOpenOrderReadTimeout after the read
-// begins, or with the connection's session, as order events wait for them; the held events are then handled without
-// what they did not return. The manager waits for the read before starting another session, so the held events are
-// relayed before that session's. The read starts the connection's totals although the connection closes first, and
-// within the session a held event that a connection dialled since has taken its order past is dropped
-// (perpetualOrderRelay)
-func (e *Exchange) wsReadOpenOrderFees(ctx context.Context, state *websocketConnection) {
-	// The read outlives the connection attempt, whose context ends with it, and ends with the session instead
-	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	e.wsState.mu.Lock()
-	timeout := cmp.Or(e.wsState.openOrderReadTimeout, websocketOpenOrderReadTimeout)
-	e.wsState.mu.Unlock()
-	// Sent once: the connection holds its order events until the read ends
-	readCtx, cancelRead := context.WithTimeout(request.WithRetryNotAllowed(context.WithValue(ctx, perpetualOrderFeeReadOwnerKey{}, state)), timeout)
-	state.heldOrders.Lock()
-	state.holding = true
-	state.heldOrders.Unlock()
-	e.Websocket.Wg.Add(1)
-	e.wsState.background.Go(func() {
-		defer e.Websocket.Wg.Done()
-		defer cancel()
-		defer cancelRead()
-		go func() {
-			select {
-			case <-state.session:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-		settled := make(map[string]bool)
-		orders, err := e.activeOrders(readCtx, state.account, nil, wsProductAssets(state.account)...)
-		if err != nil {
-			log.Errorf(log.WebsocketMgr, "%s %s open order fee read failed: %v", e.Name, state.account, err)
-		}
-		for i := range orders {
-			settled[orders[i].OrderID] = true
-		}
-		for {
-			lookups := e.wsReleaseOrderEvents(ctx, state, settled, readCtx.Err() == nil)
-			if len(lookups) == 0 {
-				return
-			}
-			e.wsLookUpOrderFees(readCtx, state, lookups, settled)
-		}
-	})
 }
 
 // wsRedact replaces a secret in an error message
@@ -512,22 +450,6 @@ func (e *Exchange) wsConnection(conn websocket.Connection) (*websocketConnection
 		return state, nil
 	}
 	return nil, errWebsocketConnectionUnknown
-}
-
-// wsAccountConnections returns the account connections up for asset a's product and the account of creds, which that
-// account's order events on the product arrive on
-func (e *Exchange) wsAccountConnections(a asset.Item, creds *accounts.Credentials) []*websocketConnection {
-	s := &e.wsState
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	product := wsProduct(a)
-	var states []*websocketConnection
-	for conn, state := range s.connections {
-		if state.account == product && state.credentials.Equal(creds) && wsIsConnected(conn) {
-			states = append(states, state)
-		}
-	}
-	return states
 }
 
 // wsIsConnected reports whether a connection is up, taking one that cannot tell as up
@@ -733,14 +655,12 @@ func wsAccountStreamName(a asset.Item, channel string) (string, error) {
 // wsDistinctSubscriptions keeps the first subscription to each stream, as an all-assets subscription and an asset's own
 // can expand to the same one, which BingX would be sent twice and the subscription store refuses to hold twice
 func wsDistinctSubscriptions(subs subscription.List) subscription.List {
-	seen := make(map[string]bool, len(subs))
+	seen := make(common.Seen[string], len(subs))
 	kept := make(subscription.List, 0, len(subs))
 	for _, s := range subs {
-		if seen[s.QualifiedChannel] {
-			continue
+		if !seen.CheckAndRecord(s.QualifiedChannel) {
+			kept = append(kept, s)
 		}
-		seen[s.QualifiedChannel] = true
-		kept = append(kept, s)
 	}
 	return kept
 }
@@ -1212,25 +1132,25 @@ func (e *Exchange) wsListenKeyWaiting(ePath exchange.URL) bool {
 	return ok && time.Now().Before(r.next)
 }
 
-// wsListenKeyWaitEnd returns when the earliest wait of listen key requests still waiting ends, or zero when none waits
-func (e *Exchange) wsListenKeyWaitEnd() time.Time {
+// wsListenKeyWaitEnd returns when the earliest wait of listen key requests ending after a time ends, or zero when none
+// does
+func (e *Exchange) wsListenKeyWaitEnd(after time.Time) time.Time {
 	s := &e.wsState
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var earliest time.Time
-	now := time.Now()
 	for _, r := range s.keyRetries {
-		if r.next.After(now) && (earliest.IsZero() || r.next.Before(earliest)) {
+		if r.next.After(after) && (earliest.IsZero() || r.next.Before(earliest)) {
 			earliest = r.next
 		}
 	}
 	return earliest
 }
 
-// wsScheduleAccountReconnect flushes the subscriptions at a time, so the account streams left out while listen key
-// requests wait connect again once the wait ends, without the other connections closing. A flush due no later absorbs
-// the request, and a flush leaving account streams out again schedules the next. It runs apart from the manager's wait
-// group, as a flush takes the lock a teardown holds while it waits for that group
+// wsScheduleAccountReconnect flushes the subscriptions at a time, so the account streams that a listen key wait or a
+// refused dial left out connect again, without the other connections closing. A flush due no later absorbs the request,
+// and a flush that leaves account streams out for either reason schedules the next. It runs apart from the manager's
+// wait group, as a flush takes the lock a teardown holds while it waits for that group
 func (e *Exchange) wsScheduleAccountReconnect(ctx context.Context, at time.Time) {
 	s := &e.wsState
 	s.mu.Lock()
@@ -1261,11 +1181,19 @@ func (e *Exchange) wsScheduleAccountReconnect(ctx context.Context, at time.Time)
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		// A websocket not connected takes the account streams when the connection monitor connects it
-		if err := e.Websocket.FlushChannels(ctx); err != nil && !errors.Is(err, websocket.ErrNotConnected) && !errors.Is(err, websocket.ErrWebsocketNotEnabled) {
+		err := e.Websocket.FlushChannels(ctx)
+		if err != nil && !errors.Is(err, websocket.ErrNotConnected) && !errors.Is(err, websocket.ErrWebsocketNotEnabled) {
 			log.Errorf(log.WebsocketMgr, "%s websocket: unable to connect the account streams: %v", e.Name, err)
 		}
-		if next := e.wsListenKeyWaitEnd(); !next.IsZero() {
+		// A wait that ended during the flush counts too, as the flush can have passed its streams over before then
+		next := e.wsListenKeyWaitEnd(started)
+		if errors.Is(err, common.ErrFatal) {
+			// A failed connection ended the flush, which can have left out the account streams after it
+			next = time.Now().Add(cmp.Or(s.retryDelay, websocketListenKeyRetryDelay))
+		}
+		if !next.IsZero() {
 			e.wsScheduleAccountReconnect(ctx, next)
 		}
 	}()
@@ -1302,8 +1230,8 @@ func (e *Exchange) wsForgetUnusedKeeper(k *websocketListenKeyKeeper) bool {
 
 // wsKeepListenKeyAlive extends a listen key each interval, with the credentials it was created for, until its session is
 // torn down or no dial with it is in flight and none of the connections using it is connected. A failed extension is
-// tried again, after longer waits, while the key remains valid; once no attempt fits before the key expires, the
-// websocket reconnects and the account connections take a new key
+// tried again, after longer waits, while the key remains valid; once no attempt fits before the key expires, or BingX
+// answers that the key does not exist, the websocket reconnects and the account connections request a key again
 func (e *Exchange) wsKeepListenKeyAlive(ctx context.Context, k *websocketListenKeyKeeper) {
 	defer e.wsStopKeeper(k)
 	ctx, cancel := context.WithCancel(accounts.DeployCredentialsToContext(ctx, k.credentials))
@@ -1339,7 +1267,13 @@ func (e *Exchange) wsKeepListenKeyAlive(ctx context.Context, k *websocketListenK
 		if ctx.Err() != nil {
 			return
 		}
+		status, _ := badStatusCode(err)
 		err = fmt.Errorf("%w: %s", errWebsocketListenKeyExtension, wsRedact(err.Error(), k.key))
+		if status == http.StatusNotFound {
+			// The key no longer exists, so no later attempt can extend it
+			e.wsRequestRecovery(k.session, err)
+			return
+		}
 		var retry bool
 		if wait, retry = wsExtensionRetryWait(extended, time.Now(), wait, k.retryDelay, k.validity); retry {
 			log.Warnf(log.WebsocketMgr, "%s websocket: trying again in %s: %v", e.Name, wait, err)
@@ -1352,7 +1286,7 @@ func (e *Exchange) wsKeepListenKeyAlive(ctx context.Context, k *websocketListenK
 }
 
 // wsExtensionRetryWait returns the wait before trying a failed extension again, firstWait after the first failure and
-// twice the last wait after each later one, and whether the attempt comes at least firstWait before a key extended at
+// twice the last wait after each later one, and whether the attempt comes more than firstWait before a key extended at
 // extended expires
 func wsExtensionRetryWait(extended, now time.Time, lastWait, firstWait, validity time.Duration) (time.Duration, bool) {
 	wait := firstWait
@@ -1420,7 +1354,8 @@ func wsMarketFrame(respRaw []byte) (symbol, stream string, data []byte, err erro
 }
 
 // wsAccountEvent returns an account data frame's event type and payload, unwrapping a payload sent in a data member,
-// as spot order events are. Its errors never quote the frame, which may carry the listen key
+// as spot order events are. Spot names its notice of an expired listen key in dataType. Its errors never quote the
+// frame, which may carry the listen key
 func wsAccountEvent(respRaw []byte) (event string, data []byte, err error) {
 	if code, codeErr := jsonparser.GetInt(respRaw, "code"); codeErr == nil && code != 0 {
 		msg, _ := jsonparser.GetString(respRaw, "msg")
@@ -1432,6 +1367,9 @@ func wsAccountEvent(respRaw []byte) (event string, data []byte, err error) {
 	}
 	event, err = jsonparser.GetString(data, "e")
 	if err != nil {
+		if dataType, _ := jsonparser.GetString(respRaw, "dataType"); dataType == "public.listenKeyExpired" {
+			return "listenKeyExpired", data, nil
+		}
 		return "", nil, fmt.Errorf("%w: account data frame without an event type", errWebsocketUnhandledMessage)
 	}
 	return event, data, nil

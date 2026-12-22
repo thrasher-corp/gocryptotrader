@@ -332,10 +332,10 @@ func (e *Exchange) logOrderIssue(a asset.Item, orderID string, err error) {
 // Perpetual orders trade Amount, which counts contracts on coin-M, and a bare Stop or TakeProfit is placed as its limit
 // form when Price is set and its market form otherwise, triggered at TriggerPrice on the price TriggerPriceType names.
 // USDT-M and USDC-M trailing stops trail by TrackingValue, a price distance or a percentage, from TriggerPrice or the
-// latest price, and only USDT-M and USDC-M LIMIT and MARKET orders take a ClientOrderID, others being refused before
-// anything is sent. Perpetual orders carry the position side perpetualPositionSide returns, and an order BingX refuses
-// for its position mode is placed once more: a USDT-M or USDC-M one after looking the mode up again, and a coin-M one
-// for the other mode, as coin-M has no position mode query. Coin-M orders have no reduce only flag, so a reduce only
+// latest price, and of USDT-M and USDC-M orders only LIMIT and MARKET ones take a ClientOrderID, the others being refused
+// before anything is sent. Perpetual orders carry the position side perpetualPositionSide returns, and an order BingX
+// refuses for its position mode is placed once more: a USDT-M or USDC-M one after looking the mode up again, and a coin-M
+// one for the other mode, as coin-M has no position mode query. Coin-M orders have no reduce only flag, so a reduce only
 // coin-M order is placed on the hedge mode side it closes whichever mode the account is taken to be in: BingX accepting
 // it shows hedge mode, and refusing it for its position side shows one-way mode, which cannot mark it reduce only, and
 // returns an error. A perpetual order's position mode lookup and placements all go to the account of the credentials
@@ -460,13 +460,32 @@ func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order
 		// An order sized in the quote currency has the base amount the reply reports, which the order store settles it by
 		resp.Amount = cmp.Or(placed.OriginalQuantity, placed.ExecutedQuantity).Float64()
 	}
-	resp.RemainingAmount = remainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity)
+	e.reportPlacedValues(resp, req.Type, placed.Price.Float64(), placed.OriginalQuantity.Float64(), placed.StopPrice.Float64())
+	resp.RemainingAmount = remainingAmount(types.Number(resp.Amount), placed.ExecutedQuantity)
 	if placed.ExecutedQuantity > 0 {
 		resp.Cost = placed.CumulativeQuoteQuantity.Float64()
 		resp.AverageExecutedPrice = averagePrice(placed.CumulativeQuoteQuantity, placed.ExecutedQuantity)
 	}
 	reportExecutedPlacementNew(&resp.Status, resp.Amount, placed.ExecutedQuantity)
 	return resp, nil
+}
+
+// reportPlacedValues sets a submitted order's price, trigger price and amount to the ones its placement reply reports,
+// as BingX accepts a value more precise than the symbol takes and truncates it. A value the reply leaves out, or the
+// order's type does not take, stays as submitted
+func (e *Exchange) reportPlacedValues(resp *order.SubmitResponse, orderType OrderType, price, amount, triggerPrice float64) {
+	if orderTypeTakesPrice(orderType) {
+		resp.Price = cmp.Or(price, resp.Price)
+	}
+	if orderTypeTakesTrigger(orderType) {
+		resp.TriggerPrice = cmp.Or(triggerPrice, resp.TriggerPrice)
+	}
+	if amount == 0 {
+		return
+	}
+	if err := resp.AdjustBaseAmount(amount); err != nil {
+		e.logOrderIssue(resp.AssetType, resp.OrderID, err)
+	}
 }
 
 // setPlacedOrderStatus sets status, a submitted order's or a replacement's, to the one its placement reply reports, and
@@ -492,8 +511,8 @@ func reportExecutedPlacementNew(status *order.Status, amount float64, executed t
 	}
 }
 
-// perpetualOrderValues returns the values a resolved perpetual submission shares across products: its side and type,
-// its price and trigger where the type takes them, and its time in force
+// perpetualOrderValues checks the values a resolved perpetual submission shares across products, including the price and
+// trigger its type takes, and returns its side, type and time in force
 func perpetualOrderValues(s *order.Submit) (side Side, orderType OrderType, timeInForce TimeInForce, err error) {
 	if s.Amount <= 0 {
 		return "", "", "", fmt.Errorf("%w: perpetual orders take a base amount", order.ErrAmountIsInvalid)
@@ -593,7 +612,9 @@ func (e *Exchange) submitSwapOrder(ctx context.Context, s *order.Submit) (*order
 		// Reported as swapOrderDetail reports a trailing order, as the order manager hands the price it stores to a
 		// modification without one, which takes a trailing order's price as its trailing distance
 		resp.Price = 0
+		resp.TriggerPrice = cmp.Or(placed.ActivationPrice.Float64(), resp.TriggerPrice)
 	}
+	e.reportPlacedValues(resp, req.Type, placed.Price.Float64(), placed.Quantity.Float64(), placed.StopPrice.Float64())
 	resp.Status = order.New
 	e.setPlacedOrderStatus(&resp.Status, resp.AssetType, resp.OrderID, placed.Status)
 	resp.RemainingAmount = remainingAmount(types.Number(resp.Amount), placed.ExecutedQuantity)
@@ -674,6 +695,7 @@ func (e *Exchange) submitCoinMarginedOrder(ctx context.Context, s *order.Submit)
 		return nil, err
 	}
 	resp.ClientOrderID = placed.ClientOrderID
+	e.reportPlacedValues(resp, req.Type, placed.Price, placed.Quantity, placed.StopPrice)
 	resp.Status = order.New
 	return resp, nil
 }
@@ -1196,18 +1218,24 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 	if err != nil {
 		return nil, fmt.Errorf("%w: order %s was cancelled, but placing its replacement failed: %w", errCancelReplaceFailed, existing.OrderID, err)
 	}
-	// Place Order replies carry no price, quantity or time in force, so the replacement is reported as requested
 	resp.OrderID = placed.OrderID.String()
 	resp.ClientOrderID = placed.ClientOrderID
+	// As for a submitted order, a value the reply leaves out is reported as requested
 	resp.Price = req.Price
-	resp.Amount = req.Quantity
+	if orderTypeTakesPrice(req.Type) {
+		resp.Price = cmp.Or(placed.Price.Float64(), req.Price)
+	}
+	resp.Amount = cmp.Or(placed.Quantity.Float64(), req.Quantity)
 	resp.TriggerPrice = req.StopPrice
+	if orderTypeTakesTrigger(req.Type) {
+		resp.TriggerPrice = cmp.Or(placed.StopPrice.Float64(), req.StopPrice)
+	}
 	if orderTypeTrails(req.Type) {
 		// Reported as swapOrderDetail reports a trailing order, whose price is a trailing distance
 		resp.Price = 0
-		resp.TriggerPrice = req.ActivationPrice
+		resp.TriggerPrice = cmp.Or(placed.ActivationPrice.Float64(), req.ActivationPrice)
 	}
-	resp.RemainingAmount = remainingAmount(types.Number(req.Quantity), placed.ExecutedQuantity)
+	resp.RemainingAmount = remainingAmount(types.Number(resp.Amount), placed.ExecutedQuantity)
 	resp.TimeInForce = timeInForce
 	resp.Status = order.New
 	e.setPlacedOrderStatus(&resp.Status, action.AssetType, resp.OrderID, placed.Status)
@@ -1552,11 +1580,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if err != nil {
 		return nil, err
 	}
-	var fees *perpetualOrderFeeRead
-	if isSwapAsset(a) || a == asset.CoinMarginedFutures {
-		ctx, fees = e.beginPerpetualOrderFeeRead(ctx, a)
-		defer fees.end()
-	}
 	var d order.Detail
 	switch a {
 	case asset.Spot:
@@ -1569,7 +1592,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 			return nil, fmt.Errorf("error converting %s order %s: %w", a, orderID, err)
 		}
 	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
-		o, err := e.GetSwapOrderDetails(ctx, pair, id, "")
+		o, err := e.currentSwapOrder(ctx, pair, id)
 		if err != nil {
 			return nil, err
 		}
@@ -1577,7 +1600,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if err != nil {
 			return nil, fmt.Errorf("error converting %s order %s: %w", a, orderID, err)
 		}
-		fees.seed(&d, o.ExecutedQuantity, o.Commission)
 	case asset.CoinMarginedFutures:
 		o, err := e.GetCoinMarginedOrderDetail(ctx, pair, id, "")
 		if err != nil {
@@ -1587,18 +1609,49 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if err != nil {
 			return nil, fmt.Errorf("error converting %s order %s: %w", a, orderID, err)
 		}
-		fees.seed(&d, o.ExecutedQuantity, o.Commission)
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
 	return &d, nil
 }
 
+// currentSwapOrder looks up a USDT-M or USDC-M order. BingX can go on reporting a partly filled limit order as partly
+// filled once its remainder is cancelled. The order is then missing from the open orders, and is read again in case it
+// filled in the meantime instead, so one still reported as partly filled is returned as cancelled. Every request goes to
+// the account of the credentials ctx names when it starts, as another account's open orders lack the order
+func (e *Exchange) currentSwapOrder(ctx context.Context, pair currency.Pair, orderID uint64) (*SwapOrderResponse, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o, err := e.GetSwapOrderDetails(ctx, pair, orderID, "")
+	if err != nil {
+		return nil, err
+	}
+	if status, _ := convertOrderStatus(o.Status); status != order.PartiallyFilled {
+		return o, nil
+	}
+	open, err := e.GetSwapOpenOrders(ctx, pair, "")
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(open, func(listed SwapOrderResponse) bool { return listed.OrderID == o.OrderID }) {
+		return o, nil
+	}
+	if o, err = e.GetSwapOrderDetails(ctx, pair, orderID, ""); err != nil {
+		return nil, err
+	}
+	if status, _ := convertOrderStatus(o.Status); status == order.PartiallyFilled {
+		o.Status = "CANCELLED"
+	}
+	return o, nil
+}
+
 // spotOrderDetail converts a spot order. Values that cannot be converted are left unset and returned as the error.
-// BingX reports a charged fee as negative on fills and in order events but documents no sign for the order queries,
-// so the fee is taken as paid whatever its sign. An executed order without an average price, as BingX's open orders
-// example shows, takes its cumulative quote quantity over its executed quantity, as order events do, and an order with
-// nothing executed has no average price, although BingX's order query example reports one
+// BingX reports a charged fee as negative on fills and in order events, but says only that one is typically negative in
+// the order queries, so the fee is taken as paid whatever its sign. An executed order whose reply gives no average
+// price takes its cumulative quote quantity over its executed quantity, as order events do, and an order with nothing
+// executed has no average price
 func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pair) (order.Detail, error) {
 	status, statusErr := convertOrderStatus(string(o.Status))
 	orderType, typeErr := convertOrderType(o.Type)
@@ -1636,8 +1689,10 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pai
 }
 
 // swapOrderDetail converts a USDT-M or USDC-M order, whose cost and fee are in its settlement currency, the pair's
-// quote. A trailing stop's price is its trailing distance, which order details hold no field for, and it triggers at
-// its activation price. Values that cannot be converted are left unset and returned as the error
+// quote. BingX reports a fee paid as a negative commission and a rebate as a positive one. A trailing stop's price is
+// its trailing distance, which order details hold no field for, and it triggers at its activation price. An order with
+// nothing executed has no average price, although BingX's open orders example reports one. Values that cannot be
+// converted are left unset and returned as the error
 func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair, a asset.Item) (order.Detail, error) {
 	status, statusErr := convertOrderStatus(o.Status)
 	orderType, typeErr := convertOrderType(o.Type)
@@ -1655,7 +1710,7 @@ func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair, a a
 		RemainingAmount:      remainingAmount(o.OriginalQuantity, o.ExecutedQuantity),
 		Cost:                 o.CumulativeQuote.Float64(),
 		CostAsset:            pair.Quote,
-		Fee:                  math.Abs(o.Commission.Float64()),
+		Fee:                  o.Commission.Decimal().Neg().InexactFloat64(),
 		FeeAsset:             pair.Quote,
 		Exchange:             e.Name,
 		OrderID:              o.OrderID.String(),
@@ -1673,12 +1728,17 @@ func (e *Exchange) swapOrderDetail(o *SwapOrderResponse, pair currency.Pair, a a
 		d.Price = 0
 		d.TriggerPrice = o.ActivationPrice.Float64()
 	}
+	if o.ExecutedQuantity <= 0 {
+		d.AverageExecutedPrice = 0
+	}
 	return d, common.AppendError(common.AppendError(common.AppendError(statusErr, typeErr), sideErr), leverageErr)
 }
 
 // coinMarginedOrderDetail converts a coin-M order, whose amounts count contracts and whose fee is in its margin coin,
-// the pair's base. Some replies send the order's contracts as quantity rather than origQty, and spell its status in
-// mixed case. Values that cannot be converted are left unset and returned as the error
+// the pair's base. BingX reports a fee paid as a negative commission and a rebate as a positive one. Some replies send
+// the order's contracts as quantity rather than origQty, and spell its status in mixed case. BingX's order history
+// example sends quantity beside an origQty and an executedQty that, going by the order's fee, count its value. An order
+// with nothing executed has no average price. Values that cannot be converted are left unset and returned as the error
 func (e *Exchange) coinMarginedOrderDetail(o *CoinMarginedOrderResponse, pair currency.Pair) (order.Detail, error) {
 	status, statusErr := convertCoinMarginedOrderStatus(o.Status)
 	orderType, typeErr := convertOrderType(o.Type)
@@ -1688,9 +1748,12 @@ func (e *Exchange) coinMarginedOrderDetail(o *CoinMarginedOrderResponse, pair cu
 	if o.PostOnly {
 		timeInForce = order.PostOnly
 	}
-	amount := o.OriginalQuantity
-	if amount == 0 {
-		amount = types.Number(o.Quantity)
+	amount, executed := o.OriginalQuantity, o.ExecutedQuantity
+	if contracts := types.Number(o.Quantity); contracts > 0 {
+		if total := amount.Decimal(); total.IsPositive() {
+			executed = types.Number(gctmath.FloatQuotientOfDecimals(executed.Decimal().Mul(contracts.Decimal()), total))
+		}
+		amount = contracts
 	}
 	d := order.Detail{
 		TimeInForce:          timeInForce,
@@ -1700,9 +1763,9 @@ func (e *Exchange) coinMarginedOrderDetail(o *CoinMarginedOrderResponse, pair cu
 		Amount:               amount.Float64(),
 		TriggerPrice:         o.StopPrice.Float64(),
 		AverageExecutedPrice: o.AveragePrice.Float64(),
-		ExecutedAmount:       o.ExecutedQuantity.Float64(),
-		RemainingAmount:      remainingAmount(amount, o.ExecutedQuantity),
-		Fee:                  math.Abs(o.Commission.Float64()),
+		ExecutedAmount:       executed.Float64(),
+		RemainingAmount:      remainingAmount(amount, executed),
+		Fee:                  o.Commission.Decimal().Neg().InexactFloat64(),
 		FeeAsset:             pair.Base,
 		Exchange:             e.Name,
 		OrderID:              o.OrderID.String(),
@@ -1715,6 +1778,9 @@ func (e *Exchange) coinMarginedOrderDetail(o *CoinMarginedOrderResponse, pair cu
 		LastUpdated:          o.UpdateTime.Time(),
 		Pair:                 pair,
 		SettlementCurrency:   pair.Base,
+	}
+	if executed <= 0 {
+		d.AverageExecutedPrice = 0
 	}
 	errs := common.AppendError(common.AppendError(statusErr, typeErr), sideErr)
 	return d, common.AppendError(common.AppendError(errs, timeInForceErr), leverageErr)
@@ -1754,7 +1820,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	orders, err := e.activeOrders(ctx, req.AssetType, req.Pairs, req.AssetType)
+	orders, err := e.activeOrders(ctx, req.AssetType, req.Pairs)
 	if err != nil {
 		return nil, err
 	}
@@ -1763,14 +1829,9 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 
 // activeOrders returns the open orders of asset a's pairs, or of every symbol when none are given. BingX lists the open
 // orders of every USDT-M Perp Futures symbol, USDT- and USDC-settled alike, so a USDT-M or USDC-M listing for no pair
-// keeps the orders of the listed assets, each of the asset swapSymbolAsset gives its symbol. Orders listed for
-// requested pairs keep asset a, as the caller narrows a listing of several pairs' orders to the pairs it requested
-func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currency.Pairs, listed ...asset.Item) ([]order.Detail, error) {
-	var fees *perpetualOrderFeeRead
-	if isSwapAsset(a) || a == asset.CoinMarginedFutures {
-		ctx, fees = e.beginPerpetualOrderFeeRead(ctx, a)
-		defer fees.end()
-	}
+// keeps the orders whose symbol swapSymbolAsset gives asset a. A listing of several pairs' orders keeps every order, as
+// the caller narrows it to the pairs it requested
+func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currency.Pairs) ([]order.Detail, error) {
 	var orders []order.Detail
 	for _, p := range listingPairs(pairs) {
 		switch a {
@@ -1792,16 +1853,11 @@ func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currenc
 			}
 			for i := range open {
 				o := &open[i]
-				orderAsset := a
-				if p.IsEmpty() && len(pairs) <= 1 {
-					if orderAsset = swapSymbolAsset(o.Symbol); !slices.Contains(listed, orderAsset) {
-						continue
-					}
+				if p.IsEmpty() && len(pairs) <= 1 && swapSymbolAsset(o.Symbol) != a {
+					continue
 				}
-				orders = e.appendListedOrder(orders, orderAsset, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					d, err := e.swapOrderDetail(o, pair, orderAsset)
-					fees.seed(&d, o.ExecutedQuantity, o.Commission)
-					return d, err
+				orders = e.appendListedOrder(orders, a, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+					return e.swapOrderDetail(o, pair, a)
 				})
 			}
 		case asset.CoinMarginedFutures:
@@ -1811,10 +1867,12 @@ func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currenc
 			}
 			for i := range open {
 				o := &open[i]
+				if o.Status == "" {
+					// BingX's example of the listing has an order waiting for its trigger without a status
+					o.Status = "PENDING"
+				}
 				orders = e.appendListedOrder(orders, a, o.OrderID.String(), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					d, err := e.coinMarginedOrderDetail(o, pair)
-					fees.seed(&d, o.ExecutedQuantity, o.Commission)
-					return d, err
+					return e.coinMarginedOrderDetail(o, pair)
 				})
 			}
 		default:
@@ -1825,15 +1883,18 @@ func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currenc
 }
 
 // GetOrderHistory returns the orders of the requested pairs, or of every symbol when none are requested: those from
-// FromOrderID on, filtered to the request's time window, or those within the window, collected in windows the endpoints
-// take (spot pages of 100 up to the 10,000th order, USDT-M and coin-M spans of seven days of up to 1000 orders), each
-// split while it holds more than the endpoint returns. Orders from FromOrderID on are paged: spot up to its 10,000th
-// order, beyond which the history is reported truncated, and USDT-M and coin-M from the highest order ID each page
-// returns until a page comes back short or adds no later order. Without a window or an order ID, BingX's most recent
-// orders are returned. A StartTime or EndTime at the Unix epoch, which common.StartEndTimeCheck counts as unset, is
-// taken as unset. Orders dated after EndTime are left out, as a request without a start, or one paging from an order
-// ID, sends BingX no end. USDC-M orders are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every
-// symbol covers the contracts settled in the currencies swapHistorySettlements gives
+// FromOrderID on, itself included as BingX documents for spot alone, filtered to the request's time window, or those
+// within the window, collected in windows the endpoints take (spot pages of 100 up to the 10,000th order, USDT-M and
+// coin-M spans of seven days of up to 1000 orders), each split while it holds that many. Orders from FromOrderID on are
+// paged: spot up to its 10,000th order, at which the history is reported truncated, and USDT-M and coin-M from the
+// highest order ID each page returns until a page comes back short or adds no later order. A page full of the newest
+// orders after the ID, which BingX lists coin-M's from, may leave out older ones, so the coin-M orders after the ID are
+// then collected within the window instead, and without a StartTime, or on USDT-M and USDC-M, the history is reported
+// truncated. Without a window or an order ID, BingX's most recent orders are returned. A StartTime or EndTime at the
+// Unix epoch, which common.StartEndTimeCheck counts as unset, is taken as unset. Orders dated outside the window are
+// left out, as a request paging from an order ID sends BingX no window, and one without a start sends no end. USDC-M
+// orders are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every symbol covers the contracts
+// settled in the currencies swapHistorySettlements gives
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1879,12 +1940,12 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		}
 		orders = append(orders, listed...)
 	}
-	filtered := req.Filter(e.Name, orders)
-	if !req.EndTime.IsZero() {
-		// The filter compares whole seconds, and applies a time range only with both bounds set
-		filtered = slices.DeleteFunc(filtered, func(d order.Detail) bool { return d.Date.After(req.EndTime) })
-	}
-	return filtered, nil
+	// BingX dates orders to the millisecond, so one dated in the start's own millisecond may be from after the start
+	start := req.StartTime.Truncate(time.Millisecond)
+	// The filter compares whole seconds, and applies a time range only with both bounds set
+	return slices.DeleteFunc(req.Filter(e.Name, orders), func(d order.Detail) bool {
+		return !d.Date.IsZero() && (d.Date.Before(start) || !req.EndTime.IsZero() && d.Date.After(req.EndTime))
+	}), nil
 }
 
 // windowedOrders collects every order from start to end through fetch, which reports whether a window's orders were
@@ -1894,7 +1955,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 func windowedOrders[T any](start, end time.Time, maxSpan time.Duration, fetch func(start, end time.Time) ([]T, bool, error), idOf func(*T) string) ([]T, error) {
 	start, end = start.Truncate(time.Millisecond), end.Truncate(time.Millisecond)
 	var orders []T
-	seen := make(map[string]bool)
+	seen := make(common.Seen[string])
 	var collect func(start, end time.Time) error
 	collect = func(windowStart, windowEnd time.Time) error {
 		if maxSpan > 0 && windowEnd.Sub(windowStart) > maxSpan {
@@ -1920,8 +1981,7 @@ func windowedOrders[T any](start, end time.Time, maxSpan time.Duration, fetch fu
 			return collect(middle, windowEnd)
 		}
 		for i := range page {
-			if id := idOf(&page[i]); !seen[id] {
-				seen[id] = true
+			if !seen.CheckAndRecord(idOf(&page[i])) {
 				orders = append(orders, page[i])
 			}
 		}
@@ -1933,10 +1993,11 @@ func windowedOrders[T any](start, end time.Time, maxSpan time.Duration, fetch fu
 // cursorOrders collects every order from an order ID on through fetch, which returns up to limit orders from the ID it
 // is given, that order included or not. Each further page is fetched from the highest order ID collected, and an order
 // fetched twice, as one at an inclusive cursor is, is kept once. Paging stops at a page shorter than limit, or at one
-// that leaves the cursor where it was, once that page's orders are collected
+// that leaves the cursor where it was, once that page's orders are collected. Any other page that came newest first
+// returns errOrderHistoryTruncated, as it may leave out older orders from the cursor on
 func cursorOrders[T any](fromID uint64, limit int, fetch func(fromID uint64) ([]T, error), idOf func(*T) uint64) ([]T, error) {
 	var orders []T
-	seen := make(map[uint64]bool)
+	seen := make(common.Seen[uint64])
 	for cursor := fromID; ; {
 		page, err := fetch(cursor)
 		if err != nil {
@@ -1945,14 +2006,16 @@ func cursorOrders[T any](fromID uint64, limit int, fetch func(fromID uint64) ([]
 		next := cursor
 		for i := range page {
 			id := idOf(&page[i])
-			if !seen[id] {
-				seen[id] = true
+			if !seen.CheckAndRecord(id) {
 				orders = append(orders, page[i])
 			}
 			next = max(next, id)
 		}
 		if len(page) < limit || next == cursor {
 			return orders, nil
+		}
+		if idOf(&page[0]) > idOf(&page[len(page)-1]) {
+			return nil, fmt.Errorf("%w: a full page from order %d came newest first, so older orders may be missing", errOrderHistoryTruncated, cursor)
 		}
 		cursor = next
 	}
@@ -2069,22 +2132,29 @@ func (e *Exchange) swapOrderHistory(ctx context.Context, req *order.MultiOrderRe
 	return orders, nil
 }
 
-// coinMarginedOrderHistory returns a pair's filled and cancelled coin-M orders, or every symbol's for an empty pair
+// coinMarginedOrderHistory returns a pair's filled and cancelled coin-M orders, or every symbol's for an empty pair.
+// BingX documents the orders after an order ID as listed newest first, so when they fill a reply, a request with a time
+// range is read by that range instead, with the same account's credentials, for the orders after the ID
 func (e *Exchange) coinMarginedOrderHistory(ctx context.Context, req *order.MultiOrderRequest, pair currency.Pair, fromID uint64) ([]order.Detail, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var history []CoinMarginedOrderResponse
-	var err error
-	switch {
-	case fromID != 0:
+	if fromID != 0 {
 		history, err = cursorOrders(fromID, perpetualOrderHistoryLimit, func(cursor uint64) ([]CoinMarginedOrderResponse, error) {
 			return e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, OrderID: cursor, Limit: perpetualOrderHistoryLimit})
 		}, func(o *CoinMarginedOrderResponse) uint64 { return uint64(o.OrderID) })
-	case req.StartTime.IsZero() || req.EndTime.IsZero():
-		history, err = e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, Limit: perpetualOrderHistoryLimit})
-	default:
+	}
+	switch ranged := !req.StartTime.IsZero() && !req.EndTime.IsZero(); {
+	case ranged && (fromID == 0 || errors.Is(err, errOrderHistoryTruncated)):
 		history, err = windowedOrders(req.StartTime, req.EndTime, perpetualOrderHistorySpan, func(start, end time.Time) ([]CoinMarginedOrderResponse, bool, error) {
 			page, err := e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, StartTime: start, EndTime: end, Limit: perpetualOrderHistoryLimit})
 			return page, len(page) >= perpetualOrderHistoryLimit, err
 		}, func(o *CoinMarginedOrderResponse) string { return o.OrderID.String() })
+		history = slices.DeleteFunc(history, func(o CoinMarginedOrderResponse) bool { return uint64(o.OrderID) <= fromID })
+	case fromID == 0:
+		history, err = e.GetCoinMarginedOrderHistory(ctx, &CoinMarginedOrderHistoryRequest{Symbol: pair, Limit: perpetualOrderHistoryLimit})
 	}
 	if err != nil {
 		return nil, err

@@ -83,6 +83,8 @@ type AssetTransferRequest struct {
 // AssetTransferResponse holds the ID of an asset transfer
 type AssetTransferResponse struct {
 	TransferID string `json:"transferId"`
+	// ErrorMessage is why the transfer failed, and empty for one that did not
+	ErrorMessage string `json:"transferErrorMsg"`
 }
 
 // TransferableCurrenciesResponse holds the coins that can be transferred between two accounts

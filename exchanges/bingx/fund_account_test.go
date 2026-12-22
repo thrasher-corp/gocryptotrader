@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -242,6 +243,29 @@ func TestAssetTransfer(t *testing.T) {
 			assert.Equal(t, &AssetTransferResponse{TransferID: "17********28"}, result, "AssetTransfer should decode every field")
 		}
 	})
+
+	for _, tc := range []struct {
+		name, id, reason string
+		result           *AssetTransferResponse
+		err              error
+	}{
+		{name: "documented reply", id: "1800000000000000201", result: &AssetTransferResponse{TransferID: "1800000000000000201"}},
+		{name: "failure with the success code", id: "1800000000000000201", reason: "insufficient balance", err: errTransferFailed},
+		{name: "failure without a transfer ID", reason: "insufficient balance", err: errTransferFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"code":0,"timestamp":1707147866623,"data":{"tranId":1800000000000000300,"transferId":"`+tc.id+`","transferErrorMsg":"`+tc.reason+`"}}`)
+			})
+			result, err := ex.AssetTransfer(t.Context(), &AssetTransferRequest{FromAccount: TransferAccountFund, ToAccount: TransferAccountSpot, Asset: currency.USDT, Amount: 1})
+			require.ErrorIs(t, err, tc.err, "AssetTransfer must return the expected error")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, "transfer "+strconv.Quote(tc.id)+": "+tc.reason, "the error should quote the transfer ID the reply gives and its reason")
+			}
+			assert.Equal(t, tc.result, result, "AssetTransfer should return a transfer that went through, and nothing with an error")
+		})
+	}
 }
 
 func TestGetTransferableCurrencies(t *testing.T) {

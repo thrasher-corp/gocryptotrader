@@ -18,6 +18,7 @@ import (
 var (
 	errTransferTypeOrIDRequired = errors.New("transfer type or transaction ID is required")
 	errTransferAccountRequired  = errors.New("transfer from and to accounts are required")
+	errTransferFailed           = errors.New("transfer failed")
 	errUserAccountTypeRequired  = errors.New("user account type is required")
 	errUserAccountRequired      = errors.New("user account is required")
 	errWalletTypeRequired       = errors.New("wallet type is required")
@@ -99,7 +100,8 @@ func (r *InternalTransferRequest) Body() (*InternalTransferRequest, error) {
 }
 
 // AssetTransfer calls Asset Transfer New, transferring an asset between two of the account's own accounts. The API key
-// needs the universal transfer permission
+// needs the universal transfer permission. BingX can answer a transfer that failed with its success code, giving the
+// reason in the transfer's error message, which is returned as the error
 func (e *Exchange) AssetTransfer(ctx context.Context, req *AssetTransferRequest) (*AssetTransferResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -120,7 +122,13 @@ func (e *Exchange) AssetTransfer(ctx context.Context, req *AssetTransferRequest)
 	params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	var resp *AssetTransferResponse
 	// Sent once: a timed-out request may have moved the funds, and a resend could move them again
-	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/api/asset/v1/transfer", params, assetTransferRate, &resp)
+	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/api/asset/v1/transfer", params, assetTransferRate, &resp); err != nil {
+		return nil, err
+	}
+	if resp.ErrorMessage != "" {
+		return nil, fmt.Errorf("%w: transfer %q: %s", errTransferFailed, resp.TransferID, resp.ErrorMessage)
+	}
+	return resp, nil
 }
 
 // GetTransferableCurrencies returns the coins that can be transferred from one of the account's own accounts to

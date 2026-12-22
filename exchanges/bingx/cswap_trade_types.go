@@ -180,7 +180,8 @@ type CoinMarginedOrderListResponse struct {
 }
 
 // CoinMarginedOrderResponse holds a coin-M perpetual order as the cancel and order query endpoints report it. Its
-// quantities count contracts
+// quantities count contracts, although the OriginalQuantity and ExecutedQuantity beside the Quantity of BingX's order
+// history example appear to count its value
 type CoinMarginedOrderResponse struct {
 	Symbol  string    `json:"symbol"`
 	OrderID NumericID `json:"orderId"`
@@ -202,7 +203,7 @@ type CoinMarginedOrderResponse struct {
 	Time          types.Time `json:"time"`
 	UpdateTime    types.Time `json:"updateTime"`
 	ClientOrderID string     `json:"clientOrderId"`
-	// Leverage is the order's leverage followed by X, such as 15X, when set
+	// Leverage is the order's leverage, such as 4 or 15X, when set
 	Leverage               string                         `json:"leverage"`
 	TakeProfit             CoinMarginedTakeProfitStopLoss `json:"takeProfit"`
 	StopLoss               CoinMarginedTakeProfitStopLoss `json:"stopLoss"`
@@ -230,7 +231,7 @@ type CoinMarginedTakeProfitStopLoss struct {
 // CoinMarginedOrderHistoryRequest holds the parameters of a coin-M perpetual order history query
 type CoinMarginedOrderHistoryRequest struct {
 	Symbol currency.Pair
-	// OrderID returns the orders placed after it
+	// OrderID returns the orders placed after it, newest first
 	OrderID uint64
 	// StartTime and EndTime span at most seven days; BingX returns the last seven days when both are zero
 	StartTime time.Time

@@ -484,18 +484,19 @@ const (
 	TransferTypeInternalTransfer TransferType = 2
 )
 
-// VASPEntityID is the vaspEntityId parameter of a withdrawal by a Korean individual user, the virtual asset service
+// VirtualAssetServiceProviderEntityID is the vaspEntityId parameter of a withdrawal by a Korean individual user, the
 // provider it is sent to
-type VASPEntityID string
+type VirtualAssetServiceProviderEntityID string
 
-// VASP entity IDs; VASPEntityIDOthers is for a provider not listed, and needs no recipient details
+// Virtual asset service provider entity IDs; VirtualAssetServiceProviderEntityIDOthers is for a provider not listed,
+// and needs no recipient details
 const (
-	VASPEntityIDBithumb VASPEntityID = "Bithumb"
-	VASPEntityIDCoinone VASPEntityID = "Coinone"
-	VASPEntityIDHexlant VASPEntityID = "Hexlant"
-	VASPEntityIDKorbit  VASPEntityID = "Korbit"
-	VASPEntityIDUpbit   VASPEntityID = "Upbit"
-	VASPEntityIDOthers  VASPEntityID = "Others"
+	VirtualAssetServiceProviderEntityIDBithumb VirtualAssetServiceProviderEntityID = "Bithumb"
+	VirtualAssetServiceProviderEntityIDCoinone VirtualAssetServiceProviderEntityID = "Coinone"
+	VirtualAssetServiceProviderEntityIDHexlant VirtualAssetServiceProviderEntityID = "Hexlant"
+	VirtualAssetServiceProviderEntityIDKorbit  VirtualAssetServiceProviderEntityID = "Korbit"
+	VirtualAssetServiceProviderEntityIDUpbit   VirtualAssetServiceProviderEntityID = "Upbit"
+	VirtualAssetServiceProviderEntityIDOthers  VirtualAssetServiceProviderEntityID = "Others"
 )
 
 // DepositAddressStatus is the status of a deposit address

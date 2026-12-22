@@ -93,20 +93,20 @@ type CurrencyNetwork struct {
 	NeedTagOrMemo       types.Boolean `json:"needTagOrMemo"`
 }
 
-// WithdrawRequest holds the parameters of a withdrawal. Korean individual users must also set the VASP entity and,
-// unless it is VASPEntityIDOthers, the recipient's names and date of birth
+// WithdrawRequest holds the parameters of a withdrawal. Korean individual users must also set the virtual asset service
+// provider and, unless it is VirtualAssetServiceProviderEntityIDOthers, the recipient's names and date of birth
 type WithdrawRequest struct {
-	Coin               currency.Code
-	Network            string // The coin's default network when unset
-	Address            string
-	AddressTag         string // Tag or memo, for coins that take one
-	Amount             float64
-	WalletType         WalletType // Account the withdrawal is paid from
-	WithdrawOrderID    string
-	VASPEntityID       VASPEntityID
-	RecipientLastName  string
-	RecipientFirstName string
-	DateOfBirth        time.Time
+	Coin                                currency.Code
+	Network                             string // The coin's default network when unset
+	Address                             string
+	AddressTag                          string // Tag or memo, for coins that take one
+	Amount                              float64
+	WalletType                          WalletType // Account the withdrawal is paid from
+	WithdrawOrderID                     string
+	VirtualAssetServiceProviderEntityID VirtualAssetServiceProviderEntityID
+	RecipientLastName                   string
+	RecipientFirstName                  string
+	DateOfBirth                         time.Time
 }
 
 // WithdrawResponse holds the IDs of a withdrawal

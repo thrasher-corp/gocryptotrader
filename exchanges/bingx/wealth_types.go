@@ -36,12 +36,12 @@ type DualCurrencyProductsResponse struct {
 
 // DualCurrencyRecommendedProduct is the dual-currency product BingX recommends
 type DualCurrencyRecommendedProduct struct {
-	SKU             string             `json:"sku"`
-	ProductID       uint64             `json:"productId"`
-	Duration        types.DurationDays `json:"duration"`
-	TimeDescription string             `json:"timeDesc"`
-	StrikePrice     types.Number       `json:"strikePrice"`
-	APY             types.Number       `json:"apy"`
+	StockKeepingUnit string             `json:"sku"`
+	ProductID        uint64             `json:"productId"`
+	Duration         types.DurationDays `json:"duration"`
+	TimeDescription  string             `json:"timeDesc"`
+	StrikePrice      types.Number       `json:"strikePrice"`
+	APY              types.Number       `json:"apy"`
 }
 
 // DualCurrencyProductGroup holds the dual-currency products of a duration
@@ -56,10 +56,10 @@ type DualCurrencyProductGroup struct {
 
 // DualCurrencyProduct is a dual-currency product: a duration and strike price
 type DualCurrencyProduct struct {
-	SKU         string             `json:"sku"`
-	ProductID   uint64             `json:"productId"`
-	Duration    types.DurationDays `json:"duration"`
-	StrikePrice types.Number       `json:"strikePrice"`
+	StockKeepingUnit string             `json:"sku"`
+	ProductID        uint64             `json:"productId"`
+	Duration         types.DurationDays `json:"duration"`
+	StrikePrice      types.Number       `json:"strikePrice"`
 	// TargetDeviationPercentage is the strike price's deviation from the target price, as a percentage
 	TargetDeviationPercentage types.Number `json:"targetDeviationPct"`
 	APY                       types.Number `json:"apy"`
@@ -77,16 +77,16 @@ type DualCurrencyDurationRange struct {
 // DualCurrencyPreOrderQuoteRequest holds the parameters of Dual-Currency Pre-Order Quote, all required, which come from
 // a product of the dual-currency product list
 type DualCurrencyPreOrderQuoteRequest struct {
-	SKU         string
-	StrikePrice float64
-	ProductID   uint64
+	StockKeepingUnit string
+	StrikePrice      float64
+	ProductID        uint64
 }
 
 // DualCurrencyPreOrderQuoteResponse holds a dual-currency product's quote, which an order needs
 type DualCurrencyPreOrderQuoteResponse struct {
 	DualTitle         string                `json:"dualTitle"`
 	TimeDescription   string                `json:"timeDesc"`
-	SKU               string                `json:"sku"`
+	StockKeepingUnit  string                `json:"sku"`
 	ProductID         uint64                `json:"productId"`
 	InvestmentAsset   currency.Code         `json:"investmentAsset"`
 	QuotaAsset        currency.Code         `json:"quotaAsset"`
@@ -125,33 +125,33 @@ type DualCurrencyPreOrderQuoteResponse struct {
 	BusinessCode  DualCurrencyBusinessCode `json:"bizCode"`
 }
 
-// DualCurrencyOrderRequest holds the parameters of Dual-Currency Place Order. Amount, SKU, ProductID, StrikePrice and
-// QuoteID are required, the last four from a pre-order quote
+// DualCurrencyOrderRequest holds the parameters of Dual-Currency Place Order. Amount, StockKeepingUnit, ProductID,
+// StrikePrice and QuoteID are required, the last four from a pre-order quote
 type DualCurrencyOrderRequest struct {
 	InvestmentAsset currency.Code
 	ExerciseAsset   currency.Code
 	Amount          float64
 	// SelectAccounts are the accounts the order is paid from
-	SelectAccounts []DualCurrencyAccount
-	SKU            string
-	ProductID      uint64
-	StrikePrice    float64
-	QuoteID        string
+	SelectAccounts   []DualCurrencyAccount
+	StockKeepingUnit string
+	ProductID        uint64
+	StrikePrice      float64
+	QuoteID          string
 	// SettleTargetAccount is the account the order settles to, the fund account when empty
 	SettleTargetAccount DualCurrencyAccount
 }
 
 // DualCurrencyOrderResponse holds a placed dual-currency order
 type DualCurrencyOrderResponse struct {
-	DualTitle       string                `json:"dualTitle"`
-	InvestmentAsset currency.Code         `json:"investmentAsset"`
-	LinkedAsset     currency.Code         `json:"linkedAsset"`
-	ExerciseAsset   currency.Code         `json:"exerciseAsset"`
-	Amount          types.Number          `json:"amount"`
-	SKU             string                `json:"sku"`
-	ProductID       uint64                `json:"productId"`
-	QuoteID         string                `json:"quoteId"`
-	Direction       DualCurrencyDirection `json:"direction"`
+	DualTitle        string                `json:"dualTitle"`
+	InvestmentAsset  currency.Code         `json:"investmentAsset"`
+	LinkedAsset      currency.Code         `json:"linkedAsset"`
+	ExerciseAsset    currency.Code         `json:"exerciseAsset"`
+	Amount           types.Number          `json:"amount"`
+	StockKeepingUnit string                `json:"sku"`
+	ProductID        uint64                `json:"productId"`
+	QuoteID          string                `json:"quoteId"`
+	Direction        DualCurrencyDirection `json:"direction"`
 	// ExpiryTime is in a format the docs leave undocumented
 	ExpiryTime string `json:"expiryTime"`
 	// SettledTime is an hour after ExpiryTime, in a format the docs leave undocumented
@@ -222,8 +222,8 @@ type DualCurrencyOrderRecord struct {
 	// SettledTime is in a format the docs leave undocumented
 	SettledTime string `json:"settledTime"`
 	// CreateTime is the purchase time, in a format the docs leave undocumented
-	CreateTime string             `json:"createTime"`
-	Duration   types.DurationDays `json:"duration"`
-	SKU        string             `json:"sku"`
-	ProductID  uint64             `json:"productId"`
+	CreateTime       string             `json:"createTime"`
+	Duration         types.DurationDays `json:"duration"`
+	StockKeepingUnit string             `json:"sku"`
+	ProductID        uint64             `json:"productId"`
 }

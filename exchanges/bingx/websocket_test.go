@@ -47,7 +47,6 @@ import (
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
-	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
 const testListenKey = "test-listen-key"
@@ -426,6 +425,8 @@ type testListenKeyServer struct {
 	extended    int
 	createReply string
 	extendReply string
+	// extendStatus is the HTTP status extensions are answered with, 200 when zero
+	extendStatus int
 	// failExtensions is how many extensions to refuse before replying with extendReply
 	failExtensions  int
 	balanceRequests map[string]int
@@ -509,6 +510,7 @@ func (s *testListenKeyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			s.failExtensions--
 			reply = `{"code":100400,"msg":"try again"}`
 		}
+		w.WriteHeader(cmp.Or(s.extendStatus, http.StatusOK))
 		_, _ = w.Write([]byte(reply))
 	default:
 		http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
@@ -544,6 +546,13 @@ func (s *testListenKeyServer) setReplies(createReply, extendReply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.createReply, s.extendReply = createReply, extendReply
+}
+
+// setExtensionStatus sets the HTTP status the server answers extensions with
+func (s *testListenKeyServer) setExtensionStatus(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extendStatus = status
 }
 
 // refuseExtensions makes the server refuse the next n extensions
@@ -892,7 +901,7 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		})
 	}
 	testWaitBackground(t, ex)
-	assert.Equal(t, []string{"test-api-key"}, rest.requestKeys("GET /openApi/swap/v2/trade/openOrders"), "the USDT-M account connection should read its account's open orders once up")
+	assert.Empty(t, rest.requestKeys("GET /openApi/swap/v2/trade/openOrders"), "the USDT-M account connection should read no open orders")
 	assert.Empty(t, rest.requestKeys("GET /openApi/spot/v1/trade/openOrders"), "the spot account connection should read no open orders")
 
 	t.Run("dial failure", func(t *testing.T) {
@@ -918,6 +927,7 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		require.NotNil(t, keeper, "the key's keeper must be kept for the session")
 		assert.Zero(t, keeper.dials, "a failed dial should end its count on the keeper")
 		assert.Empty(t, keeper.conns, "a failed dial should record no connection")
+		assert.Zero(t, ex.wsState.reconnects, "a dial refused while the websocket is not connected should schedule no flush")
 	})
 
 	t.Run("listen key failure", func(t *testing.T) {
@@ -1131,17 +1141,13 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		}, 5*time.Second, time.Millisecond, "the keeper must extend the listen key after the default credentials change")
 		testWaitBackground(t, ex)
 		assert.Len(t, rest.requestKeys("GET /openApi/swap/v3/user/balance"), 3, "the USDT-M and USDC-M balances should be refreshed once the connection is up, and the USDT-M balances once after its USDT balance event")
-		assert.Len(t, rest.requestKeys("GET /openApi/swap/v2/trade/openOrders"), 1, "the USDT-M open orders should be read once the connection is up")
-		assert.Len(t, rest.requestKeys("GET /openApi/cswap/v1/trade/openOrders"), 1, "the coin-M open orders should be read once the connection is up")
 		for _, tc := range []struct {
 			name, route string
 		}{
 			{"listen key creation", "POST /openApi/user/auth/userDataStream"},
 			{"listen key extensions", "PUT /openApi/user/auth/userDataStream"},
 			{"balance refreshes", "GET /openApi/swap/v3/user/balance"},
-			{"open order reads", "GET /openApi/swap/v2/trade/openOrders"},
 			{"coin-M balance refreshes", "GET /openApi/cswap/v1/user/balance"},
-			{"coin-M open order reads", "GET /openApi/cswap/v1/trade/openOrders"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1157,77 +1163,6 @@ func TestWebsocketConnectAccount(t *testing.T) {
 				assert.NoErrorf(t, err, "the %s balances should be stored for the account the listen key was created for", a)
 				_, err = ex.Accounts.GetBalance("", second, a, currency.USDT)
 				assert.ErrorIsf(t, err, accounts.ErrNoBalances, "no %s balances should be stored for the exchange's new default credentials", a)
-			})
-		}
-	})
-
-	t.Run("order events held while the open orders are read", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			a              asset.Item
-			filter, symbol string
-			ePath          exchange.URL
-			openOrders     string
-		}{
-			{asset.USDTMarginedFutures, websocketSwapAccountFilter, "BTC-USDT", exchange.RestUSDTMargined, "/openApi/swap/v2/trade/openOrders"},
-			{asset.CoinMarginedFutures, websocketCoinMarginedAccountFilter, "BTC-USD", exchange.RestCoinMargined, "/openApi/cswap/v1/trade/openOrders"},
-		} {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				arrived, release := make(chan struct{}), make(chan struct{})
-				rest := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch r.URL.Path {
-					case "/openApi/user/auth/userDataStream":
-						_, _ = io.WriteString(w, `{"listenKey":"`+testListenKey+`"}`)
-					case tc.openOrders:
-						close(arrived)
-						<-release
-						_, _ = io.WriteString(w, `{"code":0,"data":{"orders":[{"symbol":"`+tc.symbol+`","orderId":42,"side":"BUY","type":"LIMIT","origQty":"3","price":"10","executedQty":"2","avgPrice":"10","commission":"-0.23","status":"PARTIALLY_FILLED"}]}}`)
-					default:
-						_, _ = io.WriteString(w, testBalanceReplies[r.URL.Path])
-					}
-				}))
-				rest.Start()
-				ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-				testRESTEndpoints(t, ex, rest.URL)
-				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-				s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-				}))
-				s.Start()
-				require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
-				t.Cleanup(func() {
-					close(ex.Websocket.ShutdownC)
-					waitForSessionEnd(t, ex, ex.Websocket.ShutdownC)
-					testWaitBackground(t, ex)
-				})
-				conn, err := ex.Websocket.CreateTestConnection(tc.filter)
-				require.NoError(t, err, "CreateTestConnection must not error")
-				t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
-				var releaseOnce sync.Once
-				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-				require.NoError(t, ex.wsConnectAccount(t.Context(), conn, tc.a, tc.ePath), "wsConnectAccount must not wait for the open order read")
-				select {
-				case <-arrived:
-				case <-time.After(5 * time.Second):
-					require.FailNow(t, "the connection must read its account's open orders")
-				}
-				state, err := ex.wsConnection(conn)
-				require.NoError(t, err, "wsConnectAccount must track the connection")
-				state.heldOrders.Lock()
-				assert.True(t, state.holding, "the connection's order events should be held while its open orders are read")
-				state.heldOrders.Unlock()
-				releaseOnce.Do(func() { close(release) })
-				assert.Eventually(t, func() bool {
-					state.heldOrders.Lock()
-					defer state.heldOrders.Unlock()
-					return !state.holding
-				}, 5*time.Second, time.Millisecond, "the connection should stop holding order events once the read ends")
-				state.fees.mu.Lock()
-				defer state.fees.mu.Unlock()
-				if total, ok := state.fees.orders["42"]; assert.True(t, ok, "the read should start the open order's total") {
-					assert.True(t, decimal.MustFromString("0.23").Equal(total.fee), "the total should hold the fees the order had paid")
-				}
 			})
 		}
 	})
@@ -1315,61 +1250,6 @@ func TestWebsocketIsConnected(t *testing.T) {
 	conn.down.Store(true)
 	assert.False(t, wsIsConnected(conn), "wsIsConnected should report a closed connection")
 	assert.True(t, wsIsConnected(struct{ websocket.Connection }{}), "wsIsConnected should take a connection that cannot tell as connected")
-}
-
-func TestWebsocketAccountConnections(t *testing.T) {
-	t.Parallel()
-	creds := &accounts.Credentials{Key: "account-key", Secret: "account-secret"}
-	for _, tc := range []struct {
-		name        string
-		account     asset.Item
-		credentials *accounts.Credentials
-		down        bool
-		exp         bool
-	}{
-		{name: "the account's connection on the product", account: asset.USDTMarginedFutures, credentials: creds, exp: true},
-		{name: "the account's connection on another product", account: asset.CoinMarginedFutures, credentials: creds},
-		{name: "another account's connection on the product", account: asset.USDTMarginedFutures, credentials: &accounts.Credentials{Key: "other-key", Secret: "other-secret"}},
-		{name: "a market connection", account: asset.Empty},
-		{name: "the account's connection down", account: asset.USDTMarginedFutures, credentials: creds, down: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := newWebsocketTestExchange(t)
-			conn := &testWebsocketConnection{}
-			conn.down.Store(tc.down)
-			state := ex.wsTrackConnection(conn, newTestSession(t, ex).ch, false, tc.account, tc.credentials)
-			got := ex.wsAccountConnections(asset.USDTMarginedFutures, creds)
-			if tc.exp {
-				assert.Equal(t, []*websocketConnection{state}, got, "wsAccountConnections should return the account's up connection of the product")
-			} else {
-				assert.Empty(t, got, "wsAccountConnections should return only up connections of the product for the account")
-			}
-		})
-	}
-	t.Run("USDC-M", func(t *testing.T) {
-		t.Parallel()
-		ex := newWebsocketTestExchange(t)
-		session := newTestSession(t, ex).ch
-		state := ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.USDTMarginedFutures, creds)
-		ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.CoinMarginedFutures, creds)
-		assert.Equal(t, []*websocketConnection{state}, ex.wsAccountConnections(asset.USDCMarginedFutures, creds), "wsAccountConnections should return the USDT-M product's connection, which streams USDC-M's account events")
-	})
-	t.Run("several connections", func(t *testing.T) {
-		t.Parallel()
-		ex := newWebsocketTestExchange(t)
-		session := newTestSession(t, ex).ch
-		exp := make([]*websocketConnection, 0, 3)
-		for range 3 {
-			exp = append(exp, ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.USDTMarginedFutures, creds))
-			ex.wsTrackConnection(&testWebsocketConnection{}, session, false, asset.CoinMarginedFutures, creds)
-		}
-		assert.ElementsMatch(t, exp, ex.wsAccountConnections(asset.USDTMarginedFutures, creds), "wsAccountConnections should return every up connection of the product for the account")
-	})
-	t.Run("no connection", func(t *testing.T) {
-		t.Parallel()
-		assert.Empty(t, newWebsocketTestExchange(t).wsAccountConnections(asset.USDTMarginedFutures, creds), "wsAccountConnections should return nothing without a connection")
-	})
 }
 
 func TestWebsocketBookKey(t *testing.T) {
@@ -1907,6 +1787,13 @@ func TestWebsocketDistinctSubscriptions(t *testing.T) {
 	assert.Same(t, first, got[0], "the first subscription to a stream should be kept")
 	assert.Same(t, second, got[1], "the order should be kept")
 	assert.Empty(t, wsDistinctSubscriptions(nil), "wsDistinctSubscriptions should return nothing for nothing")
+
+	t.Run("one stream for two assets", func(t *testing.T) {
+		t.Parallel()
+		usdt := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures, QualifiedChannel: "BTC-USDT@ticker"}
+		usdc := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.USDCMarginedFutures, QualifiedChannel: "BTC-USDT@ticker"}
+		assert.Equal(t, subscription.List{usdt}, wsDistinctSubscriptions(subscription.List{usdt, usdc}), "a stream subscribed to for two assets should be kept once")
+	})
 }
 
 func TestWebsocketOneOrderbookSubscription(t *testing.T) {
@@ -2611,10 +2498,13 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 		ex := newWebsocketTestExchange(t)
 		conn := &testWebsocketConnection{}
 		state, _ := trackTestConnection(t, ex, conn, true)
-		state.gate <- struct{}{}
+		testWaitFor(t, "a request taking the free gate", func() { state.gate <- struct{}{} })
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err := ex.wsSendSerialRequest(ctx, conn, state, &WebsocketSubscriptionRequest{ID: "1", RequestType: WebsocketRequestTypeSubscribe, DataType: "BTC-USD@trade"})
+		var err error
+		testWaitFor(t, "a request whose context has ended", func() {
+			_, err = ex.wsSendSerialRequest(ctx, conn, state, &WebsocketSubscriptionRequest{ID: "1", RequestType: WebsocketRequestTypeSubscribe, DataType: "BTC-USD@trade"})
+		})
 		assert.ErrorIs(t, err, context.Canceled, "a request waiting for the one in flight should end with its context")
 		assert.Empty(t, conn.messages(), "a request that never went out should send nothing")
 		state.mu.Lock()
@@ -2624,24 +2514,27 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 
 	t.Run("sent request ending at its context's deadline", func(t *testing.T) {
 		t.Parallel()
-		ex := newWebsocketTestExchange(t)
-		conn := &testWebsocketConnection{}
-		state, session := trackTestConnection(t, ex, conn, true)
-		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-		defer cancel()
-		conn.reply = func([]byte) ([]byte, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		_, err := ex.wsSendSerialRequest(ctx, conn, state, &WebsocketSubscriptionRequest{ID: "1", RequestType: WebsocketRequestTypeSubscribe, DataType: "BTC-USD@trade"})
-		assert.ErrorIs(t, err, context.DeadlineExceeded, "a sent request should end with its context's deadline")
-		state.mu.Lock()
-		assert.True(t, state.retired, "a sent request left without a reply should retire the connection")
-		state.mu.Unlock()
-		ex.wsState.mu.Lock()
-		assert.Equal(t, session.token(), ex.wsState.recovering, "a sent request left without a reply should reconnect its session")
-		ex.wsState.mu.Unlock()
-		testWaitBackground(t, ex)
+		// On a bubble's clock the deadline passes only once the request waits for its reply
+		synctest.Test(t, func(t *testing.T) {
+			ex := newWebsocketTestExchange(t)
+			conn := &testWebsocketConnection{}
+			state, session := trackTestConnection(t, ex, conn, true)
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			conn.reply = func([]byte) ([]byte, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			_, err := ex.wsSendSerialRequest(ctx, conn, state, &WebsocketSubscriptionRequest{ID: "1", RequestType: WebsocketRequestTypeSubscribe, DataType: "BTC-USD@trade"})
+			assert.ErrorIs(t, err, context.DeadlineExceeded, "a sent request should end with its context's deadline")
+			state.mu.Lock()
+			assert.True(t, state.retired, "a sent request left without a reply should retire the connection")
+			state.mu.Unlock()
+			ex.wsState.mu.Lock()
+			assert.Equal(t, session.token(), ex.wsState.recovering, "a sent request left without a reply should reconnect its session")
+			ex.wsState.mu.Unlock()
+			testWaitBackground(t, ex)
+		})
 	})
 
 	t.Run("refused by the rate limiter before sending", func(t *testing.T) {
@@ -2875,7 +2768,7 @@ func TestWebsocketListenKey(t *testing.T) {
 		waiting.wsState.retryDelay = time.Hour
 		testRESTEndpoints(t, waiting, failing.URL)
 		waitingSession := newTestSession(t, waiting)
-		t.Cleanup(waiting.wsState.background.Wait)
+		t.Cleanup(func() { testWaitBackground(t, waiting) })
 		_, err := waiting.wsListenKey(t.Context(), exchange.RestSpot, waitingSession.ch)
 		assert.ErrorIs(t, err, errWebsocketListenKeyUnavailable, "a failed key request should be reported")
 		host, err := waiting.API.Endpoints.GetURL(exchange.RestSpot)
@@ -2940,7 +2833,7 @@ func TestWebsocketListenKey(t *testing.T) {
 		testRESTEndpoints(t, empty, rest.URL)
 		empty.wsState.retryDelay = time.Hour
 		empty.SetCredentials(&accounts.Credentials{})
-		t.Cleanup(empty.wsState.background.Wait)
+		t.Cleanup(func() { testWaitBackground(t, empty) })
 		_, err = empty.wsListenKey(t.Context(), exchange.RestSpot, newTestSession(t, empty).ch)
 		assert.ErrorIs(t, err, errWebsocketListenKeyUnavailable, "wsListenKey should report a key it could not get")
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "wsListenKey should return the credentials error")
@@ -2983,7 +2876,7 @@ func TestWebsocketListenKey(t *testing.T) {
 				keepers[i], errs[i] = sharing.wsListenKey(t.Context(), exchange.RestSpot, sharingSession.ch)
 			})
 		}
-		wg.Wait()
+		testWaitFor(t, "the listen key requests", wg.Wait)
 		require.NoError(t, errs[0], "wsListenKey must not error")
 		require.NoError(t, errs[1], "wsListenKey must not error")
 		assert.Equal(t, int32(2), created.Load(), "each request should create a key")
@@ -3123,8 +3016,8 @@ func TestWebsocketListenKeyWaiting(t *testing.T) {
 func TestWebsocketListenKeyWaitEnd(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
-	assert.Zero(t, ex.wsListenKeyWaitEnd(), "nothing should wait without a failure")
 	now := time.Now()
+	assert.Zero(t, ex.wsListenKeyWaitEnd(now), "nothing should wait without a failure")
 	ex.wsState.mu.Lock()
 	ex.wsState.keyRetries = map[string]websocketListenKeyRetry{
 		"later":   {next: now.Add(2 * time.Hour)},
@@ -3132,7 +3025,12 @@ func TestWebsocketListenKeyWaitEnd(t *testing.T) {
 		"ended":   {next: now.Add(-time.Minute)},
 	}
 	ex.wsState.mu.Unlock()
-	assert.Equal(t, now.Add(time.Hour), ex.wsListenKeyWaitEnd(), "the earliest wait still running should end first")
+	assert.Equal(t, now.Add(time.Hour), ex.wsListenKeyWaitEnd(now), "the earliest wait still running should end first")
+
+	t.Run("wait that has ended since", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, now.Add(-time.Minute), ex.wsListenKeyWaitEnd(now.Add(-time.Hour)), "a wait ending after the time given should count though it is over")
+	})
 }
 
 func TestWebsocketScheduleAccountReconnect(t *testing.T) {
@@ -3199,6 +3097,108 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 			assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "the account stream should connect once the wait ends")
 			assert.Equal(t, []string{testListenKey + "-2"}, servers.ws[asset.Spot].accountKeys(), "the account connection should be dialled with the key taken after the wait")
 			assert.Equal(t, 2, servers.ws[asset.Spot].marketDials(), "the market connection should not be dialled again when the account stream returns")
+		})
+	})
+
+	for _, tc := range []struct {
+		name    string
+		refused asset.Item
+		account bool          // an account dial is refused in a caller's flush, or else a market dial in a scheduled one
+		wait    time.Duration // how long a wait recorded for another REST host lasts
+	}{
+		{name: "first account dial refused", refused: asset.Spot, account: true},
+		{name: "account dial refused after another connects", refused: asset.USDTMarginedFutures, account: true},
+		{name: "market dial refused ahead of the account streams", refused: asset.Spot},
+		{name: "market dial refused while another REST host waits", refused: asset.Spot, wait: time.Hour},
+		{name: "market dial refused as another REST host's wait ends", refused: asset.Spot, wait: 500 * time.Millisecond},
+		{name: "market dial refused shortly before another REST host's wait ends", refused: asset.Spot, wait: 3 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), tc.refused)
+				server := servers.ws[tc.refused]
+				var mu sync.Mutex
+				var refusedAt time.Time
+				var waits []time.Duration
+				refuse := func() bool {
+					mu.Lock()
+					if !refusedAt.IsZero() {
+						waits = append(waits, time.Since(refusedAt))
+					}
+					accepted := len(waits) == 2
+					mu.Unlock()
+					if accepted {
+						return false
+					}
+					time.Sleep(time.Second)
+					mu.Lock()
+					refusedAt = time.Now()
+					mu.Unlock()
+					return true
+				}
+				servers.network.serve(t, strings.TrimPrefix(server.URL, "http://"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("listenKey") == tc.account && refuse() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					server.ServeHTTP(w, r)
+				}))
+				ex := newWebsocketIntegrationExchange(t, servers, asset.USDTMarginedFutures, true, testWebsocketSubscriptions(
+					&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel},
+					&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.MyAccountChannel, Authenticated: true},
+				))
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+				require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				for _, a := range []asset.Item{asset.Spot, asset.CoinMarginedFutures} {
+					require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, true), "SetAssetEnabled must not error for %s", a)
+				}
+				if tc.wait != 0 {
+					ex.wsState.keyRetries = map[string]websocketListenKeyRetry{"another host": {next: time.Now().Add(tc.wait)}}
+				}
+				if tc.account {
+					assert.ErrorIs(t, ex.Websocket.FlushChannels(t.Context()), errWebsocketAccountDial, "FlushChannels should report the refused dial")
+				} else {
+					ex.wsScheduleAccountReconnect(t.Context(), time.Now())
+				}
+				time.Sleep(4 * websocketListenKeyRetryDelay)
+				mu.Lock()
+				assert.Equal(t, []time.Duration{websocketListenKeyRetryDelay, websocketListenKeyRetryDelay}, waits, "each refusal should be followed by another dial after the retry delay")
+				mu.Unlock()
+				assert.Len(t, ex.Websocket.GetSubscriptions(), 6, "every stream should connect once BingX accepts the dial")
+				for a, s := range servers.ws {
+					assert.Equalf(t, 1, s.marketDials(), "the %s market connection should stay up", a)
+					assert.Lenf(t, s.accountKeys(), 1, "the %s account connection should connect once", a)
+					assert.Zerof(t, s.accountCloses(), "the %s account connection should stay up", a)
+				}
+			})
+		})
+	}
+
+	t.Run("wait over before a flush with a refused subscription ends", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), asset.USDTMarginedFutures, "BTC-USDT@ticker")
+			spotREST := servers.network.serve(t, "localhost", servers.rest)
+			swap := servers.ws[asset.USDTMarginedFutures]
+			servers.network.serve(t, strings.TrimPrefix(swap.URL, "http://"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("listenKey") {
+					time.Sleep(2 * time.Second)
+				}
+				swap.ServeHTTP(w, r)
+			}))
+			ex := newWebsocketIntegrationExchange(t, servers, asset.USDTMarginedFutures, true, testWebsocketAssets(asset.Spot, asset.USDTMarginedFutures), testWebsocketSubscriptions(
+				&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel},
+				&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.MyAccountChannel, Authenticated: true},
+			), func(cfg *config.Exchange) { cfg.API.Endpoints[exchange.RestSpot.String()] = spotREST.URL })
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			require.ErrorIs(t, ex.Websocket.Connect(t.Context()), errWebsocketRequestRejected, "Connect must report the refused ticker")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.wsState.keyRetries = map[string]websocketListenKeyRetry{spotREST.URL: {next: time.Now().Add(time.Second)}}
+			ex.wsScheduleAccountReconnect(t.Context(), time.Now())
+			testWaitBackground(t, ex)
+			assert.Len(t, ex.Websocket.GetSubscriptions(), 3, "the account stream whose wait ended during the flush should connect")
 		})
 	})
 }
@@ -3286,16 +3286,17 @@ func TestWebsocketForgetUnusedKeeper(t *testing.T) {
 	})
 }
 
-// startTestKeeper starts a keeper of a key for a test connection in a test session, extending every millisecond a key
-// valid for 2 seconds, and trying a failed extension again after 50 milliseconds, then after twice the last wait
-func startTestKeeper(tb testing.TB, ex *Exchange, conn websocket.Connection) (*websocketListenKeyKeeper, *testSession) {
+// startTestKeeper starts a keeper of a key for a test connection in a test session, extending every millisecond a key of
+// the product at ePath valid for 2 seconds, and trying a failed extension again after 50 milliseconds, then after twice
+// the last wait
+func startTestKeeper(tb testing.TB, ex *Exchange, ePath exchange.URL, conn websocket.Connection) (*websocketListenKeyKeeper, *testSession) {
 	tb.Helper()
 	session := newTestSession(tb, ex)
-	host, err := ex.API.Endpoints.GetURL(exchange.RestSpot)
+	host, err := ex.API.Endpoints.GetURL(ePath)
 	require.NoError(tb, err, "GetURL must not error")
 	k := &websocketListenKeyKeeper{
 		host:       host,
-		ePath:      exchange.RestSpot,
+		ePath:      ePath,
 		key:        testListenKey,
 		interval:   time.Millisecond,
 		validity:   2 * time.Second,
@@ -3328,7 +3329,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		rest := newTestListenKeyServer(t)
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 		testRESTEndpoints(t, ex, rest.URL)
-		k, session := startTestKeeper(t, ex, &testWebsocketConnection{})
+		k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 		require.Eventually(t, func() bool {
 			_, extended := rest.counts()
 			return extended >= 3
@@ -3352,7 +3353,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		testRESTEndpoints(t, ex, rest.URL)
 		conn := &testWebsocketConnection{}
 		conn.down.Store(true)
-		k, _ := startTestKeeper(t, ex, conn)
+		k, _ := startTestKeeper(t, ex, exchange.RestSpot, conn)
 		waitForKeeper(t, k)
 		_, extended := rest.counts()
 		assert.Zero(t, extended, "a keeper without a connection using its key should extend nothing")
@@ -3372,7 +3373,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			// The bubble's clock starts at midnight, where a keeper rounding or truncating its start time goes unnoticed
 			time.Sleep(450 * time.Millisecond)
 			start := time.Now()
-			k, session := startTestKeeper(t, ex, &testWebsocketConnection{})
+			k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 			waitForKeeper(t, k)
 			ex.wsState.mu.Lock()
 			assert.Equal(t, session.token(), ex.wsState.recovering, "a failed extension should reconnect the session once no attempt fits before the key expires")
@@ -3380,6 +3381,83 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			_, extended := rest.counts()
 			assert.Equal(t, 6, extended, "a failed extension should be tried again after 50, 100, 200, 400 and 800 milliseconds, each attempt coming at least 50 milliseconds before the key expires")
 			assert.Equal(t, 1551*time.Millisecond, time.Since(start), "the websocket should reconnect once the last attempt fails, before the key expires")
+			testWaitBackground(t, ex)
+		})
+	})
+
+	for _, tc := range []struct {
+		name       string
+		ePath      exchange.URL
+		statuses   []int // those of the first replies, 200 after them
+		reconnects bool
+	}{
+		{"spot key that no longer exists", exchange.RestSpot, []int{http.StatusNotFound}, true},
+		{"USDT-M key that no longer exists", exchange.RestUSDTMargined, []int{http.StatusNotFound}, true},
+		{"coin-M key that no longer exists", exchange.RestCoinMargined, []int{http.StatusNotFound}, true},
+		{"key found gone after a server error", exchange.RestSpot, []int{http.StatusInternalServerError, http.StatusNotFound}, true},
+		{"unauthorised extension", exchange.RestSpot, []int{http.StatusUnauthorized}, false},
+		{"forbidden extension", exchange.RestSpot, []int{http.StatusForbidden}, false},
+		{"extension with a server error", exchange.RestSpot, []int{http.StatusInternalServerError}, false},
+		{"extension with an error code alone", exchange.RestSpot, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				network := new(testMemoryNetwork)
+				var extensions atomic.Int32
+				rest := network.serve(t, "127.0.0.10", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if n := int(extensions.Add(1)); n <= len(tc.statuses) {
+						w.WriteHeader(tc.statuses[n-1])
+					}
+					_, _ = io.WriteString(w, `{"code":100404,"msg":"wrong path or method"}`)
+				}))
+				ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+				network.connect(t, ex)
+				testRESTEndpoints(t, ex, rest.URL)
+				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+				start := time.Now()
+				k, session := startTestKeeper(t, ex, tc.ePath, &testWebsocketConnection{})
+				if tc.reconnects {
+					waitForKeeper(t, k)
+					assert.Equal(t, k.interval+time.Duration(len(tc.statuses)-1)*k.retryDelay, time.Since(start), "the keeper should stop as soon as BingX answers that its key does not exist")
+				} else {
+					time.Sleep(2 * k.retryDelay)
+				}
+				ex.wsState.mu.Lock()
+				recovering := ex.wsState.recovering
+				ex.wsState.mu.Unlock()
+				if tc.reconnects {
+					assert.Equal(t, session.token(), recovering, "a key that no longer exists should have its session reconnected")
+					assert.Equal(t, len(tc.statuses), int(extensions.Load()), "a key that no longer exists should not be extended again")
+				} else {
+					assert.Nil(t, recovering, "a key that may still exist should not have its session reconnected")
+					assert.Greater(t, extensions.Load(), int32(1), "a failed extension should be tried again")
+				}
+				session.end()
+				waitForKeeper(t, k)
+				testWaitBackground(t, ex)
+			})
+		})
+	}
+
+	t.Run("replies without a body", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			network := new(testMemoryNetwork)
+			var extensions atomic.Int32
+			rest := network.serve(t, "127.0.0.10", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { extensions.Add(1) }))
+			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+			network.connect(t, ex)
+			testRESTEndpoints(t, ex, rest.URL)
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
+			time.Sleep(10*k.interval + k.interval/2)
+			assert.EqualValues(t, 10, extensions.Load(), "the keeper should extend the key once an interval, as an HTTP 200 without a body is a success")
+			ex.wsState.mu.Lock()
+			assert.Nil(t, ex.wsState.recovering, "an extension answered without a body should not reconnect the session")
+			ex.wsState.mu.Unlock()
+			session.end()
+			waitForKeeper(t, k)
 			testWaitBackground(t, ex)
 		})
 	})
@@ -3395,7 +3473,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			network.connect(t, ex)
 			testRESTEndpoints(t, ex, rest.URL)
 			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-			k, session := startTestKeeper(t, ex, &testWebsocketConnection{})
+			k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 			require.Eventually(t, func() bool {
 				_, extended := rest.counts()
 				return extended >= 6
@@ -3408,33 +3486,46 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		})
 	})
 
-	t.Run("failure reconnects with a new key", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			servers := newMemoryTestWebsocketServers(t, asset.Spot)
-			ex := newWebsocketIntegrationExchange(t, servers, asset.Spot, true, func(cfg *config.Exchange) {
-				cfg.ConnectionMonitorDelay = 50 * time.Millisecond
-				cfg.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true}}
+	for _, tc := range []struct {
+		name       string
+		status     int
+		extensions int
+	}{
+		{"failure reconnects with a new key", http.StatusOK, 4},
+		{"key that no longer exists reconnects with a new key", http.StatusNotFound, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				servers := newMemoryTestWebsocketServers(t, asset.Spot)
+				ex := newWebsocketIntegrationExchange(t, servers, asset.Spot, true, func(cfg *config.Exchange) {
+					cfg.ConnectionMonitorDelay = 50 * time.Millisecond
+					cfg.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true}}
+				})
+				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+				require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+				require.Equal(t, []string{testListenKey + "-1"}, servers.ws[asset.Spot].accountKeys(), "the account connection must be dialled with the first key")
+				servers.rest.setReplies("", `{"code":100400,"msg":"listen key does not exist"}`)
+				servers.rest.setExtensionStatus(tc.status)
+				// A validity short enough for the failed extension's retries to give up soon after the keeper first extends its key
+				ex.wsState.mu.Lock()
+				ex.wsState.keepaliveInterval = 200 * time.Millisecond
+				ex.wsState.keyValidity = 400 * time.Millisecond
+				ex.wsState.extensionRetryDelay = 20 * time.Millisecond
+				ex.wsState.mu.Unlock()
+				// The keeper took the interval when it started, so the session is ended to start a keeper that takes the new one
+				require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
+				require.Eventually(t, func() bool {
+					return len(servers.ws[asset.Spot].accountKeys()) >= 3
+				}, 10*time.Second, 5*time.Millisecond, "a failed extension must reconnect the account connection with a new key")
+				keys := servers.ws[asset.Spot].accountKeys()
+				assert.Equal(t, testListenKey+"-2", keys[1], "the reconnection should take a new key")
+				assert.Equal(t, testListenKey+"-3", keys[2], "a failed extension should reconnect with a new key")
+				_, extended := servers.rest.counts()
+				assert.Equal(t, tc.extensions, extended, "a failed extension should be tried again only while the key may still exist")
 			})
-			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-			require.Equal(t, []string{testListenKey + "-1"}, servers.ws[asset.Spot].accountKeys(), "the account connection must be dialled with the first key")
-			servers.rest.setReplies("", `{"code":100400,"msg":"listen key does not exist"}`)
-			// A validity short enough for the failed extension's retries to give up soon after the keeper first extends its key
-			ex.wsState.mu.Lock()
-			ex.wsState.keepaliveInterval = 200 * time.Millisecond
-			ex.wsState.keyValidity = 400 * time.Millisecond
-			ex.wsState.extensionRetryDelay = 20 * time.Millisecond
-			ex.wsState.mu.Unlock()
-			// The keeper took the interval when it started, so the session is ended to start a keeper that takes the new one
-			require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
-			require.Eventually(t, func() bool {
-				return len(servers.ws[asset.Spot].accountKeys()) >= 3
-			}, 10*time.Second, 5*time.Millisecond, "a failed extension must reconnect the account connection with a new key")
-			keys := servers.ws[asset.Spot].accountKeys()
-			assert.Equal(t, testListenKey+"-2", keys[1], "the reconnection should take a new key")
-			assert.Equal(t, testListenKey+"-3", keys[2], "a failed extension should reconnect with a new key")
 		})
-	})
+	}
 
 	t.Run("extension ended with its session", func(t *testing.T) {
 		t.Parallel()
@@ -3477,7 +3568,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			case <-t.Context().Done():
 			}
 		}()
-		ex.wsKeepListenKeyAlive(t.Context(), k)
+		go ex.wsKeepListenKeyAlive(t.Context(), k)
 		waitForKeeper(t, k)
 		assert.Equal(t, int32(1), extensions.Load(), "the keeper should have tried one extension")
 		ex.wsState.mu.Lock()
@@ -3558,10 +3649,10 @@ func TestWebsocketStopKeeper(t *testing.T) {
 	ex.wsState.keepers = map[string]*websocketListenKeyKeeper{"host": current}
 	ex.wsStopKeeper(replaced)
 	assert.Same(t, current, ex.wsState.keepers["host"], "stopping a replaced keeper should leave its successor")
-	assert.NotPanics(t, func() { <-replaced.done }, "a stopped keeper should be done")
+	waitForKeeper(t, replaced)
 	ex.wsStopKeeper(current)
 	assert.Empty(t, ex.wsState.keepers, "a stopped keeper should be forgotten")
-	assert.NotPanics(t, func() { <-current.done }, "a stopped keeper should be done")
+	waitForKeeper(t, current)
 }
 
 func TestWebsocketHandleControlFrame(t *testing.T) {
@@ -3659,6 +3750,26 @@ func TestWebsocketAccountEvent(t *testing.T) {
 	_, _, err = wsAccountEvent([]byte(`{"listenKey":"secret-key","data":null}`))
 	require.ErrorIs(t, err, errWebsocketUnhandledMessage, "a frame without an event must be reported")
 	assert.NotContains(t, err.Error(), "secret-key", "the report should not quote the frame")
+
+	for _, tc := range []struct {
+		name, frame, exp string
+	}{
+		{"spot key expiry notice", `{"dataType":"public.listenKeyExpired"}`, `{"dataType":"public.listenKeyExpired"}`},
+		{"spot key expiry notice with a data member", `{"dataType":"public.listenKeyExpired","data":{}}`, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			event, data, err := wsAccountEvent([]byte(tc.frame))
+			require.NoError(t, err, "wsAccountEvent must not error")
+			assert.Equal(t, "listenKeyExpired", event, "the notice should be named by its dataType")
+			assert.Equal(t, tc.exp, string(data), "the notice's data member, or else the whole notice, should be returned")
+		})
+	}
+	t.Run("another data type without an event", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := wsAccountEvent([]byte(`{"dataType":"public.other"}`))
+		assert.ErrorIs(t, err, errWebsocketUnhandledMessage, "another frame without an event should be reported")
+	})
 }
 
 func TestWebsocketRelay(t *testing.T) {
@@ -4051,14 +4162,20 @@ func shutdownTestWebsocket(tb testing.TB, ex *Exchange) {
 // balance refreshes, failing the test if it has not finished within ten seconds
 func testWaitBackground(tb testing.TB, ex *Exchange) {
 	tb.Helper()
+	testWaitFor(tb, "the websocket state's background work", ex.wsState.background.Wait)
+}
+
+// testWaitFor runs wait, failing the test if it has not returned within ten seconds
+func testWaitFor(tb testing.TB, what string, wait func()) {
+	tb.Helper()
 	done := make(chan struct{})
 	go func() {
-		ex.wsState.background.Wait()
-		close(done)
+		defer close(done)
+		wait()
 	}()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		require.FailNow(tb, "the websocket state's background work must finish")
+		require.FailNow(tb, what+" must finish")
 	}
 }

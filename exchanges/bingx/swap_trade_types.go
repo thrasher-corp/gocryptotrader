@@ -99,6 +99,10 @@ type SwapNewOrderResponse struct {
 	Status           string         `json:"status"`
 	AveragePrice     types.Number   `json:"avgPrice"` // MARKET orders only
 	ExecutedQuantity types.Number   `json:"executedQty"`
+	Price            types.Number   `json:"price"`
+	Quantity         types.Number   `json:"quantity"`
+	StopPrice        types.Number   `json:"stopPrice"`
+	ActivationPrice  types.Number   `json:"activationPrice"`
 }
 
 // SwapNewOrderDataResponse holds the data member of a Place Order or Test Order reply

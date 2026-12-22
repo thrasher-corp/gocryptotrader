@@ -30,10 +30,10 @@ type Activity struct {
 	Title       string        `json:"title"`
 	Tags        []ActivityTag `json:"tags"`
 	// BeginTime and EndTime carry the +08:00 offset BingX sends them in
-	BeginTime              time.Time `json:"beginTime"`
-	EndTime                time.Time `json:"endTime"`
-	ActivityCentrePCImage  string    `json:"activityCenterPcImg"`
-	ActivityCentreAppImage string    `json:"activityCenterAppImg"`
+	BeginTime                           time.Time `json:"beginTime"`
+	EndTime                             time.Time `json:"endTime"`
+	ActivityCentrePersonalComputerImage string    `json:"activityCenterPcImg"`
+	ActivityCentreAppImage              string    `json:"activityCenterAppImg"`
 }
 
 // ActivityTag is an activity's display tag

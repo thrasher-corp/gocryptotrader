@@ -1511,7 +1511,7 @@ func TestStartBalanceSnapshot(t *testing.T) {
 			tickets <- ticket
 		})
 	}
-	wg.Wait()
+	testWaitFor(t, "the concurrent snapshots", wg.Wait)
 	close(tickets)
 	issued := make(map[uint64]bool)
 	for ticket := range tickets {
@@ -1681,7 +1681,7 @@ func TestSaveBalanceSnapshot(t *testing.T) {
 				_, _, err := ex.saveBalanceSnapshot(t.Context(), &spot, ticket, generation, snapshot(asset.Spot, float64(2*i)))
 				assert.NoError(t, err, "saveBalanceSnapshot should not error")
 			})
-			wg.Wait()
+			testWaitFor(t, "the snapshot and the stream write", wg.Wait)
 			if storedFree(t.Context(), t, ex, asset.Spot) != streamed {
 				overwritten++
 			}
@@ -1999,12 +1999,16 @@ func TestRunBalanceRefresh(t *testing.T) {
 	session := make(chan struct{})
 	ex.balances.running = map[balanceKey]bool{usdtMargined: true}
 	ex.balances.pending = map[balanceKey]balanceRefresh{usdtMargined: {ctx: t.Context(), session: session}}
-	ex.runBalanceRefresh(&usdtMargined, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+	testWaitFor(t, "the refresh", func() {
+		ex.runBalanceRefresh(&usdtMargined, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+	})
 	assert.Equal(t, 2, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "runBalanceRefresh should refresh once more for a change during its refresh")
 	assert.False(t, ex.balances.running[usdtMargined], "runBalanceRefresh should mark the asset's refresh finished")
 
 	ex.balances.running[spot] = true
-	ex.runBalanceRefresh(&spot, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+	testWaitFor(t, "the failed refresh", func() {
+		ex.runBalanceRefresh(&spot, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+	})
 	assert.False(t, ex.balances.running[spot], "runBalanceRefresh should finish after a refresh that failed, logging its error")
 
 	newSession := make(chan struct{})
@@ -2058,7 +2062,9 @@ func TestRunBalanceRefresh(t *testing.T) {
 		session := make(chan struct{})
 		ex.balances.running = map[balanceKey]bool{usdtMargined: true}
 		ex.balances.pending = map[balanceKey]balanceRefresh{usdtMargined: {ctx: accounts.DeployCredentialsToContext(t.Context(), creds), session: session}}
-		ex.runBalanceRefresh(&usdtMargined, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+		testWaitFor(t, "the refresh", func() {
+			ex.runBalanceRefresh(&usdtMargined, balanceRefresh{ctx: t.Context(), session: session}, time.Millisecond)
+		})
 		require.Equal(t, 2, server.balanceRequestCount("/openApi/swap/v3/user/balance"), "runBalanceRefresh must refresh once more for the pending refresh")
 		_, err := ex.Accounts.GetBalance("", creds, asset.USDTMarginedFutures, currency.USDT)
 		assert.NoError(t, err, "runBalanceRefresh should run a pending refresh with the context of the event that asked for it")
@@ -2505,6 +2511,22 @@ func TestGetHistoricTrades(t *testing.T) {
 		require.Len(t, got, 2, "GetHistoricTrades must stop paging once a trade precedes the range")
 		assert.Equal(t, url.Values{"limit": {"1000"}, "symbol": {"BTC-USDT"}}, got[0].params, "GetHistoricTrades should start from the latest trades")
 		assert.Equal(t, url.Values{"fromId": {"t4"}, "limit": {"1000"}, "symbol": {"BTC-USDT"}}, got[1].params, "GetHistoricTrades should page back from the oldest trade fetched")
+	})
+
+	t.Run("trades of the same millisecond", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/spot/v2/quote/historicalTrades": {
+				"[" + historicalTrade("t4", 1000, SpotTradeSideSell) + "," + historicalTrade("t3", 1000, SpotTradeSideBuy) + "," + historicalTrade("t2", -1, SpotTradeSideSell) + "]",
+			},
+		})
+		result, err := ex.GetHistoricTrades(t.Context(), pair, asset.Spot, start, end)
+		require.NoError(t, err, "GetHistoricTrades must not error")
+		ids := make([]string, len(result))
+		for i := range result {
+			ids[i] = result[i].TID
+		}
+		assert.ElementsMatch(t, []string{"t3", "t4"}, ids, "GetHistoricTrades should return each trade of a millisecond")
 	})
 
 	t.Run("range starts before the trades held", func(t *testing.T) {
@@ -3128,19 +3150,64 @@ func TestGetDepositAddress(t *testing.T) {
 		assert.Equal(t, &deposit.Address{Address: "btc", Chain: "BTC"}, address, "GetDepositAddress should return the only network's address")
 	})
 
-	t.Run("errors", func(t *testing.T) {
-		t.Parallel()
-		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/wallets/v1/capital/deposit/address": {addresses, addresses, `{"code":100437,"msg":"coin"}`},
-			"GET /openApi/wallets/v1/capital/config/getall":   {`{"code":100001,"msg":"signature"}`},
+	nodef := currency.NewCode("NODEF")
+	for _, tc := range []struct {
+		name             string
+		coin             currency.Code
+		chain, addresses string
+		exp              *deposit.Address
+	}{
+		{"address applied for", currency.USDT, "TRC20", `{"network":"TRC20","address":"trc","status":1}`, nil},
+		{"address not applied for", currency.USDT, "TRC20", `{"network":"TRC20","address":"trc","status":2}`, nil},
+		{"only one activated, on another chain", currency.USDT, "TRC20", `{"network":"ERC20","address":"erc","status":0},{"network":"TRC20","address":"trc","status":1}`, nil},
+		{"no activated address without a chain", currency.USDT, "", `{"network":"TRC20","address":"trc","status":1},{"network":"ERC20","address":"erc","status":2}`, nil},
+		{"activated address after one applied for", currency.USDT, "TRC20", `{"network":"TRC20","address":"old","status":1},{"network":"TRC20","address":"trc","status":0}`, &deposit.Address{Address: "trc", Chain: "TRC20"}},
+		{"only one activated, without a chain", currency.USDT, "", `{"network":"TRC20","address":"trc","status":1},{"network":"ERC20","address":"erc","status":0}`, &deposit.Address{Address: "erc", Chain: "ERC20"}},
+		{"none activated on the default network", currency.USDT, "", `{"network":"TRC20","address":"trc","status":1},{"network":"ERC20","address":"erc","tag":"memo","status":0},{"network":"SOL","address":"sol","status":0}`, &deposit.Address{Address: "erc", Tag: "memo", Chain: "ERC20"}},
+		{"default network in other letters, after an address that names no network", currency.USDT, "", `{"address":"unnamed","status":0},{"network":"trc20","address":"trc","status":0}`, &deposit.Address{Address: "trc", Chain: "trc20"}},
+		{"coin without a default network, whose first address names no network", nodef, "", `{"address":"unnamed","status":0},{"network":"Z","address":"z","status":0}`, &deposit.Address{Address: "unnamed"}},
+		{"coin without a default network", nodef, "", `{"network":"Y","address":"y","status":1},{"network":"X","address":"x","tag":"memo","status":0},{"network":"Z","address":"z","status":0}`, &deposit.Address{Address: "x", Tag: "memo", Chain: "X"}},
+		{"coin without a default network, whose first address names neither the first network by name nor the coin's", nodef, "", `{"network":"Z","address":"z","status":0},{"network":"NODEF","address":"nodef","status":0},{"address":"unnamed","status":0}`, &deposit.Address{Address: "z", Chain: "Z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			replies := map[string][]string{"GET /openApi/wallets/v1/capital/deposit/address": {`{"code":0,"data":{"data":[` + tc.addresses + `]}}`}}
+			if tc.exp != nil {
+				replies["GET /openApi/wallets/v1/capital/config/getall"] = []string{wrapperCoinConfig}
+			}
+			ex, _ := wrapperTestServer(t, replies)
+			address, err := ex.GetDepositAddress(t.Context(), tc.coin, "", tc.chain)
+			if tc.exp == nil {
+				require.ErrorIs(t, err, deposit.ErrAddressNotFound, "GetDepositAddress must error without an activated address")
+				assert.Nil(t, address, "GetDepositAddress should not return an address that is not activated")
+				return
+			}
+			require.NoError(t, err, "GetDepositAddress must not error")
+			assert.Equal(t, tc.exp, address, "GetDepositAddress should return the activated address")
 		})
-		_, err := ex.GetDepositAddress(t.Context(), currency.USDT, "", "SOL")
-		assert.ErrorIs(t, err, deposit.ErrAddressNotFound, "GetDepositAddress should report a chain without an address")
-		_, err = ex.GetDepositAddress(t.Context(), currency.USDT, "", "")
-		assert.ErrorIs(t, err, errAPIResponse, "GetDepositAddress should return the default network request's error")
-		_, err = ex.GetDepositAddress(t.Context(), currency.USDT, "", "")
-		assert.ErrorIs(t, err, errAPIResponse, "GetDepositAddress should return the address request's error")
-	})
+	}
+
+	for _, tc := range []struct {
+		name, chain, addresses, config string
+		err                            error
+	}{
+		{name: "chain without an address", chain: "SOL", addresses: addresses, err: deposit.ErrAddressNotFound},
+		{name: "refused default network request", addresses: addresses, config: `{"code":100001,"msg":"signature"}`, err: errAPIResponse},
+		{name: "coin BingX gives no networks for", addresses: addresses, config: `{"code":0,"data":[]}`, err: currency.ErrCurrencyNotFound},
+		{name: "refused address request", addresses: `{"code":100437,"msg":"coin"}`, err: errAPIResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			replies := map[string][]string{"GET /openApi/wallets/v1/capital/deposit/address": {tc.addresses}}
+			if tc.config != "" {
+				replies["GET /openApi/wallets/v1/capital/config/getall"] = []string{tc.config}
+			}
+			ex, _ := wrapperTestServer(t, replies)
+			address, err := ex.GetDepositAddress(t.Context(), currency.USDT, "", tc.chain)
+			require.ErrorIs(t, err, tc.err, "GetDepositAddress must return the expected error")
+			assert.Nil(t, address, "GetDepositAddress should not return an address beside its error")
+		})
+	}
 }
 
 func TestWithdrawCryptocurrencyFunds(t *testing.T) {

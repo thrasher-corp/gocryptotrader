@@ -279,7 +279,7 @@ func (e *Exchange) wsProcessSpotOrderUpdate(ctx context.Context, conn websocket.
 
 // wsLookUpSpotOrderFee looks up a spot order whose events show fills its account connection did not stream, off the
 // connection's reader and with the credentials of the connection's listen key. The lookup is sent once and ends
-// websocketOpenOrderReadTimeout after it begins or with the connection's session, and its executed quantity and fee
+// websocketOrderLookupTimeout after it begins or with the connection's session, and its executed quantity and fee
 // settle the order's fee on the connection. The fee is relayed once it reaches every fill the order's events reported,
 // while the connection is still up, in a detail dated by the update time BingX reports for the order and holding the
 // order's identity, price, amount, quote amount and date from event, the detail of the event that showed the missing
@@ -287,7 +287,7 @@ func (e *Exchange) wsProcessSpotOrderUpdate(ctx context.Context, conn websocket.
 func (e *Exchange) wsLookUpSpotOrderFee(ctx context.Context, conn websocket.Connection, state *websocketConnection, event *order.Detail, orderID uint64) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.wsState.mu.Lock()
-	timeout := cmp.Or(e.wsState.openOrderReadTimeout, websocketOpenOrderReadTimeout)
+	timeout := cmp.Or(e.wsState.orderLookupTimeout, websocketOrderLookupTimeout)
 	e.wsState.mu.Unlock()
 	// Sent once: the order's fee waits on the lookup
 	lookupCtx, cancelLookup := context.WithTimeout(request.WithRetryNotAllowed(accounts.DeployCredentialsToContext(ctx, state.credentials)), timeout)
@@ -484,8 +484,8 @@ func (e *Exchange) wsProcessSpotAccountUpdate(ctx context.Context, data []byte) 
 	return e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
 }
 
-// wsStoreSpotBalances stores the balances of a spot account event and returns them. wb, the asset's total after the
-// change, is the total, lk, its frozen amount, is held, and the rest is free. The accounts store stamps a change with
+// wsStoreSpotBalances stores the balances of a spot account event and returns them. wb is an asset's available balance
+// after the change and lk its frozen amount, so the total is their sum. The accounts store stamps a change with
 // its arrival, and neither the event nor the spot balance query carries a time to order a REST snapshot by, so the
 // write is counted, and the count and the write hold the lock a snapshot's check and save hold: a snapshot requested
 // before the write is requested again rather than stored over it, and one stored before it is overwritten by it. The
@@ -505,11 +505,11 @@ func (e *Exchange) wsStoreSpotBalances(ctx context.Context, balances []Websocket
 	b.generations[k]++
 	subAccount := accounts.NewSubAccount(asset.Spot, "")
 	for i := range balances {
-		total, hold := balances[i].WalletBalance.Float64(), balances[i].FrozenAssets.Float64()
+		free, hold := balances[i].WalletBalance.Decimal(), balances[i].FrozenAssets.Decimal()
 		balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Spot, balances[i].Asset, func(balance *accounts.Balance) {
-			balance.Total = total
-			balance.Hold = hold
-			balance.Free = max(total-hold, 0)
+			balance.Total = free.Add(hold).InexactFloat64()
+			balance.Hold = hold.InexactFloat64()
+			balance.Free = free.InexactFloat64()
 		})
 		if err != nil {
 			return nil, err

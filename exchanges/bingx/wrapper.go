@@ -1106,7 +1106,7 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 		return nil, err
 	}
 	var resp []trade.Data
-	seen := make(map[string]bool)
+	seen := make(common.Seen[string])
 	var fromID string
 	var oldest time.Time
 	for {
@@ -1125,10 +1125,10 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 		var progressed, reachedStart bool
 		for i := range page {
 			t := &page[i]
-			if seen[t.TradeID] {
+			if seen.CheckAndRecord(t.TradeID) {
 				continue
 			}
-			seen[t.TradeID], progressed = true, true
+			progressed = true
 			at := t.Time.Time()
 			if oldest.IsZero() || at.Before(oldest) {
 				oldest = at
@@ -1453,8 +1453,10 @@ func (e *Exchange) GetAvailableTransferChains(ctx context.Context, cryptocurrenc
 	return chains, nil
 }
 
-// GetDepositAddress returns the main account's deposit address of a coin on chain, or on the coin's only or default
-// network when chain is empty
+// GetDepositAddress returns the main account's activated deposit address of a coin on chain. Without a chain it returns
+// the one on the coin's default network, or the first when that has none or BingX marks no network as the default, as
+// the engine's address sync skips a coin whose lookup without a chain fails. An address sent without a status, as in
+// BingX's example, counts as activated
 func (e *Exchange) GetDepositAddress(ctx context.Context, cryptocurrency currency.Code, _, chain string) (*deposit.Address, error) {
 	if cryptocurrency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -1463,24 +1465,29 @@ func (e *Exchange) GetDepositAddress(ctx context.Context, cryptocurrency currenc
 	if err != nil {
 		return nil, err
 	}
+	addresses := slices.DeleteFunc(resp.Data, func(a DepositAddress) bool { return a.Status != DepositAddressStatusActivated })
 	network := chain
-	if network == "" && len(resp.Data) != 1 {
+	if network == "" && len(addresses) > 1 {
 		defaultNetwork, err := e.defaultNetwork(ctx, cryptocurrency)
-		if err != nil {
+		switch {
+		case err == nil:
+			network = defaultNetwork.Network
+		case !errors.Is(err, errDefaultNetworkAbsent):
 			return nil, err
 		}
-		network = defaultNetwork.Network
 	}
-	for i := range resp.Data {
-		if network == "" || strings.EqualFold(resp.Data[i].Network, network) {
-			return &deposit.Address{
-				Address: resp.Data[i].Address,
-				Tag:     resp.Data[i].Tag,
-				Chain:   resp.Data[i].Network,
-			}, nil
+	i := slices.IndexFunc(addresses, func(a DepositAddress) bool { return network == "" || strings.EqualFold(a.Network, network) })
+	if i == -1 {
+		if chain != "" || len(addresses) == 0 {
+			return nil, fmt.Errorf("%w: %s on %q", deposit.ErrAddressNotFound, cryptocurrency, chain)
 		}
+		i = 0
 	}
-	return nil, fmt.Errorf("%w: %s on %q", deposit.ErrAddressNotFound, cryptocurrency, network)
+	return &deposit.Address{
+		Address: addresses[i].Address,
+		Tag:     addresses[i].Tag,
+		Chain:   addresses[i].Network,
+	}, nil
 }
 
 // WithdrawCryptocurrencyFunds withdraws a cryptocurrency from the fund account, where deposits arrive, returning the

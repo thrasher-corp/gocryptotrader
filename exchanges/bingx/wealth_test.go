@@ -85,6 +85,19 @@ func TestGetDualCurrencyProducts(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "GetDualCurrencyProducts should read every duration in days")
 	})
+	t.Run("stock keeping units", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"recommendVo":{"sku":"DUAL-BTC-USDT-CALL-8H"},"subVos":[{"items":[{"sku":"DUAL-BTC-USDT-PUT-8H"}]}]}}`)
+		})
+		result, err := ex.GetDualCurrencyProducts(t.Context(), &DualCurrencyProductsRequest{})
+		require.NoError(t, err, "GetDualCurrencyProducts must not error")
+		exp := &DualCurrencyProductsResponse{
+			RecommendValueObject: DualCurrencyRecommendedProduct{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"},
+			SubValueObjects:      []DualCurrencyProductGroup{{Items: []DualCurrencyProduct{{StockKeepingUnit: "DUAL-BTC-USDT-PUT-8H"}}}},
+		}
+		assert.Equal(t, exp, result, "GetDualCurrencyProducts should read each product's stock keeping unit")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -146,9 +159,9 @@ func TestGetDualCurrencyPreOrderQuote(t *testing.T) {
 		err  error
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
-		{name: "missing SKU", arg: &DualCurrencyPreOrderQuoteRequest{StrikePrice: 77900, ProductID: 1234567890}, err: errDualCurrencySKURequired},
-		{name: "missing strike price", arg: &DualCurrencyPreOrderQuoteRequest{SKU: "DUAL-BTC-USDT-CALL-8H", ProductID: 1234567890}, err: errDualCurrencyStrikePriceRequired},
-		{name: "missing product ID", arg: &DualCurrencyPreOrderQuoteRequest{SKU: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900}, err: errDualCurrencyProductIDRequired},
+		{name: "missing stock keeping unit", arg: &DualCurrencyPreOrderQuoteRequest{StrikePrice: 77900, ProductID: 1234567890}, err: errDualCurrencyStockKeepingUnitRequired},
+		{name: "missing strike price", arg: &DualCurrencyPreOrderQuoteRequest{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", ProductID: 1234567890}, err: errDualCurrencyStrikePriceRequired},
+		{name: "missing product ID", arg: &DualCurrencyPreOrderQuoteRequest{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900}, err: errDualCurrencyProductIDRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,17 +174,26 @@ func TestGetDualCurrencyPreOrderQuote(t *testing.T) {
 		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"duration":3}}`)
 		})
-		result, err := ex.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{SKU: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900, ProductID: 1234567890})
+		result, err := ex.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900, ProductID: 1234567890})
 		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
 		assert.Equal(t, &DualCurrencyPreOrderQuoteResponse{Duration: types.DurationDays(3 * 24 * time.Hour)}, result, "GetDualCurrencyPreOrderQuote should read the duration in days")
+	})
+	t.Run("stock keeping unit", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"sku":"DUAL-BTC-USDT-CALL-8H"}}`)
+		})
+		result, err := ex.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900, ProductID: 1234567890})
+		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
+		assert.Equal(t, &DualCurrencyPreOrderQuoteResponse{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}, result, "GetDualCurrencyPreOrderQuote should read the stock keeping unit")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		result, err := e.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{
-			SKU:         "DUAL-BTC-USDT-CALL-8H",
-			StrikePrice: 77900,
-			ProductID:   1234567890,
+			StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H",
+			StrikePrice:      77900,
+			ProductID:        1234567890,
 		})
 		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
 		require.NotNil(t, result, "GetDualCurrencyPreOrderQuote must return a result")
@@ -189,7 +211,7 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		ExerciseAsset:       currency.USDT,
 		Amount:              0.01,
 		SelectAccounts:      []DualCurrencyAccount{DualCurrencyAccountFund},
-		SKU:                 "DUAL-BTC-USDT-CALL-8H",
+		StockKeepingUnit:    "DUAL-BTC-USDT-CALL-8H",
 		ProductID:           1234567890,
 		StrikePrice:         77900,
 		QuoteID:             "quote_id_from_pre_order",
@@ -202,7 +224,7 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 	}{
 		{name: "missing amount", modify: func(r *DualCurrencyOrderRequest) { r.Amount = 0 }, err: order.ErrAmountIsInvalid},
 		{name: "negative amount", modify: func(r *DualCurrencyOrderRequest) { r.Amount = -1 }, err: order.ErrAmountIsInvalid},
-		{name: "missing SKU", modify: func(r *DualCurrencyOrderRequest) { r.SKU = "" }, err: errDualCurrencySKURequired},
+		{name: "missing stock keeping unit", modify: func(r *DualCurrencyOrderRequest) { r.StockKeepingUnit = "" }, err: errDualCurrencyStockKeepingUnitRequired},
 		{name: "missing product ID", modify: func(r *DualCurrencyOrderRequest) { r.ProductID = 0 }, err: errDualCurrencyProductIDRequired},
 		{name: "missing strike price", modify: func(r *DualCurrencyOrderRequest) { r.StrikePrice = 0 }, err: errDualCurrencyStrikePriceRequired},
 		{name: "missing quote ID", modify: func(r *DualCurrencyOrderRequest) { r.QuoteID = "" }, err: errDualCurrencyQuoteIDRequired},
@@ -244,7 +266,7 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		result, err := ex.PlaceDualCurrencyOrder(t.Context(), &DualCurrencyOrderRequest{
 			Amount:              0.01,
 			SelectAccounts:      []DualCurrencyAccount{DualCurrencyAccountFund, DualCurrencyAccountSpot},
-			SKU:                 "DUAL-BTC-USDT-CALL-8H",
+			StockKeepingUnit:    "DUAL-BTC-USDT-CALL-8H",
 			ProductID:           1234567890,
 			StrikePrice:         77900.5,
 			QuoteID:             "quote_id_from_pre_order",
@@ -252,6 +274,16 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		})
 		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
 		assert.Equal(t, &DualCurrencyOrderResponse{OrderNumber: "1"}, result, "PlaceDualCurrencyOrder should decode the reply")
+	})
+	t.Run("stock keeping unit", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"sku":"DUAL-BTC-USDT-CALL-8H"}}`)
+		})
+		arg := valid
+		result, err := ex.PlaceDualCurrencyOrder(t.Context(), &arg)
+		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
+		assert.Equal(t, &DualCurrencyOrderResponse{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}, result, "PlaceDualCurrencyOrder should read the stock keeping unit")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
@@ -323,6 +355,15 @@ func TestGetDualCurrencyOrderRecords(t *testing.T) {
 		require.NoError(t, err, "GetDualCurrencyOrderRecords must not error")
 		exp := &DualCurrencyOrderRecordsResponse{Total: 6, Pages: 2, Current: 2, Size: 5, Records: []DualCurrencyOrderRecord{}}
 		assert.Equal(t, exp, result, "GetDualCurrencyOrderRecords should decode the reply")
+	})
+	t.Run("stock keeping unit", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","data":{"records":[{"sku":"DUAL-BTC-USDT-CALL-8H"}]}}`)
+		})
+		result, err := ex.GetDualCurrencyOrderRecords(t.Context(), &DualCurrencyOrderRecordsRequest{PageID: 1, PageSize: 10})
+		require.NoError(t, err, "GetDualCurrencyOrderRecords must not error")
+		assert.Equal(t, &DualCurrencyOrderRecordsResponse{Records: []DualCurrencyOrderRecord{{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}}}, result, "GetDualCurrencyOrderRecords should read the stock keeping unit")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()

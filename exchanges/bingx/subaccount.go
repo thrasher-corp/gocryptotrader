@@ -28,7 +28,6 @@ var (
 	errAPIKeyPermissionsRequired  = errors.New("API key permissions are required")
 	errDepositNetworkRequired     = errors.New("deposit network is required")
 	errSubAccountTypeRequired     = errors.New("sub-account type is required")
-	errTransferRemarkRequired     = errors.New("transfer remark is required")
 )
 
 // CreateSubAccount creates a sub-account. Only the main account can create one, and the API key needs the sub-account
@@ -220,9 +219,8 @@ func (e *Exchange) SubAccountInternalTransfer(ctx context.Context, req *Internal
 	return resp, e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wallets/v1/capital/subAccountInnerTransfer/apply", body, subAccountInternalTransferRate, &resp)
 }
 
-// CreateSubAccountDepositAddress returns a sub-account's deposit address of a coin on a network. BingX's Chinese
-// documentation titles the endpoint Create Sub-account Deposit Address, its English documentation Query Sub-account
-// Deposit Address
+// CreateSubAccountDepositAddress creates a sub-account's deposit address of a coin on a network. BingX documents no
+// fields in its reply's data; if Address is empty, query the address with GetSubAccountDepositAddress
 func (e *Exchange) CreateSubAccountDepositAddress(ctx context.Context, req *CreateSubAccountDepositAddressRequest) (*CreateSubAccountDepositAddressResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -245,7 +243,7 @@ func (e *Exchange) CreateSubAccountDepositAddress(ctx context.Context, req *Crea
 	params.Set("network", req.Network)
 	params.Set("walletType", strconv.FormatUint(uint64(req.WalletType), 10))
 	var resp *CreateSubAccountDepositAddressResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/wallets/v1/capital/deposit/querySubAddress", params, querySubAccountDepositAddressRate, &resp)
+	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wallets/v1/capital/deposit/createSubAddress", params, createSubAccountDepositAddressRate, &resp)
 }
 
 // GetSubAccountDepositAddress returns a sub-account's deposit address of a coin on each of its networks. Only the main
@@ -398,9 +396,6 @@ func (e *Exchange) SubMotherAccountAssetTransfer(ctx context.Context, req *SubMo
 	if req.ToAccountType == 0 {
 		return nil, fmt.Errorf("%w: toAccountType", errWalletTypeRequired)
 	}
-	if req.Remark == "" {
-		return nil, errTransferRemarkRequired
-	}
 	body := *req
 	body.AssetName = req.AssetName.Upper()
 	var nested json.RawMessage
@@ -408,7 +403,7 @@ func (e *Exchange) SubMotherAccountAssetTransfer(ctx context.Context, req *SubMo
 	if err := e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/account/transfer/v1/subAccount/transferAsset", &body, subAccountAssetTransferRate, &nested); err != nil {
 		return nil, err
 	}
-	// BingX's reply nests a second response envelope in its data member
+	// BingX's reply can nest a second response envelope in its data member
 	if err := checkErrorResponse(nested); err != nil {
 		return nil, err
 	}

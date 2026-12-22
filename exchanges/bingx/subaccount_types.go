@@ -252,7 +252,7 @@ type SubMotherAccountAssetTransferRequest struct {
 	ToUID           uint64         `json:"toUid"`
 	ToType          SubAccountType `json:"toType"`
 	ToAccountType   WalletType     `json:"toAccountType"`
-	Remark          string         `json:"remark"`
+	Remark          string         `json:"remark,omitempty"`
 }
 
 // SubMotherAccountAssetTransferResponse holds the ID of a transfer between the parent account and a sub-account

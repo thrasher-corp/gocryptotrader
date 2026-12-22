@@ -81,14 +81,14 @@ func TestGetPublicActivityList(t *testing.T) {
 		exp := &ActivityListResponse{
 			Total: 1,
 			ActivityCentreInfoValueObjects: []Activity{{
-				ActivityID:             154,
-				ActivityURL:            "https://bingx.com/zh-tc/activity/novsuperx?ch=bingx_Eventcenter",
-				Title:                  "Black Friday! Register for an airdrop and share $6,000,000!",
-				Tags:                   []ActivityTag{{Name: "Trading Tournament"}, {Name: "High Rewards"}},
-				BeginTime:              begin,
-				EndTime:                end,
-				ActivityCentrePCImage:  "https://static-app.bb-os.com/social_feed_pictures/20261106/ad33167ff8d0538cad2fbee57838ce494705f299952b8d959a16280b77e8ba61.png",
-				ActivityCentreAppImage: "https://static-app.bb-os.com/social_feed_pictures/20261106/a6a6fe4055340b773d5385e60b6915f82cc9d4cb2909c94a4d222fcc14bc5268.png",
+				ActivityID:                          154,
+				ActivityURL:                         "https://bingx.com/zh-tc/activity/novsuperx?ch=bingx_Eventcenter",
+				Title:                               "Black Friday! Register for an airdrop and share $6,000,000!",
+				Tags:                                []ActivityTag{{Name: "Trading Tournament"}, {Name: "High Rewards"}},
+				BeginTime:                           begin,
+				EndTime:                             end,
+				ActivityCentrePersonalComputerImage: "https://static-app.bb-os.com/social_feed_pictures/20261106/ad33167ff8d0538cad2fbee57838ce494705f299952b8d959a16280b77e8ba61.png",
+				ActivityCentreAppImage:              "https://static-app.bb-os.com/social_feed_pictures/20261106/a6a6fe4055340b773d5385e60b6915f82cc9d4cb2909c94a4d222fcc14bc5268.png",
 			}},
 		}
 		assert.Equal(t, exp, result, "GetPublicActivityList should decode the recorded reply")

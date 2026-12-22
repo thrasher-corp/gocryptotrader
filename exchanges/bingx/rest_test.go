@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,7 +32,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -328,42 +328,89 @@ func TestSendAuthJSONBodyHTTPRequest(t *testing.T) {
 
 func TestSendRequest(t *testing.T) {
 	t.Parallel()
+	emptyBodyErr := json.Unmarshal(nil, new(json.RawMessage))
+	require.Error(t, emptyBodyErr, "Unmarshal must refuse an empty body")
 	for _, tc := range []struct {
-		name    string
-		status  int
-		body    string
-		errIs   []error
-		errText string
-		exp     *SystemTimeResponse
+		name     string
+		status   int
+		body     string
+		chunked  bool // sent without a Content-Length
+		errIs    []error
+		errIsNot []error
+		errText  string
+		exp      *SystemTimeResponse
 	}{
 		{name: "enveloped data", status: http.StatusOK, body: `{"code":0,"msg":"","data":{"serverTime":1794406598194}}`, exp: &SystemTimeResponse{ServerTime: types.Time(time.UnixMilli(1794406598194))}},
 		{name: "API error on 200", status: http.StatusOK, body: `{"code":109400,"msg":"Invalid parameters","data":{}}`, errIs: []error{errAPIResponse}, errText: "code 109400 msg Invalid parameters"},
 		{name: "API error on 400", status: http.StatusBadRequest, body: `{"code":104414,"msg":"Invalid parameter","retryable":0}`, errIs: []error{errAPIResponse, request.ErrBadStatus}, errText: "code 104414"},
 		{name: "bad status without API error", status: http.StatusBadRequest, body: `not json`, errIs: []error{request.ErrBadStatus}},
 		{name: "null data", status: http.StatusOK, body: `{"code":0,"msg":"","data":null}`, errIs: []error{common.ErrNoResponse}},
+		{name: "200 without a body", status: http.StatusOK, errIs: []error{common.ErrNoResponse, errEmptyBody}, errText: emptyBodyErr.Error()},
+		{name: "204", status: http.StatusNoContent, errIs: []error{common.ErrNoResponse}, errIsNot: []error{errEmptyBody}},
+		{name: "404 without a body", status: http.StatusNotFound, errIs: []error{request.ErrBadStatus}, errIsNot: []error{common.ErrNoResponse, errEmptyBody}},
+		{name: "200 with its body cut short", status: http.StatusOK, body: `{"code":0,"msg":"","data":`, errIsNot: []error{common.ErrNoResponse, errEmptyBody}},
+		{name: "200 with its body cut short, in chunks", status: http.StatusOK, body: `{"code":0,"msg":"","data":`, chunked: true, errIsNot: []error{common.ErrNoResponse, errEmptyBody}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
+				if tc.chunked {
+					assert.NoError(t, http.NewResponseController(w).Flush(), "Flush should not error")
+				}
 				_, _ = io.WriteString(w, tc.body)
 			})
 			var resp *SystemTimeResponse
 			err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, "/openApi/test", systemTimeRate, &resp)
-			if len(tc.errIs) == 0 {
+			if tc.exp != nil {
 				require.NoError(t, err, "sendRequest must not error")
 				assert.Equal(t, tc.exp, resp, "sendRequest should decode the response")
 				return
 			}
+			require.Error(t, err, "sendRequest must error")
 			for _, target := range tc.errIs {
 				assert.ErrorIs(t, err, target, "sendRequest should return the expected error")
 			}
+			for _, target := range tc.errIsNot {
+				assert.NotErrorIs(t, err, target, "sendRequest should not report the failure as another")
+			}
 			assert.NotErrorIs(t, err, errRequestNotSent, "sendRequest should not report a request the server answered as not sent")
 			if tc.errText != "" {
-				assert.ErrorContains(t, err, tc.errText, "the error should carry the code and message")
+				assert.ErrorContains(t, err, tc.errText, "sendRequest should keep BingX's code and message, or the decoder's error")
 			}
 		})
 	}
+
+	t.Run("no result wanted", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+			errIs  []error
+		}{
+			{name: "enveloped data", status: http.StatusOK, body: `{"code":0,"msg":"","data":{}}`},
+			{name: "null data", status: http.StatusOK, body: `{"code":0,"msg":"","data":null}`},
+			{name: "API error on 200", status: http.StatusOK, body: `{"code":109400,"msg":"Invalid parameters"}`, errIs: []error{errAPIResponse}},
+			{name: "200 without a body", status: http.StatusOK, errIs: []error{common.ErrNoResponse, errEmptyBody, request.ErrAuthRequestFailed}},
+			{name: "204", status: http.StatusNoContent, errIs: []error{common.ErrNoResponse}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				})
+				err := ex.SendAuthHTTPRequest(t.Context(), exchange.RestSpot, http.MethodPost, "/openApi/test", nil, spotPlaceOrderRate, nil)
+				if len(tc.errIs) == 0 {
+					assert.NoError(t, err, "sendRequest should take any body without an error code")
+				}
+				for _, target := range tc.errIs {
+					assert.ErrorIs(t, err, target, "sendRequest should return the expected error")
+				}
+			})
+		}
+	})
 
 	t.Run("string data where an object is expected", func(t *testing.T) {
 		t.Parallel()
@@ -392,7 +439,7 @@ func TestSendRequest(t *testing.T) {
 		}
 		definitions := make(request.RateLimitDefinitions)
 		for f := range GetRateLimits() {
-			definitions[f] = request.NewRateLimitWithWeight(time.Hour, 1, 1)
+			definitions[f] = request.NewRateLimitWithWeight(time.Minute, 1, 1)
 		}
 		ex := new(Exchange)
 		var err error
@@ -438,10 +485,10 @@ func TestSendRequest(t *testing.T) {
 		}))
 		ex := new(Exchange)
 		var err error
-		ex.Requester, err = request.New(t.Name(), server.Client(), request.WithLimiter(request.RateLimitDefinitions{spotCancelOrderRate: request.NewRateLimitWithWeight(time.Hour, 1, 1)}))
+		ex.Requester, err = request.New(t.Name(), server.Client(), request.WithLimiter(request.RateLimitDefinitions{spotCancelOrderRate: request.NewRateLimitWithWeight(time.Minute, 1, 1)}))
 		require.NoError(t, err, "request.New must not error")
 		require.NoError(t, ex.Requester.InitiateRateLimit(t.Context(), spotCancelOrderRate), "InitiateRateLimit must spend the endpoint's budget")
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		err = ex.sendRequest(ctx, spotCancelOrderRate, request.AuthenticatedRequest, nil, func() (*request.Item, error) {
 			return &request.Item{Method: http.MethodPost, Path: server.URL + "/openApi/test"}, nil
@@ -463,6 +510,23 @@ func TestSendRequest(t *testing.T) {
 	})
 
 	const tooManyRequests = `{"code":100410,"msg":"Too many requests, please retry later","data":{}}`
+	t.Run("reply without a body after a refusal", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var received atomic.Int32
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				if received.Add(1) == 1 {
+					_, _ = io.WriteString(w, tooManyRequests)
+				}
+			})
+			var resp *SystemTimeResponse
+			err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, "/openApi/test", systemTimeRate, &resp)
+			require.ErrorIs(t, err, common.ErrNoResponse, "sendRequest must report the last reply")
+			assert.ErrorIs(t, err, errEmptyBody, "sendRequest should report the last reply's body empty")
+			assert.EqualValues(t, 2, received.Load(), "sendRequest should send the refused request again")
+		})
+	})
+
 	backoff := request.DefaultBackoff()
 	b1, b2, b3 := backoff(1), backoff(2), backoff(3)
 	t.Run("too many requests", func(t *testing.T) {
@@ -696,7 +760,7 @@ func (b cancellingBody) Close() error {
 
 // TestTimedOutRequestRetries checks that a write BingX may already have carried out is not sent again after its reply
 // times out, nor a USDT-M cancellation, as BingX asks that those not be resubmitted, while reads, other cancellations,
-// amendments and settings are
+// amendments, settings and a listen key's extension and closing are
 func TestTimedOutRequestRetries(t *testing.T) {
 	t.Parallel()
 	coinMarginedPair := currency.NewBTCUSD()
@@ -855,13 +919,17 @@ func TestTimedOutRequestRetries(t *testing.T) {
 			_, err := ex.CreateSubAccountAPIKey(ctx, &CreateSubAccountAPIKeyRequest{SubUID: 14189999, Note: "abc6798", Permissions: []APIKeyPermission{APIKeyPermissionRead}})
 			return err
 		}},
+		{name: "CreateSubAccountDepositAddress", route: "POST /openApi/wallets/v1/capital/deposit/createSubAddress", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateSubAccountDepositAddress(ctx, &CreateSubAccountDepositAddressRequest{Coin: currency.USDT, SubUID: 16769999, Network: "TRC20", WalletType: WalletTypeFund})
+			return err
+		}},
 		{name: "CreateSignal", route: "POST /openApi/social/v1/swap/signal", call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.CreateSignal(ctx, &CreateSignalRequest{Symbol: currency.NewBTCUSDT(), Side: SignalSideLong, EntryPrice: 65000, TakeProfitPrice: 68000, StopLossPrice: 62000.5, OrderType: OrderTypeLimit, Leverage: 20, SizePercentage: 10})
 			return err
 		}},
 		{name: "PlaceDualCurrencyOrder", route: "POST /openApi/wealth/v1/product/dual-currency/order", call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.PlaceDualCurrencyOrder(ctx, &DualCurrencyOrderRequest{
-				Amount: 0.01, SelectAccounts: []DualCurrencyAccount{DualCurrencyAccountFund}, SKU: "DUAL-BTC-USDT-CALL-8H", ProductID: 1234567890,
+				Amount: 0.01, SelectAccounts: []DualCurrencyAccount{DualCurrencyAccountFund}, StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", ProductID: 1234567890,
 				StrikePrice: 77900.5, QuoteID: "quote_id_from_pre_order", SettleTargetAccount: DualCurrencyAccountSpot,
 			})
 			return err
@@ -893,6 +961,12 @@ func TestTimedOutRequestRetries(t *testing.T) {
 		{name: "SetSwapLeverage", route: "POST /openApi/swap/v2/trade/leverage", retried: true, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.SetSwapLeverage(ctx, currency.NewBTCUSDT(), PositionSideLong, 5)
 			return err
+		}},
+		{name: "ExtendListenKey", route: "PUT /openApi/user/auth/userDataStream", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ExtendListenKey(ctx, "k")
+		}},
+		{name: "CloseListenKey", route: "DELETE /openApi/user/auth/userDataStream", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CloseListenKey(ctx, "k")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1203,7 +1277,25 @@ func TestDecodeResponse(t *testing.T) {
 	})
 	t.Run("no result wanted", func(t *testing.T) {
 		t.Parallel()
-		assert.NoError(t, decodeResponse(json.RawMessage(`{"code":0,"msg":""}`), nil), "decodeResponse should not error when no result is wanted")
+		for _, tc := range []struct {
+			name, body string
+			err        error
+		}{
+			{name: "no data member", body: `{"code":0,"msg":""}`},
+			{name: "null data", body: `{"code":0,"data":null}`},
+			{name: "null body", body: `null`},
+			{name: "empty body", err: common.ErrNoResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.ErrorIs(t, decodeResponse(json.RawMessage(tc.body), nil), tc.err, "decodeResponse should error for an empty body alone when no result is wanted")
+			})
+		}
+	})
+	t.Run("nil pointer as the result", func(t *testing.T) {
+		t.Parallel()
+		var resp *ListenKeyResponse
+		assert.Error(t, decodeResponse(json.RawMessage(`{"code":0,"data":{"listenKey":"a"}}`), resp), "decodeResponse should error for a nil pointer rather than take it as no result wanted")
 	})
 	t.Run("empty and null bodies", func(t *testing.T) {
 		t.Parallel()
@@ -1510,6 +1602,45 @@ func TestSetTimeRange(t *testing.T) {
 	err := setTimeRange(url.Values{}, "startTime", "endTime", end, start)
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "setTimeRange should reject a reversed range")
 	assert.ErrorIs(t, err, errInvalidTimeRange, "setTimeRange should wrap errInvalidTimeRange")
+
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		exp        url.Values
+	}{
+		{name: "start at the Unix epoch", start: time.Unix(0, 0), end: end, exp: url.Values{"startTime": {"0"}, "endTime": {"2000"}}},
+		{name: "end at the Unix epoch", end: time.Unix(0, 0), exp: url.Values{"endTime": {"0"}}},
+		{name: "bounds within a millisecond", start: start.Add(999 * time.Microsecond), end: end.Add(999 * time.Microsecond), exp: url.Values{"startTime": {"1000"}, "endTime": {"2000"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.NoError(t, setTimeRange(params, "startTime", "endTime", tc.start, tc.end), "setTimeRange must not error")
+			assert.Equal(t, tc.exp, params, "setTimeRange should set each bound to the millisecond it falls in")
+		})
+	}
+
+	beforeEpoch, tooLate := time.UnixMilli(-1), time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
+	for _, tc := range []struct {
+		name, key  string
+		start, end time.Time
+		err        error
+	}{
+		{name: "start before 1970", key: "startTime", start: beforeEpoch, end: end, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "end before 1970", key: "endTime", end: beforeEpoch, err: common.ErrTimeBeforeUnixEpoch},
+		{name: "start too late", key: "startTime", start: tooLate, err: common.ErrTimeTooLate},
+		{name: "end too late", key: "endTime", start: start, end: tooLate, err: common.ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			err := setTimeRange(params, "startTime", "endTime", tc.start, tc.end)
+			require.ErrorIs(t, err, tc.err, "setTimeRange must refuse a bound a millisecond timestamp cannot hold")
+			assert.ErrorIs(t, err, errInvalidTimeRange, "setTimeRange should wrap errInvalidTimeRange")
+			assert.ErrorContains(t, err, tc.key, "setTimeRange should name the bound it refuses")
+			assert.Empty(t, params, "setTimeRange should set neither bound of a range it refuses")
+		})
+	}
 }
 
 func TestNumericIDUnmarshalJSON(t *testing.T) {
@@ -1547,186 +1678,6 @@ func TestNumericIDUnmarshalJSON(t *testing.T) {
 func TestNumericIDString(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "1970374651259387904", NumericID(1970374651259387904).String(), "String should return the decimal form")
-}
-
-func TestGetRateLimits(t *testing.T) {
-	t.Parallel()
-	limits := GetRateLimits()
-	for f := systemTimeRate; f <= websocketHeartbeatRate; f++ {
-		assert.NotNilf(t, limits[f], "endpoint limit %d should have a definition", f)
-	}
-	assert.Len(t, limits, int(websocketHeartbeatRate)+1, "GetRateLimits should define the endpoint and websocket budgets alone")
-	assert.True(t, limits[spotOrderBookRate].SharesBudgetWith(limits[swapKlinesRate]), "public market data endpoints should share one budget")
-	assert.True(t, limits[coinMarginedTickerRate].SharesBudgetWith(limits[systemTimeRate]), "public market data endpoints should share one budget")
-	assert.False(t, limits[depositAddressRate].SharesBudgetWith(limits[systemTimeRate]), "the signed deposit address endpoint should keep its own budget")
-	assert.InDelta(t, 50, float64(limits[systemTimeRate].Limit()+limits[depositAddressRate].Limit()), 1e-9, "group 1's market data and deposit address budgets should together allow 500 requests each 10 seconds")
-	undocumented := []struct {
-		name  string
-		limit request.EndpointLimit
-	}{
-		{"USDT-M multi-assets rules", swapMultiAssetsRulesRate},
-		{"sub-account transfer history", subAccountTransferHistoryRate},
-		{"sub-account transferable amount", subAccountTransferableAmountRate},
-		{"sub-account asset transfer", subAccountAssetTransferRate},
-	}
-	for i, f := range undocumented {
-		for _, other := range undocumented[i+1:] {
-			t.Run(f.name+" and "+other.name, func(t *testing.T) {
-				t.Parallel()
-				assert.Falsef(t, limits[f.limit].SharesBudgetWith(limits[other.limit]), "endpoints %d and %d should have budgets of their own", f.limit, other.limit)
-			})
-		}
-	}
-	for _, tc := range []struct {
-		name  string
-		limit request.EndpointLimit
-		exp   float64
-	}{
-		{"system time", systemTimeRate, 49},
-		{"USDT-M place order", swapPlaceOrderRate, 10},
-		{"spot cancel order", spotCancelOrderRate, 5},
-		{"USDT-M trading schedule", swapTradingScheduleRate, 2},
-		{"activity list", activityListRate, 10},
-		{"create signal", createSignalRate, 1},
-		{"USDT-M trading rules", swapTradingRulesRate, 5.0 / 11},
-		{"deposit address", depositAddressRate, 1},
-		{"USDT-M multi-assets rules", swapMultiAssetsRulesRate, 5},
-		{"sub-account transfer history", subAccountTransferHistoryRate, 5},
-		{"sub-account transferable amount", subAccountTransferableAmountRate, 5},
-		{"sub-account asset transfer", subAccountAssetTransferRate, 5},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.InDeltaf(t, tc.exp, float64(limits[tc.limit].Limit())/float64(limits[tc.limit].Weight()), 1e-9, "endpoint %d should allow %v requests a second", tc.limit, tc.exp)
-		})
-	}
-	t.Run("USDT-M trading rules admit at most five requests in any 10 seconds", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			limiter := GetRateLimits()[swapTradingRulesRate]
-			start := time.Now()
-			admitted := make([]time.Time, 11)
-			for i := range admitted {
-				require.NoError(t, limiter.RateLimit(t.Context()), "RateLimit must not error")
-				admitted[i] = time.Now()
-			}
-			assert.Zero(t, admitted[0].Sub(start), "the first request should be admitted at once")
-			for i := range len(admitted) - 5 {
-				assert.Greaterf(t, admitted[i+5].Sub(admitted[i]), 10*time.Second, "request %d should be admitted more than 10 seconds after request %d", i+5, i)
-			}
-		})
-	})
-}
-
-func TestGenerateListenKey(t *testing.T) {
-	t.Parallel()
-	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method, "method should be POST")
-		assert.Equal(t, testAPIKey, r.Header.Get(keyHeader), "API key header should be sent")
-		_, _ = io.WriteString(w, `{"listenKey":""}`)
-	})
-	_, err := ex.GenerateListenKey(t.Context())
-	assert.ErrorIs(t, err, errListenKeyEmpty, "GenerateListenKey should reject an empty key")
-
-	ex = newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"code":100413,"msg":"Incorrect apiKey"}`)
-	})
-	_, err = ex.GenerateListenKey(t.Context())
-	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "GenerateListenKey should return a refused key's error")
-
-	if e.HTTPRecording {
-		t.Skip("the recorded replies are checked in mock mode")
-	}
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	key, err := e.GenerateListenKey(t.Context())
-	if mockTests {
-		require.NoError(t, err, "GenerateListenKey must not error")
-		assert.Equal(t, "YOUR_LISTEN_KEY", key, "GenerateListenKey should return the documented key")
-	} else {
-		requireNoErrorWithoutReplyData(t, err, "GenerateListenKey must not error")
-		assert.NotEmpty(t, key, "GenerateListenKey should return a key")
-	}
-}
-
-func Test_generateListenKey(t *testing.T) {
-	t.Parallel()
-	spot := newTestListenKeyServer(t)
-	coinMargined := newTestListenKeyServer(t)
-	ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-	testRESTEndpoints(t, ex, spot.URL)
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestCoinMargined.String(), coinMargined.URL), "SetRunningURL must not error")
-
-	key, err := ex.generateListenKey(t.Context(), exchange.RestCoinMargined)
-	require.NoError(t, err, "generateListenKey must not error")
-	assert.Equal(t, testListenKey+"-1", key, "generateListenKey should return the key the product's REST host created")
-	created, _ := coinMargined.counts()
-	assert.Equal(t, 1, created, "generateListenKey should create the key through the product's REST host")
-	created, _ = spot.counts()
-	assert.Zero(t, created, "generateListenKey should create no key through another REST host")
-
-	coinMargined.setReplies(`{"code":0,"msg":"","data":{"listenKey":"enveloped"}}`, "")
-	key, err = ex.generateListenKey(t.Context(), exchange.RestCoinMargined)
-	require.NoError(t, err, "generateListenKey must not error for a key in a data member")
-	assert.Equal(t, "enveloped", key, "generateListenKey should return a key sent in a data member")
-
-	coinMargined.setReplies(`{"listenKey":""}`, "")
-	_, err = ex.generateListenKey(t.Context(), exchange.RestCoinMargined)
-	assert.ErrorIs(t, err, errListenKeyEmpty, "generateListenKey should reject an empty key")
-
-	_, err = ex.generateListenKey(t.Context(), exchange.RestFutures)
-	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "generateListenKey should error for an unset endpoint")
-}
-
-func TestExtendListenKey(t *testing.T) {
-	t.Parallel()
-	assert.ErrorIs(t, e.ExtendListenKey(t.Context(), ""), errListenKeyEmpty, "ExtendListenKey should reject an empty key")
-
-	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPut, r.Method, "method should be PUT")
-		assert.Equal(t, "listenKey=k", r.URL.RawQuery, "the listen key should be sent")
-		w.WriteHeader(http.StatusNoContent)
-	})
-	assert.ErrorIs(t, ex.ExtendListenKey(t.Context(), "k"), common.ErrNoResponse, "ExtendListenKey should treat the documented 204 as a failure")
-
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests || e.HTTPRecording {
-		t.Skip("extending a listen key live needs a key from GenerateListenKey; TestGenerateListenKey covers it")
-	}
-	require.NoError(t, e.ExtendListenKey(t.Context(), "YOUR_LISTEN_KEY"), "ExtendListenKey must not error")
-}
-
-func Test_extendListenKey(t *testing.T) {
-	t.Parallel()
-	spot := newTestListenKeyServer(t)
-	swap := newTestListenKeyServer(t)
-	ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-	testRESTEndpoints(t, ex, spot.URL)
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestUSDTMargined.String(), swap.URL), "SetRunningURL must not error")
-
-	require.NoError(t, ex.extendListenKey(t.Context(), exchange.RestUSDTMargined, testListenKey), "extendListenKey must not error")
-	_, extended := swap.counts()
-	assert.Equal(t, 1, extended, "extendListenKey should extend the key through the product's REST host")
-	_, extended = spot.counts()
-	assert.Zero(t, extended, "extendListenKey should extend no key through another REST host")
-
-	swap.setReplies("", `{"code":100400,"msg":"listen key does not exist"}`)
-	assert.ErrorIs(t, ex.extendListenKey(t.Context(), exchange.RestUSDTMargined, testListenKey), errAPIResponse, "extendListenKey should return a refused extension's error")
-	assert.ErrorIs(t, ex.extendListenKey(t.Context(), exchange.RestUSDTMargined, ""), errListenKeyEmpty, "extendListenKey should reject an empty key")
-	assert.ErrorIs(t, ex.extendListenKey(t.Context(), exchange.RestFutures, testListenKey), exchange.ErrEndpointPathNotFound, "extendListenKey should error for an unset endpoint")
-	_, extended = swap.counts()
-	assert.Equal(t, 2, extended, "extendListenKey should send nothing for an empty key or an unset endpoint")
-}
-
-func TestCloseListenKey(t *testing.T) {
-	t.Parallel()
-	assert.ErrorIs(t, e.CloseListenKey(t.Context(), ""), errListenKeyEmpty, "CloseListenKey should reject an empty key")
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests || e.HTTPRecording {
-		t.Skip("closing a live listen key would end other clients' account streams")
-	}
-	require.NoError(t, e.CloseListenKey(t.Context(), "YOUR_LISTEN_KEY"), "CloseListenKey must not error")
 }
 
 func TestPercentageUnmarshalJSON(t *testing.T) {

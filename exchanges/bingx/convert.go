@@ -10,12 +10,15 @@ import (
 
 // convertOrderStatus converts the status of a spot or perpetual order. Spot reports NEW, PENDING, PARTIALLY_FILLED,
 // FILLED, CANCELED and FAILED. Perpetual order queries spell two of theirs PARTIALLYFILLED and CANCELLED, and perpetual
-// order events add EXPIRED. Unknown, which the coin-M order event example reports, converts to order.UnknownStatus,
-// for which order stores keep the status they hold
+// order events add WORKING, EXPIRED and TRIGGERED. TRIGGERED, after which BingX can execute a USDT-M order under
+// another order ID, and Unknown, which a coin-M order event can report, convert to order.UnknownStatus, for which order
+// stores keep the status they hold
 func convertOrderStatus(status string) (order.Status, error) {
 	switch status {
 	case "NEW":
 		return order.New, nil
+	case "WORKING":
+		return order.Open, nil
 	case "PENDING":
 		return order.Pending, nil
 	case "PARTIALLY_FILLED", "PARTIALLYFILLED":
@@ -28,7 +31,7 @@ func convertOrderStatus(status string) (order.Status, error) {
 		return order.Expired, nil
 	case "FAILED":
 		return order.Rejected, nil
-	case "Unknown":
+	case "TRIGGERED", "Unknown":
 		return order.UnknownStatus, nil
 	default:
 		return order.UnknownStatus, fmt.Errorf("%w: %q", order.ErrUnsupportedStatusType, status)
@@ -74,7 +77,8 @@ func convertOrderSide(side Side) (order.Side, error) {
 }
 
 // convertTimeInForce converts the time in force of an order, which both products report as GTC, IOC, FOK or PostOnly.
-// An order reporting none, such as a market order, has order.UnknownTIF
+// An order reporting none, such as a market order, or Unknown, as the order waiting for its trigger in BingX's coin-M
+// open orders example does, has order.UnknownTIF
 func convertTimeInForce(timeInForce TimeInForce) (order.TimeInForce, error) {
 	switch timeInForce {
 	case TimeInForceGoodTillCancel:
@@ -85,7 +89,7 @@ func convertTimeInForce(timeInForce TimeInForce) (order.TimeInForce, error) {
 		return order.FillOrKill, nil
 	case TimeInForcePostOnly:
 		return order.PostOnly, nil
-	case "":
+	case "", "Unknown":
 		return order.UnknownTIF, nil
 	default:
 		return order.UnknownTIF, fmt.Errorf("%w: %q", order.ErrInvalidTimeInForce, timeInForce)

@@ -151,7 +151,7 @@ const (
 	updateSubAccountStatusRate
 	authoriseSubAccountInternalTransferRate
 	subAccountInternalTransferRate
-	querySubAccountDepositAddressRate
+	createSubAccountDepositAddressRate
 	subAccountDepositAddressRate
 	subAccountDepositRecordsRate
 	subAccountInternalTransferRecordsRate
@@ -347,7 +347,7 @@ func GetRateLimits() request.RateLimitDefinitions {
 		updateSubAccountStatusRate:              request.NewRateLimitWithWeight(time.Second, 5, 1),
 		authoriseSubAccountInternalTransferRate: request.NewRateLimitWithWeight(time.Second, 10, 1),
 		subAccountInternalTransferRate:          request.NewRateLimitWithWeight(time.Second, 5, 1),
-		querySubAccountDepositAddressRate:       request.NewRateLimitWithWeight(time.Second, 5, 1),
+		createSubAccountDepositAddressRate:      request.NewRateLimitWithWeight(time.Second, 5, 1),
 		subAccountDepositAddressRate:            request.NewRateLimitWithWeight(time.Second, 5, 1),
 		subAccountDepositRecordsRate:            request.NewRateLimitWithWeight(time.Second, 5, 1),
 		subAccountInternalTransferRecordsRate:   request.NewRateLimitWithWeight(time.Second, 10, 1),
@@ -383,9 +383,9 @@ func GetRateLimits() request.RateLimitDefinitions {
 		createSignalRate:                        request.NewRateLimitWithWeight(time.Second, 1, 1),
 		activityListRate:                        request.NewRateLimitWithWeight(10*time.Second, 100, 1),
 		publicActivityListRate:                  request.NewRateLimitWithWeight(10*time.Second, 100, 1),
-		generateListenKeyRate:                   request.NewRateLimitWithWeight(time.Second, 2, 1),
-		extendListenKeyRate:                     request.NewRateLimitWithWeight(time.Second, 2, 1),
-		closeListenKeyRate:                      request.NewRateLimitWithWeight(time.Second, 2, 1),
+		generateListenKeyRate:                   request.NewRateLimitWithWeight(time.Second, 5, 1),
+		extendListenKeyRate:                     request.NewRateLimitWithWeight(time.Second, 5, 1),
+		closeListenKeyRate:                      request.NewRateLimitWithWeight(time.Second, 5, 1),
 		websocketSubscriptionRate:               request.NewRateLimitWithWeight(time.Second, 10, 1),
 		websocketHeartbeatRate:                  request.NewRateLimitWithWeight(time.Second, 10, 1),
 	}

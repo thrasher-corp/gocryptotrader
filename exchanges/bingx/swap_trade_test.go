@@ -215,6 +215,8 @@ func TestSwapTradeNewOrder(t *testing.T) {
 			Type:         OrderTypeLimit,
 			WorkingType:  WorkingTypeMarkPrice,
 			Status:       "PENDING",
+			Price:        1000,
+			Quantity:     0.01,
 		}
 		assert.Equal(t, exp, placed, "swapTradeNewOrder should return the order sent as the data member")
 	})
@@ -230,6 +232,11 @@ func TestSwapNewOrderDataResponseUnmarshalJSON(t *testing.T) {
 	}{
 		{name: "order nested under order", raw: `{"order":{"symbol":"ETH-USDT","orderId":"1735950529123455001","status":"NEW"}}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 1735950529123455001, Status: "NEW"}},
 		{name: "order sent as the data member", raw: `{"orderId":"2075327764731486208","symbol":"ETH-USDT","stopLoss":{"stopPrice":"900","type":"STOP"},"status":"PENDING"}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 2075327764731486208, Status: "PENDING"}},
+		{
+			name: "documented order with every field",
+			raw:  `{"order":{"orderId":1800000000000000001,"orderID":"1800000000000000001","symbol":"OPENEDEN-USDT","positionSide":"SHORT","side":"BUY","type":"LIMIT","price":0.06398,"quantity":9472,"quoteOrderQty":0,"stopPrice":0,"workingType":"MARK_PRICE","clientOrderID":"c1","clientOrderId":"c1","timeInForce":"FOK","priceRate":0,"stopLoss":"","takeProfit":"","reduceOnly":false,"activationPrice":0,"closePosition":"","stopGuaranteed":"","status":"CANCELLED","avgPrice":"0.00000","executedQty":"0.00"}}`,
+			exp:  &SwapNewOrderResponse{Symbol: "OPENEDEN-USDT", OrderID: 1800000000000000001, Side: SideBuy, PositionSide: PositionSideShort, Type: OrderTypeLimit, ClientOrderID: "c1", WorkingType: WorkingTypeMarkPrice, Status: "CANCELLED", Price: 0.06398, Quantity: 9472},
+		},
 		{name: "empty data", raw: `{}`},
 		{name: "null order", raw: `{"order":null}`},
 		{name: "order without a stop loss sent as the data member", raw: `{"orderId":"2075327764731486209","symbol":"ETH-USDT","status":"PENDING"}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 2075327764731486209, Status: "PENDING"}},

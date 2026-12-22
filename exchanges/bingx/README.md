@@ -128,7 +128,7 @@ over REST follow UTC periods.
 
 + Fiat withdrawals
 + The fund flow export, which BingX returns as a spreadsheet file
-+ Standard contracts, which BingX's API does not offer
++ Standard contracts, which BingX's API can read but not trade
 
 ## Donations
 

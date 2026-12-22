@@ -33,11 +33,15 @@ const (
 	// fundingFlowWindow is short enough for a window's funding fees to fit one request: a contract pays at most two a
 	// funding time, one for each hedge mode side, and funding times are at least an hour apart
 	fundingFlowWindow = time.Hour * fundingFlowLimit / 2
+	// fundingPaymentDelay allows for BingX recording a funding payment after its settlement, as its fund flow example,
+	// timed at 08:00:15, suggests. It is shorter than any funding interval, so it reaches no later settlement's payment
+	fundingPaymentDelay = 10 * time.Minute
 )
 
 var (
 	errInvalidLeverage           = errors.New("leverage must be a whole number of at least 1")
 	errPositionDirectionRequired = errors.New("position direction required")
+	errSeveralPositions          = errors.New("several positions are open on one side")
 	errMarginChangeRequired      = errors.New("the new allocated margin equals the original")
 	errFundingPaymentsNotKept    = errors.New("funding payments start before the fund flow BingX keeps")
 	errInvalidMarginAmount       = errors.New("invalid margin amount")
@@ -354,13 +358,20 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	}
 	resp.PaymentCurrency = settlement
 	interval := current[0].FundingInterval.Duration()
-	for windowStart := paymentsStart; windowStart.Before(r.EndDate); windowStart = windowStart.Add(fundingFlowWindow) {
+	paymentsEnd := r.EndDate
+	if n := len(resp.FundingRates); n > 0 {
+		// The last settlement's payment can be recorded after the range's end, so ask past it, up to now
+		if recorded := earlierTime(resp.FundingRates[n-1].Time.Add(fundingPaymentDelay), time.Now()); recorded.After(paymentsEnd) {
+			paymentsEnd = recorded
+		}
+	}
+	for windowStart := paymentsStart; windowStart.Before(paymentsEnd); windowStart = windowStart.Add(fundingFlowWindow) {
 		flows, err := e.GetSwapFundFlow(ctx, &SwapFundFlowRequest{
 			Symbol:     r.Pair,
 			Currency:   settlement,
 			IncomeType: IncomeTypeFundingFee,
 			StartTime:  windowStart,
-			EndTime:    earlierTime(windowStart.Add(fundingFlowWindow), r.EndDate),
+			EndTime:    earlierTime(windowStart.Add(fundingFlowWindow), paymentsEnd),
 			Limit:      fundingFlowLimit,
 		})
 		if err != nil {
@@ -402,8 +413,8 @@ func (e *Exchange) swapFundingRates(ctx context.Context, pair currency.Pair, sta
 	return slices.CompactFunc(rates, func(a, b fundingrate.Rate) bool { return a.Time.Equal(b.Time) }), nil
 }
 
-// addFundingPayment adds a funding fee to the rate it was paid at, the one nearest it, and to the payment sum. Fees more
-// than half a funding interval from every rate fall outside the rates fetched. The rates are in ascending time order
+// addFundingPayment adds a funding fee to the rate it was paid at, the one nearest it, and to the payment sum. Fees half
+// a funding interval or more from every rate fall outside the rates fetched. The rates are in ascending time order
 func addFundingPayment(resp *fundingrate.HistoricalRates, at time.Time, amount decimal.Decimal, interval time.Duration) {
 	i, _ := slices.BinarySearchFunc(resp.FundingRates, at, func(r fundingrate.Rate, t time.Time) int { return r.Time.Compare(t) })
 	nearest := -1
@@ -733,7 +744,8 @@ func summaryPositionSide(direction order.Side, sides []PositionSide) (PositionSi
 
 // GetFuturesPositionSummary returns a perpetual position's summary, its collateral being its settlement currency's
 // balance. A direction selects a hedge mode side, and without one, as the RPC server sends, the summary is of the
-// one-way position or of the one open hedge mode side; a direction is required while both sides are open. A USDT-M or
+// one-way position or of the one open hedge mode side; a direction is required while both sides are open. Several USDT-M
+// or USDC-M positions on one side, which separate isolated margin mode can hold, are reported as an error. A USDT-M or
 // USDC-M summary reports the account's collateral mode, and a coin-M summary's sizes count contracts
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	if err := common.NilGuard(req); err != nil {
@@ -755,7 +767,8 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.P
 	}
 }
 
-// swapPositionSummary returns a USDT-M or USDC-M position's summary
+// swapPositionSummary returns a USDT-M or USDC-M position's summary. In separate isolated margin mode a side can hold
+// several positions, which one summary cannot describe
 func (e *Exchange) swapPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	symbol, err := e.FormatSymbol(req.Pair, req.Asset)
 	if err != nil {
@@ -781,6 +794,11 @@ func (e *Exchange) swapPositionSummary(ctx context.Context, req *futures.Positio
 	})
 	if i < 0 {
 		return nil, fmt.Errorf("%w: %s %s %s", futures.ErrNoPositionsFound, req.Asset, req.Pair, positionSide)
+	}
+	if slices.ContainsFunc(positions[i+1:], func(p SwapPositionDataResponse) bool {
+		return p.Symbol == symbol && p.PositionSide == positionSide
+	}) {
+		return nil, fmt.Errorf("%w: %s %s %s", errSeveralPositions, req.Asset, req.Pair, positionSide)
 	}
 	position := &positions[i]
 	balances, err := e.GetSwapAccountData(ctx)
@@ -818,7 +836,8 @@ func (e *Exchange) swapPositionSummary(ctx context.Context, req *futures.Positio
 	if position.Isolated {
 		summary.IsolatedMargin = position.Margin.Decimal()
 	}
-	summary.FrozenBalance = summary.TotalCollateral.Sub(summary.FreeCollateral)
+	// Not the balance less the available margin, which moves with unrealised profit and loss
+	summary.FrozenBalance = balances[j].UsedMargin.Decimal().Add(balances[j].FrozenMargin.Decimal())
 	return summary, nil
 }
 
@@ -879,7 +898,8 @@ func (e *Exchange) coinMarginedPositionSummary(ctx context.Context, req *futures
 	if position.Isolated {
 		summary.IsolatedMargin = position.InitialMargin.Decimal()
 	}
-	summary.FrozenBalance = summary.TotalCollateral.Sub(summary.FreeCollateral)
+	// Not the balance less the available margin, which moves with unrealised profit and loss
+	summary.FrozenBalance = balances[j].UsedMargin.Decimal().Add(balances[j].FrozenMargin.Decimal())
 	return summary, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
@@ -43,9 +42,11 @@ func (e *Exchange) extendListenKey(ctx context.Context, ePath exchange.URL, list
 	}
 	params := url.Values{}
 	params.Set("listenKey", listenKey)
-	// BingX documents an empty 204 reply as "no request parameters", so a reply must carry a body to be a success
-	var resp json.RawMessage
-	return e.SendAPIKeyHTTPRequest(ctx, ePath, http.MethodPut, "/openApi/user/auth/userDataStream", params, extendListenKeyRate, &resp)
+	// BingX documents an HTTP 200 as a success, its body empty or not, and an empty 204 as "no request parameters"
+	if err := e.SendAPIKeyHTTPRequest(ctx, ePath, http.MethodPut, "/openApi/user/auth/userDataStream", params, extendListenKeyRate, nil); !errors.Is(err, errEmptyBody) {
+		return err
+	}
+	return nil
 }
 
 // CloseListenKey closes a listen key, ending the account data streams that use it
@@ -55,5 +56,9 @@ func (e *Exchange) CloseListenKey(ctx context.Context, listenKey string) error {
 	}
 	params := url.Values{}
 	params.Set("listenKey", listenKey)
-	return e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpot, http.MethodDelete, "/openApi/user/auth/userDataStream", params, closeListenKeyRate, nil)
+	// BingX documents its replies as it does an extension's
+	if err := e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpot, http.MethodDelete, "/openApi/user/auth/userDataStream", params, closeListenKeyRate, nil); !errors.Is(err, errEmptyBody) {
+		return err
+	}
+	return nil
 }

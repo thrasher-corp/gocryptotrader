@@ -281,6 +281,18 @@ func TestWebsocketHandleSpotAccountData(t *testing.T) {
 		assert.ErrorIs(t, err, accounts.ErrNoBalances, "no balances should be stored for the exchange's new default credentials")
 		assert.ErrorIs(t, ex.wsHandleSpotAccountData(t.Context(), &testWebsocketConnection{}, event), errWebsocketConnectionUnknown, "the balance event of a connection no longer tracked should not be stored")
 	})
+
+	t.Run("key expiry notice", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		conn := &testWebsocketConnection{}
+		_, session := trackTestConnection(t, ex, conn, false)
+		require.NoError(t, ex.wsHandleSpotAccountData(t.Context(), conn, []byte(`{"dataType":"public.listenKeyExpired"}`)), "the notice of an expired key must be handled")
+		ex.wsState.mu.Lock()
+		assert.Equal(t, session.token(), ex.wsState.recovering, "the notice of an expired key should have its session reconnected")
+		ex.wsState.mu.Unlock()
+		testWaitBackground(t, ex)
+	})
 }
 
 func TestWebsocketProcessSpotOrderUpdate(t *testing.T) {
@@ -647,7 +659,7 @@ func TestWebsocketLookUpSpotOrderFee(t *testing.T) {
 		t.Parallel()
 		ex, server, conn, session := spotFeeSetup(t)
 		ex.wsState.mu.Lock()
-		ex.wsState.openOrderReadTimeout = time.Hour
+		ex.wsState.orderLookupTimeout = time.Hour
 		ex.wsState.mu.Unlock()
 		server.queue(testSpotOrderReply("FILLED", "3", "-0.3"))
 		_, arrived := server.hold()
@@ -674,7 +686,7 @@ func TestWebsocketLookUpSpotOrderFee(t *testing.T) {
 					ex, server, conn, _ := spotFeeSetup(t)
 					if tc.override != 0 {
 						ex.wsState.mu.Lock()
-						ex.wsState.openOrderReadTimeout = tc.override
+						ex.wsState.orderLookupTimeout = tc.override
 						ex.wsState.mu.Unlock()
 					}
 					server.queue(testSpotOrderReply("FILLED", "3", "-0.3"))
@@ -800,7 +812,7 @@ func TestWebsocketLookUpSpotOrderFee(t *testing.T) {
 				t.Parallel()
 				ex, server, conn, _ := spotFeeSetup(t)
 				ex.wsState.mu.Lock()
-				ex.wsState.openOrderReadTimeout = time.Hour
+				ex.wsState.orderLookupTimeout = time.Hour
 				ex.wsState.mu.Unlock()
 				server.queue(tc.reply)
 				release, arrived := server.hold()
@@ -1230,7 +1242,7 @@ func TestWebsocketProcessSpotAccountUpdate(t *testing.T) {
 	assert.Equal(t, asset.Spot, relayed[0].AssetType, "the balances should be spot's")
 	got := relayed[0].Balances[currency.USDT]
 	exp := accounts.Balance{Currency: currency.USDT, Total: 0.00000000999999, Free: 0.00000000999999, UpdatedAt: got.UpdatedAt}
-	assert.Equal(t, exp, got, "wb should be the total, lk held and the rest free")
+	assert.Equal(t, exp, got, "wb should be free, lk held and the total their sum")
 	creds, err := ex.GetCredentials(t.Context())
 	require.NoError(t, err, "GetCredentials must not error")
 	stored, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.USDT)
@@ -1242,7 +1254,7 @@ func TestWebsocketProcessSpotAccountUpdate(t *testing.T) {
 	frozen := []byte(`{"e":"ACCOUNT_UPDATE","a":{"B":[{"a":"BTC","wb":"1","lk":"1.5"}],"m":"ORDER"},"E":1794390762862}`)
 	require.NoError(t, ex.wsProcessSpotAccountUpdate(t.Context(), frozen), "wsProcessSpotAccountUpdate must not error")
 	btc := waitForWebsocketPayload[accounts.SubAccounts](t, ex, nil)[0].Balances[currency.BTC]
-	assert.Zero(t, btc.Free, "the free balance should not go below zero")
+	assert.Equal(t, accounts.Balance{Currency: currency.BTC, Total: 2.5, Hold: 1.5, Free: 1, UpdatedAt: btc.UpdatedAt}, btc, "the held balance should be able to exceed the free one")
 	_, err = ex.Accounts.GetBalance("", creds, asset.Spot, currency.USDT)
 	assert.NoError(t, err, "an event should leave the currencies it does not carry")
 
@@ -1261,8 +1273,8 @@ func TestWebsocketStoreSpotBalances(t *testing.T) {
 	require.NoError(t, err, "wsStoreSpotBalances must not error")
 	assert.Equal(t, asset.Spot, subAccount.AssetType, "wsStoreSpotBalances should return spot balances")
 	usdt := subAccount.Balances[currency.USDT]
-	assert.Equal(t, accounts.Balance{Currency: currency.USDT, Total: 5, Hold: 2, Free: 3, UpdatedAt: usdt.UpdatedAt}, usdt, "wsStoreSpotBalances should take wb as the total and lk as held")
-	assert.Zero(t, subAccount.Balances[currency.BTC].Free, "wsStoreSpotBalances should not take the free balance below zero")
+	assert.Equal(t, accounts.Balance{Currency: currency.USDT, Total: 7, Hold: 2, Free: 5, UpdatedAt: usdt.UpdatedAt}, usdt, "wsStoreSpotBalances should take wb as free and lk as held")
+	assert.Equal(t, 2.5, subAccount.Balances[currency.BTC].Total, "wsStoreSpotBalances should total what is free and held")
 	creds, err := ex.GetCredentials(t.Context())
 	require.NoError(t, err, "GetCredentials must not error")
 	stored, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.USDT)
@@ -1278,7 +1290,7 @@ func TestWebsocketStoreSpotBalances(t *testing.T) {
 			assert.NoError(t, err, "wsStoreSpotBalances should not error")
 		})
 	}
-	wg.Wait()
+	testWaitFor(t, "the concurrent writes", wg.Wait)
 	assert.Equal(t, uint64(11), ex.balances.generations[spot], "wsStoreSpotBalances should count every write")
 	assert.Zero(t, ex.balances.generations[testAccountBalanceKey(t.Context(), t, ex, asset.USDTMarginedFutures)], "wsStoreSpotBalances should count spot's writes alone")
 
@@ -1298,6 +1310,32 @@ func TestWebsocketStoreSpotBalances(t *testing.T) {
 		assert.InDelta(t, 2, stored.Free, 1e-9, "wsStoreSpotBalances should store the context account's balances")
 		assert.Equal(t, uint64(1), ex.balances.generations[testAccountBalanceKey(otherCtx, t, ex, asset.Spot)], "wsStoreSpotBalances should count the write for the context's account")
 		assert.Zero(t, ex.balances.generations[testAccountBalanceKey(t.Context(), t, ex, asset.Spot)], "wsStoreSpotBalances should count each account's writes apart")
+	})
+
+	t.Run("funds held, released, withdrawn and deposited", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		for _, tc := range []struct {
+			free, held types.Number
+			total      float64
+		}{
+			{0.1, 0.2, 0.3},
+			{0, 0.3, 0.3},
+			{0.3, 0, 0.3},
+			{0, 0, 0},
+			{0.3, 0, 0.3},
+		} {
+			subAccount, err := ex.wsStoreSpotBalances(t.Context(), []WebsocketSpotBalance{{Asset: currency.USDT, WalletBalance: tc.free, FrozenAssets: tc.held}})
+			require.NoError(t, err, "wsStoreSpotBalances must not error")
+			require.Contains(t, subAccount.Balances, currency.USDT, "wsStoreSpotBalances must return the balance")
+			got := subAccount.Balances[currency.USDT]
+			assert.Equal(t, accounts.Balance{Currency: currency.USDT, Total: tc.total, Hold: tc.held.Float64(), Free: tc.free.Float64(), UpdatedAt: got.UpdatedAt}, got, "wsStoreSpotBalances should return each change, a balance of zero included")
+			stored, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.USDT)
+			require.NoError(t, err, "GetBalance must not error")
+			assert.Equal(t, got, stored, "wsStoreSpotBalances should store each change, a balance of zero included")
+		}
 	})
 
 	t.Run("accounts store error", func(t *testing.T) {

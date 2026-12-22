@@ -17,11 +17,11 @@ import (
 )
 
 var (
-	errDualCurrencySKURequired         = errors.New("SKU is required")
-	errDualCurrencyProductIDRequired   = errors.New("product ID is required")
-	errDualCurrencyStrikePriceRequired = errors.New("strike price is required")
-	errDualCurrencyQuoteIDRequired     = errors.New("quote ID is required")
-	errDualCurrencyInvalidDuration     = errors.New("duration must be a positive whole number of days")
+	errDualCurrencyStockKeepingUnitRequired = errors.New("stock keeping unit is required")
+	errDualCurrencyProductIDRequired        = errors.New("product ID is required")
+	errDualCurrencyStrikePriceRequired      = errors.New("strike price is required")
+	errDualCurrencyQuoteIDRequired          = errors.New("quote ID is required")
+	errDualCurrencyInvalidDuration          = errors.New("duration must be a positive whole number of days")
 )
 
 // GetDualCurrencyProducts returns the dual-currency products, from Dual-Currency Product List
@@ -76,8 +76,8 @@ func (e *Exchange) GetDualCurrencyPreOrderQuote(ctx context.Context, arg *DualCu
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.SKU == "" {
-		return nil, errDualCurrencySKURequired
+	if arg.StockKeepingUnit == "" {
+		return nil, errDualCurrencyStockKeepingUnitRequired
 	}
 	if arg.StrikePrice <= 0 {
 		return nil, errDualCurrencyStrikePriceRequired
@@ -86,7 +86,7 @@ func (e *Exchange) GetDualCurrencyPreOrderQuote(ctx context.Context, arg *DualCu
 		return nil, errDualCurrencyProductIDRequired
 	}
 	params := url.Values{}
-	params.Set("sku", arg.SKU)
+	params.Set("sku", arg.StockKeepingUnit)
 	params.Set("strikePrice", strconv.FormatFloat(arg.StrikePrice, 'f', -1, 64))
 	params.Set("productId", strconv.FormatUint(arg.ProductID, 10))
 	var resp *DualCurrencyPreOrderQuoteResponse
@@ -103,8 +103,8 @@ func (e *Exchange) PlaceDualCurrencyOrder(ctx context.Context, arg *DualCurrency
 	if arg.Amount <= 0 {
 		return nil, order.ErrAmountIsInvalid
 	}
-	if arg.SKU == "" {
-		return nil, errDualCurrencySKURequired
+	if arg.StockKeepingUnit == "" {
+		return nil, errDualCurrencyStockKeepingUnitRequired
 	}
 	if arg.ProductID == 0 {
 		return nil, errDualCurrencyProductIDRequired
@@ -117,7 +117,7 @@ func (e *Exchange) PlaceDualCurrencyOrder(ctx context.Context, arg *DualCurrency
 	}
 	params := url.Values{}
 	params.Set("amount", strconv.FormatFloat(arg.Amount, 'f', -1, 64))
-	params.Set("sku", arg.SKU)
+	params.Set("sku", arg.StockKeepingUnit)
 	params.Set("productId", strconv.FormatUint(arg.ProductID, 10))
 	params.Set("strikePrice", strconv.FormatFloat(arg.StrikePrice, 'f', -1, 64))
 	params.Set("quoteId", arg.QuoteID)

@@ -162,7 +162,7 @@ func TestOrderModificationLocksLock(t *testing.T) {
 		require.NoError(t, err, "lock must not error")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err = l.lock(ctx, held)
+		testWaitFor(t, "a wait whose context has ended", func() { _, err = l.lock(ctx, held) })
 		assert.ErrorIs(t, err, context.Canceled, "lock should return the context's error when it ends while waiting")
 		assert.Equal(t, map[orderModificationKey]int{held: 1}, testOrderModificationHolders(&l), "lock should stop counting a modification that gave up waiting")
 		unlock()
@@ -864,6 +864,83 @@ func TestSubmitSpotOrder(t *testing.T) {
 		require.NoError(t, err, "submitSpotOrder must not error")
 		assert.Equal(t, 3.0, resp.AverageExecutedPrice, "submitSpotOrder should divide the quote spent by the executed quantity in decimal arithmetic")
 	})
+
+	t.Run("values more precise than the symbol takes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                              string
+			submission                        order.Submit
+			reply                             string
+			price, amount, trigger, remaining float64
+		}{
+			{
+				name:       "limit order",
+				submission: order.Submit{Type: order.Limit, Price: 68412.369, Amount: 0.01234567},
+				reply:      `"price":"68412.36","stopPrice":"0","origQty":"0.012345","executedQty":"0.002345","cummulativeQuoteQty":"160.4","status":"PARTIALLY_FILLED","type":"LIMIT"`,
+				price:      68412.36, amount: 0.012345, remaining: 0.01,
+			},
+			{
+				name:       "stop limit order",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				reply:      `"price":"68412.36","stopPrice":"68500.11","origQty":"0.012345","executedQty":"0","status":"NEW","type":"TAKE_STOP_LIMIT"`,
+				price:      68412.36, amount: 0.012345, trigger: 68500.11, remaining: 0.012345,
+			},
+			{
+				name:       "market order whose reply gives its execution price",
+				submission: order.Submit{Type: order.Market, Amount: 0.01234567},
+				reply:      `"price":"68400","stopPrice":"0","origQty":"0.012345","executedQty":"0.012345","cummulativeQuoteQty":"844.398","status":"FILLED","type":"MARKET"`,
+				amount:     0.012345,
+			},
+			{
+				name:       "reply without them",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				reply:      `"status":"NEW","type":"TAKE_STOP_LIMIT"`,
+				price:      68412.369, amount: 0.01234567, trigger: 68500.119, remaining: 0.01234567,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{
+					"POST /openApi/spot/v1/trade/order": {`{"code":0,"data":{"symbol":"BTC-USDT","orderId":16,"transactTime":1700000000000,"side":"SELL",` + tc.reply + `}}`},
+				})
+				s := tc.submission
+				s.Exchange, s.Pair, s.AssetType, s.Side = ex.Name, currency.NewBTCUSDT(), asset.Spot, order.Sell
+				resp, err := ex.submitSpotOrder(t.Context(), &s)
+				require.NoError(t, err, "submitSpotOrder must not error")
+				assert.Equal(t, tc.price, resp.Price, "submitSpotOrder should report the price placed")
+				assert.Equal(t, tc.amount, resp.Amount, "submitSpotOrder should report the amount placed")
+				assert.Equal(t, tc.trigger, resp.TriggerPrice, "submitSpotOrder should report the trigger price placed")
+				assert.Equal(t, tc.remaining, resp.RemainingAmount, "submitSpotOrder should report what is left of the amount placed")
+			})
+		}
+	})
+}
+
+func TestReportPlacedValues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                   string
+		orderType              OrderType
+		price, amount, trigger float64
+		exp                    order.SubmitResponse
+	}{
+		{name: "limit order", orderType: OrderTypeLimit, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 9, Amount: 1, TriggerPrice: 20}},
+		{name: "stop limit order", orderType: OrderTypeStop, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 9, Amount: 1, TriggerPrice: 19}},
+		{name: "stop market order", orderType: OrderTypeStopMarket, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 10, Amount: 1, TriggerPrice: 19}},
+		{name: "market order", orderType: OrderTypeMarket, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 10, Amount: 1, TriggerPrice: 20}},
+		{name: "trailing stop", orderType: OrderTypeTrailingStopMarket, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 10, Amount: 1, TriggerPrice: 20}},
+		{name: "take profit market order", orderType: OrderTypeTakeProfitMarket, price: 9, amount: 1, trigger: 19, exp: order.SubmitResponse{Price: 10, Amount: 1, TriggerPrice: 19}},
+		{name: "values left out", orderType: OrderTypeStop, exp: order.SubmitResponse{Price: 10, Amount: 2, TriggerPrice: 20}},
+		{name: "amount left out", orderType: OrderTypeStop, price: 9, trigger: 19, exp: order.SubmitResponse{Price: 9, Amount: 2, TriggerPrice: 19}},
+		{name: "negative amount", orderType: OrderTypeLimit, price: 9, amount: -1, exp: order.SubmitResponse{Price: 9, Amount: 2, TriggerPrice: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp := order.SubmitResponse{Price: 10, Amount: 2, TriggerPrice: 20}
+			e.reportPlacedValues(&resp, tc.orderType, tc.price, tc.amount, tc.trigger)
+			assert.Equal(t, tc.exp, resp, "reportPlacedValues should take the values the order's type takes and the reply gives")
+		})
+	}
 }
 
 func TestSetPlacedOrderStatus(t *testing.T) {
@@ -1095,6 +1172,81 @@ func TestSubmitSwapOrder(t *testing.T) {
 		assert.Equal(t, 0.2, resp.RemainingAmount, "submitSwapOrder should subtract the executed quantity in decimal arithmetic")
 	})
 
+	t.Run("values more precise than the contract takes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                              string
+			submission                        order.Submit
+			placedType, reply                 string
+			price, amount, trigger, remaining float64
+		}{
+			{
+				name:       "limit order",
+				submission: order.Submit{Type: order.Limit, Price: 68412.369, Amount: 0.01234567},
+				placedType: "LIMIT", reply: `,"price":"68412.3","quantity":"0.0123","stopPrice":"0"`,
+				price: 68412.3, amount: 0.0123, remaining: 0.0123,
+			},
+			{
+				name:       "limit order partly filled, in numbers",
+				submission: order.Submit{Type: order.Limit, Price: 68412.369, Amount: 0.01234567},
+				placedType: "LIMIT", reply: `,"price":68412.3,"quantity":0.0123,"stopPrice":0,"status":"PARTIALLY_FILLED","avgPrice":"68412.3","executedQty":"0.0023"`,
+				price: 68412.3, amount: 0.0123, remaining: 0.01,
+			},
+			{
+				name:       "stop limit order",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				placedType: "STOP", reply: `,"price":"68412.3","quantity":"0.0123","stopPrice":"68500.1"`,
+				price: 68412.3, amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name:       "market order whose reply gives a price",
+				submission: order.Submit{Type: order.Market, Amount: 0.01234567},
+				placedType: "MARKET", reply: `,"price":"68400","quantity":"0.0123","stopPrice":"0","status":"FILLED","avgPrice":"68400","executedQty":"0.0123"`,
+				amount: 0.0123,
+			},
+			{
+				name:       "trailing stop whose reply gives its distance as its price",
+				submission: order.Submit{Type: order.TrailingStop, TrackingMode: order.Distance, TrackingValue: 5, TriggerPrice: 68500.119, Amount: 0.01234567},
+				placedType: "TRAILING_STOP_MARKET", reply: `,"price":"5","quantity":"0.0123","stopPrice":"0"`,
+				amount: 0.0123, trigger: 68500.119, remaining: 0.0123,
+			},
+			{
+				name:       "trailing stop whose reply gives its activation price",
+				submission: order.Submit{Type: order.TrailingStop, TrackingMode: order.Distance, TrackingValue: 5, TriggerPrice: 68500.119, Amount: 0.01234567},
+				placedType: "TRAILING_STOP_MARKET", reply: `,"price":"5","quantity":"0.0123","stopPrice":"0","activationPrice":"68500.1"`,
+				amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name:       "trailing stop by percentage without an activation price, whose reply gives one",
+				submission: order.Submit{Type: order.TrailingStop, TrackingMode: order.Percentage, TrackingValue: 1, Amount: 0.01234567},
+				placedType: "TRAILING_STOP_MARKET", reply: `,"price":"0","quantity":"0.0123","stopPrice":"0","activationPrice":"68500.1"`,
+				amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name:       "empty values",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				placedType: "STOP", reply: `,"price":"","quantity":"","stopPrice":""`,
+				price: 68412.369, amount: 0.01234567, trigger: 68500.119, remaining: 0.01234567,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v1/positionSide/dual": {wrapperHedgeModeReply},
+					"POST /openApi/swap/v2/trade/order":      {wrapperSwapPlacedReply(tc.placedType, tc.reply)},
+				})
+				s := tc.submission
+				s.Exchange, s.Pair, s.AssetType, s.Side, s.TriggerPriceType = ex.Name, currency.NewBTCUSDT(), asset.USDTMarginedFutures, order.Buy, order.MarkPrice
+				resp, err := ex.submitSwapOrder(t.Context(), &s)
+				require.NoError(t, err, "submitSwapOrder must not error")
+				assert.Equal(t, tc.price, resp.Price, "submitSwapOrder should report the price placed")
+				assert.Equal(t, tc.amount, resp.Amount, "submitSwapOrder should report the amount placed")
+				assert.Equal(t, tc.trigger, resp.TriggerPrice, "submitSwapOrder should report the trigger price placed")
+				assert.Equal(t, tc.remaining, resp.RemainingAmount, "submitSwapOrder should report what is left of the amount placed")
+			})
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
@@ -1249,6 +1401,49 @@ func TestSubmitCoinMarginedOrder(t *testing.T) {
 		assert.NotErrorIs(t, err, errCoinMarginedReduceOnlyOneWay, "submitCoinMarginedOrder should not report a refusal for another reason as one for the position mode")
 		assert.False(t, hedgeMode(), "submitCoinMarginedOrder should record no mode for a reduce only order refused for another reason")
 		assert.Len(t, requests(), 5, "submitCoinMarginedOrder should place a reduce only order once")
+	})
+
+	t.Run("values more precise than the contract takes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                   string
+			submission             order.Submit
+			reply                  string
+			price, amount, trigger float64
+		}{
+			{
+				name:       "limit order",
+				submission: order.Submit{Type: order.Limit, Price: 68412.369, Amount: 5.5},
+				reply:      `"type":"LIMIT","price":68412.3,"quantity":5,"stopPrice":0`,
+				price:      68412.3, amount: 5,
+			},
+			{
+				name:       "stop limit order",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 5.5},
+				reply:      `"type":"STOP","price":68412.3,"quantity":5,"stopPrice":68500.1`,
+				price:      68412.3, amount: 5, trigger: 68500.1,
+			},
+			{
+				name:       "reply without them",
+				submission: order.Submit{Type: order.StopLimit, Price: 68412.369, TriggerPrice: 68500.119, Amount: 5.5},
+				reply:      `"type":"STOP"`,
+				price:      68412.369, amount: 5.5, trigger: 68500.119,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{
+					"POST /openApi/cswap/v2/trade/order": {`{"code":0,"data":{"order":{"orderId":"8","symbol":"BTC-USD","side":"BUY",` + tc.reply + `}}}`},
+				})
+				s := tc.submission
+				s.Exchange, s.Pair, s.AssetType, s.Side = ex.Name, pair, asset.CoinMarginedFutures, order.Buy
+				resp, err := ex.submitCoinMarginedOrder(t.Context(), &s)
+				require.NoError(t, err, "submitCoinMarginedOrder must not error")
+				assert.Equal(t, tc.price, resp.Price, "submitCoinMarginedOrder should report the price placed")
+				assert.Equal(t, tc.amount, resp.Amount, "submitCoinMarginedOrder should report the contracts placed")
+				assert.Equal(t, tc.trigger, resp.TriggerPrice, "submitCoinMarginedOrder should report the trigger price placed")
+			})
+		}
 	})
 }
 
@@ -1408,7 +1603,9 @@ func TestModifyOrder(t *testing.T) {
 		defer unlock()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err = ex.ModifyOrder(ctx, &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, OrderID: "11", Price: 11})
+		testWaitFor(t, "a modification whose context has ended", func() {
+			_, err = ex.ModifyOrder(ctx, &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, OrderID: "11", Price: 11})
+		})
 		assert.ErrorIs(t, err, context.Canceled, "ModifyOrder should return the context's error when it ends while another modification of the order runs")
 		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, OrderID: "x", Price: 11})
 		assert.ErrorIs(t, err, errInvalidOrderID, "ModifyOrder should reject an invalid order ID")
@@ -2233,15 +2430,16 @@ type wrapperFailedCancellationCase struct {
 // wrapperRefuseByRateLimit sets up
 const wrapperRateLimited = "rate limited"
 
-// wrapperRefuseByRateLimit turns the exchange's rate limiter on with the budget of endpoint f, one request an hour,
+// wrapperRefuseByRateLimit turns the exchange's rate limiter on with the budget of endpoint f, one request a minute,
 // spent, and returns a context whose deadline the endpoint's next request cannot meet, so the limiter refuses that
-// request without sending it while other requests go through
+// request without sending it while other requests go through. One sent without the context goes out once the minute is
+// over, so its test fails rather than hangs
 func wrapperRefuseByRateLimit(t *testing.T, ex *Exchange, f request.EndpointLimit) context.Context {
 	t.Helper()
-	ex.Requester.GetRateLimiterDefinitions()[f] = request.NewRateLimitWithWeight(time.Hour, 1, 1)
+	ex.Requester.GetRateLimiterDefinitions()[f] = request.NewRateLimitWithWeight(time.Minute, 1, 1)
 	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
 	require.NoError(t, ex.Requester.InitiateRateLimit(t.Context(), f), "InitiateRateLimit must spend the endpoint's budget")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -2875,8 +3073,8 @@ func wrapperSwapCancelledReply(orderID int, executed string) string {
 	return `{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":` + strconv.Itoa(orderID) + `,"executedQty":"` + executed + `","status":"CANCELLED"}}}`
 }
 
-// wrapperSwapPlacedReply returns a USDT-M order placement reply for order 22 of type orderType, with extra JSON members.
-// As BingX's documented example, it reports no price, quantity, time in force or status
+// wrapperSwapPlacedReply returns a USDT-M order placement reply for order 22 of type orderType, which gives no price,
+// quantity, trigger price, time in force or status other than in the extra JSON members
 func wrapperSwapPlacedReply(orderType, extra string) string {
 	return `{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":22,"side":"BUY","positionSide":"LONG","type":"` + orderType + `","clientOrderId":"n22","workingType":"MARK_PRICE"` + extra + `}}}`
 }
@@ -3271,6 +3469,86 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				}
 				require.ErrorIs(t, err, tc.err, "amendOrReplaceSwapOrder must refuse to replace an order that executed any of its quantity")
 				assert.ErrorContains(t, err, tc.message, "amendOrReplaceSwapOrder should name the order and the quantity it executed")
+			})
+		}
+	})
+
+	t.Run("values more precise than the contract takes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, orderType, reply            string
+			action                            order.Modify
+			price, amount, trigger, remaining float64
+		}{
+			{
+				name: "limit order", orderType: "LIMIT",
+				reply:  `,"price":"68412.3","quantity":"0.0123","stopPrice":"0","status":"PARTIALLY_FILLED","executedQty":"0.0023"`,
+				action: order.Modify{Price: 68412.369, Amount: 0.01234567},
+				price:  68412.3, amount: 0.0123, remaining: 0.01,
+			},
+			{
+				name: "stop limit order", orderType: "STOP",
+				reply:  `,"price":"68412.3","quantity":"0.0123","stopPrice":"68500.1"`,
+				action: order.Modify{Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				price:  68412.3, amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name: "limit order whose reply gives a trigger price", orderType: "LIMIT",
+				reply:  `,"price":"68412.3","quantity":"0.0123","stopPrice":"68500.1"`,
+				action: order.Modify{Price: 68412.369, Amount: 0.01234567},
+				price:  68412.3, amount: 0.0123, remaining: 0.0123,
+			},
+			{
+				name: "stop market order whose reply gives a price", orderType: "STOP_MARKET",
+				reply:  `,"price":"68400","quantity":"0.0123","stopPrice":"68500.1"`,
+				action: order.Modify{TriggerPrice: 68500.119, Amount: 0.01234567},
+				amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name: "trailing stop whose reply gives its distance as its price", orderType: "TRAILING_STOP_MARKET",
+				reply:  `,"price":"5","quantity":"0.0123","stopPrice":"0"`,
+				action: order.Modify{Price: 5, TriggerPrice: 68500.119, Amount: 0.01234567},
+				amount: 0.0123, trigger: 68500.119, remaining: 0.0123,
+			},
+			{
+				name: "trailing stop whose reply gives its activation price", orderType: "TRAILING_STOP_MARKET",
+				reply:  `,"price":"5","quantity":"0.0123","stopPrice":"0","activationPrice":"68500.1"`,
+				action: order.Modify{Price: 5, TriggerPrice: 68500.119, Amount: 0.01234567},
+				amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name: "trailing stop without an activation price, whose reply gives one", orderType: "TRAILING_STOP_MARKET",
+				reply:  `,"price":"5","quantity":"0.0123","stopPrice":"0","activationPrice":"68500.1"`,
+				action: order.Modify{Price: 5, Amount: 0.01234567},
+				amount: 0.0123, trigger: 68500.1, remaining: 0.0123,
+			},
+			{
+				name: "stop market order whose reply gives a zero amount", orderType: "STOP_MARKET",
+				reply:  `,"price":"0","quantity":"0","stopPrice":"68500.1"`,
+				action: order.Modify{TriggerPrice: 68500.119, Amount: 0.01234567},
+				amount: 0.01234567, trigger: 68500.1, remaining: 0.01234567,
+			},
+			{
+				name: "reply without them", orderType: "STOP",
+				action: order.Modify{Price: 68412.369, TriggerPrice: 68500.119, Amount: 0.01234567},
+				price:  68412.369, amount: 0.01234567, trigger: 68500.119, remaining: 0.01234567,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/trade/order":    {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":28,"side":"BUY","positionSide":"LONG","type":"` + tc.orderType + `","origQty":"0.5","price":"10","stopPrice":"9","executedQty":"0","status":"NEW","workingType":"MARK_PRICE"}}}`},
+					"DELETE /openApi/swap/v2/trade/order": {wrapperSwapCancelledReply(28, "0")},
+					"POST /openApi/swap/v2/trade/order":   {wrapperSwapPlacedReply(tc.orderType, tc.reply)},
+				})
+				action := tc.action
+				action.Exchange, action.Pair, action.AssetType, action.OrderID = ex.Name, pair, asset.USDTMarginedFutures, "28"
+				resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 28)
+				require.NoError(t, err, "amendOrReplaceSwapOrder must not error")
+				assert.Equal(t, tc.price, resp.Price, "amendOrReplaceSwapOrder should report the price placed")
+				assert.Equal(t, tc.amount, resp.Amount, "amendOrReplaceSwapOrder should report the amount placed")
+				assert.Equal(t, tc.trigger, resp.TriggerPrice, "amendOrReplaceSwapOrder should report the trigger price placed")
+				assert.Equal(t, tc.remaining, resp.RemainingAmount, "amendOrReplaceSwapOrder should report what is left of the amount placed")
 			})
 		}
 	})
@@ -4743,24 +5021,33 @@ func TestGetOrderInfo(t *testing.T) {
 	t.Run(asset.USDCMarginedFutures.String(), func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/trade/order": {`{"code":0,"data":{"order":{"symbol":"BTC-USDC","orderId":7,"status":"PARTIALLY_FILLED","type":"LIMIT","side":"BUY","price":"10","origQty":"1","executedQty":"0.5","commission":"-0.01"}}}`},
+			"GET /openApi/swap/v2/trade/order":      {`{"code":0,"data":{"order":{"symbol":"BTC-USDC","orderId":7,"status":"PARTIALLY_FILLED","type":"LIMIT","side":"BUY","price":"10","origQty":"1","executedQty":"0.5","commission":"-0.01"}}}`},
+			"GET /openApi/swap/v2/trade/openOrders": {`{"code":0,"data":{"orders":[{"symbol":"BTC-USDC","orderId":7}]}}`},
 		})
-		creds, err := ex.GetCredentials(t.Context())
-		require.NoError(t, err, "GetCredentials must not error")
-		state := ex.wsTrackConnection(&testWebsocketConnection{}, newTestSession(t, ex).ch, false, asset.USDTMarginedFutures, creds)
 		pair := currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)
 		result, err := ex.GetOrderInfo(t.Context(), "7", pair, asset.USDCMarginedFutures)
 		require.NoError(t, err, "GetOrderInfo must not error")
-		state.fees.mu.Lock()
-		_, seeded := state.fees.orders["7"]
-		state.fees.mu.Unlock()
-		assert.True(t, seeded, "GetOrderInfo should start the USDC-M order's fee total on the USDT-M product's connection")
 		assert.Equal(t, asset.USDCMarginedFutures, result.AssetType, "GetOrderInfo should return a USDC-M order as USDC-M")
 		assert.Equal(t, currency.USDC, result.SettlementCurrency, "GetOrderInfo should settle a USDC-M order in USDC")
 		got := requests()
-		require.Len(t, got, 1, "GetOrderInfo must look the order up once")
+		require.Len(t, got, 2, "GetOrderInfo must look the order up once and list the open orders")
 		assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}, "orderId": {"7"}}, got[0].params, "GetOrderInfo should look the USDC-M order up by its symbol and order ID")
 	})
+
+	for a, pair := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: testSwapPair, asset.USDCMarginedFutures: testUSDCMarginedPair} {
+		t.Run(a.String()+" order whose remainder was cancelled", func(t *testing.T) {
+			t.Parallel()
+			reply := `{"code":0,"data":{"order":{"symbol":"` + pair.String() + `","orderId":7,"status":"PARTIALLYFILLED","type":"LIMIT","side":"BUY","price":"10","origQty":"1","executedQty":"0.5"}}}`
+			ex, _ := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v2/trade/order":      {reply, reply},
+				"GET /openApi/swap/v2/trade/openOrders": {`{"code":0,"data":{"orders":[]}}`},
+			})
+			result, err := ex.GetOrderInfo(t.Context(), "7", pair, a)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, order.Cancelled, result.Status, "GetOrderInfo should report an order BingX still calls partly filled, but no longer lists as open, as cancelled")
+			assert.Equal(t, 0.5, result.ExecutedAmount, "GetOrderInfo should keep the amount the order executed")
+		})
+	}
 
 	t.Run("USDC-settled pair as USDT-M", func(t *testing.T) {
 		t.Parallel()
@@ -4771,6 +5058,121 @@ func TestGetOrderInfo(t *testing.T) {
 		require.NoError(t, err, "GetOrderInfo must not error")
 		assert.Equal(t, asset.USDTMarginedFutures, result.AssetType, "GetOrderInfo should return a requested pair's order as the requested asset")
 		assert.Equal(t, currency.USDC, result.SettlementCurrency, "GetOrderInfo should settle a USDC-settled order in USDC")
+	})
+}
+
+func TestCurrentSwapOrder(t *testing.T) {
+	t.Parallel()
+	const look, list, busy = "GET /openApi/swap/v2/trade/order", "GET /openApi/swap/v2/trade/openOrders", `{"code":100500,"msg":"busy"}`
+	// The order's average price, value and fee at each executed quantity, which tell the lookups apart
+	fills := map[float64][3]float64{0: {}, 1: {9, 9, -0.009}, 2: {8.5, 17, -0.017}, 3: {8, 24, -0.024}}
+	read := func(status string, executed float64) string {
+		fill := fills[executed]
+		return fmt.Sprintf(`{"code":0,"data":{"order":{"symbol":"BTC-USDC","orderId":7,"status":%q,"type":"LIMIT","side":"BUY","price":"10","origQty":"3","executedQty":"%v","avgPrice":"%v","cumQuote":"%v","commission":"%v"}}}`, status, executed, fill[0], fill[1], fill[2])
+	}
+	open := func(orderIDs ...string) string {
+		listed := make([]string, len(orderIDs))
+		for i, id := range orderIDs {
+			listed[i] = `{"symbol":"BTC-USDC","orderId":` + id + `}`
+		}
+		return `{"code":0,"data":{"orders":[` + strings.Join(listed, ",") + `]}}`
+	}
+	for _, tc := range []struct {
+		name           string
+		lookups, lists []string
+		status         string
+		executed       float64
+		err            error
+	}{
+		{name: "resting", lookups: []string{read("NEW", 0)}, status: "NEW"},
+		{name: "partly filled and resting", lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{open("8", "7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "remainder cancelled", lookups: []string{read("PARTIALLYFILLED", 1), read("PARTIALLYFILLED", 1)}, lists: []string{open()}, status: "CANCELLED", executed: 1},
+		{name: "remainder cancelled after another fill, with another order open", lookups: []string{read("PARTIALLY_FILLED", 1), read("PARTIALLY_FILLED", 2)}, lists: []string{open("8")}, status: "CANCELLED", executed: 2},
+		{name: "remainder filled before the open orders are listed", lookups: []string{read("PARTIALLYFILLED", 1), read("FILLED", 3)}, lists: []string{open("8")}, status: "FILLED", executed: 3},
+		{name: "credentials changed after the first lookup", lookups: []string{wrapperCredentialsChange + read("PARTIALLYFILLED", 1)}, lists: []string{open("7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "failed lookup", lookups: []string{busy}, err: errAPIResponse},
+		{name: "failed listing", lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{busy}, err: errAPIResponse},
+		{name: "failed second lookup", lookups: []string{read("PARTIALLYFILLED", 1), busy}, lists: []string{open("8")}, err: errAPIResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{look: tc.lookups, list: tc.lists})
+			o, err := ex.currentSwapOrder(t.Context(), testUSDCMarginedPair, 7)
+			got := requests()
+			assert.Len(t, got, len(tc.lookups)+len(tc.lists), "currentSwapOrder should send no other request")
+			for _, r := range got {
+				params := url.Values{"symbol": {"BTC-USDC"}}
+				if r.method+" "+r.path == look {
+					params.Set("orderId", "7")
+				}
+				assert.Equalf(t, params, r.params, "currentSwapOrder should ask %s for the order or its pair alone", r.path)
+				assert.Equalf(t, testAPIKey, r.apiKey, "currentSwapOrder should send %s for the account it started with", r.path)
+			}
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "currentSwapOrder must return a request's error")
+				return
+			}
+			require.NoError(t, err, "currentSwapOrder must not error")
+			assert.Equal(t, tc.status, o.Status, "currentSwapOrder should tell a cancelled remainder from one still resting or filled")
+			assert.Equal(t, tc.executed, o.ExecutedQuantity.Float64(), "currentSwapOrder should return the executed quantity of its last lookup")
+			fill := [3]float64{o.AveragePrice.Float64(), o.CumulativeQuote.Float64(), o.Commission.Float64()}
+			assert.Equal(t, fills[tc.executed], fill, "currentSwapOrder should return the average price, value and fee of its last lookup")
+		})
+	}
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		o, err := e.currentSwapOrder(t.Context(), currency.NewPair(currency.OP, currency.USDT), 1736012449498123456)
+		if !mockTests {
+			assert.ErrorIs(t, err, errAPIResponse, "currentSwapOrder should return BingX's error for the recorded order, which the account does not hold")
+			return
+		}
+		require.NoError(t, err, "currentSwapOrder must not error")
+		assert.Equal(t, "PENDING", o.Status, "currentSwapOrder should return the recorded order")
+	})
+
+	t.Run("cancelled during the second lookup", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		replies := make(chan string, 2)
+		replies <- read("PARTIALLYFILLED", 1)
+		replies <- open("8")
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case reply := <-replies:
+				_, _ = io.WriteString(w, reply)
+			default:
+				cancel()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Second):
+					_, _ = io.WriteString(w, read("FILLED", 3))
+				}
+			}
+		})
+		_, err := ex.currentSwapOrder(ctx, testUSDCMarginedPair, 7)
+		assert.ErrorIs(t, err, context.Canceled, "currentSwapOrder should stop once its caller cancels")
+		assert.Empty(t, replies, "currentSwapOrder should look for the order among the open orders before the second lookup")
+	})
+
+	t.Run("another open order whose ID a float64 cannot tell apart", func(t *testing.T) {
+		t.Parallel()
+		reply := strings.Replace(read("PARTIALLYFILLED", 1), `"orderId":7`, `"orderId":1970374651259388001`, 1)
+		ex, _ := wrapperTestServer(t, map[string][]string{look: {reply, reply}, list: {open("1970374651259388002")}})
+		o, err := ex.currentSwapOrder(t.Context(), testUSDCMarginedPair, 1970374651259388001)
+		require.NoError(t, err, "currentSwapOrder must not error")
+		assert.Equal(t, "CANCELLED", o.Status, "currentSwapOrder should look for the order's exact ID among the open orders")
+	})
+
+	t.Run("no credentials", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, nil)
+		ex.SetCredentials(&accounts.Credentials{})
+		_, err := ex.currentSwapOrder(t.Context(), testUSDCMarginedPair, 7)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "currentSwapOrder should return the credentials error")
+		assert.Empty(t, requests(), "currentSwapOrder should send nothing without credentials")
 	})
 }
 
@@ -4870,6 +5272,45 @@ func TestSwapOrderDetail(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "swapOrderDetail should report a side it cannot convert")
 			assert.ErrorIs(t, err, errInvalidOrderLeverage, "swapOrderDetail should report a leverage it cannot read")
 
+			for _, tc := range []struct {
+				name string
+				read *SwapOrderResponse
+				exp  float64
+			}{
+				// BingX's open orders example
+				{"average price with nothing executed", &SwapOrderResponse{OrderID: 9, Type: OrderTypeTakeProfit, Side: SideSell, Status: "NEW", OriginalQuantity: 1098.7, Price: 0.030385, AveragePrice: 0.0295}, 0},
+				{"average price once cancelled with nothing executed", &SwapOrderResponse{OrderID: 10, Type: OrderTypeStopMarket, Side: SideSell, Status: "CANCELLED", AveragePrice: 0.0295}, 0},
+				{"average price once cancelled after a partial fill", &SwapOrderResponse{OrderID: 12, Type: OrderTypeLimit, Side: SideBuy, Status: "CANCELLED", OriginalQuantity: 3, ExecutedQuantity: 1, AveragePrice: 98}, 98},
+				{"average price without a quote total", &SwapOrderResponse{OrderID: 11, Type: OrderTypeLimit, Side: SideBuy, Status: "FILLED", OriginalQuantity: 2, ExecutedQuantity: 2, AveragePrice: 10}, 10},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					d, err := e.swapOrderDetail(tc.read, pair, a)
+					require.NoError(t, err, "swapOrderDetail must not error")
+					assert.Equal(t, tc.exp, d.AverageExecutedPrice, "swapOrderDetail should give an average price only to an order with something executed")
+				})
+			}
+
+			for _, tc := range []struct {
+				name       string
+				commission types.Number
+				exp        float64
+			}{
+				{"fee paid", -0.003779, 0.003779},
+				{"rebate", 0.003779, -0.003779},
+				{"no fee", 0, 0},
+			} {
+				for status, executed := range map[string]types.Number{"FILLED": 2, "PARTIALLYFILLED": 1} {
+					t.Run(tc.name+" "+status, func(t *testing.T) {
+						t.Parallel()
+						d, err := e.swapOrderDetail(&SwapOrderResponse{OrderID: 13, Type: OrderTypeLimit, Side: SideBuy, Status: status, OriginalQuantity: 2, ExecutedQuantity: executed, Commission: tc.commission}, pair, a)
+						require.NoError(t, err, "swapOrderDetail must not error")
+						assert.Equal(t, tc.exp, d.Fee, "swapOrderDetail should report a fee paid as positive and a rebate as negative")
+						assert.Equal(t, tc.exp < 0, math.Signbit(d.Fee), "swapOrderDetail should not report a negative zero")
+					})
+				}
+			}
+
 			t.Run("time in force in the order store", func(t *testing.T) {
 				t.Parallel()
 				for _, tc := range []struct {
@@ -4912,10 +5353,10 @@ func TestCoinMarginedOrderDetail(t *testing.T) {
 		Type: order.Limit, Side: order.Sell, Status: order.Pending, AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1),
 		LastUpdated: time.UnixMilli(2), Pair: pair, SettlementCurrency: currency.BTC,
 	}, d, "coinMarginedOrderDetail should convert every value, taking the contracts from quantity without origQty")
-	o.OriginalQuantity, o.PostOnly = 5, true
+	o.Quantity, o.OriginalQuantity, o.PostOnly = 0, 5, true
 	d, err = e.coinMarginedOrderDetail(o, pair)
 	require.NoError(t, err, "coinMarginedOrderDetail must not error")
-	assert.Equal(t, 5.0, d.Amount, "coinMarginedOrderDetail should take the contracts from origQty")
+	assert.Equal(t, 5.0, d.Amount, "coinMarginedOrderDetail should take the contracts from origQty without quantity")
 	assert.Equal(t, order.PostOnly, d.TimeInForce, "coinMarginedOrderDetail should read a post only order")
 	o.Status, o.Type, o.Side, o.TimeInForce, o.Leverage = "ODD", "ODD", "ODD", "GTX", "highX"
 	_, err = e.coinMarginedOrderDetail(o, pair)
@@ -4924,6 +5365,72 @@ func TestCoinMarginedOrderDetail(t *testing.T) {
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "coinMarginedOrderDetail should report a side it cannot convert")
 	assert.ErrorIs(t, err, order.ErrInvalidTimeInForce, "coinMarginedOrderDetail should report a time in force it cannot convert")
 	assert.ErrorIs(t, err, errInvalidOrderLeverage, "coinMarginedOrderDetail should report a leverage it cannot read")
+
+	t.Run("contracts", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                        string
+			orderType                   OrderType
+			status                      string
+			quantity                    float64
+			original, executed          types.Number
+			amount, filled, outstanding float64
+		}{
+			// BingX's order history example, read as 46 contracts of 100 USD
+			{name: "value filled", orderType: OrderTypeMarket, status: "Filled", quantity: 46, original: 4600, executed: 4600, amount: 46, filled: 46},
+			{name: "value partly filled", orderType: OrderTypeLimit, status: "Cancelled", quantity: 25, original: 2500, executed: 700, amount: 25, filled: 7, outstanding: 18},
+			{name: "value partly filled and still open", orderType: OrderTypeLimit, status: "PARTIALLY_FILLED", quantity: 200, original: 20000, executed: 100, amount: 200, filled: 1, outstanding: 199},
+			{name: "value a float64 cannot scale exactly", orderType: OrderTypeLimit, status: "PARTIALLY_FILLED", quantity: 3, original: 2.1, executed: 0.7, amount: 3, filled: 1, outstanding: 2},
+			{name: "origQty in contracts", orderType: OrderTypeLimit, status: "PARTIALLY_FILLED", quantity: 46, original: 46, executed: 15, amount: 46, filled: 15, outstanding: 31},
+			{name: "no origQty", orderType: OrderTypeLimit, status: "PARTIALLY_FILLED", quantity: 46, executed: 15, amount: 46, filled: 15, outstanding: 31},
+			{name: "no quantity", orderType: OrderTypeLimit, status: "PARTIALLY_FILLED", original: 46, executed: 15, amount: 46, filled: 15, outstanding: 31},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{
+					OrderID: 9, Side: SideSell, Type: tc.orderType, Status: tc.status, Quantity: tc.quantity, OriginalQuantity: tc.original, ExecutedQuantity: tc.executed,
+				}, pair)
+				require.NoError(t, err, "coinMarginedOrderDetail must not error")
+				assert.Equal(t, tc.amount, d.Amount, "coinMarginedOrderDetail should count the order's contracts")
+				assert.Equal(t, tc.filled, d.ExecutedAmount, "coinMarginedOrderDetail should count the contracts filled")
+				assert.Equal(t, tc.outstanding, d.RemainingAmount, "coinMarginedOrderDetail should count the contracts left")
+			})
+		}
+		t.Run("origQty beyond the decimal backend's precision", func(t *testing.T) {
+			t.Parallel()
+			assert.NotPanics(t, func() {
+				d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{OrderID: 9, Side: SideSell, Type: OrderTypeLimit, Status: "PENDING", Quantity: 46, OriginalQuantity: 1e-20}, pair)
+				assert.NoError(t, err, "coinMarginedOrderDetail should not error")
+				assert.Equal(t, 46.0, d.Amount, "coinMarginedOrderDetail should count the order's contracts")
+				assert.Zero(t, d.ExecutedAmount, "coinMarginedOrderDetail should count no contracts filled")
+			}, "coinMarginedOrderDetail should not divide by an origQty the decimal backend holds as zero")
+		})
+	})
+
+	t.Run("fee and average price", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                                    string
+			original, executed, average, commission types.Number
+			fee, averagePrice                       float64
+		}{
+			{name: "fee paid", executed: 2, average: 70000, commission: -0.000002, fee: 0.000002, averagePrice: 70000},
+			{name: "rebate", executed: 2, average: 70000, commission: 0.000002, fee: -0.000002, averagePrice: 70000},
+			{name: "average price with nothing executed", average: 70000},
+			{name: "average price with nothing executed of an origQty", original: 400, average: 70000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{
+					OrderID: 9, Side: SideSell, Type: OrderTypeLimit, Status: "PARTIALLY_FILLED", Quantity: 4, OriginalQuantity: tc.original, ExecutedQuantity: tc.executed, AveragePrice: tc.average, Commission: tc.commission,
+				}, pair)
+				require.NoError(t, err, "coinMarginedOrderDetail must not error")
+				assert.Equal(t, tc.fee, d.Fee, "coinMarginedOrderDetail should report a fee paid as positive and a rebate as negative")
+				assert.Equal(t, tc.fee < 0, math.Signbit(d.Fee), "coinMarginedOrderDetail should not report a negative zero")
+				assert.Equal(t, tc.averagePrice, d.AverageExecutedPrice, "coinMarginedOrderDetail should give an average price only to an order with something executed")
+			})
+		}
+	})
 }
 
 func TestAppendListedOrder(t *testing.T) {
@@ -5089,27 +5596,6 @@ func TestGetActiveOrders(t *testing.T) {
 		}
 	})
 
-	t.Run("several pairs start every listed order's fee total", func(t *testing.T) {
-		t.Parallel()
-		partlyFilled := func(symbol string, orderID int, commission string) string {
-			return `{"symbol":"` + symbol + `","orderId":` + strconv.Itoa(orderID) + `,"status":"PARTIALLY_FILLED","type":"LIMIT","side":"BUY","origQty":"1","executedQty":"0.5","commission":"` + commission + `"}`
-		}
-		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v2/trade/openOrders": {`{"code":0,"data":{"orders":[` +
-			partlyFilled("BTC-USDT", 1, "-0.04") + "," + partlyFilled("BTC-USDC", 2, "-0.01") + "," + partlyFilled("SOL-USDC", 3, "-0.02") + `]}}`}})
-		creds, err := ex.GetCredentials(t.Context())
-		require.NoError(t, err, "GetCredentials must not error")
-		state := ex.wsTrackConnection(&testWebsocketConnection{}, newTestSession(t, ex).ch, false, asset.USDTMarginedFutures, creds)
-		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDCMarginedFutures, Pairs: currency.Pairs{testUSDCMarginedPair, currency.NewPairWithDelimiter("ETH", "USDC", currency.DashDelimiter)}, Side: order.AnySide, Type: order.AnyType})
-		require.NoError(t, err, "GetActiveOrders must not error")
-		require.Len(t, orders, 1, "GetActiveOrders must return the requested pairs' open order alone")
-		assert.Equal(t, "2", orders[0].OrderID, "GetActiveOrders should return the requested pair's open order")
-		state.fees.mu.Lock()
-		seeded := slices.Sorted(maps.Keys(state.fees.orders))
-		state.fees.mu.Unlock()
-		assert.Equal(t, []string{"1", "2", "3"}, seeded, "GetActiveOrders should start the fee total of every order the listing returns, of each settlement currency and symbol")
-		assert.Empty(t, requests()[0].params, "GetActiveOrders should list several pairs' open orders in one request for every symbol")
-	})
-
 	t.Run("pairs in each asset's stored format", func(t *testing.T) {
 		t.Parallel()
 		slash := func(base, quote currency.Code) currency.Pair {
@@ -5166,30 +5652,28 @@ func TestActiveOrders(t *testing.T) {
 	open := `{"code":0,"data":{"orders":[` +
 		`{"symbol":"BTC-USDT","orderId":1,"status":"NEW","type":"LIMIT","side":"BUY"},` +
 		`{"symbol":"BTC-USDC","orderId":2,"status":"NEW","type":"LIMIT","side":"BUY"}]}}`
-	for _, tc := range []struct {
-		name   string
-		a      asset.Item
-		listed []asset.Item
-		exp    []string
-	}{
-		{"USDT-M", asset.USDTMarginedFutures, []asset.Item{asset.USDTMarginedFutures}, []string{"1 usdtmarginedfutures"}},
-		{"USDC-M", asset.USDCMarginedFutures, []asset.Item{asset.USDCMarginedFutures}, []string{"2 usdcmarginedfutures"}},
-		{"USDT-M and USDC-M", asset.USDTMarginedFutures, []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures}, []string{"1 usdtmarginedfutures", "2 usdcmarginedfutures"}},
-		{"no asset listed", asset.USDTMarginedFutures, nil, []string{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for a, orderID := range map[asset.Item]string{asset.USDTMarginedFutures: "1", asset.USDCMarginedFutures: "2"} {
+		t.Run("every "+a.String()+" symbol", func(t *testing.T) {
 			t.Parallel()
 			ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v2/trade/openOrders": {open}})
-			orders, err := ex.activeOrders(t.Context(), tc.a, nil, tc.listed...)
+			orders, err := ex.activeOrders(t.Context(), a, nil)
 			require.NoError(t, err, "activeOrders must not error")
-			got := make([]string, len(orders))
-			for i := range orders {
-				got[i] = orders[i].OrderID + " " + orders[i].AssetType.String()
-			}
-			assert.Equal(t, tc.exp, got, "activeOrders should keep the orders of the listed assets alone, each as the asset of its symbol")
+			require.Len(t, orders, 1, "activeOrders must keep the orders of the asset's symbols alone")
+			assert.Equal(t, orderID, orders[0].OrderID, "activeOrders should keep the order of the asset's symbol")
+			assert.Equal(t, a, orders[0].AssetType, "activeOrders should return the order as the asset")
 			assert.Empty(t, requests()[0].params, "activeOrders should list the open orders of every symbol in one request")
 		})
 	}
+	t.Run("several pairs", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v2/trade/openOrders": {open}})
+		orders, err := ex.activeOrders(t.Context(), asset.USDCMarginedFutures, currency.Pairs{testUSDCMarginedPair, currency.NewPairWithDelimiter("ETH", "USDC", currency.DashDelimiter)})
+		require.NoError(t, err, "activeOrders must not error")
+		assert.Len(t, orders, 2, "activeOrders should leave the caller to narrow several pairs' orders")
+		got := requests()
+		require.Len(t, got, 1, "activeOrders must list several pairs' open orders in one request")
+		assert.Empty(t, got[0].params, "activeOrders should list the open orders of every symbol for several pairs")
+	})
 
 	for _, tc := range []struct {
 		name string
@@ -5207,20 +5691,46 @@ func TestActiveOrders(t *testing.T) {
 			if tc.usdtMarginedDisabled {
 				require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.USDTMarginedFutures, false), "SetAssetEnabled must not error")
 			}
-			creds, err := ex.GetCredentials(t.Context())
-			require.NoError(t, err, "GetCredentials must not error")
-			state := ex.wsTrackConnection(&testWebsocketConnection{}, newTestSession(t, ex).ch, false, asset.USDTMarginedFutures, creds)
 			orders, err := ex.activeOrders(t.Context(), asset.USDCMarginedFutures, currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)})
 			require.NoError(t, err, "activeOrders must not error")
-			state.fees.mu.Lock()
-			_, seeded := state.fees.orders["2"]
-			state.fees.mu.Unlock()
-			assert.True(t, seeded, "activeOrders should start the USDC-M order's fee total on the USDT-M product's connection")
 			require.Len(t, orders, 1, "activeOrders must return the pair's open order")
 			assert.Equal(t, asset.USDCMarginedFutures, orders[0].AssetType, "activeOrders should return a requested pair's orders as the requested asset")
 			assert.Equal(t, url.Values{"symbol": {"BTC-USDC"}}, requests()[0].params, "activeOrders should list the requested pair's open orders")
 		})
 	}
+
+	for name, pairs := range map[string]currency.Pairs{
+		"coin-M order waiting for its trigger":                  nil,
+		"requested pair's coin-M order waiting for its trigger": {currency.NewPairWithDelimiter("SOL", "USD", currency.DashDelimiter)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// BingX's open orders example, beside two limit orders
+			ex, _ := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/cswap/v1/trade/openOrders": {`{"code":0,"data":{"orders":[
+					{"symbol":"SOL-USD","orderId":"1800000000000000001","side":"BUY","type":"STOP_MARKET","quantity":20,"origQty":"","price":"0","executedQty":"","stopPrice":"55.8","status":"","time":1797411019448,"updateTime":0,"leverage":"4","timeInForce":"Unknown"},
+					{"symbol":"SOL-USD","orderId":"1800000000000000002","side":"BUY","type":"LIMIT","quantity":20,"origQty":"20","price":"55","executedQty":"5","status":"PARTIALLY_FILLED","timeInForce":"GTC"},
+					{"symbol":"SOL-USD","orderId":"1800000000000000003","side":"BUY","type":"LIMIT","quantity":20,"origQty":"20","price":"54","executedQty":"0","status":"NEW","timeInForce":"GTC"}]}}`},
+			})
+			orders, err := ex.activeOrders(t.Context(), asset.CoinMarginedFutures, pairs)
+			require.NoError(t, err, "activeOrders must not error")
+			require.Len(t, orders, 3, "activeOrders must return every order")
+			assert.Equal(t, []order.Status{order.Pending, order.PartiallyFilled, order.New}, []order.Status{orders[0].Status, orders[1].Status, orders[2].Status}, "activeOrders should return a listed order without a status as open, and any other with its own")
+			assert.True(t, orders[0].IsActive(), "the order waiting for its trigger should be active")
+			assert.Equal(t, order.UnknownTIF, orders[0].TimeInForce, "the time in force of the order waiting for its trigger should be unknown")
+		})
+	}
+
+	t.Run("coin-M orders of other types without a status", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/cswap/v1/trade/openOrders": {`{"code":0,"data":{"orders":[{"symbol":"SOL-USD","orderId":4,"side":"BUY","type":"STOP","quantity":20,"price":"55","stopPrice":"55.8","status":""},{"symbol":"SOL-USD","orderId":5,"side":"SELL","type":"TAKE_PROFIT_MARKET","quantity":20,"stopPrice":"60"}]}}`},
+		})
+		orders, err := ex.activeOrders(t.Context(), asset.CoinMarginedFutures, nil)
+		require.NoError(t, err, "activeOrders must not error")
+		require.Len(t, orders, 2, "activeOrders must return every order")
+		assert.Equal(t, []order.Status{order.Pending, order.Pending}, []order.Status{orders[0].Status, orders[1].Status}, "activeOrders should return a listed order without a status as open, whatever its type")
+	})
 }
 
 func TestGetOrderHistory(t *testing.T) {
@@ -5292,6 +5802,95 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, url.Values{"orderId": {"3"}, "pageIndex": {"1"}, "pageSize": {"100"}}, requests()[1].params, "GetOrderHistory should page every symbol's orders from the order ID")
 		_, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType})
 		assert.ErrorIs(t, err, errAPIResponse, "GetOrderHistory should return a request's error")
+	})
+
+	t.Run("coin-M from an order ID", func(t *testing.T) {
+		t.Parallel()
+		// BingX holds 2500 orders, one a minute, numbered with IDs a float64 cannot tell apart
+		const held, baseID int64 = 2500, 1970374651259388000
+		first := time.Now().Add(-48 * time.Hour).Truncate(time.Millisecond)
+		dated := func(n int64) time.Time { return first.Add(time.Duration(n) * time.Minute) }
+		for _, tc := range []struct {
+			name                 string
+			from                 int64 // the order FromOrderID names
+			start, end           time.Time
+			everySymbol          bool
+			expFirst, expLast    int64
+			windowed, incomplete bool
+		}{
+			{name: "less than a page", from: 1501, start: dated(1), expFirst: 1502, expLast: held},
+			{name: "a page", from: 1500, start: dated(1), expFirst: 1501, expLast: held, windowed: true},
+			{name: "more than a page", from: 100, start: dated(50), expFirst: 101, expLast: held, windowed: true},
+			{name: "more than a page of every symbol", from: 100, start: dated(50), everySymbol: true, expFirst: 101, expLast: held, windowed: true},
+			{name: "more than a page, up to an end", from: 100, start: dated(50), end: dated(2400), expFirst: 101, expLast: 2400, windowed: true},
+			{name: "more than a page, from a start after the order", from: 100, start: dated(300), expFirst: 300, expLast: held, windowed: true},
+			{name: "more than a page without a start", from: 100, incomplete: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var queries []url.Values
+				// As BingX documents it: up to 1000 orders after an ID, newest first, or in a time range, listed likewise here
+				ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					query := r.URL.Query()
+					mu.Lock()
+					queries = append(queries, query)
+					received := len(queries)
+					mu.Unlock()
+					if !assert.LessOrEqual(t, received, 20, "GetOrderHistory should stop requesting orders") {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					bound := func(key string, unset int64) int64 {
+						if !query.Has(key) {
+							return unset
+						}
+						v, err := strconv.ParseInt(query.Get(key), 10, 64)
+						assert.NoErrorf(t, err, "%s should be an integer", key)
+						return v
+					}
+					afterID, from, to := bound("orderId", 0), bound("startTime", 0), bound("endTime", math.MaxInt64)
+					var listed []string
+					for n := held; n > 0 && len(listed) < perpetualOrderHistoryLimit; n-- {
+						if at := dated(n).UnixMilli(); baseID+n > afterID && at >= from && at <= to {
+							listed = append(listed, fmt.Sprintf(`{"symbol":"BTC-USD","orderId":%d,"status":"FILLED","type":"LIMIT","side":"BUY","time":%d}`, baseID+n, at))
+						}
+					}
+					_, _ = io.WriteString(w, `{"code":0,"data":{"orders":[`+strings.Join(listed, ",")+`]}}`)
+				})
+				req := &order.MultiOrderRequest{AssetType: asset.CoinMarginedFutures, Side: order.AnySide, Type: order.AnyType, FromOrderID: strconv.FormatInt(baseID+tc.from, 10), StartTime: tc.start, EndTime: tc.end}
+				var symbol []string
+				if !tc.everySymbol {
+					req.Pairs, symbol = currency.Pairs{currency.NewBTCUSD()}, []string{"BTC-USD"}
+				}
+				orders, err := ex.GetOrderHistory(t.Context(), req)
+				mu.Lock()
+				defer mu.Unlock()
+				require.NotEmpty(t, queries, "GetOrderHistory must ask for the orders")
+				for _, query := range queries {
+					assert.Equal(t, symbol, query["symbol"], "GetOrderHistory should name the requested pair's symbol, or none for every symbol")
+				}
+				assert.Equal(t, req.FromOrderID, queries[0].Get("orderId"), "GetOrderHistory should ask for the orders after the ID first")
+				if assert.Equal(t, tc.windowed, len(queries) > 1, "GetOrderHistory should read the window only once the orders after the ID fill a page") && tc.windowed {
+					assert.Equal(t, wrapperMilliseconds(tc.start), queries[1].Get("startTime"), "GetOrderHistory should start the window at the request's start")
+				}
+				if tc.incomplete {
+					require.ErrorIs(t, err, errOrderHistoryTruncated, "GetOrderHistory must report the history truncated without a start")
+					return
+				}
+				require.NoError(t, err, "GetOrderHistory must not error")
+				got := make([]string, len(orders))
+				for i := range orders {
+					got[i] = orders[i].OrderID
+				}
+				slices.Sort(got)
+				exp := make([]string, 0, tc.expLast-tc.expFirst+1)
+				for n := tc.expFirst; n <= tc.expLast; n++ {
+					exp = append(exp, strconv.FormatInt(baseID+n, 10))
+				}
+				assert.Equal(t, exp, got, "GetOrderHistory should return each of the window's orders after the ID once")
+			})
+		}
 	})
 
 	t.Run("USDC-settled error after an empty USDT-settled listing", func(t *testing.T) {
@@ -5409,7 +6008,7 @@ func TestGetOrderHistory(t *testing.T) {
 		}
 	})
 
-	t.Run("orders after the end", func(t *testing.T) {
+	t.Run("orders outside the window", func(t *testing.T) {
 		t.Parallel()
 		// An end past its millisecond, as time.Now gives, where BingX dates orders to the millisecond
 		end := time.UnixMilli(1700000000400).Add(500 * time.Microsecond)
@@ -5445,6 +6044,7 @@ func TestGetOrderHistory(t *testing.T) {
 				start, end  time.Time
 				fromOrderID string
 				exp         []string
+				ranged      bool // whether the request sends the range
 			}{
 				{name: "end alone", end: end, exp: []string{"1", "2"}},
 				{name: "end alone, on a millisecond", end: end.Truncate(time.Millisecond), exp: []string{"1", "2"}},
@@ -5458,15 +6058,30 @@ func TestGetOrderHistory(t *testing.T) {
 				{name: "Unix epoch start and an end", start: time.Unix(0, 0), end: end, exp: []string{"1", "2"}},
 				{name: "Unix epoch start and end", start: time.Unix(0, 0), end: time.Unix(0, 0), exp: []string{"1", "2", "3", "4", "5"}},
 				{name: "start and a Unix epoch end, from an order ID", start: end.Add(-30 * time.Minute), end: time.Unix(0, 0), fromOrderID: "1", exp: []string{"2", "3", "4", "5"}},
+				{name: "start on an order's millisecond, from an order ID", start: end.Truncate(time.Millisecond), fromOrderID: "1", exp: []string{"2", "3", "4", "5"}},
+				{name: "start later in an order's millisecond, from an order ID", start: end, fromOrderID: "1", exp: []string{"2", "3", "4", "5"}},
+				{name: "start a millisecond after an order, from an order ID", start: end.Add(time.Millisecond), fromOrderID: "1", exp: []string{"3", "4", "5"}},
+				{name: "start and end within a second, from an order ID", start: end.Add(time.Millisecond), end: end.Add(time.Second - time.Millisecond), fromOrderID: "1", exp: []string{"3"}},
+				{name: "start a millisecond after an order, and an end", start: end.Add(time.Millisecond), end: end.Add(time.Second), exp: []string{"3", "4"}, ranged: true},
 			} {
 				t.Run(product.a.String()+" "+tc.name, func(t *testing.T) {
 					t.Parallel()
-					listed := []string{
-						product.listed("1", end.Add(-time.Hour)),
-						product.listed("2", end),
-						product.listed("3", end.Add(time.Millisecond)),
-						product.listed("4", end.Add(time.Second)),
-						product.listed("5", end.Add(time.Hour)),
+					var listed []string
+					exp := []string{}
+					for i, at := range []time.Time{end.Add(-time.Hour), end, end.Add(time.Millisecond), end.Add(time.Second), end.Add(time.Hour)} {
+						id := strconv.Itoa(i + 1)
+						if id == tc.fromOrderID && product.a != asset.Spot {
+							// BingX lists an order ID's own order for spot alone
+							continue
+						}
+						listed = append(listed, product.listed(id, at))
+						if slices.Contains(tc.exp, id) {
+							exp = append(exp, id)
+						}
+					}
+					if product.a == asset.Spot || product.a == asset.CoinMarginedFutures && tc.fromOrderID != "" {
+						// BingX lists these newest first
+						slices.Reverse(listed)
 					}
 					ex, requests := wrapperTestServer(t, map[string][]string{product.route: {`{"code":0,"data":{"orders":[` + strings.Join(listed, ",") + `]}}`}})
 					req := &order.MultiOrderRequest{AssetType: product.a, Pairs: currency.Pairs{product.pair}, Side: order.AnySide, Type: order.AnyType, StartTime: tc.start, EndTime: tc.end, FromOrderID: tc.fromOrderID}
@@ -5478,14 +6093,27 @@ func TestGetOrderHistory(t *testing.T) {
 					for i := range orders {
 						ids[i] = orders[i].OrderID
 					}
-					assert.Equal(t, tc.exp, ids, "GetOrderHistory should leave out the orders dated after a set end")
+					slices.Sort(ids)
+					assert.Equal(t, exp, ids, "GetOrderHistory should leave out the orders dated outside the window")
 					got := requests()
 					require.Len(t, got, 1, "GetOrderHistory must request the orders once")
-					assert.False(t, got[0].params.Has("startTime") || got[0].params.Has("endTime"), "GetOrderHistory should send no range for these requests")
+					assert.Equal(t, tc.ranged, got[0].params.Has("startTime"), "GetOrderHistory should send a start only with an end and without an order ID")
+					assert.Equal(t, tc.ranged, got[0].params.Has("endTime"), "GetOrderHistory should send an end only with a start and without an order ID")
 					assert.Equal(t, tc.fromOrderID, got[0].params.Get("orderId"), "GetOrderHistory should page from the order ID requested")
 				})
 			}
 		}
+	})
+
+	t.Run("order without a date", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1700000000000)
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v2/trade/allOrders": {`{"code":0,"data":{"orders":[{"symbol":"BTC-USDT","orderId":2,"status":"FILLED","type":"LIMIT","side":"BUY","time":0}]}}`},
+		})
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Pairs: currency.Pairs{testSwapPair}, Side: order.AnySide, Type: order.AnyType, FromOrderID: "1", StartTime: start, EndTime: start.Add(time.Hour)})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		assert.Len(t, orders, 1, "GetOrderHistory should keep an order whose date does not show that it is outside the window")
 	})
 
 	t.Run("start and a Unix epoch end", func(t *testing.T) {
@@ -5599,6 +6227,7 @@ func TestCursorOrders(t *testing.T) {
 		{name: "single remaining order", inclusive: true, limit: 3, held: ids(10, 15), from: 10, exp: ids(10, 15), cursors: []uint64{10, 12, 14}},
 		{name: "whole pages", limit: 2, held: ids(1, 5), from: 1, exp: ids(2, 5), cursors: []uint64{1, 3, 5}},
 		{name: "no orders", inclusive: true, limit: 3, held: ids(10, 17), from: 20, cursors: []uint64{20}},
+		{name: "IDs a float64 cannot tell apart", inclusive: true, limit: 3, held: ids(1970374651259388001, 1970374651259388004), from: 1970374651259388001, exp: ids(1970374651259388001, 1970374651259388004), cursors: []uint64{1970374651259388001, 1970374651259388003}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5631,6 +6260,34 @@ func TestCursorOrders(t *testing.T) {
 		require.NoError(t, err, "cursorOrders must not error")
 		assert.Equal(t, []uint64{12, 11, 10}, orders, "cursorOrders should keep a page's orders before stopping on its lack of progress")
 		assert.Equal(t, 1, requests, "cursorOrders should stop at a page that leaves the cursor where it was")
+	})
+
+	t.Run("newest first", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			pages [][]uint64
+			exp   []uint64
+			err   error
+		}{
+			{name: "short page", pages: [][]uint64{{14, 13}}, exp: []uint64{14, 13}},
+			{name: "full page", pages: [][]uint64{{15, 14, 13}}, err: errOrderHistoryTruncated},
+			{name: "short page after a full one oldest first", pages: [][]uint64{{11, 12, 13}, {15, 14}}, exp: []uint64{11, 12, 13, 15, 14}},
+			{name: "full page after one oldest first", pages: [][]uint64{{11, 12, 13}, {16, 15, 14}}, err: errOrderHistoryTruncated},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var requests int
+				orders, err := cursorOrders(10, 3, func(uint64) ([]uint64, error) {
+					require.Less(t, requests, len(tc.pages), "cursorOrders must stop paging")
+					requests++
+					return tc.pages[requests-1], nil
+				}, idOf)
+				require.ErrorIs(t, err, tc.err, "cursorOrders must report a full page of the newest orders as truncated, and no other")
+				assert.Equal(t, tc.exp, orders, "cursorOrders should collect every page's orders, or none of a truncated history")
+				assert.Equal(t, len(tc.pages), requests, "cursorOrders should fetch each page")
+			})
+		}
 	})
 
 	t.Run("error", func(t *testing.T) {
@@ -5938,12 +6595,12 @@ func TestCoinMarginedOrderHistory(t *testing.T) {
 	_, err = ex.coinMarginedOrderHistory(t.Context(), &order.MultiOrderRequest{}, pair, 0)
 	assert.ErrorIs(t, err, errAPIResponse, "coinMarginedOrderHistory should return the request's error")
 
-	t.Run("from an order ID", func(t *testing.T) {
+	t.Run("from an order ID, oldest first", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
 			"GET /openApi/cswap/v1/trade/orderHistory": {
-				wrapperPerpetualHistoryPage(8, perpetualOrderHistoryLimit, "BTC-USD"),
-				wrapperPerpetualHistoryPage(1007, 2, "BTC-USD"),
+				wrapperPerpetualHistoryPage(9, perpetualOrderHistoryLimit, "BTC-USD"),
+				wrapperPerpetualHistoryPage(1009, 2, "BTC-USD"),
 				`{"code":100500,"msg":"busy"}`,
 			},
 		})
@@ -5953,15 +6610,96 @@ func TestCoinMarginedOrderHistory(t *testing.T) {
 		for i := range orders {
 			orderIDs[i] = orders[i].OrderID
 		}
-		exp := make([]string, 0, perpetualOrderHistoryLimit+1)
-		for id := 9; id <= 1009; id++ {
+		exp := make([]string, 0, perpetualOrderHistoryLimit+2)
+		for id := 10; id <= 1011; id++ {
 			exp = append(exp, strconv.Itoa(id))
 		}
-		assert.Equal(t, exp, orderIDs, "coinMarginedOrderHistory should collect every order from the order ID once")
+		assert.Equal(t, exp, orderIDs, "coinMarginedOrderHistory should collect every order after the order ID once")
 		got := requests()
 		require.Len(t, got, 2, "coinMarginedOrderHistory must page until a page comes back short")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USD"}, "orderId": {"1008"}, "limit": {"1000"}}, got[1].params, "coinMarginedOrderHistory should continue from the highest order ID returned")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USD"}, "orderId": {"1009"}, "limit": {"1000"}}, got[1].params, "coinMarginedOrderHistory should continue from the highest order ID returned")
 		_, err = ex.coinMarginedOrderHistory(t.Context(), &order.MultiOrderRequest{}, pair, 9)
 		assert.ErrorIs(t, err, errAPIResponse, "coinMarginedOrderHistory should return a page's error")
+	})
+
+	t.Run("from an order ID, newest first", func(t *testing.T) {
+		t.Parallel()
+		// Orders 11 to 1010 fill the page, leaving out order 10
+		newest := `{"code":0,"data":{"orders":` + wrapperRecordsPage(0, perpetualOrderHistoryLimit, func(i int) string {
+			return `{"symbol":"BTC-USD","orderId":` + strconv.Itoa(1010-i) + `,"status":"FILLED","type":"LIMIT","side":"BUY"}`
+		}) + `}}`
+		two := `{"code":0,"data":{"orders":[{"symbol":"BTC-USD","orderId":11,"status":"FILLED","type":"LIMIT","side":"BUY"},{"symbol":"BTC-USD","orderId":10,"status":"FILLED","type":"LIMIT","side":"BUY"}]}}`
+		byID := url.Values{"symbol": {"BTC-USD"}, "orderId": {"9"}, "limit": {"1000"}}
+		byTime := url.Values{"symbol": {"BTC-USD"}, "startTime": {"1700000000000"}, "endTime": {"1700003600000"}, "limit": {"1000"}}
+		ranged := &order.MultiOrderRequest{StartTime: start, EndTime: start.Add(time.Hour)}
+		for _, tc := range []struct {
+			name     string
+			req      *order.MultiOrderRequest
+			replies  []string
+			requests []url.Values
+			exp      []string
+			err      error
+		}{
+			{name: "fewer than a page", req: ranged, replies: []string{two}, requests: []url.Values{byID}, exp: []string{"11", "10"}},
+			{name: "a page, with a time range", req: ranged, replies: []string{newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime}, exp: []string{"10", "11", "12"}},
+			{name: "a page, with a time range, and the credentials changed meanwhile", req: ranged, replies: []string{wrapperCredentialsChange + newest, wrapperPerpetualHistoryPage(0, 12, "BTC-USD")}, requests: []url.Values{byID, byTime}, exp: []string{"10", "11", "12"}},
+			{name: "a page, with a time range that fails", req: ranged, replies: []string{newest, `{"code":100500,"msg":"busy"}`}, requests: []url.Values{byID, byTime}, err: errAPIResponse},
+			{name: "a page, without a time range", req: &order.MultiOrderRequest{}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
+			{name: "a page, with a start time alone", req: &order.MultiOrderRequest{StartTime: start}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
+			{name: "a page, with an end time alone", req: &order.MultiOrderRequest{EndTime: start}, replies: []string{newest}, requests: []url.Values{byID}, err: errOrderHistoryTruncated},
+			{name: "failed request, with a time range", req: ranged, replies: []string{`{"code":100500,"msg":"busy"}`}, requests: []url.Values{byID}, err: errAPIResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/cswap/v1/trade/orderHistory": tc.replies})
+				orders, err := ex.coinMarginedOrderHistory(t.Context(), tc.req, pair, 9)
+				require.ErrorIs(t, err, tc.err, "coinMarginedOrderHistory must return only the errors it cannot read around")
+				var orderIDs []string
+				for i := range orders {
+					orderIDs = append(orderIDs, orders[i].OrderID)
+				}
+				assert.Equal(t, tc.exp, orderIDs, "coinMarginedOrderHistory should return every order after the order ID")
+				var params []url.Values
+				for _, r := range requests() {
+					params = append(params, r.params)
+					assert.Equal(t, testAPIKey, r.apiKey, "coinMarginedOrderHistory should read the orders of the account it started with")
+				}
+				assert.Equal(t, tc.requests, params, "coinMarginedOrderHistory should read the time range only when the orders after the ID fill a page newest first")
+			})
+		}
+	})
+
+	t.Run("time range of two requests, with the credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/cswap/v1/trade/orderHistory": {wrapperCredentialsChange + wrapperPerpetualHistoryPage(0, 1, "BTC-USD"), wrapperPerpetualHistoryPage(1, 1, "BTC-USD")},
+		})
+		middle, end := start.Add(perpetualOrderHistorySpan), start.Add(8*24*time.Hour)
+		orders, err := ex.coinMarginedOrderHistory(t.Context(), &order.MultiOrderRequest{StartTime: start, EndTime: end}, pair, 0)
+		require.NoError(t, err, "coinMarginedOrderHistory must not error")
+		orderIDs := make([]string, len(orders))
+		for i := range orders {
+			orderIDs[i] = orders[i].OrderID
+		}
+		assert.Equal(t, []string{"1", "2"}, orderIDs, "coinMarginedOrderHistory should return both windows' orders")
+		got := requests()
+		params := make([]url.Values, len(got))
+		for i := range got {
+			params[i] = got[i].params
+			assert.Equal(t, testAPIKey, got[i].apiKey, "coinMarginedOrderHistory should read the orders of the account it started with")
+		}
+		assert.Equal(t, []url.Values{
+			{"symbol": {"BTC-USD"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(middle)}, "limit": {"1000"}},
+			{"symbol": {"BTC-USD"}, "startTime": {wrapperMilliseconds(middle)}, "endTime": {wrapperMilliseconds(end)}, "limit": {"1000"}},
+		}, params, "coinMarginedOrderHistory should read a range over seven days in two windows that meet")
+	})
+
+	t.Run("no credentials", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, nil)
+		ex.SetCredentials(&accounts.Credentials{})
+		_, err := ex.coinMarginedOrderHistory(t.Context(), &order.MultiOrderRequest{}, pair, 9)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "coinMarginedOrderHistory should return the credentials error")
+		assert.Empty(t, requests(), "coinMarginedOrderHistory should send nothing without credentials")
 	})
 }
