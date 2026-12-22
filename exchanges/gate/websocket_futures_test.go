@@ -74,6 +74,33 @@ func TestProcessFuturesTickers(t *testing.T) {
 	}
 }
 
+func TestIsManagedFuturesAccountSubscription(t *testing.T) {
+	t.Parallel()
+	orders := map[string]any{"user": "", contractPayloadOverrideParam: "!all"}
+	balances := map[string]any{"user": "", omitContractParam: true}
+	for _, tc := range []struct {
+		name, channel string
+		params        map[string]any
+		want          bool
+	}{
+		{"all contracts", futuresOrdersChannel, orders, true},
+		{"balances omit the contract", futuresBalancesChannel, balances, true},
+		{"orders require the selector", futuresOrdersChannel, balances, false},
+		{"balances reject a contract", futuresBalancesChannel, orders, false},
+		{"market data needs a pair", futuresTickersChannel, orders, false},
+		{"signed market channel", futuresPositionsChannel, orders, false},
+		{"specific contract", futuresOrdersChannel, map[string]any{"user": "", contractPayloadOverrideParam: "BTC_USDT"}, false},
+		{"missing user", futuresOrdersChannel, map[string]any{contractPayloadOverrideParam: "!all", "level": "20"}, false},
+		{"extra payload field", futuresOrdersChannel, map[string]any{"user": "", contractPayloadOverrideParam: "!all", "level": "20"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sub := &subscription.Subscription{Channel: tc.channel, Asset: asset.CoinMarginedFutures, Authenticated: true, Params: tc.params}
+			assert.Equal(t, tc.want, isManagedFuturesAccountSubscription(sub), "only the account setup's subscription shape should be accepted")
+		})
+	}
+}
+
 func TestGenerateFuturesPayload(t *testing.T) {
 	t.Parallel()
 
@@ -143,14 +170,35 @@ func TestGenerateFuturesPayload(t *testing.T) {
 		require.ErrorIs(t, err, errNoChannelsSupplied)
 	})
 
-	t.Run("not single pair", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := e.generateFuturesPayload(t.Context(), subscribeEvent, subscription.List{
-			&subscription.Subscription{Channel: futuresTickersChannel, Pairs: nil},
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+	}{
+		{"nil subscription", nil},
+		{"not single pair", &subscription.Subscription{Channel: futuresTickersChannel}},
+		{"multiple contracts", &subscription.Subscription{
+			Channel: futuresOrdersChannel, Asset: asset.USDTMarginedFutures, Authenticated: true, Pairs: currency.Pairs{BTCUSDT, currency.NewBTCUSD()},
+			Params: map[string]any{"user": "", contractPayloadOverrideParam: "!all"},
+		}},
+		{"account with explicit user and no pair", &subscription.Subscription{
+			Channel: futuresOrdersChannel, Asset: asset.USDTMarginedFutures, Authenticated: true,
+			Params: map[string]any{"user": "123", contractPayloadOverrideParam: "!all"},
+		}},
+		{"unauthenticated account with no pair", &subscription.Subscription{
+			Channel: futuresOrdersChannel, Asset: asset.USDTMarginedFutures,
+			Params: map[string]any{"user": "", contractPayloadOverrideParam: "!all"},
+		}},
+		{"delivery account with no pair", &subscription.Subscription{
+			Channel: futuresOrdersChannel, Asset: asset.DeliveryFutures, Authenticated: true,
+			Params: map[string]any{"user": "", contractPayloadOverrideParam: "!all"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.generateFuturesPayload(t.Context(), subscribeEvent, subscription.List{tc.sub})
+			assert.ErrorIs(t, err, subscription.ErrNotSinglePair, "ordinary subscriptions should require a single contract")
 		})
-		require.ErrorIs(t, err, subscription.ErrNotSinglePair)
-	})
+	}
 
 	t.Run("frequency invalid interval", func(t *testing.T) {
 		t.Parallel()
@@ -951,6 +999,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	accountSubscriptions := make(map[string]*subscription.Subscription)
 	for _, sub := range subs {
 		if _, ok := authenticatedChannels[sub.Channel]; ok {
+			assert.Lenf(t, sub.Pairs, 1, "the public generator should retain a representative pair for %s", sub.Channel)
 			authenticatedChannels[sub.Channel] = true
 			accountSubscriptions[sub.Channel] = sub
 		}

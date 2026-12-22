@@ -13,11 +13,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -27,27 +29,29 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, refusedLogin, unavailableLabel string
-		withdraw, refuseSignature            bool
-		usdtStartsReady                      bool
+		refuseSignatureOn                    string
+		withdraw, usdtStartsReady            bool
 	}{
 		{name: "refused spot login", refusedLogin: "spot.login"},
 		{name: "refused futures login", refusedLogin: "futures.login"},
 		{name: "account lookup outage alone"},
 		{name: "unfunded BTC settlement", unavailableLabel: "USER_NOT_FOUND", usdtStartsReady: true},
 		{name: "key lacks futures account access", unavailableLabel: "FORBIDDEN"},
-		{name: "warm account with a refused channel signature", refusedLogin: "futures.login", refuseSignature: true},
+		{name: "warm account with a refused channel signature", refusedLogin: "futures.login", refuseSignatureOn: "both"},
+		{name: "only the USDT channel signature is refused", refuseSignatureOn: "/usdt"},
+		{name: "only the BTC channel signature is refused", refuseSignatureOn: "/btc"},
 		{name: "disable and re-enable private feeds", withdraw: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			venue := &futuresRecoveryVenue{
-				refusedLogin: tc.refusedLogin, refuseSignature: tc.refuseSignature, unavailableLabel: tc.unavailableLabel,
+				refusedLogin: tc.refusedLogin, refuseSignatureOn: tc.refuseSignatureOn, unavailableLabel: tc.unavailableLabel,
 				seen: map[string]map[string]int{"20011": {}, "20012": {}},
 			}
-			if tc.usdtStartsReady || tc.refuseSignature {
+			if tc.usdtStartsReady || tc.refuseSignatureOn != "" {
 				venue.usdtReady.Store(true)
 			}
-			if tc.refuseSignature {
+			if tc.refuseSignatureOn != "" {
 				venue.btcReady.Store(true)
 			}
 			ex := venue.setupExchange(t)
@@ -98,13 +102,41 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 				ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "re-enabling must schedule missing account IDs without failing the refresh")
 			}
-			if tc.refuseSignature {
+			if tc.refuseSignatureOn != "" {
+				require.ErrorIs(t, err, request.ErrAuthRequestFailed, "Connect must identify the refused signature")
 				require.ErrorContains(t, err, "authentication fail", "Connect must preserve the refused subscription error")
-				venue.mu.Lock()
-				for _, channels := range venue.seen {
-					assert.Len(t, channels, 6, "the other six signed subscriptions should already be active")
+				require.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the refused signature must prevent authenticated use")
+
+				accountSockets := make(map[asset.Item]websocket.Connection)
+				paths := map[asset.Item]string{asset.USDTMarginedFutures: "/usdt", asset.CoinMarginedFutures: "/btc"}
+				for a := range paths {
+					conn, err := ex.Websocket.GetConnection(futuresAccountFilter(a))
+					require.NoErrorf(t, err, "%s account channels must have a socket", a)
+					accountSockets[a] = conn
 				}
-				venue.mu.Unlock()
+				pairs, err := ex.GetEnabledPairs(asset.USDTMarginedFutures)
+				require.NoError(t, err, "enabled pairs must be available")
+				require.NotEmpty(t, pairs, "the account must have an enabled pair")
+				available, err := ex.GetAvailablePairs(asset.USDTMarginedFutures)
+				require.NoError(t, err, "listed pairs must be available")
+				other := available.Remove(pairs[0])
+				require.NotEmpty(t, other, "another contract must be available")
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{other[0]}, true), "the first contract must change")
+				require.ErrorContains(t, ex.Websocket.FlushChannels(t.Context()), "failed to authenticate", "the refused signature must remain pending")
+				for a, original := range accountSockets {
+					current, err := ex.Websocket.GetConnection(futuresAccountFilter(a))
+					require.NoErrorf(t, err, "a pair change must keep the %s account socket open", a)
+					assert.Samef(t, original, current, "the %s account socket should be unchanged", a)
+					want := len(expected)
+					if tc.refuseSignatureOn == "both" || tc.refuseSignatureOn == paths[a] {
+						want--
+					}
+					assert.Equalf(t, want, current.Subscriptions().Len(), "all accepted %s channels should remain active", a)
+					for _, sub := range current.Subscriptions().List() {
+						assert.Emptyf(t, sub.Pairs, "%s should not report a stale contract", sub.Channel)
+					}
+				}
+				assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the outstanding signature should still block authenticated use")
 			} else {
 				venue.usdtReady.Store(true)
 				require.Eventually(t, func() bool {
@@ -203,7 +235,7 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 // futuresRecoveryVenue controls the account and login outages independently and records each signed channel on the wire.
 type futuresRecoveryVenue struct {
 	refusedLogin, unavailableLabel  string
-	refuseSignature                 bool
+	refuseSignatureOn               string
 	usdtReady, btcReady, loginReady atomic.Bool
 	lookups                         atomic.Int64
 	mu                              sync.Mutex
@@ -305,6 +337,10 @@ func (v *futuresRecoveryVenue) handleWebsocket(tb testing.TB, path string, msg [
 	if req.Event != subscribeEvent && req.Event != unsubscribeEvent {
 		return nil
 	}
+	var payload []string
+	if err := json.Unmarshal(req.RawPayload, &payload); err != nil {
+		return err
+	}
 	switch req.Channel {
 	case futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel, futuresAutoDeleveragesChannel,
 		futuresAutoPositionCloseChannel, futuresBalancesChannel, futuresReduceRiskLimitsChannel, futuresPositionsChannel, futuresAutoOrdersChannel:
@@ -312,13 +348,16 @@ func (v *futuresRecoveryVenue) handleWebsocket(tb testing.TB, path string, msg [
 			assert.Equal(tb, "mock-api-key", req.Auth.Key, "the signature should identify the configured credential")
 			assert.NotEmpty(tb, req.Auth.Sign, "the private message should be signed")
 		}
+		if req.Channel != futuresPositionsChannel && req.Channel != futuresAutoOrdersChannel {
+			want := []string{map[string]string{"/usdt": "20011", "/btc": "20012"}[path]}
+			if req.Channel != futuresBalancesChannel {
+				want = append(want, "!all")
+			}
+			assert.Equalf(tb, want, payload, "%s %s should cover the entire settlement", req.Event, req.Channel)
+		}
 	}
-	if v.refuseSignature && req.Event == subscribeEvent && req.Channel == futuresUserTradesChannel && !v.loginReady.Load() {
+	if (v.refuseSignatureOn == "both" || v.refuseSignatureOn == path) && req.Event == subscribeEvent && req.Channel == futuresUserTradesChannel && !v.loginReady.Load() {
 		return conn.WriteJSON(map[string]any{"id": req.ID, "channel": req.Channel, "event": req.Event, "error": map[string]any{"code": 4, "message": "authentication fail"}})
-	}
-	var payload []string
-	if err := json.Unmarshal(req.RawPayload, &payload); err != nil {
-		return err
 	}
 	if req.Event == subscribeEvent && len(payload) != 0 {
 		v.mu.Lock()

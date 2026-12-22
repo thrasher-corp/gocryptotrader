@@ -79,14 +79,14 @@ func TestFetchFuturesUserID(t *testing.T) {
 
 func TestGenerateFuturesSubscriptions(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
-	ex.SetCredentials(&accounts.Credentials{Key: "first", Secret: "secret"})
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
 		t.Run(a.String(), func(t *testing.T) {
 			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+			ex.API.AuthenticatedWebsocketSupport = true
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+			ex.SetCredentials(&accounts.Credentials{Key: "first", Secret: "secret"})
 			market, err := ex.generateFuturesSubscriptions(t.Context(), a, marketFuturesSubscriptions)
 			require.NoError(t, err, "market subscriptions must generate")
 			account, err := ex.generateFuturesSubscriptions(t.Context(), a, accountFuturesSubscriptions)
@@ -98,7 +98,26 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 			for _, sub := range account {
 				assert.True(t, sub.Authenticated, "account subscriptions should require credentials")
 				assert.Empty(t, sub.Params["user"], "the signing key should determine the account ID at send time")
+				assert.Empty(t, sub.Pairs, "an account-wide feed should not be attributed to a contract")
 			}
+			t.Run("a change of first pair keeps every account channel", func(t *testing.T) {
+				t.Parallel()
+				held, err := subscription.NewStoreFromList(account)
+				require.NoError(t, err, "account channels must have distinct keys")
+				available, err := ex.GetAvailablePairs(a)
+				require.NoError(t, err, "GetAvailablePairs must not error")
+				enabled, err := ex.GetEnabledPairs(a)
+				require.NoError(t, err, "enabled pairs must be available")
+				require.NotEmpty(t, enabled, "at least one contract must be enabled")
+				next := currency.NewPair(currency.NewCode("NEXT"), enabled[0].Quote)
+				require.NoError(t, ex.CurrencyPairs.StorePairs(a, available.Add(next), false), "StorePairs must list the new contract")
+				require.NoError(t, ex.CurrencyPairs.StorePairs(a, currency.Pairs{next}, true), "StorePairs must enable only the new contract")
+				account, err := ex.generateFuturesSubscriptions(t.Context(), a, accountFuturesSubscriptions)
+				require.NoError(t, err, "account subscriptions must generate for the new pair")
+				require.Len(t, account, 7, "the new pair must keep the seven account channels")
+				assert.Empty(t, held.Missing(account), "a refresh should find every account channel already held")
+				assert.Len(t, held.Contained(account), 7, "a pending refresh should keep every account channel")
+			})
 		})
 	}
 }

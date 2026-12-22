@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,11 @@ var defaultCoinMarginedFuturesSubscriptions = []string{
 	futuresTradesChannel,
 	futuresOrderbookUpdateChannel,
 	futuresCandlesticksChannel,
+}
+
+var futuresAccountChannels = []string{
+	futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel,
+	futuresAutoDeleveragesChannel, futuresAutoPositionCloseChannel, futuresBalancesChannel, futuresReduceRiskLimitsChannel,
 }
 
 var errNoChannelsSupplied = errors.New("no channels supplied")
@@ -149,23 +155,25 @@ func (e *Exchange) generateFuturesSubscriptions(ctx context.Context, a asset.Ite
 		userID = e.getFuturesUserID(creds.Key, settle)
 	}
 	if group == accountFuturesSubscriptions || userID != "" {
-		for _, channel := range []string{
-			futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel,
-			futuresAutoDeleveragesChannel, futuresAutoPositionCloseChannel, futuresBalancesChannel, futuresReduceRiskLimitsChannel,
-		} {
+		for _, channel := range futuresAccountChannels {
 			params := map[string]any{"user": userID}
 			if channel == futuresBalancesChannel {
 				params[omitContractParam] = true
 			} else {
 				params[contractPayloadOverrideParam] = allFuturesContracts
 			}
-			subs = append(subs, &subscription.Subscription{
+			sub := &subscription.Subscription{
 				Channel:       channel,
-				Pairs:         pairs[:1],
 				Asset:         a,
 				Params:        params,
 				Authenticated: group == accountFuturesSubscriptions,
-			})
+			}
+			// Keep the public generator's single-pair contract. Managed account feeds belong to
+			// the whole settlement, so changing the first pair must not change their identity.
+			if group == allFuturesSubscriptions {
+				sub.Pairs = pairs[:1]
+			}
+			subs = append(subs, sub)
 		}
 	}
 	if group != accountFuturesSubscriptions {
@@ -306,6 +314,24 @@ func (e *Exchange) WebsocketHandleFuturesData(ctx context.Context, conn websocke
 	}
 }
 
+// Only the managed account setup omits the pair. It resolves the user ID from the signing
+// credential and covers the whole settlement, so no contract contributes to its identity.
+func isManagedFuturesAccountSubscription(sub *subscription.Subscription) bool {
+	if sub == nil || !sub.Authenticated || len(sub.Pairs) != 0 || !slices.Contains(futuresAccountChannels, sub.Channel) {
+		return false
+	}
+	if sub.Asset != asset.USDTMarginedFutures && sub.Asset != asset.CoinMarginedFutures {
+		return false
+	}
+	if len(sub.Params) != 2 || sub.Params["user"] != "" {
+		return false
+	}
+	if sub.Channel == futuresBalancesChannel {
+		return sub.Params[omitContractParam] == true
+	}
+	return sub.Params[contractPayloadOverrideParam] == allFuturesContracts
+}
+
 func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, channelsToSubscribe subscription.List) ([]*WebsocketChannelRequest, error) {
 	if len(channelsToSubscribe) == 0 {
 		return nil, errNoChannelsSupplied
@@ -324,16 +350,18 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 
 	outbound := make([]*WebsocketChannelRequest, len(channelsToSubscribe))
 	for i, sub := range channelsToSubscribe {
-		if len(sub.Pairs) != 1 {
+		if sub == nil || len(sub.Pairs) != 1 && !isManagedFuturesAccountSubscription(sub) {
 			return nil, subscription.ErrNotSinglePair
 		}
 		var auth *WebsocketAuthInput
 		timestamp := time.Now()
-		params := []string{sub.Pairs[0].String()}
-		if omitContract, _ := sub.Params[omitContractParam].(bool); omitContract {
-			params = nil
-		} else if contractOverride, ok := sub.Params[contractPayloadOverrideParam].(string); ok {
-			params[0] = contractOverride
+		var params []string
+		if omitContract, _ := sub.Params[omitContractParam].(bool); !omitContract {
+			contract, ok := sub.Params[contractPayloadOverrideParam].(string)
+			if !ok {
+				contract = sub.Pairs[0].String()
+			}
+			params = []string{contract}
 		}
 		if sub.Authenticated && creds == nil {
 			return nil, cmp.Or(credentialErr, exchange.ErrAuthenticationSupportNotEnabled)
