@@ -172,26 +172,36 @@ func testCommands(t *testing.T, tests []commandTest) {
 					continue
 				}
 				omitted := slices.Delete(slices.Clone(flags), i, i+1)
-				switchedOff := [][]string{omitted, append(omitted, f+"=false")}
+				switchedOff := []struct {
+					name  string
+					flags []string
+				}{
+					{name: "omitted", flags: omitted},
+					{name: "false", flags: append(omitted, f+"=false")},
+				}
 				if reason, ok := tc.needs[f]; ok {
 					t.Run("needs "+f, func(t *testing.T) {
 						for _, off := range switchedOff {
-							server.answer(nil, errRejected)
-							_, err := runCommand(t, server.address, server.certFile, command, off)
-							assert.ErrorContainsf(t, err, reason, "command should say what is missing from %q", off)
-							assert.Emptyf(t, server.take(), "command should not send a request for %q", off)
+							t.Run(off.name, func(t *testing.T) {
+								server.answer(nil, errRejected)
+								_, err := runCommand(t, server.address, server.certFile, command, off.flags)
+								assert.ErrorContains(t, err, reason, "command should say what is missing")
+								assert.Empty(t, server.take(), "command should not send a request")
+							})
 						}
 					})
 					continue
 				}
 				t.Run("depends on "+f, func(t *testing.T) {
 					for _, off := range switchedOff {
-						server.answer(nil, errRejected)
-						_, err := runCommand(t, server.address, server.certFile, command, off)
-						assert.ErrorIs(t, err, errRejected, "command should return the server's error")
-						requests := server.take()
-						require.Len(t, requests, 1, "command must send one request")
-						assert.Falsef(t, expected(requests[0].message), "command should not send the same request for %q", off)
+						t.Run(off.name, func(t *testing.T) {
+							server.answer(nil, errRejected)
+							_, err := runCommand(t, server.address, server.certFile, command, off.flags)
+							assert.ErrorIs(t, err, errRejected, "command should return the server's error")
+							requests := server.take()
+							require.Len(t, requests, 1, "command must send one request")
+							assert.False(t, expected(requests[0].message), "command should not send the same request")
+						})
 					}
 				})
 			}
@@ -459,6 +469,8 @@ func leafCommands(prefix string, commands []*cli.Command) map[string]*cli.Comman
 }
 
 func TestNewApp(t *testing.T) {
+	t.Parallel()
+
 	tested := make(map[string]bool)
 	for _, tests := range [][]commandTest{
 		systemCommandTests, exchangeCommandTests, marketDataCommandTests, accountCommandTests, orderCommandTests, eventCommandTests, transferCommandTests,
@@ -611,6 +623,7 @@ func TestRequiredCommandFlags(t *testing.T) {
 		{name: "nominal percentage optional", command: nominal, flagName: "percent"},
 		{name: "whale bomb price optional", command: whaleBombCommand, flagName: "price"},
 		{name: "margin rates currency", command: getMarginRatesHistoryCommand, flagName: "currency", required: true},
+		{name: "candle gap interval optional", command: findMissingSavedCandleIntervalsCommand, flagName: "interval"},
 		{name: "job id alternative", command: dataHistoryCommands.Command("getajob"), flagName: "id"},
 		{name: "job nickname alternative", command: dataHistoryCommands.Command("getajob"), flagName: "nickname"},
 		{name: "logger level", command: setLoggerDetailsCommand, flagName: "level", required: true},

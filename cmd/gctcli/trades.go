@@ -89,12 +89,12 @@ var tradeCommand = &cli.Command{
 				requiredAssetAliasFlag,
 				&cli.StringFlag{
 					Name:  startFlagName,
-					Usage: startRoundedUsage,
+					Usage: startUsage + ", rounded down to the nearest UTC hour",
 					Value: time.Now().Add(-time.Hour * 24).Truncate(time.Hour).Format(time.DateTime),
 				},
 				&cli.StringFlag{
 					Name:  endFlagName,
-					Usage: endRoundedUsage,
+					Usage: endUsage + ", rounded down to the nearest UTC hour",
 					Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
 				},
 			},

@@ -162,7 +162,7 @@ var (
 	}
 	intolerancePercentageFlag = &cli.Float64Flag{
 		Name:  "intolerance_percentage",
-		Usage: "the number of decimal places used to compare against API data for accuracy",
+		Usage: "the percentage by which saved candle data can differ from the API data before it is reported as an issue",
 	}
 	requestSize500Flag = &cli.Uint64Flag{
 		Name:  requestSizeLimitFlagName,
@@ -242,7 +242,11 @@ var (
 		overwriteDataFlag,
 	}
 	tradeHandlingJobSubCommands = []cli.Flag{
-		jobIntervalFlag,
+		&cli.Uint64Flag{
+			Name:     intervalFlagName,
+			Usage:    "the interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min)",
+			Required: true,
+		},
 		requestSize10Flag,
 		overwriteDataFlag,
 	}

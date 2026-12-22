@@ -491,6 +491,7 @@ func TestTransferCommands(t *testing.T) {
 }
 
 func TestWithdrawalRequestByExchangeID(t *testing.T) {
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	for _, tc := range []struct {
 		limit   string
 		wantErr error
@@ -520,6 +521,7 @@ func TestWithdrawalRequestByDate(t *testing.T) {
 	t.Run("request", func(t *testing.T) {
 		testCommands(t, withdrawalRequestByDateTests)
 	})
+	// app.Run writes urfave/cli's package-level help flag, so these cases run in order
 	for _, tc := range []struct {
 		limit   string
 		wantErr error

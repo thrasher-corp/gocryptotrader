@@ -105,7 +105,7 @@ func TestCommandFlagValues(t *testing.T) {
 			name: "save trades", command: dataHistoryJobCommands.Command("savetrades"),
 			args:     []string{"--request_size_limit=20"},
 			defaults: map[string]any{"request_size_limit": uint64(10)},
-			values:   map[string]any{"request_size_limit": uint64(20)},
+			values:   map[string]any{"request_size_limit": uint64(20), "interval": uint64(60)},
 		},
 		{
 			name: "convert candles", command: dataHistoryJobCommands.Command("convertcandles"),
@@ -221,10 +221,38 @@ func TestCommandFlagValues(t *testing.T) {
 	}
 }
 
+// flagHelp returns the help text of each flag which command shows, its default included, by the flag's name
+func flagHelp(command *cli.Command) map[string]string {
+	help := make(map[string]string)
+	for _, f := range command.VisibleFlags() {
+		help[f.Names()[0]] = f.String()
+	}
+	return help
+}
+
 func TestCommandFlagUsage(t *testing.T) {
+	t.Parallel()
+
 	commands := leafCommands("", testApp().Commands)
 
+	t.Run("each flag has its own text", func(t *testing.T) {
+		t.Parallel()
+		for path, command := range commands {
+			described := make(map[string]string)
+			for _, f := range command.VisibleFlags() {
+				name := f.Names()[0]
+				flag, ok := f.(cli.DocGenerationFlag)
+				require.Truef(t, ok, "%s --%s must have help text", path, name)
+				usage := strings.TrimSpace(flag.GetUsage())
+				assert.NotEmptyf(t, usage, "%s should describe --%s", path, name)
+				assert.Emptyf(t, described[usage], "%s should not describe --%s as it does another flag", path, name)
+				described[usage] = name
+			}
+		}
+	})
+
 	t.Run("dates", func(t *testing.T) {
+		t.Parallel()
 		var dates int
 		for path, command := range commands {
 			for _, f := range command.Flags {
@@ -233,19 +261,41 @@ func TestCommandFlagUsage(t *testing.T) {
 					continue
 				}
 				dates++
-				assert.Containsf(t, f.String(), "in local time", "%s should say which zone --%s is in", path, name)
+				flag, ok := f.(cli.DocGenerationFlag)
+				require.Truef(t, ok, "%s --%s must have help text", path, name)
+				want := "the " + strings.TrimSuffix(name, "_date") + " date in local time"
+				switch {
+				case path == "trade findmissingsavedtradeintervals":
+					want += ", rounded down to the nearest UTC hour"
+				case path == "trade gethistoric" && name == endFlagName:
+					want += ". WARNING: large date ranges may take considerable time"
+				case strings.HasSuffix(name, "_date"):
+					want += ", formatted as: " + time.DateTime
+				}
+				assert.Equalf(t, want, flag.GetUsage(), "%s should say which date --%s is, its zone and whether it is rounded", path, name)
 			}
 		}
 		assert.NotZero(t, dates, "commands should have date flags")
 	})
 
+	for name, want := range map[string]string{
+		"datahistory addjob savetrades":   "--interval value\tthe interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min) (default: 0)",
+		"findmissingsavedcandleintervals": "--interval value, -i value\tthe interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d) (default: 86400)",
+	} {
+		t.Run(name+" interval", func(t *testing.T) {
+			t.Parallel()
+			command := commands[name]
+			require.NotNil(t, command, "leafCommands must return the command")
+			assert.Equal(t, want, flagHelp(command)[intervalFlagName], "help should say which intervals the server accepts")
+		})
+	}
+
 	t.Run("conversion interval", func(t *testing.T) {
+		t.Parallel()
 		command := commands["datahistory addjob convertcandles"]
 		require.NotNil(t, command, "leafCommands must return the convertcandles command")
-		help := make(map[string]string)
-		for _, f := range command.Flags {
-			help[f.Names()[0]] = f.String()
-		}
+		help := flagHelp(command)
+		require.Contains(t, help, intervalFlagName, "help must show the interval to convert from")
 		assert.Contains(t, help["conversion_interval"], "Must be a longer whole multiple of --interval, and neither can be a calendar interval", "help should say which intervals the server accepts")
 		for days := range 366 {
 			if interval := kline.Interval(days) * kline.OneDay; interval.IsCalendar() {

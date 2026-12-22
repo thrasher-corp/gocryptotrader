@@ -70,8 +70,6 @@ const (
 	orderPriceUsage                = "the price for the order"
 	startUsage                     = "the start date in local time"
 	endUsage                       = "the end date in local time"
-	startRoundedUsage              = startUsage + ", rounded down to the nearest hour"
-	endRoundedUsage                = endUsage + ", rounded down to the nearest hour"
 	addressUsage                   = "the portfolio address"
 	coinTypeUsage                  = "the coin type e.g ('BTC')"
 	portfolioDescriptionUsage      = "description of the address"

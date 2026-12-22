@@ -121,7 +121,7 @@ var futuresCommands = &cli.Command{
 				&cli.StringFlag{
 					Name:    startFlagName,
 					Aliases: []string{"sd"},
-					Usage:   startRoundedUsage,
+					Usage:   startUsage,
 					Value:   time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
 				},
 				&cli.StringFlag{
@@ -302,7 +302,7 @@ var futuresCommands = &cli.Command{
 				&cli.StringFlag{
 					Name:    startFlagName,
 					Aliases: []string{"sd"},
-					Usage:   startRoundedUsage,
+					Usage:   startUsage,
 					Value:   time.Now().AddDate(0, 0, -7).Truncate(time.Hour).Format(time.DateTime),
 				},
 				&cli.StringFlag{

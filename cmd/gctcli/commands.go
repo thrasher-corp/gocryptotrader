@@ -2283,17 +2283,17 @@ var findMissingSavedCandleIntervalsCommand = &cli.Command{
 		&cli.Int64Flag{
 			Name:    intervalFlagName,
 			Aliases: []string{"i"},
-			Usage:   klineMessage,
+			Usage:   "the interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d)",
 			Value:   86400,
 		},
 		&cli.StringFlag{
 			Name:  startFlagName,
-			Usage: startRoundedUsage,
+			Usage: startUsage,
 			Value: time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
 		},
 		&cli.StringFlag{
 			Name:  endFlagName,
-			Usage: endRoundedUsage,
+			Usage: endUsage,
 			Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
 		},
 	},
