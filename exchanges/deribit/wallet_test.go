@@ -156,12 +156,33 @@ func TestAddToAddressBook(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "AddToAddressBook must reject a nil request")
 	_, err = e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDeposit, Address: mockLegacyAddress, Label: "label"})
 	require.ErrorIs(t, err, errInvalidAddressBookType, "AddToAddressBook must reject an address book type it cannot add")
-	_, err = e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, Address: mockLegacyAddress, Label: "label"})
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "AddToAddressBook must reject an address without a currency")
-	_, err = e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Label: "label"})
-	require.ErrorIs(t, err, errAddressOrCounterpartyRequired, "AddToAddressBook must reject a request without an address or counterparty")
-	_, err = e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, CounterpartyID: mockCounterpartyID})
-	require.ErrorIs(t, err, errLabelRequired, "AddToAddressBook must reject an empty label")
+	for _, tc := range []struct {
+		name  string
+		unset func(*AddToAddressBookRequest)
+		err   error
+	}{
+		{"an address without a currency", func(arg *AddToAddressBookRequest) { arg.Currency = currency.EMPTYCODE }, currency.ErrCurrencyCodeEmpty},
+		{"no address or counterparty", func(arg *AddToAddressBookRequest) { arg.Address = "" }, errAddressOrCounterpartyRequired},
+		{"no label", func(arg *AddToAddressBookRequest) { arg.Label = "" }, errLabelRequired},
+	} {
+		t.Run(tc.name+" with an address's other text fields", func(t *testing.T) {
+			t.Parallel()
+			arg := &AddToAddressBookRequest{
+				Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234", Label: "label",
+				BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp", BeneficiaryVASPWebsite: "https://vasp.example", BeneficiaryFirstName: "Alice",
+				BeneficiaryLastName: "Smith", BeneficiaryCompanyName: "company", BeneficiaryAddress: "street", Name: "Alice Smith", Country: "NL",
+				FinancialInstitution: "institution", Account: "account", AccountLocation: "DE", EntityType: BeneficiaryEntityTypeIndividual, WalletType: BeneficiaryWalletTypeExchange,
+			}
+			tc.unset(arg)
+			_, err := e.AddToAddressBook(t.Context(), arg)
+			assert.ErrorIsf(t, err, tc.err, "AddToAddressBook should reject %s", tc.name)
+		})
+	}
+	t.Run("a counterparty without a label", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, CounterpartyID: mockCounterpartyID, Name: "Alice Smith"})
+		assert.ErrorIs(t, err, errLabelRequired, "AddToAddressBook should reject a counterparty without a label")
+	})
 	_, err = e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, CounterpartyID: mockCounterpartyID, Label: "label", EntityType: "company"})
 	require.ErrorIs(t, err, errInvalidBeneficiaryEntityType, "AddToAddressBook must reject an undocumented beneficiary entity type")
 
@@ -192,6 +213,30 @@ func TestAddToAddressBook(t *testing.T) {
 		result, err = e.AddToAddressBook(t.Context(), testCounterpartyAddToAddressBookRequest())
 		require.NoError(t, err, "AddToAddressBook must not error for a counterparty")
 		assert.Equal(t, testCounterpartyAddressBookEntry(), result, "AddToAddressBook should decode a counterparty entry")
+	})
+
+	testSentRequests(t, (*Exchange).AddToAddressBook, WebsocketAPI.AddToAddressBook, "{}", []sentRequest[AddToAddressBookRequest]{
+		{
+			"every parameter of a Coinbase wallet type account's address",
+			&AddToAddressBookRequest{
+				Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234", Label: "label",
+				Name: "Alice Smith", Country: "NL", FinancialInstitution: "institution", Account: "account", AccountLocation: "DE",
+				EntityType: BeneficiaryEntityTypeIndividual, WalletType: BeneficiaryWalletTypeExchange, IsSelf: new(false),
+			},
+			`private/add_to_address_book {"currency":"XRP","type":"withdrawal","address":"address","network":"networks/xrp-mainnet","tag":"1234","label":"label","name":"Alice Smith","country":"NL","financial_institution":"institution","account":"account","account_location":"DE","entity_type":"individual","wallet_type":"exchange","is_self":false}`,
+		},
+		{
+			"every parameter of a legacy wallet type account's address",
+			&AddToAddressBookRequest{
+				Currency: currency.USDC, Type: AddressBookTypeWithdrawal, Address: "address", Label: "label", BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp",
+				BeneficiaryVASPWebsite: "https://vasp.example", BeneficiaryFirstName: "Alice", BeneficiaryLastName: "Smith", BeneficiaryCompanyName: "company",
+				BeneficiaryAddress: "street", Agreed: new(true), Personal: new(false), ExtraCurrencies: []currency.Code{currency.USDT, currency.EURR},
+			},
+			`private/add_to_address_book {"currency":"USDC","type":"withdrawal","address":"address","label":"label","beneficiary_vasp_name":"vasp","beneficiary_vasp_did":"did:web:vasp","beneficiary_vasp_website":"https://vasp.example","beneficiary_first_name":"Alice","beneficiary_last_name":"Smith","beneficiary_company_name":"company","beneficiary_address":"street","agreed":true,"personal":false,"extra_currencies":["USDT","EURR"]}`,
+		},
+		{"a counterparty", &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, CounterpartyID: mockCounterpartyID, Label: "label"}, `private/add_to_address_book {"type":"withdrawal","counterparty_id":"` + mockCounterpartyID + `","label":"label"}`},
+		{"a transfer address", &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeTransfer, Address: "address", Label: "label"}, `private/add_to_address_book {"currency":"BTC","type":"transfer","address":"address","label":"label"}`},
+		{"a deposit source", &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: "address", Label: "label"}, `private/add_to_address_book {"currency":"BTC","type":"deposit_source","address":"address","label":"label"}`},
 	})
 
 	// The fixture recorder blanks name fields, so the documented entry is served whole to show its name decodes
@@ -428,6 +473,10 @@ func TestCreateDepositAddress(t *testing.T) {
 		assert.Equal(t, testCoinbaseDepositAddress(), result, "CreateDepositAddress should decode a Coinbase wallet type deposit address")
 	})
 
+	testSentRequests(t, (*Exchange).CreateDepositAddress, WebsocketAPI.CreateDepositAddress, "{}", []sentRequest[CreateDepositAddressRequest]{
+		{"every parameter", &CreateDepositAddressRequest{Currency: currency.BTC, Network: "networks/bitcoin-mainnet", Label: "label"}, `private/create_deposit_address {"currency":"BTC","network":"networks/bitcoin-mainnet","label":"label"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CreateDepositAddress(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CreateDepositAddress should report that no address was created")
 	_, err = newUnavailableServerExchange(t).CreateDepositAddress(t.Context(), arg)
@@ -458,6 +507,10 @@ func TestDeleteAddressBeneficiary(t *testing.T) {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.DeleteAddressBeneficiary(t.Context(), arg), "DeleteAddressBeneficiary must not error")
+	})
+
+	testSentRequests(t, withoutResult((*Exchange).DeleteAddressBeneficiary), withoutResult(WebsocketAPI.DeleteAddressBeneficiary), `"ok"`, []sentRequest[AddressBeneficiaryRequest]{
+		{"every parameter", &AddressBeneficiaryRequest{Currency: currency.XRP, Address: "address", Tag: "1234"}, `private/delete_address_beneficiary {"currency":"XRP","address":"address","tag":"1234"}`},
 	})
 
 	err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":"failed"}`).DeleteAddressBeneficiary(t.Context(), arg)
@@ -502,6 +555,11 @@ func testAddressBeneficiaryRequest(t *testing.T) *AddressBeneficiaryRequest {
 
 func TestGetAddressBeneficiary(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AddressBeneficiaryResponse{
+		`"personal":true`: {Personal: true},
+		`"tag":"30"`:      {Tag: "30"},
+		`"unhosted":true`: {Unhosted: true},
+	})
 	_, err := e.GetAddressBeneficiary(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAddressBeneficiary must reject a nil request")
 	_, err = e.GetAddressBeneficiary(t.Context(), &AddressBeneficiaryRequest{Currency: currency.BTC})
@@ -534,6 +592,10 @@ func TestGetAddressBeneficiary(t *testing.T) {
 	})
 
 	arg := &AddressBeneficiaryRequest{Currency: currency.BTC, Address: mockLegacyAddress}
+	testSentRequests(t, (*Exchange).GetAddressBeneficiary, WebsocketAPI.GetAddressBeneficiary, "{}", []sentRequest[AddressBeneficiaryRequest]{
+		{"every parameter", &AddressBeneficiaryRequest{Currency: currency.XRP, Address: "address", Tag: "1234"}, `private/get_address_beneficiary {"currency":"XRP","address":"address","tag":"1234"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetAddressBeneficiary(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetAddressBeneficiary should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetAddressBeneficiary(t.Context(), arg)
@@ -549,7 +611,7 @@ func TestAddressBeneficiaryRequestValidate(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "empty currency", arg: &AddressBeneficiaryRequest{Address: mockLegacyAddress}, err: currency.ErrCurrencyCodeEmpty},
-		{name: "empty address", arg: &AddressBeneficiaryRequest{Currency: currency.BTC}, err: errAddressRequired},
+		{name: "empty address", arg: &AddressBeneficiaryRequest{Currency: currency.XRP, Tag: "12345"}, err: errAddressRequired},
 		{name: "address", arg: &AddressBeneficiaryRequest{Currency: currency.BTC, Address: mockLegacyAddress}},
 		{name: "tagged address", arg: &AddressBeneficiaryRequest{Currency: currency.XRP, Address: "rDsbeomae4FXwgQTJp9Rs64Qg9vDiTCdBv", Tag: "12345"}},
 	} {
@@ -596,6 +658,16 @@ func testLegacyAddressBook() []AddressBookEntryResponse {
 
 func TestGetAddressBook(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AddressBookEntryResponse{
+		`"account":"account"`:                              {Account: "account"},
+		`"account_location":"location"`:                    {AccountLocation: "location"},
+		`"beneficiary_vasp_website":"https://example.com"`: {BeneficiaryVASPWebsite: "https://example.com"},
+		`"entity_type":"individual"`:                       {EntityType: "individual"},
+		`"financial_institution":"institution"`:            {FinancialInstitution: "institution"},
+		`"is_self":true`:                                   {IsSelf: true},
+		`"requires_confirmation_change":true`:              {RequiresConfirmationChange: true},
+		`"wallet_type":"self_hosted"`:                      {WalletType: "self_hosted"},
+	})
 	_, err := e.GetAddressBook(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAddressBook must reject a nil request")
 	_, err = e.GetAddressBook(t.Context(), &GetAddressBookRequest{Type: AddressBookTypeWithdrawal})
@@ -642,6 +714,13 @@ func TestGetAddressBook(t *testing.T) {
 		result, err := e.GetAddressBook(t.Context(), &GetAddressBookRequest{Currency: currency.NewCode("all"), Type: AddressBookTypeWithdrawal})
 		require.NoError(t, err, "GetAddressBook must not error for a Coinbase wallet type account's counterparties")
 		assert.Equal(t, []AddressBookEntryResponse{*testCounterpartyAddressBookEntry()}, result, "GetAddressBook should decode the counterparties listed under \"all\"")
+	})
+
+	testSentRequests(t, (*Exchange).GetAddressBook, WebsocketAPI.GetAddressBook, "[]", []sentRequest[GetAddressBookRequest]{
+		{"transfer addresses", &GetAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeTransfer}, `private/get_address_book {"currency":"BTC","type":"transfer"}`},
+		{"withdrawal addresses", &GetAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal}, `private/get_address_book {"currency":"BTC","type":"withdrawal"}`},
+		{"deposit sources", &GetAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource}, `private/get_address_book {"currency":"BTC","type":"deposit_source"}`},
+		{"deposit addresses", &GetAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDeposit}, `private/get_address_book {"currency":"BTC","type":"deposit"}`},
 	})
 
 	_, err = newUnavailableServerExchange(t).GetAddressBook(t.Context(), arg)
@@ -787,6 +866,10 @@ func TestGetCurrentDepositAddress(t *testing.T) {
 		assert.Equal(t, testCoinbaseDepositAddress(), coinbaseResult, "GetCurrentDepositAddress should decode a Coinbase wallet type deposit address")
 	})
 
+	testSentRequests(t, (*Exchange).GetCurrentDepositAddress, WebsocketAPI.GetCurrentDepositAddress, "{}", []sentRequest[GetCurrentDepositAddressRequest]{
+		{"an address on a network", &GetCurrentDepositAddressRequest{Currency: currency.ETH, Network: mockEthereumNetwork}, `private/get_current_deposit_address {"currency":"ETH","network":"` + mockEthereumNetwork + `"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetCurrentDepositAddress(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetCurrentDepositAddress should report that no address exists")
 	_, err = newUnavailableServerExchange(t).GetCurrentDepositAddress(t.Context(), arg)
@@ -816,6 +899,9 @@ func testDeposits() *DepositsResponse {
 
 func TestGetDeposits(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]DepositResponse{
+		`"refund_transaction_id":"refund"`: {RefundTransactionID: "refund"},
+	})
 	_, err := e.GetDeposits(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetDeposits must reject a nil request")
 
@@ -847,6 +933,10 @@ func TestGetDeposits(t *testing.T) {
 		assert.Equal(t, testDeposits(), result, "GetDeposits should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetDeposits, WebsocketAPI.GetDeposits, "{}", []sentRequest[WalletHistoryRequest]{
+		{"every parameter", &WalletHistoryRequest{Currency: currency.BTC, Count: 5, Offset: 10}, `private/get_deposits {"currency":"BTC","count":5,"offset":10}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetDeposits(t.Context(), testWalletHistoryRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetDeposits should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetDeposits(t.Context(), testWalletHistoryRequest())
@@ -863,7 +953,7 @@ func TestWalletHistoryRequestValidate(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "empty currency", arg: &WalletHistoryRequest{Count: 10}, err: currency.ErrCurrencyCodeEmpty},
 		{name: "count over 1000", arg: &WalletHistoryRequest{Currency: currency.BTC, Count: 1001}, err: errInvalidCount},
-		{name: "default count", arg: &WalletHistoryRequest{Currency: currency.BTC}},
+		{name: "default count", arg: &WalletHistoryRequest{Currency: currency.BTC, Offset: 2000}},
 		{name: "maximum count", arg: &WalletHistoryRequest{Currency: currency.BTC, Count: 1000, Offset: 10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -980,6 +1070,10 @@ func TestGetTransfers(t *testing.T) {
 		assert.Equal(t, testTransfers(), result, "GetTransfers should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetTransfers, WebsocketAPI.GetTransfers, "{}", []sentRequest[WalletHistoryRequest]{
+		{"every parameter", &WalletHistoryRequest{Currency: currency.BTC, Count: 5, Offset: 10}, `private/get_transfers {"currency":"BTC","count":5,"offset":10}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetTransfers(t.Context(), testWalletHistoryRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTransfers should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetTransfers(t.Context(), testWalletHistoryRequest())
@@ -995,6 +1089,15 @@ func testWithdrawals() *WithdrawalsResponse {
 
 func TestGetWithdrawals(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]WithdrawalResponse{
+		`"clearance_state":"in_progress"`:     {ClearanceState: "in_progress"},
+		`"confirmed_timestamp":1792107442821`: {ConfirmedTimestamp: types.Time(time.UnixMilli(1792107442821))},
+		`"destination_ctn_id":"destination"`:  {DestinationCoinbaseTransferNetworkID: "destination"},
+		`"destination_tag":"31"`:              {DestinationTag: "31"},
+		`"note":"note"`:                       {Note: "note"},
+		`"payment_id":"payment"`:              {PaymentID: "payment"},
+		`"source_ctn_id":"source"`:            {SourceCoinbaseTransferNetworkID: "source"},
+	})
 	_, err := e.GetWithdrawals(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetWithdrawals must reject a nil request")
 
@@ -1024,6 +1127,10 @@ func TestGetWithdrawals(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testWithdrawals(), result, "GetWithdrawals should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).GetWithdrawals, WebsocketAPI.GetWithdrawals, "{}", []sentRequest[WalletHistoryRequest]{
+		{"every parameter", &WalletHistoryRequest{Currency: currency.BTC, Count: 5, Offset: 10}, `private/get_withdrawals {"currency":"BTC","count":5,"offset":10}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetWithdrawals(t.Context(), testWalletHistoryRequest())
@@ -1161,6 +1268,18 @@ func TestListAddressBeneficiaries(t *testing.T) {
 		assert.Equal(t, testAddressBeneficiaries(), result, "ListAddressBeneficiaries should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).ListAddressBeneficiaries, WebsocketAPI.ListAddressBeneficiaries, "{}", []sentRequest[ListAddressBeneficiariesRequest]{
+		{
+			"every parameter",
+			&ListAddressBeneficiariesRequest{
+				Currency: currency.XRP, Address: "address", Tag: "1234", CreatedBefore: time.UnixMilli(1700000003078), CreatedAfter: time.UnixMilli(1700000000123),
+				UpdatedBefore: time.UnixMilli(1700000004009), UpdatedAfter: time.UnixMilli(1700000001456), Personal: new(true), Unhosted: new(false),
+				BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp", BeneficiaryVASPWebsite: "https://vasp.example", Limit: 5, Continuation: "token",
+			},
+			`private/list_address_beneficiaries {"currency":"XRP","address":"address","tag":"1234","personal":true,"unhosted":false,"beneficiary_vasp_name":"vasp","beneficiary_vasp_did":"did:web:vasp","beneficiary_vasp_website":"https://vasp.example","limit":5,"continuation":"token","created_before":1700000003078,"created_after":1700000000123,"updated_before":1700000004009,"updated_after":1700000001456}`,
+		},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).ListAddressBeneficiaries(t.Context(), testListAddressBeneficiariesRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "ListAddressBeneficiaries should reject a null result")
 	_, err = newUnavailableServerExchange(t).ListAddressBeneficiaries(t.Context(), testListAddressBeneficiariesRequest())
@@ -1198,7 +1317,7 @@ func TestRemoveFromAddressBook(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "RemoveFromAddressBook must reject a nil request")
 	err = e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: mockLegacyAddress})
 	require.ErrorIs(t, err, errInvalidAddressBookType, "RemoveFromAddressBook must reject an address book type it cannot remove")
-	err = e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeTransfer})
+	err = e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.XRP, Type: AddressBookTypeTransfer, Network: "networks/xrp-mainnet", Tag: "1234"})
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "RemoveFromAddressBook must reject a request without an address or entry ID")
 
 	t.Run("live API", func(t *testing.T) {
@@ -1218,6 +1337,11 @@ func TestRemoveFromAddressBook(t *testing.T) {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.RemoveFromAddressBook(t.Context(), arg), "RemoveFromAddressBook must not error")
+	})
+
+	testSentRequests(t, withoutResult((*Exchange).RemoveFromAddressBook), withoutResult(WebsocketAPI.RemoveFromAddressBook), `"ok"`, []sentRequest[RemoveFromAddressBookRequest]{
+		{"an address", &RemoveFromAddressBookRequest{Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234"}, `private/remove_from_address_book {"currency":"XRP","type":"withdrawal","address":"address","network":"networks/xrp-mainnet","tag":"1234"}`},
+		{"an entry's ID", &RemoveFromAddressBookRequest{Currency: currency.ETH, Type: AddressBookTypeTransfer, EntryID: mockAddressBookEntryID}, `private/remove_from_address_book {"currency":"ETH","type":"transfer","id":"` + mockAddressBookEntryID + `"}`},
 	})
 
 	err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":"failed"}`).RemoveFromAddressBook(t.Context(), arg)
@@ -1246,26 +1370,26 @@ func TestSaveAddressBeneficiary(t *testing.T) {
 	t.Parallel()
 	_, err := e.SaveAddressBeneficiary(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SaveAddressBeneficiary must reject a nil request")
-	arg := testSaveAddressBeneficiaryRequest()
-	arg.Currency = currency.EMPTYCODE
-	_, err = e.SaveAddressBeneficiary(t.Context(), arg)
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SaveAddressBeneficiary must reject an empty currency")
-	arg = testSaveAddressBeneficiaryRequest()
-	arg.Address = ""
-	_, err = e.SaveAddressBeneficiary(t.Context(), arg)
-	require.ErrorIs(t, err, errAddressRequired, "SaveAddressBeneficiary must reject an empty address")
-	arg = testSaveAddressBeneficiaryRequest()
-	arg.BeneficiaryVASPName = ""
-	_, err = e.SaveAddressBeneficiary(t.Context(), arg)
-	require.ErrorIs(t, err, errBeneficiaryVASPNameRequired, "SaveAddressBeneficiary must reject an empty VASP name")
-	arg = testSaveAddressBeneficiaryRequest()
-	arg.BeneficiaryVASPDID = ""
-	_, err = e.SaveAddressBeneficiary(t.Context(), arg)
-	require.ErrorIs(t, err, errBeneficiaryVASPDIDRequired, "SaveAddressBeneficiary must reject an empty VASP DID")
-	arg = testSaveAddressBeneficiaryRequest()
-	arg.BeneficiaryAddress = ""
-	_, err = e.SaveAddressBeneficiary(t.Context(), arg)
-	require.ErrorIs(t, err, errBeneficiaryAddressRequired, "SaveAddressBeneficiary must reject an empty beneficiary address")
+	for _, tc := range []struct {
+		name  string
+		unset func(*SaveAddressBeneficiaryRequest)
+		err   error
+	}{
+		{"currency", func(arg *SaveAddressBeneficiaryRequest) { arg.Currency = currency.EMPTYCODE }, currency.ErrCurrencyCodeEmpty},
+		{"address", func(arg *SaveAddressBeneficiaryRequest) { arg.Address = "" }, errAddressRequired},
+		{"VASP name", func(arg *SaveAddressBeneficiaryRequest) { arg.BeneficiaryVASPName = "" }, errBeneficiaryVASPNameRequired},
+		{"VASP DID", func(arg *SaveAddressBeneficiaryRequest) { arg.BeneficiaryVASPDID = "" }, errBeneficiaryVASPDIDRequired},
+		{"beneficiary address", func(arg *SaveAddressBeneficiaryRequest) { arg.BeneficiaryAddress = "" }, errBeneficiaryAddressRequired},
+	} {
+		t.Run("no "+tc.name+" with every other text field", func(t *testing.T) {
+			t.Parallel()
+			arg := testSaveAddressBeneficiaryRequest()
+			arg.Tag = "1234"
+			tc.unset(arg)
+			_, err := e.SaveAddressBeneficiary(t.Context(), arg)
+			assert.ErrorIsf(t, err, tc.err, "SaveAddressBeneficiary should reject an empty %s", tc.name)
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1287,6 +1411,17 @@ func TestSaveAddressBeneficiary(t *testing.T) {
 		result, err := e.SaveAddressBeneficiary(t.Context(), testSaveAddressBeneficiaryRequest())
 		require.NoError(t, err, "SaveAddressBeneficiary must not error")
 		assert.Equal(t, testAddressBeneficiary(), result, "SaveAddressBeneficiary should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).SaveAddressBeneficiary, WebsocketAPI.SaveAddressBeneficiary, "{}", []sentRequest[SaveAddressBeneficiaryRequest]{
+		{
+			"every parameter",
+			&SaveAddressBeneficiaryRequest{
+				Currency: currency.XRP, Address: "address", Tag: "1234", Agreed: true, Unhosted: true, BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp",
+				BeneficiaryVASPWebsite: "https://vasp.example", BeneficiaryFirstName: "Alice", BeneficiaryLastName: "Smith", BeneficiaryCompanyName: "company", BeneficiaryAddress: "street",
+			},
+			`private/save_address_beneficiary {"currency":"XRP","address":"address","tag":"1234","agreed":true,"personal":false,"unhosted":true,"beneficiary_vasp_name":"vasp","beneficiary_vasp_did":"did:web:vasp","beneficiary_vasp_website":"https://vasp.example","beneficiary_first_name":"Alice","beneficiary_last_name":"Smith","beneficiary_company_name":"company","beneficiary_address":"street"}`,
+		},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).SaveAddressBeneficiary(t.Context(), testSaveAddressBeneficiaryRequest())
@@ -1323,7 +1458,7 @@ func TestSetAddressRequiresSecurityKey(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SetAddressRequiresSecurityKey must reject an empty currency")
 	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: mockLegacyAddress})
 	require.ErrorIs(t, err, errInvalidAddressBookType, "SetAddressRequiresSecurityKey must reject an address book type it cannot set")
-	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal})
+	_, err = e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Network: "networks/xrp-mainnet", Tag: "1234"})
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "SetAddressRequiresSecurityKey must reject a request without an address or entry ID")
 
 	t.Run("live API", func(t *testing.T) {
@@ -1362,6 +1497,11 @@ func TestSetAddressRequiresSecurityKey(t *testing.T) {
 			NetworkDisplayName:  "Ethereum",
 		}
 		assert.Equal(t, exp, result, "SetAddressRequiresSecurityKey should decode a Coinbase wallet type entry")
+	})
+
+	testSentRequests(t, (*Exchange).SetAddressRequiresSecurityKey, WebsocketAPI.SetAddressRequiresSecurityKey, "{}", []sentRequest[SetAddressRequiresSecurityKeyRequest]{
+		{"an address on a network", &SetAddressRequiresSecurityKeyRequest{Currency: currency.XRP, Type: AddressBookTypeTransfer, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234", RequiresSecurityKey: true}, `private/set_address_requires_security_key {"currency":"XRP","type":"transfer","address":"address","network":"networks/xrp-mainnet","tag":"1234","value":true}`},
+		{"an entry's ID", &SetAddressRequiresSecurityKeyRequest{Currency: currency.ETH, Type: AddressBookTypeWithdrawal, EntryID: mockAddressBookEntryID}, `private/set_address_requires_security_key {"currency":"ETH","type":"withdrawal","id":"` + mockAddressBookEntryID + `","value":false}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).SetAddressRequiresSecurityKey(t.Context(), testLegacySecurityKeyRequest())
@@ -1680,7 +1820,12 @@ func TestUpdateInAddressBook(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "UpdateInAddressBook must reject an empty currency")
 	_, err = e.UpdateInAddressBook(t.Context(), &UpdateInAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDeposit, Address: mockLegacyAddress})
 	require.ErrorIs(t, err, errInvalidAddressBookType, "UpdateInAddressBook must reject an address book type it cannot update")
-	_, err = e.UpdateInAddressBook(t.Context(), &UpdateInAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal})
+	_, err = e.UpdateInAddressBook(t.Context(), &UpdateInAddressBookRequest{
+		Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Network: "networks/xrp-mainnet", Tag: "1234", Label: "label",
+		BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp", BeneficiaryVASPWebsite: "https://vasp.example", BeneficiaryFirstName: "Alice",
+		BeneficiaryLastName: "Smith", BeneficiaryCompanyName: "company", BeneficiaryAddress: "street", Name: "Alice Smith", Country: "NL",
+		FinancialInstitution: "institution", Account: "account", AccountLocation: "DE", EntityType: BeneficiaryEntityTypeIndividual, WalletType: BeneficiaryWalletTypeExchange,
+	})
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "UpdateInAddressBook must reject a request without an address or entry ID")
 	_, err = e.UpdateInAddressBook(t.Context(), &UpdateInAddressBookRequest{Currency: currency.ETH, Type: AddressBookTypeWithdrawal, EntryID: mockAddressBookEntryID, WalletType: "custodial"})
 	require.ErrorIs(t, err, errInvalidBeneficiaryWalletType, "UpdateInAddressBook must reject an undocumented beneficiary wallet type")
@@ -1715,6 +1860,30 @@ func TestUpdateInAddressBook(t *testing.T) {
 		exp.WaitingTimestamp = AddressWaitingTime{}
 		exp.BeneficiaryUpdatedTimestamp = types.Time(time.UnixMilli(1720252232860))
 		assert.Equal(t, &UpdateInAddressBookResponse{Entry: exp}, result, "UpdateInAddressBook should decode a Coinbase wallet type entry")
+	})
+
+	testSentRequests(t, (*Exchange).UpdateInAddressBook, WebsocketAPI.UpdateInAddressBook, `"ok"`, []sentRequest[UpdateInAddressBookRequest]{
+		{
+			"every parameter of a Coinbase wallet type account's entry",
+			&UpdateInAddressBookRequest{
+				Currency: currency.XRP, Type: AddressBookTypeWithdrawal, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234", Label: "label",
+				Name: "Alice Smith", Country: "NL", FinancialInstitution: "institution", Account: "account", AccountLocation: "DE",
+				EntityType: BeneficiaryEntityTypeIndividual, WalletType: BeneficiaryWalletTypeExchange, IsSelf: new(false),
+			},
+			`private/update_in_address_book {"currency":"XRP","type":"withdrawal","address":"address","network":"networks/xrp-mainnet","tag":"1234","label":"label","name":"Alice Smith","country":"NL","financial_institution":"institution","account":"account","account_location":"DE","entity_type":"individual","wallet_type":"exchange","is_self":false}`,
+		},
+		{
+			"every parameter of a legacy wallet type account's entry",
+			&UpdateInAddressBookRequest{
+				Currency: currency.USDC, Type: AddressBookTypeWithdrawal, Address: "address", Label: "label", BeneficiaryVASPName: "vasp", BeneficiaryVASPDID: "did:web:vasp",
+				BeneficiaryVASPWebsite: "https://vasp.example", BeneficiaryFirstName: "Alice", BeneficiaryLastName: "Smith", BeneficiaryCompanyName: "company",
+				BeneficiaryAddress: "street", Agreed: new(true), Personal: new(false),
+			},
+			`private/update_in_address_book {"currency":"USDC","type":"withdrawal","address":"address","label":"label","beneficiary_vasp_name":"vasp","beneficiary_vasp_did":"did:web:vasp","beneficiary_vasp_website":"https://vasp.example","beneficiary_first_name":"Alice","beneficiary_last_name":"Smith","beneficiary_company_name":"company","beneficiary_address":"street","agreed":true,"personal":false}`,
+		},
+		{"an entry's ID", &UpdateInAddressBookRequest{Currency: currency.ETH, Type: AddressBookTypeWithdrawal, EntryID: mockAddressBookEntryID, Label: "label"}, `private/update_in_address_book {"currency":"ETH","type":"withdrawal","id":"` + mockAddressBookEntryID + `","label":"label"}`},
+		{"a transfer address", &UpdateInAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeTransfer, Address: "address", Label: "label"}, `private/update_in_address_book {"currency":"BTC","type":"transfer","address":"address","label":"label"}`},
+		{"a deposit source", &UpdateInAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeDepositSource, Address: "address", Label: "label"}, `private/update_in_address_book {"currency":"BTC","type":"deposit_source","address":"address","label":"label"}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).UpdateInAddressBook(t.Context(), testLegacyUpdateInAddressBookRequest())
@@ -1757,7 +1926,7 @@ func TestWithdraw(t *testing.T) {
 	_, err = e.Withdraw(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "Withdraw must reject a zero amount")
 	arg = testLegacyWithdrawRequest()
-	arg.Address = ""
+	arg.Address, arg.Network, arg.Tag = "", "networks/bitcoin-mainnet", "1234"
 	_, err = e.Withdraw(t.Context(), arg)
 	require.ErrorIs(t, err, errAddressOrEntryIDRequired, "Withdraw must reject a request without an address or entry ID")
 	arg = testLegacyWithdrawRequest()
@@ -1842,6 +2011,12 @@ func TestWithdraw(t *testing.T) {
 		assert.Equal(t, exp, result, "Withdraw should decode a Coinbase wallet type withdrawal")
 	})
 
+	testSentRequests(t, (*Exchange).Withdraw, WebsocketAPI.Withdraw, "{}", []sentRequest[WithdrawRequest]{
+		{"every parameter of a Coinbase wallet type account's withdrawal to an address", &WithdrawRequest{Currency: currency.XRP, Amount: 1.5, Address: "address", Network: "networks/xrp-mainnet", Tag: "1234"}, `private/withdraw {"currency":"XRP","amount":1.5,"address":"address","network":"networks/xrp-mainnet","tag":"1234"}`},
+		{"a Coinbase wallet type account's withdrawal to an entry", &WithdrawRequest{Currency: currency.ETH, Amount: 0.5, EntryID: mockAddressBookEntryID}, `private/withdraw {"currency":"ETH","amount":0.5,"id":"` + mockAddressBookEntryID + `"}`},
+		{"every parameter of a legacy wallet type account's withdrawal", &WithdrawRequest{Currency: currency.BTC, Amount: 0.4, Address: "address", Priority: WithdrawalPriorityMid, Nonce: "nonce-1234"}, `private/withdraw {"currency":"BTC","amount":0.4,"address":"address","priority":"mid","nonce":"nonce-1234"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).Withdraw(t.Context(), testLegacyWithdrawRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "Withdraw should reject a null result")
 	_, err = newUnavailableServerExchange(t).Withdraw(t.Context(), testLegacyWithdrawRequest())
@@ -1922,16 +2097,16 @@ func TestAddressWaitingTimeUnmarshalJSON(t *testing.T) {
 		input string
 		exp   time.Time
 	}{
-		{input: `1720252232860`, exp: time.UnixMilli(1720252232860)},
-		{input: `null`},
+		{input: `1720252232861`, exp: time.UnixMilli(1720252232861)},
+		{input: `null`, exp: time.UnixMilli(1720252232860)},
 		{input: `true`},
 		{input: `false`},
 	} {
 		t.Run(subtestName(tc.input), func(t *testing.T) {
 			t.Parallel()
-			var waiting AddressWaitingTime
+			waiting := AddressWaitingTime(time.UnixMilli(1720252232860))
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &waiting), "Unmarshal must not error for %s", tc.input)
-			assert.Equalf(t, tc.exp, waiting.Time(), "UnmarshalJSON should decode %s", tc.input)
+			assert.Equalf(t, tc.exp, waiting.Time(), "UnmarshalJSON should replace the time held before with %s, or keep it for null", tc.input)
 		})
 	}
 	var waiting AddressWaitingTime
@@ -1954,13 +2129,13 @@ func TestWithdrawalIDUnmarshalJSON(t *testing.T) {
 		{input: `1`, exp: "1"},
 		{input: `12345678901234`, exp: "12345678901234"},
 		{input: `"0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5b"`, exp: "0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5b"},
-		{input: `null`},
+		{input: `null`, exp: "7"},
 	} {
 		t.Run(subtestName(tc.input), func(t *testing.T) {
 			t.Parallel()
-			var id WithdrawalID
+			id := WithdrawalID("7")
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &id), "Unmarshal must not error for %s", tc.input)
-			assert.Equalf(t, tc.exp, id, "UnmarshalJSON should decode %s", tc.input)
+			assert.Equalf(t, tc.exp, id, "UnmarshalJSON should replace the ID held before with %s, or keep it for null", tc.input)
 		})
 	}
 	for _, input := range []string{`-1`, `1.5`, `true`, `{}`} {
@@ -1970,6 +2145,11 @@ func TestWithdrawalIDUnmarshalJSON(t *testing.T) {
 			assert.ErrorIsf(t, json.Unmarshal([]byte(input), &id), errInvalidWithdrawalID, "UnmarshalJSON should reject %s", input)
 		})
 	}
+	t.Run("a string cut short", func(t *testing.T) {
+		t.Parallel()
+		var id WithdrawalID
+		assert.ErrorIs(t, id.UnmarshalJSON([]byte(`"0190a1b2`)), errInvalidWithdrawalID, "UnmarshalJSON should reject a string cut short")
+	})
 }
 
 func TestRewardEligibilityResponseUnmarshalJSON(t *testing.T) {
@@ -2004,4 +2184,8 @@ func TestUpdateInAddressBookResponseUnmarshalJSON(t *testing.T) {
 
 	assert.ErrorIs(t, json.Unmarshal([]byte(`"failed"`), &result), errUnexpectedResult, "UnmarshalJSON should reject an acknowledgement other than ok")
 	assert.Error(t, json.Unmarshal([]byte(`[]`), &result), "UnmarshalJSON should reject a result that is neither an acknowledgement nor an entry")
+	t.Run("an acknowledgement cut short", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, new(UpdateInAddressBookResponse).UnmarshalJSON([]byte(`"ok`)), "UnmarshalJSON should reject an acknowledgement cut short")
+	})
 }

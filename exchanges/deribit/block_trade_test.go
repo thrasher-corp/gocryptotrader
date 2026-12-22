@@ -2,6 +2,7 @@ package deribit
 
 import (
 	"math"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,20 @@ func mockBlockTradeLegs() []BlockTradeLeg {
 	return []BlockTradeLeg{
 		{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy, Price: 11624, Amount: 40},
 		{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionBuy, Price: 0.0707, Amount: 1.2},
+	}
+}
+
+// testBlockTradeLegsRefused checks that a block trade method, which send calls with legs, refuses legs of which any one
+// has no amount
+func testBlockTradeLegsRefused(t *testing.T, method string, send func(t *testing.T, legs []BlockTradeLeg) error) {
+	t.Helper()
+	for i := range mockBlockTradeLegs() {
+		t.Run("leg "+strconv.Itoa(i)+" without an amount", func(t *testing.T) {
+			t.Parallel()
+			legs := mockBlockTradeLegs()
+			legs[i].Amount = 0
+			assert.ErrorIsf(t, send(t, legs), errInvalidAmount, "%s should reject leg %d without an amount", method, i)
+		})
 	}
 }
 
@@ -353,6 +368,20 @@ func TestExecuteBlockTrade(t *testing.T) {
 	arg.Trades = nil
 	_, err = e.ExecuteBlockTrade(t.Context(), arg)
 	require.ErrorIs(t, err, errBlockTradeLegsRequired, "ExecuteBlockTrade must reject a block trade without legs")
+	testBlockTradeLegsRefused(t, "ExecuteBlockTrade", func(t *testing.T, legs []BlockTradeLeg) error {
+		t.Helper()
+		withLegs := mockExecuteBlockTradeRequest()
+		withLegs.Trades = legs
+		_, err := e.ExecuteBlockTrade(t.Context(), withLegs)
+		return err
+	})
+	t.Run("an empty nonce", func(t *testing.T) {
+		t.Parallel()
+		withoutNonce := mockExecuteBlockTradeRequest()
+		withoutNonce.Nonce = ""
+		_, err := e.ExecuteBlockTrade(t.Context(), withoutNonce)
+		assert.ErrorIs(t, err, errBlockTradeNonceRequired, "ExecuteBlockTrade should reject an empty nonce")
+	})
 	arg = mockExecuteBlockTradeRequest()
 	arg.CounterpartySignature = ""
 	_, err = e.ExecuteBlockTrade(t.Context(), arg)
@@ -391,6 +420,11 @@ func TestExecuteBlockTrade(t *testing.T) {
 
 func TestGetBlockTrade(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BlockTradeResponse{
+		`"app_name":"gct"`:       {AppName: "gct"},
+		`"broker_code":"code"`:   {BrokerCode: "code"},
+		`"broker_name":"broker"`: {BrokerName: "broker"},
+	})
 	_, err := e.GetBlockTrade(t.Context(), "")
 	require.ErrorIs(t, err, errBlockTradeIDRequired, "GetBlockTrade must reject an empty block trade ID")
 
@@ -428,6 +462,11 @@ func TestGetBlockTrade(t *testing.T) {
 
 func TestGetBlockTradeRequests(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]PendingBlockTradeResponse{
+		`"app_name":"gct"`:                 {AppName: "gct"},
+		`"combo_id":"BTC-FS-25DEC26_PERP"`: {ComboID: "BTC-FS-25DEC26_PERP"},
+		`"username":"initiator"`:           {Username: "initiator"},
+	})
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -464,7 +503,7 @@ func TestGetBlockTrades(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetBlockTrades(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBlockTrades must reject a nil request")
-	_, err = e.GetBlockTrades(t.Context(), &GetBlockTradesRequest{EndID: "66"})
+	_, err = e.GetBlockTrades(t.Context(), &GetBlockTradesRequest{EndID: "66", BrokerCode: "broker"})
 	require.ErrorIs(t, err, errBlockTradeStartIDRequired, "GetBlockTrades must reject an end ID without a start ID")
 
 	t.Run("live API", func(t *testing.T) {
@@ -492,12 +531,28 @@ func TestGetBlockTrades(t *testing.T) {
 		assert.Equal(t, testDocumentedBlockTrades(), result, "GetBlockTrades should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetBlockTrades, WebsocketAPI.GetBlockTrades, "[]", []sentRequest[GetBlockTradesRequest]{
+		{"every filter of a page", &GetBlockTradesRequest{Currency: currency.BTC, Count: 5, StartID: "BLOCK-9", EndID: "BLOCK-1", BrokerCode: "broker"}, `private/get_block_trades {"currency":"BTC","count":5,"start_id":"BLOCK-9","end_id":"BLOCK-1","broker_code":"broker"}`},
+		{"a Block RFQ's trades", &GetBlockTradesRequest{Currency: currency.BTC, BlockRFQID: 7}, `private/get_block_trades {"currency":"BTC","block_rfq_id":7}`},
+		{"a start ID alone", &GetBlockTradesRequest{StartID: "BLOCK-9"}, `private/get_block_trades {"start_id":"BLOCK-9"}`},
+		{"a broker code alone", &GetBlockTradesRequest{BrokerCode: "broker"}, `private/get_block_trades {"broker_code":"broker"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetBlockTrades(t.Context(), mockGetBlockTradesRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetBlockTrades should return the request failure")
 }
 
 func TestGetBrokerClients(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BrokerClientResponse{
+		`"brn":"registration"`:    {BusinessRegistrationNumber: "registration"},
+		`"broker_sub_user_id":25`: {BrokerSubUserID: 25},
+		`"lei":"identifier"`:      {LegalEntityIdentifier: "identifier"},
+	})
+	testReplyFields(t, map[string]BrokerClientLink{
+		`"broker_sub_user_id":26`: {BrokerSubUserID: 26},
+		`"name":"link"`:           {Name: "link"},
+	})
 	_, err := e.GetBrokerClients(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBrokerClients must reject a nil request")
 
@@ -525,6 +580,10 @@ func TestGetBrokerClients(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testDocumentedBrokerClients(), result, "GetBrokerClients should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).GetBrokerClients, WebsocketAPI.GetBrokerClients, "[]", []sentRequest[GetBrokerClientsRequest]{
+		{"every parameter", &GetBrokerClientsRequest{ClientID: 24, IncludeSubaccounts: true}, `private/get_broker_clients {"client_id":24,"include_subaccounts":true}`},
 	})
 
 	_, err = newUnavailableServerExchange(t).GetBrokerClients(t.Context(), &GetBrokerClientsRequest{})
@@ -596,6 +655,11 @@ func TestGetBrokerTrades(t *testing.T) {
 		assert.Equal(t, testDocumentedBrokerTrades(), result, "GetBrokerTrades should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetBrokerTrades, WebsocketAPI.GetBrokerTrades, "{}", []sentRequest[GetBrokerTradesRequest]{
+		{"every parameter", &GetBrokerTradesRequest{Currency: currency.BTC, Count: 5, StartID: "BLOCK-9", EndID: "BLOCK-1"}, `private/get_broker_trades {"currency":"BTC","count":5,"start_id":"BLOCK-9","end_id":"BLOCK-1"}`},
+		{"a start ID alone", &GetBrokerTradesRequest{StartID: "BLOCK-9"}, `private/get_broker_trades {"start_id":"BLOCK-9"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetBrokerTrades(t.Context(), mockGetBrokerTradesRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetBrokerTrades should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetBrokerTrades(t.Context(), mockGetBrokerTradesRequest())
@@ -664,12 +728,21 @@ func TestRejectBlockTrade(t *testing.T) {
 
 func TestSimulateBlockTrade(t *testing.T) {
 	t.Parallel()
-	_, err := e.SimulateBlockTrade(t.Context(), nil)
+	result, err := e.SimulateBlockTrade(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SimulateBlockTrade must reject a nil request")
-	_, err = e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{Role: "broker", Trades: mockBlockTradeLegs()})
+	assert.False(t, result, "SimulateBlockTrade should not report that a nil request can be executed")
+	result, err = e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{Role: "broker", Trades: mockBlockTradeLegs()})
 	require.ErrorIs(t, err, errInvalidBlockTradeRole, "SimulateBlockTrade must reject an undocumented role")
-	_, err = e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{})
+	assert.False(t, result, "SimulateBlockTrade should not report that a block trade in an undocumented role can be executed")
+	result, err = e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{})
 	require.ErrorIs(t, err, errBlockTradeLegsRequired, "SimulateBlockTrade must reject a block trade without legs")
+	assert.False(t, result, "SimulateBlockTrade should not report that a block trade without legs can be executed")
+	testBlockTradeLegsRefused(t, "SimulateBlockTrade", func(t *testing.T, legs []BlockTradeLeg) error {
+		t.Helper()
+		result, err := e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{Trades: legs})
+		assert.False(t, result, "SimulateBlockTrade should not report that a refused block trade can be executed")
+		return err
+	})
 	limited, noDelay := newRateLimitedServerExchange(t, `{"jsonrpc":"2.0","result":true}`)
 	_, err = limited.SimulateBlockTrade(noDelay, mockSimulateBlockTradeRequest())
 	assert.NoError(t, err, "SimulateBlockTrade should be limited as a non-matching engine request")
@@ -712,10 +785,20 @@ func TestVerifyBlockTrade(t *testing.T) {
 	arg.Timestamp = time.Time{}
 	_, err = e.VerifyBlockTrade(t.Context(), arg)
 	require.ErrorIs(t, err, errTimestampRequired, "VerifyBlockTrade must reject an empty timestamp")
-	arg = mockVerifyBlockTradeRequest()
-	arg.Trades[1].Amount = 0
-	_, err = e.VerifyBlockTrade(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidAmount, "VerifyBlockTrade must reject a leg without an amount")
+	t.Run("an empty nonce", func(t *testing.T) {
+		t.Parallel()
+		withoutNonce := mockVerifyBlockTradeRequest()
+		withoutNonce.Nonce = ""
+		_, err := e.VerifyBlockTrade(t.Context(), withoutNonce)
+		assert.ErrorIs(t, err, errBlockTradeNonceRequired, "VerifyBlockTrade should reject an empty nonce")
+	})
+	testBlockTradeLegsRefused(t, "VerifyBlockTrade", func(t *testing.T, legs []BlockTradeLeg) error {
+		t.Helper()
+		withLegs := mockVerifyBlockTradeRequest()
+		withLegs.Trades = legs
+		_, err := e.VerifyBlockTrade(t.Context(), withLegs)
+		return err
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -829,6 +912,9 @@ func TestValidateBlockTradeLegs(t *testing.T) {
 		{name: "capitalised direction", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: "Buy", Price: 0.0707, Amount: 1.2}, err: errInvalidDirection},
 		{name: "zero amount", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionBuy, Price: 0.0707}, err: errInvalidAmount},
 		{name: "negative amount", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionSell, Price: 0.0707, Amount: -1.2}, err: errInvalidAmount},
+		{name: "combo at a price below zero", leg: BlockTradeLeg{InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionBuy, Price: -2.5, Amount: 1000}},
+		{name: "negative amount at a price below zero", leg: BlockTradeLeg{InstrumentName: "BTC-FS-25DEC26_PERP", Direction: DirectionBuy, Price: -2.5, Amount: -1000}, err: errInvalidAmount},
+		{name: "negative amount above minus one", leg: BlockTradeLeg{InstrumentName: "BTC-9AUG19-10250-P", Direction: DirectionSell, Price: 0.0707, Amount: -0.1}, err: errInvalidAmount},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

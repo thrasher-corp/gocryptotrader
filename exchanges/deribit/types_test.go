@@ -36,13 +36,13 @@ func TestOrderPriceUnmarshalJSON(t *testing.T) {
 		{input: `85000.5`, exp: OrderPrice{Value: 85000.5}},
 		{input: `"85000.5"`, exp: OrderPrice{Value: 85000.5}},
 		{input: `"market_price"`, exp: OrderPrice{Market: true}},
-		{input: `null`},
+		{input: `null`, exp: OrderPrice{Value: 1, Market: true}},
 	} {
 		t.Run(subtestName(tc.input), func(t *testing.T) {
 			t.Parallel()
-			var price OrderPrice
+			price := OrderPrice{Value: 1, Market: true}
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &price), "Unmarshal must not error for %s", tc.input)
-			assert.Equalf(t, tc.exp, price, "UnmarshalJSON should decode %s", tc.input)
+			assert.Equalf(t, tc.exp, price, "UnmarshalJSON should replace the price held before with %s, or keep it for null", tc.input)
 		})
 	}
 	for _, input := range []string{`"limit"`, `true`, `{}`} {
@@ -52,6 +52,11 @@ func TestOrderPriceUnmarshalJSON(t *testing.T) {
 			assert.ErrorIsf(t, json.Unmarshal([]byte(input), &price), errInvalidOrderPrice, "UnmarshalJSON should reject %s", input)
 		})
 	}
+	t.Run("a string cut short", func(t *testing.T) {
+		t.Parallel()
+		var price OrderPrice
+		assert.ErrorIs(t, price.UnmarshalJSON([]byte(`"85000`)), errInvalidOrderPrice, "UnmarshalJSON should reject a string cut short")
+	})
 }
 
 func TestObscuredUserIDUnmarshalJSON(t *testing.T) {
@@ -62,13 +67,13 @@ func TestObscuredUserIDUnmarshalJSON(t *testing.T) {
 	}{
 		{input: `"***009"`, exp: "***009"},
 		{input: `57874`, exp: "57874"},
-		{input: `null`},
+		{input: `null`, exp: "***001"},
 	} {
 		t.Run(subtestName(tc.input), func(t *testing.T) {
 			t.Parallel()
-			var userID ObscuredUserID
+			userID := ObscuredUserID("***001")
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &userID), "Unmarshal must not error for %s", tc.input)
-			assert.Equalf(t, tc.exp, userID, "UnmarshalJSON should decode %s", tc.input)
+			assert.Equalf(t, tc.exp, userID, "UnmarshalJSON should replace the user ID held before with %s, or keep it for null", tc.input)
 		})
 	}
 	for _, input := range []string{`-1`, `1.5`, `true`, `{}`} {
@@ -78,6 +83,11 @@ func TestObscuredUserIDUnmarshalJSON(t *testing.T) {
 			assert.ErrorIsf(t, json.Unmarshal([]byte(input), &userID), errInvalidObscuredUserID, "UnmarshalJSON should reject %s", input)
 		})
 	}
+	t.Run("a string cut short", func(t *testing.T) {
+		t.Parallel()
+		var userID ObscuredUserID
+		assert.ErrorIs(t, userID.UnmarshalJSON([]byte(`"***009`)), errInvalidObscuredUserID, "UnmarshalJSON should reject a string cut short")
+	})
 }
 
 func TestTradeAllocationObscuredUserID(t *testing.T) {
@@ -99,8 +109,13 @@ func TestUnmarshalTuple(t *testing.T) { //nolint:tparallel // Its wrong-length t
 	assert.Equal(t, marketDataMilli(1573228800000), timestamp, "unmarshalTuple should decode the first element into the first target")
 	assert.Equal(t, 8751.7138636, price, "unmarshalTuple should decode the second element into the second target")
 
-	require.NoError(t, unmarshalTuple([]byte(` null `), &timestamp, &price), "unmarshalTuple must not error for null")
-	assert.Equal(t, 8751.7138636, price, "unmarshalTuple should leave the targets unchanged for null")
+	for _, null := range []string{"null", " null "} {
+		t.Run(subtestName(null), func(t *testing.T) {
+			require.NoErrorf(t, unmarshalTuple([]byte(null), &timestamp, &price), "unmarshalTuple must not error for %q", null)
+			assert.Equalf(t, marketDataMilli(1573228800000), timestamp, "unmarshalTuple should leave the first target unchanged for %q", null)
+			assert.Equalf(t, 8751.7138636, price, "unmarshalTuple should leave the second target unchanged for %q", null)
+		})
+	}
 
 	// The cases decode in order into the targets the tuples above filled, so a decoder that keeps what they held fails
 	for _, input := range []string{`[1573228800000]`, `[1573228800000,8751.7138636,1]`} {

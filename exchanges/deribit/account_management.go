@@ -273,14 +273,17 @@ func (e *Exchange) getAccessLog(ctx context.Context, arg *GetAccessLogRequest, o
 	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_access_log", arg, &resp)
 }
 
-// GetAccountSummaries returns the summary of the account, or a subaccount, in every currency it holds, which Deribit
-// prefers to requesting each currency's summary
+// GetAccountSummaries returns the summary of the account, or a subaccount, in every currency it holds or those given,
+// which Deribit prefers to requesting each currency's summary
 func (e *Exchange) GetAccountSummaries(ctx context.Context, arg *GetAccountSummariesRequest) (*AccountSummariesResponse, error) {
 	return e.getAccountSummaries(ctx, arg, false)
 }
 
 func (e *Exchange) getAccountSummaries(ctx context.Context, arg *GetAccountSummariesRequest, overWebsocket bool) (*AccountSummariesResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
+		return nil, err
+	}
+	if err := validateCurrencies(arg.Currencies); err != nil {
 		return nil, err
 	}
 	var resp *AccountSummariesResponse

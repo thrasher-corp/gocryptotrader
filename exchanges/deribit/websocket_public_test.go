@@ -3,14 +3,18 @@ package deribit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -38,6 +42,7 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	assert.Equal(t, orderbook.Levels{{Price: 82141.5, Amount: 50000}, {Price: 82142, Amount: 10}, {Price: 82143, Amount: 1000}}, book.Asks, "wsHandleOrderbook should change and add asks")
 	assert.Equal(t, int64(178645851490), book.LastUpdateID, "wsHandleOrderbook should record the change ID")
 	assert.Equal(t, time.UnixMilli(1792107433716), book.LastUpdated, "wsHandleOrderbook should record the change time")
+	assert.Equal(t, ex.Name, book.Exchange, "wsHandleOrderbook should load the book under the exchange's name")
 
 	// A change with neither side moved still advances the change ID the next one follows
 	require.NoError(t, ex.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"timestamp":1792107433816,"type":"change","prev_change_id":178645851490,"change_id":178645851491,"instrument_name":"BTC-PERPETUAL","bids":[],"asks":[]}`)), "wsHandleOrderbook must not error for an empty change")
@@ -47,6 +52,7 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 
 	err = ex.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"timestamp":1792107433916,"type":"change","prev_change_id":178645851000,"change_id":178645851492,"instrument_name":"BTC-PERPETUAL","bids":[["new",82140.0,5.0]],"asks":[]}`))
 	require.ErrorIs(t, err, errOrderbookOutOfSequence, "wsHandleOrderbook must reject a change that does not follow the last one applied")
+	assert.ErrorContains(t, err, "BTC-PERPETUAL change 178645851492 follows 178645851000, not the last applied 178645851491", "wsHandleOrderbook should name the change it rejects")
 	_, err = ex.Websocket.Orderbook.GetOrderbook(perp, asset.Futures)
 	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsHandleOrderbook should invalidate a book that missed a change")
 
@@ -56,9 +62,19 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	require.NoError(t, err, "GetOrderbook must not error after a new snapshot")
 	assert.Equal(t, int64(178645851600), book.LastUpdateID, "a new snapshot should replace the invalid book")
 
+	// Run serially, as other's book below replaces ex's, both stored under the test's name
+	t.Run("a change following one it missed", func(t *testing.T) {
+		err := ex.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"timestamp":1792107434116,"type":"change","prev_change_id":178645851601,"change_id":178645851602,"instrument_name":"BTC-PERPETUAL","bids":[["new",82140.0,5.0]],"asks":[]}`))
+		require.ErrorIs(t, err, errOrderbookOutOfSequence, "wsHandleOrderbook must reject a change following one it missed")
+		assert.ErrorContains(t, err, "BTC-PERPETUAL change 178645851602 follows 178645851601, not the last applied 178645851600", "wsHandleOrderbook should name the change it rejects")
+		_, err = ex.Websocket.Orderbook.GetOrderbook(perp, asset.Futures)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsHandleOrderbook should invalidate a book that missed a change")
+	})
+
 	other := newTestExchange(t)
 	err = other.wsHandleOrderbook(t.Context(), nil, "book.ETH-PERPETUAL.100ms", notification("book.ETH-PERPETUAL.100ms", `{"timestamp":1792107433716,"type":"change","prev_change_id":1,"change_id":2,"instrument_name":"ETH-PERPETUAL","bids":[["new",2500.0,1.0]],"asks":[]}`))
-	assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "wsHandleOrderbook should reject a change before any snapshot")
+	require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "wsHandleOrderbook must reject a change before any snapshot")
+	assert.Equal(t, 1, strings.Count(err.Error(), orderbook.ErrDepthNotFound.Error()), "wsHandleOrderbook should report a missing book once, though it cannot be invalidated either")
 
 	err = other.wsHandleOrderbook(t.Context(), nil, channel, notification(channel, `{"type":"bogus","instrument_name":"BTC-PERPETUAL","bids":[],"asks":[]}`))
 	assert.ErrorIs(t, err, errMalformedNotification, "wsHandleOrderbook should reject an unknown notification type")
@@ -75,6 +91,8 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	assert.Equal(t, orderbook.Levels{{Price: 82141, Amount: 66900}, {Price: 82140.5, Amount: 10}}, book.Bids, "wsHandleOrderbook should load a grouped book's bids")
 	assert.Equal(t, orderbook.Levels{{Price: 82141.5, Amount: 59940}, {Price: 82142, Amount: 10}}, book.Asks, "wsHandleOrderbook should load a grouped book's asks")
 	assert.Equal(t, int64(178645851772), book.LastUpdateID, "wsHandleOrderbook should record a grouped book's change ID")
+	assert.Equal(t, time.UnixMilli(1792107433899), book.LastUpdated, "wsHandleOrderbook should record a grouped book's time")
+	assert.Equal(t, other.Name, book.Exchange, "wsHandleOrderbook should load a grouped book under the exchange's name")
 	err = other.wsHandleOrderbook(t.Context(), nil, grouped, notification(grouped, `{"instrument_name":"BTC","bids":[],"asks":[]}`))
 	assert.ErrorIs(t, err, errUnsupportedInstrumentFormat, "wsHandleOrderbook should reject a grouped book's unresolved instrument")
 	err = other.wsHandleOrderbook(t.Context(), nil, grouped, notification(grouped, `{"instrument_name":"BTC-PERPETUAL","bids":[[1]],"asks":[]}`))
@@ -117,6 +135,11 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 		// Leaving out the levels without an amount still leaves the book's other checks to refuse a snapshot
 		err := other.wsHandleOrderbook(t.Context(), nil, "book.ETH-PERPETUAL.100ms", notification("book.ETH-PERPETUAL.100ms", `{"timestamp":1792107433716,"type":"snapshot","change_id":3,"instrument_name":"ETH-PERPETUAL","bids":[["new",2500.0,1.0],["new",2501.0,1.0]],"asks":[]}`))
 		assert.ErrorContains(t, err, "pricing out of order", "wsHandleOrderbook should still refuse a snapshot whose levels are out of order")
+	})
+	t.Run("grouped book out of order refused", func(t *testing.T) {
+		const groupedPerpetual = "book.ETH-PERPETUAL.none.10.100ms"
+		err := other.wsHandleOrderbook(t.Context(), nil, groupedPerpetual, notification(groupedPerpetual, `{"timestamp":1792107433716,"change_id":3,"instrument_name":"ETH-PERPETUAL","bids":[[2500.0,1.0],[2501.0,1.0]],"asks":[]}`))
+		assert.ErrorContains(t, err, "pricing out of order", "wsHandleOrderbook should refuse a grouped book whose levels are out of order")
 	})
 
 	// Trimmed from two live grouped spot books, which hold levels without an amount too, the second as its best ask
@@ -171,11 +194,12 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 func TestOrderbookChangeLevels(t *testing.T) {
 	t.Parallel()
 	levels := orderbookChangeLevels([]WebsocketOrderbookChange{
+		{Action: "new", Price: -1, Amount: 4},
 		{Action: "new", Price: 100, Amount: 1},
 		{Action: "change", Price: 101, Amount: 2},
 		{Action: bookDelete, Price: 102, Amount: 3},
 	})
-	assert.Equal(t, orderbook.Levels{{Price: 100, Amount: 1}, {Price: 101, Amount: 2}, {Price: 102}}, levels, "orderbookChangeLevels should zero a deleted level's amount, which removes it")
+	assert.Equal(t, orderbook.Levels{{Price: -1, Amount: 4}, {Price: 100, Amount: 1}, {Price: 101, Amount: 2}, {Price: 102}}, levels, "orderbookChangeLevels should zero a deleted level's amount, which removes it")
 	assert.Empty(t, orderbookChangeLevels(nil), "orderbookChangeLevels should return no levels for no changes")
 }
 
@@ -287,7 +311,7 @@ func TestMarkResubscribing(t *testing.T) {
 	const channel = "deribit_price_index.btc_usd"
 	assert.Nil(t, ex.markResubscribing(channel), "markResubscribing should return nil without a held subscription")
 	sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: channel}
-	sub.SetKey(qualifiedChannelKey{sub})
+	sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, sub), "AddSuccessfulSubscriptions must not error")
 	assert.Same(t, sub, ex.markResubscribing(channel), "markResubscribing should return the held subscription")
 	assert.Equal(t, subscription.ResubscribingState, sub.State(), "markResubscribing should mark the subscription as resubscribing")
@@ -470,7 +494,7 @@ func TestResubscribe(t *testing.T) {
 		ex, venue := newUnauthenticatedWebsocketTestExchange(t)
 		conn := subscriptionConnection(t, ex)
 		sub := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)}, Interval: kline.Raw, Authenticated: true, QualifiedChannel: "book.BTC-PERPETUAL.raw"}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 		err := ex.resubscribe(t.Context(), conn, markedResubscribing(t, ex, sub))
 		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "resubscribe should return why its unsubscribe was not sent")
@@ -627,7 +651,7 @@ func TestSubscribeAgain(t *testing.T) {
 	t.Parallel()
 	newSub := func() *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		return sub
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -694,7 +718,7 @@ func TestRemoveUnsubscribed(t *testing.T) {
 	resubscribing := func(t *testing.T, held bool) *subscription.Subscription {
 		t.Helper()
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		if held {
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 		}
@@ -706,7 +730,7 @@ func TestRemoveUnsubscribed(t *testing.T) {
 	// The manager records the subscriptions it subscribes against their connection
 	require.NoError(t, conn.Subscriptions().Add(sub), "Add must not error")
 	unrelated := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "eth_usd"}, QualifiedChannel: "deribit_price_index.eth_usd"}
-	unrelated.SetKey(qualifiedChannelKey{unrelated})
+	unrelated.SetKey(subscription.QualifiedKey{Subscription: unrelated})
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, unrelated), "AddSuccessfulSubscriptions must not error")
 	require.NoError(t, conn.Subscriptions().Add(unrelated), "Add must not error")
 	require.NoError(t, ex.removeUnsubscribed(conn, sub), "removeUnsubscribed must not error")
@@ -728,7 +752,7 @@ func TestRemoveUnsubscribed(t *testing.T) {
 	require.NoError(t, ex.WebsocketConnect(t.Context(), second), "WebsocketConnect must dial a second subscription connection")
 	require.NoError(t, ex.Websocket.TrackTestConnection(WebsocketSubscriptionConnection, second), "TrackTestConnection must not error")
 	onSecond := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
-	onSecond.SetKey(qualifiedChannelKey{onSecond})
+	onSecond.SetKey(subscription.QualifiedKey{Subscription: onSecond})
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(second, onSecond), "AddSuccessfulSubscriptions must not error")
 	require.NoError(t, second.Subscriptions().Add(onSecond), "Add must not error")
 	require.NoError(t, onSecond.SetState(subscription.ResubscribingState), "SetState must not error")
@@ -784,7 +808,7 @@ func TestMarkUnheld(t *testing.T) {
 			ex := newTestExchange(t)
 			newSub := func() *subscription.Subscription {
 				sub := &subscription.Subscription{Channel: ChannelPlatformState, QualifiedChannel: ChannelPlatformState}
-				sub.SetKey(qualifiedChannelKey{sub})
+				sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 				return sub
 			}
 			sub := newSub()
@@ -807,7 +831,7 @@ func TestChangeChannel(t *testing.T) {
 	t.Parallel()
 	priceIndex := func() *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		return sub
 	}
 
@@ -821,7 +845,7 @@ func TestChangeChannel(t *testing.T) {
 		conn, sub := subscriptionConnection(t, ex), priceIndex()
 		require.NoError(t, ex.changeChannel(t.Context(), conn, true, sub), "changeChannel must subscribe the channel")
 		require.NoError(t, ex.changeChannel(t.Context(), conn, false, sub), "changeChannel must unsubscribe the channel")
-		assert.Nil(t, ex.Websocket.GetSubscription(qualifiedChannelKey{sub}), "changeChannel should not store the subscription")
+		assert.Nil(t, ex.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: sub}), "changeChannel should not store the subscription")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
@@ -866,7 +890,7 @@ func TestChangeChannel(t *testing.T) {
 					assert.JSONEqf(t, `{"channels":["deribit_price_index.btc_usd"]}`, string(requests[0].Params), "changeChannel should send the subscription's channel for %s", tc.name)
 					assert.Equalf(t, subscriptionVenueConnection, requests[0].connection, "changeChannel should send its request over the connection given for %s", tc.name)
 				}
-				assert.Nilf(t, ex.Websocket.GetSubscription(qualifiedChannelKey{sub}), "changeChannel should neither store nor remove the subscription for %s", tc.name)
+				assert.Nilf(t, ex.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: sub}), "changeChannel should neither store nor remove the subscription for %s", tc.name)
 			})
 		}
 
@@ -886,7 +910,7 @@ func TestOnConnection(t *testing.T) {
 	conn := subscriptionConnection(t, ex)
 	newSub := func() *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPlatformState, QualifiedChannel: ChannelPlatformState}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		return sub
 	}
 	sub := newSub()
@@ -898,6 +922,7 @@ func TestOnConnection(t *testing.T) {
 	require.NoError(t, sub.SetState(subscription.ResubscribingState), "SetState must not error")
 	assert.ErrorIs(t, ex.onConnection(conn, sub, change), errNoLongerResubscribing, "onConnection should not make a change to a subscription it does not hold")
 	assert.Equal(t, subscription.UnsubscribedState, sub.State(), "onConnection should mark a subscription resubscribing it no longer holds as unsubscribed")
+	assert.NotErrorIs(t, ex.onConnection(conn, sub, change), subscription.ErrInStateAlready, "onConnection should leave a subscription it no longer holds that is unsubscribed already as it is")
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 	assert.ErrorIs(t, ex.onConnection(conn, sub, change), errNoLongerResubscribing, "onConnection should not make a change to a subscription subscribed again meanwhile")
 	assert.Equal(t, subscription.SubscribedState, sub.State(), "onConnection should leave a subscription subscribed again meanwhile subscribed")
@@ -986,8 +1011,14 @@ func TestWebsocketHandleTicker(t *testing.T) { //nolint:tparallel // Its tickers
 			data: `"timestamp":1789024542984,"last_price":78223.0,"mark_price":78178.92,"index_price":78178.92,"best_bid_price":78140.0,"best_bid_amount":0.0462,"best_ask_price":78249.0,"best_ask_amount":0.04,"implied_bid":null,"implied_ask":null,"min_price":76615.0,"max_price":79743.0,"stats":{"high":79755.0,"low":77785.0,"volume":8.6814,"volume_usd":682942.62,"volume_notional":682976.9009}`,
 			want: ticker.Price{Bid: 78140, BidSize: 0.0462, Ask: 78249, AskSize: 0.04, Last: 78223, Close: 78223, High: 79755, Low: 77785, BaseVolume: 8.6814, QuoteVolume: 682976.9009, MarkPrice: 78178.92, IndexPrice: 78178.92, LastUpdated: time.UnixMilli(1789024542984)},
 		},
+		{
+			// An option without bids
+			instrument: "BTC-25DEC26-84000-C", a: asset.Options,
+			data: `"timestamp":1797907272369,"last_price":0.0001,"mark_price":0.0,"index_price":45500.67,"best_bid_price":0.0,"best_bid_amount":0.0,"best_ask_price":0.0001,"best_ask_amount":5.0,"min_price":0.0001,"max_price":0.015,"stats":{"high":null,"low":null,"volume":0.0,"volume_usd":0.0}`,
+			want: ticker.Price{Ask: 0.0001, AskSize: 5, Last: 0.0001, Close: 0.0001, IndexPrice: 45500.67, LastUpdated: time.UnixMilli(1797907272369)},
+		},
 	} {
-		t.Run(tc.a.String(), func(t *testing.T) {
+		t.Run(tc.a.String()+" "+tc.instrument, func(t *testing.T) {
 			payload := `{"params":{"channel":"ticker.` + tc.instrument + `.100ms","data":{"instrument_name":"` + tc.instrument + `",` + tc.data + `}},"method":"subscription","jsonrpc":"2.0"}`
 			require.NoErrorf(t, ex.wsHandleData(t.Context(), nil, []byte(payload)), "wsHandleData must not error for %s", tc.instrument)
 
@@ -1002,15 +1033,27 @@ func TestWebsocketHandleTicker(t *testing.T) { //nolint:tparallel // Its tickers
 			default:
 				require.Failf(t, "no ticker price sent", "the ticker handler must send a ticker price for %s", tc.instrument)
 			}
+			stored, err := ticker.GetTicker(ex.Name, p, tc.a)
+			require.NoErrorf(t, err, "GetTicker must not error for %s", tc.instrument)
+			assert.Equalf(t, &tc.want, stored, "the ticker handler should store the ticker it relays for %s", tc.instrument)
 			assertNothingRelayed(t, ex)
 		})
 	}
 
-	err := ex.wsHandleTicker(t.Context(), notification("ticker.BTC.100ms", `{"instrument_name":"BTC","timestamp":1789024543036}`))
-	assert.ErrorIs(t, err, errUnsupportedInstrumentFormat, "wsHandleTicker should reject an instrument it cannot resolve")
-	err = ex.wsHandleTicker(t.Context(), notification("ticker.BTC-PERPETUAL.100ms", `{"instrument_name":"BTC-PERPETUAL","last_price":"high"}`))
-	assert.ErrorIs(t, err, errMalformedNotification, "wsHandleTicker should reject a malformed ticker")
-	assertNothingRelayed(t, ex)
+	for _, tc := range []struct {
+		name, instrument, data string
+		err                    error
+	}{
+		{name: "an instrument it cannot resolve", instrument: "BTC", data: `{"instrument_name":"BTC","timestamp":1789024543036}`, err: errUnsupportedInstrumentFormat},
+		{name: "a malformed ticker", instrument: "BTC-PERPETUAL", data: `{"instrument_name":"BTC-PERPETUAL","last_price":"high"}`, err: errMalformedNotification},
+		{name: "a ticker the store refuses", instrument: "BTC-PERPETUAL", data: `{"instrument_name":"BTC-PERPETUAL","best_bid_price":78187,"best_ask_price":78187}`, err: ticker.ErrBidEqualsAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ex.wsHandleTicker(t.Context(), notification("ticker."+tc.instrument+".100ms", tc.data))
+			assert.ErrorIsf(t, err, tc.err, "wsHandleTicker should reject %s", tc.name)
+			assertNothingRelayed(t, ex)
+		})
+	}
 }
 
 func TestWebsocketHandleQuote(t *testing.T) {
@@ -1080,6 +1123,26 @@ func TestWebsocketHandleQuote(t *testing.T) {
 		assert.Equal(t, exp, stored, "wsHandleQuote should keep the stored ticker's other fields")
 	})
 
+	for name, tc := range map[string]struct {
+		quote string
+		exp   ticker.Price
+	}{
+		"no bids left": {quote: `"best_ask_price":82141.5,"best_bid_price":0.0,"best_ask_amount":59940.0,"best_bid_amount":0.0`, exp: ticker.Price{Ask: 82141.5, AskSize: 59940}},
+		"no asks left": {quote: `"best_ask_price":0.0,"best_bid_price":82141.0,"best_ask_amount":0.0,"best_bid_amount":66900.0`, exp: ticker.Price{Bid: 82141, BidSize: 66900}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			require.NoError(t, ticker.ProcessTicker(&ticker.Price{ExchangeName: ex.Name, Pair: perp, AssetType: asset.Futures, Bid: 78186.5, BidSize: 25070, Ask: 78187, AskSize: 57700, Last: 78187, LastUpdated: time.UnixMilli(1789024543036)}), "ProcessTicker must not error")
+			require.NoError(t, ex.wsHandleQuote(t.Context(), notification(channel, `{"timestamp":1792107433899,"instrument_name":"BTC-PERPETUAL",`+tc.quote+`}`)), "wsHandleQuote must not error")
+			tc.exp.ExchangeName, tc.exp.Pair, tc.exp.AssetType, tc.exp.Last, tc.exp.LastUpdated = ex.Name, perp, asset.Futures, 78187, time.UnixMilli(1792107433899)
+			assert.Equal(t, &tc.exp, relayed(t, ex), "wsHandleQuote should clear the side Deribit no longer quotes")
+			stored, err := ticker.GetTicker(ex.Name, perp, asset.Futures)
+			require.NoError(t, err, "GetTicker must not error")
+			assert.Equal(t, &tc.exp, stored, "wsHandleQuote should store the ticker without the side Deribit no longer quotes")
+		})
+	}
+
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -1097,93 +1160,151 @@ func TestWebsocketHandleQuote(t *testing.T) {
 // only the fields that moved: part of stats or none of it, an explicit 0 for a book side that
 // empties, and a null for a range that empties. Built afresh, the first change zeroed every volume
 // and the day's range, since the store overwrites a pair wholesale
-func TestWebsocketHandleIncrementalTicker(t *testing.T) { //nolint:tparallel // Its BTC-PERPETUAL messages run serially, each change merging onto the ticker the message before it sent
+func TestWebsocketHandleIncrementalTicker(t *testing.T) {
 	t.Parallel()
-	ex := newTestExchange(t)
-
-	send := func(instrument, data string) error {
-		payload := `{"params":{"channel":"incremental_ticker.` + instrument + `","data":{"instrument_name":"` + instrument + `",` + data + `}},"method":"subscription","jsonrpc":"2.0"}`
-		return ex.wsHandleData(t.Context(), nil, []byte(payload))
-	}
-	received := func(t *testing.T) *ticker.Price {
+	send := func(t *testing.T, ex *Exchange, instrument, data string) error {
 		t.Helper()
-		select {
-		case msg := <-ex.Websocket.DataHandler.C:
-			got, ok := msg.Data.(*ticker.Price)
-			require.True(t, ok, "the incremental ticker handler must send a ticker price")
-			return got
-		default:
-			require.Fail(t, "no ticker price sent", "the incremental ticker handler must send one for each message")
-			return nil
+		return ex.wsHandleData(t.Context(), nil, notification("incremental_ticker."+instrument, `{"instrument_name":"`+instrument+`",`+data+`}`))
+	}
+	// relay sends an instrument's consecutive messages and returns what the last of them relays
+	relay := func(t *testing.T, ex *Exchange, instrument string, messages ...string) any {
+		t.Helper()
+		var last any
+		for _, data := range messages {
+			require.NoErrorf(t, send(t, ex, instrument, data), "wsHandleData must not error for %s", data)
+			last = relayed(t, ex)
 		}
+		return last
 	}
 
-	// Consecutive messages from incremental_ticker.BTC-PERPETUAL, run serially and in order, as each change merges onto the
-	// ticker the message before it sent
+	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	ethBTC := currency.NewPairWithDelimiter("ETH", "BTC", currency.UnderscoreDelimiter)
+	const (
+		perpSnapshot     = `"timestamp":1789023748046,"type":"snapshot","stats":{"high":79779.5,"low":77728.0,"price_change":-1.1276,"volume":4662.27109873,"volume_usd":367468920.0,"volume_notional":367468920.0},"index_price":78291.88,"last_price":78301.0,"min_price":77129.0,"max_price":79479.0,"mark_price":78304.05,"best_ask_price":78301.5,"best_bid_price":78301.0,"best_ask_amount":573260.0,"best_bid_amount":163420.0`
+		perpChange       = `"timestamp":1789023748464,"type":"change","stats":{"volume":4662.27109873,"volume_usd":367468920.0,"volume_notional":367468920.0},"index_price":78293.92,"last_price":7.83e4,"min_price":77131.0,"max_price":79481.0,"mark_price":78306.09,"best_ask_price":78300.5,"best_bid_price":7.83e4,"best_ask_amount":66980.0,"best_bid_amount":190.0`
+		perpWithoutStats = `"timestamp":1789023748827,"type":"change","min_price":77130.5,"max_price":79480.5,"mark_price":78305.55,"best_ask_amount":64270.0,"best_bid_amount":530.0`
+		ethBTCSnapshot   = `"timestamp":1797901147039,"type":"snapshot","state":"open","stats":{"high":0.0333,"low":0.0324,"volume":231.1139,"price_change":-0.3021,"volume_usd":345775.19,"volume_notional":7.63449652},"index_price":0.032978,"last_price":0.033,"min_price":0.0323,"max_price":0.0337,"mark_price":0.032978,"best_ask_price":0.033,"best_bid_price":0.0329,"best_ask_amount":22.8727,"best_bid_amount":1.3515`
+	)
+	perpTicker := ticker.Price{Pair: perp, AssetType: asset.Futures, Bid: 78300, BidSize: 530, Ask: 78300.5, AskSize: 64270, Last: 78300, Close: 78300, High: 79779.5, Low: 77728, BaseVolume: 4662.27109873, QuoteVolume: 367468920, MarkPrice: 78305.55, IndexPrice: 78293.92, LastUpdated: time.UnixMilli(1789023748827)}
+	// Each case's messages are consecutive ones of its instrument's channel, each change merging onto the ticker before it
 	for _, tc := range []struct {
-		name, data string
+		name, instrument string
+		messages         []string
+		exp              ticker.Price
 	}{
-		{name: "snapshot", data: `"timestamp":1789023748046,"type":"snapshot","stats":{"high":79779.5,"low":77728.0,"price_change":-1.1276,"volume":4662.27109873,"volume_usd":367468920.0,"volume_notional":367468920.0},"index_price":78291.88,"last_price":78301.0,"min_price":77129.0,"max_price":79479.0,"mark_price":78304.05,"best_ask_price":78301.5,"best_bid_price":78301.0,"best_ask_amount":573260.0,"best_bid_amount":163420.0`},
-		{name: "change with part of the stats", data: `"timestamp":1789023748464,"type":"change","stats":{"volume":4662.27109873,"volume_usd":367468920.0,"volume_notional":367468920.0},"index_price":78293.92,"last_price":7.83e4,"min_price":77131.0,"max_price":79481.0,"mark_price":78306.09,"best_ask_price":78300.5,"best_bid_price":7.83e4,"best_ask_amount":66980.0,"best_bid_amount":190.0`},
-		{name: "change without the stats", data: `"timestamp":1789023748827,"type":"change","min_price":77130.5,"max_price":79480.5,"mark_price":78305.55,"best_ask_amount":64270.0,"best_bid_amount":530.0`},
+		{
+			name: "a snapshot", instrument: "BTC-PERPETUAL",
+			messages: []string{perpSnapshot},
+			exp:      ticker.Price{Pair: perp, AssetType: asset.Futures, Bid: 78301, BidSize: 163420, Ask: 78301.5, AskSize: 573260, Last: 78301, Close: 78301, High: 79779.5, Low: 77728, BaseVolume: 4662.27109873, QuoteVolume: 367468920, MarkPrice: 78304.05, IndexPrice: 78291.88, LastUpdated: time.UnixMilli(1789023748046)},
+		},
+		{
+			name: "a change with part of the stats", instrument: "BTC-PERPETUAL",
+			messages: []string{perpSnapshot, perpChange},
+			exp:      ticker.Price{Pair: perp, AssetType: asset.Futures, Bid: 78300, BidSize: 190, Ask: 78300.5, AskSize: 66980, Last: 78300, Close: 78300, High: 79779.5, Low: 77728, BaseVolume: 4662.27109873, QuoteVolume: 367468920, MarkPrice: 78306.09, IndexPrice: 78293.92, LastUpdated: time.UnixMilli(1789023748464)},
+		},
+		{
+			name: "a change without the stats", instrument: "BTC-PERPETUAL",
+			messages: []string{perpSnapshot, perpChange, perpWithoutStats},
+			exp:      perpTicker,
+		},
+		{
+			name: "a change of the best prices alone, which keep their amounts", instrument: "BTC-PERPETUAL",
+			messages: []string{perpSnapshot, `"timestamp":1789023748464,"type":"change","best_ask_price":78302.0,"best_bid_price":78301.5`},
+			exp:      ticker.Price{Pair: perp, AssetType: asset.Futures, Bid: 78301.5, BidSize: 163420, Ask: 78302, AskSize: 573260, Last: 78301, Close: 78301, High: 79779.5, Low: 77728, BaseVolume: 4662.27109873, QuoteVolume: 367468920, MarkPrice: 78304.05, IndexPrice: 78291.88, LastUpdated: time.UnixMilli(1789023748464)},
+		},
+		{
+			name: "a bid sent as 0 as the only bid is pulled", instrument: "BTC-10SEP26-78000-P",
+			messages: []string{
+				`"timestamp":1789026089754,"type":"snapshot","stats":{"high":0.0055,"low":0.0001,"price_change":-95.6522,"volume":55.9,"volume_usd":8221.17},"index_price":77955.54,"last_price":0.0001,"min_price":0.0001,"max_price":0.0225,"mark_price":0.0009,"best_ask_price":0.0014,"best_bid_price":0.0001,"best_ask_amount":16.0,"best_bid_amount":16.0`,
+				`"timestamp":1789026091615,"type":"change","best_bid_price":0.0,"best_bid_amount":0.0`,
+			},
+			exp: ticker.Price{Pair: currency.NewPairWithDelimiter("BTC", "10SEP26-78000-P", currency.DashDelimiter), AssetType: asset.Options, Ask: 0.0014, AskSize: 16, Last: 0.0001, Close: 0.0001, High: 0.0055, Low: 0.0001, BaseVolume: 55.9, MarkPrice: 0.0009, IndexPrice: 77955.54, LastUpdated: time.UnixMilli(1789026091615)},
+		},
+		{
+			name: "a range sent as null as the only trade leaves the 24 hour window", instrument: "ETH-25DEC26-1200-P",
+			messages: []string{
+				`"timestamp":1789109461717,"type":"snapshot","state":"open","stats":{"high":0.0034,"low":0.0034,"price_change":0.0,"volume":2.0,"volume_usd":16.86},"index_price":2466.06,"last_price":0.0034,"open_interest":6764.0,"mark_price":0.0035,"best_ask_price":0.0038,"best_bid_price":0.0033,"best_ask_amount":30.0,"best_bid_amount":117.0`,
+				`"timestamp":1789110000494,"type":"change","stats":{"high":null,"low":null,"price_change":null,"volume":0.0,"volume_usd":0.0},"greeks":{"vega":0.67225,"theta":-0.23727,"rho":-0.17539},"index_price":2466.01,"estimated_delivery_price":2466.01,"bid_iv":73.23,"underlying_price":2491.08`,
+			},
+			exp: ticker.Price{Pair: currency.NewPairWithDelimiter("ETH", "25DEC26-1200-P", currency.DashDelimiter), AssetType: asset.Options, Bid: 0.0033, BidSize: 117, Ask: 0.0038, AskSize: 30, Last: 0.0034, Close: 0.0034, MarkPrice: 0.0035, IndexPrice: 2466.01, OpenInterest: 6764, LastUpdated: time.UnixMilli(1789110000494)},
+		},
+		{
+			name: "a spot snapshot, whose quote volume is its notional volume", instrument: "ETH_BTC",
+			messages: []string{ethBTCSnapshot},
+			exp:      ticker.Price{Pair: ethBTC, AssetType: asset.Spot, Bid: 0.0329, BidSize: 1.3515, Ask: 0.033, AskSize: 22.8727, Last: 0.033, Close: 0.033, High: 0.0333, Low: 0.0324, BaseVolume: 231.1139, QuoteVolume: 7.63449652, MarkPrice: 0.032978, IndexPrice: 0.032978, LastUpdated: time.UnixMilli(1797901147039)},
+		},
+		{
+			// Deribit sends another snapshot while nothing trades, trimmed of its stats and last price
+			name: "a second snapshot, replacing the first", instrument: "ETH_BTC",
+			messages: []string{ethBTCSnapshot, `"timestamp":1797901190038,"type":"snapshot","state":"open","index_price":0.03298,"min_price":0.0323,"max_price":0.0337,"mark_price":0.03298,"best_ask_price":0.033,"best_bid_price":0.0329,"best_ask_amount":22.8727,"best_bid_amount":1.3515`},
+			exp:      ticker.Price{Pair: ethBTC, AssetType: asset.Spot, Bid: 0.0329, BidSize: 1.3515, Ask: 0.033, AskSize: 22.8727, MarkPrice: 0.03298, IndexPrice: 0.03298, LastUpdated: time.UnixMilli(1797901190038)},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, send("BTC-PERPETUAL", tc.data), "wsHandleData must not error")
-			received(t)
+			t.Parallel()
+			ex := newTestExchange(t)
+			tc.exp.ExchangeName = ex.Name
+			assert.Equalf(t, &tc.exp, relay(t, ex, tc.instrument, tc.messages...), "wsHandleData should relay the whole ticker after %s", tc.name)
+			stored, err := ticker.GetTicker(ex.Name, tc.exp.Pair, tc.exp.AssetType)
+			require.NoError(t, err, "GetTicker must not error")
+			assert.Equalf(t, &tc.exp, stored, "wsHandleData should store the whole ticker after %s", tc.name)
 		})
 	}
-	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", "-")
 
-	// The data handler's consumer writes the store behind the reader, so an older ticker there must
-	// not be what the next change merges onto
-	require.NoError(t, ticker.ProcessTicker(&ticker.Price{ExchangeName: ex.Name, Pair: perp, AssetType: asset.Futures, Last: 78200, BaseVolume: 1}), "ProcessTicker must not error")
-	require.NoError(t, send("BTC-PERPETUAL", `"timestamp":1789023749000,"type":"change","index_price":78290.5`), "wsHandleData must not error")
-	assert.Equal(t, &ticker.Price{
-		ExchangeName: ex.Name,
-		Pair:         perp,
-		AssetType:    asset.Futures,
-		Bid:          78300,
-		BidSize:      530,
-		Ask:          78300.5,
-		AskSize:      64270,
-		Last:         78300,
-		Close:        78300,
-		High:         79779.5,
-		Low:          77728,
-		BaseVolume:   4662.27109873,
-		QuoteVolume:  367468920,
-		MarkPrice:    78305.55,
-		IndexPrice:   78290.5,
-		LastUpdated:  time.UnixMilli(1789023749000),
-	}, received(t), "each change should merge onto the ticker last sent rather than replace it or read the store")
+	t.Run("a change after an older ticker is stored", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		relay(t, ex, "BTC-PERPETUAL", perpSnapshot, perpChange, perpWithoutStats)
+		// The data handler's consumer writes the store behind the reader, so an older ticker there must
+		// not be what the next change merges onto
+		require.NoError(t, ticker.ProcessTicker(&ticker.Price{ExchangeName: ex.Name, Pair: perp, AssetType: asset.Futures, Last: 78200, BaseVolume: 1}), "ProcessTicker must not error")
+		exp := perpTicker
+		exp.ExchangeName, exp.IndexPrice, exp.LastUpdated = ex.Name, 78290.5, time.UnixMilli(1789023749000)
+		assert.Equal(t, &exp, relay(t, ex, "BTC-PERPETUAL", `"timestamp":1789023749000,"type":"change","index_price":78290.5`), "a change should merge onto the ticker last sent rather than replace it or read the store")
+	})
+	t.Run("a change after another instrument's messages", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		relay(t, ex, "BTC-PERPETUAL", perpSnapshot, perpChange, perpWithoutStats)
+		relay(t, ex, "ETH_BTC", ethBTCSnapshot)
+		exp := perpTicker
+		exp.ExchangeName, exp.IndexPrice, exp.LastUpdated = ex.Name, 78290.6, time.UnixMilli(1789023749100)
+		assert.Equal(t, &exp, relay(t, ex, "BTC-PERPETUAL", `"timestamp":1789023749100,"type":"change","index_price":78290.6`), "a change should merge onto its own instrument's ticker")
+	})
+	t.Run("a change after a snapshot the store refuses", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		require.ErrorIs(t, send(t, ex, "ETH-PERPETUAL", `"type":"snapshot","best_bid_price":2474,"best_ask_price":2474`), ticker.ErrBidEqualsAsk, "wsHandleData must reject a ticker the store refuses")
+		assertNothingRelayed(t, ex)
+		exp := &ticker.Price{ExchangeName: ex.Name, Pair: currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter), AssetType: asset.Futures, Bid: 2474, Ask: 2474.05, LastUpdated: time.UnixMilli(1789023748900)}
+		assert.Equal(t, exp, relay(t, ex, "ETH-PERPETUAL", `"timestamp":1789023748900,"type":"change","best_ask_price":2474.05`), "a change should merge onto a snapshot the store refused, which Deribit does not send again")
+	})
 
-	// Consecutive messages from incremental_ticker.BTC-10SEP26-78000-P, whose only bid is pulled
-	require.NoError(t, send("BTC-10SEP26-78000-P", `"timestamp":1789026089754,"type":"snapshot","stats":{"high":0.0055,"low":0.0001,"price_change":-95.6522,"volume":55.9,"volume_usd":8221.17},"index_price":77955.54,"last_price":0.0001,"min_price":0.0001,"max_price":0.0225,"mark_price":0.0009,"best_ask_price":0.0014,"best_bid_price":0.0001,"best_ask_amount":16.0,"best_bid_amount":16.0`), "wsHandleData must not error")
-	snapshot := received(t)
-	require.Equal(t, 0.0001, snapshot.Bid, "the snapshot's bid must be recorded")
-	require.NoError(t, send("BTC-10SEP26-78000-P", `"timestamp":1789026091615,"type":"change","best_bid_price":0.0,"best_bid_amount":0.0`), "wsHandleData must not error")
-	emptied := received(t)
-	assert.Zero(t, emptied.Bid, "a bid sent as 0 should clear the one before it rather than read as absent")
-	assert.Zero(t, emptied.BidSize, "a bid size sent as 0 should clear the one before it")
-	assert.Equal(t, 0.0014, emptied.Ask, "the side the change leaves out should keep its price")
-
-	// Consecutive messages from incremental_ticker.ETH-25DEC26-1200-P as its only trade left the 24
-	// hour window, which Deribit sends by nulling the day's range
-	require.NoError(t, send("ETH-25DEC26-1200-P", `"timestamp":1789109461717,"type":"snapshot","state":"open","stats":{"high":0.0034,"low":0.0034,"price_change":0.0,"volume":2.0,"volume_usd":16.86},"index_price":2466.06,"last_price":0.0034,"open_interest":6764.0,"mark_price":0.0035,"best_ask_price":0.0038,"best_bid_price":0.0033,"best_ask_amount":30.0,"best_bid_amount":117.0`), "wsHandleData must not error")
-	require.Equal(t, 0.0034, received(t).High, "the snapshot's high must be recorded")
-	require.NoError(t, send("ETH-25DEC26-1200-P", `"timestamp":1789110000494,"type":"change","stats":{"high":null,"low":null,"price_change":null,"volume":0.0,"volume_usd":0.0},"greeks":{"vega":0.67225,"theta":-0.23727,"rho":-0.17539},"index_price":2466.01,"estimated_delivery_price":2466.01,"bid_iv":73.23,"underlying_price":2491.08`), "wsHandleData must not error")
-	rolled := received(t)
-	assert.Zero(t, rolled.High, "a high sent as null should clear the one before it rather than read as absent")
-	assert.Zero(t, rolled.Low, "a low sent as null should clear the one before it")
-	assert.Zero(t, rolled.BaseVolume, "a volume sent as 0 should clear the one before it")
-	assert.Equal(t, 0.0034, rolled.Last, "the last price the change leaves out should be kept")
-
-	// A change with no snapshot before it has nothing to merge onto
-	assert.ErrorIs(t, send("ETH-PERPETUAL", `"timestamp":1789023748827,"type":"change","mark_price":2474.47`), errNoTickerSnapshot, "a change with no snapshot before it should error")
+	for _, tc := range []struct {
+		name, instrument, data string
+		err                    error
+	}{
+		{name: "a change with no snapshot before it to merge onto", instrument: "ETH-PERPETUAL", data: `"timestamp":1789023748827,"type":"change","mark_price":2474.47`, err: errNoTickerSnapshot},
+		{name: "an instrument it cannot resolve", instrument: "ETH", data: `"type":"snapshot"`, err: errUnsupportedInstrumentFormat},
+		{name: "a malformed ticker", instrument: "ETH-PERPETUAL", data: `"type":"snapshot","mark_price":"high"`, err: errMalformedNotification},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			assert.ErrorIsf(t, send(t, ex, tc.instrument, tc.data), tc.err, "wsHandleData should reject %s", tc.name)
+			assertNothingRelayed(t, ex)
+		})
+	}
 }
 
 func TestWebsocketIncrementalTickerUnmarshal(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]WebsocketIncrementalTicker{
+		`"current_funding":0.0001`: {CurrentFunding: new(0.0001)},
+		`"delivery_price":30001.5`: {DeliveryPrice: new(30001.5)},
+		`"funding_8h":0.0002`:      {Funding8Hour: new(0.0002)},
+		`"interest_value":0.0003`:  {InterestValue: new(0.0003)},
+	})
 	// A live snapshot from incremental_ticker.BTC-12SEP26-80000-C: the first message on the channel
 	// carries the whole ticker
 	const snapshot = `
@@ -1364,13 +1485,15 @@ func TestWebsocketIncrementalTickerTickerPrice(t *testing.T) {
 	assert.Equal(t, exp, state.tickerPrice("Deribit", pair, asset.Futures), "tickerPrice should map the merged state, leaving the ask the state lacks at zero")
 }
 
-func TestWebsocketHandleTrades(t *testing.T) { //nolint:tparallel // Its trades are read serially, in the order one notification relays them
-	t.Parallel()
-	// Trimmed from live trades.BTC-PERPETUAL.100ms and trades.option.BTC.100ms notifications
-	const trades = `[{"timestamp":1792107442821,"price":82143.5,"direction":"buy","index_price":82119.59,"instrument_name":"BTC-PERPETUAL","trade_seq":306494199,"amount":10.0,"mark_price":82142.62,"tick_direction":0,"starbase_match_id":236633583815503872,"trade_id":"452873170","contracts":1.0,"starbase_timestamp":1792107442821580489},{"timestamp":1792107567601,"iv":41.34,"price":0.026,"direction":"sell","index_price":82119.46,"instrument_name":"BTC-16OCT26-80000-C","trade_seq":42,"amount":1.0,"mark_price":0.02624559,"tick_direction":2,"trade_id":"452873286","contracts":1.0}]`
+// Not parallel: its saving cases enable the process-wide trade database
+func TestWebsocketHandleTrades(t *testing.T) {
+	// Trimmed from live trades.BTC-PERPETUAL.100ms, trades.option.BTC.100ms and trades.option.any.100ms notifications
+	const trades = `[{"timestamp":1792107442821,"price":82143.5,"direction":"buy","index_price":82119.59,"instrument_name":"BTC-PERPETUAL","trade_seq":306494199,"amount":10.0,"mark_price":82142.62,"tick_direction":0,"starbase_match_id":236633583815503872,"trade_id":"452873170","contracts":1.0,"starbase_timestamp":1792107442821580489},{"timestamp":1792107567601,"iv":41.34,"price":0.026,"direction":"sell","index_price":82119.46,"instrument_name":"BTC-16OCT26-80000-C","trade_seq":42,"amount":1.0,"mark_price":0.02624559,"tick_direction":2,"trade_id":"452873286","contracts":1.0},{"timestamp":1797901197850,"iv":59.83,"price":7.1e3,"direction":"buy","index_price":44998.73,"instrument_name":"BTC_USDC-26MAR27-48000-P","trade_seq":135,"amount":0.02,"mark_price":7120.9232662,"tick_direction":0,"starbase_match_id":260934353708658688,"trade_id":"USDC-194268288","contracts":0.02,"starbase_timestamp":1797901197850436133}]`
 	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
 	option, err := currency.NewPairFromString("BTC-16OCT26-80000-C")
 	require.NoError(t, err, "NewPairFromString must not error")
+	linearOption, err := currency.NewPairFromString("BTC_USDC-26MAR27-48000-P")
+	require.NoError(t, err, "NewPairFromString must not error for a linear option")
 
 	ex := newTestExchange(t)
 	ex.SetTradeFeedStatus(true)
@@ -1379,11 +1502,12 @@ func TestWebsocketHandleTrades(t *testing.T) { //nolint:tparallel // Its trades 
 	exp := []trade.Data{
 		{TID: "452873170", Exchange: ex.Name, CurrencyPair: perp, AssetType: asset.Futures, Side: order.Buy, Price: 82143.5, Amount: 10, Timestamp: time.UnixMilli(1792107442821)},
 		{TID: "452873286", Exchange: ex.Name, CurrencyPair: option, AssetType: asset.Options, Side: order.Sell, Price: 0.026, Amount: 1, Timestamp: time.UnixMilli(1792107567601)},
+		{TID: "USDC-194268288", Exchange: ex.Name, CurrencyPair: linearOption, AssetType: asset.Options, Side: order.Buy, Price: 7100, Amount: 0.02, Timestamp: time.UnixMilli(1797901197850)},
 	}
-	// The trades are read serially, in the order the notification relays them
 	for i := range exp {
+		result := relayed(t, ex)
 		t.Run(exp[i].TID, func(t *testing.T) {
-			assert.Equalf(t, exp[i], relayed(t, ex), "wsHandleTrades should relay trade %d", i)
+			assert.Equalf(t, exp[i], result, "wsHandleTrades should relay trade %d", i)
 		})
 	}
 
@@ -1400,9 +1524,70 @@ func TestWebsocketHandleTrades(t *testing.T) { //nolint:tparallel // Its trades 
 	disabled.SetSaveTradeDataStatus(false)
 	require.NoError(t, disabled.wsHandleTrades(t.Context(), notification("trades.future.BTC.100ms", trades)), "wsHandleTrades must not error with the trade feed off")
 	assertNothingRelayed(t, disabled)
+	t.Run("malformed, neither relayed nor saved", func(t *testing.T) {
+		assert.NoError(t, disabled.wsHandleTrades(t.Context(), notification("trades.future.BTC.100ms", `{}`)), "wsHandleTrades should not decode trades it neither relays nor saves")
+	})
+
+	// The trade buffer holds trades for the process-wide database, so it is off while trades that could be saved are
+	// passed on, and its configuration is put back once the test ends
+	if previous := database.DB.GetConfig(); previous != nil {
+		t.Cleanup(func() {
+			assert.NoError(t, database.DB.SetConfig(previous), "SetConfig should put the database's configuration back")
+		})
+	}
+	require.NoError(t, database.DB.SetConfig(new(database.Config)), "SetConfig must disable the database")
+	t.Run("saved without a database", func(t *testing.T) {
+		saving := newTestExchange(t)
+		saving.SetTradeFeedStatus(false)
+		saving.SetSaveTradeDataStatus(true)
+		require.NoError(t, saving.wsHandleTrades(t.Context(), notification("trades.future.BTC.100ms", trades)), "wsHandleTrades must not error saving trades with the trade feed off")
+		assertNothingRelayed(t, saving)
+		assert.ErrorIs(t, saving.wsHandleTrades(t.Context(), notification("trades.future.BTC.100ms", `{}`)), errMalformedNotification, "wsHandleTrades should reject malformed trades it would save")
+	})
+
+	// With a database enabled the trade buffer refuses a trade without an amount or a time or, as a combo's may be, at a zero
+	// price, and its refusal prints the trade passed to it
+	combo, err := currency.NewPairFromString("ETH-FS-25DEC26_PERP")
+	require.NoError(t, err, "NewPairFromString must not error for a combo")
+	require.NoError(t, database.DB.SetConfig(&database.Config{Enabled: true}), "SetConfig must enable the database")
+	for _, tc := range []struct {
+		name       string
+		tradeFeed  bool
+		saveTrades bool
+	}{
+		{name: "saved with the trade feed off", saveTrades: true},
+		{name: "saved with the trade feed on", tradeFeed: true, saveTrades: true},
+		{name: "not saved", tradeFeed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newTestExchange(t)
+			ex.SetTradeFeedStatus(tc.tradeFeed)
+			ex.SetSaveTradeDataStatus(tc.saveTrades)
+			err := ex.wsHandleTrades(t.Context(), notification("trades.future.BTC.100ms", `[{"instrument_name":"BTC-PERPETUAL","direction":"buy","trade_id":"1","price":1,"timestamp":1792107442821},{"instrument_name":"ETH-FS-25DEC26_PERP","direction":"sell","trade_id":"ETH-2","price":0.0,"amount":493.0,"timestamp":1792107442822},{"instrument_name":"BTC-16OCT26-80000-C","direction":"sell","trade_id":"3","price":0.026,"amount":0.1}]`))
+			if !tc.saveTrades {
+				assert.NoError(t, err, "wsHandleTrades should not save trades with trade saving off")
+			}
+			exp := []trade.Data{
+				{TID: "1", Exchange: ex.Name, CurrencyPair: perp, AssetType: asset.Futures, Side: order.Buy, Price: 1, Timestamp: time.UnixMilli(1792107442821)},
+				{TID: "ETH-2", Exchange: ex.Name, CurrencyPair: combo, AssetType: asset.FutureCombo, Side: order.Sell, Amount: 493, Timestamp: time.UnixMilli(1792107442822)},
+				{TID: "3", Exchange: ex.Name, CurrencyPair: option, AssetType: asset.Options, Side: order.Sell, Price: 0.026, Amount: 0.1},
+			}
+			if tc.saveTrades {
+				var refused error
+				for i := range exp {
+					refused = common.AppendError(refused, fmt.Errorf("%s received invalid trade data: %+v", ex.Name, exp[i]))
+				}
+				assert.EqualError(t, err, refused.Error(), "wsHandleTrades should pass the whole of every trade to the trade buffer, in order")
+			}
+			if tc.tradeFeed {
+				assert.Equal(t, []any{exp[0], exp[1], exp[2]}, []any{relayed(t, ex), relayed(t, ex), relayed(t, ex)}, "wsHandleTrades should relay every trade, in order, whether or not it is saved")
+			}
+			assertNothingRelayed(t, ex)
+		})
+	}
 }
 
-func TestWebsocketHandleCandle(t *testing.T) { //nolint:tparallel // Its refused channels run serially on one exchange
+func TestWebsocketHandleCandle(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	const channel = "chart.trades.BTC-PERPETUAL.1"
@@ -1423,6 +1608,15 @@ func TestWebsocketHandleCandle(t *testing.T) { //nolint:tparallel // Its refused
 		}},
 	}
 	assert.Equal(t, exp, relayed(t, ex), "wsHandleCandle should relay the candle, its cost as the quote volume, with the interval its channel's resolution names")
+	t.Run("a candle closing between its low and its high", func(t *testing.T) {
+		t.Parallel()
+		between := newTestExchange(t)
+		require.NoError(t, between.wsHandleCandle(t.Context(), channel, notification(channel, `{"close":44818.0,"high":44824.0,"low":44809.5,"open":44814.0,"tick":1797901860000,"cost":354790.0,"volume":7.91610229}`)), "wsHandleCandle must not error")
+		item := exp
+		item.Exchange = between.Name
+		item.Candles = []kline.Candle{{Time: time.UnixMilli(1797901860000), Open: 44814, High: 44824, Low: 44809.5, Close: 44818, Volume: 7.91610229, QuoteVolume: 354790}}
+		assert.Equal(t, item, relayed(t, between), "wsHandleCandle should relay each of the candle's prices in its place")
+	})
 
 	// The refused channels run serially on ex, so a refusal that leaves something behind for the next fails
 	for channel, expErr := range map[string]error{

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -100,12 +101,18 @@ func TestGetAssetFromInstrument(t *testing.T) {
 		{instrument: "ETH-CS-26SEP25-5000_5500", exp: asset.OptionCombo},
 		{instrument: "HELLOMOTO", err: errUnsupportedInstrumentFormat},
 		{instrument: "hi-my-name-is-moto", err: errUnsupportedInstrumentFormat},
+		// A future combo names its two legs after FS, joined by an underscore
+		{instrument: "BTC-FS-28NOV25", err: errUnsupportedInstrumentFormat},
+		{instrument: "BTC_USDC-FS-28NOV25", err: errUnsupportedInstrumentFormat},
 	} {
 		t.Run(tc.instrument, func(t *testing.T) {
 			t.Parallel()
 			a, err := getAssetFromInstrument(tc.instrument)
 			require.ErrorIsf(t, err, tc.err, "getAssetFromInstrument must return the expected error for %s", tc.instrument)
 			assert.Equalf(t, tc.exp, a, "getAssetFromInstrument should return %s's asset", tc.instrument)
+			if tc.err != nil {
+				assert.ErrorContainsf(t, err, tc.instrument, "getAssetFromInstrument should name %s in its error", tc.instrument)
+			}
 		})
 	}
 }
@@ -140,6 +147,8 @@ func TestOptionPairToString(t *testing.T) {
 		{Delimiter: currency.DashDelimiter, Base: currency.MATIC, Quote: currency.NewCode("USDC-6APR24-0d98-P")}: "MATIC_USDC-6APR24-0d98-P",
 		{Delimiter: currency.DashDelimiter, Base: currency.MATIC, Quote: currency.NewCode("USDC-8JUN24-0D99-P")}: "MATIC_USDC-8JUN24-0d99-P",
 		{Delimiter: currency.DashDelimiter, Base: currency.MATIC, Quote: currency.NewCode("USDC-6DEC29-0D87-C")}: "MATIC_USDC-6DEC29-0d87-C",
+		// Too short to name an expiry and a strike
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.USDC}: "BTC-USDC",
 	} {
 		t.Run(pair.String(), func(t *testing.T) {
 			t.Parallel()
@@ -156,6 +165,8 @@ func TestOptionComboPairToString(t *testing.T) {
 		{Delimiter: currency.DashDelimiter, Base: currency.ETH, Quote: currency.NewCode("CS-26SEP25-5000_5500")}:                  "ETH-CS-26SEP25-5000_5500",
 		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("PCAL-14NOV25_7NOV25-112000")}:            "BTC-PCAL-14NOV25_7NOV25-112000",
 		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("STRG-21OCT22")}:                          "BTC-STRG-21OCT22",
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDC-STRG-21OCT22")}:                     "BTC_USDC-STRG-21OCT22",
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDT-CS-26SEP25-107000_111000")}:         "BTC_USDT-CS-26SEP25-107000_111000",
 	} {
 		t.Run(pair.String(), func(t *testing.T) {
 			t.Parallel()
@@ -172,9 +183,13 @@ func TestFutureComboPairToString(t *testing.T) {
 		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("FS-30JAN26_26DEC25")}:   "BTC-FS-30JAN26_26DEC25",
 		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDC-FS-28NOV25_PERP")}: "BTC_USDC-FS-28NOV25_PERP",
 		{Delimiter: currency.DashDelimiter, Base: currency.ETH, Quote: currency.NewCode("USDC-FS-28NOV25_PERP")}: "ETH_USDC-FS-28NOV25_PERP",
-		// A pair without a dash, and one with the USDC prefix but no dash after it, are left as they are
-		{Base: currency.BTC, Quote: currency.USDT}:                                                         "BTCUSDT",
-		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDC-PERPETUAL")}: "BTC-USDC-PERPETUAL",
+		// A pair without a dash, one quoted in another currency, and one with the USDC prefix but no dash after it, are left
+		// as they are
+		{Base: currency.BTC, Quote: currency.USDT}:                                                               "BTCUSDT",
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDC-PERPETUAL")}:       "BTC-USDC-PERPETUAL",
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("USDT-FS-28NOV25_PERP")}: "BTC-USDT-FS-28NOV25_PERP",
+		// Too short after the first dash to hold the prefix
+		{Delimiter: currency.DashDelimiter, Base: currency.BTC, Quote: currency.NewCode("FS")}: "BTC-FS",
 	} {
 		t.Run(pair.String(), func(t *testing.T) {
 			t.Parallel()
@@ -306,6 +321,7 @@ func TestIsPerpetualFutureCurrency(t *testing.T) {
 		{name: "linear perpetual", a: asset.Futures, pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), exp: true},
 		{name: "dated future", a: asset.Futures, pair: currency.NewPair(currency.BTC, currency.NewCode("27MAR26"))},
 		{name: "future combo with a perpetual leg", a: asset.FutureCombo, pair: currency.NewPair(currency.BTC, currency.NewCode("FS-27SEP24_PERP"))},
+		{name: "perpetual named as a future combo", a: asset.FutureCombo, pair: currency.NewPair(currency.BTC, currency.NewCode(perpString))},
 		{name: "option combo", a: asset.OptionCombo, pair: currency.NewPair(currency.BTC, currency.NewCode("STRG-21OCT22"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,11 +356,15 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 	}{
 		{name: "linear perpetual", a: asset.Futures, pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), exp: tradeBaseURL + tradeFutures + "BTC_USDC-PERPETUAL"},
 		{name: "inverse perpetual", a: asset.Futures, pair: currency.NewPair(currency.BTC, currency.NewCode(perpString)), exp: tradeBaseURL + tradeFutures + "BTC_PERPETUAL"},
+		{name: "dated future", a: asset.Futures, pair: currency.NewPairWithDelimiter("btc", "25dec26", currency.DashDelimiter), exp: tradeBaseURL + tradeFutures + "BTC-25DEC26"},
 		{name: "spot pair", a: asset.Spot, pair: currency.NewPair(currency.BTC, currency.USDC), exp: tradeBaseURL + tradeSpot + "BTC_USDC"},
 		{name: "call option", a: asset.Options, pair: currency.NewPair(currency.BTC, currency.NewCode("14JUN24-62000-C")), exp: tradeBaseURL + tradeOptions + "BTC/BTC-14JUN24"},
 		{name: "lower case put option", a: asset.Options, pair: currency.NewPair(currency.BTC, currency.NewCode("14jun24-62000-p")), exp: tradeBaseURL + tradeOptions + "BTC/BTC-14JUN24"},
+		{name: "put option with its delimiter", a: asset.Options, pair: currency.NewPairWithDelimiter("ETH", "14JUN24-3200-P", currency.DashDelimiter), exp: tradeBaseURL + tradeOptions + "ETH/ETH-14JUN24"},
 		{name: "option of an unknown type", a: asset.Options, pair: currency.NewPair(currency.BTC, currency.NewCode("14JUN24-62000-X")), exp: tradeBaseURL + tradeOptions + "BTC"},
 		{name: "option without an expiry", a: asset.Options, pair: currency.NewPair(currency.BTC, currency.NewCode("C")), exp: tradeBaseURL + tradeOptions + "BTC"},
+		{name: "lower case future combo", a: asset.FutureCombo, pair: currency.NewPairWithDelimiter("btc", "FS-25DEC26_PERP", currency.DashDelimiter), exp: tradeBaseURL + tradeFuturesCombo + "BTC-FS-25DEC26_PERP"},
+		{name: "lower case option combo", a: asset.OptionCombo, pair: currency.NewPairWithDelimiter("btc", "CS-26MAR27-100000_130000", currency.DashDelimiter), exp: tradeBaseURL + tradeOptionsCombo + "BTC"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -360,30 +380,15 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 func TestOrderDetail(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
-	o := &OrderResponse{
-		OrderID:             "ETH-584849853",
-		OrderState:          "open",
-		OrderType:           "stop_limit",
-		TimeInForce:         "good_til_cancelled",
-		InstrumentName:      "ETH-PERPETUAL",
-		CreationTimestamp:   types.Time(time.UnixMilli(1550659803407)),
-		LastUpdateTimestamp: types.Time(time.UnixMilli(1550659803470)),
-		Direction:           DirectionSell,
-		Price:               OrderPrice{Value: 140},
-		Label:               "client-1",
-		PostOnly:            true,
-		ReduceOnly:          true,
-		Amount:              40,
-		FilledAmount:        10,
-		AveragePrice:        141.5,
-		TriggerPrice:        145,
-	}
+	var o *OrderResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"order_id":"ETH-584849853","order_state":"open","order_type":"stop_limit","time_in_force":"good_til_cancelled","instrument_name":"ETH-PERPETUAL","creation_timestamp":1550659803407,"last_update_timestamp":1550659803470,`+
+		`"direction":"sell","price":140,"label":" Client 1 ","post_only":true,"reduce_only":true,"amount":40,"filled_amount":10,"average_price":141.5,"trigger_price":145,`+mockOtherOrderFields+`}`), &o), "Decoding the order must not error")
 	detail, err := ex.orderDetail(o)
 	require.NoError(t, err, "orderDetail must not error")
 	exp := &order.Detail{
 		Exchange:             ex.Name,
 		OrderID:              "ETH-584849853",
-		ClientOrderID:        "client-1",
+		ClientOrderID:        " Client 1 ",
 		Pair:                 currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter),
 		AssetType:            asset.Futures,
 		Side:                 order.Sell,
@@ -417,6 +422,28 @@ func TestOrderDetail(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
+		state     string
+		triggered bool
+		exp       order.Status
+	}{
+		{state: "open", triggered: true, exp: order.Open},
+		{state: "untriggered", exp: order.Pending},
+	} {
+		t.Run("an unfilled "+tc.state+" trigger order that is reduce only but not post only", func(t *testing.T) {
+			t.Parallel()
+			unfilled := *o
+			unfilled.OrderState, unfilled.Triggered = tc.state, tc.triggered
+			unfilled.FilledAmount, unfilled.AveragePrice, unfilled.PostOnly = 0, 0, false
+			detail, err := ex.orderDetail(&unfilled)
+			require.NoError(t, err, "orderDetail must not error")
+			unfilledExp := *exp
+			unfilledExp.Status, unfilledExp.TimeInForce = tc.exp, order.GoodTillCancel
+			unfilledExp.ExecutedAmount, unfilledExp.RemainingAmount, unfilledExp.AverageExecutedPrice = 0, 40, 0
+			assert.Equal(t, &unfilledExp, detail, "orderDetail should take neither the trigger price as a fill nor reduce only as post only")
+		})
+	}
+
+	for _, tc := range []struct {
 		name   string
 		mutate func(*OrderResponse)
 		err    error
@@ -441,16 +468,9 @@ func TestOrderDetail(t *testing.T) {
 func TestUserTradeFill(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
-	userTrade := &UserTradeResponse{
-		TradeID:        "48079254",
-		InstrumentName: "BTC-PERPETUAL",
-		Timestamp:      types.Time(time.UnixMilli(1590484156350)),
-		OrderID:        "4008965646",
-		Direction:      DirectionBuy,
-		Price:          8954,
-		Amount:         20,
-		Label:          "client-2",
-	}
+	var userTrade *UserTradeResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"trade_id":"48079254","instrument_name":"BTC-PERPETUAL","timestamp":1590484156350,"order_id":"4008965646","direction":"buy","price":8954,"amount":20,"label":"client-2",`+
+		`"order_type":"limit","original_order_type":"market","fee":0.00000112,"fee_currency":"BTC","liquidity":"T",`+mockOtherTradeFields+`}`), &userTrade), "Decoding the trade must not error")
 	data, err := ex.userTradeFill(userTrade)
 	require.NoError(t, err, "userTradeFill must not error")
 	exp := &fill.Data{
@@ -554,6 +574,16 @@ const (
 	mockWrapperCancelOrderID   = "ETH-SLIS-12"
 	mockWrapperLabel           = "fooBar"
 	mockWrapperLabelInstrument = "BTC-15FEB19-3250-P"
+	// mockOtherOrderFields and mockOtherTradeFields are the fields of Deribit's orders and the account's trades that no
+	// wrapper method reports, each with a value of its own, so a reply holding them shows one read in another's place;
+	// no order or trade of Deribit's holds them all at once
+	mockOtherOrderFields = `"starbase_order_id":103148386171,"starbase_client_order_id":"sbe-1","starbase_last_update_timestamp":1797811299000000000,"api":true,"web":true,"mobile":true,"is_rebalance":true,"is_liquidation":true,"reject_post_only":true,` +
+		`"refresh_amount":61,"display_amount":62,"contracts":63,"advanced":"usd","implv":64,"usd":65,"triggered":true,"trigger":"mark_price","trigger_offset":66,"trigger_reference_price":67,"trigger_order_id":"SLTB-8","trigger_fill_condition":"incremental",` +
+		`"block_trade":true,"risk_reducing":true,"replaced":true,"auto_replaced":true,"mmp":true,"mmp_group":"group-1","mmp_cancelled":true,"quote_set_id":"set-1","quote_id":"quote-1","combo_order_id":"combo-1","app_name":"app-1","cancel_reason":"user_request",` +
+		`"oto_order_ids":["OTO-1"],"oco_ref":"oco-1","primary_order_id":"primary-1","is_secondary_oto":true,"is_primary_otoco":true`
+	mockOtherTradeFields = `"trade_seq":71,"starbase_timestamp":1797811298000000000,"starbase_order_id":103148386172,"starbase_client_order_id":"sbe-2","starbase_match_id":258838631349760001,"advanced":"implv","tick_direction":2,"index_price":72,"contracts":73,"iv":74,` +
+		`"underlying_price":75,"mark_price":76,"profit_loss":77,"liquidation":"M","state":"open","matching_id":"ETH-584849999","block_trade_id":"BLOCK-1","block_trade_leg_count":78,"block_rfq_id":79,"block_rfq_quote_id":80,"reduce_only":true,"post_only":true,"mmp":true,"risk_reducing":true,` +
+		`"self_trade":true,"api":true,"combo_id":"combo-2","combo_trade_id":"combo-trade-2","quote_set_id":"set-2","quote_id":"quote-2"`
 )
 
 // mockWrapperBuySubmit returns the order of Deribit's documented buy example
@@ -820,7 +850,113 @@ func TestWrapperOverWebsocket(t *testing.T) {
 		assert.True(t, ex.websocketForWrapper(false), "websocketForWrapper should send public requests over an unauthenticated connection")
 		assert.False(t, ex.websocketForWrapper(true), "websocketForWrapper should send private requests over HTTP without an authenticated connection")
 	})
+
+	for name, connect := range map[string]func(*testing.T) (*Exchange, *websocketVenue){
+		"each method over an authenticated connection":   newWebsocketTestExchange,
+		"each method over an unauthenticated connection": newUnauthenticatedWebsocketTestExchange,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket refuses the requests in mock mode")
+			}
+			ex, venue := connect(t)
+			// Each refusal names the request refused and the route it took
+			refusal := func(method, route string) string {
+				return `"error":{"code":11050,"message":"` + method + ` over ` + route + `"}}`
+			}
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, err := io.WriteString(w, `{"jsonrpc":"2.0",`+refusal(strings.TrimPrefix(r.URL.Path, apiPath), "HTTP"))
+				assert.NoError(t, err, "Writing the refusal should not error")
+			}))
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+			btc := wrapperTestPair(t, asset.Futures)
+			setWrapperTestPairs(t, ex, asset.Futures, btc)
+			everyOrder := &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType}
+			btcOrders := &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{btc}}
+			tradesStart, tradesEnd := wrapperHistoricTradesWindow()
+			candlesStart, candlesEnd := wrapperCandlesWindow()
+			ctx := t.Context()
+			// The methods run in turn, as they share the connection
+			for _, tc := range []struct {
+				name string
+				// refused is the request the method stops at
+				refused string
+				call    func() error
+			}{
+				{name: "FetchTradablePairs", refused: "public/get_instruments", call: func() error { return errorOf(ex.FetchTradablePairs(ctx, asset.Futures)) }},
+				{name: "UpdateTradablePairs", refused: "public/get_instruments", call: func() error { return ex.UpdateTradablePairs(ctx) }},
+				{name: "UpdateTickers", refused: "public/get_book_summary_by_currency", call: func() error { return ex.UpdateTickers(ctx, asset.Futures) }},
+				{name: "UpdateTicker", refused: "public/ticker", call: func() error { return errorOf(ex.UpdateTicker(ctx, btc, asset.Futures)) }},
+				{name: "UpdateOrderbook", refused: "public/get_order_book", call: func() error { return errorOf(ex.UpdateOrderbook(ctx, btc, asset.Futures)) }},
+				{name: "GetRecentTrades", refused: "public/get_last_trades_by_instrument", call: func() error { return errorOf(ex.GetRecentTrades(ctx, btc, asset.Futures)) }},
+				{name: "GetHistoricTrades", refused: "public/get_last_trades_by_instrument_and_time", call: func() error { return errorOf(ex.GetHistoricTrades(ctx, btc, asset.Futures, tradesStart, tradesEnd)) }},
+				{name: "GetHistoricCandles", refused: "public/get_tradingview_chart_data", call: func() error {
+					return errorOf(ex.GetHistoricCandles(ctx, btc, asset.Futures, kline.OneHour, candlesStart, candlesEnd))
+				}},
+				{name: "GetServerTime", refused: "public/get_time", call: func() error { return errorOf(ex.GetServerTime(ctx, asset.Futures)) }},
+				{name: "GetAvailableTransferChains", refused: "public/get_currencies", call: func() error { return errorOf(ex.GetAvailableTransferChains(ctx, currency.BTC)) }},
+				{name: "GetFeeByType of a trade", refused: "public/get_instrument", call: func() error {
+					return errorOf(ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: btc, Amount: 1, PurchasePrice: 1}))
+				}},
+				{name: "GetFuturesContractDetails", refused: "public/get_instruments", call: func() error { return errorOf(ex.GetFuturesContractDetails(ctx, asset.Futures)) }},
+				{name: "UpdateOrderExecutionLimits", refused: "public/get_instruments", call: func() error { return ex.UpdateOrderExecutionLimits(ctx, asset.Futures) }},
+				{name: "GetOpenInterest", refused: "public/get_book_summary_by_instrument", call: func() error {
+					return errorOf(ex.GetOpenInterest(ctx, key.PairAsset{Base: btc.Base.Item, Quote: btc.Quote.Item, Asset: asset.Futures}))
+				}},
+				{name: "GetLatestFundingRates", refused: "public/get_funding_rate_history", call: func() error {
+					return errorOf(ex.GetLatestFundingRates(ctx, &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: btc}))
+				}},
+				{name: "GetHistoricalFundingRates", refused: "public/get_funding_rate_history", call: func() error {
+					return errorOf(ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: btc, StartDate: candlesStart, EndDate: candlesEnd}))
+				}},
+				// The recorded reply answers the public request GetFuturesPositionSummary sends first
+				{name: "GetFuturesPositionSummary", refused: "private/get_position", call: func() error {
+					return errorOf(ex.GetFuturesPositionSummary(ctx, &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: btc}))
+				}},
+				{name: "UpdateAccountBalances", refused: "private/get_account_summaries", call: func() error { return errorOf(ex.UpdateAccountBalances(ctx, asset.Futures)) }},
+				{name: "GetAccountFundingHistory", refused: "private/get_currencies", call: func() error { return errorOf(ex.GetAccountFundingHistory(ctx)) }},
+				{name: "GetWithdrawalsHistory of every currency", refused: "private/get_currencies", call: func() error { return errorOf(ex.GetWithdrawalsHistory(ctx, currency.EMPTYCODE, asset.Futures)) }},
+				{name: "GetWithdrawalsHistory of a currency", refused: "private/get_withdrawals", call: func() error { return errorOf(ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Futures)) }},
+				{name: "SubmitOrder", refused: "private/buy", call: func() error { return errorOf(ex.SubmitOrder(ctx, mockWrapperBuySubmit())) }},
+				{name: "ModifyOrder by order ID", refused: "private/edit", call: func() error {
+					return errorOf(ex.ModifyOrder(ctx, &order.Modify{OrderID: "17", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
+				}},
+				{name: "ModifyOrder by label", refused: "private/edit_by_label", call: func() error {
+					return errorOf(ex.ModifyOrder(ctx, &order.Modify{ClientOrderID: "gct", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
+				}},
+				{name: "CancelOrder", refused: "private/cancel", call: func() error {
+					return ex.CancelOrder(ctx, &order.Cancel{OrderID: "17", Pair: btc, AssetType: asset.Futures})
+				}},
+				{name: "CancelAllOrders of a pair", refused: "private/cancel_all_by_instrument", call: func() error {
+					return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{Pair: btc, AssetType: asset.Futures}))
+				}},
+				{name: "CancelAllOrders of every pair", refused: "private/cancel_all_by_kind_or_type", call: func() error { return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Futures})) }},
+				{name: "GetOrderInfo", refused: "private/get_order_state", call: func() error { return errorOf(ex.GetOrderInfo(ctx, "17", btc, asset.Futures)) }},
+				{name: "GetDepositAddress", refused: "private/get_current_deposit_address", call: func() error { return errorOf(ex.GetDepositAddress(ctx, currency.BTC, "", "")) }},
+				{name: "WithdrawCryptocurrencyFunds", refused: "private/withdraw", call: func() error { return errorOf(ex.WithdrawCryptocurrencyFunds(ctx, mockWrapperWithdrawRequest())) }},
+				{name: "GetActiveOrders of a pair", refused: "private/get_open_orders_by_instrument", call: func() error { return errorOf(ex.GetActiveOrders(ctx, btcOrders)) }},
+				{name: "GetActiveOrders of every pair", refused: "private/get_open_orders", call: func() error { return errorOf(ex.GetActiveOrders(ctx, everyOrder)) }},
+				{name: "GetOrderHistory", refused: "private/get_order_history_by_instrument", call: func() error { return errorOf(ex.GetOrderHistory(ctx, btcOrders)) }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					route := "HTTP"
+					if strings.HasPrefix(tc.refused, "public/") || ex.Websocket.CanUseAuthenticatedEndpoints() {
+						route = "the websocket"
+						venue.answerNext(tc.refused, "{"+refusal(tc.refused, route))
+					}
+					var apiErr *APIError
+					require.ErrorAsf(t, tc.call(), &apiErr, "%s must return Deribit's refusal", tc.name)
+					assert.Equalf(t, tc.refused+" over "+route, apiErr.Message, "%s should send its request over %s", tc.name, route)
+				})
+			}
+		})
+	}
 }
+
+// errorOf fits a method that also returns a result into a table of methods returning an error
+func errorOf[T any](_ T, err error) error { return err }
 
 func TestPairInstrument(t *testing.T) {
 	t.Parallel()
@@ -870,6 +1006,23 @@ func TestAssetKind(t *testing.T) {
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "assetKind should reject an unsupported asset")
 }
 
+func TestGetAssetKind(t *testing.T) {
+	t.Parallel()
+	for a, exp := range map[asset.Item]string{
+		asset.Spot:        "spot",
+		asset.Futures:     "future",
+		asset.Options:     "option",
+		asset.FutureCombo: "future_combo",
+		asset.OptionCombo: "option_combo",
+		asset.Margin:      "any",
+	} {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, exp, e.GetAssetKind(a), "GetAssetKind should return %s's kind", a)
+		})
+	}
+}
+
 func TestStringToAssetKind(t *testing.T) {
 	t.Parallel()
 	for kind, exp := range map[string]asset.Item{
@@ -892,20 +1045,42 @@ func TestStringToAssetKind(t *testing.T) {
 
 func TestFetchTradablePairs(t *testing.T) {
 	t.Parallel()
-	ex := newTestExchange(t)
-	// The assets are fetched serially on ex before the checks below, so a fetch that keeps state from the one before
-	// fails them
-	for _, a := range ex.GetAssetTypes(false) {
-		t.Run(a.String(), func(t *testing.T) {
+	t.Run("each asset in turn", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		// The assets are fetched serially on ex before the checks below, so a fetch that keeps state from the one before
+		// fails them
+		for _, a := range ex.GetAssetTypes(false) {
+			t.Run(a.String(), func(t *testing.T) {
+				pairs, err := ex.FetchTradablePairs(t.Context(), a)
+				require.NoErrorf(t, err, "FetchTradablePairs must not error for %s", a)
+				assert.Truef(t, pairs.Contains(wrapperTestPair(t, a), true), "FetchTradablePairs should return %s's test pair", a)
+			})
+		}
+		assert.True(t, ex.isCoinbaseRoutedSpot("BTC_USDC"), "FetchTradablePairs should remember the spot Deribit routes to Coinbase Exchange")
+		assert.False(t, ex.isCoinbaseRoutedSpot(wrapperTradesSpot), "FetchTradablePairs should not remember spot Deribit matches itself")
+	})
+	_, err := e.FetchTradablePairs(t.Context(), asset.Margin)
+	assert.ErrorIs(t, err, asset.ErrNotSupported, "FetchTradablePairs should reject an unsupported asset")
+
+	for a, kind := range map[asset.Item]string{
+		asset.Spot:        "spot",
+		asset.Futures:     "future",
+		asset.Options:     "option",
+		asset.FutureCombo: "future_combo",
+		asset.OptionCombo: "option_combo",
+	} {
+		t.Run("only "+kind+" instruments requested", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				return `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-ONE","is_active":true},{"instrument_name":"ETH-TWO","is_active":true}]}`
+			})
 			pairs, err := ex.FetchTradablePairs(t.Context(), a)
 			require.NoErrorf(t, err, "FetchTradablePairs must not error for %s", a)
-			assert.Truef(t, pairs.Contains(wrapperTestPair(t, a), true), "FetchTradablePairs should return %s's test pair", a)
+			assert.Equalf(t, []string{`public/get_instruments {"currency":"any","kind":"` + kind + `"}`}, sent(), "FetchTradablePairs should request %s's instruments once", a)
+			assert.Equalf(t, []string{"BTC-ONE", "ETH-TWO"}, pairs.Strings(), "FetchTradablePairs should return every one of %s's instruments", a)
 		})
 	}
-	assert.True(t, ex.isCoinbaseRoutedSpot("BTC_USDC"), "FetchTradablePairs should remember the spot Deribit routes to Coinbase Exchange")
-	assert.False(t, ex.isCoinbaseRoutedSpot(wrapperTradesSpot), "FetchTradablePairs should not remember spot Deribit matches itself")
-	_, err := ex.FetchTradablePairs(t.Context(), asset.Margin)
-	assert.ErrorIs(t, err, asset.ErrNotSupported, "FetchTradablePairs should reject an unsupported asset")
 
 	t.Run("Coinbase routed spot after the other assets", func(t *testing.T) {
 		t.Parallel()
@@ -927,7 +1102,7 @@ func TestFetchTradablePairs(t *testing.T) {
 	})
 }
 
-func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // Its assets are read serially on one exchange before the routed spot check
+func TestUpdateTradablePairs(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
@@ -940,34 +1115,131 @@ func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // Its assets ar
 		})
 	}
 	assert.True(t, ex.isCoinbaseRoutedSpot("BTC_USDC"), "UpdateTradablePairs should remember the spot Deribit routes to Coinbase Exchange")
+
+	t.Run("each asset's own pairs from one request", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":[
+				{"instrument_name":"BTC-PERPETUAL","kind":"future","is_active":true},{"instrument_name":"ETH-PERPETUAL","kind":"future","is_active":true},
+				{"instrument_name":"BTC_USDC","kind":"spot","is_active":true},{"instrument_name":"ETH_USDC","kind":"spot","is_active":true},{"instrument_name":"SOL_USDC","kind":"spot"},
+				{"instrument_name":"BTC-25DEC26-50000-C","kind":"option","is_active":true},{"instrument_name":"BTC-25DEC26-50000-P","kind":"option","is_active":true},
+				{"instrument_name":"BTC-FS-25DEC26_PERP","kind":"future_combo","is_active":true},{"instrument_name":"ETH-FS-25DEC26_PERP","kind":"future_combo","is_active":true},
+				{"instrument_name":"BTC-CS-25DEC26-50000_60000","kind":"option_combo","is_active":true},{"instrument_name":"BTC-PS-25DEC26-60000_50000","kind":"option_combo","is_active":true},
+				{"instrument_name":"BTC-LATER","kind":"a kind Deribit adds later","is_active":true}]}`
+		})
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Options, false), "SetAssetEnabled must not error")
+		require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
+		assert.Equal(t, []string{`public/get_instruments {"currency":"any"}`}, sent(), "UpdateTradablePairs should make one request for every instrument")
+		for a, exp := range map[asset.Item][]string{
+			asset.Spot:        {"BTC_USDC", "ETH_USDC"},
+			asset.Futures:     {"BTC-PERPETUAL", "ETH-PERPETUAL"},
+			asset.Options:     {"BTC-25DEC26-50000-C", "BTC-25DEC26-50000-P"},
+			asset.FutureCombo: {"BTC-FS-25DEC26_PERP", "ETH-FS-25DEC26_PERP"},
+			asset.OptionCombo: {"BTC-CS-25DEC26-50000_60000", "BTC-PS-25DEC26-60000_50000"},
+		} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				pairs, err := ex.GetAvailablePairs(a)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
+				assert.Equalf(t, exp, pairs.Strings(), "UpdateTradablePairs should store %s's active pairs", a)
+			})
+		}
+	})
+
+	t.Run("an instrument that cannot be read as a pair", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":"","kind":"option","is_active":true},{"instrument_name":"BTC-ONE","kind":"future","is_active":true},{"instrument_name":"BTC_TWO","kind":"spot","is_active":true},{"instrument_name":"BTC-FS-THREE","kind":"future_combo","is_active":true},{"instrument_name":"BTC-CS-FOUR","kind":"option_combo","is_active":true}]}`)
+		options, err := ex.GetAvailablePairs(asset.Options)
+		require.NoError(t, err, "GetAvailablePairs must not error for options")
+		assert.ErrorIs(t, ex.UpdateTradablePairs(t.Context()), currency.ErrCreatingPair, "UpdateTradablePairs should report an instrument it cannot read as a pair")
+		for a, exp := range map[asset.Item][]string{
+			asset.Spot:        {"BTC_TWO"},
+			asset.Futures:     {"BTC-ONE"},
+			asset.Options:     options.Strings(),
+			asset.FutureCombo: {"BTC-FS-THREE"},
+			asset.OptionCombo: {"BTC-CS-FOUR"},
+		} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				pairs, err := ex.GetAvailablePairs(a)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
+				assert.Equalf(t, exp, pairs.Strings(), "UpdateTradablePairs should store %s's pairs whichever other asset it cannot read", a)
+			})
+		}
+	})
 }
 
 func TestTradablePairs(t *testing.T) {
 	t.Parallel()
-	ex := newTestExchange(t)
-	instruments := []InstrumentResponse{
-		{InstrumentName: "BTC_USDC", IsActive: true, IsCoinbaseExchangeRouted: true},
-		{InstrumentName: "ETH_USDC", IsActive: true, IsCoinbaseSpotRouted: true},
-		{InstrumentName: "ETH_BTC", IsActive: true},
-		{InstrumentName: "ETH_BTC", IsActive: true},
-		{InstrumentName: "SOL_USDC", IsCoinbaseExchangeRouted: true},
+	spot := func(base, quote string) currency.Pair {
+		return currency.NewPairWithDelimiter(base, quote, currency.UnderscoreDelimiter)
 	}
-	pairs, err := ex.tradablePairs(asset.Spot, instruments)
-	require.NoError(t, err, "tradablePairs must not error")
-	exp := currency.Pairs{
-		currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter),
-		currency.NewPairWithDelimiter("ETH", "USDC", currency.UnderscoreDelimiter),
-		currency.NewPairWithDelimiter("ETH", "BTC", currency.UnderscoreDelimiter),
+	routed := map[string]struct{}{"BTC_USDC": {}, "ETH_USDC": {}}
+	for _, tc := range []struct {
+		name        string
+		a           asset.Item
+		instruments []InstrumentResponse
+		routed      map[string]struct{}
+		exp         currency.Pairs
+		expRouted   map[string]struct{}
+		err         error
+	}{
+		{
+			name: "each active spot instrument once, with those Deribit routes to Coinbase Exchange",
+			a:    asset.Spot,
+			instruments: []InstrumentResponse{
+				{InstrumentName: "BTC_USDC", IsActive: true, IsCoinbaseExchangeRouted: true},
+				{InstrumentName: "ETH_USDC", IsActive: true, IsCoinbaseSpotRouted: true},
+				{InstrumentName: "ETH_BTC", IsActive: true},
+				{InstrumentName: "ETH_BTC", IsActive: true},
+				{InstrumentName: "SOL_USDC", IsCoinbaseExchangeRouted: true},
+			},
+			exp:       currency.Pairs{spot("BTC", "USDC"), spot("ETH", "USDC"), spot("ETH", "BTC")},
+			expRouted: routed,
+		},
+		{
+			name:        "futures, which leave the spot routed as it was",
+			a:           asset.Futures,
+			instruments: []InstrumentResponse{{InstrumentName: "BTC-PERPETUAL", IsActive: true, IsCoinbaseExchangeRouted: true}},
+			routed:      routed,
+			exp:         currency.Pairs{currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)},
+			expRouted:   routed,
+		},
+		{
+			name:        "spot Deribit no longer routes",
+			a:           asset.Spot,
+			instruments: []InstrumentResponse{{InstrumentName: "BTC_USDC", IsActive: true, IsCoinbaseExchangeRouted: true}, {InstrumentName: "ETH_USDC", IsActive: true}},
+			routed:      routed,
+			exp:         currency.Pairs{spot("BTC", "USDC"), spot("ETH", "USDC")},
+			expRouted:   map[string]struct{}{"BTC_USDC": {}},
+		},
+		{
+			name:        "spot Deribit routes none of any more",
+			a:           asset.Spot,
+			instruments: []InstrumentResponse{{InstrumentName: "BTC_USDC", IsActive: true}},
+			routed:      routed,
+			exp:         currency.Pairs{spot("BTC", "USDC")},
+			expRouted:   map[string]struct{}{},
+		},
+		{
+			name:        "an instrument it cannot parse, which leaves the spot routed as it was",
+			a:           asset.Spot,
+			instruments: []InstrumentResponse{{InstrumentName: "BTC_USDC", IsActive: true}, {InstrumentName: "", IsActive: true}},
+			routed:      routed,
+			expRouted:   routed,
+			err:         currency.ErrCreatingPair,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.coinbaseRoutedSpot = tc.routed
+			pairs, err := ex.tradablePairs(tc.a, tc.instruments)
+			assert.ErrorIsf(t, err, tc.err, "tradablePairs should return the expected error for %s", tc.name)
+			assert.Equalf(t, tc.exp, pairs, "tradablePairs should return %s", tc.name)
+			assert.Equalf(t, tc.expRouted, ex.coinbaseRoutedSpot, "tradablePairs should hold the spot Deribit routes after %s", tc.name)
+		})
 	}
-	assert.Equal(t, exp, pairs, "tradablePairs should return each active instrument once")
-	assert.Equal(t, map[string]struct{}{"BTC_USDC": {}, "ETH_USDC": {}}, ex.coinbaseRoutedSpot, "tradablePairs should remember the active spot Deribit routes to Coinbase Exchange")
-
-	_, err = ex.tradablePairs(asset.Futures, []InstrumentResponse{{InstrumentName: "BTC-PERPETUAL", IsActive: true, IsCoinbaseExchangeRouted: true}})
-	require.NoError(t, err, "tradablePairs must not error for futures")
-	assert.Equal(t, map[string]struct{}{"BTC_USDC": {}, "ETH_USDC": {}}, ex.coinbaseRoutedSpot, "tradablePairs should only remember routed instruments for spot")
-
-	_, err = ex.tradablePairs(asset.Spot, []InstrumentResponse{{InstrumentName: "", IsActive: true}})
-	assert.ErrorIs(t, err, currency.ErrCreatingPair, "tradablePairs should reject an instrument it cannot parse")
 }
 
 func TestIsUnstreamedSubscription(t *testing.T) {
@@ -1058,37 +1330,76 @@ func TestUpdateTickers(t *testing.T) {
 		testUpdateTickersUnsummarised(t, ex)
 	})
 	assert.ErrorIs(t, ex.UpdateTickers(t.Context(), asset.Margin), asset.ErrNotSupported, "UpdateTickers should reject an unsupported asset")
+	t.Run("an asset that is not enabled", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
+		assert.ErrorIs(t, ex.UpdateTickers(t.Context(), asset.Futures), asset.ErrNotEnabled, "UpdateTickers should reject an asset that is not enabled")
+	})
+	t.Run("a pair without a name", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-PERPETUAL","mark_price":82032.7}]}`)
+		pair := wrapperTestPair(t, asset.Futures)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{currency.EMPTYPAIR, pair}, false), "StorePairs must not error for the available pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{currency.EMPTYPAIR, pair}, true), "StorePairs must not error for the enabled pairs")
+		err := ex.UpdateTickers(t.Context(), asset.Futures)
+		require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateTickers must report the pair without a name")
+		assert.NotErrorIs(t, err, errBookSummaryNotFound, "UpdateTickers should look for no summary of a pair without a name")
+		tick, err := ticker.GetTicker(ex.Name, pair, asset.Futures)
+		require.NoError(t, err, "GetTicker must not error for the other pair")
+		assert.Equal(t, 82032.7, tick.MarkPrice, "UpdateTickers should store the other pair's ticker")
+	})
+	t.Run("a summary it cannot decode after one it can", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-PERPETUAL","mark_price":82032.7},{"instrument_name":"BTC-25DEC26","mark_price":"high"}]}`)
+		pair := wrapperTestPair(t, asset.Futures)
+		setWrapperTestPairs(t, ex, asset.Futures, pair)
+		require.Error(t, ex.UpdateTickers(t.Context(), asset.Futures), "UpdateTickers must report a reply it cannot decode")
+		_, err := ticker.GetTicker(ex.Name, pair, asset.Futures)
+		assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "UpdateTickers should store nothing from a reply it cannot decode")
+	})
 	t.Run("pair Deribit does not summarise on a new exchange", func(t *testing.T) {
 		t.Parallel()
 		testUpdateTickersUnsummarised(t, newTestExchange(t))
 	})
 
-	t.Run("spot summarised by quote currency", func(t *testing.T) {
-		t.Parallel()
-		var mu sync.Mutex
-		var requested []string
-		ex := newWrapperServerExchange(t, func(_ string, params json.RawMessage) string {
-			var req BookSummaryByCurrencyRequest
-			assert.NoError(t, json.Unmarshal(params, &req), "Decoding the params should not error")
-			mu.Lock()
-			requested = append(requested, req.Currency.String()+" "+req.Kind)
-			mu.Unlock()
-			return `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC_USDC","mark_price":81365.8},{"instrument_name":"ETH_USDC","mark_price":2385.27},{"instrument_name":"SOL_USDC","mark_price":104.1729},{"instrument_name":"ETH_BTC","mark_price":0.0293}]}`
+	for _, tc := range []struct {
+		name      string
+		a         asset.Item
+		pairs     []string
+		requested []string
+	}{
+		{name: "spot summarised by quote currency", a: asset.Spot, pairs: []string{"BTC_USDC", "ETH_USDC", "SOL_USDC", "ETH_BTC"}, requested: []string{"USDC spot", "BTC spot"}},
+		{name: "futures summarised by settlement currency", a: asset.Futures, pairs: []string{"BTC-PERPETUAL", "BTC-25DEC26", "ETH-PERPETUAL", "BTC_USDC-PERPETUAL", "SOL_USDC-PERPETUAL"}, requested: []string{"BTC future", "ETH future", "USDC future"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var requested []string
+			ex := newWrapperServerExchange(t, func(_ string, params json.RawMessage) string {
+				var req BookSummaryByCurrencyRequest
+				assert.NoError(t, json.Unmarshal(params, &req), "Decoding the params should not error")
+				mu.Lock()
+				requested = append(requested, req.Currency.String()+" "+req.Kind)
+				mu.Unlock()
+				summaries := make([]string, len(tc.pairs))
+				for i, name := range tc.pairs {
+					summaries[i] = `{"instrument_name":"` + name + `","mark_price":` + strconv.Itoa(i+1) + `}`
+				}
+				return `{"jsonrpc":"2.0","result":[` + strings.Join(summaries, ",") + `]}`
+			})
+			pairs, err := currency.NewPairsFromStrings(tc.pairs)
+			require.NoError(t, err, "NewPairsFromStrings must not error")
+			setWrapperTestPairs(t, ex, tc.a, pairs...)
+			require.NoError(t, ex.UpdateTickers(t.Context(), tc.a), "UpdateTickers must not error")
+			assert.Equal(t, tc.requested, requested, "UpdateTickers should request one summary per currency")
+			for i, pair := range pairs {
+				tick, err := ticker.GetTicker(ex.Name, pair, tc.a)
+				require.NoErrorf(t, err, "GetTicker must not error for %s", pair)
+				assert.Equalf(t, float64(i+1), tick.MarkPrice, "UpdateTickers should store %s's own summary", pair)
+			}
 		})
-		pairs := currency.Pairs{
-			currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter),
-			currency.NewPairWithDelimiter("ETH", "USDC", currency.UnderscoreDelimiter),
-			currency.NewPairWithDelimiter("SOL", "USDC", currency.UnderscoreDelimiter),
-			currency.NewPairWithDelimiter("ETH", "BTC", currency.UnderscoreDelimiter),
-		}
-		setWrapperTestPairs(t, ex, asset.Spot, pairs...)
-		require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
-		assert.Equal(t, []string{"USDC spot", "BTC spot"}, requested, "UpdateTickers should request one summary per quote currency")
-		for _, pair := range pairs {
-			_, err := ticker.GetTicker(ex.Name, pair, asset.Spot)
-			assert.NoErrorf(t, err, "UpdateTickers should store %s's ticker", pair)
-		}
-	})
+	}
 }
 
 // testUpdateTickersUnsummarised checks that UpdateTickers reports a futures pair Deribit does not summarise and still
@@ -1100,6 +1411,7 @@ func testUpdateTickersUnsummarised(t *testing.T, ex *Exchange) {
 	setWrapperTestPairs(t, ex, asset.Futures, pair, unsummarised)
 	err := ex.UpdateTickers(t.Context(), asset.Futures)
 	assert.ErrorIs(t, err, errBookSummaryNotFound, "UpdateTickers should report a pair Deribit does not summarise")
+	assert.ErrorContains(t, err, "BTC-01JAN20", "UpdateTickers should name the pair Deribit does not summarise")
 	tick, err := ticker.GetTicker(ex.Name, pair, asset.Futures)
 	require.NoError(t, err, "GetTicker must not error for the summarised pair")
 	if mockTests {
@@ -1174,7 +1486,7 @@ func TestSettlementCurrency(t *testing.T) {
 	}
 }
 
-func TestUpdateTicker(t *testing.T) { //nolint:tparallel // Its assets run serially on one exchange before the futures ticker is fetched again
+func TestUpdateTicker(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	// The assets run serially on ex before the mock check fetches the futures ticker again, so a second fetch that relies
@@ -1215,6 +1527,13 @@ func TestUpdateTicker(t *testing.T) { //nolint:tparallel // Its assets run seria
 	}
 	_, err := e.UpdateTicker(t.Context(), currency.EMPTYPAIR, asset.Futures)
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateTicker should reject an empty pair")
+	t.Run("a ticker the store refuses", func(t *testing.T) {
+		t.Parallel()
+		locked := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","best_bid_price":78187,"best_ask_price":78187}}`)
+		tick, err := locked.UpdateTicker(t.Context(), wrapperTestPair(t, asset.Futures), asset.Futures)
+		assert.ErrorIs(t, err, ticker.ErrBidEqualsAsk, "UpdateTicker should report a ticker whose bid equals its ask")
+		assert.Nil(t, tick, "UpdateTicker should return no ticker with an error")
+	})
 }
 
 func TestTickerResponseTickerPrice(t *testing.T) {
@@ -1251,6 +1570,32 @@ func TestTickerResponseTickerPrice(t *testing.T) {
 		OpenInterest: 450,
 	}
 	assert.Equal(t, exp, data.tickerPrice("Deribit", pair, asset.Options), "tickerPrice should convert the ticker, leaving out an option's USD volume")
+
+	for _, tc := range []struct {
+		name           string
+		a              asset.Item
+		volumeNotional float64
+		quoteVolume    float64
+	}{
+		{name: "every value set", a: asset.Options, volumeNotional: 31, quoteVolume: 31},
+		{name: "every value set but the notional volume", a: asset.Futures, quoteVolume: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := &TickerResponse{
+				InstrumentName: "BTC-27NOV26-90000-C", Timestamp: types.Time(time.UnixMilli(1792109806455)), State: "open",
+				BestBidPrice: 1, BestBidAmount: 2, BestAskPrice: 3, BestAskAmount: 4, LastPrice: 5, MarkPrice: 6, IndexPrice: 7, MinPrice: 8, MaxPrice: 9, OpenInterest: 10,
+				EstimatedDeliveryPrice: 11, SettlementPrice: 12, DeliveryPrice: 13, CurrentFunding: 14, Funding8Hour: 15, InterestValue: 16,
+				BidImpliedVolatility: 17, AskImpliedVolatility: 18, MarkImpliedVolatility: 19, InterestRate: 20, UnderlyingPrice: 21, ImpliedBid: 22, ImpliedAsk: 23, AnchorMinPrice: 24, AnchorMaxPrice: 25,
+				Stats: TickerStats{High: 26, Low: 27, PriceChange: 28, Volume: 29, VolumeUSD: 30, VolumeNotional: tc.volumeNotional},
+			}
+			exp := &ticker.Price{
+				ExchangeName: "Deribit", Pair: pair, AssetType: tc.a, LastUpdated: time.UnixMilli(1792109806455),
+				Bid: 1, BidSize: 2, Ask: 3, AskSize: 4, Last: 5, Close: 5, High: 26, Low: 27, BaseVolume: 29, QuoteVolume: tc.quoteVolume, MarkPrice: 6, IndexPrice: 7, OpenInterest: 10,
+			}
+			assert.Equal(t, exp, data.tickerPrice("Deribit", pair, tc.a), "tickerPrice should take each value from its own field")
+		})
+	}
 }
 
 func TestBookSummaryResponseTickerPrice(t *testing.T) {
@@ -1284,6 +1629,12 @@ func TestBookSummaryResponseTickerPrice(t *testing.T) {
 		MarkPrice:    82007.58,
 	}
 	assert.Equal(t, exp, summary.tickerPrice("Deribit", pair, asset.Spot), "tickerPrice should convert the summary, taking the USD volume without a notional volume")
+	t.Run("an instrument without a trade", func(t *testing.T) {
+		t.Parallel()
+		untraded := &BookSummaryResponse{CreationTimestamp: summary.CreationTimestamp, BidPrice: 82001.12, AskPrice: 82001.13, MarkPrice: 82007.58}
+		exp := &ticker.Price{ExchangeName: "Deribit", Pair: pair, AssetType: asset.Spot, LastUpdated: time.UnixMilli(1792117610661), Bid: 82001.12, Ask: 82001.13, MarkPrice: 82007.58}
+		assert.Equal(t, exp, untraded.tickerPrice("Deribit", pair, asset.Spot), "tickerPrice should leave out the last price of an instrument without a trade")
+	})
 
 	option := currency.NewPairWithDelimiter("BTC", "25DEC26-104000-C", currency.DashDelimiter)
 	for _, tc := range []struct {
@@ -1304,9 +1655,33 @@ func TestBookSummaryResponseTickerPrice(t *testing.T) {
 			assert.Equalf(t, tc.exp, withNotional.tickerPrice("Deribit", tc.pair, tc.a).QuoteVolume, "tickerPrice should take the notional volume, %v, as the quote volume of the %s summary", tc.notional, tc.a)
 		})
 	}
+
+	for _, tc := range []struct {
+		name           string
+		a              asset.Item
+		volumeNotional float64
+		quoteVolume    float64
+	}{
+		{name: "every value set", a: asset.Options, volumeNotional: 18, quoteVolume: 18},
+		{name: "every value set but the notional volume", a: asset.Futures, quoteVolume: 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			summary := &BookSummaryResponse{
+				InstrumentName: "BTC-25DEC26-104000-C", BaseCurrency: currency.BTC, QuoteCurrency: currency.BTC, CreationTimestamp: types.Time(time.UnixMilli(1792117610661)),
+				BidPrice: 1, AskPrice: 2, MidPrice: 3, MarkPrice: 4, LastPrice: 5, High: 6, Low: 7, PriceChange: 8, OpenInterest: 9, EstimatedDeliveryPrice: 10, CurrentFunding: 11, Funding8Hour: 12,
+				MarkImpliedVolatility: 13, InterestRate: 14, UnderlyingPrice: 15, Volume: 16, VolumeUSD: 17, VolumeNotional: tc.volumeNotional,
+			}
+			exp := &ticker.Price{
+				ExchangeName: "Deribit", Pair: option, AssetType: tc.a, LastUpdated: time.UnixMilli(1792117610661),
+				Bid: 1, Ask: 2, Last: 5, Close: 5, High: 6, Low: 7, BaseVolume: 16, QuoteVolume: tc.quoteVolume, MarkPrice: 4, OpenInterest: 9,
+			}
+			assert.Equal(t, exp, summary.tickerPrice("Deribit", option, tc.a), "tickerPrice should take each value from its own field")
+		})
+	}
 }
 
-func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // Its assets run serially on one exchange before the futures book is fetched again
+func TestUpdateOrderbook(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	// The assets run serially on ex before the mock check fetches the futures book again, so a second fetch that relies on
@@ -1323,13 +1698,46 @@ func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // Its assets run se
 		pair := wrapperTestPair(t, asset.Futures)
 		book, err := ex.UpdateOrderbook(t.Context(), pair, asset.Futures)
 		require.NoError(t, err, "UpdateOrderbook must not error")
-		assert.Equal(t, orderbook.Levels{{Price: 82032, Amount: 16120}, {Price: 82031.5, Amount: 10}, {Price: 82031, Amount: 30}, {Price: 82028.5, Amount: 70}, {Price: 82027.5, Amount: 62230}}, book.Bids, "UpdateOrderbook should store the bids best first")
-		assert.Equal(t, orderbook.Levels{{Price: 82032.5, Amount: 105130}, {Price: 82033, Amount: 102450}, {Price: 82033.5, Amount: 10}, {Price: 82034, Amount: 77770}, {Price: 82034.5, Amount: 3600}}, book.Asks, "UpdateOrderbook should store the asks best first")
-		assert.Equal(t, time.UnixMilli(1792117611194), book.LastUpdated, "UpdateOrderbook should store the book's time")
-		assert.Equal(t, int64(178660908974), book.LastUpdateID, "UpdateOrderbook should store the book's change ID")
+		assert.NotZero(t, book.InsertedAt, "UpdateOrderbook should return the book stored, which holds the time it was stored")
+		book.InsertedAt = time.Time{}
+		exp := &orderbook.Book{
+			Exchange:          ex.Name,
+			Pair:              pair,
+			Asset:             asset.Futures,
+			Bids:              orderbook.Levels{{Price: 82032, Amount: 16120}, {Price: 82031.5, Amount: 10}, {Price: 82031, Amount: 30}, {Price: 82028.5, Amount: 70}, {Price: 82027.5, Amount: 62230}},
+			Asks:              orderbook.Levels{{Price: 82032.5, Amount: 105130}, {Price: 82033, Amount: 102450}, {Price: 82033.5, Amount: 10}, {Price: 82034, Amount: 77770}, {Price: 82034.5, Amount: 3600}},
+			LastUpdated:       time.UnixMilli(1792117611194),
+			LastUpdateID:      178660908974,
+			ValidateOrderbook: ex.ValidateOrderbook,
+			RestSnapshot:      true,
+		}
+		assert.Equal(t, exp, book, "UpdateOrderbook should convert the book, each side best first")
 	}
 	_, err := e.UpdateOrderbook(t.Context(), currency.EMPTYPAIR, asset.Futures)
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateOrderbook should reject an empty pair")
+
+	for _, validated := range []bool{true, false} {
+		t.Run("bids out of order, with validation "+strconv.FormatBool(validated), func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				return `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","timestamp":1792117611194,"change_id":7,"bids":[[82031,10],[82032,20]],"asks":[[82033,30]]}}`
+			})
+			ex.ValidateOrderbook = validated
+			pair := wrapperTestPair(t, asset.Futures)
+			book, err := ex.UpdateOrderbook(t.Context(), pair, asset.Futures)
+			assert.Equal(t, []string{`public/get_order_book {"instrument_name":"BTC-PERPETUAL","depth":1000}`}, sent(), "UpdateOrderbook should request the instrument's book once, at the depth used")
+			require.NotNil(t, book, "UpdateOrderbook must return the book it was sent")
+			assert.Equal(t, orderbook.Levels{{Price: 82031, Amount: 10}, {Price: 82032, Amount: 20}}, book.Bids, "UpdateOrderbook should return the bids as sent")
+			_, getErr := orderbook.Get(ex.Name, pair, asset.Futures)
+			if validated {
+				require.ErrorContains(t, err, "pricing out of order", "UpdateOrderbook must refuse a book out of order")
+				assert.ErrorIs(t, getErr, orderbook.ErrOrderbookNotFound, "UpdateOrderbook should not store a book it refuses")
+			} else {
+				require.NoError(t, err, "UpdateOrderbook must not check a book when validation is off")
+				assert.NoError(t, getErr, "UpdateOrderbook should store the book")
+			}
+		})
+	}
 }
 
 func TestOrderBookLevels(t *testing.T) {
@@ -1387,8 +1795,34 @@ func TestUpdateAccountBalances(t *testing.T) {
 		assert.Equal(t, 302.60065765, btc.Total, "UpdateAccountBalances should take the cash balance as the total")
 		assert.Equal(t, 301.35396172, btc.Free, "UpdateAccountBalances should take the withdrawable funds as free")
 		assert.InDelta(t, 302.60065765-301.35396172, btc.Hold, 1e-9, "UpdateAccountBalances should hold the rest of the balance")
-		assert.Equal(t, 100.0, subAccounts[0].Balances[currency.ETH].Total, "UpdateAccountBalances should return every currency's balance")
+		eth := subAccounts[0].Balances[currency.ETH]
+		assert.Equal(t, 100.0, eth.Total, "UpdateAccountBalances should return every currency's balance")
+		assert.Equal(t, 99.999597, eth.Free, "UpdateAccountBalances should take each currency's withdrawable funds as free")
+		assert.InDelta(t, 100-99.999597, eth.Hold, 1e-9, "UpdateAccountBalances should hold the rest of each currency's balance")
 		assertBalancesSavedUnderSpot(t, ex)
+	})
+
+	t.Run("each currency's whole balance", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":{"summaries":[{"currency":"BTC","balance":5.5,"available_withdrawal_funds":4.25},{"currency":"ETH","balance":2.5,"available_withdrawal_funds":3.25},{"currency":"USDC","balance":0,"available_withdrawal_funds":0},{"currency":"SOL","balance":-0.5,"available_withdrawal_funds":0}]}}`
+		})
+		subAccounts, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
+		require.NoError(t, err, "UpdateAccountBalances must not error")
+		assert.Equal(t, []string{"private/get_account_summaries {}"}, sent(), "UpdateAccountBalances should ask once for the summaries alone")
+		require.Len(t, subAccounts, 1, "UpdateAccountBalances must return one subaccount")
+		for c, balance := range subAccounts[0].Balances {
+			assert.NotZerof(t, balance.UpdatedAt, "UpdateAccountBalances should return when the %s balance was updated", c)
+			balance.UpdatedAt = time.Time{}
+			subAccounts[0].Balances[c] = balance
+		}
+		exp := &accounts.SubAccount{AssetType: asset.Futures, Balances: accounts.CurrencyBalances{
+			currency.BTC:  {Currency: currency.BTC, Total: 5.5, Hold: 1.25, Free: 4.25},
+			currency.ETH:  {Currency: currency.ETH, Total: 2.5, Free: 3.25},
+			currency.USDC: {Currency: currency.USDC},
+			currency.SOL:  {Currency: currency.SOL, Total: -0.5},
+		}}
+		assert.Equal(t, exp, subAccounts[0], "UpdateAccountBalances should hold what cannot be withdrawn, and nothing when more than the balance can be")
 	})
 
 	t.Run("saved once under spot whichever asset asks", func(t *testing.T) {
@@ -1494,8 +1928,11 @@ func TestUpdateAccountBalances(t *testing.T) {
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			balance := 5
 			if requests.Add(1) == 1 {
-				// Another update, requested and saved while this request is answered, reads the newer balance
+				// Another update, requested and saved while this request is answered, reads the newer balance, and one for
+				// other credentials then leaves what was saved for these alone
 				assert.NoError(t, updateWithinDeadline(t, ex), "UpdateAccountBalances should not error")
+				_, err := ex.UpdateAccountBalances(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: "other-secret"}), asset.Futures)
+				assert.NoError(t, err, "UpdateAccountBalances should not error for other credentials")
 				balance = 2
 			}
 			_, err := fmt.Fprintf(w, `{"jsonrpc":"2.0","result":{"summaries":[{"currency":"ETH","balance":%[1]d,"available_withdrawal_funds":%[1]d}]}}`, balance)
@@ -1786,7 +2223,7 @@ func assertBalancesSavedUnderSpot(t *testing.T, ex *Exchange) {
 
 func TestKeepNotifiedBalances(t *testing.T) {
 	t.Parallel()
-	notified := accounts.Balance{Currency: currency.ETH, Total: 3, Free: 3}
+	notified := accounts.Balance{Currency: currency.ETH, Total: 3, Free: 3, UpdatedAt: time.UnixMilli(1797811200000)}
 	ex := newAccountTestExchange(t, &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.ETH: notified, currency.BTC: {Total: 8}}})
 	creds, err := ex.GetCredentials(t.Context())
 	require.NoError(t, err, "GetCredentials must not error")
@@ -1801,9 +2238,7 @@ func TestKeepNotifiedBalances(t *testing.T) {
 	err = ex.keepNotifiedBalances(creds, 4, wallet)
 	ex.walletMu.Unlock()
 	require.NoError(t, err, "keepNotifiedBalances must not error")
-	eth := wallet.Balances[currency.ETH]
-	eth.UpdatedAt = time.Time{}
-	assert.Equal(t, notified, eth, "keepNotifiedBalances should set the balance notified after the request over the reply")
+	assert.Equal(t, notified, wallet.Balances[currency.ETH], "keepNotifiedBalances should set the balance notified after the request over the reply")
 	assert.Equal(t, 4.0, wallet.Balances[currency.BTC].Total, "keepNotifiedBalances should keep the reply's balance notified before the request")
 	assert.NotContains(t, wallet.Balances, currency.SOL, "keepNotifiedBalances should keep to the credentials given")
 
@@ -1834,7 +2269,7 @@ func TestRecordWalletNotification(t *testing.T) {
 
 func TestSavedWallet(t *testing.T) {
 	t.Parallel()
-	main := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5}
+	main := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5, UpdatedAt: time.UnixMilli(1797811200000)}
 	ex := newAccountTestExchange(
 		t,
 		&accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: main}},
@@ -1848,9 +2283,7 @@ func TestSavedWallet(t *testing.T) {
 	require.Len(t, subAccounts, 1, "savedWallet must return the main account alone")
 	assert.Empty(t, subAccounts[0].ID, "savedWallet should return the main account")
 	assert.Equal(t, asset.Options, subAccounts[0].AssetType, "savedWallet should label the balances with the asset given")
-	balance := subAccounts[0].Balances[currency.BTC]
-	balance.UpdatedAt = time.Time{}
-	assert.Equal(t, main, balance, "savedWallet should return the balances saved under spot")
+	assert.Equal(t, accounts.CurrencyBalances{currency.BTC: main}, subAccounts[0].Balances, "savedWallet should return the balances saved under spot")
 
 	_, err = ex.savedWallet(&accounts.Credentials{Key: "other-key", Secret: "other-secret"}, asset.Options)
 	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "savedWallet should read the credentials given")
@@ -1861,7 +2294,7 @@ func TestSavedWallet(t *testing.T) {
 
 func TestGetCachedSubAccounts(t *testing.T) {
 	t.Parallel()
-	wallet := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5}
+	wallet := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5, UpdatedAt: time.UnixMilli(1797811200000)}
 	ex := newAccountTestExchange(t, &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: wallet}})
 	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.OptionCombo, false), "SetAssetEnabled must not error")
 	for _, a := range append(ex.GetAssetTypes(false), asset.All) {
@@ -1874,11 +2307,7 @@ func TestGetCachedSubAccounts(t *testing.T) {
 			if a == asset.All {
 				exp = asset.Spot
 			}
-			assert.Equalf(t, exp, subAccounts[0].AssetType, "GetCachedSubAccounts should label the balances saved under spot with %s", exp)
-			assert.Emptyf(t, subAccounts[0].ID, "GetCachedSubAccounts should return the main account for %s", a)
-			balance := subAccounts[0].Balances[currency.BTC]
-			balance.UpdatedAt = time.Time{}
-			assert.Equalf(t, wallet, balance, "GetCachedSubAccounts should return the balances saved under spot for %s", a)
+			assert.Equalf(t, &accounts.SubAccount{AssetType: exp, Balances: accounts.CurrencyBalances{currency.BTC: wallet}}, subAccounts[0], "GetCachedSubAccounts should return the main account's balances saved under spot, labelled with %s", exp)
 			assertBalancesSavedUnderSpot(t, ex)
 		})
 	}
@@ -1906,25 +2335,21 @@ func TestGetCachedSubAccounts(t *testing.T) {
 			&accounts.SubAccount{ID: "sub", AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: wallet}},
 			&accounts.SubAccount{AssetType: asset.Futures, Balances: accounts.CurrencyBalances{currency.BTC: wallet}},
 		)
+		saved := func(id string, a asset.Item) *accounts.SubAccount {
+			return &accounts.SubAccount{ID: id, AssetType: a, Balances: accounts.CurrencyBalances{currency.BTC: wallet}}
+		}
 		subAccounts, err := several.GetCachedSubAccounts(t.Context(), asset.Options)
 		require.NoError(t, err, "GetCachedSubAccounts must not error")
-		require.Len(t, subAccounts, 2, "GetCachedSubAccounts must return every subaccount saved under spot")
-		for _, s := range subAccounts {
-			assert.Equalf(t, asset.Options, s.AssetType, "GetCachedSubAccounts should label subaccount %q with the asset asked for", s.ID)
-		}
+		assert.ElementsMatch(t, accounts.SubAccounts{saved("", asset.Options), saved("sub", asset.Options)}, subAccounts, "GetCachedSubAccounts should return every subaccount saved under spot, labelled with the asset asked for")
 		subAccounts, err = several.GetCachedSubAccounts(t.Context(), asset.All)
 		require.NoError(t, err, "GetCachedSubAccounts must not error")
-		assets := make([]asset.Item, len(subAccounts))
-		for i := range subAccounts {
-			assets[i] = subAccounts[i].AssetType
-		}
-		assert.ElementsMatch(t, []asset.Item{asset.Spot, asset.Spot, asset.Futures}, assets, "GetCachedSubAccounts should return every subaccount saved, under its own asset, for asset.All")
+		assert.ElementsMatch(t, accounts.SubAccounts{saved("", asset.Spot), saved("sub", asset.Spot), saved("", asset.Futures)}, subAccounts, "GetCachedSubAccounts should return every subaccount saved, under its own asset, for asset.All")
 	})
 }
 
 func TestGetCachedCurrencyBalances(t *testing.T) {
 	t.Parallel()
-	wallet := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5}
+	wallet := accounts.Balance{Currency: currency.BTC, Total: 2, Hold: 0.5, Free: 1.5, UpdatedAt: time.UnixMilli(1797811200000)}
 	ex := newAccountTestExchange(t, &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: wallet}})
 	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.OptionCombo, false), "SetAssetEnabled must not error")
 	for _, a := range append(ex.GetAssetTypes(false), asset.All) {
@@ -1932,10 +2357,7 @@ func TestGetCachedCurrencyBalances(t *testing.T) {
 			t.Parallel()
 			balances, err := ex.GetCachedCurrencyBalances(t.Context(), a)
 			require.NoErrorf(t, err, "GetCachedCurrencyBalances must not error for %s", a)
-			require.Lenf(t, balances, 1, "GetCachedCurrencyBalances must return the one currency saved for %s", a)
-			balance := balances[currency.BTC]
-			balance.UpdatedAt = time.Time{}
-			assert.Equalf(t, wallet, balance, "GetCachedCurrencyBalances should return the balances saved under spot for %s", a)
+			assert.Equalf(t, accounts.CurrencyBalances{currency.BTC: wallet}, balances, "GetCachedCurrencyBalances should return the balances saved under spot for %s", a)
 		})
 	}
 
@@ -1988,9 +2410,9 @@ func newWalletHistoryServerExchange(t *testing.T) *Exchange {
 		case strings.Contains(string(params), `"USDC"`):
 			return `{"jsonrpc":"2.0","result":{"count":0,"data":[]}}`
 		case method == "private/get_deposits":
-			return `{"jsonrpc":"2.0","result":{"count":1,"data":[{"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","amount":1.25,"currency":"ETH","received_timestamp":1719993000000,"state":"completed","transaction_id":"0x88df016429689c079f3b2f6ad39fa052532c56795b733da78a91ebe6a713944b","source_address":"0x8ba1f109551bD432803012645Ac136ddd64DBA72","updated_timestamp":1719993010000}]}}`
+			return `{"jsonrpc":"2.0","result":{"count":2,"data":[{"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","amount":1.25,"currency":"ETH","received_timestamp":1719993000000,"state":"completed","transaction_id":"0x88df016429689c079f3b2f6ad39fa052532c56795b733da78a91ebe6a713944b","source_address":"0x8ba1f109551bD432803012645Ac136ddd64DBA72","updated_timestamp":1719993010000,"note":"note","clearance_state":"success","refund_transaction_id":"refund"},{"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","amount":0.75,"currency":"ETH","received_timestamp":1719992000000,"state":"pending","transaction_id":null,"source_address":"0x8ba1f109551bD432803012645Ac136ddd64DBA72","updated_timestamp":1719992000000}]}}`
 		default:
-			return `{"jsonrpc":"2.0","result":{"count":1,"data":[{"id":"01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f","currency":"ETH","state":"completed","amount":0.5,"fee":0.00042,"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","network":"networks/ethereum-mainnet","network_display_name":"Ethereum","transaction_id":"0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572","created_timestamp":1719993033041,"updated_timestamp":1719993093041,"note":""}]}}`
+			return `{"jsonrpc":"2.0","result":{"count":2,"data":[{"id":"01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f","currency":"ETH","state":"completed","amount":0.5,"fee":0.00042,"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","network":"networks/ethereum-mainnet","network_display_name":"Ethereum","transaction_id":"0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572","created_timestamp":1719993033041,"updated_timestamp":1719993093041,"confirmed_timestamp":1719993063041,"priority":0.15,"nonce":"nonce","transfer_idem":"idempotency","destination_tag":"tag","payment_id":"payment","source_ctn_id":"source","destination_ctn_id":"destination","clearance_state":"success","note":"note"},{"id":"01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e90","currency":"ETH","state":"prepared","amount":0.25,"fee":null,"address":"0x8ba1f109551bD432803012645Ac136ddd64DBA72","network":"networks/base-mainnet","transaction_id":null,"created_timestamp":1719992033041,"updated_timestamp":1719992093041,"confirmed_timestamp":null}]}}`
 		}
 	})
 }
@@ -2014,6 +2436,16 @@ func TestGetAccountFundingHistory(t *testing.T) {
 			CryptoTxID:        "0x88df016429689c079f3b2f6ad39fa052532c56795b733da78a91ebe6a713944b",
 		},
 		{
+			ExchangeName:      coinbase.Name,
+			Status:            "pending",
+			Timestamp:         time.UnixMilli(1719992000000),
+			Currency:          "ETH",
+			Amount:            0.75,
+			TransferType:      "deposit",
+			CryptoToAddress:   "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+			CryptoFromAddress: "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+		},
+		{
 			ExchangeName:    coinbase.Name,
 			Status:          "completed",
 			TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f",
@@ -2026,8 +2458,38 @@ func TestGetAccountFundingHistory(t *testing.T) {
 			CryptoTxID:      "0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572",
 			CryptoChain:     "networks/ethereum-mainnet",
 		},
+		{
+			ExchangeName:    coinbase.Name,
+			Status:          "prepared",
+			TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e90",
+			Timestamp:       time.UnixMilli(1719992033041),
+			Currency:        "ETH",
+			Amount:          0.25,
+			TransferType:    "withdrawal",
+			CryptoToAddress: "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+			CryptoChain:     "networks/base-mainnet",
+		},
 	}
-	assert.Equal(t, expFunding, funding, "GetAccountFundingHistory should convert the deposit and the withdrawal, with its transaction ID and network")
+	assert.Equal(t, expFunding, funding, "GetAccountFundingHistory should convert each deposit and withdrawal, with its transaction ID and network")
+
+	for _, refused := range []string{"private/get_deposits", "private/get_withdrawals"} {
+		t.Run(refused+" refused", func(t *testing.T) {
+			t.Parallel()
+			ex := newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
+				switch method {
+				case refused:
+					return `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`
+				case "private/get_currencies":
+					return `{"jsonrpc":"2.0","result":[{"currency":"ETH"}]}`
+				default:
+					return `{"jsonrpc":"2.0","result":{"count":0,"data":[]}}`
+				}
+			})
+			history, err := ex.GetAccountFundingHistory(t.Context())
+			assert.ErrorIsf(t, err, request.ErrAuthRequestFailed, "GetAccountFundingHistory should return the refusal of %s", refused)
+			assert.Nil(t, history, "GetAccountFundingHistory should return no history with an error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetAccountFundingHistory(t.Context())
@@ -2086,6 +2548,15 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		CryptoToAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
 		CryptoTxID:      "0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572",
 		CryptoChain:     "networks/ethereum-mainnet",
+	}, {
+		Status:          "prepared",
+		TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e90",
+		Timestamp:       time.UnixMilli(1719992093041),
+		Currency:        "ETH",
+		Amount:          0.25,
+		TransferType:    "withdrawal",
+		CryptoToAddress: "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+		CryptoChain:     "networks/base-mainnet",
 	}}
 	for _, tc := range []struct {
 		name     string
@@ -2098,7 +2569,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 			t.Parallel()
 			withdrawals, err := newWalletHistoryServerExchange(t).GetWithdrawalsHistory(t.Context(), tc.currency, asset.Futures)
 			require.NoError(t, err, "GetWithdrawalsHistory must not error for a broadcast withdrawal")
-			assert.Equal(t, expWithdrawals, withdrawals, "GetWithdrawalsHistory should convert a withdrawal's transaction ID and network")
+			assert.Equal(t, expWithdrawals, withdrawals, "GetWithdrawalsHistory should convert each of a currency's withdrawals, with its transaction ID and network")
 		})
 	}
 
@@ -2135,7 +2606,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	}
 }
 
-func TestGetRecentTrades(t *testing.T) { //nolint:tparallel // Its assets run serially on one exchange before the futures trades are fetched again
+func TestGetRecentTrades(t *testing.T) {
 	t.Parallel()
 	spot, err := currency.NewPairFromString(wrapperTradesSpot)
 	require.NoError(t, err, "NewPairFromString must not error")
@@ -2153,21 +2624,36 @@ func TestGetRecentTrades(t *testing.T) { //nolint:tparallel // Its assets run se
 		pair := wrapperTestPair(t, asset.Futures)
 		trades, err := e.GetRecentTrades(t.Context(), pair, asset.Futures)
 		require.NoError(t, err, "GetRecentTrades must not error")
-		require.Len(t, trades, 5, "GetRecentTrades must return the mock trades")
-		exp := trade.Data{
-			TID:          "452905643",
-			Exchange:     e.Name,
-			CurrencyPair: pair,
-			AssetType:    asset.Futures,
-			Side:         order.Buy,
-			Price:        82043,
-			Amount:       25450,
-			Timestamp:    time.UnixMilli(1792117615950),
+		exp := []trade.Data{
+			{TID: "452905643", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82043, Amount: 25450, Timestamp: time.UnixMilli(1792117615950)},
+			{TID: "452905642", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82042.5, Amount: 10, Timestamp: time.UnixMilli(1792117615950)},
+			{TID: "452905641", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82044, Amount: 90, Timestamp: time.UnixMilli(1792117613787)},
+			{TID: "452905640", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82043.5, Amount: 18900, Timestamp: time.UnixMilli(1792117613787)},
+			{TID: "452905639", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82043.5, Amount: 5270, Timestamp: time.UnixMilli(1792117613787)},
 		}
-		assert.Equal(t, exp, trades[0], "GetRecentTrades should convert the trades")
+		assert.Equal(t, exp, trades, "GetRecentTrades should convert each trade")
+		t.Run("each spot trade", func(t *testing.T) {
+			t.Parallel()
+			trades, err := e.GetRecentTrades(t.Context(), spot, asset.Spot)
+			require.NoError(t, err, "GetRecentTrades must not error for spot")
+			exp := []trade.Data{
+				{TID: "ETH_BTC-38492184", Exchange: e.Name, CurrencyPair: spot, AssetType: asset.Spot, Side: order.Buy, Price: 0.0297, Amount: 0.0304, Timestamp: time.UnixMilli(1792117175019)},
+				{TID: "ETH_BTC-38491998", Exchange: e.Name, CurrencyPair: spot, AssetType: asset.Spot, Side: order.Sell, Price: 0.0296, Amount: 0.0186, Timestamp: time.UnixMilli(1792114185927)},
+				{TID: "ETH_BTC-38491809", Exchange: e.Name, CurrencyPair: spot, AssetType: asset.Spot, Side: order.Buy, Price: 0.0298, Amount: 0.3098, Timestamp: time.UnixMilli(1792109916735)},
+				{TID: "ETH_BTC-38491773", Exchange: e.Name, CurrencyPair: spot, AssetType: asset.Spot, Side: order.Buy, Price: 0.0297, Amount: 0.0173, Timestamp: time.UnixMilli(1792108832369)},
+				{TID: "ETH_BTC-38491772", Exchange: e.Name, CurrencyPair: spot, AssetType: asset.Spot, Side: order.Buy, Price: 0.0297, Amount: 0.0173, Timestamp: time.UnixMilli(1792108832369)},
+			}
+			assert.Equal(t, exp, trades, "GetRecentTrades should convert each spot trade")
+		})
 	}
 	_, err = e.GetRecentTrades(t.Context(), currency.EMPTYPAIR, asset.Futures)
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetRecentTrades should reject an empty pair")
+	t.Run("a trade without a side", func(t *testing.T) {
+		t.Parallel()
+		undirected := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"has_more":false,"trades":[{"trade_id":"1","direction":"up","price":1,"amount":2}]}}`)
+		_, err := undirected.GetRecentTrades(t.Context(), wrapperTestPair(t, asset.Futures), asset.Futures)
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "GetRecentTrades should report a trade it cannot convert")
+	})
 }
 
 func TestGetHistoricTrades(t *testing.T) {
@@ -2181,21 +2667,44 @@ func TestGetHistoricTrades(t *testing.T) {
 		assert.Falsef(t, trades[i].Timestamp.Before(start) || trades[i].Timestamp.After(end), "GetHistoricTrades should return trade %s within the range", trades[i].TID)
 	}
 	if mockTests && !e.HTTPRecording {
-		require.Len(t, trades, 5, "GetHistoricTrades must return the mock trades")
-		exp := trade.Data{
-			TID:          "452901060",
-			Exchange:     e.Name,
-			CurrencyPair: pair,
-			AssetType:    asset.Futures,
-			Side:         order.Buy,
-			Price:        82003,
-			Amount:       10,
-			Timestamp:    time.UnixMilli(1792116001473),
+		exp := []trade.Data{
+			{TID: "452901060", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82003, Amount: 10, Timestamp: time.UnixMilli(1792116001473)},
+			{TID: "452901061", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Buy, Price: 82003, Amount: 20, Timestamp: time.UnixMilli(1792116001473)},
+			{TID: "452901062", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Sell, Price: 82002.5, Amount: 40, Timestamp: time.UnixMilli(1792116004209)},
+			{TID: "452901063", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Sell, Price: 82001.5, Amount: 10, Timestamp: time.UnixMilli(1792116004209)},
+			{TID: "452901064", Exchange: e.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Sell, Price: 82000, Amount: 500, Timestamp: time.UnixMilli(1792116004209)},
 		}
-		assert.Equal(t, exp, trades[0], "GetHistoricTrades should convert the trades")
+		assert.Equal(t, exp, trades, "GetHistoricTrades should convert each trade")
 	}
-	_, err = e.GetHistoricTrades(t.Context(), pair, asset.Futures, end, start)
-	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetHistoricTrades should reject a start after the end")
+	for _, tc := range []struct {
+		name       string
+		pair       currency.Pair
+		start, end time.Time
+		err        error
+	}{
+		{name: "no start", pair: pair, end: end, err: common.ErrDateUnset},
+		{name: "no end", pair: pair, start: start, err: common.ErrDateUnset},
+		{name: "a start after the end", pair: pair, start: end, end: start, err: common.ErrStartAfterEnd},
+		{name: "a start at the end", pair: pair, start: start, end: start, err: common.ErrStartEqualsEnd},
+		{name: "a start yet to come", pair: pair, start: time.Now().Add(time.Hour), end: time.Now().Add(2 * time.Hour), err: common.ErrStartAfterTimeNow},
+		{name: "an empty pair", start: start, end: end, err: currency.ErrCurrencyPairEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				return `{"jsonrpc":"2.0","result":{"has_more":false,"trades":[]}}`
+			})
+			_, err := ex.GetHistoricTrades(t.Context(), tc.pair, asset.Futures, tc.start, tc.end)
+			assert.ErrorIsf(t, err, tc.err, "GetHistoricTrades should reject %s", tc.name)
+			assert.Emptyf(t, sent(), "GetHistoricTrades should send nothing for %s", tc.name)
+		})
+	}
+	t.Run("a trade without a side", func(t *testing.T) {
+		t.Parallel()
+		undirected := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"has_more":false,"trades":[{"trade_id":"1","direction":"up","price":1,"amount":2}]}}`)
+		_, err := undirected.GetHistoricTrades(t.Context(), pair, asset.Futures, start, end)
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "GetHistoricTrades should report a trade it cannot convert")
+	})
 
 	t.Run("paging", func(t *testing.T) {
 		t.Parallel()
@@ -2203,39 +2712,56 @@ func TestGetHistoricTrades(t *testing.T) {
 		page := func(hasMore bool, trades ...string) string {
 			return `{"jsonrpc":"2.0","result":{"has_more":` + strconv.FormatBool(hasMore) + `,"trades":[` + strings.Join(trades, ",") + `]}}`
 		}
-		tradeAt := func(id string, offset int64) string {
-			return `{"trade_id":"` + id + `","direction":"buy","price":82000,"amount":10,"timestamp":` + strconv.FormatInt(start+offset, 10) + `}`
+		// tradeAt is a sell some milliseconds after the start, its price and amount told by its ID, and converted what it
+		// converts to
+		tradeAt := func(id, offset int64) string {
+			n := strconv.FormatInt(id, 10)
+			return `{"trade_id":"` + n + `","instrument_name":"BTC-PERPETUAL","direction":"sell","price":8200` + n + `.5,"amount":1` + n + `.5,"timestamp":` + strconv.FormatInt(start+offset, 10) + `}`
+		}
+		converted := func(ex *Exchange, id, offset int64) trade.Data {
+			return trade.Data{TID: strconv.FormatInt(id, 10), Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Sell, Price: 82000.5 + float64(id), Amount: 10.5 + float64(id), Timestamp: time.UnixMilli(start + offset)}
+		}
+		pageRequest := func(offset int64) string {
+			return `public/get_last_trades_by_instrument_and_time {"instrument_name":"BTC-PERPETUAL","count":1000,"sorting":"asc","start_timestamp":` + strconv.FormatInt(start+offset, 10) + `,"end_timestamp":1792116060000}`
 		}
 
 		t.Run("forward without repeating trades", func(t *testing.T) {
 			t.Parallel()
-			var mu sync.Mutex
-			var starts []int64
-			ex := newWrapperServerExchange(t, func(_ string, params json.RawMessage) string {
-				var req struct {
-					StartTimestamp int64 `json:"start_timestamp"`
-				}
-				assert.NoError(t, json.Unmarshal(params, &req), "Decoding the params should not error")
-				mu.Lock()
-				starts = append(starts, req.StartTimestamp)
-				requests := len(starts)
-				mu.Unlock()
-				if requests > 4 {
+			var requests atomic.Int64
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				switch requests.Add(1) {
+				case 1:
+					return page(true, tradeAt(1, 1), tradeAt(2, 3), tradeAt(3, 3))
+				case 2:
+					return page(false, tradeAt(2, 3), tradeAt(3, 3), tradeAt(4, 3), tradeAt(5, 4))
+				default:
 					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
 				}
-				if req.StartTimestamp == start {
-					return page(true, tradeAt("1", 1), tradeAt("2", 2), tradeAt("3", 3))
-				}
-				return page(false, tradeAt("3", 3), tradeAt("4", 4))
 			})
 			trades, err := ex.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
 			require.NoError(t, err, "GetHistoricTrades must not error")
-			ids := make([]string, len(trades))
-			for i := range trades {
-				ids[i] = trades[i].TID
-			}
-			assert.Equal(t, []string{"1", "2", "3", "4"}, ids, "GetHistoricTrades should page forward without repeating trades")
-			assert.Equal(t, []int64{start, start + 3}, starts, "GetHistoricTrades should start each page at the last page's final trade")
+			exp := []trade.Data{converted(ex, 1, 1), converted(ex, 2, 3), converted(ex, 3, 3), converted(ex, 4, 3), converted(ex, 5, 4)}
+			assert.Equal(t, exp, trades, "GetHistoricTrades should page forward without repeating trades")
+			assert.Equal(t, []string{pageRequest(0), pageRequest(3)}, sent(), "GetHistoricTrades should start each page at the last page's final trade")
+		})
+
+		t.Run("stops at an empty page, even one saying there are more trades", func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				switch requests.Add(1) {
+				case 1:
+					return page(true, tradeAt(1, 1))
+				case 2:
+					return page(true)
+				default:
+					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+				}
+			})
+			trades, err := ex.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
+			require.NoError(t, err, "GetHistoricTrades must not error")
+			assert.Equal(t, []trade.Data{converted(ex, 1, 1)}, trades, "GetHistoricTrades should return the trades of the pages before")
+			assert.Equal(t, []string{pageRequest(0), pageRequest(1)}, sent(), "GetHistoricTrades should request nothing after an empty page")
 		})
 
 		t.Run("stops when a page cannot advance", func(t *testing.T) {
@@ -2245,10 +2771,11 @@ func TestGetHistoricTrades(t *testing.T) {
 				if stalledRequests.Add(1) > 4 {
 					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
 				}
-				return page(true, tradeAt("1", 0), tradeAt("2", 0))
+				return page(true, tradeAt(1, 0), tradeAt(2, 0))
 			})
 			_, err := stalled.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
-			assert.ErrorIs(t, err, errTradePagingStalled, "GetHistoricTrades should stop when a page cannot advance")
+			require.ErrorIs(t, err, errTradePagingStalled, "GetHistoricTrades must stop when a page cannot advance")
+			assert.ErrorContains(t, err, "BTC-PERPETUAL at "+time.UnixMilli(start).String(), "GetHistoricTrades should say which instrument's trades and when")
 		})
 	})
 }
@@ -2261,6 +2788,58 @@ func wrapperCandlesWindow() (start, end time.Time) {
 	}
 	end = time.Now().Truncate(time.Hour)
 	return end.Add(-4 * time.Hour), end
+}
+
+// candleAt returns the nth candle of an interval from marketDataRangeStart, each value unlike the others
+func candleAt(n int64, interval kline.Interval) kline.Candle {
+	v := float64(10*n) + 0.25
+	return kline.Candle{
+		Time: time.UnixMilli(marketDataRangeStart).Add(time.Duration(n) * interval.Duration()).UTC(),
+		Open: v + 2, High: v + 4, Low: v + 1, Close: v + 3, Volume: v + 5, QuoteVolume: v + 6,
+	}
+}
+
+// newCandleServerExchange returns an exchange whose chart data requests are answered with an interval's candles from the
+// start asked for to the end asked for, both included as Deribit does, out of the eight hours of candles it holds, or of
+// those from the listed one on. sent lists the queries received
+func newCandleServerExchange(t *testing.T, interval kline.Interval, listed int64) (ex *Exchange, sent func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var queries []string
+	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		mu.Lock()
+		queries = append(queries, query.Encode())
+		mu.Unlock()
+		start, err := strconv.ParseInt(query.Get("start_timestamp"), 10, 64)
+		assert.NoError(t, err, "the start should be in Unix milliseconds")
+		end, err := strconv.ParseInt(query.Get("end_timestamp"), 10, 64)
+		assert.NoError(t, err, "the end should be in Unix milliseconds")
+		result := map[string][]float64{"ticks": {}, "open": {}, "high": {}, "low": {}, "close": {}, "volume": {}, "cost": {}}
+		for n := max(listed, (start-marketDataRangeStart)/interval.Duration().Milliseconds()); ; n++ {
+			c := candleAt(n, interval)
+			if at := c.Time.UnixMilli(); at > end || at >= marketDataRangeStart+8*time.Hour.Milliseconds() {
+				break
+			}
+			for name, value := range map[string]float64{"ticks": float64(c.Time.UnixMilli()), "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume, "cost": c.QuoteVolume} {
+				result[name] = append(result[name], value)
+			}
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "result": result}), "Writing the response should not error")
+	}))
+	return ex, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(queries)
+	}
+}
+
+// candleQuery is the chart data query for a resolution between two hours from marketDataRangeStart
+func candleQuery(resolution string, fromHour, toHour int64) string {
+	at := func(hour int64) string {
+		return strconv.FormatInt(marketDataRangeStart+hour*time.Hour.Milliseconds(), 10)
+	}
+	return "end_timestamp=" + at(toHour) + "&instrument_name=BTC-PERPETUAL&resolution=" + resolution + "&start_timestamp=" + at(fromHour)
 }
 
 func TestGetHistoricCandles(t *testing.T) {
@@ -2278,6 +2857,28 @@ func TestGetHistoricCandles(t *testing.T) {
 	}
 	_, err = e.GetHistoricCandles(t.Context(), pair, asset.Futures, kline.FifteenSecond, start, end)
 	assert.ErrorIs(t, err, kline.ErrCannotConstructInterval, "GetHistoricCandles should reject an interval Deribit's candles cannot build")
+
+	rangeStart := time.UnixMilli(marketDataRangeStart)
+	lowercase := currency.NewPairWithDelimiter("btc", "perpetual", currency.UnderscoreDelimiter)
+	t.Run("a start and an end within an hour", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCandleServerExchange(t, kline.OneHour, 0)
+		candles, err := ex.GetHistoricCandles(t.Context(), lowercase, asset.Futures, kline.OneHour, rangeStart.Add(20*time.Minute), rangeStart.Add(160*time.Minute))
+		require.NoError(t, err, "GetHistoricCandles must not error")
+		assert.Equal(t, []string{candleQuery("60", 0, 3)}, sent(), "GetHistoricCandles should request the whole hours once")
+		exp := &kline.Item{Exchange: ex.Name, Pair: lowercase, Asset: asset.Futures, Interval: kline.OneHour, Candles: []kline.Candle{candleAt(0, kline.OneHour), candleAt(1, kline.OneHour), candleAt(2, kline.OneHour)}}
+		assert.Equal(t, exp, candles, "GetHistoricCandles should return each hour's candle under the pair asked for")
+	})
+	t.Run("an interval built from a shorter one", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCandleServerExchange(t, kline.TwoHour, 0)
+		candles, err := ex.GetHistoricCandles(t.Context(), pair, asset.Futures, kline.FourHour, rangeStart, rangeStart.Add(8*time.Hour))
+		require.NoError(t, err, "GetHistoricCandles must not error")
+		assert.Equal(t, []string{candleQuery("120", 0, 8)}, sent(), "GetHistoricCandles should request the longest interval that builds the one asked for")
+		assert.Equal(t, kline.FourHour, candles.Interval, "GetHistoricCandles should return the interval asked for")
+		require.Len(t, candles.Candles, 2, "GetHistoricCandles must return a candle for each interval asked for")
+		assert.Equal(t, candleAt(3, kline.TwoHour).Close, candles.Candles[1].Close, "GetHistoricCandles should close the last on the last candle Deribit holds")
+	})
 }
 
 func TestGetHistoricCandlesExtended(t *testing.T) {
@@ -2287,6 +2888,50 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	candles, err := e.GetHistoricCandlesExtended(t.Context(), pair, asset.Futures, kline.OneHour, start, end)
 	require.NoError(t, err, "GetHistoricCandlesExtended must not error")
 	assert.Len(t, candles.Candles, 4, "GetHistoricCandlesExtended should return a candle per hour")
+	t.Run("an interval Deribit's candles cannot build", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetHistoricCandlesExtended(t.Context(), pair, asset.Futures, kline.FifteenSecond, start, end)
+		assert.ErrorIs(t, err, kline.ErrCannotConstructInterval, "GetHistoricCandlesExtended should reject an interval Deribit's candles cannot build")
+	})
+	t.Run("candles without prices", func(t *testing.T) {
+		t.Parallel()
+		mismatched := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"status":"ok","ticks":[1792022400000],"open":[],"high":[],"low":[],"close":[],"volume":[],"cost":[]}}`)
+		_, err := mismatched.GetHistoricCandlesExtended(t.Context(), pair, asset.Futures, kline.OneHour, start, end)
+		assert.ErrorIs(t, err, errCandleFieldsMismatch, "GetHistoricCandlesExtended should report candles it cannot convert")
+	})
+
+	rangeStart := time.UnixMilli(marketDataRangeStart)
+	lowercase := currency.NewPairWithDelimiter("btc", "perpetual", currency.UnderscoreDelimiter)
+	t.Run("a request for each range Deribit serves at once", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCandleServerExchange(t, kline.OneHour, 0)
+		ex.Features.Enabled.Kline.GlobalResultLimit = 2
+		candles, err := ex.GetHistoricCandlesExtended(t.Context(), lowercase, asset.Futures, kline.OneHour, rangeStart.Add(20*time.Minute), rangeStart.Add(280*time.Minute))
+		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		assert.Equal(t, []string{candleQuery("60", 0, 2), candleQuery("60", 2, 4), candleQuery("60", 4, 5)}, sent(), "GetHistoricCandlesExtended should request each range once")
+		exp := &kline.Item{Exchange: ex.Name, Pair: lowercase, Asset: asset.Futures, Interval: kline.OneHour, Candles: []kline.Candle{candleAt(0, kline.OneHour), candleAt(1, kline.OneHour), candleAt(2, kline.OneHour), candleAt(3, kline.OneHour), candleAt(4, kline.OneHour)}}
+		assert.Equal(t, exp, candles, "GetHistoricCandlesExtended should return each hour's candle once under the pair asked for")
+	})
+	t.Run("an instrument listed after the first range", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCandleServerExchange(t, kline.OneHour, 3)
+		ex.Features.Enabled.Kline.GlobalResultLimit = 2
+		candles, err := ex.GetHistoricCandlesExtended(t.Context(), pair, asset.Futures, kline.OneHour, rangeStart, rangeStart.Add(4*time.Hour))
+		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		assert.Equal(t, []string{candleQuery("60", 0, 2), candleQuery("60", 2, 4)}, sent(), "GetHistoricCandlesExtended should request each range, though Deribit holds no candles in the first")
+		exp := &kline.Item{Exchange: ex.Name, Pair: pair, Asset: asset.Futures, Interval: kline.OneHour, Candles: []kline.Candle{{Time: candleAt(0, kline.OneHour).Time}, {Time: candleAt(1, kline.OneHour).Time}, {Time: candleAt(2, kline.OneHour).Time}, candleAt(3, kline.OneHour)}}
+		assert.Equal(t, exp, candles, "GetHistoricCandlesExtended should leave the hours before the instrument was listed empty")
+	})
+	t.Run("an interval built from a shorter one", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCandleServerExchange(t, kline.TwoHour, 0)
+		candles, err := ex.GetHistoricCandlesExtended(t.Context(), pair, asset.Futures, kline.FourHour, rangeStart, rangeStart.Add(8*time.Hour))
+		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		assert.Equal(t, []string{candleQuery("120", 0, 8)}, sent(), "GetHistoricCandlesExtended should request the longest interval that builds the one asked for")
+		assert.Equal(t, kline.FourHour, candles.Interval, "GetHistoricCandlesExtended should return the interval asked for")
+		require.Len(t, candles.Candles, 2, "GetHistoricCandlesExtended must return a candle for each interval asked for")
+		assert.Equal(t, candleAt(3, kline.TwoHour).Close, candles.Candles[1].Close, "GetHistoricCandlesExtended should close the last on the last candle Deribit holds")
+	})
 }
 
 func TestChartCandles(t *testing.T) {
@@ -2307,7 +2952,11 @@ func TestChartCandles(t *testing.T) {
 			},
 		},
 		{name: "no data", result: `{"status":"no_data","ticks":[],"open":[],"high":[],"low":[],"close":[],"volume":[],"cost":[]}`, exp: []kline.Candle{}},
-		{name: "a volume short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10]}`, err: errCandleFieldsMismatch},
+		{name: "an open short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10,20],"cost":[15,50]}`, err: errCandleFieldsMismatch},
+		{name: "a high short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3],"low":[0.5,1],"close":[2,3],"volume":[10,20],"cost":[15,50]}`, err: errCandleFieldsMismatch},
+		{name: "a low short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5],"close":[2,3],"volume":[10,20],"cost":[15,50]}`, err: errCandleFieldsMismatch},
+		{name: "a close short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2],"volume":[10,20],"cost":[15,50]}`, err: errCandleFieldsMismatch},
+		{name: "a volume short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10],"cost":[15,50]}`, err: errCandleFieldsMismatch},
 		{name: "a cost short", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10,20],"cost":[15]}`, err: errCandleFieldsMismatch},
 		{name: "no costs", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10,20]}`, err: errCandleFieldsMismatch},
 		{name: "a cost over", result: `{"status":"ok","ticks":[1792022400000,1792026000000],"open":[1,2],"high":[3,4],"low":[0.5,1],"close":[2,3],"volume":[10,20],"cost":[15,50,60]}`, err: errCandleFieldsMismatch},
@@ -2439,8 +3088,9 @@ func TestSubmitOrder(t *testing.T) {
 			orderType  order.Type
 			reduceOnly bool
 			err        error
+			errText    string
 		}{
-			{name: "options order for a linear perpetual", pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), a: asset.Options, err: errAssetMismatch},
+			{name: "options order for a linear perpetual", pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), a: asset.Options, err: errAssetMismatch, errText: "instrument does not belong to the order's asset: BTC_USDC-PERPETUAL is a futures instrument, not options"},
 			{name: "options order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, err: errAssetMismatch},
 			{name: "options market order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, orderType: order.Market, err: errAssetMismatch},
 			{name: "reduce-only options sell order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, side: order.Sell, reduceOnly: true, err: errAssetMismatch},
@@ -2461,6 +3111,9 @@ func TestSubmitOrder(t *testing.T) {
 				}
 				_, err := ex.SubmitOrder(t.Context(), s)
 				assert.ErrorIsf(t, err, tc.err, "SubmitOrder should refuse the %s", tc.name)
+				if tc.errText != "" {
+					assert.EqualErrorf(t, err, tc.errText, "SubmitOrder should name the instrument, its asset and the order's for the %s", tc.name)
+				}
 			})
 		}
 
@@ -2504,12 +3157,14 @@ func TestSubmitOrder(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			s     *order.Submit
+			sent  string
 			reply string
 			exp   *order.SubmitResponse
 		}{
 			{
 				name:  "Deribit's documented market buy",
 				s:     mockWrapperBuySubmit(),
+				sent:  `private/buy {"instrument_name":"ETH-PERPETUAL","amount":40,"type":"market","label":"market0000234","post_only":false}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[{"trade_seq":1966056,"trade_id":"ETH-2696083","timestamp":1590483938456,"tick_direction":0,"state":"filled","reduce_only":false,"price":203.3,"post_only":false,"order_type":"market","order_id":"ETH-584849853","matching_id":null,"mark_price":203.28,"liquidity":"T","label":"market0000234","instrument_name":"ETH-PERPETUAL","index_price":203.33,"fee_currency":"ETH","fee":0.00014757,"direction":"buy","amount":40}],"order":{"web":false,"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":207.3,"post_only":false,"order_type":"market","order_state":"filled","order_id":"ETH-584849853","max_show":40,"last_update_timestamp":1590483938456,"label":"market0000234","is_rebalance":false,"is_liquidation":false,"instrument_name":"ETH-PERPETUAL","filled_amount":40,"direction":"buy","creation_timestamp":1590483938456,"average_price":203.3,"api":true,"amount":40}}}`,
 				exp: &order.SubmitResponse{
 					Exchange: "Deribit", Type: order.Market, Side: order.Buy, Pair: ethPerpetual, AssetType: asset.Futures, Price: 207.3, Amount: 40, ClientOrderID: "market0000234",
@@ -2521,6 +3176,7 @@ func TestSubmitOrder(t *testing.T) {
 			{
 				name:  "Deribit's documented untriggered stop limit sell",
 				s:     mockWrapperSellSubmit(),
+				sent:  `private/sell {"instrument_name":"ETH-PERPETUAL","amount":123,"type":"stop_limit","price":145.61,"post_only":false,"trigger_price":145,"trigger":"last_price"}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"triggered":false,"trigger":"last_price","time_in_force":"good_til_cancelled","trigger_price":145,"reduce_only":false,"price":145.61,"post_only":false,"order_type":"stop_limit","order_state":"untriggered","order_id":"ETH-SLTS-28","max_show":123,"last_update_timestamp":1550659803407,"label":"","is_rebalance":false,"is_liquidation":false,"instrument_name":"ETH-PERPETUAL","direction":"sell","creation_timestamp":1550659803407,"api":true,"amount":123}}}`,
 				exp: &order.SubmitResponse{
 					Exchange: "Deribit", Type: order.StopLimit, Side: order.Sell, Pair: ethPerpetual, AssetType: asset.Futures, Price: 145.61, Amount: 123, TriggerPrice: 145, RemainingAmount: 123,
@@ -2528,8 +3184,19 @@ func TestSubmitOrder(t *testing.T) {
 				},
 			},
 			{
+				name:  "an untriggered stop limit sell, whose trigger price Deribit returns differs",
+				s:     &order.Submit{Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.StopLimit, Amount: 20, Price: 1345.5, TriggerPrice: 1350, TriggerPriceType: order.IndexPrice},
+				sent:  `private/sell {"instrument_name":"ETH-PERPETUAL","amount":20,"type":"stop_limit","price":1345.5,"post_only":false,"trigger_price":1350,"trigger":"index_price"}`,
+				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-SLIS-29","label":"","direction":"sell","order_type":"stop_limit","reduce_only":false,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"untriggered","triggered":false,"trigger":"index_price","trigger_price":1350.25,"creation_timestamp":1797811500000,"last_update_timestamp":1797811500001,"amount":20,"contracts":20,"filled_amount":0,"price":1345.5,"average_price":0}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.StopLimit, Amount: 20, Price: 1345.5, TriggerPrice: 1350.25, RemainingAmount: 20,
+					Date: time.UnixMilli(1797811500000), LastUpdated: time.UnixMilli(1797811500001), OrderID: "ETH-SLIS-29", Status: order.Pending, Trades: []order.TradeHistory{},
+				},
+			},
+			{
 				name: "a linear futures market buy left at the price band",
 				s:    &order.Submit{Exchange: "Deribit", Pair: ethUSDCFuture, AssetType: asset.Futures, Side: order.Long, Type: order.Market, TimeInForce: order.GoodTillCancel, Amount: 0.5, ClientOrderID: "market0000117"},
+				sent: `private/buy {"instrument_name":"ETH_USDC-25DEC26","amount":0.5,"type":"market","label":"market0000117","time_in_force":"good_til_cancelled","post_only":false}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"trade_seq":22720,"trade_id":"USDC-186341020","timestamp":1797401538703,"starbase_timestamp":1797401538703418224,"starbase_match_id":258838631349760000,"starbase_order_id":103148386170,"tick_direction":0,"state":"open","reduce_only":false,"price":1408.5,"post_only":false,"order_type":"limit","original_order_type":"market","order_id":"USDC-60527734","matching_id":null,"mark_price":1403.19,"liquidity":"T","label":"market0000117","instrument_name":"ETH_USDC-25DEC26","index_price":1403.86,"fee_currency":"USDC","fee":0.059157,"direction":"buy","contracts":120,"amount":0.12},` +
 					`{"trade_seq":22721,"trade_id":"USDC-186341021","timestamp":1797401538704,"starbase_timestamp":1797401538704027915,"starbase_match_id":258838631353954304,"starbase_order_id":103148386170,"tick_direction":0,"state":"open","reduce_only":false,"price":1409,"post_only":false,"order_type":"limit","original_order_type":"market","order_id":"USDC-60527734","matching_id":null,"mark_price":1403.19,"liquidity":"T","label":"market0000117","instrument_name":"ETH_USDC-25DEC26","index_price":1403.86,"fee_currency":"USDC","fee":0.088767,"direction":"buy","contracts":180,"amount":0.18}],` +
@@ -2547,6 +3214,7 @@ func TestSubmitOrder(t *testing.T) {
 			{
 				name: "a linear perpetual market sell partly filled then cancelled",
 				s:    &order.Submit{Exchange: "Deribit", Pair: ethUSDCPerpetual, AssetType: asset.Futures, Side: order.Short, Type: order.Market, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true, Amount: 0.5, ClientOrderID: "close-eth"},
+				sent: `private/sell {"instrument_name":"ETH_USDC-PERPETUAL","amount":0.5,"type":"market","label":"close-eth","time_in_force":"immediate_or_cancel","post_only":false,"reduce_only":true}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"trade_seq":52486528,"trade_id":"USDC-186341040","timestamp":1797401540101,"starbase_timestamp":1797401540101342008,"starbase_order_id":103148386200,"starbase_match_id":258838637213396992,"price":1403.4,"amount":0.1,"contracts":1000,"matching_id":null,"state":"cancelled","liquidity":"T","tick_direction":2,"fee":0.049119,"fee_currency":"USDC","index_price":1403.41,"mark_price":1403.53,"profit_loss":0.34},` +
 					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"trade_seq":52486529,"trade_id":"USDC-186341041","timestamp":1797401540102,"starbase_timestamp":1797401540102342008,"starbase_order_id":103148386200,"starbase_match_id":258838637217591296,"price":1403.3,"amount":0.1,"contracts":1000,"matching_id":null,"state":"cancelled","liquidity":"T","tick_direction":2,"fee":0.0491155,"fee_currency":"USDC","index_price":1403.41,"mark_price":1403.53,"profit_loss":0.33},` +
@@ -2567,6 +3235,7 @@ func TestSubmitOrder(t *testing.T) {
 			{
 				name: "a reduce-only option sell repriced to the band",
 				s:    &order.Submit{Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.01},
+				sent: `private/sell {"instrument_name":"BTC-25DEC26-45000-C","amount":1,"type":"limit","price":0.01,"post_only":false,"reduce_only":true}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308402","direction":"sell","order_type":"limit","reduce_only":true,"trade_seq":272,"trade_id":"490078500","timestamp":1797403810103,"starbase_timestamp":1797403810103342008,"starbase_order_id":103148386250,"starbase_match_id":258848158291865600,"price":0.038,"amount":0.5,"contracts":0.5,"matching_id":null,"state":"open","liquidity":"T","tick_direction":2,"fee":0.00015,"fee_currency":"BTC","index_price":44318.8,"mark_price":0.0382,"underlying_price":44275.28,"iv":72.23}],"order":` +
 					`{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308402","label":"","direction":"sell","order_type":"limit","reduce_only":true,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797403810100,"last_update_timestamp":1797403810106,"starbase_order_id":103148386250,"starbase_last_update_timestamp":1797403810106097544,"amount":1,"contracts":1,"filled_amount":0.5,"price":0.011,"average_price":0.038}}}`,
@@ -2583,6 +3252,7 @@ func TestSubmitOrder(t *testing.T) {
 			{
 				name:  "a resting reduce-only option sell",
 				s:     &order.Submit{Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.04},
+				sent:  `private/sell {"instrument_name":"BTC-25DEC26-45000-C","amount":1,"type":"limit","price":0.04,"post_only":false,"reduce_only":true}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308405","label":"","direction":"sell","order_type":"limit","reduce_only":true,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797403810110,"last_update_timestamp":1797403810111,"amount":1,"contracts":1,"filled_amount":0,"price":0.04,"average_price":0}}}`,
 				exp: &order.SubmitResponse{
 					Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.04, RemainingAmount: 1,
@@ -2590,8 +3260,29 @@ func TestSubmitOrder(t *testing.T) {
 				},
 			},
 			{
+				name:  "a resting post-only buy",
+				s:     &order.Submit{Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillCancel | order.PostOnly, Amount: 10, Price: 1380.5},
+				sent:  `private/buy {"instrument_name":"ETH-PERPETUAL","amount":10,"type":"limit","price":1380.5,"time_in_force":"good_til_cancelled","post_only":true,"reject_post_only":true}`,
+				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-584849861","label":"","direction":"buy","order_type":"limit","reduce_only":false,"time_in_force":"good_til_cancelled","api":true,"post_only":true,"reject_post_only":true,"order_state":"open","creation_timestamp":1797811300000,"last_update_timestamp":1797811300001,"amount":10,"contracts":10,"filled_amount":0,"price":1380.5,"average_price":0}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillCancel | order.PostOnly, Amount: 10, Price: 1380.5, RemainingAmount: 10,
+					Date: time.UnixMilli(1797811300000), LastUpdated: time.UnixMilli(1797811300001), OrderID: "ETH-584849861", Status: order.Open, Trades: []order.TradeHistory{},
+				},
+			},
+			{
+				name:  "an untriggered trailing stop, whose trigger price Deribit sets",
+				s:     &order.Submit{Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.TrailingStop, Amount: 20, TriggerPriceType: order.MarkPrice, TrackingMode: order.Distance, TrackingValue: 50},
+				sent:  `private/sell {"instrument_name":"ETH-PERPETUAL","amount":20,"type":"trailing_stop","post_only":false,"trigger_offset":50,"trigger":"mark_price"}`,
+				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-584849862","label":"","direction":"sell","order_type":"trailing_stop","reduce_only":false,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"untriggered","triggered":false,"trigger":"mark_price","trigger_offset":50,"trigger_reference_price":1400,"trigger_price":1350,"creation_timestamp":1797811400000,"last_update_timestamp":1797811400001,"amount":20,"contracts":20,"filled_amount":0,"price":"market_price","average_price":0}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.TrailingStop, Amount: 20, TriggerPrice: 1350, RemainingAmount: 20,
+					Date: time.UnixMilli(1797811400000), LastUpdated: time.UnixMilli(1797811400001), OrderID: "ETH-584849862", Status: order.Pending, Trades: []order.TradeHistory{},
+				},
+			},
+			{
 				name: "a futures spread partly filled at a negative price",
 				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000},
+				sent: `private/sell {"instrument_name":"ETH-FS-25DEC26_PERP","amount":1000,"type":"market","post_only":false}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"timestamp":1797402970483,"price":-0.8,"direction":"sell","index_price":1392.8,"instrument_name":"ETH-FS-25DEC26_PERP","trade_seq":7825,"amount":500.0,"mark_price":-1.04,"tick_direction":2,"starbase_match_id":258844636670341120,"trade_id":"ETH-324975157","contracts":500.0,"starbase_timestamp":1797402970483496119,"order_id":"ETH-60211002","matching_id":null,"order_type":"limit","original_order_type":"market","state":"open","liquidity":"T","fee":0.00012572,"fee_currency":"ETH"}],"order":` +
 					`{"instrument_name":"ETH-FS-25DEC26_PERP","order_id":"ETH-60211002","label":"","direction":"sell","order_type":"limit","original_order_type":"market","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797402970482,"last_update_timestamp":1797402970484,"amount":1000,"contracts":1000,"filled_amount":500,"price":-6.45,"average_price":-0.8}}}`,
@@ -2605,6 +3296,7 @@ func TestSubmitOrder(t *testing.T) {
 			{
 				name: "a futures spread partly filled at zero",
 				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000},
+				sent: `private/sell {"instrument_name":"ETH-FS-25DEC26_PERP","amount":1000,"type":"market","post_only":false}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"timestamp":1797333402565,"price":0.0,"direction":"sell","index_price":1385.54,"instrument_name":"ETH-FS-25DEC26_PERP","trade_seq":7746,"amount":493.0,"mark_price":-0.62,"tick_direction":1,"starbase_match_id":258552847673602048,"trade_id":"ETH-324897070","contracts":493.0,"starbase_timestamp":1797333402565317633,"order_id":"ETH-60211001","matching_id":null,"order_type":"limit","original_order_type":"market","state":"open","liquidity":"T","fee":0.0001246,"fee_currency":"ETH"}],"order":` +
 					`{"instrument_name":"ETH-FS-25DEC26_PERP","order_id":"ETH-60211001","label":"","direction":"sell","order_type":"limit","original_order_type":"market","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797333402564,"last_update_timestamp":1797333402566,"amount":1000,"contracts":1000,"filled_amount":493,"price":-6.45,"average_price":0}}}`,
@@ -2616,8 +3308,27 @@ func TestSubmitOrder(t *testing.T) {
 				},
 			},
 			{
+				name: "an order and trades holding every other field Deribit documents",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.Limit, TimeInForce: order.GoodTillCancel, Amount: 100, Price: 1400, TriggerPrice: 1390, ClientID: "account", ClientOrderID: "gct"},
+				sent: `private/sell {"instrument_name":"ETH-PERPETUAL","amount":100,"type":"limit","label":"gct","price":1400,"time_in_force":"good_til_cancelled","post_only":false}`,
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-584849860","label":"gct","direction":"sell","order_type":"limit","trade_id":"ETH-2696101","timestamp":1797811210000,"price":1401,"amount":30,"liquidity":"T","fee":0.0005,"fee_currency":"ETH",` + mockOtherTradeFields + `},` +
+					`{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-584849860","label":"gct","direction":"sell","order_type":"limit","trade_id":"ETH-2696102","timestamp":1797811210001,"price":1401.875,"amount":40,"liquidity":"M","fee":-0.00025,"fee_currency":"ETH",` + mockOtherTradeFields + `}],"order":` +
+					`{"instrument_name":"ETH-PERPETUAL","order_id":"ETH-584849860","label":"gct","direction":"sell","order_type":"limit","time_in_force":"good_til_cancelled","post_only":false,"order_state":"open","creation_timestamp":1797811200000,"last_update_timestamp":1797811260000,"amount":100,"filled_amount":70,"price":1400,"average_price":1401.5,` + mockOtherOrderFields + `}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethPerpetual, AssetType: asset.Futures, Side: order.Sell, Type: order.Limit, TimeInForce: order.GoodTillCancel, Amount: 100, Price: 1400, ClientID: "account", ClientOrderID: "gct",
+					AverageExecutedPrice: 1401.5, RemainingAmount: 30, Status: order.PartiallyFilled, OrderID: "ETH-584849860",
+					Date: time.UnixMilli(1797811200000), LastUpdated: time.UnixMilli(1797811260000), Fee: 0.00025, FeeAsset: currency.ETH,
+					Trades: []order.TradeHistory{
+						{Price: 1401, Amount: 30, Fee: 0.0005, TID: "ETH-2696101", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1797811210000), FeeAsset: "ETH"},
+						{Price: 1401.875, Amount: 40, Fee: -0.00025, TID: "ETH-2696102", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1797811210001), IsMaker: true, FeeAsset: "ETH"},
+					},
+				},
+			},
+			{
 				name: "a spot buy with a fee currency on a zero fee",
 				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpot, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1405, Leverage: 1, MarginType: margin.NoMargin, ClientID: "account"},
+				sent: `private/buy {"instrument_name":"ETH_USDT","amount":1,"type":"limit","price":1405,"post_only":false}`,
 				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
 					`{"instrument_name":"ETH_USDT","order_id":"ETH_USDT-6201","direction":"buy","order_type":"limit","trade_seq":180,"trade_id":"ETH_USDT-307","timestamp":1797403810203,"price":1403,"amount":1,"matching_id":null,"state":"filled","liquidity":"T","tick_direction":0,"fee":0,"fee_currency":"USDT","index_price":1391.78,"mark_price":1391.78}],"order":` +
 					`{"instrument_name":"ETH_USDT","order_id":"ETH_USDT-6201","label":"","direction":"buy","order_type":"limit","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"filled","creation_timestamp":1797403810200,"last_update_timestamp":1797403810206,"amount":1,"filled_amount":1,"price":1405,"average_price":1403}}}`,
@@ -2634,9 +3345,10 @@ func TestSubmitOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newWrapperServerExchange(t, func(string, json.RawMessage) string { return tc.reply })
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return tc.reply })
 				resp, err := ex.SubmitOrder(t.Context(), tc.s)
 				require.NoErrorf(t, err, "SubmitOrder must not error for %s", tc.name)
+				assert.Equalf(t, []string{tc.sent}, sent(), "SubmitOrder should send one request placing %s", tc.name)
 				exp := *tc.exp
 				exp.Trades = slices.Clone(tc.exp.Trades)
 				for i := range exp.Trades {
@@ -2650,9 +3362,61 @@ func TestSubmitOrder(t *testing.T) {
 						larger.Amount *= 2
 						reduced, err := ex.SubmitOrder(t.Context(), &larger)
 						require.NoError(t, err, "SubmitOrder must accept a reduce-only order capped at the position")
-						assert.Equal(t, tc.exp.RemainingAmount, reduced.RemainingAmount, "the unfilled amount should use the size accepted by Deribit")
+						capped := exp
+						capped.Amount = larger.Amount
+						assert.Equal(t, &capped, reduced, "SubmitOrder should return Deribit's reply, its unfilled amount from the size Deribit accepted")
 					})
 				}
+			})
+		}
+	})
+
+	t.Run("a trailing stop's trigger price over the websocket", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the placed order in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/sell", `{"result":{"order":{"order_id":"SLTB-1","order_state":"untriggered","order_type":"trailing_stop","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"trigger":"mark_price","trigger_offset":50,"trigger_price":29950},"trades":[]}}`)
+		before := venue.requestCount()
+		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Side: order.Sell, Type: order.TrailingStop, Amount: 10, TriggerPrice: 29900, TriggerPriceType: order.MarkPrice, TrackingMode: order.Distance, TrackingValue: 50})
+		require.NoError(t, err, "SubmitOrder must not error over the websocket")
+		assert.Equal(t, []string{`private/sell {"instrument_name":"BTC-PERPETUAL","amount":10,"type":"trailing_stop","post_only":false,"trigger_price":29900,"trigger_offset":50,"trigger":"mark_price"}`}, venue.sentSince(before), "SubmitOrder should place the order over the websocket")
+		assert.Equal(t, 29950.0, resp.TriggerPrice, "SubmitOrder should return the trigger price in Deribit's reply rather than the one given")
+	})
+
+	t.Run("an order refused or a reply that cannot be converted", func(t *testing.T) {
+		t.Parallel()
+		sent := []string{`private/buy {"instrument_name":"BTC-PERPETUAL","amount":10,"type":"limit","label":"gct","price":9000,"post_only":false}`}
+		placed := func(orderID, state, tradeType string) string {
+			return `{"jsonrpc":"2.0","result":{"order":{"order_id":"` + orderID + `","order_state":"` + state + `","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"gct","direction":"buy","amount":10,"filled_amount":10,"price":9000},` +
+				`"trades":[{"trade_id":"1","order_id":"17","instrument_name":"BTC-PERPETUAL","direction":"buy","order_type":"` + tradeType + `","amount":10,"price":9000}]}}`
+		}
+		for _, tc := range []struct {
+			name    string
+			a       asset.Item
+			reply   string
+			sent    []string
+			err     error
+			errText string
+		}{
+			{name: "an asset Deribit does not trade", a: asset.Margin, err: asset.ErrNotSupported},
+			{name: "an order Deribit refuses", reply: `{"jsonrpc":"2.0","error":{"code":10009,"message":"not_enough_funds"}}`, sent: sent, errText: "authenticated request failed: code 10009: not_enough_funds"},
+			{name: "an order in a state Deribit does not document", reply: placed("17", "lost", "limit"), sent: sent, err: errUnsupportedOrderStatus},
+			{name: "an order without an ID", reply: placed("", "filled", "limit"), sent: sent, err: order.ErrOrderIDNotSet},
+			{name: "a trade of a type Deribit does not document", reply: placed("17", "filled", "iceberg"), sent: sent, err: errUnsupportedOrderType},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return tc.reply })
+				resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: wrapperTestPair(t, asset.Futures), AssetType: cmp.Or(tc.a, asset.Futures), Side: order.Buy, Type: order.Limit, Amount: 10, Price: 9000, ClientOrderID: "gct"})
+				if tc.errText != "" {
+					assert.EqualError(t, err, tc.errText, "SubmitOrder should return Deribit's refusal alone")
+				} else {
+					assert.ErrorIsf(t, err, tc.err, "SubmitOrder should return the expected error for %s", tc.name)
+				}
+				assert.Nil(t, resp, "SubmitOrder should return no response with an error")
+				assert.Equalf(t, tc.sent, sent(), "SubmitOrder should send the requests expected for %s", tc.name)
 			})
 		}
 	})
@@ -2747,12 +3511,24 @@ func TestSubmitOrder(t *testing.T) {
 		for _, a := range assets {
 			for _, side := range sides {
 				for _, orderType := range orderTypes {
-					placements = append(placements, placement{instrument: a.instrument, a: a.a, side: side, orderType: orderType})
+					// Deribit takes no trigger orders for options
+					if a.a != asset.Options || orderType == order.Limit || orderType == order.Market {
+						placements = append(placements, placement{instrument: a.instrument, a: a.a, side: side, orderType: orderType})
+					}
 				}
 			}
 		}
 		placements = append(placements, limitOrders...)
 		wireTypes := map[order.Type]string{order.Limit: "limit", order.Market: "market", order.StopLimit: "stop_limit", order.StopMarket: "stop_market", order.TakeProfit: "take_limit", order.TakeProfitMarket: "take_market", order.TrailingStop: "trailing_stop"}
+		// The price is that of every order but an option left open at its price band, set below
+		wirePrices := map[order.Type]map[string]any{
+			order.Limit:            {"price": 30100.0},
+			order.StopLimit:        {"price": 30100.0, "trigger_price": 30000.0, "trigger": "last_price"},
+			order.StopMarket:       {"trigger_price": 30000.0, "trigger": "last_price"},
+			order.TakeProfit:       {"price": 30100.0, "trigger_price": 30000.0, "trigger": "last_price"},
+			order.TakeProfitMarket: {"trigger_price": 30000.0, "trigger": "last_price"},
+			order.TrailingStop:     {"trigger_price": 30000.0, "trigger_offset": 10.0, "trigger": "last_price"},
+		}
 		wireTimesInForce := map[order.TimeInForce]string{order.GoodTillCancel: "good_til_cancelled", order.ImmediateOrCancel: "immediate_or_cancel", order.FillOrKill: "fill_or_kill", order.GoodTillDay: "good_til_day"}
 		for _, p := range placements {
 			pair, err := currency.NewPairFromString(p.instrument)
@@ -2801,6 +3577,11 @@ func TestSubmitOrder(t *testing.T) {
 					{name: "rejected", state: "rejected", filled: "0", exp: order.Rejected},
 					{name: "archived", state: "archive", filled: "21", exp: order.New},
 				} {
+					// No part of an immediate or cancel or a fill or kill order rests, and a fill or kill order is never partly filled
+					partly := st.filled != "0" && st.filled != "21"
+					if st.state == "open" && (p.tif == order.ImmediateOrCancel || p.tif == order.FillOrKill) || partly && p.tif == order.FillOrKill {
+						continue
+					}
 					t.Run(st.name, func(t *testing.T) {
 						filled, err := strconv.ParseFloat(st.filled, 64)
 						require.NoErrorf(t, err, "filled amount %s must be a number", st.filled)
@@ -2817,9 +3598,14 @@ func TestSubmitOrder(t *testing.T) {
 						} else if p.a == asset.Options && p.orderType == order.Limit && p.side == order.Buy && p.tif == order.UnknownTIF && st.exp == order.Open {
 							requestPrice, price, wirePrice = 0.1, 0.08, "0.08"
 						}
+						var triggerPrice float64
+						var wireTriggerPrice string
+						if p.orderType != order.Limit && p.orderType != order.Market {
+							triggerPrice, wireTriggerPrice = 30010, `,"trigger_price":30010`
+						}
 						mu.Lock()
 						placed = nil
-						reply = `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + st.state + `","order_type":"` + wireTypes[p.orderType] + `","time_in_force":"` + replyTimeInForce + `","post_only":` + strconv.FormatBool(p.tif.Is(order.PostOnly)) + `,"reduce_only":` + strconv.FormatBool(p.reduceOnly) + `,"instrument_name":"` + p.instrument + `","direction":"` + direction + `","amount":21,"filled_amount":` + st.filled + `,"average_price":` + strconv.FormatFloat(average, 'f', -1, 64) + `,"price":` + wirePrice + `,"label":"` + st.name + `","api":true,"creation_timestamp":1650000000123,"last_update_timestamp":1650000000456},"trades":[]}}`
+						reply = `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + st.state + `","order_type":"` + wireTypes[p.orderType] + `","time_in_force":"` + replyTimeInForce + `","post_only":` + strconv.FormatBool(p.tif.Is(order.PostOnly)) + `,"reduce_only":` + strconv.FormatBool(p.reduceOnly) + `,"instrument_name":"` + p.instrument + `","direction":"` + direction + `","amount":21,"filled_amount":` + st.filled + `,"average_price":` + strconv.FormatFloat(average, 'f', -1, 64) + `,"price":` + wirePrice + wireTriggerPrice + `,"label":"` + st.name + `","api":true,"creation_timestamp":1650000000123,"last_update_timestamp":1650000000456},"trades":[]}}`
 						mu.Unlock()
 						s := &order.Submit{Exchange: venueEx.Name, Pair: pair, AssetType: p.a, Side: p.side, Type: p.orderType, TimeInForce: p.tif, ReduceOnly: p.reduceOnly, Amount: 21, Price: requestPrice, TriggerPrice: 30000, ClientOrderID: st.name}
 						if p.orderType == order.TrailingStop {
@@ -2829,7 +3615,7 @@ func TestSubmitOrder(t *testing.T) {
 						require.NoErrorf(t, err, "SubmitOrder must not error for a %s order %s", name, st.name)
 						exp := &order.SubmitResponse{
 							Exchange: venueEx.Name, Pair: pair, AssetType: p.a, Side: p.side, Type: p.orderType, TimeInForce: p.tif, ReduceOnly: p.reduceOnly,
-							Amount: 21, Price: price, TriggerPrice: 30000, ClientOrderID: st.name, OrderID: "1", Status: st.exp, RemainingAmount: 21 - filled, AverageExecutedPrice: average,
+							Amount: 21, Price: price, TriggerPrice: triggerPrice, ClientOrderID: st.name, OrderID: "1", Status: st.exp, RemainingAmount: 21 - filled, AverageExecutedPrice: average,
 							Date: time.UnixMilli(1650000000123), LastUpdated: time.UnixMilli(1650000000456), Trades: []order.TradeHistory{},
 						}
 						assert.Equalf(t, exp, resp, "SubmitOrder should return the response for a %s order %s", name, st.name)
@@ -2838,22 +3624,24 @@ func TestSubmitOrder(t *testing.T) {
 						sent := placed
 						mu.Unlock()
 						require.Len(t, sent, 1, "SubmitOrder must send one request")
-						var req struct {
-							InstrumentName string `json:"instrument_name"`
-							Type           string `json:"type"`
-							Label          string `json:"label"`
-							TimeInForce    string `json:"time_in_force"`
-							PostOnly       bool   `json:"post_only"`
-							ReduceOnly     bool   `json:"reduce_only"`
-						}
-						require.NoError(t, json.Unmarshal(sent[0].Params, &req), "Unmarshal must not error")
 						assert.Equal(t, "private/"+direction, sent[0].Method, "SubmitOrder should send the order's side")
-						assert.Equal(t, p.instrument, req.InstrumentName, "SubmitOrder should send the order's instrument")
-						assert.Equal(t, wireTypes[p.orderType], req.Type, "SubmitOrder should send the order's type")
-						assert.Equal(t, st.name, req.Label, "SubmitOrder should send the order's client order ID as its label")
-						assert.Equal(t, wireTimesInForce[p.tif], req.TimeInForce, "SubmitOrder should send the order's time in force")
-						assert.Equal(t, p.tif.Is(order.PostOnly), req.PostOnly, "SubmitOrder should send whether the order is post only")
-						assert.Equal(t, p.reduceOnly, req.ReduceOnly, "SubmitOrder should send whether the order is reduce only")
+						var params map[string]any
+						require.NoError(t, json.Unmarshal(sent[0].Params, &params), "Unmarshal must not error")
+						expParams := map[string]any{"instrument_name": p.instrument, "amount": 21.0, "type": wireTypes[p.orderType], "label": st.name, "post_only": p.tif.Is(order.PostOnly)}
+						maps.Copy(expParams, wirePrices[p.orderType])
+						if p.orderType == order.Limit {
+							expParams["price"] = requestPrice
+						}
+						if timeInForce, ok := wireTimesInForce[p.tif]; ok {
+							expParams["time_in_force"] = timeInForce
+						}
+						if p.tif.Is(order.PostOnly) {
+							expParams["reject_post_only"] = true
+						}
+						if p.reduceOnly {
+							expParams["reduce_only"] = true
+						}
+						assert.Equal(t, expParams, params, "SubmitOrder should send every parameter of the order and no other")
 					})
 				}
 			})
@@ -2917,8 +3705,8 @@ func TestSubmitOrderRequest(t *testing.T) {
 	}{
 		{
 			name:   "a post only limit order",
-			submit: order.Submit{Type: order.Limit, Amount: 10, Price: 100, ClientOrderID: "label", ReduceOnly: true, TimeInForce: order.GoodTillCancel | order.PostOnly},
-			exp:    &OrderRequest{Amount: 10, Type: "limit", Label: "label", Price: 100, TimeInForce: "good_til_cancelled", PostOnly: true, RejectPostOnly: true, ReduceOnly: true},
+			submit: order.Submit{Type: order.Limit, Amount: 10, Price: 100, ClientOrderID: " GCT Order 1 ", ReduceOnly: true, TimeInForce: order.GoodTillCancel | order.PostOnly},
+			exp:    &OrderRequest{Amount: 10, Type: "limit", Label: " GCT Order 1 ", Price: 100, TimeInForce: "good_til_cancelled", PostOnly: true, RejectPostOnly: true, ReduceOnly: true},
 		},
 		{
 			name:   "an immediate or cancel market order",
@@ -2956,6 +3744,21 @@ func TestSubmitOrderRequest(t *testing.T) {
 			exp:    &OrderRequest{Amount: 10, Type: "trailing_stop", Trigger: "mark_price", TriggerOffset: 50},
 		},
 		{
+			name:   "an option limit order below a coin and a cent",
+			submit: order.Submit{AssetType: asset.Options, Type: order.Limit, Amount: 0.1, Price: 0.0045},
+			exp:    &OrderRequest{Amount: 0.1, Type: "limit", Price: 0.0045},
+		},
+		{
+			name:   "a stop limit order below a cent",
+			submit: order.Submit{AssetType: asset.Futures, Type: order.StopLimit, Amount: 0.1, Price: 0.0045, TriggerPrice: 0.0047},
+			exp:    &OrderRequest{Amount: 0.1, Type: "stop_limit", Price: 0.0045, TriggerPrice: 0.0047, Trigger: "last_price"},
+		},
+		{
+			name:   "a trailing stop below a cent away",
+			submit: order.Submit{AssetType: asset.Futures, Type: order.TrailingStop, Amount: 0.1, TrackingMode: order.Distance, TrackingValue: 0.0003},
+			exp:    &OrderRequest{Amount: 0.1, Type: "trailing_stop", TriggerOffset: 0.0003, Trigger: "last_price"},
+		},
+		{
 			name:   "a spot cash order at a leverage of one",
 			submit: order.Submit{AssetType: asset.Spot, Type: order.Limit, Amount: 10, Price: 100, Leverage: 1, MarginType: margin.NoMargin},
 			exp:    &OrderRequest{Amount: 10, Type: "limit", Price: 100},
@@ -2966,6 +3769,49 @@ func TestSubmitOrderRequest(t *testing.T) {
 			req, err := submitOrderRequest(&tc.submit)
 			require.NoErrorf(t, err, "submitOrderRequest must not error for %s", tc.name)
 			assert.Equalf(t, tc.exp, req, "submitOrderRequest should request %s", tc.name)
+		})
+	}
+	// An order holding every price, distance and ID is placed with those its type takes. A trailing stop is sent the trigger
+	// price too, which Deribit documents as required only for stop and take orders
+	every := order.Submit{
+		AssetType: asset.Futures, Side: order.Sell, Amount: 10, Price: 100, TriggerPrice: 95, TriggerPriceType: order.MarkPrice, TrackingMode: order.Distance, TrackingValue: 50,
+		ClientID: "account", ClientOrderID: "label", TimeInForce: order.GoodTillCancel, ReduceOnly: true, Leverage: 1,
+	}
+	for orderType, exp := range map[order.Type]*OrderRequest{
+		order.Limit:            {Type: "limit", Price: 100},
+		order.Market:           {Type: "market"},
+		order.StopLimit:        {Type: "stop_limit", Price: 100, Trigger: "mark_price", TriggerPrice: 95},
+		order.StopMarket:       {Type: "stop_market", Trigger: "mark_price", TriggerPrice: 95},
+		order.TakeProfit:       {Type: "take_limit", Price: 100, Trigger: "mark_price", TriggerPrice: 95},
+		order.TakeProfitMarket: {Type: "take_market", Trigger: "mark_price", TriggerPrice: 95},
+		order.TrailingStop:     {Type: "trailing_stop", Trigger: "mark_price", TriggerPrice: 95, TriggerOffset: 50},
+	} {
+		t.Run("every setting given to a "+orderType.Lower()+" order", func(t *testing.T) {
+			t.Parallel()
+			submit := every
+			submit.Type = orderType
+			exp.Amount, exp.Label, exp.TimeInForce, exp.ReduceOnly = 10, "label", "good_til_cancelled", true
+			req, err := submitOrderRequest(&submit)
+			require.NoErrorf(t, err, "submitOrderRequest must not error for a %s order", orderType)
+			assert.Equalf(t, exp, req, "submitOrderRequest should request a %s order with the settings its type takes", orderType)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(*order.Submit)
+		err  string
+	}{
+		{name: "a quote amount", set: func(s *order.Submit) { s.QuoteAmount = 500 }, err: "quote amount not supported, as Deribit sizes orders by amount: 500"},
+		{name: "a leverage of two", set: func(s *order.Submit) { s.Leverage = 2 }, err: "leverage is not supported via order submission: 2"},
+		{name: "a trailing stop without a distance", set: func(s *order.Submit) { s.Type, s.TrackingValue = order.TrailingStop, 0 }, err: errTrailingStopDistance.Error()},
+	} {
+		t.Run("every other setting given with "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			submit := every
+			submit.Type = order.Limit
+			tc.set(&submit)
+			_, err := submitOrderRequest(&submit)
+			assert.EqualErrorf(t, err, tc.err, "submitOrderRequest should refuse %s, naming it alone", tc.name)
 		})
 	}
 	for _, tc := range []struct {
@@ -3097,7 +3943,11 @@ func TestTradeData(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	pair := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
-	publicTrade := &PublicTrade{TradeID: "48079254", Direction: DirectionSell, Price: 8954, Amount: 20, Timestamp: types.Time(time.UnixMilli(1590484156350))}
+	publicTrade := &PublicTrade{
+		TradeID: "48079254", TradeSequence: 1, InstrumentName: "BTC-PERPETUAL", Timestamp: types.Time(time.UnixMilli(1590484156350)), StarbaseTimestamp: types.Time(time.UnixMilli(1590484156351)), StarbaseMatchID: 2,
+		Direction: DirectionSell, TickDirection: 3, Price: 8954, Amount: 20, Contracts: 4, MarkPrice: 8955, IndexPrice: 8956, ImpliedVolatility: 5,
+		Liquidation: "M", BlockTradeID: "6", BlockTradeLegCount: 7, BlockRFQID: 8, ComboID: "BTC-FS-25DEC26_PERP", ComboTradeID: "9",
+	}
 	result, err := ex.tradeData(publicTrade, pair, asset.Futures)
 	require.NoError(t, err, "tradeData must not error")
 	exp := &trade.Data{TID: "48079254", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Futures, Side: order.Sell, Price: 8954, Amount: 20, Timestamp: time.UnixMilli(1590484156350)}
@@ -3184,11 +4034,30 @@ func TestTriggerParam(t *testing.T) {
 
 func TestTradeHistory(t *testing.T) {
 	t.Parallel()
-	userTrade := &UserTradeResponse{TradeID: "ETH-2696097", Direction: DirectionSell, OrderType: "limit", Price: 202.8, Amount: 21, Fee: 7.766e-05, FeeCurrency: currency.ETH, Liquidity: "M", Timestamp: types.Time(time.UnixMilli(1590486335742))}
+	var userTrade *UserTradeResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"trade_id":"ETH-2696097","instrument_name":"ETH-PERPETUAL","order_id":"ETH-584864807","label":"client-1","direction":"sell","order_type":"limit","price":202.8,"amount":21,"fee":7.766e-05,"fee_currency":"ETH","liquidity":"M","timestamp":1590486335742,`+mockOtherTradeFields+`}`), &userTrade), "Decoding the trade must not error")
 	history, err := tradeHistory("Deribit", userTrade)
 	require.NoError(t, err, "tradeHistory must not error")
 	exp := order.TradeHistory{Price: 202.8, Amount: 21, Fee: 7.766e-05, Exchange: "Deribit", TID: "ETH-2696097", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1590486335742), IsMaker: true, FeeAsset: "ETH"}
 	assert.Equal(t, exp, history, "tradeHistory should convert the trade")
+	for _, tc := range []struct {
+		name, liquidity string
+		fee             float64
+	}{
+		{name: "a taker's trade, whoever was being liquidated", liquidity: "T", fee: 7.766e-05},
+		{name: "a trade without a liquidity role, given a rebate", fee: -7.766e-05},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			taken := *userTrade
+			taken.Liquidity, taken.Fee = tc.liquidity, tc.fee
+			history, err := tradeHistory("Deribit", &taken)
+			require.NoError(t, err, "tradeHistory must not error")
+			takenExp := exp
+			takenExp.IsMaker, takenExp.Fee = false, tc.fee
+			assert.Equalf(t, takenExp, history, "tradeHistory should not report %s as a maker's, and keep its fee", tc.name)
+		})
+	}
 
 	for _, originalOrderType := range []string{OrderTypeMarket, OrderTypeMarketLimit} {
 		t.Run(subtestName(originalOrderType), func(t *testing.T) {
@@ -3739,30 +4608,37 @@ func TestModifyOrder(t *testing.T) {
 		t.Parallel()
 		lookup := `private/get_open_orders_by_label {"currency":"BTC","label":"gct"}`
 		for _, tc := range []struct {
-			name string
-			// labelled is Deribit's answer to lookup
+			name     string
 			labelled string
 			sent     []string
-			// err is the error expected, and refusal the text of Deribit's refusal expected
-			err     error
-			refusal string
+			err      error
+			errText  string
 		}{
 			{
 				name:     "among the label's orders of other instruments",
-				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":40},{"order_id":"1","instrument_name":"BTC-PERPETUAL","amount":30},{"order_id":"3","instrument_name":"BTC-27NOV26","amount":50}]}`,
+				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","label":"gct","instrument_name":"BTC-15FEB19-3250-P","amount":40},{"order_id":"1","label":"gct","instrument_name":"BTC-PERPETUAL","amount":30},{"order_id":"3","label":"gct","instrument_name":"BTC-27NOV26","amount":50}]}`,
 				sent:     []string{lookup, `private/edit_by_label {"label":"gct","instrument_name":"BTC-PERPETUAL","amount":30,"price":1000}`},
 			},
 			{
 				name:     "when the label's only order is of another instrument",
-				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":40}]}`,
+				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","label":"gct","instrument_name":"BTC-15FEB19-3250-P","amount":40}]}`,
 				sent:     []string{lookup},
 				err:      errOrderLabelNotUnique,
+				errText:  `label does not identify one open order: 0 orders labelled "gct" in BTC-PERPETUAL`,
+			},
+			{
+				name:     "when two of the instrument's orders carry the label",
+				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"1","label":"gct","instrument_name":"BTC-PERPETUAL","amount":30},{"order_id":"4","label":"gct","instrument_name":"BTC-PERPETUAL","amount":20}]}`,
+				sent:     []string{lookup},
+				err:      errOrderLabelNotUnique,
+				errText:  `label does not identify one open order: 2 orders labelled "gct" in BTC-PERPETUAL`,
 			},
 			{
 				name:     "when Deribit refuses the lookup",
 				labelled: `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`,
 				sent:     []string{lookup},
-				refusal:  "authenticated request failed: code 13009: unauthorized",
+				err:      request.ErrAuthRequestFailed,
+				errText:  "authenticated request failed: code 13009: unauthorized",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -3774,14 +4650,11 @@ func TestModifyOrder(t *testing.T) {
 					return `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"gct","direction":"buy","amount":30,"price":1000},"trades":[]}}`
 				})
 				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Price: 1000})
-				switch {
-				case tc.err != nil:
-					assert.ErrorIs(t, err, tc.err, "ModifyOrder should find no order of the instrument by the label")
+				if tc.err != nil {
+					assert.ErrorIsf(t, err, tc.err, "ModifyOrder should return the error expected %s", tc.name)
+					assert.EqualErrorf(t, err, tc.errText, "ModifyOrder should return that error alone %s", tc.name)
 					assert.Nil(t, resp, "ModifyOrder should return no modification when it edits no order")
-				case tc.refusal != "":
-					assert.EqualError(t, err, tc.refusal, "ModifyOrder should return Deribit's refusal of the lookup alone")
-					assert.Nil(t, resp, "ModifyOrder should return no modification when it edits no order")
-				default:
+				} else {
 					require.NoError(t, err, "ModifyOrder must not error")
 					assert.Equal(t, "1", resp.OrderID, "ModifyOrder should return the edited order")
 				}
@@ -3790,7 +4663,25 @@ func TestModifyOrder(t *testing.T) {
 		}
 	})
 
-	twoOrders := `{"jsonrpc":"2.0","result":[{"order_id":"1","instrument_name":"BTC-15FEB19-3250-P","amount":10},{"order_id":"2","instrument_name":"BTC-15FEB19-3250-P","amount":10}]}`
+	for name, amount := range map[string]float64{"with an amount": 10, "without an amount": 0} {
+		t.Run("a label in an asset Deribit does not trade "+name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Margin, Amount: amount, Price: 1000})
+			assert.ErrorIsf(t, err, asset.ErrNotSupported, "ModifyOrder should reject the asset %s", name)
+			assert.Nilf(t, resp, "ModifyOrder should return no modification %s", name)
+			assert.Empty(t, sent(), "ModifyOrder should send nothing for an asset Deribit does not trade")
+		})
+	}
+	t.Run("an edited order in a state Deribit does not document", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"order":{"order_id":"17","order_state":"lost","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":10,"price":1000},"trades":[]}}`)
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "17", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Amount: 10, Price: 1000})
+		assert.ErrorIs(t, err, errUnsupportedOrderStatus, "ModifyOrder should reject an order state it does not know")
+		assert.Nil(t, resp, "ModifyOrder should return no modification with an error")
+	})
+
+	twoOrders := `{"jsonrpc":"2.0","result":[{"order_id":"1","label":"fooBar","instrument_name":"BTC-15FEB19-3250-P","amount":10},{"order_id":"2","label":"fooBar","instrument_name":"BTC-15FEB19-3250-P","amount":10}]}`
 	_, err = newResponseServerExchange(t, twoOrders).ModifyOrder(t.Context(), &order.Modify{ClientOrderID: mockWrapperLabel, Pair: labelled, AssetType: asset.Options, Price: 0.003})
 	assert.ErrorIs(t, err, errOrderLabelNotUnique, "ModifyOrder should reject a label several orders share")
 	t.Run("an order ID with another pair and asset", func(t *testing.T) {
@@ -3829,6 +4720,126 @@ func TestModifyOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("an edit's trigger price and fill", func(t *testing.T) {
+		t.Parallel()
+		// The replies give a trigger price other than the one sent, an average price other than the limit price and every
+		// other field Deribit documents, among them the ID of the stop that placed the order, so each row shows which
+		// ModifyOrder returns
+		const (
+			untriggered  = `"order_type":"stop_limit","order_state":"untriggered","trigger_price":8910,"filled_amount":0`
+			triggered    = `"order_type":"stop_limit","order_state":"open","trigger_price":8910,"filled_amount":0`
+			partlyFilled = `"order_type":"limit","order_state":"open","filled_amount":40,"average_price":8950`
+			unfilled     = `"order_type":"limit","order_state":"open","filled_amount":0`
+		)
+		const spacedLabel = " GCT Order 1 "
+		lookupByLabel := `private/get_open_orders_by_label {"currency":"BTC","label":"` + mockWrapperLabel + `"}`
+		editByLabel := `private/edit_by_label {"label":"` + mockWrapperLabel + `","instrument_name":"BTC-PERPETUAL","amount":100,"price":9000`
+		for _, tc := range []struct {
+			name   string
+			modify order.Modify
+			// reply is the rest of the order Deribit returns from a lookup or an edit
+			reply                    string
+			sent                     []string
+			expType                  order.Type
+			expStatus                order.Status
+			expTrigger, expRemaining float64
+		}{
+			{name: "a stop limit order's trigger price", modify: order.Modify{OrderID: "17", Amount: 100, Price: 9000, TriggerPrice: 8900}, reply: untriggered, sent: []string{`private/edit {"order_id":"17","amount":100,"price":9000,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a stop limit order's trigger price, by label", modify: order.Modify{ClientOrderID: mockWrapperLabel, Amount: 100, Price: 9000, TriggerPrice: 8900}, reply: untriggered, sent: []string{editByLabel + `,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a stop limit order that has triggered", modify: order.Modify{OrderID: "17", Amount: 100, Price: 9000}, reply: triggered, sent: []string{`private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.StopLimit, expStatus: order.Open, expTrigger: 8910, expRemaining: 100},
+			{name: "a partly filled order", modify: order.Modify{OrderID: "17", Amount: 100, Price: 9000}, reply: partlyFilled, sent: []string{`private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
+			{name: "a partly filled order's amount, looked up by its ID", modify: order.Modify{OrderID: "17", Price: 9000}, reply: partlyFilled, sent: []string{`private/get_order_state {"order_id":"17"}`, `private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
+			{name: "a partly filled order's amount, looked up by its ID beside its label", modify: order.Modify{OrderID: "17", ClientOrderID: mockWrapperLabel, Price: 9000}, reply: partlyFilled, sent: []string{`private/get_order_state {"order_id":"17"}`, `private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
+			{name: "an order a stop placed, edited naming another type, side and client order ID", modify: order.Modify{OrderID: "17", Type: order.Market, Side: order.Sell, NewClientOrderID: "amended", Amount: 100, Price: 9000}, reply: unfilled, sent: []string{`private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
+			{name: "a labelled order edited naming another type, side and client order ID", modify: order.Modify{ClientOrderID: mockWrapperLabel, Type: order.Market, Side: order.Sell, NewClientOrderID: "amended", Amount: 100, Price: 9000}, reply: unfilled, sent: []string{editByLabel + `}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
+			{name: "a stop limit order's trigger price alone, its amount looked up by its ID", modify: order.Modify{OrderID: "17", TriggerPrice: 8900}, reply: untriggered, sent: []string{`private/get_order_state {"order_id":"17"}`, `private/edit {"order_id":"17","amount":100,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a stop limit order's trigger price alone, its amount looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, TriggerPrice: 8900}, reply: untriggered, sent: []string{lookupByLabel, `private/edit_by_label {"label":"` + mockWrapperLabel + `","instrument_name":"BTC-PERPETUAL","amount":100,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a partly filled order's amount, looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, Price: 9000}, reply: partlyFilled, sent: []string{lookupByLabel, editByLabel + `}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
+			{name: "a label with spaces around it", modify: order.Modify{ClientOrderID: spacedLabel, Price: 9000}, reply: unfilled, sent: []string{strings.Replace(lookupByLabel, mockWrapperLabel, spacedLabel, 1), strings.Replace(editByLabel, mockWrapperLabel, spacedLabel, 1) + `}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// A stop waiting on its trigger says so in triggered as well as in its state
+				fields := strings.Replace(mockOtherOrderFields, `"triggered":true`, `"triggered":`+strconv.FormatBool(tc.expStatus != order.Pending), 1)
+				label := cmp.Or(tc.modify.ClientOrderID, mockWrapperLabel)
+				detail := `{"order_id":"17","instrument_name":"BTC-PERPETUAL","label":"` + label + `","direction":"buy","time_in_force":"good_til_cancelled","post_only":false,"amount":100,"price":9000,"creation_timestamp":1797811200000,"last_update_timestamp":1797811260000,` + fields + `,` + tc.reply + `}`
+				ex, sent := newRequestListingExchange(t, func(method string, _ json.RawMessage) string {
+					switch method {
+					case "private/get_order_state":
+						return `{"jsonrpc":"2.0","result":` + detail + `}`
+					case "private/get_open_orders_by_label":
+						return `{"jsonrpc":"2.0","result":[` + detail + `]}`
+					}
+					return `{"jsonrpc":"2.0","result":{"order":` + detail + `,"trades":[]}}`
+				})
+				m := tc.modify
+				m.Pair = wrapperTestPair(t, asset.Futures)
+				m.AssetType = asset.Futures
+				given := m
+				resp, err := ex.ModifyOrder(t.Context(), &m)
+				require.NoError(t, err, "ModifyOrder must not error")
+				assert.Equalf(t, tc.sent, sent(), "ModifyOrder should send the requests expected for %s", tc.name)
+				assert.Equal(t, given, m, "ModifyOrder should leave the modification as it was given")
+				exp := &order.ModifyResponse{
+					Exchange:        ex.Name,
+					OrderID:         "17",
+					ClientOrderID:   label,
+					Pair:            m.Pair,
+					Type:            tc.expType,
+					Side:            order.Buy,
+					Status:          tc.expStatus,
+					AssetType:       asset.Futures,
+					TimeInForce:     order.GoodTillCancel,
+					Price:           9000,
+					Amount:          100,
+					TriggerPrice:    tc.expTrigger,
+					RemainingAmount: tc.expRemaining,
+					Date:            time.UnixMilli(1797811200000),
+					LastUpdated:     time.UnixMilli(1797811260000),
+				}
+				assert.Equal(t, exp, resp, "ModifyOrder should return the edited order as Deribit returns it")
+			})
+		}
+	})
+
+	t.Run("a fraction left and a negative price", func(t *testing.T) {
+		t.Parallel()
+		call := currency.NewPairWithDelimiter("BTC", "25DEC26-45000-C", currency.DashDelimiter)
+		spread := currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter)
+		for _, tc := range []struct {
+			name   string
+			modify order.Modify
+			sent   string
+			reply  string
+			exp    order.ModifyResponse
+		}{
+			{
+				name: "an option order half filled", modify: order.Modify{Pair: call, AssetType: asset.Options, Amount: 1, Price: 0.04}, sent: `private/edit {"order_id":"17","amount":1,"price":0.04}`,
+				reply: `"instrument_name":"BTC-25DEC26-45000-C","amount":1,"filled_amount":0.5,"price":0.0405,"average_price":0.041`,
+				exp:   order.ModifyResponse{Pair: call, AssetType: asset.Options, Status: order.PartiallyFilled, Amount: 1, Price: 0.0405, RemainingAmount: 0.5},
+			},
+			{
+				name: "a futures spread order at a negative price", modify: order.Modify{Pair: spread, AssetType: asset.FutureCombo, Amount: 1000, Price: -6.5}, sent: `private/edit {"order_id":"17","amount":1000,"price":-6.5}`,
+				reply: `"instrument_name":"ETH-FS-25DEC26_PERP","amount":1000,"filled_amount":0,"price":-6.45,"average_price":0`,
+				exp:   order.ModifyResponse{Pair: spread, AssetType: asset.FutureCombo, Status: order.Open, Amount: 1000, Price: -6.45, RemainingAmount: 1000},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","result":{"trades":[],"order":{"order_id":"17","label":"","direction":"sell","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled","post_only":false,"creation_timestamp":1797811200000,"last_update_timestamp":1797811260000,` + tc.reply + `}}}`
+				})
+				tc.modify.OrderID = "17"
+				resp, err := ex.ModifyOrder(t.Context(), &tc.modify)
+				require.NoError(t, err, "ModifyOrder must not error")
+				assert.Equal(t, []string{tc.sent}, sent(), "ModifyOrder should send one edit of the order")
+				tc.exp.Exchange, tc.exp.OrderID, tc.exp.Type, tc.exp.Side, tc.exp.TimeInForce = ex.Name, "17", order.Limit, order.Sell, order.GoodTillCancel
+				tc.exp.Date, tc.exp.LastUpdated = time.UnixMilli(1797811200000), time.UnixMilli(1797811260000)
+				assert.Equal(t, &tc.exp, resp, "ModifyOrder should return the edited order as Deribit returns it")
+			})
+		}
+	})
+
 	for _, tc := range []struct {
 		a          asset.Item
 		instrument string
@@ -3846,22 +4857,19 @@ func TestModifyOrder(t *testing.T) {
 	} {
 		t.Run(tc.instrument, func(t *testing.T) {
 			t.Parallel()
-			labelCurrency := make(chan currency.Code, 1)
-			ex := newWrapperServerExchange(t, func(method string, params json.RawMessage) string {
+			ex, sent := newRequestListingExchange(t, func(method string, _ json.RawMessage) string {
 				if method != "private/get_open_orders_by_label" {
 					return `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument + `","direction":"buy","amount":10,"price":0.003},"trades":[]}}`
 				}
-				var req OrdersByLabelRequest
-				assert.NoError(t, json.Unmarshal(params, &req), "Decoding the label request should not error")
-				labelCurrency <- req.Currency
 				return `{"jsonrpc":"2.0","result":[{"order_id":"1","instrument_name":"` + tc.instrument + `","amount":10}]}`
 			})
 			pair, err := currency.NewPairFromString(tc.instrument)
 			require.NoErrorf(t, err, "NewPairFromString must not error for %s", tc.instrument)
 			_, err = ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: mockWrapperLabel, Pair: pair, AssetType: tc.a, Price: 0.003})
-			require.NoErrorf(t, err, "ModifyOrder must not error for %s", tc.instrument)
-			require.Lenf(t, labelCurrency, 1, "ModifyOrder must look up %s's labelled order", tc.instrument)
-			assert.Equalf(t, tc.exp.String(), (<-labelCurrency).String(), "ModifyOrder should look up %s's labelled order under %s", tc.instrument, tc.exp)
+			assert.NoErrorf(t, err, "ModifyOrder should not error for %s", tc.instrument)
+			lookup := `private/get_open_orders_by_label {"currency":"` + tc.exp.String() + `","label":"` + mockWrapperLabel + `"}`
+			edit := `private/edit_by_label {"label":"` + mockWrapperLabel + `","instrument_name":"` + tc.instrument + `","amount":10,"price":0.003}`
+			assert.Equalf(t, []string{lookup, edit}, sent(), "ModifyOrder should look up %s's labelled order once under %s, then edit it", tc.instrument, tc.exp)
 		})
 	}
 }
@@ -3889,6 +4897,25 @@ func TestCancelOrder(t *testing.T) {
 		ex, sent := newRecordedReplyExchange(t)
 		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: mockWrapperCancelOrderID, AssetType: asset.Futures}), "CancelOrder should not error")
 		assert.Equal(t, []string{`private/cancel {"order_id":"ETH-SLIS-12"}`}, sent(), "CancelOrder should send one cancel of the order")
+	})
+
+	t.Run("an order with a label as well", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":{"order_id":"17","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"gct","direction":"buy","amount":100,"price":9000}}`
+		})
+		require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "17", ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures}), "CancelOrder must not error")
+		assert.Equal(t, []string{`private/cancel {"order_id":"17"}`}, sent(), "CancelOrder should cancel the order by its ID rather than its label")
+	})
+
+	t.Run("an order with a label alone", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":0}`
+		})
+		err := ex.CancelOrder(t.Context(), &order.Cancel{ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures})
+		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOrder should refuse an order named by its label alone")
+		assert.Empty(t, sent(), "CancelOrder should send nothing for an order named by its label alone")
 	})
 }
 
@@ -3995,21 +5022,50 @@ func TestCancelAllOrders(t *testing.T) {
 			}
 		}
 	}
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		btc := wrapperTestPair(t, asset.Futures)
+		for _, tc := range []struct {
+			name   string
+			cancel order.Cancel
+			sent   []string
+			err    error
+		}{
+			{name: "a pair of an asset Deribit does not trade", cancel: order.Cancel{Pair: btc, AssetType: asset.Margin}, err: asset.ErrNotSupported},
+			{name: "every pair of an asset Deribit does not trade", cancel: order.Cancel{AssetType: asset.Margin}, err: asset.ErrNotSupported},
+			{name: "a pair Deribit refuses", cancel: order.Cancel{Pair: btc, AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"all","detailed":true}`}, err: request.ErrAuthRequestFailed},
+			{name: "every pair of an asset Deribit refuses", cancel: order.Cancel{AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_kind_or_type {"kind":"future","type":"all","detailed":true,"currency":"any"}`}, err: request.ErrAuthRequestFailed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`
+				})
+				resp, err := ex.CancelAllOrders(t.Context(), &tc.cancel)
+				assert.ErrorIsf(t, err, tc.err, "CancelAllOrders should return the refusal of %s", tc.name)
+				assert.Zero(t, resp, "CancelAllOrders should report no cancelled orders")
+				assert.Equalf(t, tc.sent, sent(), "CancelAllOrders should send the requests expected for %s", tc.name)
+			})
+		}
+	})
 	t.Run("any side", func(t *testing.T) {
 		t.Parallel()
-		ex := newWrapperServerExchange(t, func(string, json.RawMessage) string {
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
 			return `{"jsonrpc":"2.0","result":[{"currency":"BTC","instrument_name":"BTC-PERPETUAL","type":"limit","result":[` +
-				`{"order_id":"buy-1","order_state":"cancelled","order_type":"limit","direction":"buy","instrument_name":"BTC-PERPETUAL","amount":30,"price":30000},` +
-				`{"order_id":"sell-1","order_state":"cancelled","order_type":"limit","direction":"sell","instrument_name":"BTC-PERPETUAL","amount":20,"price":31000}]}]}`
+				`{"order_id":"buy-1","order_state":"cancelled","order_type":"limit","direction":"buy","instrument_name":"BTC-PERPETUAL","label":"` + mockWrapperLabel + `","amount":30,"price":30000,` + mockOtherOrderFields + `},` +
+				`{"order_id":"sell-1","order_state":"cancelled","order_type":"limit","direction":"sell","instrument_name":"BTC-PERPETUAL","label":"` + mockWrapperLabel + `","amount":20,"price":31000,` + mockOtherOrderFields + `}]}]}`
 		})
 		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Type: order.Limit, Side: order.AnySide})
 		require.NoError(t, err, "CancelAllOrders must not error for any side")
+		assert.Equal(t, []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"limit","detailed":true}`}, sent(), "CancelAllOrders should cancel the pair's limit orders in one request")
 		assert.Equal(t, map[string]string{"buy-1": "cancelled", "sell-1": "cancelled"}, cancelled.Status, "CancelAllOrders should cancel the orders of any side")
 	})
 
-	// The execution reports of a limit order and of a stop order cancelled before it triggered, which keeps its state
+	// The execution reports of no spot order, of limit orders and of a stop order cancelled before it triggered, which keeps
+	// its state
 	reports := newWrapperServerExchange(t, func(string, json.RawMessage) string {
 		return `{"jsonrpc":"2.0","result":[` +
+			`{"currency":"BTC_USDC","instrument_name":"BTC_USDC","type":"limit","result":[]},` +
 			`{"currency":"BTC","instrument_name":"BTC-PERPETUAL","type":"limit","result":[{"amount":30,"api":true,"cancel_reason":"user_request","creation_timestamp":1715302998260,"direction":"buy","filled_amount":0,"instrument_name":"BTC-PERPETUAL","label":"test","last_update_timestamp":1715303041949,"order_id":"31533713612","order_state":"cancelled","order_type":"limit","price":30000,"time_in_force":"good_til_cancelled"},` +
 			`{"amount":20,"api":true,"cancel_reason":"user_request","creation_timestamp":1715302998260,"direction":"sell","filled_amount":10,"instrument_name":"BTC-PERPETUAL","last_update_timestamp":1715303041949,"order_id":"31533713613","order_state":"cancelled","order_type":"limit","price":31000,"time_in_force":"good_til_cancelled"}]},` +
 			`{"currency":"BTC","instrument_name":"BTC-PERPETUAL","type":"stop","result":[{"amount":40,"api":true,"cancel_reason":"user_request","creation_timestamp":1715302998260,"direction":"sell","filled_amount":0,"instrument_name":"BTC-PERPETUAL","last_update_timestamp":1715303041949,"order_id":"BTC-SLIS-12","order_state":"untriggered","order_type":"stop_market","price":"market_price","time_in_force":"good_til_cancelled","trigger":"index_price","trigger_price":29000}]}]}`
@@ -4068,8 +5124,9 @@ func TestGetOrderInfo(t *testing.T) {
 		// unavailable is answered with a 503 status and no error object
 		unavailable = ""
 	)
+	// The order listed first names the ID looked for everywhere, and its own ID only starts and ends with it
 	historicalOrders := func(orderType string) string {
-		return `{"jsonrpc":"2.0","result":[{"order_id":"146474","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":3900,"creation_timestamp":1550661800000,"last_update_timestamp":1550661800000},{"order_id":"146475","order_state":"filled","order_type":"` + orderType + `","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}]}`
+		return `{"jsonrpc":"2.0","result":[{"order_id":"146475146475","label":"146475","trigger_order_id":"146475","primary_order_id":"146475","combo_order_id":"146475","quote_id":"146475","oco_ref":"146475","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":3900,"creation_timestamp":1550661800000,"last_update_timestamp":1550661800000},{"order_id":"146475","order_state":"filled","order_type":"` + orderType + `","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761,` + mockOtherOrderFields + `}]}`
 	}
 	btc := wrapperTestPair(t, asset.Futures)
 	filled := order.Detail{OrderID: "146475", Pair: btc, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 40, ExecutedAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}
@@ -4106,6 +5163,7 @@ func TestGetOrderInfo(t *testing.T) {
 	}{
 		{name: "an order Deribit knows", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &filled},
 		{name: "an order with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "an order holding every other field Deribit documents", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761,` + mockOtherOrderFields + `}}`, exp: &mostlyFilled},
 		{name: "a quote with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
 		{name: "a quote under market maker protection with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","mmp":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"contracts":4,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
 		{name: "a sell quote with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledSell},
@@ -4284,12 +5342,20 @@ func TestGetOrderInfo(t *testing.T) {
 func TestGetDepositAddress(t *testing.T) {
 	t.Parallel()
 	// The deposit address of Deribit's Coinbase wallet documentation, on a network that uses a destination tag
-	tagged := newWrapperServerExchange(t, func(string, json.RawMessage) string {
-		return `{"jsonrpc":"2.0","result":{"id":"0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5b","currency":"XRP","address":"rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY","type":"deposit","kind":"onchain","label":"deposit address","creation_timestamp":1719993033041,"updated_timestamp":1719993033041,"status":"active","info_required":true,"network":"networks/ripple-mainnet","network_display_name":"XRP Ledger","tag":"2860891"}}`
-	})
-	tagAddress, err := tagged.GetDepositAddress(t.Context(), currency.XRP, "", "networks/ripple-mainnet")
-	require.NoError(t, err, "GetDepositAddress must not error for a tagged address")
-	assert.Equal(t, &deposit.Address{Address: "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY", Tag: "2860891", Chain: "networks/ripple-mainnet"}, tagAddress, "GetDepositAddress should return the address's tag and network")
+	const tagged = `{"jsonrpc":"2.0","result":{"id":"0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5b","currency":"XRP","address":"rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY","type":"deposit","kind":"onchain","label":"deposit address","creation_timestamp":1719993033041,"updated_timestamp":1719993033041,"status":"active","info_required":true,"network":"networks/ripple-mainnet","network_display_name":"XRP Ledger","tag":"2860891"}}`
+	for _, tc := range []struct{ name, network, sent string }{
+		{"a tagged address on the network asked for", "networks/ripple-mainnet", `private/get_current_deposit_address {"currency":"XRP","network":"networks/ripple-mainnet"}`},
+		{"a tagged address when no network is asked for", "", `private/get_current_deposit_address {"currency":"XRP"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return tagged })
+			address, err := ex.GetDepositAddress(t.Context(), currency.XRP, "", tc.network)
+			require.NoError(t, err, "GetDepositAddress must not error for a tagged address")
+			assert.Equal(t, &deposit.Address{Address: "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY", Tag: "2860891", Chain: "networks/ripple-mainnet"}, address, "GetDepositAddress should return the tag and network Deribit reports")
+			assert.Equal(t, []string{tc.sent}, sent(), "GetDepositAddress should request the currency's address on the network asked for")
+		})
+	}
 
 	for name, network := range map[string]string{"no network": "", "another network": "networks/ethereum-mainnet"} {
 		t.Run(name, func(t *testing.T) {
@@ -4298,7 +5364,8 @@ func TestGetDepositAddress(t *testing.T) {
 				return `{"jsonrpc":"2.0","result":{"currency":"USDC","address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","type":"deposit","network":"` + network + `"}}`
 			})
 			_, err := other.GetDepositAddress(t.Context(), currency.USDC, "", "networks/solana-mainnet")
-			assert.ErrorIsf(t, err, errDepositAddressNetwork, "GetDepositAddress should refuse an address reported on network %q when another was requested", network)
+			require.ErrorIsf(t, err, errDepositAddressNetwork, "GetDepositAddress must refuse an address reported on network %q when another was requested", network)
+			assert.ErrorContains(t, err, `USDC address on "`+network+`", not "networks/solana-mainnet"`, "GetDepositAddress should name the currency and both networks")
 		})
 	}
 	untagged := newWrapperServerExchange(t, func(string, json.RawMessage) string {
@@ -4431,6 +5498,16 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		})
 	}
 
+	t.Run("an address on a network with a tag", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return withdrawal })
+		req := &withdraw.Request{Exchange: "Deribit", Currency: currency.XRP, Amount: 1.5, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: "address", AddressTag: "1234", Chain: "networks/xrp-mainnet"}}
+		resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
+		require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
+		assert.Equal(t, &withdraw.ExchangeResponse{Name: ex.Name, ID: "1", Status: "unconfirmed"}, resp, "WithdrawCryptocurrencyFunds should return the withdrawal")
+		assert.Equal(t, []string{`private/withdraw {"currency":"XRP","amount":1.5,"address":"address","network":"networks/xrp-mainnet","tag":"1234"}`}, sent(), "WithdrawCryptocurrencyFunds should send the address's network and tag")
+	})
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests && !e.HTTPRecording {
@@ -4478,17 +5555,36 @@ func TestGetActiveOrders(t *testing.T) {
 		if !assert.NoError(t, json.Unmarshal(params, &req), "Decoding the open orders request should not error") {
 			return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"Invalid params"}}`
 		}
-		return `{"jsonrpc":"2.0","result":[{"time_in_force":"good_til_cancelled","reduce_only":false,"price":0.0028,"post_only":false,"order_type":"limit","order_state":"open","order_id":"` + req.InstrumentName + `-146062","max_show":10,"last_update_timestamp":1550050597036,"label":"fooBar","is_rebalance":false,"is_liquidation":false,"instrument_name":"` + req.InstrumentName + `","filled_amount":0,"direction":"buy","creation_timestamp":1550050597036,"average_price":0,"api":true,"amount":10},` +
-			`{"time_in_force":"good_til_cancelled","price":0.0029,"order_type":"limit","order_state":"open","order_id":"` + req.InstrumentName + `-146063","last_update_timestamp":1550050597036,"instrument_name":"` + req.InstrumentName + `","filled_amount":0,"direction":"buy","creation_timestamp":1550050597036,"amount":20}]}`
+		return `{"jsonrpc":"2.0","result":[{"time_in_force":"good_til_cancelled","reduce_only":false,"price":0.0028,"post_only":false,"order_type":"limit","order_state":"open","order_id":"` + req.InstrumentName + `-146062","max_show":10,"last_update_timestamp":1550050597136,"label":"fooBar","instrument_name":"` + req.InstrumentName + `","filled_amount":0,"direction":"buy","creation_timestamp":1550050597036,"average_price":0,"amount":10,` + mockOtherOrderFields + `},` +
+			`{"time_in_force":"good_til_cancelled","price":0.0029,"order_type":"limit","order_state":"open","order_id":"` + req.InstrumentName + `-146063","last_update_timestamp":1550050597136,"label":"fooBar","instrument_name":"` + req.InstrumentName + `","filled_amount":5,"direction":"buy","creation_timestamp":1550050597036,"average_price":0.0027,"amount":20,` + mockOtherOrderFields + `}]}`
 	})
 	pairs := currency.Pairs{wrapperTestPair(t, asset.Futures), currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)}
 	open, err := perPair.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs})
 	require.NoError(t, err, "GetActiveOrders must not error for several pairs")
-	openIDs := make([]string, len(open))
-	for i := range open {
-		openIDs[i] = open[i].OrderID
+	expOpen := make(order.FilteredOrders, 0, 2*len(pairs))
+	for _, pair := range pairs {
+		unfilled := order.Detail{Exchange: perPair.Name, OrderID: pair.String() + "-146062", ClientOrderID: "fooBar", Pair: pair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Open, TimeInForce: order.GoodTillCancel, Price: 0.0028, Amount: 10, RemainingAmount: 10, Date: time.UnixMilli(1550050597036), LastUpdated: time.UnixMilli(1550050597136)}
+		partlyFilled := unfilled
+		partlyFilled.OrderID, partlyFilled.Status, partlyFilled.Price = pair.String()+"-146063", order.PartiallyFilled, 0.0029
+		partlyFilled.Amount, partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 20, 5, 15, 0.0027
+		expOpen = append(expOpen, unfilled, partlyFilled)
 	}
-	assert.Equal(t, []string{"BTC-PERPETUAL-146062", "BTC-PERPETUAL-146063", "ETH-PERPETUAL-146062", "ETH-PERPETUAL-146063"}, openIDs, "GetActiveOrders should return every requested pair's open orders")
+	assert.Equal(t, expOpen, open, "GetActiveOrders should return every requested pair's open orders")
+
+	t.Run("the second of two pairs alone holding open orders", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+			if strings.Contains(string(params), "BTC-PERPETUAL") {
+				return `{"jsonrpc":"2.0","result":[]}`
+			}
+			return `{"jsonrpc":"2.0","result":[{"order_id":"ETH-1","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"ETH-PERPETUAL","direction":"buy","amount":10,"price":3000}]}`
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs})
+		require.NoError(t, err, "GetActiveOrders must not error for a pair without open orders")
+		exp := order.FilteredOrders{{Exchange: ex.Name, OrderID: "ETH-1", Pair: pairs[1], AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Open, TimeInForce: order.GoodTillCancel, Price: 3000, Amount: 10, RemainingAmount: 10}}
+		assert.Equal(t, exp, orders, "GetActiveOrders should return the open orders of the pair after one without any")
+		assert.Equal(t, []string{`private/get_open_orders_by_instrument {"instrument_name":"BTC-PERPETUAL"}`, `private/get_open_orders_by_instrument {"instrument_name":"ETH-PERPETUAL"}`}, sent(), "GetActiveOrders should ask for each pair's open orders")
+	})
 
 	t.Run("speed bumped order", func(t *testing.T) {
 		t.Parallel()
@@ -4514,6 +5610,141 @@ func TestGetActiveOrders(t *testing.T) {
 				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs})
 				require.NoError(t, err, "GetActiveOrders must not error for a listing holding a quote")
 				assert.Equal(t, exp, orders, "GetActiveOrders should return a quote's amount as the open orders listing gives it")
+			})
+		}
+	})
+
+	t.Run("every pair of an asset", func(t *testing.T) {
+		t.Parallel()
+		for a, tc := range map[asset.Item]struct{ kind, instrument string }{
+			asset.Spot:        {kind: KindSpot, instrument: "SOL_USDC"},
+			asset.Futures:     {kind: KindFuture, instrument: "BTC-PERPETUAL"},
+			asset.Options:     {kind: KindOption, instrument: "XRP_USDC-31OCT26-0d625-C"},
+			asset.FutureCombo: {kind: KindFutureCombo, instrument: "BTC-FS-27NOV26_PERP"},
+			asset.OptionCombo: {kind: KindOptionCombo, instrument: "ETH_USDC-PS-21OCT26-2420_2400"},
+		} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				listed := func(id string) string {
+					return `{"order_id":"` + id + `","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument + `","label":"` + mockWrapperLabel + `","direction":"buy","amount":10,"price":0.003,` + mockOtherOrderFields + `}`
+				}
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","result":[` + listed("18") + `,` + listed("17") + `]}`
+				})
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: a, Side: order.AnySide, Type: order.AnyType})
+				require.NoErrorf(t, err, "GetActiveOrders must not error for every %s pair", a)
+				assert.Equalf(t, []string{`private/get_open_orders {"kind":"` + tc.kind + `"}`}, sent(), "GetActiveOrders should ask for the open orders of %s instruments alone", a)
+				ids := make([]string, len(orders))
+				for i := range orders {
+					ids[i] = orders[i].OrderID
+				}
+				assert.Equalf(t, []string{"18", "17"}, ids, "GetActiveOrders should return every open order listed for %s instruments, as listed", a)
+			})
+		}
+	})
+
+	t.Run("every open order listed, in the order listed", func(t *testing.T) {
+		t.Parallel()
+		// One more order than the 20 a history page returns by default, untriggered stops among them, updated out of order
+		btc := wrapperTestPair(t, asset.Futures)
+		listed := make([]string, 0, 21)
+		exp := make(order.FilteredOrders, 0, 21)
+		for i := 21; i > 0; i-- {
+			updated := 1797811200000 + int64(i%4)*1000
+			detail := order.Detail{OrderID: strconv.Itoa(i), ClientOrderID: mockWrapperLabel, Pair: btc, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Open, TimeInForce: order.GoodTillCancel, Price: 9000, Amount: 10, RemainingAmount: 10, Date: time.UnixMilli(1797811200000), LastUpdated: time.UnixMilli(updated)}
+			state, fields := `"order_type":"limit","order_state":"open"`, mockOtherOrderFields
+			if i%3 == 0 {
+				detail.Type, detail.Status, detail.TriggerPrice = order.StopLimit, order.Pending, 8800
+				state = `"order_type":"stop_limit","order_state":"untriggered","trigger_price":8800`
+				fields = strings.Replace(fields, `"triggered":true`, `"triggered":false`, 1)
+			}
+			listed = append(listed, `{"order_id":"`+detail.OrderID+`",`+state+`,"time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"`+mockWrapperLabel+`","direction":"buy","amount":10,"price":9000,"creation_timestamp":1797811200000,"last_update_timestamp":`+strconv.FormatInt(updated, 10)+`,`+fields+`}`)
+			exp = append(exp, detail)
+		}
+		for _, tc := range []struct {
+			name, sent string
+			pairs      currency.Pairs
+		}{
+			{name: "every pair", sent: `private/get_open_orders {"kind":"future"}`},
+			{name: "a pair", sent: `private/get_open_orders_by_instrument {"instrument_name":"BTC-PERPETUAL"}`, pairs: currency.Pairs{btc}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","result":[` + strings.Join(listed, ",") + `]}`
+				})
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: tc.pairs})
+				require.NoError(t, err, "GetActiveOrders must not error")
+				assert.Equal(t, []string{tc.sent}, sent(), "GetActiveOrders should ask once for the instruments' open orders")
+				want := slices.Clone(exp)
+				for i := range want {
+					want[i].Exchange = ex.Name
+				}
+				assert.Equal(t, want, orders, "GetActiveOrders should return every open order listed, in the order listed")
+			})
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		btc := wrapperTestPair(t, asset.Futures)
+		byPair := `private/get_open_orders_by_instrument {"instrument_name":"BTC-PERPETUAL"}`
+		for _, tc := range []struct {
+			name  string
+			a     asset.Item
+			pairs currency.Pairs
+			sent  []string
+			err   error
+		}{
+			{name: "an asset Deribit does not trade", a: asset.Margin, err: asset.ErrNotSupported},
+			{name: "an empty pair", a: asset.Futures, pairs: currency.Pairs{currency.EMPTYPAIR}, err: currency.ErrCurrencyPairEmpty},
+			{name: "every pair, by Deribit", a: asset.Futures, sent: []string{`private/get_open_orders {"kind":"future"}`}, err: request.ErrAuthRequestFailed},
+			{name: "the first of two pairs, by Deribit", a: asset.Futures, pairs: currency.Pairs{btc, currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)}, sent: []string{byPair}, err: request.ErrAuthRequestFailed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`
+				})
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Side: order.AnySide, Type: order.AnyType, Pairs: tc.pairs})
+				assert.ErrorIsf(t, err, tc.err, "GetActiveOrders should return the refusal of %s", tc.name)
+				assert.Nil(t, orders, "GetActiveOrders should return no orders with an error")
+				assert.Equalf(t, tc.sent, sent(), "GetActiveOrders should send the requests expected for %s", tc.name)
+			})
+		}
+	})
+
+	t.Run("a side, type or time window filtered from the whole listing", func(t *testing.T) {
+		t.Parallel()
+		btc := currency.Pairs{wrapperTestPair(t, asset.Futures)}
+		every, pairs := `private/get_open_orders {"kind":"future"}`, `private/get_open_orders_by_instrument {"instrument_name":"BTC-PERPETUAL"}`
+		for _, tc := range []struct {
+			name, sent string
+			req        *order.MultiOrderRequest
+			exp        []string
+		}{
+			{name: "a type", sent: every, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.Limit}, exp: []string{"1", "2"}},
+			{name: "a side", sent: every, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Buy, Type: order.AnyType}, exp: []string{"1", "3"}},
+			{name: "a side and a type", sent: every, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Buy, Type: order.StopLimit}, exp: []string{"3"}},
+			{name: "a side and a type of a pair's orders", sent: pairs, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Sell, Type: order.Limit, Pairs: btc}, exp: []string{"2"}},
+			{name: "a time window", sent: every, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, StartTime: time.UnixMilli(1550054000000), EndTime: time.UnixMilli(1550058000000)}, exp: []string{"2", "3"}},
+			{name: "a side and a time window of a pair's orders", sent: pairs, req: &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.Buy, Type: order.AnyType, StartTime: time.UnixMilli(1550050000000), EndTime: time.UnixMilli(1550055000000), Pairs: btc}, exp: []string{"1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","result":[{"order_id":"1","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":10,"price":9000,"creation_timestamp":1550050597036},` +
+						`{"order_id":"2","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":9100,"creation_timestamp":1550054197036},` +
+						`{"order_id":"3","order_state":"untriggered","order_type":"stop_limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":10,"price":9200,"creation_timestamp":1550057797036,"trigger":"mark_price","trigger_price":9150,"triggered":false}]}`
+				})
+				orders, err := ex.GetActiveOrders(t.Context(), tc.req)
+				require.NoError(t, err, "GetActiveOrders must not error")
+				assert.Equal(t, []string{tc.sent}, sent(), "GetActiveOrders should ask for every open order of the instruments")
+				ids := make([]string, len(orders))
+				for i := range orders {
+					ids[i] = orders[i].OrderID
+				}
+				assert.Equal(t, tc.exp, ids, "GetActiveOrders should return the orders the request's side, type and time window select")
 			})
 		}
 	})
@@ -4595,21 +5826,45 @@ func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "GetOrderHistory should require pairs")
+	t.Run("a nil request", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOrderHistory(t.Context(), nil)
+		assert.ErrorIs(t, err, order.ErrGetOrdersRequestIsNil, "GetOrderHistory should reject a nil request")
+	})
+	for name, tc := range map[string]struct {
+		a    asset.Item
+		pair currency.Pair
+		err  error
+	}{
+		"an empty pair":                   {a: asset.Futures, pair: currency.EMPTYPAIR, err: currency.ErrCurrencyPairEmpty},
+		"an asset Deribit does not trade": {a: asset.Margin, pair: wrapperTestPair(t, asset.Futures), err: asset.ErrNotSupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{tc.pair}})
+			assert.ErrorIsf(t, err, tc.err, "GetOrderHistory should reject %s", name)
+			assert.Nilf(t, orders, "GetOrderHistory should return no orders for %s", name)
+			assert.Emptyf(t, sent(), "GetOrderHistory should send nothing for %s", name)
+		})
+	}
 
-	historyOrder := func(orderID, instrument string, updated int64) string {
-		return `{"order_id":"` + orderID + `","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + instrument + `","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":` + strconv.FormatInt(updated, 10) + `}`
+	historyOrder := func(orderID string, updated int64) string {
+		return `{"order_id":"` + orderID + `","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"` + mockWrapperLabel + `","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":` + strconv.FormatInt(updated, 10) + `,` + mockOtherOrderFields + `}`
 	}
 	btcRecent := OrderHistoryByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", Count: maximumTradingCount, IncludeOld: true, IncludeUnfilled: true}
 	btcHistorical, ethRecent, ethHistorical := btcRecent, btcRecent, btcRecent
 	btcHistorical.Historical = true
 	ethRecent.InstrumentName = "ETH-PERPETUAL"
 	ethHistorical.InstrumentName, ethHistorical.Historical = "ETH-PERPETUAL", true
+	const cancelledOrder = `{"order_id":"145000","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"never filled","direction":"sell","post_only":true,"amount":30,"filled_amount":0,"price":3990,"average_price":0,"creation_timestamp":1550599000000,"last_update_timestamp":1550600000000,` + mockOtherOrderFields + `}`
+	const stopLimitOrder = `{"order_id":"ETH-145001","order_state":"filled","order_type":"stop_limit","time_in_force":"good_til_cancelled","instrument_name":"ETH-PERPETUAL","label":"stop","direction":"sell","reduce_only":true,"amount":20,"filled_amount":20,"price":140,"average_price":139.5,"trigger_price":145,"creation_timestamp":1550499000000,"last_update_timestamp":1550500000000,` + mockOtherOrderFields + `}`
 	// Order 146476 is both a recent and a historical record, whose update times tell them apart
 	pages := map[OrderHistoryByInstrumentRequest]string{
-		btcRecent:     "[" + historyOrder("146475", "BTC-PERPETUAL", 1550661808761) + "," + historyOrder("146476", "BTC-PERPETUAL", 1550661900000) + "]",
-		btcHistorical: "[" + historyOrder("146476", "BTC-PERPETUAL", 1550661800000) + "," + historyOrder("145000", "BTC-PERPETUAL", 1550600000000) + "]",
+		btcRecent:     "[" + historyOrder("146475", 1550661808761) + "," + historyOrder("146476", 1550661900000) + "]",
+		btcHistorical: "[" + historyOrder("146476", 1550661800000) + "," + cancelledOrder + "]",
 		ethRecent:     "[]",
-		ethHistorical: "[" + historyOrder("ETH-145001", "ETH-PERPETUAL", 1550500000000) + "]",
+		ethHistorical: "[" + stopLimitOrder + "]",
 	}
 	var sentMtx sync.Mutex
 	var sent []OrderHistoryByInstrumentRequest
@@ -4633,12 +5888,57 @@ func TestGetOrderHistory(t *testing.T) {
 	sentMtx.Lock()
 	assert.Equal(t, []OrderHistoryByInstrumentRequest{btcRecent, btcHistorical, ethRecent, ethHistorical}, sent, "GetOrderHistory should ask for each pair's recent and then historical orders")
 	sentMtx.Unlock()
-	mergedIDs := make([]string, len(merged))
-	for i := range merged {
-		mergedIDs[i] = merged[i].OrderID
+	filled := order.Detail{Exchange: ex.Name, OrderID: "146475", ClientOrderID: mockWrapperLabel, Pair: historyReq.Pairs[0], AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 40, ExecutedAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}
+	recent := filled
+	recent.OrderID, recent.LastUpdated = "146476", time.UnixMilli(1550661900000)
+	neverFilled := order.Detail{Exchange: ex.Name, OrderID: "145000", ClientOrderID: "never filled", Pair: historyReq.Pairs[0], AssetType: asset.Futures, Side: order.Sell, Type: order.Limit, Status: order.Cancelled, TimeInForce: order.GoodTillCancel | order.PostOnly, Price: 3990, Amount: 30, RemainingAmount: 30, Date: time.UnixMilli(1550599000000), LastUpdated: time.UnixMilli(1550600000000)}
+	stopLimit := order.Detail{Exchange: ex.Name, OrderID: "ETH-145001", ClientOrderID: "stop", Pair: historyReq.Pairs[1], AssetType: asset.Futures, Side: order.Sell, Type: order.StopLimit, Status: order.Filled, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 140, TriggerPrice: 145, Amount: 20, ExecutedAmount: 20, AverageExecutedPrice: 139.5, Date: time.UnixMilli(1550499000000), LastUpdated: time.UnixMilli(1550500000000)}
+	assert.Equal(t, order.FilteredOrders{filled, recent, neverFilled, stopLimit}, merged, "GetOrderHistory should return each pair's recent and historical orders, each once and as its recent record when it has one")
+
+	for _, tc := range []struct {
+		name       string
+		side       order.Side
+		orderType  order.Type
+		start, end time.Time
+		exp        order.FilteredOrders
+	}{
+		{name: "a side", side: order.Sell, orderType: order.AnyType, exp: order.FilteredOrders{neverFilled, stopLimit}},
+		{name: "a type", side: order.AnySide, orderType: order.StopLimit, exp: order.FilteredOrders{stopLimit}},
+		{name: "a time window", side: order.AnySide, orderType: order.AnyType, start: time.UnixMilli(1550598000000), end: time.UnixMilli(1550662000000), exp: order.FilteredOrders{filled, recent, neverFilled}},
+		{name: "a side and a time window", side: order.Sell, orderType: order.AnyType, start: time.UnixMilli(1550598000000), end: time.UnixMilli(1550662000000), exp: order.FilteredOrders{neverFilled}},
+	} {
+		t.Run(tc.name+" filtered from the whole history", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+				var req OrderHistoryByInstrumentRequest
+				assert.NoError(t, json.Unmarshal(params, &req), "Decoding the order history request should not error")
+				return `{"jsonrpc":"2.0","result":` + cmp.Or(pages[req], "null") + `}`
+			})
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: tc.side, Type: tc.orderType, StartTime: tc.start, EndTime: tc.end, Pairs: historyReq.Pairs})
+			require.NoError(t, err, "GetOrderHistory must not error")
+			for i := range tc.exp {
+				tc.exp[i].Exchange = ex.Name
+			}
+			assert.Equal(t, tc.exp, orders, "GetOrderHistory should return the orders the request's side, type and time window select")
+			assert.Len(t, sent(), 4, "GetOrderHistory should ask for each pair's recent and historical orders whatever it filters")
+		})
 	}
-	require.Equal(t, []string{"146475", "146476", "145000", "ETH-145001"}, mergedIDs, "GetOrderHistory must return each pair's recent and historical orders, each once")
-	assert.Equal(t, time.UnixMilli(1550661900000), merged[1].LastUpdated, "GetOrderHistory should keep an order's recent record over its historical one")
+	t.Run("a pair requested twice", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+			var req OrderHistoryByInstrumentRequest
+			assert.NoError(t, json.Unmarshal(params, &req), "Decoding the order history request should not error")
+			return `{"jsonrpc":"2.0","result":` + cmp.Or(pages[req], "null") + `}`
+		})
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{historyReq.Pairs[0], historyReq.Pairs[0]}})
+		require.NoError(t, err, "GetOrderHistory must not error for a pair requested twice")
+		exp := order.FilteredOrders{filled, recent, neverFilled}
+		for i := range exp {
+			exp[i].Exchange = ex.Name
+		}
+		assert.Equal(t, exp, orders, "GetOrderHistory should return each of a repeated pair's orders once")
+		assert.Len(t, sent(), 4, "GetOrderHistory should ask for each requested pair's recent and historical orders")
+	})
 	for name, historical := range map[string]bool{"recent orders failing": false, "historical orders failing": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -4683,9 +5983,43 @@ func TestGetOrderHistory(t *testing.T) {
 
 func TestFilteredOrders(t *testing.T) {
 	t.Parallel()
+	limitBuy := OrderResponse{OrderID: "1", InstrumentName: "BTC-PERPETUAL", Direction: "buy", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled", Amount: 10, CreationTimestamp: types.Time(time.UnixMilli(1550050597036))}
+	stopSell := OrderResponse{OrderID: "2", InstrumentName: "BTC-PERPETUAL", Direction: "sell", OrderType: "stop_limit", OrderState: "untriggered", TimeInForce: "good_til_cancelled", Amount: 20, TriggerPrice: 9000, CreationTimestamp: types.Time(time.UnixMilli(1550054197036))}
+	ethBuy := OrderResponse{OrderID: "3", InstrumentName: "ETH-PERPETUAL", Direction: "buy", OrderType: "limit", OrderState: "filled", TimeInForce: "good_til_cancelled", Amount: 30, FilledAmount: 30, CreationTimestamp: types.Time(time.UnixMilli(1550057797036))}
+	btc := wrapperTestPair(t, asset.Futures)
+	for _, tc := range []struct {
+		name       string
+		side       order.Side
+		orderType  order.Type
+		pairs      currency.Pairs
+		start, end time.Time
+		exp        []OrderResponse
+	}{
+		{name: "everything", side: order.AnySide, orderType: order.AnyType, exp: []OrderResponse{limitBuy, stopSell, ethBuy}},
+		{name: "a side", side: order.Buy, orderType: order.AnyType, exp: []OrderResponse{limitBuy, ethBuy}},
+		{name: "a type", side: order.AnySide, orderType: order.StopLimit, exp: []OrderResponse{stopSell}},
+		{name: "a pair", side: order.AnySide, orderType: order.AnyType, pairs: currency.Pairs{btc}, exp: []OrderResponse{limitBuy, stopSell}},
+		{name: "a time window", side: order.AnySide, orderType: order.AnyType, start: time.UnixMilli(1550054000000), end: time.UnixMilli(1550058000000), exp: []OrderResponse{stopSell, ethBuy}},
+		{name: "a side, a pair and a time window that no order fits", side: order.Buy, orderType: order.AnyType, pairs: currency.Pairs{btc}, start: time.UnixMilli(1550054000000), end: time.UnixMilli(1550058000000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := make(order.FilteredOrders, len(tc.exp))
+			for i := range tc.exp {
+				detail, err := e.orderDetail(&tc.exp[i])
+				require.NoError(t, err, "orderDetail must not error")
+				exp[i] = *detail
+			}
+			orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: asset.Futures, Side: tc.side, Type: tc.orderType, Pairs: tc.pairs, StartTime: tc.start, EndTime: tc.end}, []OrderResponse{limitBuy, stopSell, ethBuy})
+			require.NoError(t, err, "filteredOrders must not error")
+			assert.Equal(t, exp, orders, "filteredOrders should convert the orders the request selects")
+		})
+	}
+
 	req := &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType}
-	_, err := e.filteredOrders(req, []OrderResponse{{InstrumentName: "BTC-PERPETUAL", Direction: "up", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled"}})
+	orders, err := e.filteredOrders(req, []OrderResponse{limitBuy, {InstrumentName: "BTC-PERPETUAL", Direction: "up", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled"}})
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "filteredOrders should reject an order it cannot convert")
+	assert.Nil(t, orders, "filteredOrders should return no orders with an error")
 }
 
 // liquidityName names a maker or a taker case
@@ -4751,6 +6085,13 @@ func TestGetFeeByType(t *testing.T) {
 	} else {
 		assert.GreaterOrEqual(t, fee, 0.0, "GetFeeByType should not return a negative withdrawal fee")
 	}
+	t.Run("a withdrawal fee above the minimum", func(t *testing.T) {
+		t.Parallel()
+		charged := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"currency":"BTC","withdrawal_fee":0.0003,"min_withdrawal_fee":0.0002},{"currency":"XRP","withdrawal_fee":0.25,"min_withdrawal_fee":0.1}]}`)
+		withdrawalFee, err := charged.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.NewPair(currency.XRP, currency.USDC)})
+		require.NoError(t, err, "GetFeeByType must not error for a withdrawal fee above the minimum")
+		assert.Equal(t, 0.25, withdrawalFee, "GetFeeByType should return the currency's withdrawal fee rather than the least it can be")
+	})
 	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.NewPair(currency.NewCode("UNLISTEDCOIN"), currency.USDC)})
 	assert.ErrorIs(t, err, currency.ErrCurrencyNotSupported, "GetFeeByType should reject a withdrawal of a currency Deribit does not list")
 
@@ -4980,12 +6321,13 @@ func TestTradeFee(t *testing.T) {
 				commissions = `"maker_commission":0.00015,"taker_commission":0.00035`
 			}
 			var lookups atomic.Int32
-			ex := newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
+			ex := newWrapperServerExchange(t, func(method string, params json.RawMessage) string {
+				assert.JSONEqf(t, `{"instrument_name":"BTC-PERPETUAL"}`, string(params), "tradeFee should name the pair's instrument to %s", method)
 				if method == "public/ticker" {
 					lookups.Add(1)
 					return tc.ticker
 				}
-				return `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL",` + tc.instrument + `,` + commissions + `}}`
+				return `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL",` + tc.instrument + `,` + commissions + `,"state":"open","future_type":"linear","option_type":"call","settlement_period":"month","price_index":"btc_usd","underlying_type":"crypto"}}`
 			})
 			fee, err := ex.tradeFee(t.Context(), &exchange.FeeBuilder{Pair: wrapperTestPair(t, asset.Futures), IsMaker: tc.maker, Amount: 3, PurchasePrice: tc.price})
 			assert.Equal(t, tc.lookup, lookups.Load() > 0, "tradeFee should request the ticker only for a linear option")
@@ -5107,6 +6449,56 @@ func TestGetFuturesContractDetails(t *testing.T) {
 		}
 		assert.Equal(t, exp, perpetual, "GetFuturesContractDetails should convert the contract")
 	}
+
+	t.Run("an inverse perpetual and a linear future", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":[` +
+				`{"instrument_name":"ETH-PERPETUAL","instrument_type":"reversed","settlement_period":"perpetual","state":"open","is_active":true,"base_currency":"ETH","quote_currency":"USD","settlement_currency":"ETH","creation_timestamp":1534242287000,"expiration_timestamp":32503708800000,"contract_size":1,"max_leverage":100},` +
+				`{"instrument_name":"ETH_USDC-25DEC26","instrument_type":"linear","settlement_period":"month","state":"closed","is_active":false,"base_currency":"ETH","quote_currency":"USDC","settlement_currency":"USDC","creation_timestamp":1791532800000,"expiration_timestamp":1798185600000,"contract_size":0.01,"max_leverage":25}]}`
+		})
+		contracts, err := ex.GetFuturesContractDetails(t.Context(), asset.Futures)
+		require.NoError(t, err, "GetFuturesContractDetails must not error")
+		assert.Equal(t, []string{`public/get_instruments {"currency":"any","kind":"future"}`}, sent(), "GetFuturesContractDetails should request every future once")
+		exp := []futures.Contract{
+			{
+				Exchange:           ex.Name,
+				Name:               currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter),
+				Underlying:         currency.NewPair(currency.ETH, currency.USD),
+				Asset:              asset.Futures,
+				StartDate:          time.UnixMilli(1534242287000),
+				IsActive:           true,
+				Status:             "open",
+				Type:               futures.Perpetual,
+				SettlementType:     futures.Inverse,
+				SettlementCurrency: currency.ETH,
+				Multiplier:         1,
+				MaxLeverage:        100,
+			},
+			{
+				Exchange:           ex.Name,
+				Name:               currency.NewPairWithDelimiter("ETH", "USDC-25DEC26", currency.UnderscoreDelimiter),
+				Underlying:         currency.NewPair(currency.ETH, currency.USDC),
+				Asset:              asset.Futures,
+				StartDate:          time.UnixMilli(1791532800000),
+				EndDate:            time.UnixMilli(1798185600000),
+				Status:             "closed",
+				Type:               futures.Monthly,
+				SettlementType:     futures.Linear,
+				SettlementCurrency: currency.USDC,
+				Multiplier:         0.01,
+				MaxLeverage:        25,
+			},
+		}
+		assert.Equal(t, exp, contracts, "GetFuturesContractDetails should convert every future, in the order listed")
+	})
+
+	t.Run("a future without a name", func(t *testing.T) {
+		t.Parallel()
+		unnamed := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":""}]}`)
+		_, err := unnamed.GetFuturesContractDetails(t.Context(), asset.Futures)
+		assert.ErrorIs(t, err, currency.ErrCreatingPair, "GetFuturesContractDetails should report a future it cannot read as a pair")
+	})
 }
 
 func TestFuturesContract(t *testing.T) {
@@ -5173,6 +6565,41 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 	assert.Equal(t, 0.5, level.PriceStepIncrementSize, "UpdateOrderExecutionLimits should load the tick size")
 	assert.Equal(t, 10.0, level.MinimumBaseAmount, "UpdateOrderExecutionLimits should load the minimum amount")
 	assert.Equal(t, 10.0, level.AmountStepIncrementSize, "UpdateOrderExecutionLimits should load the amount increment")
+
+	for a, kind := range map[asset.Item]string{
+		asset.Spot:        "spot",
+		asset.Futures:     "future",
+		asset.Options:     "option",
+		asset.FutureCombo: "future_combo",
+		asset.OptionCombo: "option_combo",
+	} {
+		t.Run("every "+kind+" instrument", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+				return `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-ONE","tick_size":0.5,"min_trade_amount":10},{"instrument_name":"ETH-TWO","tick_size":0.05,"min_trade_amount":0.1}]}`
+			})
+			require.NoErrorf(t, ex.UpdateOrderExecutionLimits(t.Context(), a), "UpdateOrderExecutionLimits must not error for %s", a)
+			assert.Equalf(t, []string{`public/get_instruments {"currency":"any","kind":"` + kind + `"}`}, sent(), "UpdateOrderExecutionLimits should request %s's instruments once", a)
+			for name, increments := range map[string][2]float64{"BTC-ONE": {0.5, 10}, "ETH-TWO": {0.05, 0.1}} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					pair, err := currency.NewPairFromString(name)
+					require.NoErrorf(t, err, "NewPairFromString must not error for %s", name)
+					k := key.NewExchangeAssetPair(ex.Name, a, pair)
+					level, err := limits.GetOrderExecutionLimits(k)
+					require.NoErrorf(t, err, "GetOrderExecutionLimits must not error for %s", name)
+					level.UpdatedAt = time.Time{}
+					exp := limits.MinMaxLevel{Key: k, PriceStepIncrementSize: increments[0], MinimumBaseAmount: increments[1], AmountStepIncrementSize: increments[1]}
+					assert.Equalf(t, exp, level, "UpdateOrderExecutionLimits should load %s's own tick size and minimum amount", name)
+				})
+			}
+		})
+	}
+	t.Run("an instrument without a name", func(t *testing.T) {
+		t.Parallel()
+		unnamed := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":""}]}`)
+		assert.ErrorIs(t, unnamed.UpdateOrderExecutionLimits(t.Context(), asset.Futures), currency.ErrCreatingPair, "UpdateOrderExecutionLimits should report an instrument it cannot read as a pair")
+	})
 }
 
 func TestGetFuturesPositionSummary(t *testing.T) {
@@ -5188,7 +6615,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 	// documented user.changes notification, with an estimated liquidation price added, which Deribit now sends as null
 	const (
 		inverseInstrument   = `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","kind":"future","instrument_type":"reversed","contract_size":10,"settlement_currency":"BTC","settlement_period":"perpetual","base_currency":"BTC","quote_currency":"USD"}}`
-		noContractSize      = `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","kind":"future","instrument_type":"reversed","settlement_currency":"BTC","settlement_period":"perpetual","base_currency":"BTC","quote_currency":"USD"}}`
+		noContractSize      = `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","kind":"future","instrument_type":"reversed","settlement_currency":"BTC","settlement_period":"perpetual","base_currency":"BTC","quote_currency":"USD","tick_size":0.5,"lot_size":1,"maker_commission":0.00015,"taker_commission":0.00035,"max_liquidation_commission":0.0075,"block_trade_commission":0.0002,"block_trade_tick_size":0.01,"block_trade_min_trade_amount":200000,"max_leverage":50,"max_non_default_leverage":25}}`
 		linearInstrument    = `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","kind":"future","instrument_type":"linear","contract_size":0.0001,"settlement_currency":"USDC","settlement_period":"perpetual","base_currency":"BTC","quote_currency":"USDC"}}`
 		heldPosition        = `{"jsonrpc":"2.0","result":{"total_profit_loss":1.69711368,"size_currency":10.646886321,"size":185160,"settlement_price":16025.83,"realized_profit_loss":0.012454598,"realized_funding":0.01235663,"mark_price":17391,"maintenance_margin":0.234575865,"leverage":33,"kind":"future","interest_value":1.7362511643080387,"instrument_name":"BTC-PERPETUAL","initial_margin":0.319750953,"index_price":17501.88,"floating_profit_loss":0.906961435,"estimated_liquidation_price":11500.5,"direction":"buy","delta":10.646886321,"average_price":15000}}`
 		shortLinearPosition = `{"jsonrpc":"2.0","result":{"total_profit_loss":1000,"size_currency":-0.5,"size":-0.5,"realized_profit_loss":12.5,"mark_price":82000,"maintenance_margin":1025,"leverage":20.5,"kind":"future","instrument_name":"BTC_USDC-PERPETUAL","initial_margin":2050,"estimated_liquidation_price":95000.5,"direction":"sell","average_price":84000}}`
@@ -5303,8 +6730,13 @@ func TestGetOpenInterest(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOpenInterest(t.Context())
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "GetOpenInterest should require a pair")
-	_, err = e.GetOpenInterest(t.Context(), key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDC.Item, Asset: asset.Spot})
-	assert.ErrorIs(t, err, asset.ErrNotSupported, "GetOpenInterest should reject spot")
+	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+		t.Run(a.String()+" refused", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetOpenInterest(t.Context(), key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDC.Item, Asset: a})
+			assert.ErrorIsf(t, err, asset.ErrNotSupported, "GetOpenInterest should reject %s", a)
+		})
+	}
 
 	pair := wrapperTestPair(t, asset.Futures)
 	unsummarised := newWrapperServerExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
@@ -5321,6 +6753,29 @@ func TestGetOpenInterest(t *testing.T) {
 	} else {
 		assert.Positive(t, resp[0].OpenInterest, "GetOpenInterest should return the pair's open interest")
 	}
+
+	t.Run("each pair's own open interest", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+			openInterest := "21"
+			if strings.Contains(string(params), perpString) {
+				openInterest = "20"
+			}
+			return `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-PERPETUAL","base_currency":"BTC","quote_currency":"USD","creation_timestamp":1792117610661,"bid_price":1,"ask_price":2,"mid_price":3,"mark_price":4,"last":5,"high":6,"low":7,"price_change":8,"volume":9,` +
+				`"volume_usd":10,"volume_notional":11,"open_interest":` + openInterest + `,"estimated_delivery_price":12,"current_funding":13,"funding_8h":14,"mark_iv":15,"interest_rate":16,"underlying_index":"index_price","underlying_price":17}]}`
+		})
+		option := currency.NewPairWithDelimiter("BTC", "25DEC26-104000-C", currency.DashDelimiter)
+		resp, err := ex.GetOpenInterest(t.Context(), key.PairAsset{Base: option.Base.Item, Quote: option.Quote.Item, Asset: asset.Options}, key.PairAsset{Base: pair.Base.Item, Quote: pair.Quote.Item, Asset: asset.Futures})
+		require.NoError(t, err, "GetOpenInterest must not error")
+		assert.Equal(t, []string{
+			`public/get_book_summary_by_instrument {"instrument_name":"BTC-25DEC26-104000-C"}`,
+			`public/get_book_summary_by_instrument {"instrument_name":"BTC-PERPETUAL"}`,
+		}, sent(), "GetOpenInterest should ask once for each pair's summary")
+		assert.Equal(t, []futures.OpenInterest{
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, option), OpenInterest: 21},
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Futures, pair), OpenInterest: 20},
+		}, resp, "GetOpenInterest should return each pair's open interest under its own key, in the order requested")
+	})
 }
 
 // wrapperFundingRecords is the mock hourly funding history of BTC-PERPETUAL, as Deribit sends it
@@ -5337,15 +6792,23 @@ func TestGetLatestFundingRates(t *testing.T) {
 	assert.ErrorIs(t, err, fundingrate.ErrNoFundingRatesFound, "GetLatestFundingRates should report no funding records")
 
 	ex := e
+	var sent func() []string
 	if mockTests {
 		// The request covers the hours before now, which a recording cannot match
-		ex = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":`+wrapperFundingRecords+`}`)
+		ex, sent = newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":` + wrapperFundingRecords + `}`
+		})
 	}
+	before := time.Now()
 	rates, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: pair})
 	require.NoError(t, err, "GetLatestFundingRates must not error")
 	require.Len(t, rates, 1, "GetLatestFundingRates must return the pair's rate")
 	assert.Equal(t, pair, rates[0].Pair, "GetLatestFundingRates should return the pair's rate")
+	assert.WithinRange(t, rates[0].TimeChecked, before, time.Now(), "GetLatestFundingRates should return when it asked for the rate")
 	if mockTests {
+		checked := rates[0].TimeChecked
+		assert.Equal(t, []string{`public/get_funding_rate_history {"instrument_name":"BTC-PERPETUAL","start_timestamp":` + strconv.FormatInt(checked.Add(-16*time.Hour).UnixMilli(), 10) + `,"end_timestamp":` + strconv.FormatInt(checked.UnixMilli(), 10) + `}`},
+			sent(), "GetLatestFundingRates should ask once for the perpetual's last 16 hours of rates")
 		exp := fundingrate.LatestRateResponse{
 			Exchange:       ex.Name,
 			Asset:          asset.Futures,
@@ -5415,15 +6878,18 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			if req.EndTimestamp == end {
 				return records(end, maximumFundingRatePage)
 			}
-			return records(req.EndTimestamp+1, 2)
+			return records(req.EndTimestamp+1-hour, 2)
 		})
 		pair := wrapperTestPair(t, asset.Futures)
 		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: pair, StartDate: time.UnixMilli(end - 1000*hour), EndDate: time.UnixMilli(end)})
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
-		assert.Len(t, rates.FundingRates, maximumFundingRatePage+2, "GetHistoricalFundingRates should combine the pages")
 		firstOfLast := end - int64(maximumFundingRatePage-1)*hour
 		assert.Equal(t, []int64{end, firstOfLast - 1}, ends, "GetHistoricalFundingRates should end each earlier page before the last page's first record")
-		assert.True(t, slices.IsSortedFunc(rates.FundingRates, func(a, b fundingrate.Rate) int { return a.Time.Compare(b.Time) }), "GetHistoricalFundingRates should return the pages oldest first")
+		exp := make([]fundingrate.Rate, maximumFundingRatePage+2)
+		for i := range exp {
+			exp[i] = fundingrate.Rate{Time: time.UnixMilli(firstOfLast + int64(i-2)*hour), Rate: decimal.MustFromFloat(0.00001)}
+		}
+		assert.Equal(t, exp, rates.FundingRates, "GetHistoricalFundingRates should combine the pages, oldest first")
 	})
 
 	t.Run("page overlap", func(t *testing.T) {
@@ -5431,15 +6897,22 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		// Deribit returns at most 744 hourly funding records a page
 		const pageSize = 744
 		epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		// The rates rise by one an hour, from below zero
+		rate := func(ts time.Time) int64 { return int64(ts.Sub(epoch)/time.Hour) - 2 }
 		for _, window := range []struct {
 			start, end time.Time
+			// past is how far past the end asked for each page runs
+			past time.Duration
 		}{
-			{epoch, epoch.Add(time.Hour)},
-			{epoch, epoch.Add(pageSize * time.Hour)},
-			{epoch, epoch.Add((pageSize + 1) * time.Hour)},
-			{epoch, epoch.Add((2*pageSize + 1) * time.Hour)},
-			// A single record at the end, with the next page's end falling on the start
-			{epoch.Add(time.Hour - time.Millisecond), epoch.Add(time.Hour)},
+			{start: epoch, end: epoch.Add(time.Hour)},
+			{start: epoch, end: epoch.Add(pageSize * time.Hour)},
+			{start: epoch, end: epoch.Add((pageSize + 1) * time.Hour)},
+			{start: epoch, end: epoch.Add((2*pageSize + 1) * time.Hour)},
+			// Two full pages, the earlier overlapping the later, with a third to come
+			{start: epoch, end: epoch.Add((2*pageSize + 12) * time.Hour), past: 7 * time.Hour},
+			// A single record at the end, with the next page's end falling on the start, then a full page of them
+			{start: epoch.Add(time.Hour - time.Millisecond), end: epoch.Add(time.Hour)},
+			{start: epoch.Add(time.Hour - time.Millisecond), end: epoch.Add(pageSize * time.Hour)},
 		} {
 			t.Run(window.end.Sub(window.start).String(), func(t *testing.T) {
 				t.Parallel()
@@ -5457,8 +6930,8 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					}
 					hour := time.Hour.Milliseconds()
 					var records []string
-					for ts := req.StartTimestamp/hour*hour + hour; ts <= req.EndTimestamp; ts += hour {
-						records = append(records, `{"timestamp":`+strconv.FormatInt(ts, 10)+`,"interest_1h":`+strconv.FormatInt((ts-epoch.UnixMilli())/hour, 10)+`}`)
+					for ts := req.StartTimestamp/hour*hour + hour; ts <= min(req.EndTimestamp+window.past.Milliseconds(), window.end.UnixMilli()); ts += hour {
+						records = append(records, `{"timestamp":`+strconv.FormatInt(ts, 10)+`,"interest_1h":`+strconv.FormatInt(rate(time.UnixMilli(ts)), 10)+`}`)
 					}
 					records = records[max(0, len(records)-pageSize):]
 					return `{"jsonrpc":"2.0","result":[` + strings.Join(records, ",") + `]}`
@@ -5482,7 +6955,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				}
 				var expected []fundingrate.Rate
 				for ts := window.start.Truncate(time.Hour).Add(time.Hour); !ts.After(window.end); ts = ts.Add(time.Hour) {
-					expected = append(expected, fundingrate.Rate{Time: ts, Rate: decimal.NewFromInt(int64(ts.Sub(epoch) / time.Hour))})
+					expected = append(expected, fundingrate.Rate{Time: ts, Rate: decimal.NewFromInt(rate(ts))})
 				}
 				require.NotEmpty(t, expected, "the window must hold an hourly record")
 				assert.Equal(t, &fundingrate.HistoricalRates{
@@ -5493,6 +6966,39 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				assert.LessOrEqual(t, requests.Load(), int64(1+int(window.end.Sub(window.start)/time.Hour)/pageSize), "pagination should stop after the last partial page")
 			})
 		}
+	})
+
+	t.Run("a dated future", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+			return `{"jsonrpc":"2.0","result":` + wrapperFundingRecords + `}`
+		})
+		_, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: currency.NewPairWithDelimiter("BTC", "27NOV26", currency.DashDelimiter), StartDate: start, EndDate: end})
+		assert.ErrorIs(t, err, futures.ErrNotPerpetualFuture, "GetHistoricalFundingRates should reject a dated future")
+		assert.Empty(t, sent(), "GetHistoricalFundingRates should send nothing for a dated future")
+	})
+
+	t.Run("a full page Deribit repeats", func(t *testing.T) {
+		t.Parallel()
+		end := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		records := make([]string, 744)
+		exp := make([]fundingrate.Rate, 744)
+		for i := range records {
+			recorded := end.Add(time.Duration(i-743) * time.Hour).UnixMilli()
+			records[i] = `{"interest_1h":0.00001,"timestamp":` + strconv.FormatInt(recorded, 10) + `}`
+			exp[i] = fundingrate.Rate{Time: time.UnixMilli(recorded), Rate: decimal.MustFromFloat(0.00001)}
+		}
+		var requests atomic.Int64
+		ex := newWrapperServerExchange(t, func(string, json.RawMessage) string {
+			if requests.Add(1) > 4 {
+				return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+			}
+			return `{"jsonrpc":"2.0","result":[` + strings.Join(records, ",") + `]}`
+		})
+		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: wrapperTestPair(t, asset.Futures), StartDate: end.AddDate(0, 0, -60), EndDate: end})
+		require.NoError(t, err, "GetHistoricalFundingRates must not error")
+		assert.EqualValues(t, 2, requests.Load(), "GetHistoricalFundingRates should stop asking once a page starts no earlier than the last")
+		assert.Equal(t, exp, rates.FundingRates, "GetHistoricalFundingRates should return each repeated hour once")
 	})
 
 	t.Run("empty window", func(t *testing.T) {

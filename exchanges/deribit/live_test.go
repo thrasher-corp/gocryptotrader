@@ -154,6 +154,8 @@ func (*websocketVenue) connectionCount() int { return 0 }
 
 func (*websocketVenue) requestCount() int { return 0 }
 
+func (*websocketVenue) sentSince(int) []string { return nil }
+
 // newRecordedReplyExchange skips the test, as the recorded replies are checked in mock mode
 func newRecordedReplyExchange(t *testing.T) (ex *Exchange, sent func() []string) {
 	t.Helper()

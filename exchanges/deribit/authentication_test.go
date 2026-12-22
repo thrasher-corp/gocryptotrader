@@ -49,6 +49,11 @@ func testAuthenticateRequest(t *testing.T) *AuthenticateRequest {
 
 func TestAuthenticate(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AccessTokenResponse{
+		`"google_login":true`:              {GoogleLogin: true},
+		`"mandatory_tfa_status":"enabled"`: {MandatoryTwoFactorAuthenticationStatus: "enabled"},
+		`"sid":"gct"`:                      {SessionID: "gct"},
+	})
 	_, err := e.Authenticate(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "Authenticate must reject a nil request")
 	_, err = e.Authenticate(t.Context(), &AuthenticateRequest{GrantType: "password"})
@@ -81,6 +86,12 @@ func TestAuthenticate(t *testing.T) {
 	})
 
 	arg := &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: testClientID, ClientSecret: testClientSecret}
+	testSentRequests(t, (*Exchange).Authenticate, WebsocketAPI.Authenticate, `{"access_token":"token"}`, []sentRequest[AuthenticateRequest]{
+		{"client credentials", &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: testClientID, ClientSecret: testClientSecret, State: "state", Scope: "connection trade:read"}, `public/auth {"grant_type":"client_credentials","client_id":"` + testClientID + `","client_secret":"` + testClientSecret + `","state":"state","scope":"connection trade:read"}`},
+		{"a client signature over data", &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: testClientID, Timestamp: time.UnixMilli(1700000000123), Signature: "signature", Nonce: "nonce", Data: "data", State: "state", Scope: "session:name"}, `public/auth {"grant_type":"client_signature","client_id":"` + testClientID + `","signature":"signature","nonce":"nonce","data":"data","state":"state","scope":"session:name","timestamp":1700000000123}`},
+		{"a refresh token", &AuthenticateRequest{GrantType: GrantTypeRefreshToken, RefreshToken: mockRefreshToken, State: "state"}, `public/auth {"grant_type":"refresh_token","refresh_token":"` + mockRefreshToken + `","state":"state"}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":""}}`).Authenticate(t.Context(), arg)
 	assert.ErrorIs(t, err, errNoAccessToken, "Authenticate should reject a result without an access token")
 	_, err = newUnavailableServerExchange(t).Authenticate(t.Context(), arg)
@@ -97,14 +108,14 @@ func TestAuthenticateRequestValidate(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "undocumented grant type", arg: &AuthenticateRequest{GrantType: "password"}, err: errInvalidGrantType},
-		{name: "credentials without client ID", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientSecret: "secret"}, err: errClientIDRequired},
-		{name: "credentials without secret", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: "id"}, err: errClientSecretRequired},
+		{name: "credentials without client ID", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientSecret: "secret", State: "state", Scope: "scope"}, err: errClientIDRequired},
+		{name: "credentials without secret", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: "id", State: "state", Scope: "scope"}, err: errClientSecretRequired},
 		{name: "credentials", arg: &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: "id", ClientSecret: "secret"}},
-		{name: "signature without client ID", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, Timestamp: now, Signature: "sig"}, err: errClientIDRequired},
+		{name: "signature without client ID", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, Timestamp: now, Signature: "sig", Nonce: "nonce", Data: "data", State: "state", Scope: "scope"}, err: errClientIDRequired},
 		{name: "signature without timestamp", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: "id", Signature: "sig"}, err: errTimestampRequired},
-		{name: "signature without signature", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: "id", Timestamp: now}, err: errSignatureRequired},
+		{name: "signature without signature", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: "id", Timestamp: now, Nonce: "nonce", Data: "data", State: "state", Scope: "scope"}, err: errSignatureRequired},
 		{name: "signature", arg: &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: "id", Timestamp: now, Signature: "sig"}},
-		{name: "refresh without token", arg: &AuthenticateRequest{GrantType: GrantTypeRefreshToken}, err: errRefreshTokenRequired},
+		{name: "refresh without token", arg: &AuthenticateRequest{GrantType: GrantTypeRefreshToken, ClientID: "id", ClientSecret: "secret", Signature: "sig", Nonce: "nonce", Data: "data", State: "state", Scope: "scope"}, err: errRefreshTokenRequired},
 		{name: "refresh", arg: &AuthenticateRequest{GrantType: GrantTypeRefreshToken, RefreshToken: "token"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,8 +143,8 @@ func TestNewClientSignatureRequest(t *testing.T) {
 
 	result, err = NewClientSignatureRequest(creds, timestamp, "abc123", "data")
 	require.NoError(t, err, "NewClientSignatureRequest must not error with data")
-	assert.Equal(t, "7be07198f2c7c1e36d8a8b94dab0b4d85f5cf0b141c8f2df9fd1ba53b3c663d7", result.Signature, "NewClientSignatureRequest should sign the data")
-	assert.Equal(t, "data", result.Data, "NewClientSignatureRequest should send the data")
+	exp.Signature, exp.Data = "7be07198f2c7c1e36d8a8b94dab0b4d85f5cf0b141c8f2df9fd1ba53b3c663d7", "data"
+	assert.Equal(t, exp, result, "NewClientSignatureRequest should sign and send the data")
 
 	first, err := NewClientSignatureRequest(creds, time.UnixMilli(1), "abc123", "")
 	require.NoError(t, err, "NewClientSignatureRequest must not error for the first millisecond after 1970")
@@ -156,7 +167,7 @@ func TestNewClientSignatureRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := NewClientSignatureRequest(tc.creds, timestamp, "abc123", "")
+			_, err := NewClientSignatureRequest(tc.creds, timestamp, "abc123", "data")
 			assert.ErrorIs(t, err, errSignatureCredentials, "NewClientSignatureRequest should need a client ID and secret")
 		})
 	}
@@ -201,7 +212,7 @@ func TestAccessTokenResult(t *testing.T) {
 	t.Parallel()
 	_, err := accessTokenResult(nil)
 	assert.ErrorIs(t, err, errNoAccessToken, "accessTokenResult should reject a null result")
-	_, err = accessTokenResult(&AccessTokenResponse{RefreshToken: "refresh", TokenType: "bearer"})
+	_, err = accessTokenResult(&AccessTokenResponse{RefreshToken: "refresh", TokenType: "bearer", Scope: "trade:read"})
 	assert.ErrorIs(t, err, errNoAccessToken, "accessTokenResult should reject a result without an access token")
 	token := testAccessToken("connection mainaccount")
 	result, err := accessTokenResult(token)
@@ -213,7 +224,7 @@ func TestExchangeToken(t *testing.T) {
 	t.Parallel()
 	_, err := e.ExchangeToken(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ExchangeToken must reject a nil request")
-	_, err = e.ExchangeToken(t.Context(), &ExchangeTokenRequest{SubjectID: mockSubjectID})
+	_, err = e.ExchangeToken(t.Context(), &ExchangeTokenRequest{SubjectID: mockSubjectID, Scope: "session:name"})
 	require.ErrorIs(t, err, errRefreshTokenRequired, "ExchangeToken must reject an empty refresh token")
 	_, err = e.ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken})
 	require.ErrorIs(t, err, errSubjectIDRequired, "ExchangeToken must reject an empty subject ID")
@@ -242,7 +253,12 @@ func TestExchangeToken(t *testing.T) {
 		assert.Equal(t, exp, result, "ExchangeToken should decode the token")
 	})
 
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":""}}`).ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID})
+	testSentRequests(t, (*Exchange).ExchangeToken, WebsocketAPI.ExchangeToken, `{"access_token":"token"}`, []sentRequest[ExchangeTokenRequest]{
+		{"every parameter", &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: 23, Scope: "session:name"}, `public/exchange_token {"refresh_token":"` + mockRefreshToken + `","subject_id":23,"scope":"session:name"}`},
+	})
+
+	noAccessToken := `{"jsonrpc":"2.0","result":{"access_token":"","refresh_token":"refresh","token_type":"bearer","scope":"session:name"}}`
+	_, err = newResponseServerExchange(t, noAccessToken).ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID, Scope: "session:name"})
 	assert.ErrorIs(t, err, errNoAccessToken, "ExchangeToken should reject a result without an access token")
 	_, err = newUnavailableServerExchange(t).ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ExchangeToken should return the request failure")
@@ -287,7 +303,8 @@ func TestForkToken(t *testing.T) {
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "ForkToken should reject a null result")
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":""}}`).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
+	noAccessToken := `{"jsonrpc":"2.0","result":{"access_token":"","refresh_token":"refresh","token_type":"bearer","scope":"session:name"}}`
+	_, err = newResponseServerExchange(t, noAccessToken).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
 	assert.ErrorIs(t, err, errNoAccessToken, "ForkToken should reject a result without an access token")
 	_, err = newUnavailableServerExchange(t).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ForkToken should return the request failure")

@@ -3,6 +3,7 @@ package subscription
 import (
 	"fmt"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 )
 
@@ -155,4 +156,43 @@ func (k ChannelKey) Match(eachKey MatchableKey) bool {
 // GetSubscription returns the underlying subscription
 func (k ChannelKey) GetSubscription() *Subscription {
 	return k.Subscription
+}
+
+// QualifiedKey is a key type identifying a subscription by its qualified channel alone, as two channels can differ only
+// in what ExactKey leaves out, such as a parameter
+type QualifiedKey struct {
+	*Subscription
+}
+
+var _ QualifiedChannelKey = QualifiedKey{} // Enforce QualifiedKey must implement QualifiedChannelKey
+
+// GetSubscription returns the underlying subscription
+func (k QualifiedKey) GetSubscription() *Subscription {
+	return k.Subscription
+}
+
+// GetQualifiedChannel returns the qualified channel a store looks the subscription up under
+func (k QualifiedKey) GetQualifiedChannel() string {
+	if k.Subscription == nil {
+		return ""
+	}
+	return k.QualifiedChannel
+}
+
+// String implements Stringer; returns the qualified channel
+func (k QualifiedKey) String() string {
+	if k.Subscription == nil {
+		return "Uninitialised QualifiedKey"
+	}
+	return k.QualifiedChannel
+}
+
+// Match implements MatchableKey
+// Returns true if the key's subscription has the same qualified channel, whatever else either subscription names
+func (k QualifiedKey) Match(eachKey MatchableKey) bool {
+	if k.Subscription == nil || common.NilGuard(eachKey) != nil {
+		return false
+	}
+	eachSub := eachKey.GetSubscription()
+	return eachSub != nil && eachSub.QualifiedChannel == k.QualifiedChannel
 }

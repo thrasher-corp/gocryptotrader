@@ -34,6 +34,7 @@ func TestSecurityKeyChallengeErrorError(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "security key authorisation required: tfa", testSecurityKeyChallengeError().Error(), "Error should report the security key types")
 	assert.Equal(t, "security key authorisation required", new(SecurityKeyChallengeError).Error(), "Error should report a challenge without security keys")
+	assert.Equal(t, "security key authorisation required: tfa, webauthn", (&SecurityKeyChallengeError{SecurityKeys: []SecurityKey{{Type: "tfa", Name: "phone"}, {Type: "webauthn", Name: "laptop"}}}).Error(), "Error should report each security key's type rather than its name")
 }
 
 func TestSecurityKeyChallengeErrorUnwrap(t *testing.T) {

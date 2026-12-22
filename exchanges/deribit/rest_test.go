@@ -413,6 +413,68 @@ func newRequestListingExchange(t *testing.T, answer func(method string, params j
 	}
 }
 
+// sentRequest is a request given to a method, and the JSON-RPC method and params the method must send for it
+type sentRequest[T any] struct {
+	name string
+	req  *T
+	sent string
+}
+
+// testSentRequests checks that method and websocketMethod, its form over the websocket, each answered with result, send
+// each case's request once with every parameter the request sets, each under the name Deribit documents, and none it
+// leaves unset, and leave the request as it was given
+func testSentRequests[T, R any](t *testing.T, method func(*Exchange, context.Context, *T) (R, error), websocketMethod func(WebsocketAPI, context.Context, *T) (R, error), result string, cases []sentRequest[T]) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			given := fmt.Sprintf("%#v", *tc.req)
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":` + result + `}` })
+			_, err := method(ex, t.Context(), tc.req)
+			assert.NoError(t, err, "the method should not error")
+			assert.Equal(t, []string{tc.sent}, sent(), "the method should send every parameter given")
+			assert.Equal(t, given, fmt.Sprintf("%#v", *tc.req), "the method should leave the request as it was given")
+		})
+	}
+	if !mockTests {
+		// Only the mock websocket lists the requests it receives
+		return
+	}
+	ex, venue := newWebsocketTestExchange(t)
+	// The requests are sent in turn, as they share the connection
+	for _, tc := range cases {
+		t.Run(tc.name+" over the websocket", func(t *testing.T) {
+			given, before := fmt.Sprintf("%#v", *tc.req), venue.requestCount()
+			name, _, _ := strings.Cut(tc.sent, " ")
+			venue.answerNext(name, `{"result":`+result+`}`)
+			_, err := websocketMethod(ex.WebsocketAPI(), t.Context(), tc.req)
+			assert.NoError(t, err, "the method should not error over the websocket")
+			assert.Equal(t, []string{tc.sent}, venue.sentSince(before), "the method should send every parameter given over the websocket")
+			assert.Equal(t, given, fmt.Sprintf("%#v", *tc.req), "the method should leave the request as it was given over the websocket")
+		})
+	}
+}
+
+// testReplyFields checks that each member of a T's JSON decodes into the field given and no other. The members are those
+// Deribit documents but leaves out of its examples, which the endpoint tests compare whole
+func testReplyFields[T any](t *testing.T, members map[string]T) {
+	t.Helper()
+	for member, exp := range members {
+		key, _, _ := strings.Cut(member, ":")
+		t.Run(reflect.TypeFor[T]().Name()+" "+strings.Trim(key, `"`), func(t *testing.T) {
+			t.Parallel()
+			var result T
+			require.NoError(t, json.Unmarshal([]byte("{"+member+"}"), &result), "Unmarshal must not error")
+			assert.Equal(t, exp, result, "Unmarshal should set the member's field alone")
+		})
+	}
+}
+
+// withoutResult gives testSentRequests a method, called through a C, that returns only an error
+func withoutResult[C, T any](method func(C, context.Context, *T) error) func(C, context.Context, *T) (any, error) {
+	return func(c C, ctx context.Context, arg *T) (any, error) { return nil, method(c, ctx, arg) }
+}
+
 // newUnknownOrderExchange returns ex, through which a case naming an order Deribit does not know sends its requests: e,
 // which reaches Deribit in the live build, or in the mock build a stand-in answering each REST request with answer's
 // reply for its method. sent lists the method and params of each request the stand-in received, in order, and nothing
@@ -522,6 +584,11 @@ func TestJSONRPCReplyUnmarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":7,"result":{"currency":"BTC"},"testnet":true}`), &reply), "Unmarshal must not error for a result")
 	assert.Equal(t, JSONRPCResponse{JSONRPC: "2.0", ID: 7, Result: json.RawMessage(`{"currency":"BTC"}`), Testnet: true}, reply.JSONRPCResponse, "Unmarshal should decode the envelope")
 	assert.Equal(t, map[string]string{"currency": "BTC"}, result, "Unmarshal should decode the result into the caller's result")
+
+	t.Run("an envelope it cannot decode beside a result", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":"seven","result":{"currency":"BTC"}}`), new(jsonRPCReply)), "Unmarshal should reject an envelope it cannot decode, though it holds a result")
+	})
 
 	result = nil
 	reply = jsonRPCReply{result: &result}
@@ -707,11 +774,13 @@ func TestSendHTTPRequest(t *testing.T) {
 			require.ErrorAsf(t, err, &apiErr, "SendHTTPRequest must return the error object sent with an %s", tc.name)
 			exp := &APIError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"reason":"invalid index","param":"index_name"}`)}
 			assert.Equalf(t, exp, apiErr, "SendHTTPRequest should decode the error object sent with an %s", tc.name)
+			assert.NotErrorIsf(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should not report the error object sent with an %s as an authentication failure", tc.name)
 		})
 	}
 
 	err := newUnavailableServerExchange(t).SendHTTPRequest(t.Context(), nonMatchingEPL, "public/get_time", nil, &result)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendHTTPRequest should return a request failure without an error object")
+	assert.NotErrorIs(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should not report a request failure as an authentication failure")
 
 	assert.Error(t, e.SendHTTPRequest(t.Context(), nonMatchingEPL, "public/get_time", make(chan int), &result), "SendHTTPRequest should error for params that cannot be marshalled")
 
@@ -1240,18 +1309,19 @@ func TestRetryRequest(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		retry := &APIError{Code: errorCodeRetry, Message: "retry"}
-		var attempts int
+		start := time.Now()
+		var sentAfter []time.Duration
 		err := retryRequest(t.Context(), func() error {
-			attempts++
-			if attempts < 3 {
+			sentAfter = append(sentAfter, time.Since(start))
+			if len(sentAfter) < 3 {
 				return retry
 			}
 			return nil
 		})
 		require.NoError(t, err, "retryRequest must succeed once Deribit stops asking for a retry")
-		assert.Equal(t, 3, attempts, "retryRequest should send the request until Deribit stops asking for a retry")
+		assert.Equal(t, []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond}, sentAfter, "retryRequest should send the request until Deribit stops asking for a retry, waiting longer before each attempt")
 
-		attempts = 0
+		var attempts int
 		err = retryRequest(t.Context(), func() error {
 			attempts++
 			return retry

@@ -231,6 +231,19 @@ func TestWebsocketAPIGetIndexPriceNames(t *testing.T) {
 		assert.Contains(t, result, IndexPriceNameResponse{Name: marketDataIndexName}, "WebsocketAPI.GetIndexPriceNames should return the btc_usd index")
 	}
 
+	t.Run("extended details requested", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("only the mock websocket lists the requests it receives")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("public/get_index_price_names", `{"result":[]}`)
+		before := venue.requestCount()
+		_, err := ex.WebsocketAPI().GetIndexPriceNames(t.Context(), true)
+		require.NoError(t, err, "WebsocketAPI.GetIndexPriceNames must not error")
+		assert.Equal(t, []string{`public/get_index_price_names {"extended":true}`}, venue.sentSince(before), "WebsocketAPI.GetIndexPriceNames should ask for the extended details")
+	})
+
 	_, err = newTestExchange(t).WebsocketAPI().GetIndexPriceNames(t.Context(), false)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketAPI.GetIndexPriceNames should error without a websocket connection")
 }

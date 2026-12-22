@@ -534,39 +534,11 @@ func (e *Exchange) expandSubscriptions(subs subscription.List) (subscription.Lis
 		return nil, err
 	}
 	for _, s := range expanded {
-		if key, ok := s.EnsureKeyed().(qualifiedChannelKey); !ok || key.Subscription != s {
-			s.SetKey(qualifiedChannelKey{s})
+		if key, ok := s.EnsureKeyed().(subscription.QualifiedKey); !ok || key.Subscription != s {
+			s.SetKey(subscription.QualifiedKey{Subscription: s})
 		}
 	}
 	return expanded, nil
-}
-
-// qualifiedChannelKey identifies a subscription by its qualified channel, as channels such as an index's differ only by
-// a parameter the default key leaves out
-type qualifiedChannelKey struct {
-	*subscription.Subscription
-}
-
-// Match reports whether a subscription has the same qualified channel
-func (k qualifiedChannelKey) Match(eachKey subscription.MatchableKey) bool {
-	if eachKey == nil {
-		return false
-	}
-	s := eachKey.GetSubscription()
-	return s != nil && s.QualifiedChannel == k.QualifiedChannel
-}
-
-// GetSubscription returns the subscription the key identifies
-func (k qualifiedChannelKey) GetSubscription() *subscription.Subscription {
-	return k.Subscription
-}
-
-// String returns the qualified channel
-func (k qualifiedChannelKey) String() string {
-	if k.Subscription == nil {
-		return "Uninitialised qualifiedChannelKey"
-	}
-	return k.QualifiedChannel
 }
 
 // isUnstreamedSubscription reports whether Deribit refuses a subscription for the spot it routes to Coinbase Exchange: a

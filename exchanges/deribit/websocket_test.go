@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -36,6 +38,7 @@ import (
 // websocketVenueRequest is a JSON-RPC request as Deribit's websocket receives it, and the number of the connection it
 // arrived on
 type websocketVenueRequest struct {
+	JSONRPC    string          `json:"jsonrpc"`
 	ID         int64           `json:"id"`
 	Method     string          `json:"method"`
 	Params     json.RawMessage `json:"params"`
@@ -97,6 +100,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 	if mockTests {
 		requests := venue.received("public/get_time")
 		require.Len(t, requests, 1, "SendWebsocketRequest must send one request")
+		assert.Equal(t, "2.0", requests[0].JSONRPC, "SendWebsocketRequest should send the JSON-RPC version")
 		assert.NotZero(t, requests[0].ID, "SendWebsocketRequest should send a request ID to match the response with")
 		assert.Equal(t, requestVenueConnection, requests[0].connection, "SendWebsocketRequest should send over the request connection")
 
@@ -158,6 +162,20 @@ func TestSendWebsocketRequest(t *testing.T) {
 		var fields map[string]any
 		require.NoError(t, ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, "public/ticker", nil, &fields), "SendWebsocketRequest must not error for a public method's result holding the challenge's fields")
 		assert.Equal(t, true, fields["security_key_authorization_required"], "SendWebsocketRequest should decode a public method's result holding the challenge's fields as its result")
+	})
+
+	t.Run("security key authorisation ignored", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's requests are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		var result types.Time
+		ctx := WithSecurityKeyAuthorisation(t.Context(), testSecurityKeyChallenge, testSecurityKeyCode)
+		require.NoError(t, ex.SendWebsocketRequest(ctx, nonMatchingEPL, "public/get_time", nil, &result), "SendWebsocketRequest must not error")
+		requests := venue.received("public/get_time")
+		require.Len(t, requests, 1, "SendWebsocketRequest must send one request")
+		assert.Empty(t, requests[0].Params, "SendWebsocketRequest should not add the authorisation to a public method")
 	})
 
 	t.Run("each attempt within the ticker and order book limit and the non-matching engine limit", func(t *testing.T) {
@@ -259,14 +277,26 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 		venue.answerNext("public/get_time", `{"result":"soon"}`)
 		assert.Error(t, ex.sendWebsocketRequest(t.Context(), subscriptionConnection(t, ex), nonMatchingEPL, "public/get_time", nil, &result), "sendWebsocketRequest should return a result it cannot decode")
 
-		// An aborted rate limit barrier fails a request's rate limit, which the limiters every Exchange shares cannot be
-		// made to do for one test
-		contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
-		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
-		request.AbortRateLimitBarrier(contexts[0])
-		requests := len(venue.received("public/get_time"))
-		assert.ErrorIs(t, ex.sendWebsocketRequest(contexts[1], subscriptionConnection(t, ex), nonMatchingEPL, "public/get_time", nil, &result), request.ErrRateLimitBarrierRejected, "sendWebsocketRequest should return a rate limit failure")
-		assert.Len(t, venue.received("public/get_time"), requests, "sendWebsocketRequest should send nothing once its rate limit fails")
+		// The cases below compare what the mock websocket has received so far, so they run serially
+		t.Run("rate limit failure", func(t *testing.T) {
+			// An aborted rate limit barrier fails a request's rate limit, which the limiters every Exchange shares cannot be
+			// made to do for one test
+			contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+			require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+			request.AbortRateLimitBarrier(contexts[0])
+			requests := len(venue.received("public/get_time"))
+			assert.ErrorIs(t, ex.sendWebsocketRequest(contexts[1], subscriptionConnection(t, ex), nonMatchingEPL, "public/get_time", nil, &result), request.ErrRateLimitBarrierRejected, "sendWebsocketRequest should return a rate limit failure")
+			assert.Len(t, venue.received("public/get_time"), requests, "sendWebsocketRequest should send nothing once its rate limit fails")
+		})
+		t.Run("exchange without a rate limiter", func(t *testing.T) {
+			// The connection refuses an aborted barrier too, so an exchange without a requester shows the request's own rate
+			// limit is checked
+			unlimited := new(Exchange)
+			unlimited.Websocket = ex.Websocket
+			requests := len(venue.received("public/get_time"))
+			assert.ErrorIs(t, unlimited.sendWebsocketRequest(t.Context(), subscriptionConnection(t, ex), nonMatchingEPL, "public/get_time", nil, &result), request.ErrRequestSystemIsNil, "sendWebsocketRequest should return its own rate limit's failure")
+			assert.Len(t, venue.received("public/get_time"), requests, "sendWebsocketRequest should send nothing without a rate limiter")
+		})
 	}
 
 	unauthenticated := newTestExchange(t)
@@ -629,11 +659,16 @@ func TestWebsocketLogin(t *testing.T) {
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should allow authenticated requests")
 		requests := venue.receivedOn(requestVenueConnection, "public/auth")
 		require.Len(t, requests, 2, "the manager and wsLogin must each log the request connection in")
-		var params map[string]any
-		require.NoError(t, json.Unmarshal(requests[1].Params, &params), "the authentication params must decode")
-		assert.Equal(t, GrantTypeClientSignature, params["grant_type"], "wsLogin should authenticate with a client signature")
-		assert.Equal(t, testClientID, params["client_id"], "wsLogin should send the client ID")
-		assert.NotContains(t, params, "client_secret", "wsLogin should not send the client secret")
+		var sent struct {
+			Timestamp int64  `json:"timestamp"`
+			Nonce     string `json:"nonce"`
+		}
+		require.NoError(t, json.Unmarshal(requests[1].Params, &sent), "the authentication params must decode")
+		assert.WithinDuration(t, time.Now(), time.UnixMilli(sent.Timestamp), time.Minute, "wsLogin should send the current time")
+		assert.NotEmpty(t, sent.Nonce, "wsLogin should send a nonce")
+		signed, err := NewClientSignatureRequest(&accounts.Credentials{Key: testClientID, Secret: testClientSecret}, time.UnixMilli(sent.Timestamp), sent.Nonce, "")
+		require.NoError(t, err, "NewClientSignatureRequest must not error")
+		assert.JSONEq(t, `{"grant_type":"client_signature","client_id":"`+testClientID+`","timestamp":`+strconv.FormatInt(sent.Timestamp, 10)+`,"signature":"`+signed.Signature+`","nonce":"`+sent.Nonce+`"}`, string(requests[1].Params), "wsLogin should sign the time and nonce it sends with the client secret, and not send the secret")
 
 		// The mock websocket authenticates only the test client ID's signature
 		rejected, _ := newWebsocketTestExchange(t)
@@ -667,18 +702,25 @@ func TestWebsocketHandleData(t *testing.T) {
 	require.NoError(t, ex.wsHandleData(t.Context(), conn, notification(ChannelPriceIndex+".btc_usd", `{"timestamp":1792107433668,"price":82119.87,"index_name":"btc_usd"}`)), "wsHandleData must not error for a notification")
 	assert.IsType(t, &WebsocketPriceIndex{}, relayed(t, ex), "wsHandleData should pass a notification to its channel's handler")
 
-	require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"jsonrpc":"2.0","method":"bogus"}`)), "wsHandleData must not error for an unknown method")
-	assert.IsType(t, websocket.UnhandledMessageWarning{}, relayed(t, ex), "wsHandleData should relay an unknown method as unhandled")
+	const unknown = `{"jsonrpc":"2.0","method":"bogus"}`
+	require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(unknown)), "wsHandleData must not error for an unknown method")
+	assert.Equal(t, websocket.UnhandledMessageWarning{Message: ex.Name + websocket.UnhandledMessage + unknown}, relayed(t, ex), "wsHandleData should relay an unknown method as unhandled")
 
-	if !mockTests {
-		return
-	}
-	connected, venue := newWebsocketTestExchange(t)
-	require.NoError(t, connected.wsHandleData(t.Context(), subscriptionConnection(t, connected), []byte(`{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"test_request"}}`)), "wsHandleData must not error for a test request")
-	assert.Eventually(t, func() bool {
-		return len(venue.receivedOn(subscriptionVenueConnection, "public/test")) == 1
-	}, 5*time.Second, 10*time.Millisecond, "wsHandleData should answer a test request with a public/test request on the connection it arrived on")
-	assert.Empty(t, venue.receivedOn(requestVenueConnection, "public/test"), "wsHandleData should not answer a test request on another connection")
+	t.Run("a test request answered, not a heartbeat", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("only the mock websocket lists the answers it receives")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		require.NoError(t, ex.wsHandleData(t.Context(), requestConnection(t, ex), []byte(`{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"heartbeat"}}`)), "wsHandleData must not error for a heartbeat")
+		require.NoError(t, ex.wsHandleData(t.Context(), subscriptionConnection(t, ex), []byte(`{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"test_request"}}`)), "wsHandleData must not error for a test request")
+		assert.Eventually(t, func() bool {
+			return len(venue.receivedOn(subscriptionVenueConnection, "public/test")) == 1
+		}, 5*time.Second, 10*time.Millisecond, "wsHandleData should answer a test request with a public/test request on the connection it arrived on")
+		assert.Never(t, func() bool {
+			return len(venue.received("public/test")) > 1
+		}, 100*time.Millisecond, 10*time.Millisecond, "wsHandleData should not answer a heartbeat, nor a test request on another connection")
+	})
 }
 
 func TestWebsocketAnswerHeartbeat(t *testing.T) {
@@ -972,6 +1014,46 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 			assertNothingRelayed(t, ex)
 		})
 	}
+	// The trade and fill feeds, off by default, are on
+	feeds := newTestExchange(t)
+	feeds.SetTradeFeedStatus(true)
+	feeds.SetSaveTradeDataStatus(false)
+	feeds.Features.Enabled.FillsFeed = true
+	feeds.Websocket.Fills.Setup(true, feeds.Websocket.DataHandler)
+	perpetual := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	const userTrades = `[{"trade_id":"48079254","timestamp":1590484156350,"price":8954,"order_id":"4008965646","order_type":"limit","liquidity":"T","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":20}]`
+	fillOf := func(a asset.Item, pair currency.Pair) []fill.Data {
+		return []fill.Data{{ID: "48079254", TradeID: "48079254", Timestamp: time.UnixMilli(1590484156350), Exchange: feeds.Name, AssetType: a, CurrencyPair: pair, Side: order.Sell, OrderID: "4008965646", Price: 8954, Amount: 20}}
+	}
+	for _, tc := range []struct {
+		channel string
+		data    string
+		exp     any
+	}{
+		{
+			channel: "chart.trades.BTC-PERPETUAL.1",
+			data:    `{"close":82143.0,"high":82149.5,"low":82143.0,"open":82145.0,"tick":1792107420000,"cost":64330.0,"volume":0.78312766}`,
+			exp:     kline.Item{Pair: perpetual, Asset: asset.Futures, Exchange: feeds.Name, Interval: kline.OneMin, Candles: []kline.Candle{{Time: time.UnixMilli(1792107420000), Open: 82145, High: 82149.5, Low: 82143, Close: 82143, Volume: 0.78312766, QuoteVolume: 64330}}},
+		},
+		{
+			channel: "trades.BTC-PERPETUAL.100ms",
+			data:    `[{"timestamp":1792107442821,"price":82143.5,"direction":"buy","instrument_name":"BTC-PERPETUAL","amount":10.0,"trade_id":"452873170"}]`,
+			exp:     trade.Data{TID: "452873170", Exchange: feeds.Name, CurrencyPair: perpetual, AssetType: asset.Futures, Side: order.Buy, Price: 82143.5, Amount: 10, Timestamp: time.UnixMilli(1792107442821)},
+		},
+		{channel: "user.orders.BTC-PERPETUAL.raw", data: testPartlyFilledQuote, exp: []order.Detail{testPartlyFilledQuoteDetail(feeds.Name)}},
+		{channel: "user.trades.BTC-PERPETUAL.raw", data: userTrades, exp: fillOf(asset.Futures, perpetual)},
+		{
+			channel: "user.combo_trades.BTC-FS-27NOV26_PERP.raw",
+			data:    strings.Replace(userTrades, "BTC-PERPETUAL", "BTC-FS-27NOV26_PERP", 1),
+			exp:     fillOf(asset.FutureCombo, currency.NewPairWithDelimiter("BTC", "FS-27NOV26_PERP", currency.DashDelimiter)),
+		},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			require.NoErrorf(t, feeds.wsHandleNotification(t.Context(), nil, tc.channel, notification(tc.channel, tc.data)), "wsHandleNotification must not error for %s", tc.channel)
+			assert.Equalf(t, tc.exp, relayed(t, feeds), "wsHandleNotification should relay %s's data converted", tc.channel)
+			assertNothingRelayed(t, feeds)
+		})
+	}
 	for _, channel := range []string{"perpetual.BTC-PERPETUAL", "deribit_price_ranking.", "estimated_expiration_price."} {
 		t.Run(channel, func(t *testing.T) {
 			assert.ErrorIsf(t, ex.wsHandleNotification(t.Context(), nil, channel, notification(channel, `{}`)), errMalformedNotification, "wsHandleNotification should return the refusal of channel %s", channel)
@@ -979,8 +1061,9 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 		})
 	}
 
-	require.NoError(t, ex.wsHandleNotification(t.Context(), nil, "bogus.channel", notification("bogus.channel", `{}`)), "wsHandleNotification must not error for an unknown channel")
-	assert.IsType(t, websocket.UnhandledMessageWarning{}, relayed(t, ex), "wsHandleNotification should relay an unknown channel as unhandled")
+	unknown := notification("bogus.channel", `{}`)
+	require.NoError(t, ex.wsHandleNotification(t.Context(), nil, "bogus.channel", unknown), "wsHandleNotification must not error for an unknown channel")
+	assert.Equal(t, websocket.UnhandledMessageWarning{Message: ex.Name + websocket.UnhandledMessage + string(unknown)}, relayed(t, ex), "wsHandleNotification should relay an unknown channel as unhandled")
 }
 
 func TestNotificationChannelName(t *testing.T) {
@@ -1040,6 +1123,32 @@ func TestNotificationChannelName(t *testing.T) {
 
 func TestDecodeNotification(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]WebsocketAnnouncement{
+		`"unread":3`: {Unread: 3},
+	})
+	testReplyFields(t, map[string]WebsocketEstimatedExpirationPrice{
+		`"is_estimated":true`: {IsEstimated: true},
+		`"left_ticks":100`:    {LeftTicks: 100},
+		`"total_ticks":180`:   {TotalTicks: 180},
+	})
+	testReplyFields(t, map[string]WebsocketLiquiditySupportProgramEvent{
+		`"automatic":true`: {Automatic: true},
+		`"configuration":{"enabled":true,"group_limits":{"1":2.5}}`: {Configuration: &LiquiditySupportProgramParticipantConfig{Enabled: true, GroupLimits: map[string]float64{"1": 2.5}}},
+		`"error_reason":"timeout"`:                                  {ErrorReason: "timeout"},
+		`"failure_count":5`:                                         {FailureCount: 5},
+		`"window_minutes":60`:                                       {WindowMinutes: 60},
+	})
+	testReplyFields(t, map[string]WebsocketMarketMakerProtectionTrigger{
+		`"block_rfq":true`:             {BlockRFQ: true},
+		`"frozen_until":1792107442821`: {FrozenUntil: types.Time(time.UnixMilli(1792107442821))},
+	})
+	testReplyFields(t, map[string]WebsocketPlatformState{
+		`"locked":true`:      {Locked: true},
+		`"maintenance":true`: {Maintenance: true},
+	})
+	testReplyFields(t, map[string]WebsocketPriceStatistics{
+		`"fast_market":true`: {FastMarket: true},
+	})
 	var data WebsocketPriceIndex
 	require.NoError(t, decodeNotification(notification("deribit_price_index.btc_usd", `{"timestamp":1792107433668,"price":82119.87,"index_name":"btc_usd"}`), &data), "decodeNotification must not error")
 	assert.Equal(t, WebsocketPriceIndex{Timestamp: types.Time(time.UnixMilli(1792107433668)), IndexName: "btc_usd", Price: 82119.87}, data, "decodeNotification should decode the notification's data")
@@ -1055,7 +1164,6 @@ func TestWebsocketRelay(t *testing.T) {
 	assertNothingRelayed(t, ex)
 }
 
-// testWebsocketOrder is an order as a user.orders notification sends it, following Deribit's documented example
 // testWebsocketUserChanges is Deribit's documented user.changes example: a market sell of 10 filled in one trade
 const testWebsocketUserChanges = `{"trades":[{"trade_seq":866638,"trade_id":"1430914","timestamp":1605780344032,"tick_direction":1,"state":"filled","reduce_only":false,"profit_loss":4.898e-05,"price":17391,"post_only":false,"order_type":"market","order_id":"3398016","matching_id":null,"mark_price":17391,"liquidity":"T","instrument_name":"BTC-PERPETUAL","index_price":17501.88,"fee_currency":"BTC","fee":1.6e-07,"direction":"sell","amount":10}],"positions":[{"total_profit_loss":1.69711368,"size_currency":10.646886321,"size":185160,"settlement_price":16025.83,"realized_profit_loss":0.012454598,"realized_funding":0.01235663,"mark_price":17391,"maintenance_margin":0.234575865,"leverage":33.0,"kind":"future","interest_value":1.7362511643080387,"instrument_name":"BTC-PERPETUAL","initial_margin":0.319750953,"index_price":17501.88,"floating_profit_loss":0.906961435,"direction":"buy","delta":10.646886321,"average_price":15000,"user_id":1234}],"orders":[{"web":true,"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":15665.5,"post_only":false,"order_type":"market","order_state":"filled","order_id":"3398016","last_update_timestamp":1605780344032,"label":"","is_rebalance":false,"is_liquidation":false,"instrument_name":"BTC-PERPETUAL","filled_amount":10,"direction":"sell","creation_timestamp":1605780344032,"average_price":17391,"api":false,"amount":10}],"instrument_name":"BTC-PERPETUAL"}`
 
@@ -1157,6 +1265,7 @@ func testUserChangesFills(exchangeName string) []fill.Data {
 	}}
 }
 
+// testWebsocketOrder is an order as a user.orders notification sends it, following Deribit's documented example
 const testWebsocketOrder = `{"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":10502.52,"post_only":false,"original_order_type":"market","order_type":"limit","order_state":"open","order_id":"5","max_show":200,"last_update_timestamp":1581507423789,"label":"","is_rebalance":false,"is_liquidation":false,"instrument_name":"BTC-PERPETUAL","filled_amount":0,"direction":"buy","creation_timestamp":1581507423789,"average_price":0,"api":false,"amount":200}`
 
 func TestGenerateSubscriptions(t *testing.T) {
@@ -1490,7 +1599,7 @@ func TestExpandSubscriptions(t *testing.T) {
 	require.NoError(t, err, "expandSubscriptions must not error")
 	require.Len(t, subs, 2, "expandSubscriptions must qualify each subscription")
 	for _, s := range subs {
-		assert.Equalf(t, qualifiedChannelKey{s}, s.EnsureKeyed(), "expandSubscriptions should key %s by its qualified channel", s.QualifiedChannel)
+		assert.Equalf(t, subscription.QualifiedKey{Subscription: s}, s.EnsureKeyed(), "expandSubscriptions should key %s by its qualified channel", s.QualifiedChannel)
 	}
 	_, err = ex.expandSubscriptions(subscription.List{{Channel: ChannelPriceIndex}})
 	assert.ErrorIs(t, err, errChannelParameter, "expandSubscriptions should return a qualification failure")
@@ -1513,26 +1622,13 @@ func TestExpandSubscriptions(t *testing.T) {
 		}
 	})
 	wg.Wait()
-	assert.Equal(t, qualifiedChannelKey{subs[0]}, subs[0].EnsureKeyed(), "expandSubscriptions should leave a held subscription keyed by its qualified channel")
+	assert.Equal(t, subscription.QualifiedKey{Subscription: subs[0]}, subs[0].EnsureKeyed(), "expandSubscriptions should leave a held subscription keyed by its qualified channel")
 
 	keyedByAnother := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "eth_usd"}, QualifiedChannel: "deribit_price_index.eth_usd"}
-	keyedByAnother.SetKey(qualifiedChannelKey{subs[0]})
+	keyedByAnother.SetKey(subscription.QualifiedKey{Subscription: subs[0]})
 	_, err = ex.expandSubscriptions(subscription.List{keyedByAnother})
 	require.NoError(t, err, "expandSubscriptions must not error")
-	assert.Equal(t, qualifiedChannelKey{keyedByAnother}, keyedByAnother.EnsureKeyed(), "expandSubscriptions should key a subscription keyed by another one by its own qualified channel")
-}
-
-func TestQualifiedChannelKey(t *testing.T) {
-	t.Parallel()
-	btc := &subscription.Subscription{Channel: ChannelPriceIndex, QualifiedChannel: "deribit_price_index.btc_usd"}
-	key := qualifiedChannelKey{btc}
-	assert.True(t, key.Match(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: "deribit_price_index.btc_usd"}}), "Match should match the same qualified channel")
-	assert.False(t, key.Match(qualifiedChannelKey{&subscription.Subscription{Channel: ChannelPriceIndex, QualifiedChannel: "deribit_price_index.eth_usd"}}), "Match should not match a channel differing by a parameter")
-	assert.False(t, key.Match(nil), "Match should not match a nil key")
-	assert.False(t, key.Match(qualifiedChannelKey{}), "Match should not match a key without a subscription")
-	assert.Same(t, btc, key.GetSubscription(), "GetSubscription should return the key's subscription")
-	assert.Equal(t, "deribit_price_index.btc_usd", key.String(), "String should return the qualified channel")
-	assert.Equal(t, "Uninitialised qualifiedChannelKey", qualifiedChannelKey{}.String(), "String should describe a key without a subscription")
+	assert.Equal(t, subscription.QualifiedKey{Subscription: keyedByAnother}, keyedByAnother.EnsureKeyed(), "expandSubscriptions should key a subscription keyed by another one by its own qualified channel")
 }
 
 func TestIsSpotTradesOrCandles(t *testing.T) {
@@ -1629,9 +1725,11 @@ func TestWebsocketChannelName(t *testing.T) {
 func TestQualifyInstrumentChannel(t *testing.T) {
 	t.Parallel()
 	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	spot := currency.NewPair(currency.BTC, currency.USDC)
 	for _, tc := range []struct {
 		name string
 		sub  *subscription.Subscription
+		spot bool
 		exp  string
 		err  error
 	}{
@@ -1647,11 +1745,17 @@ func TestQualifyInstrumentChannel(t *testing.T) {
 		{name: "raw book authenticated", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.Raw, Authenticated: true}, exp: "book.BTC-PERPETUAL.raw"},
 		{name: "user changes unauthenticated", sub: &subscription.Subscription{Channel: ChannelUserChanges, Interval: kline.HundredMilliseconds}, err: errChannelNeedsAuthentication},
 		{name: "quote", sub: &subscription.Subscription{Channel: ChannelQuote}, exp: "quote.BTC-PERPETUAL"},
+		{name: "ticker with levels", sub: &subscription.Subscription{Channel: ChannelTicker, Interval: kline.HundredMilliseconds, Levels: 10}, exp: "ticker.BTC-PERPETUAL.100ms"},
+		{name: "spot pair of a subscription for every asset", sub: &subscription.Subscription{Channel: ChannelTicker, Asset: asset.All, Interval: kline.HundredMilliseconds}, spot: true, exp: "ticker.BTC_USDC.100ms"},
 		{name: "unknown channel", sub: &subscription.Subscription{Channel: "bogus"}, err: subscription.ErrNotSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			qualified, err := qualifyInstrumentChannel(tc.sub, asset.Futures, perp)
+			a, pair := asset.Futures, perp
+			if tc.spot {
+				a, pair = asset.Spot, spot
+			}
+			qualified, err := qualifyInstrumentChannel(tc.sub, a, pair)
 			require.ErrorIsf(t, err, tc.err, "qualifyInstrumentChannel must return the expected error for %s", tc.sub.Channel)
 			assert.Equalf(t, tc.exp, qualified, "qualifyInstrumentChannel should qualify %s", tc.sub.Channel)
 		})
@@ -1681,6 +1785,8 @@ func TestQualifyChannel(t *testing.T) {
 		{name: "block trade confirmations of a currency list", sub: &subscription.Subscription{Channel: ChannelBlockTradeConfirmations, Authenticated: true, Params: map[string]any{"currency": []string{}}}, err: errChannelParameter},
 		{name: "block RFQ maker unauthenticated", sub: &subscription.Subscription{Channel: ChannelBlockRFQMaker, Params: map[string]any{"currency": "BTC"}}, err: errChannelNeedsAuthentication},
 		{name: "announcements", sub: &subscription.Subscription{Channel: ChannelAnnouncements}, exp: "announcements"},
+		{name: "announcements subscribed authenticated, given a currency they do not take", sub: &subscription.Subscription{Channel: ChannelAnnouncements, Authenticated: true, Params: map[string]any{"currency": "BTC"}}, exp: "announcements"},
+		{name: "announcements given a currency they do not take", sub: &subscription.Subscription{Channel: ChannelAnnouncements, Params: map[string]any{"currency": "BTC"}}, exp: "announcements"},
 		{name: "trades of a kind and currency", sub: &subscription.Subscription{Channel: ChannelTrades, Interval: kline.HundredMilliseconds, Params: map[string]any{"kind": KindOption, "currency": "btc"}}, exp: "trades.option.BTC.100ms"},
 		{name: "trades without a kind", sub: &subscription.Subscription{Channel: ChannelTrades, Interval: kline.HundredMilliseconds}, err: errChannelParameter},
 		{name: "trades of any kind", sub: &subscription.Subscription{Channel: ChannelTrades, Interval: kline.HundredMilliseconds, Params: map[string]any{"kind": channelAny}}, err: errChannelParameter},
@@ -1768,6 +1874,10 @@ func TestBookGroup(t *testing.T) {
 	}{
 		{name: "no parameters", exp: "none"},
 		{name: "none", params: map[string]any{"group": "none"}, exp: "none"},
+		{name: "1", params: map[string]any{"group": "1"}, exp: "1"},
+		{name: "5", params: map[string]any{"group": "5"}, exp: "5"},
+		{name: "10", params: map[string]any{"group": "10"}, exp: "10"},
+		{name: "100", params: map[string]any{"group": "100"}, exp: "100"},
 		{name: "number string", params: map[string]any{"group": "250"}, exp: "250"},
 		{name: "float", params: map[string]any{"group": float64(25)}, exp: "25"},
 		{name: "integer", params: map[string]any{"group": 2}, exp: "2"},
@@ -1792,16 +1902,23 @@ func TestChannelParameter(t *testing.T) {
 	value, err = channelParameter(nil, "kind", channelAny)
 	require.NoError(t, err, "channelParameter must not error for an unset parameter with a default")
 	assert.Equal(t, channelAny, value, "channelParameter should return the default for an unset parameter")
-	for name, params := range map[string]map[string]any{
-		"unset":        nil,
-		"empty":        {"index_name": ""},
-		"with a dot":   {"index_name": "btc.usd"},
-		"not a string": {"index_name": 1},
+	for _, tc := range []struct {
+		name         string
+		params       map[string]any
+		defaultValue string
+	}{
+		{name: "unset"},
+		{name: "empty", params: map[string]any{"index_name": ""}},
+		{name: "with a dot", params: map[string]any{"index_name": "btc.usd"}},
+		{name: "not a string", params: map[string]any{"index_name": 1}},
+		{name: "empty with a default", params: map[string]any{"index_name": ""}, defaultValue: channelAny},
+		{name: "with a dot and a default", params: map[string]any{"index_name": "btc.usd"}, defaultValue: channelAny},
+		{name: "not a string with a default", params: map[string]any{"index_name": 1}, defaultValue: channelAny},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := channelParameter(params, "index_name", "")
-			assert.ErrorIsf(t, err, errChannelParameter, "channelParameter should reject %v", params)
+			_, err := channelParameter(tc.params, "index_name", tc.defaultValue)
+			assert.ErrorIsf(t, err, errChannelParameter, "channelParameter should reject %v", tc.params)
 		})
 	}
 }
@@ -1818,6 +1935,7 @@ func TestChannelCurrency(t *testing.T) {
 		{name: "required and unset", required: true, exp: channelAny},
 		{name: "optional and unset", exp: ""},
 		{name: "any", params: map[string]any{"currency": "ANY"}, exp: channelAny},
+		{name: "any in mixed case", params: map[string]any{"currency": "Any"}, exp: channelAny},
 		{name: "lower case", params: map[string]any{"currency": "btc"}, exp: "BTC"},
 		{name: "currency code", params: map[string]any{"currency": currency.NewCode("usdc")}, exp: "USDC"},
 		{name: "empty", params: map[string]any{"currency": ""}, err: errChannelParameter},
@@ -2070,14 +2188,14 @@ func TestHandleSubscription(t *testing.T) {
 		return
 	}
 	subs, err := ex.expandSubscriptions(subscription.List{
-		{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}},
 		{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": unacknowledgedChannel}},
+		{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}},
 	})
 	require.NoError(t, err, "expandSubscriptions must not error")
 	err = ex.handleSubscription(t.Context(), conn, true, false, subs)
 	assert.ErrorIs(t, err, errUnacknowledgedSubscription, "handleSubscription should report a channel Deribit does not acknowledge")
 	held := ex.Websocket.GetSubscriptions()
-	require.Len(t, held, 1, "handleSubscription must store only the acknowledged subscription")
+	require.Len(t, held, 1, "handleSubscription must store the acknowledged subscription alone, though it follows one not acknowledged")
 	assert.Equal(t, "deribit_price_index.btc_usd", held[0].QualifiedChannel, "handleSubscription should store the acknowledged channel")
 	require.NoError(t, ex.handleSubscription(t.Context(), conn, false, false, held), "handleSubscription must not error unsubscribing")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "handleSubscription should remove the unsubscribed channel")
@@ -2134,19 +2252,20 @@ func TestRefuseHeldSubscriptions(t *testing.T) {
 	ex := newTestExchange(t)
 	newSub := func(index string) *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": index}, QualifiedChannel: "deribit_price_index." + index}
-		sub.SetKey(qualifiedChannelKey{sub})
+		sub.SetKey(subscription.QualifiedKey{Subscription: sub})
 		return sub
 	}
 	held, resubscribing := newSub("btc_usd"), newSub("eth_usd")
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, held, resubscribing), "AddSuccessfulSubscriptions must not error")
 	require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
-	unheld, equal, equalToResubscribing := newSub("sol_usdc"), newSub("btc_usd"), newSub("eth_usd")
-	allowed, err := ex.refuseHeldSubscriptions(subscription.List{held, unheld, equal, resubscribing, equalToResubscribing})
+	unheld, equal, equalToResubscribing, equalResubscribing := newSub("sol_usdc"), newSub("btc_usd"), newSub("eth_usd"), newSub("btc_usd")
+	require.NoError(t, equalResubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
+	allowed, err := ex.refuseHeldSubscriptions(subscription.List{held, unheld, equal, resubscribing, equalToResubscribing, equalResubscribing})
 	assert.Equal(t, subscription.List{unheld, resubscribing}, allowed, "refuseHeldSubscriptions should allow a subscription not held, and one held resubscribing")
 	assert.ErrorIs(t, err, subscription.ErrDuplicate, "refuseHeldSubscriptions should refuse a subscription held already")
 	var joined interface{ Unwrap() []error }
 	require.ErrorAs(t, err, &joined, "refuseHeldSubscriptions must return an error for each subscription refused")
-	assert.Len(t, joined.Unwrap(), 3, "refuseHeldSubscriptions should refuse the held subscription and the two equal to held ones")
+	assert.Len(t, joined.Unwrap(), 4, "refuseHeldSubscriptions should refuse the held subscription and the three equal to held ones")
 
 	allowed, err = ex.refuseHeldSubscriptions(subscription.List{unheld})
 	assert.NoError(t, err, "refuseHeldSubscriptions should not error without a subscription held")
@@ -2198,12 +2317,15 @@ func TestRefuseBookConflicts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
+			newSub := func(channel string) *subscription.Subscription {
+				return &subscription.Subscription{Enabled: true, Channel: notificationChannelName(channel), QualifiedChannel: channel}
+			}
 			for _, channel := range tc.held {
-				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{QualifiedChannel: channel}), "AddSuccessfulSubscriptions must not error")
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, newSub(channel)), "AddSuccessfulSubscriptions must not error")
 			}
 			requested := make(subscription.List, len(tc.requested))
 			for i, channel := range tc.requested {
-				requested[i] = &subscription.Subscription{QualifiedChannel: channel}
+				requested[i] = newSub(channel)
 			}
 			allowed, err := ex.refuseBookConflicts(requested)
 			assert.Equal(t, tc.allowed, allowed.QualifiedChannels(), "refuseBookConflicts should leave the conflicting book channels out")

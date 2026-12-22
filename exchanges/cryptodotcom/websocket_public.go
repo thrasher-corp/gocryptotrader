@@ -271,7 +271,7 @@ func (e *Exchange) resynchroniseBooks(ctx context.Context, conn websocket.Connec
 // stored against its connection, which a later delta retries, as it does a failed resubscription that leaves the channel
 // subscribed; one that leaves it unsubscribed, which no delta follows, is retried here
 func (e *Exchange) resubscribeBook(ctx context.Context, conn websocket.Connection, channel string) {
-	s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: channel}})
+	s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: channel}})
 	if s == nil || s.State() != subscription.SubscribedState {
 		return
 	}
@@ -306,7 +306,7 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 			return
 		case <-t.C:
 		}
-		if c, ok := conn.(interface{ IsConnected() bool }); ok && !c.IsConnected() {
+		if !conn.IsConnected() {
 			return
 		}
 		if !e.isConfiguredMarketDataChannel(ctx, s.QualifiedChannel) {
@@ -334,29 +334,6 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 func (e *Exchange) isConfiguredMarketDataChannel(ctx context.Context, channel string) bool {
 	subs, err := e.generateMarketDataSubscriptions(ctx)
 	return err == nil && slices.ContainsFunc(subs, func(s *subscription.Subscription) bool { return s.QualifiedChannel == channel })
-}
-
-// qualifiedChannelKey finds a subscription by its qualified channel, which names one of Crypto.com's channels
-type qualifiedChannelKey struct {
-	*subscription.Subscription
-}
-
-var _ subscription.MatchableKey = qualifiedChannelKey{}
-
-// Match reports whether a subscription has the key's qualified channel
-func (k qualifiedChannelKey) Match(eachKey subscription.MatchableKey) bool {
-	s := eachKey.GetSubscription()
-	return s != nil && s.QualifiedChannel == k.QualifiedChannel
-}
-
-// GetSubscription returns the subscription holding the qualified channel to find
-func (k qualifiedChannelKey) GetSubscription() *subscription.Subscription {
-	return k.Subscription
-}
-
-// String returns the qualified channel to find
-func (k qualifiedChannelKey) String() string {
-	return k.QualifiedChannel
 }
 
 // wsHandleTicker stores an instrument's ticker for each asset it trades as, then relays the tickers stored

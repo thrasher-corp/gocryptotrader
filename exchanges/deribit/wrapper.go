@@ -296,7 +296,7 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 	return e.tradablePairs(a, instruments)
 }
 
-// UpdateTradablePairs updates the pairs of every enabled asset from one request for every instrument
+// UpdateTradablePairs updates the available pairs of every asset, enabled or not, from one request for every instrument
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 	instruments, err := e.getInstruments(ctx, &InstrumentsRequest{Currency: anyCurrency}, e.websocketForWrapper(false))
 	if err != nil {
@@ -974,6 +974,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 	resp.Status = placementStatus(detail.Status)
 	resp.Price = detail.Price
+	resp.TriggerPrice = detail.TriggerPrice
 	resp.AverageExecutedPrice = detail.AverageExecutedPrice
 	resp.RemainingAmount = detail.RemainingAmount
 	resp.Date = detail.Date
@@ -1933,7 +1934,10 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		}
 		page := make([]fundingrate.Rate, 0, len(records)+len(rates))
 		for i := range records {
-			page = append(page, fundingrate.Rate{Time: records[i].Timestamp.Time(), Rate: decimal.MustFromFloat(records[i].Interest1Hour)})
+			// A record past this page's end is past the range's end or in the page already read
+			if recorded := records[i].Timestamp.Time(); !recorded.After(end) {
+				page = append(page, fundingrate.Rate{Time: recorded, Rate: decimal.MustFromFloat(records[i].Interest1Hour)})
+			}
 		}
 		rates = append(page, rates...)
 		if len(records) < maximumFundingRatePage {

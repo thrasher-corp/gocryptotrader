@@ -65,6 +65,9 @@ func TestDisableCancelOnDisconnect(t *testing.T) {
 
 func TestGetCancelOnDisconnect(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]CancelOnDisconnectResponse{
+		`"enabled":true`: {Enabled: true},
+	})
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {

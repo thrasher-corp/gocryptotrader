@@ -234,7 +234,7 @@ func (e *Exchange) removeUnsubscribed(conn websocket.Connection, sub *subscripti
 func (e *Exchange) markUnheld(sub *subscription.Subscription, state subscription.State) error {
 	e.subscriptionMtx.Lock()
 	defer e.subscriptionMtx.Unlock()
-	if e.Websocket.GetSubscription(qualifiedChannelKey{sub}) == sub || sub.State() != subscription.ResubscribingState {
+	if e.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: sub}) == sub || sub.State() != subscription.ResubscribingState {
 		return nil
 	}
 	return sub.SetState(state)
@@ -265,7 +265,7 @@ func (e *Exchange) onConnection(conn websocket.Connection, sub *subscription.Sub
 	if !conn.IsConnected() {
 		return fmt.Errorf("%w: %s", websocket.ErrNotConnected, sub.QualifiedChannel)
 	}
-	if e.Websocket.GetSubscription(qualifiedChannelKey{sub}) != sub {
+	if e.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: sub}) != sub {
 		err := fmt.Errorf("%w: %s", errNoLongerResubscribing, sub.QualifiedChannel)
 		if sub.State() == subscription.ResubscribingState {
 			err = common.AppendError(err, sub.SetState(subscription.UnsubscribedState))

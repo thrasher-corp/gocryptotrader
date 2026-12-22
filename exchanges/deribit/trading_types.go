@@ -426,7 +426,8 @@ type OpenOrdersRequest struct {
 	// Kind is future, option, spot, future_combo or option_combo; empty selects every kind
 	Kind string `json:"kind,omitempty"`
 	// Type is all, which Deribit defaults to, limit, trigger_all, stop_all, stop_limit, stop_market, take_all,
-	// take_limit, take_market, trailing_all or trailing_stop
+	// take_limit, take_market, trailing_all or trailing_stop, or selects linked orders with one_triggers_other,
+	// one_cancels_other, one_triggers_one_cancels_other or one_cancels_or_triggers_other
 	Type string `json:"type,omitempty"`
 }
 
@@ -436,7 +437,8 @@ type OpenOrdersByCurrencyRequest struct {
 	// Kind is future, option, spot, future_combo or option_combo; empty selects every kind
 	Kind string `json:"kind,omitempty"`
 	// Type is all, which Deribit defaults to, limit, trigger_all, stop_all, stop_limit, stop_market, take_all,
-	// take_limit, take_market, trailing_all or trailing_stop
+	// take_limit, take_market, trailing_all or trailing_stop, or selects linked orders with one_triggers_other,
+	// one_cancels_other, one_triggers_one_cancels_other or one_cancels_or_triggers_other
 	Type string `json:"type,omitempty"`
 }
 
@@ -444,7 +446,8 @@ type OpenOrdersByCurrencyRequest struct {
 type OpenOrdersByInstrumentRequest struct {
 	InstrumentName string `json:"instrument_name"`
 	// Type is all, which Deribit defaults to, limit, trigger_all, stop_all, stop_limit, stop_market, take_all,
-	// take_limit, take_market, trailing_all or trailing_stop
+	// take_limit, take_market, trailing_all or trailing_stop, or selects linked orders with one_triggers_other,
+	// one_cancels_other, one_triggers_one_cancels_other or one_cancels_or_triggers_other
 	Type string `json:"type,omitempty"`
 }
 

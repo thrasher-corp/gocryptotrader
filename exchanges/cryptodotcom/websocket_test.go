@@ -559,7 +559,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		venue.fail(websocketMethodUnsubscribe, &APIError{Code: 40001, Message: "BAD_REQUEST"})
 		require.Error(t, ex.wsUnsubscribeBatch(t.Context(), conn, subscription.List{s}), "wsUnsubscribeBatch must report a refused request")
@@ -580,7 +580,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		venue.loseAnswers(websocketMethodUnsubscribe, 1)
 		require.ErrorIs(t, ex.wsUnsubscribeBatch(t.Context(), conn, subscription.List{s}), websocket.ErrSignatureTimeout, "wsUnsubscribeBatch must return the unanswered request's timeout")
@@ -598,7 +598,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		require.NoError(t, s.SetState(subscription.ResubscribingState), "SetState must not error")
 		venue.loseAnswers(websocketMethodUnsubscribe, 1)
@@ -642,7 +642,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 			conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 			require.NoError(t, err, "GetConnection must not error")
 			requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-			s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+			s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 			require.NotNil(t, s, "the book channel must be subscribed")
 			// The mock applies the unsubscription, then ends its context and loses the answer
 			venue.loseAnswers(websocketMethodUnsubscribe, 1)
@@ -662,7 +662,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		require.NoError(t, s.SetState(subscription.ResubscribingState), "SetState must not error")
 		// The first unsubscription goes unanswered, and a snapshot arrives as the second is answered
@@ -714,7 +714,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		require.ErrorIs(t, ex.wsUnsubscribeBatch(endedContext(t), conn, subscription.List{s}), context.Canceled, "wsUnsubscribeBatch must return the cancellation")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
@@ -728,7 +728,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be subscribed")
 		require.NoError(t, s.SetState(subscription.ResubscribingState), "SetState must not error")
 		ctx, cancel := context.WithCancel(t.Context())
@@ -775,7 +775,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 			conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 			require.NoError(t, err, "GetConnection must not error")
 			requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
-			s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+			s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 			require.NotNil(t, s, "the book channel must be subscribed")
 			// The unsubscription waits at a rate limit barrier for a second request, which never comes, until its context ends
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
@@ -877,7 +877,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 			require.NoError(t, err, "GetConnection must not error")
 			subs := make(subscription.List, len(tc.channels))
 			for i, channel := range tc.channels {
-				subs[i] = conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: channel}})
+				subs[i] = conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: channel}})
 				require.NotNilf(t, subs[i], "%s must be subscribed", channel)
 				if tc.state != subscription.SubscribedState {
 					require.NoErrorf(t, subs[i].SetState(tc.state), "SetState must not error for %s", channel)
@@ -906,7 +906,7 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 				assert.JSONEq(t, string(requests[0].Params), string(r.Params), "wsUnsubscribeBatch should send the same channels again")
 			}
 			for _, s := range subs {
-				stored := ex.Websocket.GetSubscription(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: s.QualifiedChannel}})
+				stored := ex.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: s.QualifiedChannel}})
 				if answered {
 					assert.Nilf(t, stored, "wsUnsubscribeBatch should remove %s once its request is answered", s.QualifiedChannel)
 					assert.Equalf(t, subscription.UnsubscribedState, s.State(), "wsUnsubscribeBatch should leave %s unsubscribed", s.QualifiedChannel)
@@ -1639,11 +1639,6 @@ func (c *scriptedConnection) IncomingWithData(signature any, data []byte) bool {
 	return true
 }
 
-// IsConnected reports the connection as connected, as its script never drops it
-func (c *scriptedConnection) IsConnected() bool {
-	return true
-}
-
 // Subscriptions returns the subscriptions stored against the connection, counting the lookups
 func (c *scriptedConnection) Subscriptions() *subscription.Store {
 	c.mu.Lock()
@@ -1927,9 +1922,7 @@ func TestWebsocketConnect(t *testing.T) {
 		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must dial the connection")
 		t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
 		assert.GreaterOrEqual(t, time.Since(start), ex.websocketConnectDelay, "wsConnect should wait the connect delay once it has dialled")
-		connected, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the connection must report whether it is connected")
-		assert.True(t, connected.IsConnected(), "wsConnect should leave the connection connected")
+		assert.True(t, conn.IsConnected(), "wsConnect should leave the connection connected")
 	})
 
 	for _, tc := range []struct {

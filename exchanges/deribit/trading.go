@@ -180,10 +180,8 @@ func (e *Exchange) cancelAllByKindOrType(ctx context.Context, arg *CancelAllByKi
 	if len(arg.Currencies) == 0 {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
-	for i := range arg.Currencies {
-		if arg.Currencies[i].IsEmpty() {
-			return nil, fmt.Errorf("%w: currency %d", currency.ErrCurrencyCodeEmpty, i)
-		}
+	if err := validateCurrencies(arg.Currencies); err != nil {
+		return nil, err
 	}
 	if err := validateTradingKind(arg.Kind, true); err != nil {
 		return nil, err
@@ -516,8 +514,8 @@ func (e *Exchange) GetOrderStateByLabel(ctx context.Context, arg *OrdersByLabelR
 	return e.getOrdersByLabel(ctx, "private/get_order_state_by_label", arg, false)
 }
 
-// GetSettlementHistoryByCurrency returns a page of the settlement, delivery and bankruptcy events that affected the
-// account in a currency; the profit and loss fields are platform wide aggregates, not the account's
+// GetSettlementHistoryByCurrency returns a page of the settlement, delivery, exercise and bankruptcy events that
+// affected the account in a currency; their Position, Funding and ProfitLoss, where present, are the account's own
 func (e *Exchange) GetSettlementHistoryByCurrency(ctx context.Context, arg *SettlementHistoryByCurrencyRequest) (*SettlementsResponse, error) {
 	return e.getSettlementHistoryByCurrency(ctx, arg, false)
 }
@@ -540,8 +538,8 @@ func (e *Exchange) getSettlementHistoryByCurrency(ctx context.Context, arg *Sett
 	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp)
 }
 
-// GetSettlementHistoryByInstrument returns a page of the settlement, delivery and bankruptcy events that affected the
-// account in an instrument; the profit and loss fields are platform wide aggregates, not the account's
+// GetSettlementHistoryByInstrument returns a page of the settlement, delivery, exercise and bankruptcy events that
+// affected the account in an instrument; their Position, Funding and ProfitLoss, where present, are the account's own
 func (e *Exchange) GetSettlementHistoryByInstrument(ctx context.Context, arg *SettlementHistoryByInstrumentRequest) (*SettlementsResponse, error) {
 	return e.getSettlementHistoryByInstrument(ctx, arg, false)
 }
@@ -953,6 +951,16 @@ func (m *MovePositionsRequest) validate() error {
 	return nil
 }
 
+// validateCurrencies checks each currency of a list is set
+func validateCurrencies(currencies []currency.Code) error {
+	for i := range currencies {
+		if currencies[i].IsEmpty() {
+			return fmt.Errorf("%w: currency %d", currency.ErrCurrencyCodeEmpty, i)
+		}
+	}
+	return nil
+}
+
 // validateOrderSize checks an order is sized by a positive amount, a positive number of contracts or both
 func validateOrderSize(amount, contracts float64) error {
 	if amount < 0 || contracts < 0 || (amount == 0 && contracts == 0) {
@@ -1033,7 +1041,8 @@ func validateCancelOrderType(orderType string) error {
 // validateOpenOrderType checks the order type an open orders method selects is empty or documented
 func validateOpenOrderType(orderType string) error {
 	switch orderType {
-	case "", "all", OrderTypeLimit, "trigger_all", "stop_all", OrderTypeStopLimit, OrderTypeStopMarket, "take_all", OrderTypeTakeLimit, OrderTypeTakeMarket, "trailing_all", OrderTypeTrailingStop:
+	case "", "all", OrderTypeLimit, "trigger_all", "stop_all", OrderTypeStopLimit, OrderTypeStopMarket, "take_all", OrderTypeTakeLimit, OrderTypeTakeMarket, "trailing_all", OrderTypeTrailingStop,
+		"one_triggers_other", "one_cancels_other", "one_triggers_one_cancels_other", "one_cancels_or_triggers_other":
 		return nil
 	}
 	return fmt.Errorf("%w: %q", errInvalidOpenOrderType, orderType)

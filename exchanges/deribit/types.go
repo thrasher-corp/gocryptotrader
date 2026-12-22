@@ -277,7 +277,7 @@ type UserTradeResponse struct {
 	BlockTradeLegCount uint64 `json:"block_trade_leg_count"`
 	BlockRFQID         uint64 `json:"block_rfq_id"`
 	BlockRFQQuoteID    uint64 `json:"block_rfq_quote_id"`
-	// ReduceOnly and PostOnly are documented as strings, so either form is accepted
+	// ReduceOnly and PostOnly have been documented as strings and as booleans, so either form is accepted
 	ReduceOnly            types.Boolean `json:"reduce_only"`
 	PostOnly              types.Boolean `json:"post_only"`
 	MarketMakerProtection bool          `json:"mmp"`
@@ -352,21 +352,26 @@ type SettlementsResponse struct {
 	Continuation string       `json:"continuation"`
 }
 
-// Settlement contains a settlement, delivery, exercise or bankruptcy event
+// Settlement contains a settlement, delivery, exercise or bankruptcy event. In an account's settlement history,
+// Position, Funding and ProfitLoss, where present, are the account's own, Funding and ProfitLoss in the instrument's
+// settlement currency; in the public settlements, Funding and ProfitLoss are in the base currency, and ProfitLoss sums
+// every position holder's realised profit and loss
 type Settlement struct {
-	// Type is settlement, delivery, exercise or bankruptcy; Deribit's documentation omits exercise, which it sends for
-	// expired options
+	// Type is settlement, delivery, exercise or, in older records, bankruptcy; Deribit documents exercise, an option on
+	// a future expiring into a position in that future, only for an account's settlement history
 	Type           string     `json:"type"`
 	Timestamp      types.Time `json:"timestamp"`
 	InstrumentName string     `json:"instrument_name"`
-	// Funding is in the base currency, and only perpetual settlements carry it
+	// Funding is only on perpetual settlements
 	Funding    float64 `json:"funding"`
 	Funded     float64 `json:"funded"`
 	IndexPrice float64 `json:"index_price"`
 	MarkPrice  float64 `json:"mark_price"`
 	Position   float64 `json:"position"`
-	// ProfitLoss and SessionProfitLoss aggregate every position holder's profit and loss, in the base currency
-	ProfitLoss        float64 `json:"profit_loss"`
+	ProfitLoss float64 `json:"profit_loss"`
+	// SessionProfitLoss is platform-wide in both: the public settlements sum every position holder's session profit and
+	// loss, in the base currency, and an account's history totals the profit of the accounts that ended the session in
+	// profit, in the settlement currency
 	SessionProfitLoss float64 `json:"session_profit_loss"`
 	SessionBankruptcy float64 `json:"session_bankruptcy"`
 	SessionTax        float64 `json:"session_tax"`

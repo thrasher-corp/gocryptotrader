@@ -64,6 +64,19 @@ func TestWebsocketAPIGetLiquiditySupportProgramParticipants(t *testing.T) {
 		assert.Equal(t, testLiquiditySupportProgramParticipantsResponse(), result, "WebsocketAPI.GetLiquiditySupportProgramParticipants should decode every field")
 	})
 
+	t.Run("each participant's configuration requested", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("only the mock websocket lists the requests it receives")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_lsp_participants", `{"result":{"participants":[]}}`)
+		before := venue.requestCount()
+		_, err := ex.WebsocketAPI().GetLiquiditySupportProgramParticipants(t.Context(), true)
+		require.NoError(t, err, "WebsocketAPI.GetLiquiditySupportProgramParticipants must not error")
+		assert.Equal(t, []string{`private/get_lsp_participants {"detailed":true}`}, venue.sentSince(before), "WebsocketAPI.GetLiquiditySupportProgramParticipants should ask for each participant's configuration")
+	})
+
 	_, err := newTestExchange(t).WebsocketAPI().GetLiquiditySupportProgramParticipants(t.Context(), false)
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.GetLiquiditySupportProgramParticipants should error without an authenticated connection")
 }

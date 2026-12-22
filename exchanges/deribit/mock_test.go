@@ -527,6 +527,17 @@ func (v *websocketVenue) requestCount() int {
 	return len(v.requests)
 }
 
+// sentSince returns the method and params of each request received after the first count, in arrival order
+func (v *websocketVenue) sentSince(count int) []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	sent := make([]string, 0, len(v.requests)-count)
+	for i := range v.requests[count:] {
+		sent = append(sent, v.requests[count+i].Method+" "+string(v.requests[count+i].Params))
+	}
+	return sent
+}
+
 // received returns the requests received for a method on every connection, in arrival order
 func (v *websocketVenue) received(method string) []websocketVenueRequest {
 	return v.receivedOn(0, method)
@@ -651,6 +662,9 @@ func (v *websocketVenue) answer(connection int, msg []byte, conn *gws.Conn) erro
 
 // websocketVenueResult returns the response body answering a request, holding its result or error
 func websocketVenueResult(req *websocketVenueRequest) (json.RawMessage, error) {
+	if req.JSONRPC != "2.0" {
+		return nil, fmt.Errorf("%w: %s names the JSON-RPC version %q", errWebsocketVenueRequest, req.Method, req.JSONRPC)
+	}
 	switch req.Method {
 	case "public/auth":
 		var params AuthenticateRequest

@@ -264,6 +264,9 @@ func testBasketIndexComposition() *BasketIndexCompositionResponse {
 
 func TestGetBasketIndexComposition(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BasketIndexConstituent{
+		`"name":"Bitcoin"`: {Name: "Bitcoin"},
+	})
 	_, err := e.GetBasketIndexComposition(t.Context(), "")
 	require.ErrorIs(t, err, errIndexNameRequired, "GetBasketIndexComposition must reject an empty index name")
 
@@ -371,6 +374,10 @@ func testOptionBookSummaries() []BookSummaryResponse {
 
 func TestGetBookSummaryByCurrency(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BookSummaryResponse{
+		`"current_funding":0.0001`: {CurrentFunding: 0.0001},
+		`"interest_rate":0.05`:     {InterestRate: 0.05},
+	})
 	_, err := e.GetBookSummaryByCurrency(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBookSummaryByCurrency must reject a nil request")
 	_, err = e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Kind: KindOption})
@@ -541,6 +548,9 @@ func testPublicCurrencies() []CurrencyDetailResponse {
 
 func TestGetCurrencies(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]CurrencyDetailResponse{
+		`"apr":3.5`: {APR: 3.5},
+	})
 	result, err := e.GetCurrencies(t.Context())
 	require.NoError(t, err, "GetCurrencies must not error")
 	if mockTests && !e.HTTPRecording {
@@ -582,6 +592,11 @@ func TestGetDeliveryPrices(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetDeliveryPrices must reject a nil request")
 	_, err = e.GetDeliveryPrices(t.Context(), &DeliveryPricesRequest{Count: 5})
 	require.ErrorIs(t, err, errIndexNameRequired, "GetDeliveryPrices must reject an empty index name")
+	t.Run("a date range starting after it ends", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetDeliveryPrices(t.Context(), &DeliveryPricesRequest{IndexName: marketDataIndexName, StartTime: time.UnixMilli(1700000001000), EndTime: time.UnixMilli(1700000000000)})
+		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDeliveryPrices should reject a date range starting after it ends")
+	})
 
 	result, err := e.GetDeliveryPrices(t.Context(), testDeliveryPricesRequest())
 	require.NoError(t, err, "GetDeliveryPrices must not error")
@@ -591,6 +606,14 @@ func TestGetDeliveryPrices(t *testing.T) {
 		assert.Len(t, result.Data, 5, "GetDeliveryPrices should return the prices requested")
 		assert.NotZero(t, result.RecordsTotal, "GetDeliveryPrices should return the number of prices available")
 	}
+
+	testSentRequests(t, (*Exchange).GetDeliveryPrices, WebsocketAPI.GetDeliveryPrices, "{}", []sentRequest[DeliveryPricesRequest]{
+		{"every parameter", &DeliveryPricesRequest{IndexName: "btc_usd", Offset: 10, Count: 5, StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700600000456)}, `public/get_delivery_prices {"index_name":"btc_usd","offset":10,"count":5,"start_timestamp":1700000000123,"end_timestamp":1700600000456}`},
+		{"prices from a date", &DeliveryPricesRequest{IndexName: "btc_usd", StartTime: time.UnixMilli(1700000000123)}, `public/get_delivery_prices {"index_name":"btc_usd","start_timestamp":1700000000123}`},
+		{"prices up to a date", &DeliveryPricesRequest{IndexName: "btc_usd", EndTime: time.UnixMilli(1700600000456)}, `public/get_delivery_prices {"index_name":"btc_usd","end_timestamp":1700600000456}`},
+		{"prices of one date, with the largest count Deribit documents", &DeliveryPricesRequest{IndexName: "btc_usd", Count: 1000, StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000000123)}, `public/get_delivery_prices {"index_name":"btc_usd","count":1000,"start_timestamp":1700000000123,"end_timestamp":1700000000123}`},
+		{"prices from the Unix epoch", &DeliveryPricesRequest{IndexName: "btc_usd", StartTime: time.UnixMilli(0)}, `public/get_delivery_prices {"index_name":"btc_usd","start_timestamp":1}`},
+	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetDeliveryPrices(t.Context(), testDeliveryPricesRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetDeliveryPrices should reject a null result")
@@ -622,6 +645,12 @@ func TestGetExpirations(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result.ByCurrency["btc"].Option, "GetExpirations should return BTC's option labels")
 	}
+
+	testSentRequests(t, (*Exchange).GetExpirations, WebsocketAPI.GetExpirations, "{}", []sentRequest[ExpirationsRequest]{
+		{"an index pair's kind", &ExpirationsRequest{Kind: KindOption, CurrencyPair: "btc_usd"}, `public/get_expirations {"kind":"option","currency_pair":"btc_usd"}`},
+		{"a currency's kind", &ExpirationsRequest{Currency: currency.BTC, Kind: KindFuture}, `public/get_expirations {"currency":"BTC","kind":"future"}`},
+		{"every kind", &ExpirationsRequest{Kind: KindAny}, `public/get_expirations {"kind":"any"}`},
+	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetExpirations(t.Context(), &ExpirationsRequest{})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetExpirations should reject a null result")
@@ -696,6 +725,9 @@ func testFundingChartData() *FundingChartDataResponse {
 
 func TestGetFundingChartData(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]FundingChartDataResponse{
+		`"current_interest":0.0001`: {CurrentInterest: 0.0001},
+	})
 	_, err := e.GetFundingChartData(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingChartData must reject a nil request")
 	_, err = e.GetFundingChartData(t.Context(), &FundingChartDataRequest{Length: FundingChartLength8Hour})
@@ -711,6 +743,11 @@ func TestGetFundingChartData(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result.Data, "GetFundingChartData should return the funding chart")
 	}
+
+	testSentRequests(t, (*Exchange).GetFundingChartData, WebsocketAPI.GetFundingChartData, "{}", []sentRequest[FundingChartDataRequest]{
+		{"a day", &FundingChartDataRequest{InstrumentName: "BTC-PERPETUAL", Length: "24h"}, `public/get_funding_chart_data {"instrument_name":"BTC-PERPETUAL","length":"24h"}`},
+		{"a month", &FundingChartDataRequest{InstrumentName: "BTC-PERPETUAL", Length: "1m"}, `public/get_funding_chart_data {"instrument_name":"BTC-PERPETUAL","length":"1m"}`},
+	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetFundingChartData(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetFundingChartData should reject a null result")
@@ -908,6 +945,14 @@ func TestGetIndexChartData(t *testing.T) {
 		assert.NotEmpty(t, result, "GetIndexChartData should return the index chart")
 	}
 
+	testSentRequests(t, (*Exchange).GetIndexChartData, WebsocketAPI.GetIndexChartData, "[]", []sentRequest[IndexChartDataRequest]{
+		{"a day", &IndexChartDataRequest{IndexName: "btc_usd", Range: "1d"}, `public/get_index_chart_data {"index_name":"btc_usd","range":"1d"}`},
+		{"two days", &IndexChartDataRequest{IndexName: "btc_usd", Range: "2d"}, `public/get_index_chart_data {"index_name":"btc_usd","range":"2d"}`},
+		{"a month", &IndexChartDataRequest{IndexName: "btc_usd", Range: "1m"}, `public/get_index_chart_data {"index_name":"btc_usd","range":"1m"}`},
+		{"a year", &IndexChartDataRequest{IndexName: "btc_usd", Range: "1y"}, `public/get_index_chart_data {"index_name":"btc_usd","range":"1y"}`},
+		{"all of its history", &IndexChartDataRequest{IndexName: "btc_usd", Range: "all"}, `public/get_index_chart_data {"index_name":"btc_usd","range":"all"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetIndexChartData(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetIndexChartData should return the request failure")
 }
@@ -957,6 +1002,14 @@ func TestGetIndexPriceNames(t *testing.T) {
 		require.NoError(t, err, "GetIndexPriceNames must not error with extended details")
 		assert.Contains(t, result, IndexPriceNameResponse{Name: marketDataIndexName, FutureComboCreationEnabled: true, OptionComboCreationEnabled: true}, "GetIndexPriceNames should return btc_usd's combo creation settings")
 	}
+
+	t.Run("extended details requested", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
+		_, err := ex.GetIndexPriceNames(t.Context(), true)
+		require.NoError(t, err, "GetIndexPriceNames must not error")
+		assert.Equal(t, []string{`public/get_index_price_names {"extended":true}`}, sent(), "GetIndexPriceNames should ask for the extended details")
+	})
 
 	// The recorder blanks name fields, so the extended details are served as Deribit sent them
 	result, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"name":"ada_usd"},{"name":"btc_usd","future_combo_creation_enabled":true,"option_combo_creation_enabled":true},{"name":"btc_usdc","option_combo_creation_enabled":true}]}`).GetIndexPriceNames(t.Context(), true)
@@ -1356,6 +1409,13 @@ func TestGetInstruments(t *testing.T) {
 	}))
 	_, err = ex.GetInstruments(t.Context(), &InstrumentsRequest{Currency: currency.ANY, Kind: KindSpot})
 	require.NoError(t, err, "GetInstruments must not error for every currency")
+	testSentRequests(t, (*Exchange).GetInstruments, WebsocketAPI.GetInstruments, "[]", []sentRequest[InstrumentsRequest]{
+		{"every parameter", &InstrumentsRequest{Currency: currency.BTC, Kind: KindOption, Expired: true, Extended: true}, `public/get_instruments {"currency":"BTC","kind":"option","expired":true,"extended":true}`},
+		{"expired instruments alone", &InstrumentsRequest{Currency: currency.BTC, Expired: true}, `public/get_instruments {"currency":"BTC","expired":true}`},
+		{"extended details alone", &InstrumentsRequest{Currency: currency.BTC, Extended: true}, `public/get_instruments {"currency":"BTC","extended":true}`},
+		{"every kind", &InstrumentsRequest{Currency: currency.BTC, Kind: KindAny}, `public/get_instruments {"currency":"BTC","kind":"any"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetInstruments(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetInstruments should return the request failure")
 }
@@ -1449,6 +1509,10 @@ func TestGetLastSettlementsByCurrency(t *testing.T) {
 		assert.Equal(t, testLastDeliveries(), result, "GetLastSettlementsByCurrency should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetLastSettlementsByCurrency, WebsocketAPI.GetLastSettlementsByCurrency, "{}", []sentRequest[LastSettlementsByCurrencyRequest]{
+		{"every parameter", &LastSettlementsByCurrencyRequest{Currency: currency.BTC, Type: "delivery", Count: 5, Continuation: "token", SearchStartTime: time.UnixMilli(1700000000123)}, `public/get_last_settlements_by_currency {"currency":"BTC","type":"delivery","count":5,"continuation":"token","search_start_timestamp":1700000000123}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastSettlementsByCurrency(t.Context(), testLastSettlementsByCurrencyRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastSettlementsByCurrency should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetLastSettlementsByCurrency(t.Context(), testLastSettlementsByCurrencyRequest())
@@ -1493,7 +1557,7 @@ func TestGetLastSettlementsByInstrument(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLastSettlementsByInstrument(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLastSettlementsByInstrument must reject a nil request")
-	_, err = e.GetLastSettlementsByInstrument(t.Context(), &LastSettlementsByInstrumentRequest{Count: 2})
+	_, err = e.GetLastSettlementsByInstrument(t.Context(), &LastSettlementsByInstrumentRequest{Type: "settlement", Count: 2, Continuation: "token"})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetLastSettlementsByInstrument must reject an empty instrument name")
 	_, err = e.GetLastSettlementsByInstrument(t.Context(), &LastSettlementsByInstrumentRequest{InstrumentName: marketDataPerpetual, Type: "funding"})
 	require.ErrorIs(t, err, errInvalidLastSettlementsType, "GetLastSettlementsByInstrument must reject a type Deribit does not filter by")
@@ -1520,6 +1584,10 @@ func TestGetLastSettlementsByInstrument(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testPerpetualLastSettlements(), result, "GetLastSettlementsByInstrument should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).GetLastSettlementsByInstrument, WebsocketAPI.GetLastSettlementsByInstrument, "{}", []sentRequest[LastSettlementsByInstrumentRequest]{
+		{"every parameter", &LastSettlementsByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", Type: "bankruptcy", Count: 5, Continuation: "token", SearchStartTime: time.UnixMilli(1700000000123)}, `public/get_last_settlements_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"bankruptcy","count":5,"continuation":"token","search_start_timestamp":1700000000123}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastSettlementsByInstrument(t.Context(), testLastSettlementsByInstrumentRequest())
@@ -1723,6 +1791,18 @@ func TestGetLastTradesByCurrency(t *testing.T) {
 		}
 	}
 
+	testSentRequests(t, (*Exchange).GetLastTradesByCurrency, WebsocketAPI.GetLastTradesByCurrency, "{}", []sentRequest[LastTradesByCurrencyRequest]{
+		{"every parameter with a range of trade IDs", &LastTradesByCurrencyRequest{Currency: currency.ETH, Kind: KindOption, StartID: "ETH-15", EndID: "ETH-900", Count: 5, Sorting: "desc"}, `public/get_last_trades_by_currency {"currency":"ETH","kind":"option","start_id":"ETH-15","end_id":"ETH-900","count":5,"sorting":"desc"}`},
+		{"every parameter with a range of time", &LastTradesByCurrencyRequest{Currency: currency.BTC, Kind: KindOption, StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000001456), Count: 5, Sorting: "desc"}, `public/get_last_trades_by_currency {"currency":"BTC","kind":"option","count":5,"sorting":"desc","start_timestamp":1700000000123,"end_timestamp":1700000001456}`},
+		{"trades up to an ID", &LastTradesByCurrencyRequest{Currency: currency.BTC, EndID: "900"}, `public/get_last_trades_by_currency {"currency":"BTC","end_id":"900"}`},
+	})
+	kinds := []string{KindFuture, KindOption, KindSpot, KindFutureCombo, KindOptionCombo, KindCombo, KindAny}
+	byKind := make([]sentRequest[LastTradesByCurrencyRequest], len(kinds))
+	for i, kind := range kinds {
+		byKind[i] = sentRequest[LastTradesByCurrencyRequest]{kind + " trades", &LastTradesByCurrencyRequest{Currency: currency.BTC, Kind: kind}, `public/get_last_trades_by_currency {"currency":"BTC","kind":"` + kind + `"}`}
+	}
+	testSentRequests(t, (*Exchange).GetLastTradesByCurrency, WebsocketAPI.GetLastTradesByCurrency, "{}", byKind)
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastTradesByCurrency(t.Context(), testLastTradesByCurrencyRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastTradesByCurrency should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetLastTradesByCurrency(t.Context(), testLastTradesByCurrencyRequest())
@@ -1823,6 +1903,17 @@ func TestGetLastTradesByCurrencyAndTime(t *testing.T) {
 		assert.NotEmpty(t, result.Trades, "GetLastTradesByCurrencyAndTime should return BTC's futures trades of the last hour")
 	}
 
+	testSentRequests(t, (*Exchange).GetLastTradesByCurrencyAndTime, WebsocketAPI.GetLastTradesByCurrencyAndTime, "{}", []sentRequest[LastTradesByCurrencyAndTimeRequest]{
+		{"every parameter", &LastTradesByCurrencyAndTimeRequest{Currency: currency.BTC, Kind: KindOption, StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000001456), Count: 5, Sorting: "desc"}, `public/get_last_trades_by_currency_and_time {"currency":"BTC","kind":"option","count":5,"sorting":"desc","start_timestamp":1700000000123,"end_timestamp":1700000001456}`},
+		{"an end time alone", &LastTradesByCurrencyAndTimeRequest{Currency: currency.BTC, EndTime: time.UnixMilli(1700000001456)}, `public/get_last_trades_by_currency_and_time {"currency":"BTC","end_timestamp":1700000001456}`},
+	})
+	kinds := []string{KindFuture, KindOption, KindSpot, KindFutureCombo, KindOptionCombo, KindCombo, KindAny}
+	byKind := make([]sentRequest[LastTradesByCurrencyAndTimeRequest], len(kinds))
+	for i, kind := range kinds {
+		byKind[i] = sentRequest[LastTradesByCurrencyAndTimeRequest]{kind + " trades", &LastTradesByCurrencyAndTimeRequest{Currency: currency.BTC, Kind: kind, StartTime: time.UnixMilli(1700000000000)}, `public/get_last_trades_by_currency_and_time {"currency":"BTC","kind":"` + kind + `","start_timestamp":1700000000000}`}
+	}
+	testSentRequests(t, (*Exchange).GetLastTradesByCurrencyAndTime, WebsocketAPI.GetLastTradesByCurrencyAndTime, "{}", byKind)
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastTradesByCurrencyAndTime(t.Context(), testLastTradesByCurrencyAndTimeRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastTradesByCurrencyAndTime should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetLastTradesByCurrencyAndTime(t.Context(), testLastTradesByCurrencyAndTimeRequest())
@@ -1894,9 +1985,15 @@ func testLastPerpetualTrades() *LastTradesResponse {
 
 func TestGetLastTradesByInstrument(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]PublicTrade{
+		`"block_rfq_id":22`:          {BlockRFQID: 22},
+		`"block_trade_id":"BLOCK-1"`: {BlockTradeID: "BLOCK-1"},
+		`"block_trade_leg_count":2`:  {BlockTradeLegCount: 2},
+		`"liquidation":"M"`:          {Liquidation: "M"},
+	})
 	_, err := e.GetLastTradesByInstrument(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLastTradesByInstrument must reject a nil request")
-	_, err = e.GetLastTradesByInstrument(t.Context(), &LastTradesByInstrumentRequest{Count: 3})
+	_, err = e.GetLastTradesByInstrument(t.Context(), &LastTradesByInstrumentRequest{Count: 3, Sorting: "asc"})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetLastTradesByInstrument must reject an empty instrument name")
 	_, err = e.GetLastTradesByInstrument(t.Context(), &LastTradesByInstrumentRequest{InstrumentName: marketDataPerpetual, Sorting: "up"})
 	require.ErrorIs(t, err, errInvalidLastTradesSorting, "GetLastTradesByInstrument must reject a sorting Deribit does not document")
@@ -1910,6 +2007,12 @@ func TestGetLastTradesByInstrument(t *testing.T) {
 	} else if !mockTests {
 		assert.Len(t, result.Trades, 3, "GetLastTradesByInstrument should return the trades requested")
 	}
+
+	testSentRequests(t, (*Exchange).GetLastTradesByInstrument, WebsocketAPI.GetLastTradesByInstrument, "{}", []sentRequest[LastTradesByInstrumentRequest]{
+		{"every parameter with a range of sequence numbers", &LastTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartSequence: 1, EndSequence: 9, Count: 5, Sorting: "desc"}, `public/get_last_trades_by_instrument {"instrument_name":"BTC-PERPETUAL","start_seq":1,"end_seq":9,"count":5,"sorting":"desc"}`},
+		{"trades up to a sequence number", &LastTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", EndSequence: 9}, `public/get_last_trades_by_instrument {"instrument_name":"BTC-PERPETUAL","end_seq":9}`},
+		{"every parameter with a range of time", &LastTradesByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000001456), Count: 5, Sorting: "desc"}, `public/get_last_trades_by_instrument {"instrument_name":"BTC-PERPETUAL","count":5,"sorting":"desc","start_timestamp":1700000000123,"end_timestamp":1700000001456}`},
+	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastTradesByInstrument(t.Context(), testLastTradesByInstrumentRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastTradesByInstrument should reject a null result")
@@ -1965,7 +2068,7 @@ func TestGetLastTradesByInstrumentAndTime(t *testing.T) {
 	start, end := lastTradesRange()
 	_, err := e.GetLastTradesByInstrumentAndTime(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLastTradesByInstrumentAndTime must reject a nil request")
-	_, err = e.GetLastTradesByInstrumentAndTime(t.Context(), &LastTradesByInstrumentAndTimeRequest{EndTime: end})
+	_, err = e.GetLastTradesByInstrumentAndTime(t.Context(), &LastTradesByInstrumentAndTimeRequest{EndTime: end, Sorting: "asc"})
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetLastTradesByInstrumentAndTime must reject an empty instrument name")
 	_, err = e.GetLastTradesByInstrumentAndTime(t.Context(), &LastTradesByInstrumentAndTimeRequest{InstrumentName: marketDataPerpetual, EndTime: end, Sorting: "up"})
 	require.ErrorIs(t, err, errInvalidLastTradesSorting, "GetLastTradesByInstrumentAndTime must reject a sorting Deribit does not document")
@@ -1981,6 +2084,12 @@ func TestGetLastTradesByInstrumentAndTime(t *testing.T) {
 	} else if !mockTests {
 		assert.Len(t, result.Trades, 2, "GetLastTradesByInstrumentAndTime should return the trades requested")
 	}
+
+	testSentRequests(t, (*Exchange).GetLastTradesByInstrumentAndTime, WebsocketAPI.GetLastTradesByInstrumentAndTime, "{}", []sentRequest[LastTradesByInstrumentAndTimeRequest]{
+		{"every parameter", &LastTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000001456), Count: 5, Sorting: "desc"}, `public/get_last_trades_by_instrument_and_time {"instrument_name":"BTC-PERPETUAL","count":5,"sorting":"desc","start_timestamp":1700000000123,"end_timestamp":1700000001456}`},
+		{"a start time alone", &LastTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", StartTime: time.UnixMilli(1700000000123)}, `public/get_last_trades_by_instrument_and_time {"instrument_name":"BTC-PERPETUAL","start_timestamp":1700000000123}`},
+		{"an end time alone", &LastTradesByInstrumentAndTimeRequest{InstrumentName: "BTC-PERPETUAL", EndTime: time.UnixMilli(1700000001456)}, `public/get_last_trades_by_instrument_and_time {"instrument_name":"BTC-PERPETUAL","end_timestamp":1700000001456}`},
+	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetLastTradesByInstrumentAndTime(t.Context(), testLastTradesByInstrumentAndTimeRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastTradesByInstrumentAndTime should reject a null result")
@@ -2004,7 +2113,7 @@ func TestValidateLastTradesSorting(t *testing.T) {
 	}
 }
 
-func TestValidateLastTradesTimeRange(t *testing.T) {
+func TestValidateOptionalTimeRange(t *testing.T) {
 	t.Parallel()
 	start, end := time.UnixMilli(mockLastTradesRangeStart), time.UnixMilli(mockLastTradesRangeEnd)
 	for _, tc := range []struct {
@@ -2018,10 +2127,11 @@ func TestValidateLastTradesTimeRange(t *testing.T) {
 		{name: "a range", start: start, end: end},
 		{name: "an instant", start: start, end: start},
 		{name: "a range starting after it ends", start: end, end: start, err: common.ErrStartAfterEnd},
+		{name: "a range starting a millisecond after it ends", start: start.Add(time.Millisecond), end: start, err: common.ErrStartAfterEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIsf(t, validateLastTradesTimeRange(tc.start, tc.end), tc.err, "validateLastTradesTimeRange should check %s", tc.name)
+			assert.ErrorIsf(t, validateOptionalTimeRange(tc.start, tc.end), tc.err, "validateOptionalTimeRange should check %s", tc.name)
 		})
 	}
 }
@@ -2270,6 +2380,18 @@ func TestGetSupportedIndexNames(t *testing.T) {
 	} else {
 		assert.Contains(t, result, "btc_usdc", "GetSupportedIndexNames should return the btc_usdc spot index")
 	}
+
+	getNames := func(ex *Exchange, ctx context.Context, arg *SupportedIndexNamesRequest) ([]string, error) {
+		return ex.GetSupportedIndexNames(ctx, arg.Type)
+	}
+	getWebsocketNames := func(w WebsocketAPI, ctx context.Context, arg *SupportedIndexNamesRequest) ([]string, error) {
+		return w.GetSupportedIndexNames(ctx, arg.Type)
+	}
+	testSentRequests(t, getNames, getWebsocketNames, "[]", []sentRequest[SupportedIndexNamesRequest]{
+		{"no type", &SupportedIndexNamesRequest{}, `public/get_supported_index_names {}`},
+		{"every type", &SupportedIndexNamesRequest{Type: "all"}, `public/get_supported_index_names {"type":"all"}`},
+		{"derivative indexes", &SupportedIndexNamesRequest{Type: "derivative"}, `public/get_supported_index_names {"type":"derivative"}`},
+	})
 
 	_, err = newUnavailableServerExchange(t).GetSupportedIndexNames(t.Context(), IndexTypeSpot)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetSupportedIndexNames should return the request failure")
@@ -2626,6 +2748,14 @@ func testInstrumentTickers() map[string]*TickerResponse {
 
 func TestGetTicker(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]TickerResponse{
+		`"anchor_max_price":30300`:  {AnchorMaxPrice: 30300},
+		`"anchor_min_price":29700`:  {AnchorMinPrice: 29700},
+		`"current_funding":0.0001`:  {CurrentFunding: 0.0001},
+		`"delivery_price":30001.5`:  {DeliveryPrice: 30001.5},
+		`"interest_rate":0.05`:      {InterestRate: 0.05},
+		`"is_anchor_breached":true`: {IsAnchorBreached: true},
+	})
 	_, err := e.GetTicker(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetTicker must reject an empty instrument name")
 

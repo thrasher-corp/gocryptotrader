@@ -2,7 +2,6 @@ package deribit
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -982,6 +981,13 @@ func TestChangeMarginModel(t *testing.T) {
 		assert.Equal(t, testMarginModelChanges(), result, "ChangeMarginModel should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).ChangeMarginModel, WebsocketAPI.ChangeMarginModel, "[]", []sentRequest[ChangeMarginModelRequest]{
+		{"every parameter", &ChangeMarginModelRequest{UserID: 23, MarginModel: "cross_pm", DryRun: true}, `private/change_margin_model {"user_id":23,"margin_model":"cross_pm","dry_run":true}`},
+		{"cross standard margin", &ChangeMarginModelRequest{MarginModel: "cross_sm"}, `private/change_margin_model {"margin_model":"cross_sm"}`},
+		{"segregated portfolio margin", &ChangeMarginModelRequest{MarginModel: "segregated_pm"}, `private/change_margin_model {"margin_model":"segregated_pm"}`},
+		{"segregated standard margin", &ChangeMarginModelRequest{MarginModel: "segregated_sm"}, `private/change_margin_model {"margin_model":"segregated_sm"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).ChangeMarginModel(t.Context(), testChangeMarginModelRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ChangeMarginModel should return the request failure")
 }
@@ -1087,6 +1093,10 @@ func TestCreateAPIKey(t *testing.T) {
 		result, err := e.CreateAPIKey(t.Context(), testCreateAPIKeyRequest())
 		require.NoError(t, err, "CreateAPIKey must not error")
 		assert.Equal(t, testAPIKey(), result, "CreateAPIKey should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).CreateAPIKey, WebsocketAPI.CreateAPIKey, "{}", []sentRequest[CreateAPIKeyRequest]{
+		{"every parameter", &CreateAPIKeyRequest{MaxScope: APIKeyScopes{"account:read", "trade:read_write"}, Name: "key", PublicKey: "public", EnabledFeatures: []string{EnabledFeatureRestrictedBlockTrades, EnabledFeatureBlockTradeApproval}}, `private/create_api_key {"max_scope":"account:read trade:read_write","name":"key","public_key":"public","enabled_features":["restricted_block_trades","block_trade_approval"]}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CreateAPIKey(t.Context(), testCreateAPIKeyRequest())
@@ -1249,6 +1259,12 @@ func TestEditAPIKey(t *testing.T) {
 		assert.Equal(t, testAPIKey(), result, "EditAPIKey should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).EditAPIKey, WebsocketAPI.EditAPIKey, "{}", []sentRequest[EditAPIKeyRequest]{
+		{"every parameter", &EditAPIKeyRequest{ID: 3, MaxScope: APIKeyScopes{"account:read", "trade:read_write"}, Name: "key", Enabled: new(true), EnabledFeatures: []string{EnabledFeatureRestrictedBlockTrades}, IPWhitelist: []string{"192.0.2.1", "192.0.2.2"}}, `private/edit_api_key {"id":3,"max_scope":"account:read trade:read_write","name":"key","enabled":true,"enabled_features":["restricted_block_trades"],"ip_whitelist":["192.0.2.1","192.0.2.2"]}`},
+		{"a disabled key with its lists cleared", &EditAPIKeyRequest{ID: 3, MaxScope: APIKeyScopes{"account:read"}, Enabled: new(false), EnabledFeatures: []string{}, IPWhitelist: []string{}}, `private/edit_api_key {"id":3,"max_scope":"account:read","enabled":false,"enabled_features":[],"ip_whitelist":[]}`},
+		{"a scope alone", &EditAPIKeyRequest{ID: 3, MaxScope: APIKeyScopes{"account:read"}}, `private/edit_api_key {"id":3,"max_scope":"account:read"}`},
+	})
+
 	arg := &EditAPIKeyRequest{ID: mockAPIKeyID, MaxScope: testAPIKeyScopes(), Name: mockEditedAPIKeyName}
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).EditAPIKey(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "EditAPIKey should reject a null result")
@@ -1368,6 +1384,10 @@ func TestGetAccessLog(t *testing.T) {
 		assert.Equal(t, testAccessLog(), result, "GetAccessLog should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetAccessLog, WebsocketAPI.GetAccessLog, "{}", []sentRequest[GetAccessLogRequest]{
+		{"every parameter", &GetAccessLogRequest{Offset: 10, Count: 5}, `private/get_access_log {"offset":10,"count":5}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetAccessLog(t.Context(), &GetAccessLogRequest{})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetAccessLog should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetAccessLog(t.Context(), &GetAccessLogRequest{})
@@ -1412,8 +1432,24 @@ func TestAccessLogResponseUnmarshalJSON(t *testing.T) {
 
 func TestGetAccountSummaries(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AccountSummariesResponse{
+		`"affiliate_promotion_fee":0.1`:                    {AffiliatePromotionFee: 0.1},
+		`"is_direct_access_allowed":true`:                  {IsDirectAccessAllowed: true},
+		`"receive_notifications":true`:                     {ReceiveNotifications: true},
+		`"trading_products_details":[{"product":"spots"}]`: {TradingProductsDetails: []TradingProductDetail{{Product: "spots"}}},
+	})
 	_, err := e.GetAccountSummaries(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAccountSummaries must reject a nil request")
+	for name, currencies := range map[string][]currency.Code{
+		"an empty currency alone":         {currency.EMPTYCODE},
+		"an empty currency after another": {currency.BTC, currency.EMPTYCODE},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetAccountSummaries(t.Context(), &GetAccountSummariesRequest{Currencies: currencies})
+			assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetAccountSummaries should reject a list holding an empty currency")
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1440,6 +1476,14 @@ func TestGetAccountSummaries(t *testing.T) {
 		assert.Equal(t, testAccountSummaries(), result, "GetAccountSummaries should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetAccountSummaries, WebsocketAPI.GetAccountSummaries, "{}", []sentRequest[GetAccountSummariesRequest]{
+		{"every parameter", &GetAccountSummariesRequest{SubaccountID: 23, Extended: true, Currencies: []currency.Code{currency.BTC, currency.ETH, currency.USDC}}, `private/get_account_summaries {"subaccount_id":23,"extended":true,"currencies":["BTC","ETH","USDC"]}`},
+		{"one currency alone", &GetAccountSummariesRequest{Currencies: []currency.Code{currency.USDC}}, `private/get_account_summaries {"currencies":["USDC"]}`},
+		{"a subaccount alone", &GetAccountSummariesRequest{SubaccountID: 23}, `private/get_account_summaries {"subaccount_id":23}`},
+		{"extended details alone", &GetAccountSummariesRequest{Extended: true}, `private/get_account_summaries {"extended":true}`},
+		{"extended details of a currency", &GetAccountSummariesRequest{Extended: true, Currencies: []currency.Code{currency.BTC}}, `private/get_account_summaries {"extended":true,"currencies":["BTC"]}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetAccountSummaries(t.Context(), &GetAccountSummariesRequest{})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetAccountSummaries should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetAccountSummaries(t.Context(), &GetAccountSummariesRequest{})
@@ -1448,6 +1492,38 @@ func TestGetAccountSummaries(t *testing.T) {
 
 func TestGetAccountSummary(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AccountSummaryResponse{
+		`"interuser_transfers_enabled":true`:               {AccountDetails: AccountDetails{InterUserTransfersEnabled: true}},
+		`"is_direct_access_allowed":true`:                  {IsDirectAccessAllowed: true},
+		`"login_enabled":true`:                             {AccountDetails: AccountDetails{LoginEnabled: true}},
+		`"mandatory_tfa":true`:                             {AccountDetails: AccountDetails{MandatoryTwoFactorAuthentication: true}},
+		`"mmp_enabled":true`:                               {AccountDetails: AccountDetails{MarketMakerProtectionEnabled: true}},
+		`"referrer_id":"517.6035"`:                         {AccountDetails: AccountDetails{ReferrerID: "517.6035"}},
+		`"security_keys_enabled":true`:                     {AccountDetails: AccountDetails{SecurityKeysEnabled: true}},
+		`"self_trading_extended_across_members":true`:      {AccountDetails: AccountDetails{SelfTradingExtendedAcrossMembers: true}},
+		`"self_trading_extended_to_subaccounts":true`:      {AccountDetails: AccountDetails{SelfTradingExtendedToSubaccounts: true}},
+		`"user_origin":"coinbase"`:                         {AccountDetails: AccountDetails{UserOrigin: "coinbase"}},
+		`"username":"gct"`:                                 {AccountDetails: AccountDetails{Username: "gct"}},
+		`"additional_reserve":0.25`:                        {AccountSummary: AccountSummary{AdditionalReserve: 0.25}},
+		`"affiliate_promotion_fee":0.1`:                    {AccountSummary: AccountSummary{AffiliatePromotionFee: 0.1}},
+		`"available_subaccount_transfer_funds":2.5`:        {AccountSummary: AccountSummary{AvailableSubaccountTransferFunds: 2.5}},
+		`"close_out_margin":0.75`:                          {AccountSummary: AccountSummary{CloseOutMargin: 0.75}},
+		`"deposit_address":"deposit"`:                      {AccountSummary: AccountSummary{DepositAddress: "deposit"}},
+		`"fee_balance":0.5`:                                {AccountSummary: AccountSummary{FeeBalance: 0.5}},
+		`"fee_group":"Custom"`:                             {AccountSummary: AccountSummary{FeeGroup: "Custom"}},
+		`"has_non_block_chain_equity":true`:                {AccountSummary: AccountSummary{HasNonBlockchainEquity: true}},
+		`"locked_balance":1.25`:                            {AccountSummary: AccountSummary{LockedBalance: 1.25}},
+		`"options_session_rpl":-1.5`:                       {AccountSummary: AccountSummary{OptionsSessionRealisedProfitLoss: -1.5}},
+		`"projected_close_out_margin":1.75`:                {AccountSummary: AccountSummary{ProjectedCloseOutMargin: 1.75}},
+		`"receive_notifications":true`:                     {AccountSummary: AccountSummary{ReceiveNotifications: true}},
+		`"trading_products_details":[{"product":"spots"}]`: {AccountSummary: AccountSummary{TradingProductsDetails: []TradingProductDetail{{Product: "spots"}}}},
+	})
+	testReplyFields(t, map[string]AccountFee{
+		`"settlement":0.00015`: {Settlement: 0.00015},
+	})
+	testReplyFields(t, map[string]AccountLimits{
+		`"limits_per_currency":true`: {LimitsPerCurrency: true},
+	})
 	_, err := e.GetAccountSummary(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAccountSummary must reject a nil request")
 	_, err = e.GetAccountSummary(t.Context(), &GetAccountSummaryRequest{Extended: true})
@@ -1479,6 +1555,12 @@ func TestGetAccountSummary(t *testing.T) {
 		}
 		exp := &AccountSummaryResponse{AccountSummary: testBTCAccountSummary(), AccountDetails: testAccountDetails()}
 		assert.Equal(t, exp, result, "GetAccountSummary should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).GetAccountSummary, WebsocketAPI.GetAccountSummary, "{}", []sentRequest[GetAccountSummaryRequest]{
+		{"every parameter", &GetAccountSummaryRequest{Currency: currency.BTC, SubaccountID: 23, Extended: true}, `private/get_account_summary {"currency":"BTC","subaccount_id":23,"extended":true}`},
+		{"a subaccount alone", &GetAccountSummaryRequest{Currency: currency.BTC, SubaccountID: 23}, `private/get_account_summary {"currency":"BTC","subaccount_id":23}`},
+		{"extended details alone", &GetAccountSummaryRequest{Currency: currency.BTC, Extended: true}, `private/get_account_summary {"currency":"BTC","extended":true}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetAccountSummary(t.Context(), arg)
@@ -1685,6 +1767,9 @@ func TestGetEmailLanguage(t *testing.T) {
 
 func TestGetMembers(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]Member{
+		`"name":"gct"`: {Name: "gct"},
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1719,6 +1804,9 @@ func TestGetMembers(t *testing.T) {
 
 func TestGetNewAnnouncements(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AnnouncementResponse{
+		`"confirmation":true`: {Confirmation: true},
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1750,6 +1838,13 @@ func TestGetNewAnnouncements(t *testing.T) {
 
 func TestGetPosition(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]PositionResponse{
+		`"average_price_usd":1250`:         {AveragePriceUSD: 1250},
+		`"floating_profit_loss_usd":-12.5`: {FloatingProfitLossUSD: -12.5},
+		`"gamma":0.00004`:                  {Gamma: 0.00004},
+		`"theta":-15.5`:                    {Theta: -15.5},
+		`"vega":7.5`:                       {Vega: 7.5},
+	})
 	_, err := e.GetPosition(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetPosition must reject an empty instrument name")
 
@@ -1820,12 +1915,40 @@ func TestGetPositions(t *testing.T) {
 		assert.Equal(t, testPositions(), result, "GetPositions should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetPositions, WebsocketAPI.GetPositions, "[]", []sentRequest[GetPositionsRequest]{
+		{"every parameter", &GetPositionsRequest{Currency: currency.BTC, Kind: KindOption, SubaccountID: 23}, `private/get_positions {"currency":"BTC","kind":"option","subaccount_id":23}`},
+		{"a subaccount alone", &GetPositionsRequest{SubaccountID: 23}, `private/get_positions {"subaccount_id":23}`},
+		{"future combos", &GetPositionsRequest{Currency: currency.BTC, Kind: "future_combo"}, `private/get_positions {"currency":"BTC","kind":"future_combo"}`},
+		{"option combos", &GetPositionsRequest{Currency: currency.BTC, Kind: "option_combo"}, `private/get_positions {"currency":"BTC","kind":"option_combo"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetPositions(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositions should return the request failure")
 }
 
 func TestGetSubaccounts(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]SubaccountResponse{
+		`"disabled_trading_products":["spots","futures"]`:  {DisabledTradingProducts: []string{"spots", "futures"}},
+		`"not_confirmed_email":"new@example.com"`:          {NotConfirmedEmail: "new@example.com"},
+		`"proof_id":"proof"`:                               {ProofID: "proof"},
+		`"proof_id_signature":"signature"`:                 {ProofIDSignature: "signature"},
+		`"receive_notifications":true`:                     {ReceiveNotifications: true},
+		`"referrals_count":2`:                              {ReferralsCount: 2},
+		`"security_keys_enabled":true`:                     {SecurityKeysEnabled: true},
+		`"trading_products_details":[{"product":"spots"}]`: {TradingProductsDetails: []TradingProductDetail{{Product: "spots"}}},
+		`"username":"gct"`:                                 {Username: "gct"},
+	})
+	testReplyFields(t, map[string]SubaccountPortfolio{
+		`"additional_reserve":0.25`: {AdditionalReserve: 0.25},
+		`"spot_reserve":0.5`:        {SpotReserve: 0.5},
+	})
+	testReplyFields(t, map[string]TradingProductDetail{
+		`"enabled":true`:          {Enabled: true},
+		`"overwriteable":true`:    {Overwritable: true},
+		`"product":"perpetual"`:   {Product: "perpetual"},
+		`"requires_consent":true`: {RequiresConsent: true},
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1894,6 +2017,21 @@ func TestGetSubaccountsDetails(t *testing.T) {
 
 func TestGetTransactionLog(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]TransactionLogEntry{
+		`"block_rfq_id":22`:                        {BlockRFQID: 22},
+		`"commission":0.0002`:                      {Commission: 0.0002},
+		`"contracts":3`:                            {Contracts: 3},
+		`"fee_balance":0.5`:                        {FeeBalance: 0.5},
+		`"fee_role":"maker"`:                       {FeeRole: "maker"},
+		`"index_price":30000.5`:                    {IndexPrice: 30000.5},
+		`"profit_as_cashflow":true`:                {ProfitAsCashflow: true},
+		`"related":[{"id":23},{"id":24}]`:          {Related: []TransactionLogEntry{{ID: 23}, {ID: 24}}},
+		`"settlement_price":30001.5`:               {SettlementPrice: 30001.5},
+		`"starbase_match_id":236633583815503872`:   {StarbaseMatchID: 236633583815503872},
+		`"starbase_order_id":18`:                   {StarbaseOrderID: 18},
+		`"starbase_timestamp":1792107442821580489`: {StarbaseTimestamp: types.Time(time.Unix(0, 1792107442821580489))},
+		`"username":"gct"`:                         {Username: "gct"},
+	})
 	start, end := time.UnixMilli(mockTransactionLogStartTime), time.UnixMilli(mockTransactionLogEndTime)
 	_, err := e.GetTransactionLog(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTransactionLog must reject a nil request")
@@ -1952,6 +2090,10 @@ func TestGetTransactionLog(t *testing.T) {
 		assert.Equal(t, testTransactionLog(), result, "GetTransactionLog should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetTransactionLog, WebsocketAPI.GetTransactionLog, "{}", []sentRequest[GetTransactionLogRequest]{
+		{"every parameter", &GetTransactionLogRequest{Currency: currency.BTC, StartTime: time.UnixMilli(1700000000123), EndTime: time.UnixMilli(1700000001456), Query: "trade maker", Count: 5, SubaccountID: 23, Continuation: 66}, `private/get_transaction_log {"currency":"BTC","query":"trade maker","count":5,"subaccount_id":23,"continuation":66,"start_timestamp":1700000000123,"end_timestamp":1700000001456}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetTransactionLog(t.Context(), testTransactionLogRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTransactionLog should reject a null result")
 	_, err = newUnavailableServerExchange(t).GetTransactionLog(t.Context(), testTransactionLogRequest())
@@ -1960,6 +2102,9 @@ func TestGetTransactionLog(t *testing.T) {
 
 func TestGetUserLocks(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]UserLockResponse{
+		`"enabled":true`: {Enabled: true},
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1992,6 +2137,11 @@ func TestGetUserLocks(t *testing.T) {
 
 func TestListAPIKeys(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]APIKeyResponse{
+		`"ip_whitelist":["192.0.2.1","192.0.2.2"]`: {IPWhitelist: []string{"192.0.2.1", "192.0.2.2"}},
+		`"name":"gct"`:              {Name: "gct"},
+		`"public_key":"public key"`: {PublicKey: "public key"},
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -2049,11 +2199,11 @@ func TestAPIKeyScopesUnmarshalJSON(t *testing.T) {
 		{name: "space separated string", input: `"account:read_write block_trade:read trade:read_write"`, exp: APIKeyScopes{"account:read_write", "block_trade:read", "trade:read_write"}},
 		{name: "list", input: `["account:read","trade:read"]`, exp: APIKeyScopes{"account:read", "trade:read"}},
 		{name: "empty string", input: `""`, exp: APIKeyScopes{}},
-		{name: "null", input: `null`},
+		{name: "null, which leaves the scopes as they were", input: `null`, exp: APIKeyScopes{"wallet:read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var scopes APIKeyScopes
+			scopes := APIKeyScopes{"wallet:read"}
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &scopes), "Unmarshal must not error for %s", tc.input)
 			assert.Equalf(t, tc.exp, scopes, "UnmarshalJSON should decode %s", tc.input)
 		})
@@ -2065,10 +2215,24 @@ func TestAPIKeyScopesUnmarshalJSON(t *testing.T) {
 			assert.ErrorIsf(t, json.Unmarshal([]byte(input), &scopes), errInvalidAPIKeyScopes, "UnmarshalJSON should reject %s", input)
 		})
 	}
+	t.Run("a string cut short", func(t *testing.T) {
+		t.Parallel()
+		var scopes APIKeyScopes
+		assert.ErrorIs(t, scopes.UnmarshalJSON([]byte(`"trade:read`)), errInvalidAPIKeyScopes, "UnmarshalJSON should reject a string cut short")
+	})
 }
 
 func TestListCustodyAccounts(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]CustodyAccountResponse{
+		`"auto_deposit":true`:                       {AutoDeposit: true},
+		`"deposit_address":"deposit"`:               {DepositAddress: "deposit"},
+		`"name":"copper"`:                           {Name: "copper"},
+		`"pending_withdrawal_addres":"pending"`:     {PendingWithdrawalAddress: "pending"}, //nolint:misspell // Deribit's schema spells the field so
+		`"withdrawal_address":"withdrawal"`:         {WithdrawalAddress: "withdrawal"},
+		`"withdrawal_address_change":1792107442821`: {WithdrawalAddressChange: types.Time(time.UnixMilli(1792107442821))},
+		`"withdrawals_require_security_key":true`:   {WithdrawalsRequireSecurityKey: true},
+	})
 	_, err := e.ListCustodyAccounts(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "ListCustodyAccounts must reject an empty currency")
 
@@ -2101,6 +2265,19 @@ func TestListCustodyAccounts(t *testing.T) {
 
 func TestPMESimulate(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]PMECurrencyParameters{
+		`"correlation_set":true`:   {CorrelationSet: true},
+		`"haircut":0.05`:           {Haircut: 0.05},
+		`"max_offsetable_pnl":100`: {MaximumOffsetableProfitLoss: 100},
+		`"pnl_offset":0.9`:         {ProfitLossOffset: 0.9},
+	})
+	testReplyFields(t, map[string]PMEInitialMarginDetails{
+		`"spot_margin":1.5`: {SpotMargin: 1.5},
+	})
+	testReplyFields(t, map[string]PMERiskMatrixMarginDetails{
+		`"correlation_contingency":2.5`: {CorrelationContingency: 2.5},
+		`"delta_shock":3.5`:             {DeltaShock: 3.5},
+	})
 	_, err := e.PMESimulate(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "PMESimulate must reject a nil request")
 	_, err = e.PMESimulate(t.Context(), &SimulatePortfolioRequest{})
@@ -2129,6 +2306,11 @@ func TestPMESimulate(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testPMESimulation(), result, "PMESimulate should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).PMESimulate, WebsocketAPI.PMESimulate, "{}", []sentRequest[SimulatePortfolioRequest]{
+		{"positions simulated alone", &SimulatePortfolioRequest{Currency: currency.BTC, AddPositions: new(false), SimulatedPositions: map[string]float64{"BTC-PERPETUAL": -1000}}, `private/pme/simulate {"currency":"BTC","add_positions":false,"simulated_positions":{"BTC-PERPETUAL":-1000}}`},
+		{"positions added to the account's", &SimulatePortfolioRequest{Currency: currency.ETH, AddPositions: new(true), SimulatedPositions: map[string]float64{"ETH-27NOV26-5000-C": 2.5}}, `private/pme/simulate {"currency":"ETH","add_positions":true,"simulated_positions":{"ETH-27NOV26-5000-C":2.5}}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).PMESimulate(t.Context(), &SimulatePortfolioRequest{Currency: currency.BTC})
@@ -2257,19 +2439,22 @@ func TestSetDisabledTradingProducts(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDisabledTradingProducts must reject a nil request")
 	err = e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{TradingProducts: []string{TradingProductSpots}})
 	require.ErrorIs(t, err, errTradingProductsUserIDRequired, "SetDisabledTradingProducts must reject an empty user ID")
-	err = e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: mockAccountSubaccountID, TradingProducts: []string{TradingProductSpots, "spot"}})
-	require.ErrorIs(t, err, errInvalidTradingProduct, "SetDisabledTradingProducts must reject an undocumented trading product")
+	for name, products := range map[string][]string{"first": {"spot", TradingProductSpots}, "last": {TradingProductSpots, "spot"}} {
+		t.Run("an undocumented product listed "+name, func(t *testing.T) {
+			t.Parallel()
+			err := e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: mockAccountSubaccountID, TradingProducts: products})
+			assert.ErrorIs(t, err, errInvalidTradingProduct, "SetDisabledTradingProducts should reject an undocumented trading product")
+		})
+	}
 
-	// A nil list is sent as an empty list, as Deribit requires the list
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if assert.NoError(t, err, "Reading the request body should not error") {
-			assert.JSONEq(t, `{"jsonrpc":"2.0","method":"private/set_disabled_trading_products","params":{"user_id":7,"trading_products":[]}}`, string(body), "SetDisabledTradingProducts should send a nil list as an empty list")
-		}
-		_, err = w.Write([]byte(`{"jsonrpc":"2.0","result":"ok"}`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	require.NoError(t, ex.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: mockAccountSubaccountID}), "SetDisabledTradingProducts must not error for a nil list")
+	testSentRequests(t, withoutResult((*Exchange).SetDisabledTradingProducts), withoutResult(WebsocketAPI.SetDisabledTradingProducts), `"ok"`, []sentRequest[SetDisabledTradingProductsRequest]{
+		{
+			"every trading product",
+			&SetDisabledTradingProductsRequest{UserID: 7, TradingProducts: []string{"perpetual", "futures", "options", "future_combos", "option_combos", "spots"}},
+			`private/set_disabled_trading_products {"user_id":7,"trading_products":["perpetual","futures","options","future_combos","option_combos","spots"]}`,
+		},
+		{"a nil list, sent as an empty one, as Deribit requires the list", &SetDisabledTradingProductsRequest{UserID: 7}, `private/set_disabled_trading_products {"user_id":7,"trading_products":[]}`},
+	})
 
 	arg := &SetDisabledTradingProductsRequest{UserID: mockAccountSubaccountID, TradingProducts: []string{TradingProductFutures, TradingProductOptions}}
 
@@ -2388,6 +2573,12 @@ func TestSetMember(t *testing.T) {
 		assert.Equal(t, testMembers(), result, "SetMember should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).SetMember, WebsocketAPI.SetMember, "{}", []sentRequest[SetMemberRequest]{
+		{"every parameter", &SetMemberRequest{ID: 5, Name: "trader", IsActive: new(true), Accounts: []uint64{7, 8}}, `private/set_member {"member_id":5,"name":"trader","is_active":true,"accounts":[7,8]}`},
+		{"a new member", &SetMemberRequest{Name: "trader", Accounts: []uint64{7}}, `private/set_member {"name":"trader","accounts":[7]}`},
+		{"a member made inactive", &SetMemberRequest{ID: 5, Name: "trader", IsActive: new(false), Accounts: []uint64{7, 8}}, `private/set_member {"member_id":5,"name":"trader","is_active":false,"accounts":[7,8]}`},
+	})
+
 	arg := testSetMemberRequest()
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).SetMember(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "SetMember should reject a null result")
@@ -2420,6 +2611,15 @@ func TestSetSelfTradingConfig(t *testing.T) {
 		require.NoError(t, e.SetSelfTradingConfig(t.Context(), testSetSelfTradingConfigRequestFor(t)), "SetSelfTradingConfig must not error")
 	})
 
+	testSentRequests(t, withoutResult((*Exchange).SetSelfTradingConfig), withoutResult(WebsocketAPI.SetSelfTradingConfig), `"ok"`, []sentRequest[SetSelfTradingConfigRequest]{
+		{
+			"every parameter",
+			&SetSelfTradingConfigRequest{Mode: "reject_taker", ExtendedToSubaccounts: true, BlockRFQSelfMatchPrevention: new(false)},
+			`private/set_self_trading_config {"mode":"reject_taker","extended_to_subaccounts":true,"block_rfq_self_match_prevention":false}`,
+		},
+		{"cancelling the maker's order", &SetSelfTradingConfigRequest{Mode: "cancel_maker"}, `private/set_self_trading_config {"mode":"cancel_maker","extended_to_subaccounts":false}`},
+	})
+
 	arg := testSetSelfTradingConfigRequest()
 	err = newUnavailableServerExchange(t).SetSelfTradingConfig(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SetSelfTradingConfig should return the request failure")
@@ -2427,6 +2627,9 @@ func TestSetSelfTradingConfig(t *testing.T) {
 
 func TestSimulatePortfolio(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]SimulatePortfolioResponse{
+		`"available_subaccount_transfer_funds":2.5`: {AvailableSubaccountTransferFunds: 2.5},
+	})
 	_, err := e.SimulatePortfolio(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SimulatePortfolio must reject a nil request")
 	_, err = e.SimulatePortfolio(t.Context(), &SimulatePortfolioRequest{SimulatedPositions: map[string]float64{mockPositionInstrument: 1}})
@@ -2532,6 +2735,11 @@ func TestToggleSubaccountLogin(t *testing.T) {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.ToggleSubaccountLogin(t.Context(), testToggleSubaccountLoginRequest(t)), "ToggleSubaccountLogin must not error")
+	})
+
+	testSentRequests(t, withoutResult((*Exchange).ToggleSubaccountLogin), withoutResult(WebsocketAPI.ToggleSubaccountLogin), `"ok"`, []sentRequest[ToggleSubaccountLoginRequest]{
+		{"enabling the login", &ToggleSubaccountLoginRequest{SubaccountID: 7, State: "enable"}, `private/toggle_subaccount_login {"sid":7,"state":"enable"}`},
+		{"disabling the login", &ToggleSubaccountLoginRequest{SubaccountID: 7, State: "disable"}, `private/toggle_subaccount_login {"sid":7,"state":"disable"}`},
 	})
 
 	arg := &ToggleSubaccountLoginRequest{SubaccountID: mockAccountSubaccountID, State: SubaccountLoginEnable}

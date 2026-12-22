@@ -183,8 +183,20 @@ type CurrencyCoinbaseNetwork struct {
 type DeliveryPricesRequest struct {
 	IndexName string `json:"index_name"`
 	Offset    uint64 `json:"offset,omitempty"`
-	// Count is the number of prices returned, 10 when left out
+	// Count is the number of prices returned, 10 when left out; Deribit documents a maximum of 1,000 but returns at most
+	// 100 at once
 	Count uint64 `json:"count,omitempty"`
+	// StartTime and EndTime limit the prices to the deliveries from the UTC date of one to that of the other, both
+	// included; either can be set alone
+	StartTime time.Time `json:"-"`
+	EndTime   time.Time `json:"-"`
+}
+
+// DeliveryPricesParams contains an index's delivery prices request params, with its times in Unix milliseconds
+type DeliveryPricesParams struct {
+	*DeliveryPricesRequest
+	StartTimestamp uint64 `json:"start_timestamp,omitempty"`
+	EndTimestamp   uint64 `json:"end_timestamp,omitempty"`
 }
 
 // DeliveryPricesResponse contains a page of an index's delivery prices and the number of prices available

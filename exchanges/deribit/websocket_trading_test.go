@@ -92,15 +92,23 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 		assert.NoError(t, err, "WebsocketAPI.CancelAll should not error")
 	})
 
-	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
-			t.Skip("the recorded replies are checked in mock mode")
-		}
-		ex, _ := newWebsocketTestExchange(t)
-		result, err := ex.WebsocketAPI().CancelAll(t.Context(), &CancelAllRequest{})
-		require.NoError(t, err, "WebsocketAPI.CancelAll must not error")
-		assert.Equal(t, &CancelAllResponse{CancelledCount: 4}, result, "WebsocketAPI.CancelAll should decode the count")
-	})
+	for name, tc := range map[string]struct {
+		req *CancelAllRequest
+		exp *CancelAllResponse
+	}{
+		"mocked":           {req: &CancelAllRequest{}, exp: &CancelAllResponse{CancelledCount: 4}},
+		"mocked, detailed": {req: &CancelAllRequest{Detailed: true}, exp: testDetailedCancelAllResponse()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !mockTests {
+				t.Skip("the recorded replies are checked in mock mode")
+			}
+			ex, _ := newWebsocketTestExchange(t)
+			result, err := ex.WebsocketAPI().CancelAll(t.Context(), tc.req)
+			require.NoError(t, err, "WebsocketAPI.CancelAll must not error")
+			assert.Equal(t, tc.exp, result, "WebsocketAPI.CancelAll should decode the count or the execution reports")
+		})
+	}
 
 	_, err := newTestExchange(t).WebsocketAPI().CancelAll(t.Context(), &CancelAllRequest{})
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.CancelAll should error without an authenticated connection")
@@ -1157,6 +1165,11 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 
 func TestWebsocketAPIMassQuote(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]MassQuoteResponse{
+		`"errors_count":1`: {ErrorsCount: 1},
+		`"pending_requests":[{"instrument_name":"BTC-PERPETUAL","side":"bid"}]`: {PendingRequests: []MassQuotePendingRequest{{InstrumentName: "BTC-PERPETUAL", Side: "bid"}}},
+		`"pending_requests_count":2`: {PendingRequestsCount: 2},
+	})
 	_, err := newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.MassQuote must reject a nil request")
 	_, err = newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), &MassQuoteRequest{MarketMakerProtectionGroup: "default"})
@@ -1174,13 +1187,16 @@ func TestWebsocketAPIMassQuote(t *testing.T) {
 			QuoteID:                    "2",
 			MarketMakerProtectionGroup: "default",
 			ValidUntil:                 time.UnixMilli(1700000000000),
-			Quotes:                     []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Bid: &MassQuoteSide{Amount: new(0.0)}, Ask: &MassQuoteSide{Price: new(43800.0), PostOnly: true}}},
+			Quotes: []MassQuoteEntry{
+				{InstrumentName: "BTC-PERPETUAL", Bid: &MassQuoteSide{Amount: new(0.0)}, Ask: &MassQuoteSide{Price: new(43800.0), PostOnly: true}},
+				{InstrumentName: "ETH-PERPETUAL", QuoteSetID: "futures", Bid: &MassQuoteSide{Price: new(3900.0), Amount: new(10.0), PostOnly: true, RejectPostOnly: true}},
+			},
 		})
 		require.NoError(t, err, "WebsocketAPI.MassQuote must not error")
 		sent := venue.received("private/mass_quote")
 		require.Len(t, sent, 1, "WebsocketAPI.MassQuote must send one private/mass_quote over the websocket")
-		exp := `{"wait_for_response":false,"quote_id":"2","mmp_group":"default","valid_until":1700000000000,"quotes":[{"instrument_name":"BTC-PERPETUAL","bid":{"amount":0},"ask":{"price":43800,"post_only":true}}]}`
-		assert.JSONEq(t, exp, string(sent[0].Params), "WebsocketAPI.MassQuote should send a false wait_for_response and a zero amount, which cancels the side, and leave out an unset price")
+		exp := `{"wait_for_response":false,"quote_id":"2","mmp_group":"default","valid_until":1700000000000,"quotes":[{"instrument_name":"BTC-PERPETUAL","bid":{"amount":0},"ask":{"price":43800,"post_only":true}},{"instrument_name":"ETH-PERPETUAL","quote_set_id":"futures","bid":{"price":3900,"amount":10,"post_only":true,"reject_post_only":true}}]}`
+		assert.JSONEq(t, exp, string(sent[0].Params), "WebsocketAPI.MassQuote should send every setting of a side, a false wait_for_response and a zero amount, which cancels the side, and leave out an unset price")
 	})
 
 	t.Run("live API", func(t *testing.T) {

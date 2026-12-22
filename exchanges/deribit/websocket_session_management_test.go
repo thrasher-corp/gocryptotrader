@@ -91,6 +91,20 @@ func TestWebsocketAPIEnableCancelOnDisconnect(t *testing.T) {
 		assert.JSONEq(t, `{"scope":"connection"}`, string(requests[0].Params), "WebsocketAPI.EnableCancelOnDisconnect should send the scope")
 	})
 
+	for _, scope := range []string{CancelOnDisconnectScopeConnection, CancelOnDisconnectScopeAccount} {
+		t.Run(scope+" scope", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("only the mock websocket lists the requests it receives")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.answerNext("private/enable_cancel_on_disconnect", `{"result":"ok"}`)
+			before := venue.requestCount()
+			require.NoError(t, ex.WebsocketAPI().EnableCancelOnDisconnect(t.Context(), scope), "WebsocketAPI.EnableCancelOnDisconnect must not error")
+			assert.Equal(t, []string{`private/enable_cancel_on_disconnect {"scope":"` + scope + `"}`}, venue.sentSince(before), "WebsocketAPI.EnableCancelOnDisconnect should send the scope")
+		})
+	}
+
 	unauthenticated := newTestExchange(t)
 	err = unauthenticated.WebsocketAPI().EnableCancelOnDisconnect(t.Context(), "")
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.EnableCancelOnDisconnect should error without an authenticated connection")
@@ -122,6 +136,20 @@ func TestWebsocketAPIDisableCancelOnDisconnect(t *testing.T) {
 		require.Len(t, requests, 1, "WebsocketAPI.DisableCancelOnDisconnect must send one request")
 		assert.JSONEq(t, `{}`, string(requests[0].Params), "WebsocketAPI.DisableCancelOnDisconnect should leave out an empty scope, so Deribit applies the connection scope")
 	})
+
+	for _, scope := range []string{CancelOnDisconnectScopeConnection, CancelOnDisconnectScopeAccount} {
+		t.Run(scope+" scope", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("only the mock websocket lists the requests it receives")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.answerNext("private/disable_cancel_on_disconnect", `{"result":"ok"}`)
+			before := venue.requestCount()
+			require.NoError(t, ex.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), scope), "WebsocketAPI.DisableCancelOnDisconnect must not error")
+			assert.Equal(t, []string{`private/disable_cancel_on_disconnect {"scope":"` + scope + `"}`}, venue.sentSince(before), "WebsocketAPI.DisableCancelOnDisconnect should send the scope")
+		})
+	}
 
 	unauthenticated := newTestExchange(t)
 	err = unauthenticated.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), "")

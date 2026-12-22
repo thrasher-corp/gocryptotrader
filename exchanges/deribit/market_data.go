@@ -111,7 +111,8 @@ func (e *Exchange) getCurrencies(ctx context.Context, overWebsocket bool) ([]Cur
 	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_currencies", nil, &resp)
 }
 
-// GetDeliveryPrices returns an index's delivery prices, newest first, and the number of prices available
+// GetDeliveryPrices returns an index's delivery prices, newest first, optionally within a range of dates, and the number
+// of prices available
 func (e *Exchange) GetDeliveryPrices(ctx context.Context, arg *DeliveryPricesRequest) (*DeliveryPricesResponse, error) {
 	return e.getDeliveryPrices(ctx, arg, false)
 }
@@ -123,8 +124,16 @@ func (e *Exchange) getDeliveryPrices(ctx context.Context, arg *DeliveryPricesReq
 	if arg.IndexName == "" {
 		return nil, errIndexNameRequired
 	}
+	if err := validateOptionalTimeRange(arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
+	}
+	params := &DeliveryPricesParams{
+		DeliveryPricesRequest: arg,
+		StartTimestamp:        unixMilli(arg.StartTime),
+		EndTimestamp:          unixMilli(arg.EndTime),
+	}
 	var resp *DeliveryPricesResponse
-	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_delivery_prices", arg, &resp)
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_delivery_prices", params, &resp)
 }
 
 // GetExpirations returns the expiration labels of listed futures and options, such as 27NOV26 or PERPETUAL, not
@@ -375,7 +384,7 @@ func (e *Exchange) getLastTradesByCurrency(ctx context.Context, arg *LastTradesB
 	if err := validateLastTradesSorting(arg.Sorting); err != nil {
 		return nil, err
 	}
-	if err := validateLastTradesTimeRange(arg.StartTime, arg.EndTime); err != nil {
+	if err := validateOptionalTimeRange(arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
 	params := &LastTradesByCurrencyParams{
@@ -434,7 +443,7 @@ func (e *Exchange) getLastTradesByInstrument(ctx context.Context, arg *LastTrade
 	if err := validateLastTradesSorting(arg.Sorting); err != nil {
 		return nil, err
 	}
-	if err := validateLastTradesTimeRange(arg.StartTime, arg.EndTime); err != nil {
+	if err := validateOptionalTimeRange(arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
 	params := &LastTradesByInstrumentParams{
@@ -701,8 +710,8 @@ func validateLastSettlementsType(settlementType string) error {
 	}
 }
 
-// validateLastTradesTimeRange checks an optional trade time range does not start after it ends
-func validateLastTradesTimeRange(start, end time.Time) error {
+// validateOptionalTimeRange checks a time range, either end of which can be left out, does not start after it ends
+func validateOptionalTimeRange(start, end time.Time) error {
 	if !start.IsZero() && !end.IsZero() && start.After(end) {
 		return common.ErrStartAfterEnd
 	}
@@ -715,5 +724,5 @@ func validateLastTradesRequiredTimeRange(start, end time.Time) error {
 	if start.IsZero() && end.IsZero() {
 		return errLastTradesTimeRangeRequired
 	}
-	return validateLastTradesTimeRange(start, end)
+	return validateOptionalTimeRange(start, end)
 }

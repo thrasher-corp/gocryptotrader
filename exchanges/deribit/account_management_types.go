@@ -270,24 +270,23 @@ type AccessLogEntry struct {
 	Data any `json:"data"`
 }
 
-// GetAccountSummariesRequest requests the summaries of the account or a subaccount in every currency it holds
+// GetAccountSummariesRequest requests the summaries of the account or a subaccount in each currency it holds
 type GetAccountSummariesRequest struct {
 	SubaccountID uint64 `json:"subaccount_id,omitempty"`
 	// Extended includes the account's details and fees
 	Extended bool `json:"extended,omitempty"`
+	// Currencies limits the summaries to these currencies; every currency the account holds is summarised when it is empty
+	Currencies []currency.Code `json:"currencies,omitempty"`
 }
 
 // AccountSummariesResponse contains the account's summary in each currency it holds and, when extended, its details
 type AccountSummariesResponse struct {
 	AccountDetails
-	Summaries []AccountSummary `json:"summaries"`
-	// AffiliatePromotionFee, TradingProductsDetails and ReceiveNotifications are documented for the account and for
-	// each summary
-	AffiliatePromotionFee float64 `json:"affiliate_promotion_fee"`
-	// TradingProductsDetails holds which trading products are enabled or can be overwritten, as the JSON value Deribit
-	// sends, whose form is undocumented
-	TradingProductsDetails any  `json:"trading_products_details"`
-	ReceiveNotifications   bool `json:"receive_notifications"`
+	Summaries              []AccountSummary       `json:"summaries"`
+	IsDirectAccessAllowed  bool                   `json:"is_direct_access_allowed"`
+	AffiliatePromotionFee  float64                `json:"affiliate_promotion_fee"`
+	TradingProductsDetails []TradingProductDetail `json:"trading_products_details"`
+	ReceiveNotifications   bool                   `json:"receive_notifications"`
 }
 
 // AccountDetails contains an account's identity and settings, which extended summaries include
@@ -303,14 +302,24 @@ type AccountDetails struct {
 	SecurityKeysEnabled          bool `json:"security_keys_enabled"`
 	MarketMakerProtectionEnabled bool `json:"mmp_enabled"`
 	InterUserTransfersEnabled    bool `json:"interuser_transfers_enabled"`
-	// ReferrerID identifies the affiliate link the account registered with, as the suffix of its path after /reg-
+	// ReferrerID identifies the affiliate link the account registered with, as the suffix of its URL after ?reg=, and is
+	// empty when it was not referred
 	ReferrerID        string     `json:"referrer_id"`
 	CreationTimestamp types.Time `json:"creation_timestamp"`
 	// SelfTradingRejectMode is reject_taker or cancel_maker
 	SelfTradingRejectMode string `json:"self_trading_reject_mode"`
-	// SelfTradingExtendedToSubaccounts is documented as a string, so either form is accepted
+	// SelfTradingExtendedToSubaccounts is set when self-trades between the main account and its subaccounts are prevented
+	// too. Deribit has documented it as a string as well as a boolean, so either form is accepted
 	SelfTradingExtendedToSubaccounts types.Boolean `json:"self_trading_extended_to_subaccounts"`
-	BlockRFQSelfMatchPrevention      bool          `json:"block_rfq_self_match_prevention"`
+	// SelfTradingExtendedAcrossMembers is set when self-trades between the main account's different Starbase members are
+	// prevented too, which Deribit enables on request
+	SelfTradingExtendedAcrossMembers bool `json:"self_trading_extended_across_members"`
+	BlockRFQSelfMatchPrevention      bool `json:"block_rfq_self_match_prevention"`
+	// MandatoryTwoFactorAuthentication is set when the main account must assign security keys, as to generate a deposit
+	// address
+	MandatoryTwoFactorAuthentication bool `json:"mandatory_tfa"`
+	// UserOrigin is deribit, or coinbase for an account provisioned through Coinbase
+	UserOrigin string `json:"user_origin"`
 }
 
 // GetAccountSummaryRequest requests the summary of the account or a subaccount in one currency
@@ -344,6 +353,9 @@ type AccountSummary struct {
 	// AvailableWithdrawalFunds is never negative, and usually less than AvailableFunds, as withdrawals also leave out
 	// session profit and locked and reserved balances
 	AvailableWithdrawalFunds float64 `json:"available_withdrawal_funds"`
+	// AvailableSubaccountTransferFunds can be transferred to the main account's other subaccounts, and is only sent when
+	// it differs from AvailableWithdrawalFunds
+	AvailableSubaccountTransferFunds float64 `json:"available_subaccount_transfer_funds"`
 	// SpotReserve is reserved by open spot orders, and AdditionalReserve, on the cross_sm margin model only, for the
 	// premium of open buy option and option combo orders
 	SpotReserve       float64 `json:"spot_reserve"`
@@ -405,19 +417,20 @@ type AccountSummary struct {
 	// HasNonBlockchainEquity is set when the account holds equity left out of proof of reserves
 	HasNonBlockchainEquity bool `json:"has_non_block_chain_equity"`
 	// Fees holds the account's discounted fees, sent with extended summaries; it is keyed by index name, such as
-	// btc_usd, and then by instrument type: future, perpetual or option
-	Fees                  map[string]map[string]AccountFee `json:"fees"`
-	AffiliatePromotionFee float64                          `json:"affiliate_promotion_fee"`
-	// TradingProductsDetails holds which trading products are enabled or can be overwritten, as the JSON value Deribit
-	// sends, whose form is undocumented
-	TradingProductsDetails any  `json:"trading_products_details"`
-	ReceiveNotifications   bool `json:"receive_notifications"`
+	// btc_usd, and then by instrument type: future, perpetual, option or spot
+	Fees                   map[string]map[string]AccountFee `json:"fees"`
+	AffiliatePromotionFee  float64                          `json:"affiliate_promotion_fee"`
+	TradingProductsDetails []TradingProductDetail           `json:"trading_products_details"`
+	ReceiveNotifications   bool                             `json:"receive_notifications"`
 }
 
 // AccountFee contains the account's fee rates for an instrument type
 type AccountFee struct {
-	Default    AccountFeeRates `json:"default"`
-	BlockTrade float64         `json:"block_trade"`
+	Default AccountFeeRates `json:"default"`
+	// BlockTrade is a fraction of the standard block trade fee, and Settlement the fee rate at settlement and delivery;
+	// each is only sent for an account that has one
+	BlockTrade float64 `json:"block_trade"`
+	Settlement float64 `json:"settlement"`
 }
 
 // AccountFeeRates contains maker and taker fee rates

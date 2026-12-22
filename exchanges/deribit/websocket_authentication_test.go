@@ -94,19 +94,28 @@ func TestAuthenticateConnection(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		const credentials = `{"grant_type":"client_credentials","client_id":"` + testClientID + `","client_secret":"` + testClientSecret + `"}`
 		for _, tc := range []struct {
 			name   string
 			arg    *AuthenticateRequest
 			answer string
-			sent   bool
+			sent   string
+			exp    *AccessTokenResponse
 			err    error
 			code   int64
 		}{
-			{name: "a token", arg: testAuthenticateRequest(t), sent: true},
+			{name: "a token", arg: testAuthenticateRequest(t), sent: credentials, exp: testAccessToken("connection mainaccount")},
+			{
+				name:   "a token for a client signature",
+				arg:    &AuthenticateRequest{GrantType: GrantTypeClientSignature, ClientID: testClientID, Timestamp: time.UnixMilli(1700000000123), Signature: "signature", Nonce: "nonce", Data: "data", State: "state", Scope: "session:name"},
+				answer: `{"result":{"access_token":"token","scope":"session:name","state":"state"}}`,
+				sent:   `{"grant_type":"client_signature","client_id":"` + testClientID + `","signature":"signature","nonce":"nonce","data":"data","state":"state","scope":"session:name","timestamp":1700000000123}`,
+				exp:    &AccessTokenResponse{AccessToken: "token", Scope: "session:name", State: "state"},
+			},
 			{name: "a nil request", err: common.ErrNilPointer},
 			{name: "an undocumented grant type", arg: &AuthenticateRequest{GrantType: "password"}, err: errInvalidGrantType},
-			{name: "a result without an access token", arg: testAuthenticateRequest(t), answer: `{"result":{"token_type":"bearer"}}`, sent: true, err: errNoAccessToken},
-			{name: "a refusal", arg: testAuthenticateRequest(t), answer: `{"error":{"code":13004,"message":"invalid_credentials"}}`, sent: true, code: 13004},
+			{name: "a result without an access token", arg: testAuthenticateRequest(t), answer: `{"result":{"token_type":"bearer"}}`, sent: credentials, err: errNoAccessToken},
+			{name: "a refusal", arg: testAuthenticateRequest(t), answer: `{"error":{"code":13004,"message":"invalid_credentials"}}`, sent: credentials, code: 13004},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -124,14 +133,16 @@ func TestAuthenticateConnection(t *testing.T) {
 					assert.ErrorIsf(t, err, tc.err, "authenticateConnection should refuse %s", tc.name)
 				default:
 					require.NoErrorf(t, err, "authenticateConnection must not error for %s", tc.name)
-					assert.Equalf(t, testAccessToken("connection mainaccount"), result, "authenticateConnection should return the token for %s", tc.name)
+					assert.Equalf(t, tc.exp, result, "authenticateConnection should return the token for %s", tc.name)
 				}
 				assert.Equalf(t, tc.err == nil && tc.code == 0, ex.Websocket.CanUseAuthenticatedEndpoints(), "authenticateConnection should mark the connection authenticated only once it returns a token, for %s", tc.name)
-				expSent := 0
-				if tc.sent {
-					expSent = 1
+				requests := venue.receivedOn(requestVenueConnection, "public/auth")
+				if tc.sent == "" {
+					assert.Emptyf(t, requests, "authenticateConnection should not send %s", tc.name)
+					return
 				}
-				assert.Lenf(t, venue.receivedOn(requestVenueConnection, "public/auth"), expSent, "authenticateConnection should send the request over the connection given only once it is valid, for %s", tc.name)
+				require.Lenf(t, requests, 1, "authenticateConnection must send one request over the connection given, for %s", tc.name)
+				assert.JSONEqf(t, tc.sent, string(requests[0].Params), "authenticateConnection should send every parameter given, for %s", tc.name)
 			})
 		}
 	})
@@ -161,12 +172,28 @@ func TestWebsocketAPIExchangeToken(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID})
 		require.NoError(t, err, "WebsocketAPI.ExchangeToken must not error")
 		exp := testAccessToken("session:named_session mainaccount")
 		exp.EnabledFeatures = nil
 		assert.Equal(t, exp, result, "WebsocketAPI.ExchangeToken should decode the token")
+		assert.Len(t, venue.received("public/exchange_token"), 1, "WebsocketAPI.ExchangeToken should send its request over the websocket")
+	})
+
+	t.Run("mocked, with a scope", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("public/exchange_token", `{"result":{"access_token":"token","scope":"session:name account:read"}}`)
+		result, err := ex.WebsocketAPI().ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID, Scope: "session:name account:read"})
+		require.NoError(t, err, "WebsocketAPI.ExchangeToken must not error with a scope")
+		assert.Equal(t, &AccessTokenResponse{AccessToken: "token", Scope: "session:name account:read"}, result, "WebsocketAPI.ExchangeToken should return the scoped token")
+		sent := venue.received("public/exchange_token")
+		require.Len(t, sent, 1, "WebsocketAPI.ExchangeToken must send one request")
+		assert.JSONEq(t, `{"refresh_token":"`+mockRefreshToken+`","subject_id":`+strconv.Itoa(mockSubjectID)+`,"scope":"session:name account:read"}`, string(sent[0].Params), "WebsocketAPI.ExchangeToken should send the scope the token is limited to")
 	})
 }
 
@@ -198,12 +225,13 @@ func TestWebsocketAPIForkToken(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
-		ex, _ := newWebsocketTestExchange(t)
+		ex, venue := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
 		require.NoError(t, err, "WebsocketAPI.ForkToken must not error")
 		exp := testAccessToken("session:named_session mainaccount")
 		exp.EnabledFeatures = nil
 		assert.Equal(t, exp, result, "WebsocketAPI.ForkToken should decode the token")
+		assert.Len(t, venue.received("public/fork_token"), 1, "WebsocketAPI.ForkToken should send its request over the websocket")
 	})
 }
 
@@ -228,39 +256,62 @@ func TestWebsocketAPILogout(t *testing.T) {
 		require.NoError(t, ex.WebsocketAPI().Logout(t.Context(), false), "WebsocketAPI.Logout must not error")
 	})
 
-	t.Run("mocked", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests {
-			t.Skip("the recorded replies are checked in mock mode")
-		}
-		ex, venue := newWebsocketTestExchange(t)
-		require.NoError(t, ex.WebsocketAPI().Logout(t.Context(), false), "WebsocketAPI.Logout must not error")
-		assert.Eventually(t, func() bool {
-			return len(venue.received("private/logout")) == 1
-		}, 5*time.Second, 10*time.Millisecond, "WebsocketAPI.Logout should send one logout request")
-		requests := venue.received("private/logout")
-		if assert.Len(t, requests, 1, "WebsocketAPI.Logout should send one logout request") {
-			assert.JSONEq(t, `{"invalidate_token":false}`, string(requests[0].Params), "WebsocketAPI.Logout should send a false invalidate_token, which Deribit would otherwise default to true")
-			assert.Equal(t, requestVenueConnection, requests[0].connection, "WebsocketAPI.Logout should close the request connection")
-		}
-		// The manager connects the websocket again once Deribit closes the request connection, which the test waits for,
-		// so no request of the new connections is under way when it ends
-		require.Eventually(t, func() bool {
-			return ex.Websocket.IsConnected() && venue.connectionCount() == 4 && len(venue.received("public/set_heartbeat")) == 4
-		}, 10*time.Second, 10*time.Millisecond, "the manager must connect the websocket again after a logout")
-		for _, connection := range []int{3, 4} {
-			t.Run("connection "+strconv.Itoa(connection), func(t *testing.T) {
-				t.Parallel()
-				assert.Lenf(t, venue.receivedOn(connection, "public/auth"), 1, "the manager should log new connection %d in after a logout", connection)
-			})
-		}
+	for _, tc := range []struct {
+		name            string
+		invalidateToken bool
+		sent            string
+	}{
+		{"mocked", false, `{"invalidate_token":false}`},
+		{"mocked, invalidating the session's tokens", true, `{"invalidate_token":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the recorded replies are checked in mock mode")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			require.NoError(t, ex.WebsocketAPI().Logout(t.Context(), tc.invalidateToken), "WebsocketAPI.Logout must not error")
+			assert.Eventually(t, func() bool {
+				return len(venue.received("private/logout")) == 1
+			}, 5*time.Second, 10*time.Millisecond, "WebsocketAPI.Logout should send one logout request")
+			requests := venue.received("private/logout")
+			if assert.Len(t, requests, 1, "WebsocketAPI.Logout should send one logout request") {
+				assert.Equal(t, "2.0", requests[0].JSONRPC, "WebsocketAPI.Logout should send the JSON-RPC version")
+				assert.NotZero(t, requests[0].ID, "WebsocketAPI.Logout should send a request ID")
+				assert.JSONEq(t, tc.sent, string(requests[0].Params), "WebsocketAPI.Logout should always send invalidate_token, which Deribit would otherwise default to true")
+				assert.Equal(t, requestVenueConnection, requests[0].connection, "WebsocketAPI.Logout should close the request connection")
+			}
+			// The manager connects the websocket again once Deribit closes the request connection, which the test waits for,
+			// so no request of the new connections is under way when it ends
+			require.Eventually(t, func() bool {
+				return ex.Websocket.IsConnected() && venue.connectionCount() == 4 && len(venue.received("public/set_heartbeat")) == 4
+			}, 10*time.Second, 10*time.Millisecond, "the manager must connect the websocket again after a logout")
+			for _, connection := range []int{3, 4} {
+				t.Run("connection "+strconv.Itoa(connection), func(t *testing.T) {
+					t.Parallel()
+					assert.Lenf(t, venue.receivedOn(connection, "public/auth"), 1, "the manager should log new connection %d in after a logout", connection)
+				})
+			}
 
-		// An aborted rate limit barrier fails the logout's rate limit, which the limiters every Exchange shares cannot be
-		// made to do for one test
-		contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
-		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
-		request.AbortRateLimitBarrier(contexts[0])
-		assert.ErrorIs(t, ex.WebsocketAPI().Logout(contexts[1], false), request.ErrRateLimitBarrierRejected, "WebsocketAPI.Logout should return a rate limit failure")
-		assert.Len(t, venue.received("private/logout"), 1, "WebsocketAPI.Logout should send nothing once its rate limit fails")
-	})
+			t.Run("rate limit failure", func(t *testing.T) {
+				t.Parallel()
+				// An aborted rate limit barrier fails the logout's rate limit, which the limiters every Exchange shares cannot
+				// be made to do for one test
+				contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+				require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+				request.AbortRateLimitBarrier(contexts[0])
+				assert.ErrorIs(t, ex.WebsocketAPI().Logout(contexts[1], false), request.ErrRateLimitBarrierRejected, "WebsocketAPI.Logout should return a rate limit failure")
+				assert.Len(t, venue.received("private/logout"), 1, "WebsocketAPI.Logout should send nothing once its rate limit fails")
+			})
+			t.Run("exchange without a rate limiter", func(t *testing.T) {
+				t.Parallel()
+				// The connection refuses an aborted barrier too, so an exchange without a requester shows the logout's own rate
+				// limit is checked
+				unlimited := new(Exchange)
+				unlimited.Websocket = ex.Websocket
+				assert.ErrorIs(t, unlimited.WebsocketAPI().Logout(t.Context(), false), request.ErrRequestSystemIsNil, "WebsocketAPI.Logout should return its own rate limit's failure")
+				assert.Len(t, venue.received("private/logout"), 1, "WebsocketAPI.Logout should send nothing without a rate limiter")
+			})
+		})
+	}
 }

@@ -1,6 +1,7 @@
 package deribit
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -436,16 +437,24 @@ func testRecordedBlockRFQTrades() *BlockRFQTradesResponse {
 
 func TestAcceptBlockRFQ(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]AcceptBlockRFQResponse{
+		`"trade_trigger":{"state":"untriggered","price":30000,"direction":"buy"}`: {TradeTrigger: &BlockRFQTradeTrigger{State: "untriggered", Price: 30000, Direction: "buy"}},
+	})
 	_, err := e.AcceptBlockRFQ(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "AcceptBlockRFQ must reject a nil request")
 	arg := mockAcceptBlockRFQRequest()
 	arg.BlockRFQID = 0
 	_, err = e.AcceptBlockRFQ(t.Context(), arg)
 	require.ErrorIs(t, err, errBlockRFQIDRequired, "AcceptBlockRFQ must reject an empty Block RFQ ID")
-	arg = mockAcceptBlockRFQRequest()
-	arg.Legs[0].Ratio = 0
-	_, err = e.AcceptBlockRFQ(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidBlockRFQLegRatio, "AcceptBlockRFQ must reject a leg without a ratio")
+	for i := range mockAcceptBlockRFQRequest().Legs {
+		t.Run("leg "+strconv.Itoa(i)+" without a ratio", func(t *testing.T) {
+			t.Parallel()
+			noRatio := mockAcceptBlockRFQRequest()
+			noRatio.Legs[i].Ratio = 0
+			_, err := e.AcceptBlockRFQ(t.Context(), noRatio)
+			assert.ErrorIsf(t, err, errInvalidBlockRFQLegRatio, "AcceptBlockRFQ should reject leg %d without a ratio", i)
+		})
+	}
 	arg = mockAcceptBlockRFQRequest()
 	arg.Amount = 0
 	_, err = e.AcceptBlockRFQ(t.Context(), arg)
@@ -483,6 +492,22 @@ func TestAcceptBlockRFQ(t *testing.T) {
 		assert.Equal(t, testDocumentedAcceptedBlockRFQ(), result, "AcceptBlockRFQ should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).AcceptBlockRFQ, WebsocketAPI.AcceptBlockRFQ, "{}", []sentRequest[AcceptBlockRFQRequest]{
+		{
+			"every parameter",
+			&AcceptBlockRFQRequest{
+				BlockRFQID: 7, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: DirectionBuy, Ratio: 1}, {InstrumentName: "BTC-27NOV26-90000-P", Direction: DirectionSell, Ratio: 2}},
+				Price: -0.03, Amount: 25, Direction: DirectionBuy, TimeInForce: BlockRFQTimeInForceGoodTilCancelled, Hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionSell, Price: 50000, Amount: 10},
+			},
+			`private/accept_block_rfq {"block_rfq_id":7,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1},{"instrument_name":"BTC-27NOV26-90000-P","direction":"sell","ratio":2}],"price":-0.03,"amount":25,"direction":"buy","time_in_force":"good_til_cancelled","hedge":{"instrument_name":"BTC-PERPETUAL","direction":"sell","price":50000,"amount":10}}`,
+		},
+		{
+			"a sell filled whole or not at all",
+			&AcceptBlockRFQRequest{BlockRFQID: 7, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: "buy", Ratio: 1}}, Price: 0.03, Amount: 25, Direction: "sell", TimeInForce: "fill_or_kill"},
+			`private/accept_block_rfq {"block_rfq_id":7,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1}],"price":0.03,"amount":25,"direction":"sell","time_in_force":"fill_or_kill"}`,
+		},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).AcceptBlockRFQ(t.Context(), mockAcceptBlockRFQRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "AcceptBlockRFQ should reject a null result")
 	_, err = newUnavailableServerExchange(t).AcceptBlockRFQ(t.Context(), mockAcceptBlockRFQRequest())
@@ -504,7 +529,7 @@ func TestAddBlockRFQQuote(t *testing.T) {
 	t.Run("zero amount", func(t *testing.T) {
 		t.Parallel()
 		quote := mockAddBlockRFQQuoteRequest()
-		quote.Amount = 0
+		quote.Amount, quote.Price = 0, 12.5
 		_, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{}}`).AddBlockRFQQuote(t.Context(), quote)
 		assert.ErrorIs(t, err, errInvalidAmount, "AddBlockRFQQuote should reject a zero amount")
 	})
@@ -519,10 +544,15 @@ func TestAddBlockRFQQuote(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(lastParams()), &sent), "Unmarshal must not error for the params sent")
 		assert.Equal(t, 0.5, sent.Amount, "AddBlockRFQQuote should send an amount below one")
 	})
-	arg = mockAddBlockRFQQuoteRequest()
-	arg.Direction = ""
-	_, err = e.AddBlockRFQQuote(t.Context(), arg)
-	require.ErrorIs(t, err, errInvalidDirection, "AddBlockRFQQuote must reject an empty direction")
+	for name, direction := range map[string]string{"an empty": "", "an undocumented": "long"} {
+		t.Run(name+" direction", func(t *testing.T) {
+			t.Parallel()
+			quote := mockAddBlockRFQQuoteRequest()
+			quote.Direction = direction
+			_, err := e.AddBlockRFQQuote(t.Context(), quote)
+			assert.ErrorIsf(t, err, errInvalidDirection, "AddBlockRFQQuote should reject %s direction", name)
+		})
+	}
 	arg = mockAddBlockRFQQuoteRequest()
 	arg.Legs = nil
 	_, err = e.AddBlockRFQQuote(t.Context(), arg)
@@ -560,6 +590,22 @@ func TestAddBlockRFQQuote(t *testing.T) {
 		assert.Equal(t, testDocumentedBlockRFQQuote(), result, "AddBlockRFQQuote should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).AddBlockRFQQuote, WebsocketAPI.AddBlockRFQQuote, "{}", []sentRequest[AddBlockRFQQuoteRequest]{
+		{
+			"every parameter of a quote priced by its legs",
+			&AddBlockRFQQuoteRequest{
+				BlockRFQID: 7, Amount: 25, Direction: DirectionSell, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: DirectionBuy, Ratio: 1, Price: 0.05}, {InstrumentName: "BTC-27NOV26-90000-P", Direction: DirectionSell, Ratio: 2, Price: 0.04}},
+				Hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionSell, Price: 50000, Amount: 10}, Label: "label", ExecutionInstruction: BlockRFQExecutionAllOrNone, ExpiresAt: time.UnixMilli(1700000000123),
+			},
+			`private/add_block_rfq_quote {"block_rfq_id":7,"amount":25,"direction":"sell","legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1,"price":0.05},{"instrument_name":"BTC-27NOV26-90000-P","direction":"sell","ratio":2,"price":0.04}],"hedge":{"instrument_name":"BTC-PERPETUAL","direction":"sell","price":50000,"amount":10},"label":"label","execution_instruction":"all_or_none","expires_at":1700000000123}`,
+		},
+		{
+			"a future spread priced whole",
+			&AddBlockRFQQuoteRequest{BlockRFQID: 7, Amount: 100, Direction: DirectionBuy, Legs: []BlockRFQLeg{{InstrumentName: "BTC-FS-27NOV26_PERP", Direction: DirectionBuy, Ratio: 1}}, Price: 12.5},
+			`private/add_block_rfq_quote {"block_rfq_id":7,"amount":100,"direction":"buy","legs":[{"instrument_name":"BTC-FS-27NOV26_PERP","direction":"buy","ratio":1}],"price":12.5}`,
+		},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).AddBlockRFQQuote(t.Context(), mockAddBlockRFQQuoteRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "AddBlockRFQQuote should reject a null result")
 	_, err = newUnavailableServerExchange(t).AddBlockRFQQuote(t.Context(), mockAddBlockRFQQuoteRequest())
@@ -594,6 +640,14 @@ func TestCancelAllBlockRFQQuotes(t *testing.T) {
 	})
 
 	arg := &CancelAllBlockRFQQuotesRequest{BlockRFQID: 154}
+	testSentRequests(t, (*Exchange).CancelAllBlockRFQQuotes, WebsocketAPI.CancelAllBlockRFQQuotes, "0", []sentRequest[CancelAllBlockRFQQuotesRequest]{
+		{"a Block RFQ alone", &CancelAllBlockRFQQuotesRequest{BlockRFQID: 7}, `private/cancel_all_block_rfq_quotes {"block_rfq_id":7}`},
+	})
+	testSentRequests(t, (*Exchange).CancelAllBlockRFQQuotes, WebsocketAPI.CancelAllBlockRFQQuotes, "[]", []sentRequest[CancelAllBlockRFQQuotesRequest]{
+		{"every parameter", &CancelAllBlockRFQQuotesRequest{BlockRFQID: 7, Detailed: true}, `private/cancel_all_block_rfq_quotes {"block_rfq_id":7,"detailed":true}`},
+		{"a detailed reply alone", &CancelAllBlockRFQQuotesRequest{Detailed: true}, `private/cancel_all_block_rfq_quotes {"detailed":true}`},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CancelAllBlockRFQQuotes(t.Context(), arg)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelAllBlockRFQQuotes should reject a null result")
 	_, err = newUnavailableServerExchange(t).CancelAllBlockRFQQuotes(t.Context(), arg)
@@ -637,6 +691,11 @@ func TestCancelBlockRFQQuote(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelBlockRFQQuote must reject a nil request")
 	_, err = e.CancelBlockRFQQuote(t.Context(), &CancelBlockRFQQuoteRequest{Label: mockBlockRFQQuoteLabel})
 	require.ErrorIs(t, err, errBlockRFQQuoteIdentifierRequired, "CancelBlockRFQQuote must reject a label without its Block RFQ")
+	t.Run("a Block RFQ without the quote's label", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.CancelBlockRFQQuote(t.Context(), &CancelBlockRFQQuoteRequest{BlockRFQID: 7})
+		assert.ErrorIs(t, err, errBlockRFQQuoteIdentifierRequired, "CancelBlockRFQQuote should reject a Block RFQ without the quote's label")
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -656,6 +715,11 @@ func TestCancelBlockRFQQuote(t *testing.T) {
 		result, err := e.CancelBlockRFQQuote(t.Context(), mockCancelBlockRFQQuoteRequest())
 		require.NoError(t, err, "CancelBlockRFQQuote must not error")
 		assert.Equal(t, testDocumentedCancelledBlockRFQQuote(), result, "CancelBlockRFQQuote should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).CancelBlockRFQQuote, WebsocketAPI.CancelBlockRFQQuote, "{}", []sentRequest[CancelBlockRFQQuoteRequest]{
+		{"a quote named by its ID", &CancelBlockRFQQuoteRequest{BlockRFQQuoteID: 8}, `private/cancel_block_rfq_quote {"block_rfq_quote_id":8}`},
+		{"a quote named by its Block RFQ and label", &CancelBlockRFQQuoteRequest{BlockRFQID: 7, Label: "label"}, `private/cancel_block_rfq_quote {"block_rfq_id":7,"label":"label"}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CancelBlockRFQQuote(t.Context(), mockCancelBlockRFQQuoteRequest())
@@ -736,6 +800,19 @@ func TestCreateBlockRFQ(t *testing.T) {
 		assert.Equal(t, testDocumentedCreatedBlockRFQ(), result, "CreateBlockRFQ should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).CreateBlockRFQ, WebsocketAPI.CreateBlockRFQ, "{}", []sentRequest[CreateBlockRFQRequest]{
+		{
+			"every parameter",
+			&CreateBlockRFQRequest{
+				Legs:             []CreateBlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Amount: 25, Direction: DirectionBuy}, {InstrumentName: "BTC-27NOV26-90000-P", Amount: 50, Direction: DirectionSell}},
+				TradeAllocations: []BlockRFQTradeAllocation{{UserID: 23, Amount: 15}, {ClientInfo: &BlockRFQAllocationClient{ClientID: 24, ClientLinkID: 25}, Amount: 10}},
+				Hedge:            &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionSell, Price: 50000, Amount: 10},
+				Label:            "label", Makers: []string{"MAKER1", "MAKER2", "MAKER3", "MAKER4", "MAKER5"}, Disclosed: new(false),
+			},
+			`private/create_block_rfq {"legs":[{"instrument_name":"BTC-27NOV26-90000-C","amount":25,"direction":"buy"},{"instrument_name":"BTC-27NOV26-90000-P","amount":50,"direction":"sell"}],"trade_allocations":[{"user_id":23,"amount":15},{"client_info":{"client_id":24,"client_link_id":25},"amount":10}],"hedge":{"instrument_name":"BTC-PERPETUAL","direction":"sell","price":50000,"amount":10},"label":"label","makers":["MAKER1","MAKER2","MAKER3","MAKER4","MAKER5"],"disclosed":false}`,
+		},
+	})
+
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).CreateBlockRFQ(t.Context(), mockCreateBlockRFQRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CreateBlockRFQ should reject a null result")
 	_, err = newUnavailableServerExchange(t).CreateBlockRFQ(t.Context(), mockCreateBlockRFQRequest())
@@ -751,7 +828,7 @@ func TestEditBlockRFQQuote(t *testing.T) {
 	_, err = e.EditBlockRFQQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errBlockRFQQuoteIdentifierRequired, "EditBlockRFQQuote must reject a Block RFQ without the quote's label")
 	arg = mockEditBlockRFQQuoteRequest()
-	arg.Amount = 0
+	arg.Amount, arg.Price = 0, 12.5
 	_, err = e.EditBlockRFQQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errInvalidAmount, "EditBlockRFQQuote must reject an empty amount")
 	arg = mockEditBlockRFQQuoteRequest()
@@ -781,6 +858,22 @@ func TestEditBlockRFQQuote(t *testing.T) {
 		result, err := e.EditBlockRFQQuote(t.Context(), mockEditBlockRFQQuoteRequest())
 		require.NoError(t, err, "EditBlockRFQQuote must not error")
 		assert.Equal(t, testDocumentedEditedBlockRFQQuote(), result, "EditBlockRFQQuote should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).EditBlockRFQQuote, WebsocketAPI.EditBlockRFQQuote, "{}", []sentRequest[EditBlockRFQQuoteRequest]{
+		{
+			"a quote named by its ID",
+			&EditBlockRFQQuoteRequest{BlockRFQQuoteID: 8, Amount: 100, Legs: []BlockRFQLeg{{InstrumentName: "BTC-FS-27NOV26_PERP", Direction: DirectionBuy, Ratio: 1}}, Price: 12.5},
+			`private/edit_block_rfq_quote {"block_rfq_quote_id":8,"amount":100,"legs":[{"instrument_name":"BTC-FS-27NOV26_PERP","direction":"buy","ratio":1}],"price":12.5}`,
+		},
+		{
+			"a quote named by its Block RFQ and label",
+			&EditBlockRFQQuoteRequest{
+				BlockRFQID: 7, Label: "label", Amount: 25, Legs: []BlockRFQLeg{{InstrumentName: "BTC-27NOV26-90000-C", Direction: DirectionBuy, Ratio: 1, Price: 0.05}, {InstrumentName: "BTC-27NOV26-90000-P", Direction: DirectionSell, Ratio: 2, Price: 0.04}},
+				Hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionSell, Price: 50000, Amount: 10},
+			},
+			`private/edit_block_rfq_quote {"block_rfq_id":7,"label":"label","amount":25,"legs":[{"instrument_name":"BTC-27NOV26-90000-C","direction":"buy","ratio":1,"price":0.05},{"instrument_name":"BTC-27NOV26-90000-P","direction":"sell","ratio":2,"price":0.04}],"hedge":{"instrument_name":"BTC-PERPETUAL","direction":"sell","price":50000,"amount":10}}`,
+		},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).EditBlockRFQQuote(t.Context(), mockEditBlockRFQQuoteRequest())
@@ -822,6 +915,11 @@ func TestGetBlockRFQMakers(t *testing.T) {
 
 func TestGetBlockRFQQuotes(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BlockRFQQuoteResponse{
+		`"app_name":"gct"`:              {AppName: "gct"},
+		`"filled_amount":40000`:         {FilledAmount: 40000},
+		`"quote_state_reason":"reason"`: {QuoteStateReason: "reason"},
+	})
 	_, err := e.GetBlockRFQQuotes(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBlockRFQQuotes must reject a nil request")
 
@@ -852,12 +950,20 @@ func TestGetBlockRFQQuotes(t *testing.T) {
 		assert.Equal(t, testDocumentedBlockRFQQuotes(), result, "GetBlockRFQQuotes should decode every field")
 	})
 
+	testSentRequests(t, (*Exchange).GetBlockRFQQuotes, WebsocketAPI.GetBlockRFQQuotes, "[]", []sentRequest[GetBlockRFQQuotesRequest]{
+		{"a quote named by its ID", &GetBlockRFQQuotesRequest{BlockRFQQuoteID: 8}, `private/get_block_rfq_quotes {"block_rfq_quote_id":8}`},
+		{"a quote named by its Block RFQ and label", &GetBlockRFQQuotesRequest{BlockRFQID: 7, Label: "label"}, `private/get_block_rfq_quotes {"block_rfq_id":7,"label":"label"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetBlockRFQQuotes(t.Context(), &GetBlockRFQQuotesRequest{BlockRFQID: 1})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetBlockRFQQuotes should return the request failure")
 }
 
 func TestGetBlockRFQUserInfo(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BlockRFQUserIdentity{
+		`"is_maker":true`: {IsMaker: true},
+	})
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -891,6 +997,17 @@ func TestGetBlockRFQUserInfo(t *testing.T) {
 
 func TestGetBlockRFQs(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]BlockRFQsResponse{
+		`"continuation":27`: {Continuation: 27},
+	})
+	testReplyFields(t, map[string]BlockRFQResponse{
+		`"included_in_taker_rating":true`: {IncludedInTakerRating: true},
+		`"trade_allocations":[{"client_info":{"client_id":28,"client_link_id":29,"name":"link"},"amount":20000}]`: {TradeAllocations: []TradeAllocation{{ClientInfo: &TradeAllocationClientInfo{ClientID: 28, ClientLinkID: 29, Name: "link"}, Amount: 20000}}},
+		`"trades":[{"maker":"MAKER"}]`: {Trades: []BlockRFQFill{{Maker: "MAKER"}}},
+	})
+	testReplyFields(t, map[string]BlockRFQPriceLevel{
+		`"expires_at":1792107442821`: {ExpiresAt: types.Time(time.UnixMilli(1792107442821))},
+	})
 	_, err := e.GetBlockRFQs(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBlockRFQs must reject a nil request")
 	_, err = e.GetBlockRFQs(t.Context(), &GetBlockRFQsRequest{State: "created"})
@@ -923,6 +1040,16 @@ func TestGetBlockRFQs(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testDocumentedBlockRFQs(), result, "GetBlockRFQs should decode every field")
+	})
+
+	testSentRequests(t, (*Exchange).GetBlockRFQs, WebsocketAPI.GetBlockRFQs, "{}", []sentRequest[GetBlockRFQsRequest]{
+		{"every filter of a page", &GetBlockRFQsRequest{Count: 5, State: BlockRFQStateFilled, Role: BlockRFQRoleMaker, Continuation: 6, Currency: currency.ETH}, `private/get_block_rfqs {"count":5,"state":"filled","role":"maker","continuation":6,"currency":"ETH"}`},
+		{"one by its ID", &GetBlockRFQsRequest{BlockRFQID: 7}, `private/get_block_rfqs {"block_rfq_id":7}`},
+		{"open ones in any role", &GetBlockRFQsRequest{State: "open", Role: "any"}, `private/get_block_rfqs {"state":"open","role":"any"}`},
+		{"traded ones as the taker", &GetBlockRFQsRequest{State: "traded", Role: "taker"}, `private/get_block_rfqs {"state":"traded","role":"taker"}`},
+		{"cancelled ones", &GetBlockRFQsRequest{State: "cancelled"}, `private/get_block_rfqs {"state":"cancelled"}`},
+		{"expired ones", &GetBlockRFQsRequest{State: "expired"}, `private/get_block_rfqs {"state":"expired"}`},
+		{"closed ones", &GetBlockRFQsRequest{State: "closed"}, `private/get_block_rfqs {"state":"closed"}`},
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetBlockRFQs(t.Context(), mockGetBlockRFQsRequest())
@@ -973,6 +1100,7 @@ func TestValidateBlockRFQLegs(t *testing.T) {
 		{name: "empty instrument", leg: BlockRFQLeg{Direction: DirectionSell, Ratio: 1}, err: errInstrumentNameRequired},
 		{name: "empty direction", leg: BlockRFQLeg{InstrumentName: "BTC-8NOV24-72000-C", Ratio: 1}, err: errInvalidDirection},
 		{name: "capitalised direction", leg: BlockRFQLeg{InstrumentName: "BTC-8NOV24-72000-C", Direction: "Sell", Ratio: 1}, err: errInvalidDirection},
+		{name: "undocumented direction", leg: BlockRFQLeg{InstrumentName: "BTC-8NOV24-72000-C", Direction: "long", Ratio: 1}, err: errInvalidDirection},
 		{name: "zero ratio", leg: BlockRFQLeg{InstrumentName: "BTC-8NOV24-72000-C", Direction: DirectionSell}, err: errInvalidBlockRFQLegRatio},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -994,6 +1122,7 @@ func TestValidateCreateBlockRFQLegs(t *testing.T) {
 	}{
 		{name: "empty instrument", leg: CreateBlockRFQLeg{Amount: 10000, Direction: DirectionBuy}, err: errInstrumentNameRequired},
 		{name: "empty direction", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: 10000}, err: errInvalidDirection},
+		{name: "undocumented direction", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: 10000, Direction: "long"}, err: errInvalidDirection},
 		{name: "zero amount", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy}, err: errInvalidAmount},
 		{name: "negative amount", leg: CreateBlockRFQLeg{InstrumentName: "BTC-PERPETUAL", Amount: -10000, Direction: DirectionBuy}, err: errInvalidAmount},
 	} {
@@ -1016,6 +1145,7 @@ func TestValidateBlockRFQHedge(t *testing.T) {
 	}{
 		{name: "empty instrument", hedge: &BlockRFQHedge{Direction: DirectionBuy, Price: 70000, Amount: 10}, err: errInstrumentNameRequired},
 		{name: "empty direction", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Price: 70000, Amount: 10}, err: errInvalidDirection},
+		{name: "undocumented direction", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: "long", Price: 70000, Amount: 10}, err: errInvalidDirection},
 		{name: "zero amount", hedge: &BlockRFQHedge{InstrumentName: "BTC-PERPETUAL", Direction: DirectionBuy, Price: 70000}, err: errInvalidAmount},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1089,16 +1219,16 @@ func TestCancelAllBlockRFQQuotesResponseUnmarshalJSON(t *testing.T) {
 		input string
 		exp   CancelAllBlockRFQQuotesResponse
 	}{
-		{input: `7`, exp: CancelAllBlockRFQQuotesResponse{CancelledCount: 7}},
+		{input: `17`, exp: CancelAllBlockRFQQuotesResponse{CancelledCount: 17}},
 		{input: `[{"block_rfq_quote_id":8},{"block_rfq_quote_id":9}]`, exp: CancelAllBlockRFQQuotesResponse{DetailedReports: []json.RawMessage{json.RawMessage(`{"block_rfq_quote_id":8}`), json.RawMessage(`{"block_rfq_quote_id":9}`)}}},
 		{input: `[]`, exp: CancelAllBlockRFQQuotesResponse{DetailedReports: []json.RawMessage{}}},
-		{input: `null`},
+		{input: `null`, exp: CancelAllBlockRFQQuotesResponse{CancelledCount: 3, DetailedReports: []json.RawMessage{json.RawMessage(`1`)}}},
 	} {
 		t.Run(subtestName(tc.input), func(t *testing.T) {
 			t.Parallel()
-			var result CancelAllBlockRFQQuotesResponse
+			result := CancelAllBlockRFQQuotesResponse{CancelledCount: 3, DetailedReports: []json.RawMessage{json.RawMessage(`1`)}}
 			require.NoErrorf(t, json.Unmarshal([]byte(tc.input), &result), "Unmarshal must not error for %s", tc.input)
-			assert.Equalf(t, tc.exp, result, "UnmarshalJSON should decode %s", tc.input)
+			assert.Equalf(t, tc.exp, result, "UnmarshalJSON should replace the result held before with %s, or keep it for null", tc.input)
 		})
 	}
 	for _, input := range []string{`"7"`, `-1`, `1.5`, `{}`, `[1`} {

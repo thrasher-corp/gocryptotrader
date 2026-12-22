@@ -289,6 +289,12 @@ func TestGetComboIDs(t *testing.T) {
 		assert.NotEmpty(t, result, "GetComboIDs should return BTC's active combos")
 	}
 
+	testSentRequests(t, (*Exchange).GetComboIDs, WebsocketAPI.GetComboIDs, "[]", []sentRequest[ComboIDsRequest]{
+		{"no state", &ComboIDsRequest{Currency: currency.BTC}, `public/get_combo_ids {"currency":"BTC"}`},
+		{"inactive combos", &ComboIDsRequest{Currency: currency.BTC, State: "inactive"}, `public/get_combo_ids {"currency":"BTC","state":"inactive"}`},
+		{"combos in any state", &ComboIDsRequest{Currency: currency.BTC, State: "any"}, `public/get_combo_ids {"currency":"BTC","state":"any"}`},
+	})
+
 	_, err = newUnavailableServerExchange(t).GetComboIDs(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetComboIDs should return the request failure")
 }

@@ -343,6 +343,15 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 		assert.Len(t, saved, 1, "wsHandlePortfolio should save the balance under spot alone")
 	})
 
+	t.Run("saved balance changed", func(t *testing.T) {
+		t.Parallel()
+		ex := newAccountTestExchange(t, &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{currency.BTC: {Currency: currency.BTC, Total: 5, Hold: 2, Free: 3}}})
+		require.NoError(t, ex.wsHandlePortfolio(t.Context(), notification(channel, btcPortfolio)), "wsHandlePortfolio must not error")
+		balance, err := savedBalance(t, ex, asset.Spot, currency.BTC)
+		require.NoError(t, err, "the balance must be saved under spot")
+		assert.Equal(t, expBalance, balance, "wsHandlePortfolio should replace the balance saved with the one notified")
+	})
+
 	t.Run("saved under other assets", func(t *testing.T) {
 		t.Parallel()
 		other := accounts.Balance{Currency: currency.BTC, Total: 1, Free: 1}
