@@ -411,9 +411,9 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 // subscriptions, and it runs once, before the subscribe call and before connection capacity is
 // allocated, so validation, routing and subscription all see the same resolved channels and pairs.
 //
-// Expansion happens here rather than being repeated downstream: when the exchange generator already
-// expanded its output the list is validated as-is (see NewExpandedList), otherwise the
-// exchange-supplied expander runs. A manager-owned expanded list is never re-expanded, so
+// Expansion happens here rather than being repeated downstream: the connection's expander runs if one
+// is set, otherwise the manager's, even on a list the generator already expanded. With neither set the
+// list is validated as-is (see NewExpandedList). A manager-owned expanded list is never re-expanded, so
 // subscription identity, custom keys and reconciliation state survive to the exchange subscriber.
 //
 // Reserved hook: an external filter (for example a trading bot narrowing its own channels) would sit
