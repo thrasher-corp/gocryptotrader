@@ -620,6 +620,71 @@ func TestPortfolioMarginFundCollectionByAsset(t *testing.T) {
 	assert.Equal(t, "success", result.Message, "PortfolioMarginFundCollectionByAsset should report success")
 }
 
+func TestRequestFundCollectionByAsset(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name       string
+		ePath      exchange.URL
+		host, path string
+		limit      request.EndpointLimit
+		recorded   currency.Code
+	}{
+		{"portfolio margin", exchange.RestFuturesSupplementary, "papi.test", "/papi/v1/asset-collection", portfolioMarginFundCollectionByAssetRate, currency.ETH},
+		{"portfolio margin pro", exchange.RestSpotSupplementary, "sapi.test", "/sapi/v1/portfolio/asset-collection", fundCollectionByAssetRate, currency.LTC},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("empty asset", func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newExactRequestsExchange(t)
+				result, err := ex.requestFundCollectionByAsset(t.Context(), route.ePath, route.path, currency.EMPTYCODE, route.limit)
+				require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "requestFundCollectionByAsset must reject an empty asset")
+				assert.Nil(t, result, "requestFundCollectionByAsset should return no message")
+				assert.Zero(t, sent(), "requestFundCollectionByAsset should send nothing")
+			})
+			for _, tc := range []struct {
+				name  string
+				asset currency.Code
+				sent  string
+			}{
+				{"asset in upper case", currency.USDT, "USDT"},
+				{"asset in lower case", currency.NewCode("1000shib"), "1000SHIB"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST " + route.host + route.path + "?asset=" + tc.sent, `{"msg":"success"}`})
+					limitRequestsTo(t, ex, route.limit)
+					result, err := ex.requestFundCollectionByAsset(t.Context(), route.ePath, route.path, tc.asset, route.limit)
+					require.NoError(t, err, "requestFundCollectionByAsset must not error")
+					assert.Equal(t, &PortfolioMarginMessageResponse{Message: "success"}, result, "requestFundCollectionByAsset should return Binance's message")
+					assert.Equal(t, 1, sent(), "requestFundCollectionByAsset should send one request")
+				})
+			}
+			t.Run("a collection refused for its timestamp", func(t *testing.T) {
+				t.Parallel()
+				ex, _ := newExactRequestsExchange(t, exactRequest{"signed POST " + route.host + route.path + "?asset=USDT", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`})
+				result, err := ex.requestFundCollectionByAsset(t.Context(), route.ePath, route.path, currency.USDT, route.limit)
+				var apiErr *APIError
+				require.ErrorAs(t, err, &apiErr, "requestFundCollectionByAsset must return the refusal")
+				assert.Equal(t, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, apiErr, "requestFundCollectionByAsset should return the refusal as sent")
+				assert.ErrorIs(t, err, request.ErrBadStatus, "requestFundCollectionByAsset should return the refusal's HTTP status")
+				assert.Nil(t, result, "requestFundCollectionByAsset should return no message")
+			})
+			t.Run("mocked or live", func(t *testing.T) {
+				t.Parallel()
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+				result, err := e.requestFundCollectionByAsset(t.Context(), route.ePath, route.path, route.recorded, route.limit)
+				require.NoError(t, err, "requestFundCollectionByAsset must not error")
+				if mockTests && !e.HTTPRecording {
+					assert.Equal(t, &PortfolioMarginMessageResponse{Message: "success"}, result, "requestFundCollectionByAsset should decode every field")
+					return
+				}
+				assert.Equal(t, "success", result.Message, "requestFundCollectionByAsset should report success")
+			})
+		})
+	}
+}
+
 func TestGetPortfolioMarginCoinMarginedAccountDetail(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)

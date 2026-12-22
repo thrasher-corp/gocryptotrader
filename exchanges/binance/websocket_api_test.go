@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -39,6 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"golang.org/x/time/rate"
@@ -81,7 +84,7 @@ func wsAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	signature, signed := params["signature"]
 	if signed {
 		delete(params, "signature")
-		payload, err := wsParams(params).signaturePayload()
+		payload, err := websocketParams(params).signaturePayload()
 		require.NoError(tb, err, "signaturePayload must not error")
 		mac := hmac.New(sha256.New, []byte("mock-api-secret"))
 		mac.Write([]byte(payload))
@@ -160,6 +163,40 @@ func newWsAPITestExchange(tb testing.TB, signed bool, canManipulateOrders ...boo
 	return ex
 }
 
+// newExactWebsocketAPIExchange returns an exchange whose WebSocket API answers each request, which must be signed and equal
+// to want without its API key, timestamp and signature, with reply. want is a method and its parameters, such as
+// `order.status {"orderId":28,"symbol":"BTCUSDT"}`, and reply a response's status and its result or error
+func newExactWebsocketAPIExchange(t *testing.T, want, reply string) (ex *Exchange, sent func() int) {
+	t.Helper()
+	ex = newTestExchange(t)
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	var count atomic.Int32
+	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+		tb.Helper()
+		count.Add(1)
+		var req struct {
+			ID     string                     `json:"id"`
+			Method string                     `json:"method"`
+			Params map[string]json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		for _, signing := range []string{"apiKey", "timestamp", "signature"} {
+			assert.Containsf(tb, req.Params, signing, "%s should be signed", req.Method)
+			delete(req.Params, signing)
+		}
+		params, err := json.Marshal(req.Params)
+		if err != nil {
+			return err
+		}
+		assert.Equal(tb, want, req.Method+" "+string(params), "the request should be the expected one")
+		return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,%s}`, req.ID, reply))
+	})
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	return ex, func() int { return int(count.Load()) }
+}
+
 // userDataAssets returns the assets of the exchange's User Data Stream subscriptions by subscription ID
 func userDataAssets(ex *Exchange) map[uint64]asset.Item {
 	ex.userData.mu.Lock()
@@ -172,11 +209,11 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	ex := newTestExchange(t)
 	ex.SkipAuthCheck = true
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-	params := wsParams{
+	params := websocketParams{
 		"symbol": "BTCUSDT", "side": "SELL", "type": "LIMIT", "timeInForce": "GTC", "quantity": "0.01000000",
 		"price": "52000.00", "recvWindow": uint64(100), "symbols": []string{"BTCUSDT", "ETHUSDT"}, "omitZeroBalances": true,
 	}
-	require.NoError(t, ex.signWsAPIParams(t.Context(), params), "signWsAPIParams must not error")
+	require.NoError(t, ex.signWebsocketAPIParams(t.Context(), params), "signWebsocketAPIParams must not error")
 	timestamp, ok := params["timestamp"].(int64)
 	require.True(t, ok, "timestamp must be an integer")
 	assert.Equal(t, "mock-api-key", params["apiKey"], "apiKey should be the API key")
@@ -187,7 +224,7 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), params["signature"], "signature should sign the parameters sorted by name")
 
 	// Signing the same parameters again, as a retry does, must not sign the earlier signature
-	require.NoError(t, ex.signWsAPIParams(t.Context(), params), "signWsAPIParams must not error signing again")
+	require.NoError(t, ex.signWebsocketAPIParams(t.Context(), params), "signWebsocketAPIParams must not error signing again")
 	unsigned := maps.Clone(params)
 	delete(unsigned, "signature")
 	payload, err := unsigned.signaturePayload()
@@ -199,14 +236,7 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	ex.SkipAuthCheck = false
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{})
-	assert.ErrorIs(t, ex.signWsAPIParams(t.Context(), wsParams{}), exchange.ErrCredentialsAreEmpty, "signWsAPIParams should error without credentials")
-
-	payload, err = wsParams{"side": SideSell, "type": OrderTypeLimit}.signaturePayload()
-	require.NoError(t, err, "signaturePayload must not error for named string types")
-	assert.Equal(t, "side=SELL&type=LIMIT", payload, "signaturePayload should sign a named string type as its text")
-
-	_, err = wsParams{"invalid": func() {}}.signaturePayload()
-	assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "signaturePayload should reject a value JSON cannot encode")
+	assert.ErrorIs(t, ex.signWebsocketAPIParams(t.Context(), websocketParams{}), exchange.ErrCredentialsAreEmpty, "signWebsocketAPIParams should error without credentials")
 }
 
 func TestRateLimitAndSignWebsocketAPIParams(t *testing.T) {
@@ -214,20 +244,20 @@ func TestRateLimitAndSignWebsocketAPIParams(t *testing.T) {
 	ex := newTestExchange(t)
 	ex.SkipAuthCheck = true
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-	params := wsParams{"symbol": "BTCUSDT"}
-	require.NoError(t, ex.rateLimitAndSignWsAPIParams(t.Context(), spotOrderRate, params), "rateLimitAndSignWsAPIParams must not error")
-	assert.NotEmpty(t, params["signature"], "rateLimitAndSignWsAPIParams should sign the parameters")
+	params := websocketParams{"symbol": "BTCUSDT"}
+	require.NoError(t, ex.rateLimitAndSignWebsocketAPIParams(t.Context(), spotOrderRate, params), "rateLimitAndSignWebsocketAPIParams must not error")
+	assert.NotEmpty(t, params["signature"], "rateLimitAndSignWebsocketAPIParams should sign the parameters")
 
-	params = wsParams{"symbol": "BTCUSDT"}
-	err := ex.rateLimitAndSignWsAPIParams(t.Context(), request.Unset, params)
-	assert.ErrorIs(t, err, common.ErrNilPointer, "rateLimitAndSignWsAPIParams should return the error of a limit without a limiter")
-	assert.NotContains(t, params, "signature", "rateLimitAndSignWsAPIParams should not sign a request it cannot rate limit")
+	params = websocketParams{"symbol": "BTCUSDT"}
+	err := ex.rateLimitAndSignWebsocketAPIParams(t.Context(), request.Unset, params)
+	assert.ErrorIs(t, err, common.ErrNilPointer, "rateLimitAndSignWebsocketAPIParams should return the error of a limit without a limiter")
+	assert.NotContains(t, params, "signature", "rateLimitAndSignWebsocketAPIParams should not sign a request it cannot rate limit")
 
 	ex.SkipAuthCheck = false
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{})
-	err = ex.rateLimitAndSignWsAPIParams(t.Context(), spotOrderRate, wsParams{})
-	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "rateLimitAndSignWsAPIParams should return the signing error")
+	err = ex.rateLimitAndSignWebsocketAPIParams(t.Context(), spotOrderRate, websocketParams{})
+	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "rateLimitAndSignWebsocketAPIParams should return the signing error")
 }
 
 // useRateLimitedWsAPI connects an exchange's WebSocket API connection to mock with the rate limits Setup gives it
@@ -430,7 +460,7 @@ func TestUserDataStreamsEndWithConnection(t *testing.T) {
 	require.NoError(t, err, "GetConnection must not error")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err = ex.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", wsParams{}, nil)
+	err = ex.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
 	require.ErrorIs(t, err, context.Canceled, "sendUserDataStreamSubscription must return the cancellation")
 	assert.Zero(t, pending(), "a subscription request cancelled before it was sent should not be pending")
 
@@ -444,63 +474,433 @@ func TestUserDataStreamsEndWithConnection(t *testing.T) {
 	assert.Empty(t, userDataAssets(ex), "a new connection should end the last one's subscriptions")
 }
 
-func TestWebsocketParamsSetters(t *testing.T) {
+func TestWebsocketParamsSetString(t *testing.T) {
 	t.Parallel()
-	params := wsParams{}
-	params.setString("string", "")
-	params.setUint("uint", 0)
-	params.setFloat("float", 0)
-	params.setTime("time", time.Time{})
-	params.setBool("bool", false)
-	assert.Empty(t, params, "unset values should not be sent")
-
-	params.setString("string", "GTC")
-	params.setUint("uint", 12569099453)
-	params.setFloat("float", 0.00000001)
-	params.setTime("time", time.UnixMilli(1744103854944))
-	params.setBool("bool", true)
-	exp := wsParams{"string": "GTC", "uint": uint64(12569099453), "float": "0.00000001", "time": int64(1744103854944), "bool": true}
-	assert.Equal(t, exp, params, "set values should be sent as the documented JSON types, decimals without exponents")
+	params := websocketParams{}
+	params.setString("timeInForce", "")
+	assert.Empty(t, params, "setString should leave an empty value out")
+	params.setString("timeInForce", "GTC")
+	params.setString("timeZone", "8")
+	params.setString("newClientOrderId", " web 6A1b&c=3 ")
+	params.setString("timeInForce", "")
+	assert.Equal(t, websocketParams{"timeInForce": "GTC", "timeZone": "8", "newClientOrderId": " web 6A1b&c=3 "}, params, "setString should set each value as it is, and leave a parameter alone for an empty one")
+	params.setString("timeInForce", "IOC")
+	assert.Equal(t, websocketParams{"timeInForce": "IOC", "timeZone": "8", "newClientOrderId": " web 6A1b&c=3 "}, params, "setString should replace a parameter set before")
 }
 
-func TestUserDataStreams(t *testing.T) {
+func TestWebsocketParamsSetUint(t *testing.T) {
 	t.Parallel()
-	var u userDataStreams
-	u.recordResponse("unknown", []byte(`{"id":"unknown","status":200,"result":{"subscriptionId":3}}`))
-	_, ok := u.asset(3)
-	assert.False(t, ok, "a response to a request that is not a subscription should not record one")
+	params := websocketParams{}
+	params.setUint("fromId", 0)
+	assert.Empty(t, params, "setUint should leave zero out")
+	params.setUint("fromId", 12569099453)
+	params.setUint("limit", 1)
+	params.setUint("orderId", math.MaxUint64)
+	params.setUint("fromId", 0)
+	assert.Equal(t, websocketParams{"fromId": uint64(12569099453), "limit": uint64(1), "orderId": uint64(math.MaxUint64)}, params, "setUint should set each value as an integer without narrowing it, and leave a parameter alone for zero")
+	params.setUint("limit", 1000)
+	assert.Equal(t, websocketParams{"fromId": uint64(12569099453), "limit": uint64(1000), "orderId": uint64(math.MaxUint64)}, params, "setUint should replace a parameter set before")
+}
 
+func TestWebsocketParamsSetFloat(t *testing.T) {
+	t.Parallel()
+	params := websocketParams{}
+	params.setFloat("price", 0)
+	assert.Empty(t, params, "setFloat should leave zero out")
+	params.setFloat("price", 0.00000001)
+	params.setFloat("quantity", 123456789.12345678)
+	params.setFloat("stopPrice", 23416.1)
+	params.setFloat("quoteOrderQty", 1e21)
+	params.setFloat("icebergQty", -0.123456789)
+	params.setFloat("price", 0)
+	exp := websocketParams{"price": "0.00000001", "quantity": "123456789.12345678", "stopPrice": "23416.1", "quoteOrderQty": "1000000000000000000000", "icebergQty": "-0.123456789"}
+	assert.Equal(t, exp, params, "setFloat should set each value as a string of its shortest exact decimal without an exponent, and leave a parameter alone for zero")
+	params.setFloat("price", 52000)
+	exp["price"] = "52000"
+	assert.Equal(t, exp, params, "setFloat should replace a parameter set before")
+}
+
+func TestWebsocketParamsSetTime(t *testing.T) {
+	t.Parallel()
+	params := websocketParams{}
+	params.setTime("startTime", time.Time{})
+	assert.Empty(t, params, "setTime should leave the zero time out")
+	params.setTime("startTime", time.UnixMilli(1744103854944))
+	params.setTime("endTime", time.Unix(1744190254, 944999999).In(time.FixedZone("AEST", 10*60*60)))
+	params.setTime("startTime", time.Time{})
+	assert.Equal(t, websocketParams{"startTime": int64(1744103854944), "endTime": int64(1744190254944)}, params, "setTime should set each time as an integer of its whole Unix milliseconds in any zone, and leave a parameter alone for the zero time")
+	params.setTime("startTime", time.UnixMilli(0))
+	assert.Equal(t, websocketParams{"startTime": int64(0), "endTime": int64(1744190254944)}, params, "setTime should replace a parameter set before, and take the Unix epoch as a time")
+}
+
+func TestWebsocketParamsSetBool(t *testing.T) {
+	t.Parallel()
+	params := websocketParams{}
+	params.setBool("omitZeroBalances", false)
+	assert.Empty(t, params, "setBool should leave false out")
+	params.setBool("omitZeroBalances", true)
+	params.setBool("computeCommissionRates", true)
+	params.setBool("omitZeroBalances", false)
+	assert.Equal(t, websocketParams{"omitZeroBalances": true, "computeCommissionRates": true}, params, "setBool should set true as a boolean, and leave a parameter alone for false")
+}
+
+func TestWebsocketParamsSignaturePayload(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		params websocketParams
+		exp    string
+	}{
+		{"no parameters", nil, ""},
+		{"one parameter", websocketParams{"symbol": "BTCUSDT"}, "symbol=BTCUSDT"},
+		{"named string types", websocketParams{"side": SideSell, "type": OrderTypeLimit}, "side=SELL&type=LIMIT"},
+		{
+			"every type",
+			websocketParams{
+				"type": OrderTypeLimit, "timestamp": int64(1744103854944), "symbols": []string{"BTCUSDT", "ETHUSDT"}, "symbolStatus": "TRADING", "symbol": "BTCUSDT",
+				"price": "0.00000001", "orderId": uint64(math.MaxUint64), "omitZeroBalances": true, "offset": int64(-1), "limit": 5, "computeCommissionRates": false,
+			},
+			"computeCommissionRates=false&limit=5&offset=-1&omitZeroBalances=true&orderId=18446744073709551615&price=0.00000001" +
+				`&symbol=BTCUSDT&symbolStatus=TRADING&symbols=["BTCUSDT","ETHUSDT"]&timestamp=1744103854944&type=LIMIT`,
+		},
+		{"empty text", websocketParams{"newClientOrderId": "", "symbol": "BTCUSDT"}, "newClientOrderId=&symbol=BTCUSDT"},
+		{"text a query would encode", websocketParams{"newClientOrderId": "gct:1/2 3%&=é", "timeZone": "+05:45"}, "newClientOrderId=gct:1/2 3%&=é&timeZone=+05:45"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload, err := tc.params.signaturePayload()
+			require.NoError(t, err, "signaturePayload must not error")
+			assert.Equal(t, tc.exp, payload, "signaturePayload should join the parameters sorted by name, each as the text its request carries")
+		})
+	}
+
+	t.Run("value JSON cannot encode", func(t *testing.T) {
+		t.Parallel()
+		_, cause := json.Marshal(func() {})
+		require.Error(t, cause, "Marshal must not encode a function")
+		payload, err := websocketParams{"apiKey": "key", "invalid": func() {}}.signaturePayload()
+		require.ErrorIs(t, err, errWebsocketAPIRequestFailed, "signaturePayload must reject a value JSON cannot encode")
+		assert.EqualError(t, err, `websocket API request failed "invalid": `+cause.Error(), "signaturePayload should name the parameter")
+		wrapped, ok := err.(interface{ Unwrap() []error })
+		require.True(t, ok, "signaturePayload must wrap the encoding error beside its own")
+		assert.Contains(t, wrapped.Unwrap(), cause, "signaturePayload should keep the encoding error")
+		assert.Empty(t, payload, "signaturePayload should return no text to sign with its error")
+	})
+}
+
+// assertWaitsFor checks that call waits until release is called and then returns, so that a call missing the lock it
+// needs, held until its release, fails without the race detector too
+func assertWaitsFor(t *testing.T, release, call func()) {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		call()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		assert.Fail(t, "the call should wait for the release")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "the call should return once released")
+	}
+}
+
+func TestUserDataStreamsExpect(t *testing.T) {
+	t.Parallel()
+	u := userDataStreams{subscriptions: map[uint64]asset.Item{3: asset.Margin}}
 	u.expect("spot", asset.Spot)
 	u.expect("margin", asset.Margin)
-	u.expect("rejected", asset.Spot)
-	u.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
-	u.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
-	u.recordResponse("rejected", []byte(`{"id":"rejected","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`))
-	assert.Equal(t, map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin}, u.subscriptions, "successful responses should record their subscriptions")
-	assert.Empty(t, u.pending, "responses should end their requests' pending state")
+	u.returned("spot")
+	u.expect("Spot", asset.Spot)
+	exp := &userDataStreams{
+		pending:       map[string]asset.Item{"spot": asset.Spot, "margin": asset.Margin, "Spot": asset.Spot},
+		awaiting:      map[string]asset.Item{"margin": asset.Margin, "Spot": asset.Spot},
+		subscriptions: map[uint64]asset.Item{3: asset.Margin},
+	}
+	assert.Equal(t, exp, &u, "expect should add each request to those pending and those awaited, and change nothing else")
+	u.expect("Spot", asset.Margin)
+	exp.pending["Spot"], exp.awaiting["Spot"] = asset.Margin, asset.Margin
+	assert.Equal(t, exp, &u, "expect should take the account a request ID was last registered for")
 
-	a, ok := u.asset(0)
-	assert.True(t, ok, "subscription 0 should be known")
-	assert.Equal(t, asset.Spot, a, "subscription 0 should deliver the spot account's events")
-	u.remove(0)
-	_, ok = u.asset(0)
-	assert.False(t, ok, "remove should forget the subscription")
-	u.expect("unanswered", asset.Spot)
 	u.reset()
-	_, ok = u.asset(1)
-	assert.False(t, ok, "reset should forget every subscription")
-	assert.Empty(t, u.pending, "reset should end requests still waiting for their responses")
+	u.expect("spot", asset.Spot)
+	exp = &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{"spot": asset.Spot}, subscriptions: u.subscriptions}
+	assert.Equal(t, exp, &u, "expect should register requests after a reset")
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, func() { u.expect("waiting", asset.Spot) })
 }
 
-func TestSendWebsocketAPIRequest(t *testing.T) {
+func TestUserDataStreamsReturned(t *testing.T) {
 	t.Parallel()
-	t.Run("fails a null response", func(t *testing.T) {
+	var u userDataStreams
+	u.returned("unknown")
+	assert.Equal(t, new(userDataStreams), &u, "returned should change nothing before a request is made")
+	u.expect("First", asset.Spot)
+	u.expect("second", asset.Spot)
+	u.expect("third", asset.Margin)
+	// Each call after the first finds no request awaited under its ID
+	for _, requestID := range []string{"First", "First", "unknown"} {
+		u.returned(requestID)
+	}
+	exp := &userDataStreams{
+		pending:  map[string]asset.Item{"First": asset.Spot, "second": asset.Spot, "third": asset.Margin},
+		awaiting: map[string]asset.Item{"second": asset.Spot, "third": asset.Margin},
+	}
+	assert.Equal(t, exp, &u, "returned should end the wait for its request alone, and leave it pending for a late response")
+
+	u.recordResponse("second", []byte(`{"id":"second","status":200,"result":{"subscriptionId":4}}`))
+	u.returned("second")
+	exp = &userDataStreams{
+		pending:       map[string]asset.Item{"First": asset.Spot, "third": asset.Margin},
+		awaiting:      map[string]asset.Item{"third": asset.Margin},
+		subscriptions: map[uint64]asset.Item{4: asset.Spot},
+	}
+	assert.Equal(t, exp, &u, "returned should leave the subscription a request's response recorded")
+	u.returned("third")
+	exp.awaiting = map[string]asset.Item{}
+	assert.Equal(t, exp, &u, "returned should leave the requests pending and the subscriptions recorded when no request is awaited any more")
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, func() { u.returned("unknown") })
+}
+
+func TestUserDataStreamsRecordResponse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, requestID, response string
+		// exp holds every subscription after the response, of which 0 and 5 were recorded before it
+		exp map[uint64]asset.Item
+	}{
+		{"spot subscription", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":1}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, 1: asset.Spot}},
+		{"margin subscription", "margin", `{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, 1: asset.Margin}},
+		{"largest subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":18446744073709551615}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, math.MaxUint64: asset.Spot}},
+		{"subscription ID in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":5}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Spot}},
+		{"subscription ID zero in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":0}}`, map[uint64]asset.Item{0: asset.Spot, 5: asset.Margin}},
+		{"rejection", "Spot", `{"id":"Spot","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
+		{"null result", "Spot", `{"id":"Spot","status":200,"result":null}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
+		{"null subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":null}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
+		{"subscription ID outside the result", "Spot", `{"id":"Spot","status":200,"subscriptionId":7,"result":{}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u := userDataStreams{
+				pending:       map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin, "given up": asset.Spot},
+				awaiting:      map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin},
+				subscriptions: map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin},
+			}
+			u.recordResponse(tc.requestID, []byte(tc.response))
+			exp := &userDataStreams{
+				pending:       map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin, "given up": asset.Spot},
+				awaiting:      map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin},
+				subscriptions: tc.exp,
+			}
+			delete(exp.pending, tc.requestID)
+			delete(exp.awaiting, tc.requestID)
+			assert.Equal(t, exp, &u, "recordResponse should end its request alone, and record the subscription of a successful response for the request's account")
+		})
+	}
+
+	t.Run("rejection of an account already subscribed", func(t *testing.T) {
 		t.Parallel()
-		ex := newTestExchange(t)
-		err := ex.sendWsAPIRequest(t.Context(), nullResponseConnection{}, spotDefaultRate, &WebsocketAPIRequest{ID: "1", Method: "session.status"}, nil)
-		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "sendWsAPIRequest should fail a null response")
-		assert.ErrorIs(t, err, common.ErrNoResponse, "sendWsAPIRequest should report a null response as no response")
+		var u userDataStreams
+		u.expect("spot", asset.Spot)
+		u.expect("margin", asset.Margin)
+		u.expect("rejected", asset.Spot)
+		u.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
+		u.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
+		u.recordResponse("rejected", []byte(`{"id":"rejected","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`))
+		assert.Equal(t, map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin}, u.subscriptions, "successful responses should record their subscriptions, and a rejection should leave them alone")
+		assert.Empty(t, u.pending, "responses should end their requests' pending state")
 	})
+
+	t.Run("requests answered late, twice or never made", func(t *testing.T) {
+		t.Parallel()
+		var u userDataStreams
+		u.recordResponse("unknown", []byte(`{"id":"unknown","status":200,"result":{"subscriptionId":3}}`))
+		assert.Equal(t, new(userDataStreams), &u, "a response to a request that is not a subscription should not record one")
+		u.expect("spot", asset.Spot)
+		u.expect("margin", asset.Margin)
+		u.returned("spot")
+		u.recordResponse("unknown", []byte(`{"id":"unknown","status":200,"result":{"subscriptionId":3}}`))
+		response := []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`)
+		u.recordResponse("spot", response)
+		exp := &userDataStreams{
+			pending:       map[string]asset.Item{"margin": asset.Margin},
+			awaiting:      map[string]asset.Item{"margin": asset.Margin},
+			subscriptions: map[uint64]asset.Item{0: asset.Spot},
+		}
+		assert.Equal(t, exp, &u, "a response should record its subscription though its sender gave up, and one to an unknown request nothing")
+		u.remove(0)
+		u.recordResponse("spot", response)
+		exp.subscriptions = map[uint64]asset.Item{}
+		assert.Equal(t, exp, &u, "a response should record its subscription once")
+		u.mu.Lock()
+		assertWaitsFor(t, u.mu.Unlock, func() { u.recordResponse("unknown", nil) })
+	})
+}
+
+func TestParseSubscriptionID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, data string
+		path       []string
+		exp        uint64
+		err        error
+	}{
+		{"response", `{"id":"1","status":200,"subscriptionId":4,"result":{"subscriptionId":9}}`, []string{"result", "subscriptionId"}, 9, nil},
+		{"event", `{"event":{"subscriptionId":9},"subscriptionId":4}`, []string{"subscriptionId"}, 4, nil},
+		{"zero", `{"subscriptionId":0}`, []string{"subscriptionId"}, 0, nil},
+		{"largest ID", `{"subscriptionId":18446744073709551615}`, []string{"subscriptionId"}, math.MaxUint64, nil},
+		{"no ID", `{"event":{"e":"balanceUpdate"}}`, []string{"subscriptionId"}, 0, jsonparser.KeyPathNotFoundError},
+		{"cut short", `{"subscriptionId":`, []string{"subscriptionId"}, 0, jsonparser.MalformedJsonError},
+		{"null", `{"subscriptionId":null}`, []string{"subscriptionId"}, 0, strconv.ErrSyntax},
+		{"negative", `{"subscriptionId":-1}`, []string{"subscriptionId"}, 0, strconv.ErrSyntax},
+		{"fraction", `{"subscriptionId":1.5}`, []string{"subscriptionId"}, 0, strconv.ErrSyntax},
+		{"hexadecimal text", `{"subscriptionId":"0x10"}`, []string{"subscriptionId"}, 0, strconv.ErrSyntax},
+		{"past the largest ID", `{"subscriptionId":18446744073709551616}`, []string{"subscriptionId"}, math.MaxUint64, strconv.ErrRange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := parseSubscriptionID([]byte(tc.data), tc.path...)
+			require.ErrorIs(t, err, tc.err, "parseSubscriptionID must return the expected error")
+			assert.Equal(t, tc.exp, got, "parseSubscriptionID should return the ID at the path, and with an error none or the largest one it is past")
+		})
+	}
+}
+
+func TestUserDataStreamsAsset(t *testing.T) {
+	t.Parallel()
+	u := userDataStreams{
+		pending:       map[string]asset.Item{"7": asset.Spot},
+		awaiting:      map[string]asset.Item{"7": asset.Spot},
+		subscriptions: map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, math.MaxUint64: asset.Spot},
+	}
+	for _, tc := range []struct {
+		name    string
+		streams *userDataStreams
+		id      uint64
+		exp     asset.Item
+		ok      bool
+	}{
+		{"spot subscription", &u, 0, asset.Spot, true},
+		{"margin subscription", &u, 1, asset.Margin, true},
+		{"largest subscription ID", &u, math.MaxUint64, asset.Spot, true},
+		{"unknown subscription", &u, 7, asset.Empty, false},
+		{"nothing subscribed yet", new(userDataStreams), 0, asset.Empty, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, ok := tc.streams.asset(tc.id)
+			assert.Equal(t, tc.ok, ok, "asset should report whether the subscription is known")
+			assert.Equal(t, tc.exp, a, "asset should return the asset of the subscription's account")
+		})
+	}
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, func() { u.asset(0) })
+}
+
+func TestUserDataStreamsHas(t *testing.T) {
+	t.Parallel()
+	// So many other accounts' streams that a check of one of them alone would rarely pass
+	subscriptions, awaiting := make(map[uint64]asset.Item), make(map[string]asset.Item)
+	for i := range uint64(1000) {
+		subscriptions[i], awaiting[strconv.FormatUint(i, 10)] = asset.Margin, asset.Margin
+	}
+	subscribed, requested := maps.Clone(subscriptions), maps.Clone(awaiting)
+	subscribed[1000], requested["spot"] = asset.Spot, asset.Spot
+	for _, tc := range []struct {
+		name    string
+		streams *userDataStreams
+		a       asset.Item
+		exp     bool
+	}{
+		{"nothing subscribed", new(userDataStreams), asset.Spot, false},
+		{"other accounts' subscriptions and requests", &userDataStreams{pending: awaiting, awaiting: awaiting, subscriptions: subscriptions}, asset.Spot, false},
+		{"spot subscribed", &userDataStreams{subscriptions: subscribed}, asset.Spot, true},
+		{"spot request awaited", &userDataStreams{pending: requested, awaiting: requested}, asset.Spot, true},
+		{"spot request given up", &userDataStreams{pending: requested, awaiting: awaiting, subscriptions: subscriptions}, asset.Spot, false},
+		{"margin subscribed", &userDataStreams{subscriptions: map[uint64]asset.Item{1: asset.Margin}}, asset.Margin, true},
+		{"margin request awaited", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}}, asset.Margin, true},
+		{"margin request awaited beside a spot subscription", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Margin, true},
+		{"spot subscribed beside a margin request awaited", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Spot, true},
+		{"spot subscribed and awaited, but not margin", &userDataStreams{awaiting: map[string]asset.Item{"spot": asset.Spot}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Margin, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.streams.has(tc.a), "has should report whether the account's stream is subscribed or its subscription awaited")
+		})
+	}
+	var u userDataStreams
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, func() { u.has(asset.Spot) })
+	require.True(t, u.mu.TryLock(), "has must release the lock")
+	u.mu.Unlock()
+}
+
+func TestUserDataStreamsRemove(t *testing.T) {
+	t.Parallel()
+	var unused userDataStreams
+	unused.remove(0)
+	assert.Equal(t, new(userDataStreams), &unused, "remove should change nothing before a subscription is recorded")
+	newStreams := func(subscriptions map[uint64]asset.Item) *userDataStreams {
+		return &userDataStreams{pending: map[string]asset.Item{"0": asset.Spot}, awaiting: map[string]asset.Item{"0": asset.Spot}, subscriptions: subscriptions}
+	}
+	u := newStreams(map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, 2: asset.Spot, 1<<32 + 1: asset.Spot})
+	u.remove(9)
+	assert.Equal(t, newStreams(map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, 2: asset.Spot, 1<<32 + 1: asset.Spot}), u, "remove should change nothing for an ID without a subscription")
+	for _, id := range []uint64{0, 0, 1<<32 + 1} { // The second 0 finds no subscription either
+		u.remove(id)
+	}
+	assert.Equal(t, newStreams(map[uint64]asset.Item{1: asset.Margin, 2: asset.Spot}), u, "remove should forget its subscription alone")
+	u.remove(1)
+	u.remove(2)
+	assert.Equal(t, newStreams(map[uint64]asset.Item{}), u, "remove should leave the requests alone when it forgets the last subscription")
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, func() { u.remove(1) })
+}
+
+func TestUserDataStreamsReset(t *testing.T) {
+	t.Parallel()
+	var u userDataStreams
+	u.reset()
+	assert.Equal(t, new(userDataStreams), &u, "reset should change nothing before a request is made")
+	u.expect("spot", asset.Spot)
+	u.expect("margin", asset.Margin)
+	u.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
+	u.expect("unanswered", asset.Spot)
+	u.returned("unanswered")
+	u.reset()
+	assert.Empty(t, u.pending, "reset should forget every request, awaited or not")
+	assert.Empty(t, u.awaiting, "reset should end the wait for every request")
+	assert.Empty(t, u.subscriptions, "reset should forget every subscription")
+	u.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
+	assert.Empty(t, u.subscriptions, "a response to a request made before a reset should record no subscription")
+	for _, tc := range []struct {
+		name    string
+		streams *userDataStreams
+	}{
+		{"a request awaited alone", &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{"spot": asset.Spot}}},
+		{"a request given up alone", &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{}}},
+		{"a subscription alone", &userDataStreams{subscriptions: map[uint64]asset.Item{0: asset.Spot}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.streams.reset()
+			assert.Empty(t, tc.streams.pending, "reset should forget the request")
+			assert.Empty(t, tc.streams.awaiting, "reset should end the wait for the request")
+			assert.Empty(t, tc.streams.subscriptions, "reset should forget the subscription")
+		})
+	}
+	u.mu.Lock()
+	assertWaitsFor(t, u.mu.Unlock, u.reset)
+}
+
+func TestSendWebsocketAPIRequest(t *testing.T) { //nolint:tparallel // The cases share ex and its connection in order
+	t.Parallel()
 	ex := newTestExchange(t)
 	err := ex.SendWebsocketAPIRequest(t.Context(), spotDefaultRate, "session.status", nil, nil)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "SendWebsocketAPIRequest should error without a connection")
@@ -548,6 +948,143 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 	var resp []WebsocketRateLimitResponse
 	require.NoError(t, ex.SendSignedWebsocketAPIRequest(t.Context(), currentOrderCountUsageRate, "account.rateLimits.orders", nil, &resp), "SendSignedWebsocketAPIRequest must sign a request without parameters")
 	assert.NotEmpty(t, resp, "SendSignedWebsocketAPIRequest should decode the result")
+}
+
+func TestSendWebsocketAPIRequestOn(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	t.Run("fails a null response", func(t *testing.T) {
+		t.Parallel()
+		err := ex.sendWebsocketAPIRequestOn(t.Context(), nullResponseConnection{}, spotDefaultRate, &WebsocketAPIRequest{ID: "1", Method: "session.status"}, nil)
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "sendWebsocketAPIRequestOn should fail a null response")
+		assert.ErrorIs(t, err, common.ErrNoResponse, "sendWebsocketAPIRequestOn should report a null response as no response")
+		assert.EqualError(t, err, "websocket API request failed: session.status: "+common.ErrNoResponse.Error(), "sendWebsocketAPIRequestOn should name the method of a null response")
+	})
+
+	for _, tc := range []struct {
+		name, reply string
+		// err is the whole text of the error expected, for a reply other than a result, and errs what it wraps
+		err  string
+		errs []error
+	}{
+		{name: "result", reply: `{"id":"7","status":200,"result":{"mins":5,"price":"123456789.12345678","closeTime":1791285061000},"rateLimits":[]}`},
+		{
+			"error", `{"id":"7","status":400,"error":{"code":-1121,"msg":"Invalid symbol."}}`,
+			"websocket API request failed: avgPrice status 400: " + (&APIError{Code: -1121, Message: "Invalid symbol."}).Error(),
+			[]error{errWebsocketAPIRequestFailed, errAPIResponse, currency.ErrPairNotFound},
+		},
+		{
+			"error with data", `{"id":"7","status":418,"error":{"code":-1003,"msg":"IP banned.","data":{"serverTime":1659142907531,"retryAfter":1659146400000}}}`,
+			"websocket API request failed: avgPrice status 418: " + (&APIError{Code: -1003, Message: "IP banned.", Data: json.RawMessage(`{"serverTime":1659142907531,"retryAfter":1659146400000}`)}).Error(),
+			[]error{errWebsocketAPIRequestFailed, errAPIResponse},
+		},
+		{
+			"error beside a result", `{"id":"7","status":200,"result":{"mins":5,"price":"1","closeTime":1791285061000},"error":{"code":-1002,"msg":"Unauthorized."}}`,
+			"websocket API request failed: avgPrice status 200: " + (&APIError{Code: -1002, Message: "Unauthorized."}).Error(),
+			[]error{errWebsocketAPIRequestFailed, errAPIResponse, request.ErrAuthRequestFailed},
+		},
+		{"failed status without an error", `{"id":"7","status":429,"result":{"mins":5,"price":"1","closeTime":1791285061000}}`, "websocket API request failed: avgPrice status 429", []error{errWebsocketAPIRequestFailed}},
+		{"no status", `{"id":"7","result":{"mins":5,"price":"1","closeTime":1791285061000}}`, "websocket API request failed: avgPrice status 0", []error{errWebsocketAPIRequestFailed}},
+		{"no result", `{"id":"7","status":200}`, common.ErrNoResponse.Error(), []error{common.ErrNoResponse}},
+		{"null result", `{"id":"7","status":200,"result":null}`, common.ErrNoResponse.Error(), []error{common.ErrNoResponse}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			req := &WebsocketAPIRequest{ID: "7", Method: "avgPrice", Params: map[string]any{"symbol": "BTCUSDT"}}
+			var sent int
+			conn := &answeredConnection{answer: func(gotCtx context.Context, epl request.EndpointLimit, signature, payload any) ([]byte, error) {
+				sent++
+				assert.Equal(t, ctx, gotCtx, "sendWebsocketAPIRequestOn should send the request with its caller's context")
+				assert.Equal(t, getCurrentAveragePriceRate, epl, "sendWebsocketAPIRequestOn should send the request on the endpoint limit given")
+				assert.Equal(t, "7", signature, "sendWebsocketAPIRequestOn should match the response by the request's ID")
+				assert.Same(t, req, payload, "sendWebsocketAPIRequestOn should send the request given")
+				return []byte(tc.reply), nil
+			}}
+			result := &WebsocketAveragePriceResponse{IntervalInMinutes: 1}
+			err := ex.sendWebsocketAPIRequestOn(ctx, conn, getCurrentAveragePriceRate, req, &result)
+			assert.Equal(t, 1, sent, "sendWebsocketAPIRequestOn should send the request once")
+			if tc.err == "" {
+				require.NoError(t, err, "sendWebsocketAPIRequestOn must not error")
+				assert.Equal(t, &WebsocketAveragePriceResponse{IntervalInMinutes: 5, Price: 123456789.12345678, CloseTime: types.Time(time.UnixMilli(1791285061000))}, result, "sendWebsocketAPIRequestOn should decode the whole result")
+				return
+			}
+			require.EqualError(t, err, tc.err, "sendWebsocketAPIRequestOn must return the expected error")
+			for _, exp := range tc.errs {
+				assert.ErrorIs(t, err, exp, "sendWebsocketAPIRequestOn should wrap the expected errors")
+			}
+			assert.Equal(t, &WebsocketAveragePriceResponse{IntervalInMinutes: 1}, result, "sendWebsocketAPIRequestOn should leave the result alone on an error")
+		})
+	}
+
+	for _, tc := range []struct {
+		name, reply string
+		// err is the error of decoding what cannot be
+		err error
+	}{
+		{"undecodable response", `{"id":"7","status":200`, json.Unmarshal([]byte(`{"id":"7","status":200`), new(*WebsocketAPIResponse))},
+		{"undecodable result", `{"id":"7","status":200,"result":"none"}`, json.Unmarshal([]byte(`"none"`), new(*WebsocketAveragePriceResponse))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &answeredConnection{answer: func(context.Context, request.EndpointLimit, any, any) ([]byte, error) { return []byte(tc.reply), nil }}
+			result := &WebsocketAveragePriceResponse{IntervalInMinutes: 1}
+			err := ex.sendWebsocketAPIRequestOn(t.Context(), conn, getCurrentAveragePriceRate, &WebsocketAPIRequest{ID: "7", Method: "avgPrice"}, &result)
+			require.Error(t, err, "sendWebsocketAPIRequestOn must return the decoding error")
+			assert.Equal(t, tc.err, err, "sendWebsocketAPIRequestOn should return the decoding error as it is")
+			assert.Equal(t, &WebsocketAveragePriceResponse{IntervalInMinutes: 1}, result, "sendWebsocketAPIRequestOn should leave the result alone on an error")
+		})
+	}
+
+	for _, tc := range []struct {
+		name, reply string
+		err         error
+	}{
+		{"unwanted result", `{"id":"7","status":200,"result":{}}`, nil},
+		{"unwanted null result", `{"id":"7","status":200,"result":null}`, nil},
+		{"error without a result wanted", `{"id":"7","status":400,"error":{"code":-1121,"msg":"Invalid symbol."}}`, currency.ErrPairNotFound},
+		{"failed status without a result wanted", `{"id":"7","status":503}`, errWebsocketAPIRequestFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &answeredConnection{answer: func(context.Context, request.EndpointLimit, any, any) ([]byte, error) { return []byte(tc.reply), nil }}
+			err := ex.sendWebsocketAPIRequestOn(t.Context(), conn, spotDefaultRate, &WebsocketAPIRequest{ID: "7", Method: "order.test"}, nil)
+			assert.ErrorIs(t, err, tc.err, "sendWebsocketAPIRequestOn should return only a failed request's error when no result is wanted")
+		})
+	}
+
+	t.Run("no response", func(t *testing.T) {
+		t.Parallel()
+		result := &WebsocketAveragePriceResponse{IntervalInMinutes: 1}
+		err := ex.sendWebsocketAPIRequestOn(t.Context(), failingSendConnection{}, getCurrentAveragePriceRate, &WebsocketAPIRequest{ID: "7", Method: "avgPrice"}, &result)
+		require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "sendWebsocketAPIRequestOn must return the connection's error")
+		assert.Equal(t, &WebsocketAveragePriceResponse{IntervalInMinutes: 1}, result, "sendWebsocketAPIRequestOn should leave the result alone on an error")
+	})
+
+	t.Run("request cancelled before it is sent", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		conn := &answeredConnection{answer: func(context.Context, request.EndpointLimit, any, any) ([]byte, error) {
+			assert.Fail(t, "a cancelled request should not be sent")
+			return nil, websocket.ErrSignatureTimeout
+		}}
+		err := ex.sendWebsocketAPIRequestOn(ctx, conn, spotOrderRate, &WebsocketAPIRequest{ID: "7", Method: "order.place"}, nil)
+		assert.ErrorIs(t, err, context.Canceled, "sendWebsocketAPIRequestOn should return the cancellation")
+	})
+
+	t.Run("average price on a connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsAPITestExchange(t, false)
+		var result *WebsocketAveragePriceResponse
+		req := &WebsocketAPIRequest{ID: ex.MessageID(), Method: "avgPrice", Params: map[string]any{"symbol": "BTCUSDT"}}
+		require.NoError(t, ex.sendWebsocketAPIRequestOn(t.Context(), ex.wsAPI.get(), getCurrentAveragePriceRate, req, &result), "sendWebsocketAPIRequestOn must not error")
+		if mockTests {
+			assert.Equal(t, &WebsocketAveragePriceResponse{IntervalInMinutes: 5, Price: 86109.15045074, CloseTime: types.Time(time.UnixMilli(1791285061000))}, result, "sendWebsocketAPIRequestOn should decode the average price")
+		} else {
+			assert.Positive(t, result.Price.Float64(), "sendWebsocketAPIRequestOn should decode the average price")
+		}
+	})
 }
 
 func TestGetWebsocketAveragePrice(t *testing.T) {
@@ -805,6 +1342,59 @@ func TestGetWebsocketTradingDayTickers(t *testing.T) {
 	}
 }
 
+func TestSetSymbols(t *testing.T) {
+	t.Parallel()
+	ethUSDT := currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name  string
+		ex    *Exchange
+		pairs currency.Pairs
+		exp   websocketParams
+		err   error
+	}{
+		{"no pairs", e, nil, websocketParams{"limit": uint64(5)}, nil},
+		{"one pair", e, currency.Pairs{currency.NewBTCUSDT()}, websocketParams{"limit": uint64(5), "symbol": "BTCUSDT"}, nil},
+		{"one lower-case pair with a delimiter", e, currency.Pairs{ethUSDT}, websocketParams{"limit": uint64(5), "symbol": "ETHUSDT"}, nil},
+		{"two pairs", e, currency.Pairs{ethUSDT, currency.NewBTCUSDT()}, websocketParams{"limit": uint64(5), "symbols": []string{"ETHUSDT", "BTCUSDT"}}, nil},
+		{"three pairs", e, currency.Pairs{ethUSDT, currency.NewPair(currency.XRP, currency.USDT), currency.NewBTCUSDT()}, websocketParams{"limit": uint64(5), "symbols": []string{"ETHUSDT", "XRPUSDT", "BTCUSDT"}}, nil},
+		{"pairs on an exchange with only a spot pair format", newSingleAssetExchange(t, asset.Spot), currency.Pairs{ethUSDT, currency.NewBTCUSDT()}, websocketParams{"limit": uint64(5), "symbols": []string{"ETHUSDT", "BTCUSDT"}}, nil},
+		{"empty pair", e, currency.Pairs{currency.EMPTYPAIR}, websocketParams{"limit": uint64(5)}, currency.ErrCurrencyPairEmpty},
+		{"empty pair after a pair", e, currency.Pairs{currency.NewBTCUSDT(), currency.EMPTYPAIR}, websocketParams{"limit": uint64(5)}, currency.ErrCurrencyPairEmpty},
+		{"exchange without a spot pair format", newSingleAssetExchange(t, asset.Margin), currency.Pairs{currency.NewBTCUSDT()}, websocketParams{"limit": uint64(5)}, currency.ErrAssetNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := websocketParams{"limit": uint64(5)}
+			require.ErrorIs(t, tc.ex.setSymbols(params, tc.pairs), tc.err, "setSymbols must return the expected error")
+			assert.Equal(t, tc.exp, params, "setSymbols should set symbol for one pair and symbols for several in their order, and nothing for none or on an error")
+		})
+	}
+}
+
+func TestSetSymbol(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ex   *Exchange
+		pair currency.Pair
+		exp  websocketParams
+		err  error
+	}{
+		{"pair", e, currency.NewBTCUSDT(), websocketParams{"limit": uint64(5), "symbol": "BTCUSDT"}, nil},
+		{"lower-case pair with a delimiter", e, currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), websocketParams{"limit": uint64(5), "symbol": "ETHUSDT"}, nil},
+		{"pair on an exchange with only a spot pair format", newSingleAssetExchange(t, asset.Spot), currency.NewBTCUSDT(), websocketParams{"limit": uint64(5), "symbol": "BTCUSDT"}, nil},
+		{"empty pair", e, currency.EMPTYPAIR, websocketParams{"limit": uint64(5)}, currency.ErrCurrencyPairEmpty},
+		{"exchange without a spot pair format", newSingleAssetExchange(t, asset.Margin), currency.NewBTCUSDT(), websocketParams{"limit": uint64(5)}, currency.ErrAssetNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := websocketParams{"limit": uint64(5)}
+			require.ErrorIs(t, tc.ex.setSymbol(params, tc.pair), tc.err, "setSymbol must return the expected error")
+			assert.Equal(t, tc.exp, params, "setSymbol should set the pair's symbol, and nothing on an error")
+		})
+	}
+}
+
 func TestGetWebsocketAggregatedTrades(t *testing.T) {
 	t.Parallel()
 	start, end := wsAPITimeRange()
@@ -860,6 +1450,154 @@ func TestGetWebsocketOptimisedCandlestick(t *testing.T) {
 	} else {
 		assert.Len(t, got, 2, "GetWebsocketOptimisedCandlestick should return the requested number of klines")
 	}
+}
+
+func TestGetWebsocketKlines(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	ex := newTestExchange(t)
+	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	ctx := t.Context()
+	var requests []*WebsocketAPIRequest
+	var reply string
+	ex.wsAPI.set(&answeredConnection{answer: func(gotCtx context.Context, epl request.EndpointLimit, _, payload any) ([]byte, error) {
+		assert.Equal(t, ctx, gotCtx, "getWebsocketKlines should send its request with its caller's context")
+		assert.Equal(t, getKlineRate, epl, "getWebsocketKlines should request klines on their rate limit")
+		req, ok := payload.(*WebsocketAPIRequest)
+		if assert.True(t, ok, "getWebsocketKlines should send a WebSocket API request") {
+			requests = append(requests, req)
+		}
+		if reply == "" {
+			return nil, websocket.ErrSignatureTimeout
+		}
+		return []byte(reply), nil
+	}}, time.Minute)
+
+	// The cases share ex in order, so each also checks that a request keeps nothing from the last
+	for _, tc := range []struct {
+		name, method string
+		arg          *WebsocketKlinesRequest
+		params       map[string]any
+		result       string
+		exp          []CandleStickResponse
+	}{
+		{
+			"every parameter", "klines",
+			&WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneHour, StartTime: start, EndTime: end, TimeZone: "-1:00", Limit: 1000},
+			map[string]any{"symbol": "BTCUSDT", "interval": "1h", "startTime": int64(1744103854944), "endTime": int64(1744190254944), "timeZone": "-1:00", "limit": uint64(1000)},
+			`[[1744106400000,"78966.30000000","79061.60000000","78964.10000000","79014.40000000","2290.53800000",1744109999999,"180985487.37720000",2283,"1171.64000000","92576431.61600000","0"],` +
+				`[1744110000000,"0.01083900","0.01084200","0.01083700","0.01084100","123456789.12345678",1744113599999,"1338395.05088914",1,"3.5","0.03794350","0"]]`,
+			[]CandleStickResponse{
+				{
+					OpenTime: types.Time(time.UnixMilli(1744106400000)), OpenPrice: 78966.3, HighPrice: 79061.6, LowPrice: 78964.1, ClosePrice: 79014.4, Volume: 2290.538,
+					CloseTime: types.Time(time.UnixMilli(1744109999999)), QuoteAssetVolume: 180985487.3772, NumberOfTrades: 2283, TakerBuyBaseAssetVolume: 1171.64, TakerBuyQuoteAssetVolume: 92576431.616,
+				},
+				{
+					OpenTime: types.Time(time.UnixMilli(1744110000000)), OpenPrice: 0.010839, HighPrice: 0.010842, LowPrice: 0.010837, ClosePrice: 0.010841, Volume: 123456789.12345678,
+					CloseTime: types.Time(time.UnixMilli(1744113599999)), QuoteAssetVolume: 1338395.05088914, NumberOfTrades: 1, TakerBuyBaseAssetVolume: 3.5, TakerBuyQuoteAssetVolume: 0.0379435,
+				},
+			},
+		},
+		{
+			"required parameters alone", "uiKlines",
+			&WebsocketKlinesRequest{Symbol: currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), Interval: kline.OneMonth},
+			map[string]any{"symbol": "ETHUSDT", "interval": "1M"},
+			`[]`,
+			[]CandleStickResponse{},
+		},
+		{
+			"start time alone", "klines",
+			&WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin, StartTime: start},
+			map[string]any{"symbol": "BTCUSDT", "interval": "1m", "startTime": int64(1744103854944)},
+			`[]`,
+			[]CandleStickResponse{},
+		},
+		{
+			"end time alone", "klines",
+			&WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin, EndTime: end},
+			map[string]any{"symbol": "BTCUSDT", "interval": "1m", "endTime": int64(1744190254944)},
+			`[]`,
+			[]CandleStickResponse{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests, reply = nil, `{"status":200,"result":`+tc.result+`}`
+			got, err := ex.getWebsocketKlines(ctx, tc.method, tc.arg)
+			require.NoError(t, err, "getWebsocketKlines must not error")
+			require.Len(t, requests, 1, "getWebsocketKlines must send one request")
+			assert.Equal(t, tc.method, requests[0].Method, "getWebsocketKlines should request the method given")
+			assert.Equal(t, tc.params, requests[0].Params, "getWebsocketKlines should send the parameters set alone, unsigned")
+			assert.Equal(t, tc.exp, got, "getWebsocketKlines should return every kline in its order")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		arg  *WebsocketKlinesRequest
+		err  error
+	}{
+		{"nil request", nil, common.ErrNilPointer},
+		{"empty pair", &WebsocketKlinesRequest{Interval: kline.OneMin}, currency.ErrCurrencyPairEmpty},
+		{"unsupported interval", &WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.TenMin}, kline.ErrUnsupportedInterval},
+		{"start time after the end time", &WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin, StartTime: end, EndTime: start}, common.ErrStartAfterEnd},
+		{"start time equal to the end time", &WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin, StartTime: start, EndTime: start}, common.ErrStartEqualsEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests = nil
+			got, err := ex.getWebsocketKlines(ctx, "klines", tc.arg)
+			require.ErrorIs(t, err, tc.err, "getWebsocketKlines must return the expected error")
+			assert.Nil(t, got, "getWebsocketKlines should return no klines with an error")
+			assert.Empty(t, requests, "getWebsocketKlines should not send a request it refuses")
+		})
+	}
+
+	arg := &WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin}
+	for _, tc := range []struct {
+		name, reply string
+		err         error
+	}{
+		{"error reply", `{"status":400,"error":{"code":-1121,"msg":"Invalid symbol."}}`, currency.ErrPairNotFound},
+		{"null result", `{"status":200,"result":null}`, common.ErrNoResponse},
+		{"no response", "", websocket.ErrSignatureTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply = tc.reply
+			got, err := ex.getWebsocketKlines(ctx, "klines", arg)
+			require.ErrorIs(t, err, tc.err, "getWebsocketKlines must return the request's error")
+			assert.Nil(t, got, "getWebsocketKlines should return no klines with an error")
+		})
+	}
+
+	t.Run("not connected", func(t *testing.T) {
+		t.Parallel()
+		got, err := e.getWebsocketKlines(t.Context(), "klines", arg)
+		require.ErrorIs(t, err, websocket.ErrNotConnected, "getWebsocketKlines must error without a connection")
+		assert.Nil(t, got, "getWebsocketKlines should return no klines with an error")
+	})
+
+	t.Run("klines on a connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsAPITestExchange(t, false)
+		start, end := wsAPITimeRange()
+		got, err := ex.getWebsocketKlines(t.Context(), "klines", &WebsocketKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneMin, StartTime: start, EndTime: end, TimeZone: "8", Limit: 2})
+		require.NoError(t, err, "getWebsocketKlines must not error")
+		if !mockTests {
+			assert.Len(t, got, 2, "getWebsocketKlines should return the requested number of klines")
+			return
+		}
+		exp := []CandleStickResponse{
+			{
+				OpenTime: types.Time(time.UnixMilli(1791284940000)), OpenPrice: 86118.01, HighPrice: 86118.01, LowPrice: 86084.76, ClosePrice: 86098.49, Volume: 14.53391,
+				CloseTime: types.Time(time.UnixMilli(1791284999999)), QuoteAssetVolume: 1251305.669455, NumberOfTrades: 2848, TakerBuyBaseAssetVolume: 4.42658, TakerBuyQuoteAssetVolume: 381118.685144,
+			},
+			{
+				OpenTime: types.Time(time.UnixMilli(1791285000000)), OpenPrice: 86098.48, HighPrice: 86098.49, LowPrice: 86070.01, ClosePrice: 86093.17, Volume: 13.57808,
+				CloseTime: types.Time(time.UnixMilli(1791285059999)), QuoteAssetVolume: 1168830.8943479, NumberOfTrades: 3152, TakerBuyBaseAssetVolume: 5.04355, TakerBuyQuoteAssetVolume: 434161.5832813,
+			},
+		}
+		assert.Equal(t, exp, got, "getWebsocketKlines should return the klines")
+	})
 }
 
 func TestWebsocketLogOutOfSession(t *testing.T) {
@@ -1605,8 +2343,8 @@ func TestSetWebsocketOneCancelsTheOtherLegParams(t *testing.T) {
 		} {
 			t.Run(leg+" leg "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				params := wsParams{}
-				setWsOneCancelsTheOtherLegParams(params, leg, &OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", IcebergQuantity: tc.iceberg, TimeInForce: TimeInForceGoodTillCancel})
+				params := websocketParams{}
+				setWebsocketOneCancelsTheOtherLegParams(params, leg, &OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", IcebergQuantity: tc.iceberg, TimeInForce: TimeInForceGoodTillCancel})
 				got, ok := params[leg+"IcebergQty"]
 				assert.Equal(t, tc.exp, got, "the iceberg quantity should be sent as a plain decimal string")
 				assert.Equal(t, tc.exp != nil, ok, "the iceberg quantity should be sent only when set")
@@ -1841,6 +2579,61 @@ func TestWebsocketTestNewOrder(t *testing.T) {
 	}
 }
 
+func TestOrderParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		arg  *WebsocketPlaceOrderRequest
+		exp  websocketParams
+		err  error
+	}{
+		{
+			name: "every parameter",
+			arg: &WebsocketPlaceOrderRequest{
+				Symbol:                     currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter),
+				Side:                       SideSell,
+				Type:                       OrderTypeStopLossLimit,
+				TimeInForce:                TimeInForceGoodTillCancel,
+				Price:                      123456789.12345678,
+				Quantity:                   0.00000001,
+				QuoteOrderQuantity:         100.5,
+				NewClientOrderID:           "gct-order",
+				NewOrderResponseType:       NewOrderResponseTypeResult,
+				StopPrice:                  23416.1,
+				TrailingDeltaInBasisPoints: 10,
+				IcebergQuantity:            0.002,
+				StrategyID:                 math.MaxUint64,
+				StrategyType:               1000000,
+				SelfTradePreventionMode:    SelfTradePreventionModeExpireMaker,
+				PegPriceType:               PegPriceTypeMarketPeg,
+				PegOffsetValue:             100,
+				PegOffsetType:              PegOffsetTypePriceLevel,
+			},
+			exp: websocketParams{
+				"symbol": "BTCUSDT", "side": Side("SELL"), "type": OrderType("STOP_LOSS_LIMIT"), "timeInForce": "GTC", "price": "123456789.12345678", "quantity": "0.00000001",
+				"quoteOrderQty": "100.5", "newClientOrderId": "gct-order", "newOrderRespType": "RESULT", "stopPrice": "23416.1", "trailingDelta": uint64(10), "icebergQty": "0.002",
+				"strategyId": uint64(math.MaxUint64), "strategyType": uint64(1000000), "selfTradePreventionMode": "EXPIRE_MAKER", "pegPriceType": "MARKET_PEG", "pegOffsetValue": uint64(100), "pegOffsetType": "PRICE_LEVEL",
+			},
+		},
+		{
+			name: "required parameters alone",
+			arg:  &WebsocketPlaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket},
+			exp:  websocketParams{"symbol": "BTCUSDT", "side": Side("BUY"), "type": OrderType("MARKET")},
+		},
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "no side", arg: &WebsocketPlaceOrderRequest{Symbol: currency.NewBTCUSDT(), Type: OrderTypeMarket, Quantity: 1}, err: order.ErrSideIsInvalid},
+		{name: "no type", arg: &WebsocketPlaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 1}, err: order.ErrTypeIsInvalid},
+		{name: "empty pair", arg: &WebsocketPlaceOrderRequest{Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, err: currency.ErrCurrencyPairEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := e.orderParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "orderParams must return the expected error")
+			assert.Equal(t, tc.exp, got, "orderParams should return the parameters set alone, and none with an error")
+		})
+	}
+}
+
 func TestWebsocketPlaceNewSOROrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.WebsocketPlaceNewSOROrder(t.Context(), nil)
@@ -2001,6 +2794,56 @@ func TestWebsocketTestNewOrderUsingSOR(t *testing.T) {
 		assert.Equal(t, exp, got, "WebsocketTestNewOrderUsingSOR should return the order's commission rates")
 	} else {
 		assert.NotNil(t, got, "WebsocketTestNewOrderUsingSOR should return the order's commission rates")
+	}
+}
+
+func TestWebsocketSOROrderParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		arg  *WebsocketSOROrderRequest
+		exp  websocketParams
+		err  error
+	}{
+		{
+			name: "every parameter",
+			arg: &WebsocketSOROrderRequest{
+				Symbol:                  currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter),
+				Side:                    SideSell,
+				Type:                    OrderTypeLimit,
+				TimeInForce:             TimeInForceImmediateOrCancel,
+				Price:                   123456789.12345678,
+				Quantity:                0.00000001,
+				NewClientOrderID:        "gct-sor",
+				NewOrderResponseType:    NewOrderResponseTypeAcknowledgement,
+				IcebergQuantity:         0.002,
+				StrategyID:              math.MaxUint64,
+				StrategyType:            1000000,
+				SelfTradePreventionMode: SelfTradePreventionModeExpireBoth,
+			},
+			exp: websocketParams{
+				"symbol": "BTCUSDT", "side": Side("SELL"), "type": OrderType("LIMIT"), "timeInForce": "IOC", "price": "123456789.12345678", "quantity": "0.00000001",
+				"newClientOrderId": "gct-sor", "newOrderRespType": "ACK", "icebergQty": "0.002", "strategyId": uint64(math.MaxUint64), "strategyType": uint64(1000000), "selfTradePreventionMode": "EXPIRE_BOTH",
+			},
+		},
+		{
+			name: "required parameters alone",
+			arg:  &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, Quantity: 0.5},
+			exp:  websocketParams{"symbol": "BTCUSDT", "side": Side("BUY"), "type": OrderType("MARKET"), "quantity": "0.5"},
+		},
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "no side", arg: &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Type: OrderTypeMarket, Quantity: 0.5}, err: order.ErrSideIsInvalid},
+		{name: "no type", arg: &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 0.5}, err: order.ErrTypeIsInvalid},
+		{name: "no quantity", arg: &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket}, err: limits.ErrAmountBelowMin},
+		{name: "negative quantity", arg: &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, Quantity: -0.5}, err: limits.ErrAmountBelowMin},
+		{name: "empty pair", arg: &WebsocketSOROrderRequest{Side: SideBuy, Type: OrderTypeMarket, Quantity: 0.5}, err: currency.ErrCurrencyPairEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := e.wsSOROrderParams(tc.arg)
+			require.ErrorIs(t, err, tc.err, "wsSOROrderParams must return the expected error")
+			assert.Equal(t, tc.exp, got, "wsSOROrderParams should return the parameters set alone, and none with an error")
+		})
 	}
 }
 
@@ -2294,6 +3137,91 @@ func TestWebsocketCurrentOpenOrders(t *testing.T) {
 	}
 }
 
+func TestWebsocketCurrentOpenOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		result, err := new(Exchange).wsCurrentOpenOrdersAtRate(t.Context(), currency.NewBTCUSDT(), spotOpenOrdersAllRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "wsCurrentOpenOrdersAtRate must return the error formatting the symbol")
+		assert.Nil(t, result, "wsCurrentOpenOrdersAtRate should return no orders")
+	})
+
+	// Listed with the greater symbol, ID and client order ID first, so that sorting a listing changes it
+	const (
+		ethOrder    = `{"symbol":"ETHUSDT","orderId":18446744073709551615,"orderListId":-1,"clientOrderId":"gct-3","price":"2700.00000001","side":"SELL","time":1744108000000}`
+		btcOrder    = `{"symbol":"BTCUSDT","orderId":2,"orderListId":7,"clientOrderId":"gct-2","price":"123456789.12345678","executedQty":"0.00000001","status":"PARTIALLY_FILLED","side":"BUY","time":1744106000000}`
+		oldBTCOrder = `{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"gct-1","price":"84000.00000000","side":"SELL","time":1744104000000}`
+	)
+	eth := TradeOrderResponse{Symbol: "ETHUSDT", OrderID: 18446744073709551615, OrderListID: -1, ClientOrderID: "gct-3", Price: 2700.00000001, Side: SideSell, Time: types.Time(time.UnixMilli(1744108000000))}
+	btc := TradeOrderResponse{Symbol: "BTCUSDT", OrderID: 2, OrderListID: 7, ClientOrderID: "gct-2", Price: 123456789.12345678, ExecutedQuantity: 0.00000001, Status: "PARTIALLY_FILLED", Side: SideBuy, Time: types.Time(time.UnixMilli(1744106000000))}
+	oldBTC := TradeOrderResponse{Symbol: "BTCUSDT", OrderID: 1, OrderListID: -1, ClientOrderID: "gct-1", Price: 84000, Side: SideSell, Time: types.Time(time.UnixMilli(1744104000000))}
+	// WebsocketCurrentOpenOrders lists every symbol's orders on the IP pool, and a cancellation of every symbol's on the
+	// cancel pool, while one symbol's listing always draws its own lighter weight
+	for _, tc := range []struct {
+		name                string
+		symbol              currency.Pair
+		allSymbols, drawsOn request.EndpointLimit
+		params, result      string
+		exp                 []TradeOrderResponse
+	}{
+		{"every symbol's", currency.EMPTYPAIR, spotOpenOrdersAllRate, spotOpenOrdersAllRate, "{}", "[" + ethOrder + "," + btcOrder + "," + oldBTCOrder + "]", []TradeOrderResponse{eth, btc, oldBTC}},
+		{"every symbol's for a cancellation", currency.EMPTYPAIR, spotCancelAllListingRate, spotCancelAllListingRate, "{}", "[" + ethOrder + "," + btcOrder + "]", []TradeOrderResponse{eth, btc}},
+		{"every symbol's with none open", currency.EMPTYPAIR, spotOpenOrdersAllRate, spotOpenOrdersAllRate, "{}", "[]", []TradeOrderResponse{}},
+		{"a symbol's", currency.NewBTCUSDT(), spotOpenOrdersAllRate, spotOpenOrdersSpecificRate, `{"symbol":"BTCUSDT"}`, "[" + btcOrder + "," + oldBTCOrder + "]", []TradeOrderResponse{btc, oldBTC}},
+		{"a symbol's for a cancellation", currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), spotCancelAllListingRate, spotOpenOrdersSpecificRate, `{"symbol":"ETHUSDT"}`, "[" + ethOrder + "]", []TradeOrderResponse{eth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactWebsocketAPIExchange(t, "openOrders.status "+tc.params, `"status":200,"result":`+tc.result)
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.wsCurrentOpenOrdersAtRate(t.Context(), tc.symbol, tc.allSymbols)
+			require.NoError(t, err, "wsCurrentOpenOrdersAtRate must not error")
+			assert.Equal(t, tc.exp, result, "wsCurrentOpenOrdersAtRate should return each order in the order listed")
+			assert.Equal(t, 1, sent(), "wsCurrentOpenOrdersAtRate should send one request")
+		})
+	}
+	t.Run("a listing refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactWebsocketAPIExchange(t, `openOrders.status {"symbol":"BTCUSDT"}`, `"status":400,"error":{"code":-1121,"msg":"Invalid symbol."}`)
+		result, err := ex.wsCurrentOpenOrdersAtRate(t.Context(), currency.NewBTCUSDT(), spotOpenOrdersAllRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "wsCurrentOpenOrdersAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "wsCurrentOpenOrdersAtRate should return the refusal as sent")
+		assert.ErrorIs(t, err, currency.ErrPairNotFound, "wsCurrentOpenOrdersAtRate should report the symbol as not found")
+		assert.Nil(t, result, "wsCurrentOpenOrdersAtRate should return no orders")
+	})
+	t.Run("a cancelled listing", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactWebsocketAPIExchange(t, "openOrders.status {}", `"status":200,"result":[]`)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.wsCurrentOpenOrdersAtRate(ctx, currency.EMPTYPAIR, spotOpenOrdersAllRate)
+		require.ErrorIs(t, err, context.Canceled, "wsCurrentOpenOrdersAtRate must return the cancellation")
+		assert.Zero(t, sent(), "wsCurrentOpenOrdersAtRate should send no request")
+	})
+
+	for i, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		allSymbols request.EndpointLimit
+	}{
+		{"a symbol's, mocked or live", currency.NewBTCUSDT(), spotOpenOrdersAllRate},
+		{"every symbol's, mocked or live", currency.EMPTYPAIR, spotCancelAllListingRate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWsAPITestExchange(t, true)
+			result, err := ex.wsCurrentOpenOrdersAtRate(t.Context(), tc.symbol, tc.allSymbols)
+			require.NoError(t, err, "wsCurrentOpenOrdersAtRate must not error")
+			if mockTests {
+				assert.Equal(t, wsAPIFixtureResult[[]TradeOrderResponse](t, "openOrders.status", i), result, "wsCurrentOpenOrdersAtRate should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "wsCurrentOpenOrdersAtRate should return the open orders")
+		})
+	}
+}
+
 func TestWebsocketQueryOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.WebsocketQueryOneCancelsTheOtherOrder(t.Context(), 0, "")
@@ -2308,6 +3236,99 @@ func TestWebsocketQueryOneCancelsTheOtherOrder(t *testing.T) {
 		require.NoError(t, err, "WebsocketQueryOneCancelsTheOtherOrder must not error for a client order list ID")
 		assert.Equal(t, wsAPIFixtureResult[*OneCancelsTheOtherOrderResponse](t, "orderList.status", 1), got, "WebsocketQueryOneCancelsTheOtherOrder should return the order list")
 	}
+}
+
+func TestWebsocketQueryOneCancelsTheOtherOrderAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("neither ID", func(t *testing.T) {
+		t.Parallel()
+		result, err := new(Exchange).wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), 0, "", getOneCancelsTheOtherListRate)
+		require.ErrorIs(t, err, errOrderListIDRequired, "wsQueryOneCancelsTheOtherOrderAtRate must require an ID")
+		assert.Nil(t, result, "wsQueryOneCancelsTheOtherOrderAtRate should return no order list")
+	})
+
+	// WebsocketQueryOneCancelsTheOtherOrder looks a list up on the IP pool, and an untyped cancellation on the cancel pool
+	for _, tc := range []struct {
+		name              string
+		orderListID       uint64
+		listClientOrderID string
+		limit             request.EndpointLimit
+		params            string
+	}{
+		{"order list ID", 27, "", getOneCancelsTheOtherListRate, `{"orderListId":27}`},
+		{"order list ID for a cancellation", 27, "", spotCancelLookupRate, `{"orderListId":27}`},
+		{"largest order list ID", 18446744073709551615, "", getOneCancelsTheOtherListRate, `{"orderListId":18446744073709551615}`},
+		{"list client order ID", 0, "gct-list-1", getOneCancelsTheOtherListRate, `{"origClientOrderId":"gct-list-1"}`},
+		{"list client order ID for a cancellation", 0, "gct-list-1", spotCancelLookupRate, `{"origClientOrderId":"gct-list-1"}`},
+		{"both IDs", 27, "gct-list-1", getOneCancelsTheOtherListRate, `{"orderListId":27,"origClientOrderId":"gct-list-1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &OneCancelsTheOtherOrderResponse{
+				OrderListID: 27, ContingencyType: "OCO", ListStatusType: "EXEC_STARTED", ListOrderStatus: "EXECUTING",
+				ListClientOrderID: "gct-list-1", TransactionTime: types.Time(time.UnixMilli(1565245913483)), Symbol: "LTCBTC",
+				Orders: []OrderListOrder{{Symbol: "LTCBTC", OrderID: 5, ClientOrderID: "gct-take"}, {Symbol: "LTCBTC", OrderID: 4, ClientOrderID: "gct-stop"}},
+			}
+			if tc.orderListID != 0 {
+				exp.OrderListID = tc.orderListID
+			}
+			reply := `"status":200,"result":{"orderListId":` + strconv.FormatUint(exp.OrderListID, 10) + `,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-list-1","transactionTime":1565245913483,"symbol":"LTCBTC","orders":[{"symbol":"LTCBTC","orderId":5,"clientOrderId":"gct-take"},{"symbol":"LTCBTC","orderId":4,"clientOrderId":"gct-stop"}]}`
+			ex, sent := newExactWebsocketAPIExchange(t, "orderList.status "+tc.params, reply)
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), tc.orderListID, tc.listClientOrderID, tc.limit)
+			require.NoError(t, err, "wsQueryOneCancelsTheOtherOrderAtRate must not error")
+			assert.Equal(t, exp, result, "wsQueryOneCancelsTheOtherOrderAtRate should return the order list asked for")
+			assert.Equal(t, 1, sent(), "wsQueryOneCancelsTheOtherOrderAtRate should send one request")
+		})
+	}
+	t.Run("a lookup refused for its timestamp", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactWebsocketAPIExchange(t, `orderList.status {"orderListId":1}`, `"status":400,"error":{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`)
+		result, err := ex.wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), 1, "", getOneCancelsTheOtherListRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "wsQueryOneCancelsTheOtherOrderAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, apiErr, "wsQueryOneCancelsTheOtherOrderAtRate should return the refusal as sent")
+		assert.Nil(t, result, "wsQueryOneCancelsTheOtherOrderAtRate should return no order list")
+	})
+	t.Run("a cancelled lookup", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactWebsocketAPIExchange(t, `orderList.status {"orderListId":27}`, `"status":200,"result":{"orderListId":27}`)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.wsQueryOneCancelsTheOtherOrderAtRate(ctx, 27, "", getOneCancelsTheOtherListRate)
+		require.ErrorIs(t, err, context.Canceled, "wsQueryOneCancelsTheOtherOrderAtRate must return the cancellation")
+		assert.Zero(t, sent(), "wsQueryOneCancelsTheOtherOrderAtRate should send no request")
+	})
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsAPITestExchange(t, true)
+		if mockTests {
+			result, err := ex.wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), 1274512, "", spotCancelLookupRate)
+			require.NoError(t, err, "wsQueryOneCancelsTheOtherOrderAtRate must not error")
+			assert.Equal(t, wsAPIFixtureResult[*OneCancelsTheOtherOrderResponse](t, "orderList.status", 0), result, "wsQueryOneCancelsTheOtherOrderAtRate should decode every field")
+			return
+		}
+		// liveTestOrderListID is the order list ID of a spot order list of the account's. Please supply your own for live
+		// testing
+		liveTestOrderListID := uint64(0)
+		if liveTestOrderListID == 0 {
+			t.Skip("liveTestOrderListID names no order list of the account's to look up")
+		}
+		result, err := ex.wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), liveTestOrderListID, "", spotCancelLookupRate)
+		require.NoError(t, err, "wsQueryOneCancelsTheOtherOrderAtRate must not error")
+		require.NotNil(t, result, "wsQueryOneCancelsTheOtherOrderAtRate must return the order list")
+		assert.Equal(t, liveTestOrderListID, result.OrderListID, "wsQueryOneCancelsTheOtherOrderAtRate should return the order list asked for")
+		assert.NotEmpty(t, result.Orders, "wsQueryOneCancelsTheOtherOrderAtRate should return the order list's orders")
+	})
+	t.Run("an order list Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		result, err := newWsAPITestExchange(t, true).wsQueryOneCancelsTheOtherOrderAtRate(t.Context(), 12569099454, "", getOneCancelsTheOtherListRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "wsQueryOneCancelsTheOtherOrderAtRate must return Binance's refusal")
+		assert.Equalf(t, int64(-2011), apiErr.Code, "wsQueryOneCancelsTheOtherOrderAtRate should be refused for the unknown order list, not for the request: %s", apiErr)
+		assert.Nil(t, result, "wsQueryOneCancelsTheOtherOrderAtRate should return no order list")
+	})
 }
 
 func TestWebsocketQueryOrder(t *testing.T) {
@@ -2325,6 +3346,127 @@ func TestWebsocketQueryOrder(t *testing.T) {
 	}
 }
 
+func TestWebsocketQueryOrderAtRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		err           error
+	}{
+		{"empty symbol", currency.EMPTYPAIR, 28, "gct-1", currency.ErrCurrencyPairEmpty},
+		{"neither ID", currency.NewBTCUSDT(), 0, "", order.ErrOrderIDNotSet},
+		{"symbol without a pair format", currency.NewBTCUSDT(), 28, "gct-1", currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).wsQueryOrderAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, spotOrderQueryRate)
+			require.ErrorIs(t, err, tc.err, "wsQueryOrderAtRate must return the expected error")
+			assert.Nil(t, result, "wsQueryOrderAtRate should return no order")
+		})
+	}
+
+	// WebsocketQueryOrder looks an order up on the IP pool, and an untyped cancellation on the cancel pool
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		limit         request.EndpointLimit
+		params        string
+	}{
+		{"order ID", currency.NewBTCUSDT(), 28, "", spotOrderQueryRate, `{"orderId":28,"symbol":"BTCUSDT"}`},
+		{"order ID for a cancellation", currency.NewBTCUSDT(), 28, "", spotCancelLookupRate, `{"orderId":28,"symbol":"BTCUSDT"}`},
+		{"largest order ID", currency.NewBTCUSDT(), 18446744073709551615, "", spotOrderQueryRate, `{"orderId":18446744073709551615,"symbol":"BTCUSDT"}`},
+		{"client order ID", currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), 0, "gct-1", spotOrderQueryRate, `{"origClientOrderId":"gct-1","symbol":"BTCUSDT"}`},
+		{"client order ID for a cancellation", currency.NewBTCUSDT(), 0, "gct-1", spotCancelLookupRate, `{"origClientOrderId":"gct-1","symbol":"BTCUSDT"}`},
+		{"both IDs", currency.NewBTCUSDT(), 28, "gct-1", spotOrderQueryRate, `{"orderId":28,"origClientOrderId":"gct-1","symbol":"BTCUSDT"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &TradeOrderResponse{
+				Symbol: "BTCUSDT", OrderID: 28, OrderListID: 7, ClientOrderID: "gct-1", Price: 123456789.12345678, OriginalQuantity: 0.00000002,
+				ExecutedQuantity: 0.00000001, Status: "PARTIALLY_FILLED", Side: SideSell, Time: types.Time(time.UnixMilli(1744106000123)),
+			}
+			if tc.orderID != 0 {
+				exp.OrderID = tc.orderID
+			}
+			reply := `"status":200,"result":{"symbol":"BTCUSDT","orderId":` + strconv.FormatUint(exp.OrderID, 10) + `,"orderListId":7,"clientOrderId":"gct-1","price":"123456789.12345678","origQty":"0.00000002","executedQty":"0.00000001","status":"PARTIALLY_FILLED","side":"SELL","time":1744106000123}`
+			ex, sent := newExactWebsocketAPIExchange(t, "order.status "+tc.params, reply)
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.wsQueryOrderAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, tc.limit)
+			require.NoError(t, err, "wsQueryOrderAtRate must not error")
+			assert.Equal(t, exp, result, "wsQueryOrderAtRate should return the order asked for")
+			assert.Equal(t, 1, sent(), "wsQueryOrderAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an order refused as not existing", `"status":400,"error":{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `"status":400,"error":{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactWebsocketAPIExchange(t, `order.status {"orderId":1,"symbol":"BTCUSDT"}`, tc.reply)
+			result, err := ex.wsQueryOrderAtRate(t.Context(), currency.NewBTCUSDT(), 1, "", spotOrderQueryRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "wsQueryOrderAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "wsQueryOrderAtRate should return the refusal as sent")
+			if tc.notFound {
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "wsQueryOrderAtRate should report the order as not found")
+			} else {
+				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "wsQueryOrderAtRate should not report the order as not found")
+			}
+			assert.Nil(t, result, "wsQueryOrderAtRate should return no order")
+		})
+	}
+	t.Run("a cancelled lookup", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactWebsocketAPIExchange(t, `order.status {"orderId":28,"symbol":"BTCUSDT"}`, `"status":200,"result":{"orderId":28}`)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.wsQueryOrderAtRate(ctx, currency.NewBTCUSDT(), 28, "", spotOrderQueryRate)
+		require.ErrorIs(t, err, context.Canceled, "wsQueryOrderAtRate must return the cancellation")
+		assert.Zero(t, sent(), "wsQueryOrderAtRate should send no request")
+	})
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsAPITestExchange(t, true)
+		if mockTests {
+			result, err := ex.wsQueryOrderAtRate(t.Context(), currency.NewBTCUSDT(), 12569099460, "", spotCancelLookupRate)
+			require.NoError(t, err, "wsQueryOrderAtRate must not error")
+			assert.Equal(t, wsAPIFixtureResult[*TradeOrderResponse](t, "order.status", 1), result, "wsQueryOrderAtRate should decode every field")
+			return
+		}
+		// liveTestOrderID is the order ID of a spot order of the account's on BTCUSDT. Please supply your own for live
+		// testing
+		liveTestOrderID := uint64(0)
+		if liveTestOrderID == 0 {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := ex.wsQueryOrderAtRate(t.Context(), currency.NewBTCUSDT(), liveTestOrderID, "", spotCancelLookupRate)
+		require.NoError(t, err, "wsQueryOrderAtRate must not error")
+		require.NotNil(t, result, "wsQueryOrderAtRate must return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "wsQueryOrderAtRate should return the order asked for")
+		assert.NotEmpty(t, result.Status, "wsQueryOrderAtRate should return the order's status")
+	})
+	t.Run("an order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("a stand-in case above refuses order ID 1 as Binance's error code table describes")
+		}
+		result, err := newWsAPITestExchange(t, true).wsQueryOrderAtRate(t.Context(), currency.NewBTCUSDT(), 1, "", spotOrderQueryRate)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "wsQueryOrderAtRate must report the order as not found")
+		assert.Nil(t, result, "wsQueryOrderAtRate should return no order")
+	})
+}
+
 func TestWebsocketSubscribeUserDataStream(t *testing.T) {
 	t.Parallel()
 	_, err := e.WebsocketSubscribeUserDataStream(t.Context())
@@ -2340,6 +3482,120 @@ func TestWebsocketSubscribeUserDataStream(t *testing.T) {
 		assert.Equal(t, exp, got, "WebsocketSubscribeUserDataStream should return the subscription")
 	}
 	assert.Equal(t, map[uint64]asset.Item{got.SubscriptionID: asset.Spot}, userDataAssets(ex), "the subscription should deliver the spot account's events")
+}
+
+func TestSubscribeUserDataStream(t *testing.T) {
+	t.Parallel()
+	t.Run("spot account on a connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsAPITestExchange(t, true)
+		got, err := ex.subscribeUserDataStream(t.Context(), ex.wsAPI.get())
+		require.NoError(t, err, "subscribeUserDataStream must not error")
+		if mockTests {
+			assert.Equal(t, &WebsocketUserDataStreamSubscriptionResponse{SubscriptionID: 1}, got, "subscribeUserDataStream should return the subscription")
+		}
+		assert.Equal(t, map[uint64]asset.Item{got.SubscriptionID: asset.Spot}, userDataAssets(ex), "the subscription should deliver the spot account's events")
+	})
+
+	t.Run("signed request on its rate limit", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		if err := ex.EnableRateLimiter(); err != nil {
+			require.ErrorIs(t, err, request.ErrRateLimiterAlreadyEnabled, "EnableRateLimiter must only fail for a rate limiter already enabled")
+		}
+		// The subscription's limit admits one request every 30 seconds, and no other limit is defined for one to draw on
+		request.WithLimiter(request.RateLimitDefinitions{userDataStreamSubscribeRate: request.NewWeightedRateLimitByDuration(30 * time.Second)})(ex.Requester)
+		ctx := request.WithDelayNotAllowed(t.Context())
+		var requests []*WebsocketAPIRequest
+		conn := &answeredConnection{answer: func(gotCtx context.Context, epl request.EndpointLimit, signature, payload any) ([]byte, error) {
+			req, ok := payload.(*WebsocketAPIRequest)
+			if !assert.True(t, ok, "subscribeUserDataStream should send a WebSocket API request") {
+				return nil, websocket.ErrSignatureTimeout
+			}
+			requests = append(requests, req)
+			assert.Equal(t, ctx, gotCtx, "subscribeUserDataStream should send its request with its caller's context")
+			assert.Equal(t, wsConnectionMessageRate, epl, "subscribeUserDataStream should send the request on a limit its wait has not charged")
+			assert.Equal(t, req.ID, signature, "subscribeUserDataStream should match the response by the request's ID")
+			// The connection's reader records a subscription before it hands the response on
+			response := fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":7}}`, req.ID)
+			ex.userData.recordResponse(req.ID, response)
+			return response, nil
+		}}
+		before := time.Now().Truncate(time.Millisecond)
+		got, err := ex.subscribeUserDataStream(ctx, conn)
+		require.NoError(t, err, "subscribeUserDataStream must charge its rate limit once")
+		assert.Equal(t, &WebsocketUserDataStreamSubscriptionResponse{SubscriptionID: 7}, got, "subscribeUserDataStream should return the subscription")
+		assert.Equal(t, map[uint64]asset.Item{7: asset.Spot}, userDataAssets(ex), "the request should be registered for the spot account before it is sent")
+		require.Len(t, requests, 1, "subscribeUserDataStream must send one request")
+		assert.Equal(t, "userDataStream.subscribe.signature", requests[0].Method, "subscribeUserDataStream should subscribe with a signature")
+		timestamp, ok := requests[0].Params["timestamp"].(int64)
+		require.True(t, ok, "timestamp must be an integer")
+		assert.WithinRange(t, time.UnixMilli(timestamp), before, time.Now(), "timestamp should be the time of signing")
+		mac := hmac.New(sha256.New, []byte("mock-api-secret"))
+		mac.Write([]byte("apiKey=mock-api-key&timestamp=" + strconv.FormatInt(timestamp, 10)))
+		exp := map[string]any{"apiKey": "mock-api-key", "timestamp": timestamp, "signature": hex.EncodeToString(mac.Sum(nil))}
+		assert.Equal(t, exp, requests[0].Params, "subscribeUserDataStream should send the signed parameters alone")
+
+		got, err = ex.subscribeUserDataStream(ctx, conn)
+		require.ErrorIs(t, err, request.ErrDelayNotAllowed, "subscribeUserDataStream must wait for its rate limit")
+		assert.Nil(t, got, "subscribeUserDataStream should return no subscription with an error")
+		assert.Len(t, requests, 1, "subscribeUserDataStream should not send a request its rate limit holds")
+		assert.Empty(t, ex.userData.pending, "a request that was not sent should not be pending")
+
+		// Binance rejects a timestamp older than recvWindow, which one taken before the wait could be by its end
+		request.WithLimiter(request.RateLimitDefinitions{userDataStreamSubscribeRate: request.NewWeightedRateLimitByDuration(100 * time.Millisecond)})(ex.Requester)
+		before = time.Now()
+		require.NoError(t, ex.Requester.InitiateRateLimit(ctx, userDataStreamSubscribeRate), "InitiateRateLimit must admit one request at once")
+		ctx = t.Context()
+		_, err = ex.subscribeUserDataStream(ctx, conn)
+		require.NoError(t, err, "subscribeUserDataStream must not error after waiting for its rate limit")
+		require.Len(t, requests, 2, "subscribeUserDataStream must send the request once its wait ends")
+		timestamp, ok = requests[1].Params["timestamp"].(int64)
+		require.True(t, ok, "timestamp must be an integer")
+		assert.Greater(t, time.UnixMilli(timestamp).Sub(before), 50*time.Millisecond, "subscribeUserDataStream should sign a request after its wait")
+	})
+
+	for _, tc := range []struct {
+		name string
+		// response answers the request, which has none when it is empty
+		response string
+		creds    accounts.Credentials
+		err      error
+		sent     int
+		// pending is the count of requests a late response would still record
+		pending int
+	}{
+		{"rejection", `"status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}`, accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}, errWebsocketAPIRequestFailed, 1, 0},
+		{"null result", `"status":200,"result":null`, accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}, common.ErrNoResponse, 1, 0},
+		{"no response", "", accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}, websocket.ErrSignatureTimeout, 1, 1},
+		{"no credentials", `"status":200,"result":{"subscriptionId":7}`, accounts.Credentials{}, exchange.ErrCredentialsAreEmpty, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.SkipAuthCheck = false
+			sharedtestvalues.SetTestCredentials(ex, &tc.creds)
+			var sent int
+			conn := &answeredConnection{answer: func(_ context.Context, _ request.EndpointLimit, signature, _ any) ([]byte, error) {
+				sent++
+				id, ok := signature.(string)
+				if !assert.True(t, ok, "subscribeUserDataStream should match the response by a request ID") || tc.response == "" {
+					return nil, websocket.ErrSignatureTimeout
+				}
+				response := fmt.Appendf(nil, `{"id":%q,%s}`, id, tc.response)
+				ex.userData.recordResponse(id, response)
+				return response, nil
+			}}
+			got, err := ex.subscribeUserDataStream(t.Context(), conn)
+			require.ErrorIs(t, err, tc.err, "subscribeUserDataStream must return the expected error")
+			assert.Nil(t, got, "subscribeUserDataStream should return no subscription with an error")
+			assert.Equal(t, tc.sent, sent, "subscribeUserDataStream should send a request it can sign once")
+			assert.Empty(t, userDataAssets(ex), "a failed request should record no subscription")
+			assert.Empty(t, ex.userData.awaiting, "a failed request should hold no retry back")
+			assert.Len(t, ex.userData.pending, tc.pending, "a request without a response should stay pending alone, for a late one to record")
+		})
+	}
 }
 
 func TestWebsocketAPIConnectionDuringFlush(t *testing.T) {
@@ -2485,14 +3741,14 @@ func TestClosedWebsocketAPIConnection(t *testing.T) {
 	require.NotNil(t, conn, "the WebSocket API connection must be kept")
 	require.NoError(t, conn.Shutdown(), "Shutdown must not error")
 	require.True(t, ex.Websocket.IsConnected(), "the websocket must still count as connected")
-	_, _, err := ex.acquireWsAPIConnection()
-	assert.ErrorIs(t, err, websocket.ErrNotConnected, "acquireWsAPIConnection should not return a closed connection")
+	_, _, err := ex.acquireWebsocketAPIConnection()
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "acquireWebsocketAPIConnection should not return a closed connection")
 	assert.False(t, ex.canUseWebsocketAPIForOrders(), "orders should not use a closed WebSocket API connection")
 	// A request refused for a closed connection is not left counted, which a server shutdown would wait out
 	ex.Config.WebsocketResponseMaxLimit = time.Hour
 	ex.wsAPI.set(conn, wsAPIResponseLimit(ex.Config))
-	_, _, err = ex.acquireWsAPIConnection()
-	require.ErrorIs(t, err, websocket.ErrNotConnected, "acquireWsAPIConnection must not return a closed connection")
+	_, _, err = ex.acquireWebsocketAPIConnection()
+	require.ErrorIs(t, err, websocket.ErrNotConnected, "acquireWebsocketAPIConnection must not return a closed connection")
 	retired := make(chan struct{})
 	wait := ex.wsAPI.retire(conn)
 	go func() {
@@ -2504,6 +3760,99 @@ func TestClosedWebsocketAPIConnection(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		assert.Fail(t, "retire should not wait for a request refused for a closed connection")
 	}
+}
+
+func TestIsAPIStreamConnected(t *testing.T) { //nolint:tparallel // The cases share the connected exchange in order
+	t.Parallel()
+	connected := newWsAPITestExchange(t, false)
+	closed := newFakeRetryConnection()
+	closed.connected.Store(false)
+	// Each case follows another on the connected exchange, so it also checks that a state keeps nothing from the last
+	for _, tc := range []struct {
+		name    string
+		ex      *Exchange
+		conn    websocket.Connection
+		retired bool
+		exp     bool
+	}{
+		{"connection up", connected, newFakeRetryConnection(), false, true},
+		{"websocket not connected", newTestExchange(t), newFakeRetryConnection(), false, false},
+		{"no connection kept", connected, nil, false, false},
+		{"connection retired", connected, newFakeRetryConnection(), true, false},
+		{"connection closed", connected, closed, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.ex.wsAPI.set(tc.conn, 30*time.Second)
+			if tc.retired {
+				tc.ex.wsAPI.retire(tc.conn)
+			}
+			assert.Equal(t, tc.exp, tc.ex.IsAPIStreamConnected(), "IsAPIStreamConnected should report whether the WebSocket API takes requests")
+			start := time.Now()
+			tc.ex.wsAPI.retire(tc.conn)()
+			assert.Less(t, time.Since(start), 30*time.Second, "IsAPIStreamConnected should leave no request in flight for a retirement to wait on")
+		})
+	}
+}
+
+func TestAcquireWebsocketAPIConnection(t *testing.T) { //nolint:tparallel // The cases share the connected exchange in order
+	t.Parallel()
+	connected := newWsAPITestExchange(t, false)
+	closed := newFakeRetryConnection()
+	closed.connected.Store(false)
+	// Each case follows another on the connected exchange, so it also checks that a state keeps nothing from the last
+	for _, tc := range []struct {
+		name    string
+		ex      *Exchange
+		conn    websocket.Connection
+		retired bool
+		err     string
+	}{
+		{"websocket not connected", newTestExchange(t), newFakeRetryConnection(), false, websocket.ErrNotConnected.Error()},
+		{"no connection kept", connected, nil, false, websocket.ErrNotConnected.Error() + ": Spot-Websocket-API"},
+		{"connection retired", connected, newFakeRetryConnection(), true, websocket.ErrNotConnected.Error() + ": Spot-Websocket-API"},
+		{"connection closed", connected, closed, false, websocket.ErrNotConnected.Error() + ": Spot-Websocket-API"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.ex.wsAPI.set(tc.conn, 30*time.Second)
+			if tc.retired {
+				tc.ex.wsAPI.retire(tc.conn)
+			}
+			conn, release, err := tc.ex.acquireWebsocketAPIConnection()
+			require.ErrorIs(t, err, websocket.ErrNotConnected, "acquireWebsocketAPIConnection must refuse a connection that takes no requests")
+			assert.EqualError(t, err, tc.err, "acquireWebsocketAPIConnection should name the connection that is down")
+			assert.Nil(t, conn, "acquireWebsocketAPIConnection should return no connection with an error")
+			assert.Nil(t, release, "acquireWebsocketAPIConnection should return nothing to release with an error")
+			start := time.Now()
+			tc.ex.wsAPI.retire(tc.conn)()
+			assert.Less(t, time.Since(start), 30*time.Second, "a refused request should not be left in flight for a retirement to wait on")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		conn websocket.Connection
+	}{
+		{"connection up", newFakeRetryConnection()},
+		{"connection that cannot tell whether it is up", &keptConnection{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connected.wsAPI.set(tc.conn, time.Hour)
+			conn, release, err := connected.acquireWebsocketAPIConnection()
+			require.NoError(t, err, "acquireWebsocketAPIConnection must not error")
+			assert.Same(t, tc.conn, conn, "acquireWebsocketAPIConnection should return the kept connection")
+			// A retirement waits for the requests in flight
+			assertWaitsFor(t, release, connected.wsAPI.retire(tc.conn))
+		})
+	}
+}
+
+func TestIsConnected(t *testing.T) {
+	t.Parallel()
+	conn := newFakeRetryConnection()
+	assert.True(t, isConnected(conn), "isConnected should report a connection that is up")
+	conn.connected.Store(false)
+	assert.False(t, isConnected(conn), "isConnected should report a connection that has gone down")
+	assert.True(t, isConnected(&keptConnection{}), "isConnected should take a connection that cannot tell as up")
 }
 
 func TestOrdersSkipReconnectingWebsocketAPI(t *testing.T) {
@@ -2609,6 +3958,24 @@ func TestSpotWebsocketAPIConnectionSetup(t *testing.T) { //nolint:tparallel // T
 	}
 }
 
+func TestWebsocketAPIResponseLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		configured, exp time.Duration
+	}{
+		{0, 11 * time.Second},
+		{11*time.Second - time.Nanosecond, 11 * time.Second},
+		{11 * time.Second, 11 * time.Second},
+		{11*time.Second + time.Nanosecond, 11*time.Second + time.Nanosecond},
+		{20 * time.Second, 20 * time.Second},
+	} {
+		t.Run(tc.configured.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, wsAPIResponseLimit(&config.Exchange{WebsocketResponseMaxLimit: tc.configured}), "wsAPIResponseLimit should be the configured limit, raised to outlast Binance's 10 second processing timeout")
+		})
+	}
+}
+
 func TestWebsocketAuthenticateAPI(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2672,6 +4039,68 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 			assert.Empty(t, relayedPayloads(ex), "WebsocketAuthenticateAPI should send no subscription request with spot disabled")
 		})
 	}
+}
+
+func TestReportUserDataStreamError(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	registerRelayPauseKey()
+	logged := testutils.CaptureLogs(t, "user data stream unavailable")
+
+	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures} {
+		t.Run(a.String(), func(t *testing.T) {
+			ex := newTestExchange(t)
+			var relays int
+			ctx := &relayPauseContext{Context: t.Context(), pause: func() { relays++ }}
+			ex.reportUserDataStreamError(ctx, a, websocket.ErrSignatureTimeout)
+			assert.Equal(t, 1, relays, "reportUserDataStreamError should relay the error once, with its caller's context")
+			payloads := relayedPayloads(ex)
+			require.Len(t, payloads, 1, "reportUserDataStreamError must relay the error")
+			err, ok := payloads[0].(error)
+			require.True(t, ok, "reportUserDataStreamError must relay an error")
+			assert.EqualError(t, err, ex.Name+" "+a.String()+" user data stream unavailable: "+websocket.ErrSignatureTimeout.Error(), "the relayed error should name the exchange, the account's asset and the cause")
+			assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "the relayed error should wrap its cause")
+			assert.Empty(t, logged(), "reportUserDataStreamError should not log an error it relays")
+		})
+	}
+
+	for name, end := range map[string]func(context.Context) (context.Context, context.CancelFunc){
+		"cancelled context": context.WithCancel,
+		"expired context": func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithDeadline(ctx, time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ex := newTestExchange(t)
+			ctx, cancel := end(t.Context())
+			cancel()
+			ex.reportUserDataStreamError(ctx, asset.Spot, websocket.ErrSignatureTimeout)
+			assert.Empty(t, relayedPayloads(ex), "reportUserDataStreamError should relay nothing once its context has ended")
+			assert.Empty(t, logged(), "reportUserDataStreamError should log nothing once its context has ended")
+		})
+	}
+	for name, cause := range map[string]error{"cancelled": context.Canceled, "timed out": context.DeadlineExceeded} {
+		t.Run("request "+name+" under a live context", func(t *testing.T) {
+			ex := newTestExchange(t)
+			ex.reportUserDataStreamError(t.Context(), asset.Spot, cause)
+			payloads := relayedPayloads(ex)
+			require.Len(t, payloads, 1, "reportUserDataStreamError must relay an error that is not its own context's")
+			err, ok := payloads[0].(error)
+			require.True(t, ok, "reportUserDataStreamError must relay an error")
+			assert.ErrorIs(t, err, cause, "the relayed error should wrap its cause")
+		})
+	}
+
+	t.Run("relay without room", func(t *testing.T) {
+		ex := newTestExchange(t)
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "earlier"), "Send must not error for an empty relay")
+		errFull := ex.Websocket.DataHandler.Send(t.Context(), fmt.Errorf("another error: %w", websocket.ErrSignatureTimeout))
+		require.Error(t, errFull, "Send must error for a full relay")
+		ex.reportUserDataStreamError(t.Context(), asset.Spot, websocket.ErrSignatureTimeout)
+		exp := []string{"[ERROR] WEBSOCKET " + errFull.Error() + ": " + ex.Name + " spot user data stream unavailable: " + websocket.ErrSignatureTimeout.Error()}
+		assert.Equal(t, exp, logged(), "reportUserDataStreamError should log an error it cannot relay, and why")
+		assert.Equal(t, []any{"earlier"}, relayedPayloads(ex), "reportUserDataStreamError should leave what the relay holds alone")
+	})
 }
 
 func TestWebsocketAPIRuntimeChanges(t *testing.T) {
@@ -3056,6 +4485,185 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestProcessAccountPosition(t *testing.T) {
+	t.Parallel()
+	registerRelayPauseKey()
+	creds := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+	updated := time.UnixMilli(1791285058230)
+	event := []byte(`{"e":"outboundAccountPosition","E":1791285058231,"u":1791285058230,"B":[{"a":"BTC","f":"0.00000001","l":"0.5"},{"a":"USDT","f":"123456789.12345678","l":"1000"},{"a":"ETH","f":"0","l":"0"}]}`)
+	btc := accounts.Balance{Currency: currency.BTC, Total: 0.50000001, Free: 0.00000001, Hold: 0.5}
+	usdt := accounts.Balance{Currency: currency.USDT, Total: 123457789.12345678, Free: 123456789.12345678, Hold: 1000}
+	eth := accounts.Balance{Currency: currency.ETH}
+	xrp := accounts.Balance{Currency: currency.XRP, Total: 3, Free: 1, Hold: 2}
+	spotAccount := func(balances ...accounts.Balance) accounts.SubAccounts {
+		account := accounts.NewSubAccount(asset.Spot, "")
+		for _, balance := range balances {
+			account.Balances[balance.Currency] = balance
+		}
+		return accounts.SubAccounts{account}
+	}
+	// timeless returns accounts without the arrival times their balances are stamped with
+	timeless := func(t *testing.T, stamped accounts.SubAccounts) accounts.SubAccounts {
+		t.Helper()
+		got := make(accounts.SubAccounts, len(stamped))
+		for i, account := range stamped {
+			got[i] = accounts.NewSubAccount(account.AssetType, account.ID)
+			for c, balance := range account.Balances {
+				assert.WithinDurationf(t, time.Now(), balance.UpdatedAt, time.Minute, "%s balance should be stamped with its arrival time", c)
+				balance.UpdatedAt = time.Time{}
+				got[i].Balances[c] = balance
+			}
+		}
+		return got
+	}
+	relayedAccounts := func(t *testing.T, ex *Exchange) accounts.SubAccounts {
+		t.Helper()
+		payloads := relayedPayloads(ex)
+		require.Len(t, payloads, 1, "processAccountPosition must relay an event's balances once")
+		got, ok := payloads[0].(accounts.SubAccounts)
+		require.True(t, ok, "processAccountPosition must relay sub-accounts")
+		return timeless(t, got)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		snapshot time.Time
+		accepted bool
+	}{
+		{"no snapshot to order it against", time.Time{}, true},
+		{"after the stored snapshot", updated.Add(-time.Millisecond), true},
+		{"in the stored snapshot's millisecond", updated, true},
+		{"predating the stored snapshot", updated.Add(time.Millisecond), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, creds)
+			require.NoError(t, ex.Accounts.Save(t.Context(), spotAccount(accounts.Balance{Currency: currency.BTC, Total: 2, Free: 1.75, Hold: 0.25}, xrp), true), "Save must not error")
+			if !tc.snapshot.IsZero() {
+				ex.recordBalanceSnapshot(t.Context(), asset.Spot, tc.snapshot, nil)
+			}
+			eventTimes := map[*currency.Item]time.Time{currency.BTC.Item: updated, currency.USDT.Item: updated, currency.ETH.Item: updated}
+			var stores, relays int
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+				stores++
+				if !assert.False(t, ex.balanceRefresh.storeMu.TryLock(), "each balance should be stored holding the balance store lock") {
+					ex.balanceRefresh.storeMu.Unlock()
+				}
+				assert.Equal(t, eventTimes, ex.balanceEventTimes(asset.Spot), "each currency's event should be recorded at the account update time before a balance is stored")
+			}}
+			ctx := &relayPauseContext{Context: t.Context(), pause: func() {
+				relays++
+				stored, err := ex.Accounts.SubAccounts(creds, asset.Spot)
+				if assert.NoError(t, err, "SubAccounts should not error") {
+					assert.Equal(t, spotAccount(btc, usdt, eth, xrp), timeless(t, stored), "an event's balances should be stored by the time they are relayed, and other currencies' left alone")
+				}
+			}}
+			require.NoError(t, ex.processAccountPosition(ctx, asset.Spot, event), "processAccountPosition must not error")
+			if !tc.accepted {
+				assert.Zero(t, stores, "an event predating the stored snapshot should store nothing")
+				assert.Empty(t, relayedPayloads(ex), "an event predating the stored snapshot should not be relayed")
+				assert.Empty(t, ex.balanceEventTimes(asset.Spot), "an event predating the stored snapshot should not be recorded")
+				return
+			}
+			assert.Equal(t, 3, stores, "each balance should be stored once")
+			assert.Equal(t, 1, relays, "the balances should be relayed once, with the caller's context")
+			assert.Equal(t, spotAccount(btc, usdt, eth), relayedAccounts(t, ex), "processAccountPosition should relay the event's balances alone")
+		})
+	}
+
+	t.Run("predating a snapshot stored while it waits", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, creds)
+		ex.balanceRefresh.storeMu.Lock()
+		var err error
+		assertWaitsFor(t, func() {
+			ex.recordBalanceSnapshot(t.Context(), asset.Spot, updated.Add(time.Millisecond), nil)
+			ex.balanceRefresh.storeMu.Unlock()
+		}, func() { err = ex.processAccountPosition(t.Context(), asset.Spot, event) })
+		require.NoError(t, err, "processAccountPosition must not error")
+		assert.Empty(t, relayedPayloads(ex), "an event should be ordered against a snapshot stored while it waited to be")
+	})
+
+	t.Run("one balance of the context's account", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, creds)
+		other := &accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"}
+		oneBalance := []byte(`{"e":"outboundAccountPosition","E":1791285058231,"u":1791285058230,"B":[{"a":"BTC","f":"0.00000001","l":"0.5"}]}`)
+		require.NoError(t, ex.processAccountPosition(accounts.DeployCredentialsToContext(t.Context(), other), asset.Spot, oneBalance), "processAccountPosition must not error")
+		assert.Equal(t, spotAccount(btc), relayedAccounts(t, ex), "processAccountPosition should relay the balance")
+		stored, err := ex.Accounts.SubAccounts(other, asset.Spot)
+		require.NoError(t, err, "SubAccounts must not error")
+		assert.Equal(t, spotAccount(btc), timeless(t, stored), "the balance should be stored for the account of the context's credentials")
+		_, err = ex.Accounts.SubAccounts(creds, asset.Spot)
+		assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "no balance should be stored for another account")
+	})
+
+	t.Run("no balances", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, creds)
+		require.NoError(t, ex.processAccountPosition(t.Context(), asset.Spot, []byte(`{"e":"outboundAccountPosition","E":1791285058231,"u":1791285058230,"B":[]}`)), "processAccountPosition must not error")
+		assert.Empty(t, relayedPayloads(ex), "an event without balances should not be relayed")
+	})
+
+	t.Run("margin", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, creds)
+		ex.recordBalanceSnapshot(t.Context(), asset.Margin, updated.Add(time.Millisecond), nil)
+		var relays int
+		ctx := &relayPauseContext{Context: t.Context(), pause: func() { relays++ }}
+		require.NoError(t, ex.processAccountPosition(ctx, asset.Margin, event), "processAccountPosition must not error for balances")
+		require.NoError(t, ex.processAccountPosition(ctx, asset.Margin, []byte(`{"e":"outboundAccountPosition","E":1791285058233,"u":1791285058232,"B":[]}`)), "processAccountPosition must not error for no balances")
+		exp := []any{
+			&WebsocketAccountPosition{
+				EventType: "outboundAccountPosition", EventTime: types.Time(time.UnixMilli(1791285058231)), LastAccountUpdateTime: types.Time(updated),
+				Balances: []WebsocketAccountBalance{{Asset: currency.BTC, Free: 0.00000001, Locked: 0.5}, {Asset: currency.USDT, Free: 123456789.12345678, Locked: 1000}, {Asset: currency.ETH}},
+			},
+			&WebsocketAccountPosition{EventType: "outboundAccountPosition", EventTime: types.Time(time.UnixMilli(1791285058233)), LastAccountUpdateTime: types.Time(time.UnixMilli(1791285058232)), Balances: []WebsocketAccountBalance{}},
+		}
+		assert.Equal(t, exp, relayedPayloads(ex), "margin events should be relayed as they are")
+		assert.Equal(t, 2, relays, "margin events should be relayed with the caller's context")
+		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+			_, err := ex.Accounts.SubAccounts(creds, a)
+			assert.ErrorIsf(t, err, accounts.ErrNoSubAccounts, "a margin event should store no %s balance", a)
+			assert.Emptyf(t, ex.balanceEventTimes(a), "a margin event should be recorded for no %s balance", a)
+		}
+	})
+
+	invalid := `{"e":"outboundAccountPosition","B":"invalid"}`
+	errDecoding := json.Unmarshal([]byte(invalid), new(WebsocketAccountPosition))
+	for _, tc := range []struct {
+		name, event string
+		a           asset.Item
+		creds       *accounts.Credentials
+		err         error
+	}{
+		{"spot balance without its currency", `{"e":"outboundAccountPosition","u":1791285058230,"B":[{"a":"BTC","f":"1","l":"0"},{"a":"","f":"1","l":"0"}]}`, asset.Spot, creds, currency.ErrCurrencyCodeEmpty},
+		{"no credentials", string(event), asset.Spot, &accounts.Credentials{}, exchange.ErrCredentialsAreEmpty},
+		{"undecodable spot event", invalid, asset.Spot, creds, errDecoding},
+		{"undecodable margin event", invalid, asset.Margin, creds, errDecoding},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.SkipAuthCheck = false
+			sharedtestvalues.SetTestCredentials(ex, tc.creds)
+			err := ex.processAccountPosition(t.Context(), tc.a, []byte(tc.event))
+			require.Error(t, err, "processAccountPosition must return the event's error")
+			if tc.err == errDecoding {
+				assert.Equal(t, tc.err, err, "processAccountPosition should return the decoding error as it is")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "processAccountPosition should return the store's error")
+			}
+			assert.Empty(t, relayedPayloads(ex), "processAccountPosition should relay nothing for an event it fails")
+		})
+	}
 }
 
 func TestSpotBalancesOrderedByAccountUpdateTime(t *testing.T) {
@@ -5499,7 +7107,7 @@ type keptConnection struct{ websocket.Connection }
 
 func TestWebsocketAPIConnectionRetire(t *testing.T) {
 	t.Parallel()
-	var w wsAPIConnection
+	var w websocketAPIConnection
 	conn := &keptConnection{}
 	w.set(conn, time.Hour)
 	held, release := w.acquire()
@@ -5540,15 +7148,143 @@ func TestWebsocketAPIConnectionRetire(t *testing.T) {
 	}
 }
 
+func TestWebsocketAPIConnectionSet(t *testing.T) {
+	t.Parallel()
+	var w websocketAPIConnection
+	first, second := &keptConnection{}, &keptConnection{}
+	w.set(first, time.Hour)
+	assert.Same(t, first, w.get(), "set should keep the connection for requests")
+	assert.Equal(t, time.Hour, w.responseLimit, "set should keep the connection's response limit")
+	_, release := w.acquire()
+	waitFirst := w.retire(first)
+
+	w.set(second, 30*time.Second)
+	assert.Same(t, second, w.get(), "set should replace a retired connection with one taking requests")
+	assert.Equal(t, 30*time.Second, w.responseLimit, "set should replace the response limit with a shorter one")
+	start := time.Now()
+	w.retire(second)()
+	assert.Less(t, time.Since(start), 30*time.Second, "a new connection should have none of the replaced one's requests in flight")
+	assertWaitsFor(t, release, waitFirst)
+
+	w.set(second, time.Minute)
+	assert.Same(t, second, w.get(), "set should have a retired connection take requests again")
+	assert.Equal(t, time.Minute, w.responseLimit, "set should replace the response limit with a longer one")
+	w.set(nil, 0)
+	assert.Nil(t, w.kept(), "set should keep no connection when given none")
+	assert.Zero(t, w.responseLimit, "set should keep no response limit without a connection")
+	w.mu.RLock()
+	assertWaitsFor(t, w.mu.RUnlock, func() { w.set(first, time.Hour) })
+}
+
+func TestWebsocketAPIConnectionGet(t *testing.T) {
+	t.Parallel()
+	var w websocketAPIConnection
+	assert.Nil(t, w.get(), "get should return no connection before one is kept")
+	first, second := &keptConnection{}, &keptConnection{}
+	w.set(first, time.Hour)
+	w.retire(second)
+	assert.Same(t, first, w.get(), "get should return the kept connection though another is retired")
+	w.retire(first)
+	assert.Nil(t, w.get(), "get should not return a retired connection")
+	w.set(second, time.Hour)
+	assert.Same(t, second, w.get(), "get should return the connection that replaced a retired one")
+	w.set(nil, 0)
+	assert.Nil(t, w.get(), "get should return no connection while none is kept")
+	w.mu.Lock()
+	assertWaitsFor(t, w.mu.Unlock, func() { w.get() })
+}
+
+func TestWebsocketAPIConnectionKept(t *testing.T) {
+	t.Parallel()
+	var w websocketAPIConnection
+	assert.Nil(t, w.kept(), "kept should return no connection before one is kept")
+	first, second := &keptConnection{}, &keptConnection{}
+	w.set(first, time.Hour)
+	assert.Same(t, first, w.kept(), "kept should return the kept connection")
+	w.retire(first)
+	assert.Same(t, first, w.kept(), "kept should return a connection retired but not replaced")
+	w.set(second, time.Hour)
+	assert.Same(t, second, w.kept(), "kept should return the connection that replaced a retired one")
+	w.set(nil, 0)
+	assert.Nil(t, w.kept(), "kept should return no connection while none is kept")
+	w.mu.Lock()
+	assertWaitsFor(t, w.mu.Unlock, func() { w.kept() })
+}
+
+func TestWebsocketAPIConnectionAcquire(t *testing.T) {
+	t.Parallel()
+	first, second := &keptConnection{}, &keptConnection{}
+	for _, tc := range []struct {
+		name string
+		keep func(*websocketAPIConnection)
+	}{
+		{"no connection kept yet", func(*websocketAPIConnection) {}},
+		{"no connection kept", func(w *websocketAPIConnection) { w.set(nil, 0) }},
+		{"connection retired", func(w *websocketAPIConnection) {
+			w.set(first, 30*time.Second)
+			w.retire(first)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var w websocketAPIConnection
+			tc.keep(&w)
+			conn, release := w.acquire()
+			assert.Nil(t, conn, "acquire should return no connection that takes no requests")
+			assert.Nil(t, release, "acquire should return nothing to release without a connection")
+			start := time.Now()
+			w.retire(first)()
+			assert.Less(t, time.Since(start), 30*time.Second, "a refused request should not be left in flight for a retirement to wait on")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		// kept is the connection kept for the second request, and firstLast has the first request return after it
+		kept      *keptConnection
+		firstLast bool
+	}{
+		{"two requests on a connection returning in order", first, false},
+		{"two requests on a connection returning in reverse", first, true},
+		{"requests on a connection and on its replacement", second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var w websocketAPIConnection
+			w.set(first, time.Hour)
+			conn, releaseFirst := w.acquire()
+			assert.Same(t, first, conn, "acquire should return the kept connection")
+			require.True(t, w.mu.TryLock(), "a request in flight must not hold the connection's lock")
+			w.mu.Unlock()
+			if tc.kept != first {
+				w.set(tc.kept, time.Hour)
+			}
+			conn, releaseSecond := w.acquire()
+			assert.Same(t, tc.kept, conn, "acquire should return the kept connection while an earlier request is in flight")
+			wait := w.retire(tc.kept)
+			conn, _ = w.acquire()
+			assert.Nil(t, conn, "acquire should not return a retired connection with requests in flight")
+			releases := []func(){releaseFirst, releaseSecond}
+			if tc.firstLast {
+				slices.Reverse(releases)
+			}
+			releases[0]()
+			assertWaitsFor(t, releases[1], wait)
+		})
+	}
+
+	var w websocketAPIConnection
+	w.mu.Lock()
+	assertWaitsFor(t, w.mu.Unlock, func() { w.acquire() })
+}
+
 // newServerShutdownTestExchange returns an exchange with authenticated websocket use, its spot streams served by a mock
 // and its WebSocket API by one that signals each request on received and answers it with a filled order only once
 // answer is called
 func newServerShutdownTestExchange(t *testing.T) (ex *Exchange, received <-chan struct{}, answer func()) {
 	t.Helper()
 	ex = newTestExchange(t)
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	arrived, answered := make(chan struct{}, 10), make(chan struct{})
 	answer = sync.OnceFunc(func() { close(answered) })
 	t.Cleanup(answer)
@@ -5692,6 +7428,37 @@ func TestWebsocketConnectAPI(t *testing.T) {
 			assert.Equal(t, tc.exp, limit, "the WebSocket API connection should be kept with its response limit")
 		})
 	}
+
+	t.Run("dial cancelled by a shutdown", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Config.HTTPTimeout = time.Hour // Only the shutdown can end the dial
+		dialled, answer := make(chan struct{}, 1), make(chan struct{})
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			dialled <- struct{}{}
+			<-answer
+		}))
+		t.Cleanup(func() { close(answer) })
+		server.Start()
+		setup := ex.spotWebsocketAPIConnectionSetup(ex.Config)
+		setup.URL = "ws" + strings.TrimPrefix(server.URL, "http")
+		useWebsocket(t, ex, setup)
+		result := make(chan error, 1)
+		go func() { result <- ex.Websocket.Connect(t.Context()) }()
+		select {
+		case <-dialled:
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "Connect must dial the WebSocket API")
+		}
+		require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+		select {
+		case err := <-result:
+			require.NoError(t, err, "Connect must not report a dial that a shutdown cancelled")
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "Connect must return without the server's answer")
+		}
+		assert.Nil(t, ex.wsAPI.kept(), "a connection dialled for a websocket since shut down should not be kept for requests")
+	})
 }
 
 func TestCancelAllSpotOrdersListingRateWebsocketAPI(t *testing.T) {
@@ -5725,9 +7492,7 @@ func TestCancelAllSpotOrdersListingRateWebsocketAPI(t *testing.T) {
 func testCancelAllSpotOrdersListingRateWebsocketAPI(t *testing.T, limit func(request.RateLimitDefinitions, *request.RateLimiterWithWeight)) {
 	t.Helper()
 	ex := newTestExchange(t)
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
 		tb.Helper()
 		var req WebsocketAPIRequest
@@ -5905,12 +7670,22 @@ func (nullResponseConnection) SendMessageReturnResponse(context.Context, request
 	return []byte("null"), nil
 }
 
+// answeredConnection is a connection whose requests answer answers
+type answeredConnection struct {
+	websocket.Connection
+	answer func(ctx context.Context, epl request.EndpointLimit, signature, payload any) ([]byte, error)
+}
+
+func (c *answeredConnection) SendMessageReturnResponse(ctx context.Context, epl request.EndpointLimit, signature, payload any) ([]byte, error) {
+	return c.answer(ctx, epl, signature, payload)
+}
+
 func TestSendUserDataStreamSubscription(t *testing.T) {
 	t.Parallel()
 	// A subscription request whose sender gave up, as one that timed out does, no longer holds a retry back, while a
 	// late response to it is still recorded
 	ex := newTestExchange(t)
-	err := ex.sendUserDataStreamSubscription(t.Context(), failingSendConnection{}, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", wsParams{}, nil)
+	err := ex.sendUserDataStreamSubscription(t.Context(), failingSendConnection{}, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
 	require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "sendUserDataStreamSubscription must return the request's failure")
 	assert.False(t, ex.userData.has(asset.Spot), "a request given up should not hold a retry back")
 	ex.userData.mu.Lock()

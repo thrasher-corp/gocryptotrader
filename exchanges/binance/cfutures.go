@@ -791,13 +791,13 @@ func (e *Exchange) orderIdentityParams(symbol currency.Pair, orderID uint64, ori
 
 // CoinMarginedFuturesGetOrderData returns a coin margined futures order through Query Order
 func (e *Exchange) CoinMarginedFuturesGetOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*CoinMarginedFuturesOrderDetailResponse, error) {
-	return e.coinMarginedFuturesGetOrderData(ctx, symbol, orderID, origClientOrderID, coinMarginedFuturesDefaultRate)
+	return e.coinMarginedFuturesGetOrderDataAtRate(ctx, symbol, orderID, origClientOrderID, coinMarginedFuturesDefaultRate)
 }
 
-// coinMarginedFuturesGetOrderData queries a coin margined futures order drawing on f, so that the lookup an untyped
-// cancellation or modification makes can draw on the cancel pool, rather than queue behind order book snapshots on the
-// IP pool
-func (e *Exchange) coinMarginedFuturesGetOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*CoinMarginedFuturesOrderDetailResponse, error) {
+// coinMarginedFuturesGetOrderDataAtRate queries a coin margined futures order drawing on f, so that the lookup an
+// untyped cancellation or modification makes can draw on the cancel pool, rather than queue behind order book snapshots
+// on the IP pool
+func (e *Exchange) coinMarginedFuturesGetOrderDataAtRate(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*CoinMarginedFuturesOrderDetailResponse, error) {
 	params, err := e.orderIdentityParams(symbol, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err

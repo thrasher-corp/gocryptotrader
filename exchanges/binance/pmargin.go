@@ -196,10 +196,11 @@ func (e *Exchange) PortfolioMarginFundAutoCollection(ctx context.Context) (*Port
 // PortfolioMarginFundCollectionByAsset collects an asset other than BNB from the futures accounts into the margin
 // account
 func (e *Exchange) PortfolioMarginFundCollectionByAsset(ctx context.Context, ccy currency.Code) (*PortfolioMarginMessageResponse, error) {
-	return e.portfolioMarginFundCollectionByAsset(ctx, exchange.RestFuturesSupplementary, "/papi/v1/asset-collection", ccy, portfolioMarginFundCollectionByAssetRate)
+	return e.requestFundCollectionByAsset(ctx, exchange.RestFuturesSupplementary, "/papi/v1/asset-collection", ccy, portfolioMarginFundCollectionByAssetRate)
 }
 
-func (e *Exchange) portfolioMarginFundCollectionByAsset(ctx context.Context, ePath exchange.URL, path string, ccy currency.Code, f request.EndpointLimit) (*PortfolioMarginMessageResponse, error) {
+// requestFundCollectionByAsset collects an asset through the Portfolio Margin or Portfolio Margin Pro endpoint at path
+func (e *Exchange) requestFundCollectionByAsset(ctx context.Context, ePath exchange.URL, path string, ccy currency.Code, f request.EndpointLimit) (*PortfolioMarginMessageResponse, error) {
 	if ccy.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}

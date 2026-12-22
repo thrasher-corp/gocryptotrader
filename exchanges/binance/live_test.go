@@ -34,9 +34,7 @@ func TestMain(m *testing.M) {
 		log.Fatalf("Binance Setup error: %s", err)
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(e, apiCredentials)
 	}
 	if useTestNet {
 		if err := setTestnetURLs(e); err != nil {

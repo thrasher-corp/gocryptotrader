@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
@@ -41,9 +42,7 @@ func newDerivativesTestExchange(tb testing.TB) *Exchange {
 	ex := new(Exchange)
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
 	ex.Name = tb.Name()
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	ex.Features.Enabled.TradeFeed = true
 	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
 	for a, pairs := range map[asset.Item]currency.Pairs{

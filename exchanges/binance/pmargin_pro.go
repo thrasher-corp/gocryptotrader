@@ -39,7 +39,7 @@ func (e *Exchange) PortfolioMarginProFundAutoCollection(ctx context.Context) (*P
 // PortfolioMarginProFundCollectionByAsset collects an asset other than BNB from the portfolio margin pro futures
 // accounts into the margin account
 func (e *Exchange) PortfolioMarginProFundCollectionByAsset(ctx context.Context, ccy currency.Code) (*PortfolioMarginMessageResponse, error) {
-	return e.portfolioMarginFundCollectionByAsset(ctx, exchange.RestSpotSupplementary, "/sapi/v1/portfolio/asset-collection", ccy, fundCollectionByAssetRate)
+	return e.requestFundCollectionByAsset(ctx, exchange.RestSpotSupplementary, "/sapi/v1/portfolio/asset-collection", ccy, fundCollectionByAssetRate)
 }
 
 // GetPortfolioMarginProAccountInfo returns the portfolio margin pro account information

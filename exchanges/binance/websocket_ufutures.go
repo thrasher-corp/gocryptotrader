@@ -281,7 +281,7 @@ func (e *Exchange) sendDerivativesStreamCommand(ctx context.Context, conn websoc
 	if err != nil {
 		return err
 	}
-	if len(result) != 0 && string(result) != "null" {
+	if len(result) != 0 && string(result) != json.Null {
 		return fmt.Errorf("%w for %s: %s", errUnexpectedStreamResult, method, result)
 	}
 	return nil
@@ -321,7 +321,7 @@ func (e *Exchange) generateUserDataSubscriptions(ctx context.Context, a asset.It
 func (e *Exchange) SubscribeUserData(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
 	var errs error
 	for _, s := range subs {
-		err := e.subscribeUserData(ctx, conn, s)
+		err := e.subscribeUserDataKeptAlive(ctx, ctx, conn, s)
 		if err == nil {
 			continue
 		}
@@ -372,10 +372,6 @@ func (e *Exchange) resubscribeUserData(ctx, keepAliveCtx context.Context, conn w
 		_ = store.Add(s)
 	}
 	return true, nil
-}
-
-func (e *Exchange) subscribeUserData(ctx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
-	return e.subscribeUserDataKeptAlive(ctx, ctx, conn, s)
 }
 
 // subscribeUserDataKeptAlive registers a subscription, subscribes it under ctx and keeps its listen key alive under

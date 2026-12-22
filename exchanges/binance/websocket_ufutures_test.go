@@ -23,10 +23,12 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -35,6 +37,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
@@ -179,9 +182,7 @@ func newLiveDerivativesExchange(t *testing.T, a asset.Item) *Exchange {
 	require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
 	ex.Name = t.Name()
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 	}
 	return ex
 }
@@ -250,15 +251,244 @@ func (failingDialConnection) Dial(context.Context, *gws.Dialer, http.Header, url
 	return errTestDial
 }
 
-// matchRecordingConnection records the signatures of the request replies routed to it
+// matchRecordingConnection records the signatures and frames of the request replies routed to it, returning err for each
 type matchRecordingConnection struct {
 	websocket.Connection
 	signatures []any
+	replies    []string
+	err        error
 }
 
-func (c *matchRecordingConnection) RequireMatchWithData(signature any, _ []byte) error {
+func (c *matchRecordingConnection) RequireMatchWithData(signature any, data []byte) error {
 	c.signatures = append(c.signatures, signature)
-	return nil
+	c.replies = append(c.replies, string(data))
+	return c.err
+}
+
+// repliedConnection stands in for a stream connection, recording the signature and frame of each request sent over it
+type repliedConnection struct {
+	websocket.Connection
+	answer     func(context.Context, request.EndpointLimit, any, any) ([]byte, error)
+	mu         sync.Mutex
+	signatures []any
+	frames     []string
+}
+
+func (c *repliedConnection) SendMessageReturnResponse(ctx context.Context, limit request.EndpointLimit, signature, payload any) ([]byte, error) {
+	return c.answer(ctx, limit, signature, payload)
+}
+
+// sent returns the frames of the requests sent so far, with <id> in place of each request's ID
+func (c *repliedConnection) sent() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.frames)
+}
+
+// newRepliedConnection returns a stand-in stream connection answering each request with reply, and the context its
+// requests must be sent with. Each request must carry the signature its reply is matched by as its ID and draw on the
+// connection's message rate. <id> stands for the request's ID in the frame reply is given and in the answer it returns
+func newRepliedConnection(t *testing.T, reply func(frame string) (string, error)) (context.Context, *repliedConnection) {
+	t.Helper()
+	type requestKey struct{}
+	ctx := context.WithValue(t.Context(), requestKey{}, t.Name())
+	conn := &repliedConnection{}
+	conn.answer = func(got context.Context, limit request.EndpointLimit, signature, payload any) ([]byte, error) {
+		assert.Same(t, ctx, got, "the request should be sent with the caller's context")
+		assert.Equal(t, wsConnectionMessageRate, limit, "the request should draw on the connection's message rate")
+		id, err := json.Marshal(signature)
+		if err != nil {
+			return nil, err
+		}
+		frame, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		assert.Containsf(t, string(frame), `"id":`+string(id), "the request should carry its signature as its ID in %s", frame)
+		normalised := strings.Replace(string(frame), `"id":`+string(id), `"id":<id>`, 1)
+		conn.mu.Lock()
+		conn.signatures = append(conn.signatures, signature)
+		conn.frames = append(conn.frames, normalised)
+		conn.mu.Unlock()
+		answer, err := reply(normalised)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(strings.ReplaceAll(answer, "<id>", string(id))), nil
+	}
+	return ctx, conn
+}
+
+// subscriptionStates returns the states of subscriptions by stream name
+func subscriptionStates(subs subscription.List) map[string]subscription.State {
+	states := make(map[string]subscription.State, len(subs))
+	for _, s := range subs {
+		states[s.QualifiedChannel] = s.State()
+	}
+	return states
+}
+
+// subscriptionRequestCase is a SUBSCRIBE or UNSUBSCRIBE request for three streams and what handling its reply must leave
+type subscriptionRequestCase struct {
+	name     string
+	method   string
+	reply    string
+	replyErr error
+	recorded bool // the first subscription is marked subscribed while the request awaits its reply
+	removed  bool // the first subscription is removed while the request awaits its reply
+	state    subscription.State
+	stored   bool
+	errs     []error
+	errText  string
+}
+
+// testSubscriptionRequests runs manage, which sends one subscription request and records its outcome, over cases. It
+// checks the request's frame, the subscriptions stored and their states while the request awaits its reply and after it,
+// that a subscription of another request is left alone, and that a list that cannot be recorded sends no request
+func testSubscriptionRequests(t *testing.T, cases []subscriptionRequestCase, manage func(*Exchange, context.Context, websocket.Connection, string, subscription.List) error) {
+	t.Helper()
+	const depth, trades, candles, prices = "btcusdt@depth@100ms", "btcusdt@aggTrade", "btcusdt@kline_1m", "btcusdt@ticker"
+	newExchange := func(t *testing.T) *Exchange {
+		t.Helper()
+		ex := new(Exchange)
+		ex.Websocket = sharedtestvalues.NewTestWebsocket()
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: depth}), "AddSuccessfulSubscriptions must not error")
+		return ex
+	}
+	for i := range cases {
+		t.Run(cases[i].name, func(t *testing.T) {
+			t.Parallel()
+			tc := &cases[i]
+			ex := newExchange(t)
+			// Out of order, as the request names its streams in order
+			subs := subscription.List{
+				{Channel: subscription.TickerChannel, QualifiedChannel: prices},
+				{Channel: subscription.AllTradesChannel, QualifiedChannel: trades},
+				{Channel: subscription.CandlesChannel, QualifiedChannel: candles},
+			}
+			pending := subscription.SubscribingState
+			if tc.method == wsUnsubscribeMethod {
+				pending = subscription.UnsubscribingState
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, subs...), "AddSuccessfulSubscriptions must not error")
+			}
+			ctx, conn := newRepliedConnection(t, func(string) (string, error) {
+				exp := map[string]subscription.State{depth: subscription.SubscribedState, trades: pending, candles: pending, prices: pending}
+				assert.Equal(t, exp, subscriptionStates(ex.Websocket.GetSubscriptions()), "the subscriptions should be stored as pending while the request awaits its reply")
+				if tc.recorded {
+					assert.NoError(t, subs[0].SetState(subscription.SubscribedState), "SetState should not error for a pending subscription")
+				}
+				if tc.removed {
+					assert.NoError(t, ex.Websocket.RemoveSubscriptions(nil, subs[0]), "RemoveSubscriptions should not error for a pending subscription")
+				}
+				return tc.reply, tc.replyErr
+			})
+			err := manage(ex, ctx, conn, tc.method, subs)
+			if len(tc.errs) == 0 {
+				assert.NoError(t, err, "an accepted request should not error")
+			}
+			for _, expected := range tc.errs {
+				assert.ErrorIs(t, err, expected, "every cause of the failure should be reported")
+			}
+			if tc.errText != "" {
+				assert.EqualError(t, err, tc.errText, "the error should name the request's outcome and its streams")
+			}
+			assert.Equal(t, []string{`{"method":"` + tc.method + `","params":["btcusdt@aggTrade","btcusdt@kline_1m","btcusdt@ticker"],"id":<id>}`}, conn.sent(), "one request should name every stream")
+			named := map[string]subscription.State{trades: tc.state, candles: tc.state, prices: tc.state}
+			assert.Equal(t, named, subscriptionStates(subs), "every subscription should take the state the reply leaves it in")
+			stored := map[string]subscription.State{depth: subscription.SubscribedState}
+			if tc.stored {
+				maps.Copy(stored, named)
+			}
+			assert.Equal(t, stored, subscriptionStates(ex.Websocket.GetSubscriptions()), "the store should hold the subscriptions the reply leaves in place, and the one of an earlier request")
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		method string
+		sub    *subscription.Subscription
+		state  subscription.State
+		err    error
+	}{
+		{"subscription stored already", wsSubscribeMethod, &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: depth}, subscription.SubscribingState, subscription.ErrDuplicate},
+		{"unsubscription awaiting its reply already", wsUnsubscribeMethod, &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: prices}, subscription.UnsubscribingState, subscription.ErrInStateAlready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newExchange(t)
+			require.NoErrorf(t, tc.sub.SetState(tc.state), "SetState must not error for state %d", tc.state)
+			ctx, conn := newRepliedConnection(t, func(string) (string, error) { return `{"result":null,"id":<id>}`, nil })
+			assert.ErrorIs(t, manage(ex, ctx, conn, tc.method, subscription.List{tc.sub}), tc.err, "a subscription that cannot be recorded should be refused")
+			assert.Empty(t, conn.sent(), "no request should be sent for a refused subscription")
+		})
+	}
+}
+
+// testSubscriptionBatches checks that manage, which subscribes or unsubscribes a list with method, names every stream
+// once in requests of up to 50 streams, and that a rejected request leaves the outcome of the others alone
+func testSubscriptionBatches(t *testing.T, method string, manage func(*Exchange, context.Context, websocket.Connection, subscription.List) error) {
+	t.Helper()
+	for _, tc := range []struct {
+		name     string
+		streams  int
+		requests []int // the streams each request names, in ascending order
+		rejected bool  // whether Binance rejects the request naming the last stream
+	}{
+		{name: "no stream"},
+		{name: "one stream", streams: 1, requests: []int{1}},
+		{name: "as many streams as a request takes", streams: 50, requests: []int{50}},
+		{name: "one stream more than a request takes", streams: 51, requests: []int{1, 50}},
+		{name: "three requests", streams: 101, requests: []int{1, 50, 50}},
+		{name: "last request rejected", streams: 102, requests: []int{2, 50, 50}, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.Websocket = sharedtestvalues.NewTestWebsocket()
+			subs := make(subscription.List, tc.streams)
+			names := make([]string, tc.streams)
+			for i := range subs {
+				names[i] = fmt.Sprintf("btcusdt@%03d", i)
+				subs[i] = &subscription.Subscription{Channel: names[i], QualifiedChannel: names[i]}
+			}
+			if method == wsUnsubscribeMethod {
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, subs...), "AddSuccessfulSubscriptions must not error")
+			}
+			ctx, conn := newRepliedConnection(t, func(frame string) (string, error) {
+				if tc.rejected && strings.Contains(frame, names[tc.streams-1]) {
+					return `{"error":{"code":2,"msg":"Invalid request: unknown variant"},"id":<id>}`, nil
+				}
+				return `{"result":null,"id":<id>}`, nil
+			})
+			err := manage(ex, ctx, conn, subs)
+			assert.Equalf(t, tc.rejected, err != nil, "a rejected request alone should be reported, not %v", err)
+			var requests []int
+			var streams []string
+			for _, frame := range conn.sent() {
+				var req struct {
+					Method string   `json:"method"`
+					Params []string `json:"params"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(strings.Replace(frame, "<id>", "1", 1)), &req), "a request must decode")
+				assert.Equal(t, method, req.Method, "each request should use the method")
+				requests = append(requests, len(req.Params))
+				streams = append(streams, req.Params...)
+			}
+			slices.Sort(requests)
+			slices.Sort(streams)
+			assert.Equal(t, tc.requests, requests, "each request should name up to 50 streams")
+			assert.ElementsMatch(t, names, streams, "each stream should be named once")
+			exp := map[string]subscription.State{}
+			for i, name := range names {
+				switch rejected := tc.rejected && i >= 100; {
+				case method == wsSubscribeMethod && !rejected:
+					exp[name] = subscription.SubscribedState
+				case method == wsUnsubscribeMethod && rejected:
+					exp[name] = subscription.UnsubscribingState
+				}
+			}
+			assert.Equal(t, exp, subscriptionStates(ex.Websocket.GetSubscriptions()), "the store should hold the streams Binance still sends")
+		})
+	}
 }
 
 func TestWebsocketDerivativesConnect(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
@@ -306,6 +536,36 @@ func TestGenerateUSDTMarginedFuturesMarketSubscriptions(t *testing.T) {
 	subs, err = ex.generateUSDTMarginedFuturesMarketSubscriptions(t.Context())
 	require.NoError(t, err, "generating subscriptions for a disabled asset must not error")
 	assert.Empty(t, subs, "a disabled asset should generate no subscriptions, so its connection is skipped")
+}
+
+func TestIsOrderbookSubscription(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		exp  bool
+	}{
+		{"order book", &subscription.Subscription{Channel: subscription.OrderbookChannel}, true},
+		{"order book of every asset", &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.All, Interval: kline.HundredMilliseconds}, true},
+		{"top levels of an order book", &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.USDTMarginedFutures, Levels: 20}, true},
+		{"ticker", &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures}, false},
+		{"trades", &subscription.Subscription{Channel: subscription.AllTradesChannel, Asset: asset.USDTMarginedFutures}, false},
+		{"candles", &subscription.Subscription{Channel: subscription.CandlesChannel, Asset: asset.USDTMarginedFutures, Interval: kline.OneMin}, false},
+		{"orders", &subscription.Subscription{Channel: subscription.MyOrdersChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}, false},
+		{"ticker with order book levels", &subscription.Subscription{Channel: subscription.TickerChannel, Levels: 20, QualifiedChannel: "btcusdt@depth20"}, false},
+		{"order book stream's name", &subscription.Subscription{Channel: "depth"}, false},
+		{"no channel", &subscription.Subscription{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isOrderbookSubscription(tc.sub), "isOrderbookSubscription should tell an order book by its channel alone")
+		})
+	}
+}
+
+func TestGenerateUSDTMarginedFuturesUserDataSubscriptions(t *testing.T) {
+	t.Parallel()
+	testUserDataSubscriptionGenerator(t, asset.USDTMarginedFutures, (*Exchange).generateUSDTMarginedFuturesUserDataSubscriptions)
 }
 
 func TestGenerateDerivativesSubscriptions(t *testing.T) {
@@ -1824,6 +2084,8 @@ func TestSubscribeDerivatives(t *testing.T) {
 
 	unexpected := subscription.List{{Channel: "unexpected", Asset: asset.USDTMarginedFutures, QualifiedChannel: "btcusdt@unexpected"}}
 	assert.ErrorIs(t, ex.SubscribeDerivatives(t.Context(), conn, unexpected), errUnexpectedStreamResult, "SubscribeDerivatives should reject a result other than null")
+
+	testSubscriptionBatches(t, wsSubscribeMethod, (*Exchange).SubscribeDerivatives)
 }
 
 func TestUnsubscribeDerivatives(t *testing.T) {
@@ -1846,6 +2108,8 @@ func TestUnsubscribeDerivatives(t *testing.T) {
 	require.Len(t, requests, 2, "SubscribeDerivatives and UnsubscribeDerivatives must send one request each")
 	assert.Equal(t, DerivativesStreamRequest{Method: "UNSUBSCRIBE", Params: []any{"btcusdt@ticker"}, ID: requests[1].ID}, requests[1], "UnsubscribeDerivatives should name the stream")
 
+	testSubscriptionBatches(t, wsUnsubscribeMethod, (*Exchange).UnsubscribeDerivatives)
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -1862,6 +2126,109 @@ func TestUnsubscribeDerivatives(t *testing.T) {
 		streams, err := ex.ListSubscriptions(t.Context(), conn)
 		require.NoError(t, err, "ListSubscriptions must not error")
 		assert.Empty(t, streams, "Binance should list no stream after the unsubscription")
+	})
+}
+
+func TestManageDerivativesSubscriptions(t *testing.T) {
+	t.Parallel()
+	const (
+		accepted = `{"result":null,"id":<id>}`
+		rejected = `{"error":{"code":2,"msg":"Invalid request: unknown variant"},"id":<id>}`
+		streams  = "; streams: btcusdt@aggTrade, btcusdt@kline_1m, btcusdt@ticker"
+	)
+	testSubscriptionRequests(t, []subscriptionRequestCase{
+		{name: "subscription accepted", method: wsSubscribeMethod, reply: accepted, state: subscription.SubscribedState, stored: true},
+		{
+			name: "subscription rejected", method: wsSubscribeMethod, reply: rejected, state: subscription.UnsubscribedState,
+			errs:    []error{websocket.ErrSubscriptionFailure, errStreamRequestRejected},
+			errText: "subscription failure: stream request rejected: SUBSCRIBE code 2: Invalid request: unknown variant" + streams,
+		},
+		{
+			name: "subscription answered with a result", method: wsSubscribeMethod, reply: `{"result":true,"id":<id>}`, state: subscription.UnsubscribedState,
+			errs:    []error{websocket.ErrSubscriptionFailure, errUnexpectedStreamResult},
+			errText: "subscription failure: unexpected stream request result for SUBSCRIBE: true" + streams,
+		},
+		{
+			name: "subscription unanswered", method: wsSubscribeMethod, replyErr: websocket.ErrSignatureTimeout, state: subscription.UnsubscribedState,
+			errs: []error{websocket.ErrSubscriptionFailure, websocket.ErrSignatureTimeout},
+		},
+		{
+			name: "subscription recorded before it is accepted", method: wsSubscribeMethod, reply: accepted, recorded: true, state: subscription.SubscribedState, stored: true,
+			errs: []error{subscription.ErrInStateAlready},
+		},
+		{
+			name: "subscription removed before it is rejected", method: wsSubscribeMethod, reply: rejected, removed: true, state: subscription.UnsubscribedState,
+			errs: []error{websocket.ErrSubscriptionFailure, errStreamRequestRejected, subscription.ErrNotFound},
+		},
+		{name: "unsubscription accepted", method: wsUnsubscribeMethod, reply: accepted, state: subscription.UnsubscribedState},
+		{
+			name: "unsubscription rejected", method: wsUnsubscribeMethod, reply: rejected, state: subscription.UnsubscribingState, stored: true,
+			errs:    []error{websocket.ErrSubscriptionFailure, errStreamRequestRejected},
+			errText: "subscription failure: stream request rejected: UNSUBSCRIBE code 2: Invalid request: unknown variant" + streams,
+		},
+		{
+			name: "unsubscription unanswered", method: wsUnsubscribeMethod, replyErr: websocket.ErrSignatureTimeout, state: subscription.UnsubscribingState, stored: true,
+			errs: []error{websocket.ErrSubscriptionFailure, websocket.ErrSignatureTimeout},
+		},
+		{
+			name: "subscription removed before its unsubscription is accepted", method: wsUnsubscribeMethod, reply: accepted, removed: true, state: subscription.UnsubscribedState,
+			errs: []error{subscription.ErrNotFound},
+		},
+	}, (*Exchange).manageDerivativesSubscriptions)
+
+	t.Run("each connection keeps its own subscriptions", func(t *testing.T) {
+		t.Parallel()
+		recorder := &streamRequestRecorder{reply: func(req *DerivativesStreamRequest) []byte {
+			if req.Params[0] == "btcusdt@rejected" {
+				return fmt.Appendf(nil, `{"error":{"code":2,"msg":"Invalid request: unknown variant"},"id":%d}`, req.ID)
+			}
+			return nil
+		}}
+		ex := newDerivativesWsTestExchange(t, recorder)
+		conn, err := ex.Websocket.GetConnection(usdtmMarketFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		other, err := ex.Websocket.GetConnection(coinmFilter)
+		require.NoError(t, err, "GetConnection must not error for another connection")
+		streams := func() subscription.List {
+			return subscription.List{
+				{Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures, QualifiedChannel: "btcusdt@ticker"},
+				{Channel: "rejected", Asset: asset.USDTMarginedFutures, QualifiedChannel: "btcusdt@rejected"},
+			}
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(other, streams()...), "AddSuccessfulSubscriptions must not error")
+		subs := streams()
+		require.NoError(t, ex.manageDerivativesSubscriptions(t.Context(), conn, wsSubscribeMethod, subs[:1]), "manageDerivativesSubscriptions must subscribe a stream another connection has")
+		err = ex.manageDerivativesSubscriptions(t.Context(), conn, wsSubscribeMethod, subs[1:])
+		assert.ErrorIs(t, err, errStreamRequestRejected, "manageDerivativesSubscriptions should report the rejection")
+		assert.NotErrorIs(t, err, subscription.ErrNotFound, "a rejected subscription should be removed from its own connection")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 3, "each connection should keep its own subscriptions")
+		require.NoError(t, ex.manageDerivativesSubscriptions(t.Context(), conn, wsUnsubscribeMethod, subs[:1]), "manageDerivativesSubscriptions must unsubscribe the connection's own subscription")
+		assert.Equal(t, map[string]subscription.State{"btcusdt@ticker": subscription.SubscribedState, "btcusdt@rejected": subscription.SubscribedState}, subscriptionStates(ex.Websocket.GetSubscriptions()), "the other connection's subscriptions should be left alone")
+		assert.Equal(t, []DerivativesStreamRequest{
+			{Method: "SUBSCRIBE", Params: []any{"btcusdt@ticker"}, ID: 1},
+			{Method: "SUBSCRIBE", Params: []any{"btcusdt@rejected"}, ID: 2},
+			{Method: "UNSUBSCRIBE", Params: []any{"btcusdt@ticker"}, ID: 3},
+		}, recorder.recorded(), "each request should have its own ID")
+	})
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip(liveStreamsSkip)
+		}
+		ex := newLiveDerivativesExchange(t, asset.USDTMarginedFutures)
+		connectLiveDerivatives(t, ex, asset.USDTMarginedFutures, currency.NewBTCUSDT(), subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures}})
+		conn, err := ex.Websocket.GetConnection(usdtmMarketFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		subs := subscription.List{{Channel: subscription.AllTradesChannel, Asset: asset.USDTMarginedFutures, QualifiedChannel: "btcusdt@aggTrade"}}
+		require.NoError(t, ex.manageDerivativesSubscriptions(t.Context(), conn, wsSubscribeMethod, subs), "manageDerivativesSubscriptions must subscribe")
+		streams, err := ex.ListSubscriptions(t.Context(), conn)
+		require.NoError(t, err, "ListSubscriptions must not error")
+		assert.ElementsMatch(t, []string{"btcusdt@aggTrade", "btcusdt@ticker"}, streams, "Binance should list the stream subscribed beside the ticker")
+		require.NoError(t, ex.manageDerivativesSubscriptions(t.Context(), conn, wsUnsubscribeMethod, subs), "manageDerivativesSubscriptions must unsubscribe")
+		streams, err = ex.ListSubscriptions(t.Context(), conn)
+		require.NoError(t, err, "ListSubscriptions must not error after the unsubscription")
+		assert.Equal(t, []string{"btcusdt@ticker"}, streams, "Binance should list the ticker alone after the unsubscription")
 	})
 }
 
@@ -1922,6 +2289,160 @@ func TestSetProperty(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(coinmFilter)
 		require.NoError(t, err, "GetConnection must not error")
 		assert.NoError(t, ex.SetProperty(t.Context(), conn, "combined", true), "SetProperty should keep the connection's streams combined")
+	})
+}
+
+func TestSendDerivativesStreamRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		method      string
+		params      []any
+		frame       string
+		reply       string
+		replyErr    error
+		result      json.RawMessage
+		err         error
+		errText     string
+		undecodable bool
+	}{
+		{
+			name: "streams", method: "SUBSCRIBE", params: []any{"btcusdt@ticker", "btcusdt@aggTrade"},
+			frame: `{"method":"SUBSCRIBE","params":["btcusdt@ticker","btcusdt@aggTrade"],"id":<id>}`,
+			reply: `{"result":null,"id":<id>}`, result: json.RawMessage(`null`),
+		},
+		{
+			name: "property", method: "SET_PROPERTY", params: []any{"combined", true},
+			frame: `{"method":"SET_PROPERTY","params":["combined",true],"id":<id>}`, reply: `{"id":<id>}`,
+		},
+		{
+			name: "no params", method: "LIST_SUBSCRIPTIONS", frame: `{"method":"LIST_SUBSCRIPTIONS","id":<id>}`,
+			reply: `{"result":["btcusdt@aggTrade","btcusdt@ticker"],"id":<id>}`, result: json.RawMessage(`["btcusdt@aggTrade","btcusdt@ticker"]`),
+		},
+		{
+			name: "rejected", method: "UNSUBSCRIBE", params: []any{"btcusdt"}, frame: `{"method":"UNSUBSCRIBE","params":["btcusdt"],"id":<id>}`,
+			reply: `{"error":{"code":2,"msg":"Invalid request: unknown variant"},"id":<id>}`,
+			err:   errStreamRequestRejected, errText: "stream request rejected: UNSUBSCRIBE code 2: Invalid request: unknown variant",
+		},
+		{
+			name: "rejected without a message", method: "UNSUBSCRIBE", params: []any{"btcusdt"}, frame: `{"method":"UNSUBSCRIBE","params":["btcusdt"],"id":<id>}`,
+			reply: `{"error":{"code":2},"id":<id>}`, err: errStreamRequestRejected, errText: "stream request rejected: UNSUBSCRIBE code 2: ",
+		},
+		{
+			name: "rejected with a result", method: "SET_PROPERTY", params: []any{"unknown", 1}, frame: `{"method":"SET_PROPERTY","params":["unknown",1],"id":<id>}`,
+			reply: `{"result":true,"error":{"code":0,"msg":"Unknown property"},"id":<id>}`,
+			err:   errStreamRequestRejected, errText: "stream request rejected: SET_PROPERTY code 0: Unknown property",
+		},
+		{
+			name: "unanswered", method: "LIST_SUBSCRIPTIONS", frame: `{"method":"LIST_SUBSCRIPTIONS","id":<id>}`,
+			replyErr: websocket.ErrSignatureTimeout, err: websocket.ErrSignatureTimeout,
+		},
+		{
+			name: "undecodable", method: "LIST_SUBSCRIPTIONS", frame: `{"method":"LIST_SUBSCRIPTIONS","id":<id>}`,
+			reply: `{"result":["btcusdt@aggTrade"],"id":`, undecodable: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, conn := newRepliedConnection(t, func(string) (string, error) { return tc.reply, tc.replyErr })
+			result, err := new(Exchange).sendDerivativesStreamRequest(ctx, conn, tc.method, tc.params)
+			if tc.undecodable {
+				assert.Error(t, err, "sendDerivativesStreamRequest should report an undecodable reply")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "sendDerivativesStreamRequest should return the expected error")
+			}
+			if tc.errText != "" {
+				assert.EqualError(t, err, tc.errText, "sendDerivativesStreamRequest should name the method, code and message of a rejection")
+			}
+			assert.Equal(t, tc.result, result, "sendDerivativesStreamRequest should return the reply's result, and none with an error")
+			assert.Equal(t, []string{tc.frame}, conn.sent(), "sendDerivativesStreamRequest should send one request with the method and params")
+		})
+	}
+	t.Run("each request has its own ID", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ctx, conn := newRepliedConnection(t, func(string) (string, error) { return `{"result":null,"id":<id>}`, nil })
+		for range 2 {
+			_, err := ex.sendDerivativesStreamRequest(ctx, conn, wsListSubscriptionsMethod, nil)
+			require.NoError(t, err, "sendDerivativesStreamRequest must not error")
+		}
+		assert.Equal(t, []any{int64(1), int64(2)}, conn.signatures, "replies should be matched by the int64 IDs handleFuturesStream reads from them")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip(liveStreamsSkip)
+		}
+		ex := newLiveDerivativesExchange(t, asset.USDTMarginedFutures)
+		connectLiveDerivatives(t, ex, asset.USDTMarginedFutures, currency.NewBTCUSDT(), subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures}})
+		conn, err := ex.Websocket.GetConnection(usdtmMarketFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		result, err := ex.sendDerivativesStreamRequest(t.Context(), conn, wsListSubscriptionsMethod, nil)
+		require.NoError(t, err, "sendDerivativesStreamRequest must not error")
+		assert.JSONEq(t, `["btcusdt@ticker"]`, string(result), "sendDerivativesStreamRequest should return Binance's list of the subscribed stream")
+	})
+}
+
+func TestSendDerivativesStreamCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		reply       string
+		replyErr    error
+		err         error
+		errText     string
+		undecodable bool
+	}{
+		{name: "null result", reply: `{"result":null,"id":<id>}`},
+		{name: "no result", reply: `{"id":<id>}`},
+		{name: "true", reply: `{"result":true,"id":<id>}`, err: errUnexpectedStreamResult, errText: "unexpected stream request result for <method>: true"},
+		{name: "false", reply: `{"result":false,"id":<id>}`, err: errUnexpectedStreamResult, errText: "unexpected stream request result for <method>: false"},
+		{name: "the text null", reply: `{"result":"null","id":<id>}`, err: errUnexpectedStreamResult, errText: `unexpected stream request result for <method>: "null"`},
+		{name: "zero", reply: `{"result":0,"id":<id>}`, err: errUnexpectedStreamResult, errText: "unexpected stream request result for <method>: 0"},
+		{name: "an empty object", reply: `{"result":{},"id":<id>}`, err: errUnexpectedStreamResult, errText: "unexpected stream request result for <method>: {}"},
+		{name: "no streams", reply: `{"result":[],"id":<id>}`, err: errUnexpectedStreamResult, errText: `unexpected stream request result for <method>: []`},
+		{name: "stream names", reply: `{"result":["btcusdt@ticker"],"id":<id>}`, err: errUnexpectedStreamResult, errText: `unexpected stream request result for <method>: ["btcusdt@ticker"]`},
+		{
+			name: "rejected", reply: `{"error":{"code":3,"msg":"Invalid JSON"},"id":<id>}`,
+			err: errStreamRequestRejected, errText: "stream request rejected: <method> code 3: Invalid JSON",
+		},
+		{name: "unanswered", replyErr: websocket.ErrSignatureTimeout, err: websocket.ErrSignatureTimeout},
+		{name: "undecodable", reply: `{"result":null,"id":`, undecodable: true},
+	} {
+		for _, req := range []struct {
+			method string
+			params []any
+			frame  string
+		}{
+			{wsSetPropertyMethod, []any{"combined", true}, `{"method":"SET_PROPERTY","params":["combined",true],"id":<id>}`},
+			{wsSubscribeMethod, []any{"btcusdt@ticker"}, `{"method":"SUBSCRIBE","params":["btcusdt@ticker"],"id":<id>}`},
+		} {
+			t.Run(tc.name+" for "+req.method, func(t *testing.T) {
+				t.Parallel()
+				ctx, conn := newRepliedConnection(t, func(string) (string, error) { return tc.reply, tc.replyErr })
+				err := new(Exchange).sendDerivativesStreamCommand(ctx, conn, req.method, req.params)
+				if tc.undecodable {
+					assert.Error(t, err, "sendDerivativesStreamCommand should report an undecodable reply")
+				} else {
+					assert.ErrorIs(t, err, tc.err, "sendDerivativesStreamCommand should accept a null result alone")
+				}
+				if tc.errText != "" {
+					assert.EqualError(t, err, strings.Replace(tc.errText, "<method>", req.method, 1), "sendDerivativesStreamCommand should name the method and what Binance answered")
+				}
+				assert.Equal(t, []string{req.frame}, conn.sent(), "sendDerivativesStreamCommand should send one request with the method and params")
+			})
+		}
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip(liveStreamsSkip)
+		}
+		ex := newLiveDerivativesExchange(t, asset.CoinMarginedFutures)
+		connectLiveDerivatives(t, ex, asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.CoinMarginedFutures}})
+		conn, err := ex.Websocket.GetConnection(coinmFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		assert.NoError(t, ex.sendDerivativesStreamCommand(t.Context(), conn, wsSetPropertyMethod, []any{"combined", true}), "Binance should accept the property with a null result")
 	})
 }
 
@@ -3812,6 +4333,31 @@ func TestIsUnsubscribedState(t *testing.T) {
 	}
 }
 
+func TestIsSubscribedUserDataStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state subscription.State
+		exp   bool
+	}{
+		{"inactive", subscription.InactiveState, false},
+		{"subscribing", subscription.SubscribingState, false},
+		{"subscribed", subscription.SubscribedState, true},
+		{"resubscribing", subscription.ResubscribingState, true},
+		{"unsubscribing", subscription.UnsubscribingState, false},
+		{"unsubscribed", subscription.UnsubscribedState, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+			if tc.state != subscription.InactiveState {
+				require.NoErrorf(t, s.SetState(tc.state), "SetState must not error for the %s state", tc.name)
+			}
+			assert.Equalf(t, tc.exp, isSubscribedUserDataStream(s), "isSubscribedUserDataStream should report whether a stream in the %s state is delivered", tc.name)
+		})
+	}
+}
+
 // fakeRetryConnection is a connection whose state the retry tests set, standing in for a private connection. The
 // check numbered heldCheck, from 1, waits for release once it has closed checked, as a retry checks the connection
 // before each attempt
@@ -5540,6 +6086,158 @@ func TestFetchDerivativesOrderbook(t *testing.T) { //nolint:tparallel // the cas
 	assert.ErrorIs(t, err, errUpdateIDOutOfRange, "fetchDerivativesOrderbook should reject an update ID beyond int64")
 }
 
+func TestFetchDerivativesOrderbookDepth(t *testing.T) {
+	t.Parallel()
+	const invalidSymbol = `{"code":-1121,"msg":"Invalid symbol."}`
+	for _, tc := range []struct {
+		name     string
+		a        asset.Item
+		pair     currency.Pair
+		limit    uint64
+		validate bool
+		requests []string
+		reply    string
+		exp      *orderbook.Book // the book without its exchange name, or nil for none
+		err      error
+		apiErr   *APIError
+	}{
+		{
+			name: "USDⓈ-M", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), limit: 1000, validate: true,
+			requests: []string{"GET fapi.test/fapi/v1/depth?limit=1000&symbol=BTCUSDT"},
+			reply:    `{"lastUpdateId":9223372036854775807,"E":1589436922972,"T":1589436922959,"bids":[["123456789.12345678","0.00000001"],["4.1","431"],["4","2"]],"asks":[["123456790","12"],["123456791.5","0.5"]]}`,
+			exp: &orderbook.Book{
+				Bids: orderbook.Levels{{Price: 123456789.12345678, Amount: 0.00000001}, {Price: 4.1, Amount: 431}, {Price: 4, Amount: 2}},
+				Asks: orderbook.Levels{{Price: 123456790, Amount: 12}, {Price: 123456791.5, Amount: 0.5}},
+				Pair: currency.NewBTCUSDT(), Asset: asset.USDTMarginedFutures, LastUpdated: time.UnixMilli(1589436922959), LastUpdateID: math.MaxInt64, ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "COIN-M delivery contract", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesDeliveryPair, limit: 5,
+			requests: []string{"GET dapi.test/dapi/v1/depth?limit=5&symbol=BTCUSD_261225"},
+			reply:    `{"lastUpdateId":16769853,"symbol":"BTCUSD_261225","pair":"BTCUSD","E":1591250106370,"T":1591250106368,"bids":[["9638.0","431"]],"asks":[["9638.2","12"],["9638.3","7"]]}`,
+			exp: &orderbook.Book{
+				Bids: orderbook.Levels{{Price: 9638, Amount: 431}}, Asks: orderbook.Levels{{Price: 9638.2, Amount: 12}, {Price: 9638.3, Amount: 7}},
+				Pair: testCoinMarginedFuturesDeliveryPair, Asset: asset.CoinMarginedFutures, LastUpdated: time.UnixMilli(1591250106368), LastUpdateID: 16769853,
+			},
+		},
+		{
+			name: "options", a: asset.Options, pair: testOptionsPair, limit: 10, validate: true,
+			requests: []string{"GET eapi.test/eapi/v1/depth?limit=10&symbol=BTC-261030-85000-C"},
+			reply:    `{"T":1762866729358,"lastUpdateId":42788078000,"bids":[["3645.000","1.00"],["3640.000","2.50"]],"asks":[["3675.000","5.00"]]}`,
+			exp: &orderbook.Book{
+				Bids: orderbook.Levels{{Price: 3645, Amount: 1}, {Price: 3640, Amount: 2.5}}, Asks: orderbook.Levels{{Price: 3675, Amount: 5}},
+				Pair: testOptionsPair, Asset: asset.Options, LastUpdated: time.UnixMilli(1762866729358), LastUpdateID: 42788078000, ValidateOrderbook: true,
+			},
+		},
+		{
+			name: "Binance's default depth of a delivery contract's empty book", a: asset.USDTMarginedFutures, pair: testUSDTMarginedFuturesDeliveryPair,
+			requests: []string{"GET fapi.test/fapi/v1/depth?symbol=BTCUSDT_261225"}, reply: `{"lastUpdateId":1,"E":1589436922972,"T":1589436922959,"bids":[],"asks":[]}`,
+			exp: &orderbook.Book{
+				Bids: orderbook.Levels{}, Asks: orderbook.Levels{}, Pair: testUSDTMarginedFuturesDeliveryPair, Asset: asset.USDTMarginedFutures, LastUpdated: time.UnixMilli(1589436922959), LastUpdateID: 1,
+			},
+		},
+		{
+			name: "update ID beyond int64", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, limit: 5,
+			requests: []string{"GET dapi.test/dapi/v1/depth?limit=5&symbol=BTCUSD_PERP"}, reply: `{"lastUpdateId":9223372036854775808,"E":1591250106370,"T":1591250106368,"bids":[["4","431"]],"asks":[["5","12"]]}`,
+			err: errUpdateIDOutOfRange,
+		},
+		{
+			name: "USDⓈ-M request refused", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), limit: 1000,
+			requests: []string{"GET fapi.test/fapi/v1/depth?limit=1000&symbol=BTCUSDT"}, reply: invalidSymbol, apiErr: &APIError{Code: -1121, Message: "Invalid symbol."},
+		},
+		{
+			name: "COIN-M request refused", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, limit: 1000,
+			requests: []string{"GET dapi.test/dapi/v1/depth?limit=1000&symbol=BTCUSD_PERP"}, reply: invalidSymbol, apiErr: &APIError{Code: -1121, Message: "Invalid symbol."},
+		},
+		{
+			name: "options request refused", a: asset.Options, pair: testOptionsPair, limit: 10,
+			requests: []string{"GET eapi.test/eapi/v1/depth?limit=10&symbol=BTC-261030-85000-C"}, reply: invalidSymbol, apiErr: &APIError{Code: -1121, Message: "Invalid symbol."},
+		},
+		{
+			name: "null reply", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), limit: 1000,
+			requests: []string{"GET fapi.test/fapi/v1/depth?limit=1000&symbol=BTCUSDT"}, reply: `null`, err: common.ErrNoResponse,
+		},
+		{name: "no pair", a: asset.USDTMarginedFutures, limit: 1000, err: currency.ErrCurrencyPairEmpty},
+		{name: "spot", a: asset.Spot, pair: currency.NewBTCUSDT(), limit: 1000, err: asset.ErrNotSupported},
+		{name: "margin", a: asset.Margin, pair: currency.NewBTCUSDT(), limit: 1000, err: asset.ErrNotSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent []string
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				sent = append(sent, r.Method+" "+r.Host+r.URL.RequestURI())
+				_, _ = w.Write([]byte(tc.reply))
+			})
+			for u, host := range map[exchange.URL]string{exchange.RestUSDTMargined: "http://fapi.test", exchange.RestCoinMargined: "http://dapi.test", exchange.RestOptions: "http://eapi.test"} {
+				require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), host), "SetRunningURL must not error for %s", host)
+			}
+			ex.ValidateOrderbook = tc.validate
+			book, err := ex.fetchDerivativesOrderbookDepth(t.Context(), tc.pair, tc.a, tc.limit)
+			if tc.apiErr != nil {
+				var apiErr *APIError
+				require.ErrorAs(t, err, &apiErr, "fetchDerivativesOrderbookDepth must return Binance's refusal")
+				assert.Equal(t, tc.apiErr, apiErr, "fetchDerivativesOrderbookDepth should keep Binance's code and message")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "fetchDerivativesOrderbookDepth should return the expected error")
+			}
+			if tc.exp != nil {
+				tc.exp.Exchange = ex.Name
+			}
+			assert.Equal(t, tc.exp, book, "fetchDerivativesOrderbookDepth should return the whole snapshot, and no book with an error")
+			assert.Equal(t, tc.requests, sent, "fetchDerivativesOrderbookDepth should send one request for the pair and limit to its asset's host")
+		})
+	}
+	for a, pair := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: currency.NewBTCUSDT(), asset.CoinMarginedFutures: testCoinMarginedFuturesPair, asset.Options: testOptionsPair} {
+		t.Run("cancelled "+a.String()+" request", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"lastUpdateId":1}`)) })
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := ex.fetchDerivativesOrderbookDepth(ctx, pair, a, 10)
+			assert.ErrorIs(t, err, context.Canceled, "fetchDerivativesOrderbookDepth should send its request with the caller's context")
+		})
+	}
+	ensureTradablePairs(t)
+	for _, tc := range []struct {
+		name  string
+		a     asset.Item
+		pair  currency.Pair
+		limit uint64
+		exp   *orderbook.Book
+	}{
+		{"USDⓈ-M from Binance", asset.USDTMarginedFutures, currency.NewBTCUSDT(), 1000, &orderbook.Book{
+			Bids:        orderbook.Levels{{Price: 86163, Amount: 13.582}, {Price: 86162.9, Amount: 0.021}, {Price: 86162.8, Amount: 0.034}},
+			Asks:        orderbook.Levels{{Price: 86163.1, Amount: 5.38}, {Price: 86163.2, Amount: 0.957}, {Price: 86163.3, Amount: 0.041}},
+			LastUpdated: time.UnixMilli(1791283481757), LastUpdateID: 11747025852863,
+		}},
+		{"COIN-M from Binance", asset.CoinMarginedFutures, coinmTradablePair, 1000, &orderbook.Book{
+			Bids:        orderbook.Levels{{Price: 86110.6, Amount: 4217}, {Price: 86110.5, Amount: 13}, {Price: 86109.3, Amount: 1}},
+			Asks:        orderbook.Levels{{Price: 86110.7, Amount: 768}, {Price: 86111.4, Amount: 1}, {Price: 86112.6, Amount: 2}},
+			LastUpdated: time.UnixMilli(1791285170281), LastUpdateID: 11747177501814,
+		}},
+		{"options from Binance", asset.Options, optionsTradablePair, 10, &orderbook.Book{
+			Bids:        orderbook.Levels{{Price: 295, Amount: 7.78}, {Price: 290, Amount: 49.9}, {Price: 285, Amount: 12.59}},
+			Asks:        orderbook.Levels{{Price: 300, Amount: 18.98}, {Price: 305, Amount: 17.29}, {Price: 310, Amount: 46.92}},
+			LastUpdated: time.UnixMilli(1791285203088), LastUpdateID: 42791009448,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			book, err := e.fetchDerivativesOrderbookDepth(t.Context(), tc.pair, tc.a, tc.limit)
+			require.NoErrorf(t, err, "fetchDerivativesOrderbookDepth must not error for %s", tc.a)
+			if mockTests && !e.HTTPRecording {
+				tc.exp.Exchange, tc.exp.Pair, tc.exp.Asset, tc.exp.ValidateOrderbook = e.Name, tc.pair, tc.a, e.ValidateOrderbook
+				assert.Equalf(t, tc.exp, book, "fetchDerivativesOrderbookDepth should convert the recorded %s snapshot", tc.a)
+				return
+			}
+			assert.Equal(t, tc.pair, book.Pair, "the snapshot should be the pair's")
+			assert.Equal(t, tc.a, book.Asset, "the snapshot should be the asset's")
+			assert.Positive(t, book.LastUpdateID, "the snapshot should have an update ID")
+			assert.False(t, book.LastUpdated.IsZero(), "the snapshot should have a time")
+		})
+	}
+}
+
 func TestCheckDerivativesPendingUpdate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -5669,7 +6367,7 @@ func TestDerivativesOrderbookSync(t *testing.T) {
 			var last []byte
 			var depthFrames [][]byte
 			for _, frame := range fixtureFrames(t, tc.fixture) {
-				if stream, _, _, _ := decodeStreamFrame(frame); stream == tc.stream {
+				if name, _, _, _ := decodeStreamFrame(frame); name == tc.stream {
 					depthFrames = append(depthFrames, frame)
 					last = frame
 				}
@@ -5813,13 +6511,13 @@ func TestDecodeStreamFrame(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stream, data, event, err := decodeStreamFrame([]byte(tc.frame))
+			name, data, event, err := decodeStreamFrame([]byte(tc.frame))
 			require.ErrorIsf(t, err, tc.wantErr, "decodeStreamFrame must return the expected error for %s", tc.frame)
 			if tc.wantErr != nil {
 				assert.ErrorContainsf(t, err, tc.errText, "decodeStreamFrame should give the reason it rejects %s", tc.frame)
 				return
 			}
-			assert.Equalf(t, tc.stream, stream, "decodeStreamFrame should return the stream of %s", tc.frame)
+			assert.Equalf(t, tc.stream, name, "decodeStreamFrame should return the stream of %s", tc.frame)
 			assert.Equalf(t, tc.data, string(data), "decodeStreamFrame should return the data of %s", tc.frame)
 			assert.Equalf(t, tc.event, event, "decodeStreamFrame should return the event of %s", tc.frame)
 		})
@@ -5910,23 +6608,64 @@ func TestFuturesPosition(t *testing.T) {
 	}
 }
 
+func TestProcessAndSendTicker(t *testing.T) {
+	t.Parallel()
+	registerRelayPauseKey()
+	for _, tc := range []struct {
+		name  string
+		price ticker.Price // without its exchange name
+		err   error
+	}{
+		{name: "valid", price: ticker.Price{Last: 1, Bid: 1, Ask: 2, Pair: testUSDTMarginedFuturesPair, AssetType: asset.USDTMarginedFutures, LastUpdated: time.UnixMilli(1791283239234)}},
+		// Processing stamps a ticker without an update time, so what is relayed must be the ticker processed
+		{name: "without an update time", price: ticker.Price{Last: 1, Bid: 1, Ask: 2, Pair: testUSDTMarginedFuturesPair, AssetType: asset.USDTMarginedFutures}},
+		{name: "last price alone", price: ticker.Price{Last: 1, Pair: testCoinMarginedFuturesPair, AssetType: asset.CoinMarginedFutures}},
+		{name: "crossed", price: ticker.Price{Last: 1, Bid: 3, Ask: 3, Pair: testCoinMarginedFuturesPair, AssetType: asset.CoinMarginedFutures}, err: ticker.ErrBidEqualsAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			ex.Name += " " + ex.MessageID() // apart from the tickers an earlier run stored
+			price := tc.price
+			price.ExchangeName = ex.Name
+			var relayed []*ticker.Price // the stored ticker as each relay begins
+			ctx := &relayPauseContext{Context: t.Context(), pause: func() {
+				stored, err := ticker.GetTicker(ex.Name, price.Pair, price.AssetType)
+				assert.NoError(t, err, "a ticker should be stored before it is relayed")
+				relayed = append(relayed, stored)
+			}}
+			err := ex.processAndSendTicker(ctx, &price)
+			assert.ErrorIs(t, err, tc.err, "processAndSendTicker should return the processing error")
+			stored, err := ticker.GetTicker(ex.Name, price.Pair, price.AssetType)
+			if tc.err != nil {
+				assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "processAndSendTicker should not store a ticker that fails processing")
+				assert.Empty(t, relayedPayloads(ex), "processAndSendTicker should not relay a ticker that fails processing")
+				return
+			}
+			require.NoError(t, err, "processAndSendTicker must store the ticker")
+			exp := tc.price
+			exp.ExchangeName, exp.LastUpdated = ex.Name, stored.LastUpdated
+			assert.Equal(t, &exp, stored, "processAndSendTicker should store the ticker")
+			if !tc.price.LastUpdated.IsZero() {
+				assert.Equal(t, tc.price.LastUpdated, stored.LastUpdated, "processAndSendTicker should keep the ticker's update time")
+			}
+			assert.Equal(t, []*ticker.Price{stored}, relayed, "processAndSendTicker should relay the ticker once")
+			assert.Equal(t, []any{stored}, relayedPayloads(ex), "processAndSendTicker should relay the ticker as stored")
+
+			ex.Websocket.DataHandler = stream.NewRelay(1)
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "fills the relay"), "Send must not error")
+			assert.ErrorContains(t, ex.processAndSendTicker(t.Context(), &price), "channel buffer is full", "processAndSendTicker should report a ticker that cannot be relayed")
+		})
+	}
+}
+
 func TestProcessAndSendTickers(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	valid := ticker.Price{Last: 1, Bid: 1, Ask: 2, Pair: testUSDTMarginedFuturesPair, ExchangeName: ex.Name, AssetType: asset.USDTMarginedFutures}
+	valid := ticker.Price{Last: 1, Bid: 1, Ask: 2, Pair: testUSDTMarginedFuturesPair, ExchangeName: ex.Name, AssetType: asset.USDTMarginedFutures, LastUpdated: time.UnixMilli(1791283239234)}
 	crossed := ticker.Price{Last: 1, Bid: 3, Ask: 3, Pair: testCoinMarginedFuturesPair, ExchangeName: ex.Name, AssetType: asset.CoinMarginedFutures}
 
-	err := ex.processAndSendTicker(t.Context(), &crossed)
-	assert.ErrorIs(t, err, ticker.ErrBidEqualsAsk, "processAndSendTicker should return the processing error")
-	assert.Empty(t, relayedPayloads(ex), "processAndSendTicker should not relay a ticker that fails processing")
-
-	require.NoError(t, ex.processAndSendTicker(t.Context(), &valid), "processAndSendTicker must not error")
-	assert.Equal(t, []any{&valid}, relayedPayloads(ex), "processAndSendTicker should relay the processed ticker")
-	stored, err := ticker.GetTicker(ex.Name, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)
-	require.NoError(t, err, "GetTicker must not error")
-	assert.Equal(t, valid.Last, stored.Last, "processAndSendTicker should store the ticker")
-
-	err = ex.processAndSendTickers(t.Context(), []ticker.Price{valid, crossed})
+	err := ex.processAndSendTickers(t.Context(), []ticker.Price{valid, crossed})
 	assert.ErrorIs(t, err, ticker.ErrBidEqualsAsk, "processAndSendTickers should report the entry that fails processing")
 	assert.Equal(t, []any{[]ticker.Price{valid}}, relayedPayloads(ex), "processAndSendTickers should relay only the processed entries")
 
@@ -5938,12 +6677,83 @@ func TestProcessAndSendTickers(t *testing.T) {
 	assert.Empty(t, relayedPayloads(ex), "processAndSendTickers should not relay without tickers")
 }
 
-func TestHandleFuturesStreamErrors(t *testing.T) { //nolint:tparallel // the cases share ex and conn, so they run in order while the test runs in parallel
+// Delivery contracts newFuturesStreamTestExchange enables beside the derivatives test exchange's enabled pairs
+var (
+	testUSDTMarginedFuturesDeliveryPair = currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.UnderscoreDelimiter)
+	testCoinMarginedFuturesDeliveryPair = currency.NewPairWithDelimiter("BTCUSD", "261225", currency.UnderscoreDelimiter)
+)
+
+// newFuturesStreamTestExchange returns a derivatives test exchange with a delivery contract enabled for each futures
+// asset too, so a frame can name two enabled pairs. Its name is its own, so no ticker of another run passes for its own
+func newFuturesStreamTestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	ex := newDerivativesTestExchange(t)
+	ex.Name += " " + ex.MessageID()
+	for a, pairs := range map[asset.Item]currency.Pairs{
+		asset.USDTMarginedFutures: {testUSDTMarginedFuturesPair, testUSDTMarginedFuturesDeliveryPair, testUSDTMarginedFuturesDisabledPair},
+		asset.CoinMarginedFutures: {testCoinMarginedFuturesPair, testCoinMarginedFuturesDeliveryPair, testCoinMarginedFuturesDisabledPair},
+	} {
+		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs, false), "StorePairs must not error for %s available pairs", a)
+		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs[:2], true), "StorePairs must not error for %s enabled pairs", a)
+	}
+	return ex
+}
+
+// futuresStreamCase is a futures market data payload and what handling it must relay
+type futuresStreamCase struct {
+	name        string
+	a           asset.Item // the connection's asset
+	stream      string
+	data        string
+	relayed     []any
+	err         error
+	undecodable bool // the payload is refused with the JSON library's own error
+}
+
+// testFuturesStreamCases runs process over each case on an exchange of its own. It checks the error returned, that the
+// payloads are relayed once each, in order and with the caller's context, and that one that cannot be relayed is
+// reported
+func testFuturesStreamCases(t *testing.T, cases []futuresStreamCase, process func(context.Context, *Exchange, *futuresStreamCase) error) {
+	t.Helper()
+	registerRelayPauseKey()
+	for i := range cases {
+		t.Run(cases[i].name, func(t *testing.T) {
+			t.Parallel()
+			tc := &cases[i]
+			ex := newFuturesStreamTestExchange(t)
+			ctx := context.WithValue(t.Context(), relayPauseKey{}, tc.name)
+			err := process(ctx, ex, tc)
+			if tc.undecodable {
+				assert.Error(t, err, "an undecodable payload should be reported")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "handling the payload should return the expected error")
+			}
+			var relayed []any
+			for len(ex.Websocket.DataHandler.C) != 0 {
+				p := <-ex.Websocket.DataHandler.C
+				assert.Equal(t, tc.name, p.Ctx[relayPauseKey{}], "a payload should be relayed with the caller's context")
+				relayed = append(relayed, p.Data)
+			}
+			assert.Equal(t, tc.relayed, relayed, "handling the payload should relay it once when it is the connection's, and nothing else")
+			if len(tc.relayed) == 0 {
+				return
+			}
+			ex.Websocket.DataHandler = stream.NewRelay(1)
+			require.NoError(t, ex.Websocket.DataHandler.Send(ctx, "fills the relay"), "Send must not error")
+			assert.ErrorContains(t, process(ctx, ex, tc), "channel buffer is full", "a payload that cannot be relayed should be reported")
+		})
+	}
+}
+
+func TestHandleFuturesStream(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
 	conn := &matchRecordingConnection{}
-	require.NoError(t, ex.wsHandleUSDTMarginedFuturesData(t.Context(), conn, []byte(`{"result":null,"id":7}`)), "a request reply must be routed")
+	require.NoError(t, ex.handleFuturesStream(t.Context(), conn, []byte(`{"result":null,"id":7}`), asset.USDTMarginedFutures), "a request reply must be routed")
 	assert.Equal(t, []any{int64(7)}, conn.signatures, "a request reply should be routed by its id")
+	assert.Equal(t, []string{`{"result":null,"id":7}`}, conn.replies, "a request reply should be routed whole")
+	unmatched := &matchRecordingConnection{err: websocket.ErrSignatureNotMatched}
+	assert.ErrorIs(t, ex.handleFuturesStream(t.Context(), unmatched, []byte(`{"result":null,"id":8}`), asset.CoinMarginedFutures), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
 
 	// The cases share ex and conn, whose relayed payloads are checked after them, so they run in order
 	for frame, wantErr := range map[string]error{
@@ -5956,11 +6766,13 @@ func TestHandleFuturesStreamErrors(t *testing.T) { //nolint:tparallel // the cas
 		`{"stream":"btcusdt@kline_1m","data":{"e":"kline","s":"BTCUSDT","k":{"i":"1s0"}}}`:         kline.ErrInvalidInterval,
 		`{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","s":"NOTLISTEDUSDT","st":1}}`:         currency.ErrPairNotFound,
 		`{"stream":"btcusdt@miniTicker","data":{"e":"24hrMiniTicker","s":"NOTLISTEDUSDT","st":1}}`: currency.ErrPairNotFound,
+		`{"data":{"e":"24hrTicker","s":"BTCUSDT","st":1}}`:                                         errUnhandledStreamEvent,
 	} {
 		t.Run(subtestName(frame), func(t *testing.T) {
-			assert.ErrorIsf(t, ex.wsHandleUSDTMarginedFuturesData(t.Context(), conn, []byte(frame)), wantErr, "wsHandleUSDTMarginedFuturesData should reject %s", frame)
+			assert.ErrorIsf(t, ex.handleFuturesStream(t.Context(), conn, []byte(frame), asset.USDTMarginedFutures), wantErr, "handleFuturesStream should reject %s", frame)
 		})
 	}
+	assert.ErrorContains(t, ex.handleFuturesStream(t.Context(), conn, []byte(`{"stream":"btcusdt@unknown","data":{"e":"unknownEvent"}}`), asset.USDTMarginedFutures), `"unknownEvent" on stream "btcusdt@unknown"`, "handleFuturesStream should name the event and stream it does not handle")
 	// The cases share ex and conn, as the cases above do, so they run in order
 	for _, frame := range []string{
 		`{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","E":"invalid"}}`,
@@ -5978,11 +6790,676 @@ func TestHandleFuturesStreamErrors(t *testing.T) { //nolint:tparallel // the cas
 		`{"stream":"!assetIndex@arr","data":[{"e":"assetIndexUpdate","E":"invalid"}]}`,
 	} {
 		t.Run(subtestName(frame), func(t *testing.T) {
-			assert.Errorf(t, ex.wsHandleUSDTMarginedFuturesData(t.Context(), conn, []byte(frame)), "wsHandleUSDTMarginedFuturesData should report the decoding error of %s", frame)
+			assert.Errorf(t, ex.handleFuturesStream(t.Context(), conn, []byte(frame), asset.USDTMarginedFutures), "handleFuturesStream should report the decoding error of %s", frame)
 		})
 	}
-	require.NoError(t, ex.wsHandleUSDTMarginedFuturesData(t.Context(), conn, []byte(`{"stream":"ethusdt@kline_1m","data":{"e":"kline","s":"ETHUSDT","k":{"i":"1m"}}}`)), "a disabled pair must be skipped")
+	require.NoError(t, ex.handleFuturesStream(t.Context(), conn, []byte(`{"stream":"ethusdt@kline_1m","data":{"e":"kline","s":"ETHUSDT","k":{"i":"1m"}}}`), asset.USDTMarginedFutures), "a disabled pair must be skipped")
 	assert.Empty(t, relayedPayloads(ex), "nothing should be relayed for rejected or disabled frames")
+	assert.Equal(t, []any{int64(7)}, conn.signatures, "a stream frame should not be routed as a request reply")
+
+	const name = "futures stream routes"
+	tick := func(p currency.Pair, a asset.Item) *ticker.Price {
+		return &ticker.Price{Last: 86026.4, Pair: p, ExchangeName: name, AssetType: a, LastUpdated: time.UnixMilli(1791283239234)}
+	}
+	candle := func(p currency.Pair, a asset.Item) kline.Item {
+		return kline.Item{Exchange: name, Pair: p, Asset: a, Interval: kline.OneMin, Candles: []kline.Candle{{Time: time.UnixMilli(1791283200000), Close: 86000}}}
+	}
+	// A payload without a symbol type is the connection's, so it shows the asset each route is given, and one of the other
+	// product on a symbol's own stream and on an all-market one shows the stream
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{
+			name: "USDⓈ-M best bid and ask", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: `{"e":"bookTicker","s":"BTCUSDT","st":1}`,
+			relayed: []any{&FuturesBookTicker{EventType: "bookTicker", Symbol: "BTCUSDT", SymbolType: 1}},
+		},
+		{
+			name: "COIN-M best bid and ask", a: asset.CoinMarginedFutures, stream: "!bookTicker", data: `{"e":"bookTicker","s":"BTCUSD_PERP","st":2}`,
+			relayed: []any{&FuturesBookTicker{EventType: "bookTicker", Symbol: "BTCUSD_PERP", SymbolType: 2}},
+		},
+		{name: "best bid and ask of the other product", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: `{"e":"bookTicker","s":"BTCUSD_PERP","st":2}`},
+		{
+			name: "best bid and ask of the other product's symbol", a: asset.USDTMarginedFutures, stream: "btcusd_perp@bookTicker", data: `{"e":"bookTicker","s":"BTCUSD_PERP","st":2}`,
+			relayed: []any{&FuturesBookTicker{EventType: "bookTicker", Symbol: "BTCUSD_PERP", SymbolType: 2}},
+		},
+		{
+			name: "RPI depth", a: asset.USDTMarginedFutures, stream: "btcusdt@rpiDepth@500ms", data: `{"e":"depthUpdate","s":"BTCUSDT","u":5}`,
+			relayed: []any{&FuturesDepthUpdate{EventType: "depthUpdate", Symbol: "BTCUSDT", FinalUpdateID: 5}},
+		},
+		{
+			name: "USDⓈ-M liquidation", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: `{"e":"forceOrder","o":{"s":"BTCUSDT","st":1}}`,
+			relayed: []any{&FuturesLiquidationOrder{EventType: "forceOrder", Order: FuturesLiquidationOrderDetail{Symbol: "BTCUSDT", SymbolType: 1}}},
+		},
+		{
+			name: "COIN-M liquidation", a: asset.CoinMarginedFutures, stream: "!forceOrder@arr", data: `{"e":"forceOrder","o":{"s":"BTCUSD_PERP","st":2}}`,
+			relayed: []any{&FuturesLiquidationOrder{EventType: "forceOrder", Order: FuturesLiquidationOrderDetail{Symbol: "BTCUSD_PERP", SymbolType: 2}}},
+		},
+		{name: "liquidation of the other product", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: `{"e":"forceOrder","o":{"s":"BTCUSD_PERP","st":2}}`},
+		{
+			name: "liquidation of the other product's symbol", a: asset.USDTMarginedFutures, stream: "btcusd_perp@forceOrder", data: `{"e":"forceOrder","o":{"s":"BTCUSD_PERP","st":2}}`,
+			relayed: []any{&FuturesLiquidationOrder{EventType: "forceOrder", Order: FuturesLiquidationOrderDetail{Symbol: "BTCUSD_PERP", SymbolType: 2}}},
+		},
+		{
+			name: "USDⓈ-M mini ticker", a: asset.USDTMarginedFutures, stream: "btcusdt@miniTicker", data: `{"e":"24hrMiniTicker","E":1791283239234,"s":"BTCUSDT","c":"86026.40"}`,
+			relayed: []any{tick(testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)},
+		},
+		{
+			name: "COIN-M mini tickers", a: asset.CoinMarginedFutures, stream: "!miniTicker@arr", data: `[{"e":"24hrMiniTicker","E":1791283239234,"s":"BTCUSD_PERP","c":"86026.40"}]`,
+			relayed: []any{[]ticker.Price{*tick(testCoinMarginedFuturesPair, asset.CoinMarginedFutures)}},
+		},
+		{
+			name: "USDⓈ-M tickers", a: asset.USDTMarginedFutures, stream: "!ticker@arr", data: `[{"e":"24hrTicker","E":1791283239234,"s":"BTCUSDT","c":"86026.40"}]`,
+			relayed: []any{[]ticker.Price{*tick(testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)}},
+		},
+		{
+			name: "COIN-M ticker", a: asset.CoinMarginedFutures, stream: "btcusd_perp@ticker", data: `{"e":"24hrTicker","E":1791283239234,"s":"BTCUSD_PERP","c":"86026.40"}`,
+			relayed: []any{tick(testCoinMarginedFuturesPair, asset.CoinMarginedFutures)},
+		},
+		{name: "no ticker", a: asset.USDTMarginedFutures, stream: "!ticker@arr", data: `[]`},
+		{
+			name: "composite index", a: asset.USDTMarginedFutures, stream: "btcdomusdt@compositeIndex", data: `{"e":"compositeIndex","s":"BTCDOMUSDT"}`,
+			relayed: []any{&FuturesCompositeIndex{EventType: "compositeIndex", Symbol: "BTCDOMUSDT"}},
+		},
+		{
+			name: "continuous contract candle", a: asset.CoinMarginedFutures, stream: "btcusd_next_quarter@continuousKline_1m", data: `{"e":"continuous_kline","ps":"BTCUSD","ct":"NEXT_QUARTER"}`,
+			relayed: []any{&FuturesContinuousKline{EventType: "continuous_kline", Pair: "BTCUSD", ContractType: "NEXT_QUARTER"}},
+		},
+		{
+			name: "USDⓈ-M contract", a: asset.USDTMarginedFutures, stream: "!contractInfo", data: `{"e":"contractInfo","s":"BTCUSDT","st":1}`,
+			relayed: []any{&FuturesContractInfo{EventType: "contractInfo", Symbol: "BTCUSDT", SymbolType: 1}},
+		},
+		{
+			name: "COIN-M contract", a: asset.CoinMarginedFutures, stream: "!contractInfo", data: `{"e":"contractInfo","s":"BTCUSD_PERP","st":2}`,
+			relayed: []any{&FuturesContractInfo{EventType: "contractInfo", Symbol: "BTCUSD_PERP", SymbolType: 2}},
+		},
+		{
+			name: "USDⓈ-M candle", a: asset.USDTMarginedFutures, stream: "btcusdt@kline_1m", data: `{"e":"kline","s":"BTCUSDT","k":{"t":1791283200000,"i":"1m","c":"86000","x":true}}`,
+			relayed: []any{candle(testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)},
+		},
+		{
+			name: "COIN-M candle", a: asset.CoinMarginedFutures, stream: "btcusd_perp@kline_1m", data: `{"e":"kline","s":"BTCUSD_PERP","k":{"t":1791283200000,"i":"1m","c":"86000","x":true}}`,
+			relayed: []any{candle(testCoinMarginedFuturesPair, asset.CoinMarginedFutures)},
+		},
+		{
+			name: "USDⓈ-M mark prices", a: asset.USDTMarginedFutures, stream: "!markPrice@arr", data: `[{"e":"markPriceUpdate","s":"BTCUSDT","st":1},{"e":"markPriceUpdate","s":"BTCUSD_PERP","st":2}]`,
+			relayed: []any{[]FuturesMarkPrice{{EventType: "markPriceUpdate", Symbol: "BTCUSDT", SymbolType: 1}}},
+		},
+		{
+			name: "COIN-M mark prices", a: asset.CoinMarginedFutures, stream: "!markPrice@arr", data: `[{"e":"markPriceUpdate","s":"BTCUSDT","st":1},{"e":"markPriceUpdate","s":"BTCUSD_PERP","st":2}]`,
+			relayed: []any{[]FuturesMarkPrice{{EventType: "markPriceUpdate", Symbol: "BTCUSD_PERP", SymbolType: 2}}},
+		},
+		{
+			name: "asset indices", a: asset.USDTMarginedFutures, stream: "!assetIndex@arr", data: `[{"e":"assetIndexUpdate","s":"BTCUSD"},{"e":"assetIndexUpdate","s":"USDTUSD"}]`,
+			relayed: []any{[]FuturesAssetIndex{{EventType: "assetIndexUpdate", Symbol: "BTCUSD"}, {EventType: "assetIndexUpdate", Symbol: "USDTUSD"}}},
+		},
+		{
+			name: "index price", a: asset.CoinMarginedFutures, stream: "btcusd@indexPrice", data: `{"e":"IndexUpdate","s":"BTCUSD"}`,
+			relayed: []any{&CoinMarginedFuturesIndexPrice{EventType: "IndexUpdate", Pair: "BTCUSD"}},
+		},
+		{
+			name: "index price under its documented event type", a: asset.CoinMarginedFutures, stream: "btcusd@indexPrice", data: `{"e":"indexPriceUpdate","s":"BTCUSD"}`,
+			relayed: []any{&CoinMarginedFuturesIndexPrice{EventType: "indexPriceUpdate", Pair: "BTCUSD"}},
+		},
+		{
+			name: "index price candle", a: asset.CoinMarginedFutures, stream: "btcusd@indexPriceKline_1m", data: `{"e":"indexPrice_kline","ps":"BTCUSD"}`,
+			relayed: []any{&CoinMarginedFuturesPriceKline{EventType: "indexPrice_kline", Pair: "BTCUSD"}},
+		},
+		{
+			name: "mark price candle", a: asset.CoinMarginedFutures, stream: "btcusd_perp@markPriceKline_1m", data: `{"e":"markPrice_kline","ps":"BTCUSD"}`,
+			relayed: []any{&CoinMarginedFuturesPriceKline{EventType: "markPrice_kline", Pair: "BTCUSD"}},
+		},
+		{
+			name: "equity trading session", a: asset.USDTMarginedFutures, stream: "tradingSession", data: `{"e":"EquityUpdate","S":"PRE_MARKET"}`,
+			relayed: []any{&FuturesTradingSession{EventType: "EquityUpdate", SessionType: "PRE_MARKET"}},
+		},
+		{
+			name: "commodity trading session", a: asset.USDTMarginedFutures, stream: "tradingSession", data: `{"e":"CommodityUpdate","S":"REGULAR"}`,
+			relayed: []any{&FuturesTradingSession{EventType: "CommodityUpdate", SessionType: "REGULAR"}},
+		},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		ex.Name = name
+		return ex.handleFuturesStream(ctx, nil, []byte(`{"stream":"`+tc.stream+`","data":`+tc.data+`}`), tc.a)
+	})
+
+	for _, tc := range []struct {
+		a      asset.Item
+		pair   currency.Pair
+		symbol string
+	}{
+		{asset.USDTMarginedFutures, testUSDTMarginedFuturesPair, "BTCUSDT"},
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "BTCUSD_PERP"},
+	} {
+		t.Run(tc.a.String()+" trade and order book", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesStreamTestExchange(t)
+			require.NoError(t, ex.handleFuturesStream(t.Context(), nil, []byte(`{"stream":"trades","data":{"e":"aggTrade","s":"`+tc.symbol+`","a":7,"p":"86000","q":"2","T":1791283227688}}`), tc.a), "handleFuturesStream must not error for a trade")
+			exp := []trade.Data{{TID: "7", Exchange: ex.Name, CurrencyPair: tc.pair, AssetType: tc.a, Side: order.Buy, Price: 86000, Amount: 2, Timestamp: time.UnixMilli(1791283227688)}}
+			assert.Equal(t, []any{exp}, relayedPayloads(ex), "handleFuturesStream should relay a trade of the connection's asset")
+
+			require.NoError(t, ex.handleFuturesStream(t.Context(), nil, []byte(`{"stream":"symbol@depth5","data":{"e":"depthUpdate","E":1791283218113,"T":1791283218111,"s":"`+tc.symbol+`","u":5,"b":[["1","2"]],"a":[["3","4"]]}}`), tc.a), "handleFuturesStream must not error for a partial order book")
+			got, err := storedOrderbookState(ex, tc.pair, tc.a)
+			require.NoError(t, err, "handleFuturesStream must store a partial order book as the connection's asset's")
+			assert.Equal(t, &orderbookState{
+				Bids: orderbook.Levels{{Price: 1, Amount: 2}}, Asks: orderbook.Levels{{Price: 3, Amount: 4}}, LastUpdateID: 5, LastUpdated: time.UnixMilli(1791283218111), LastPushed: time.UnixMilli(1791283218113),
+			}, got, "handleFuturesStream should store the partial order book")
+		})
+	}
+}
+
+func TestSendDecoded(t *testing.T) {
+	t.Parallel()
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{
+			name: "payload", data: `{"e":"IndexUpdate","E":1791283451000,"s":"BTCUSD","p":"123456789.12345678"}`,
+			relayed: []any{&CoinMarginedFuturesIndexPrice{EventType: "IndexUpdate", EventTime: fixtureTime(1791283451000), Pair: "BTCUSD", IndexPrice: 123456789.12345678}},
+		},
+		{name: "payload without fields", data: `{}`, relayed: []any{&CoinMarginedFuturesIndexPrice{}}},
+		{name: "undecodable field", data: `{"e":"IndexUpdate","E":"invalid","s":"BTCUSD","p":"1"}`, undecodable: true},
+		{name: "array", data: `[{"e":"IndexUpdate","s":"BTCUSD"}]`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return sendDecoded[CoinMarginedFuturesIndexPrice](ctx, ex, []byte(tc.data))
+	})
+}
+
+func TestSendDecodedArray(t *testing.T) {
+	t.Parallel()
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{
+			name: "entries", data: `[{"e":"IndexUpdate","E":1791283451000,"s":"BTCUSD","p":"86169.89067719"},{"e":"indexPriceUpdate","E":1791283451001,"s":"ETHUSD","p":"0.00000001"}]`,
+			relayed: []any{[]CoinMarginedFuturesIndexPrice{
+				{EventType: "IndexUpdate", EventTime: fixtureTime(1791283451000), Pair: "BTCUSD", IndexPrice: 86169.89067719},
+				{EventType: "indexPriceUpdate", EventTime: fixtureTime(1791283451001), Pair: "ETHUSD", IndexPrice: 0.00000001},
+			}},
+		},
+		{name: "one entry", data: `[{"e":"IndexUpdate","s":"BTCUSD"}]`, relayed: []any{[]CoinMarginedFuturesIndexPrice{{EventType: "IndexUpdate", Pair: "BTCUSD"}}}},
+		{name: "no entry", data: `[]`},
+		{name: "undecodable entry", data: `[{"e":"IndexUpdate","s":"BTCUSD"},{"e":"IndexUpdate","E":"invalid","s":"ETHUSD"}]`, undecodable: true},
+		{name: "object", data: `{"e":"IndexUpdate","s":"BTCUSD"}`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return sendDecodedArray[CoinMarginedFuturesIndexPrice](ctx, ex, []byte(tc.data))
+	})
+}
+
+func TestProcessFuturesBookTicker(t *testing.T) {
+	t.Parallel()
+	// The payloads lack their symbol type and closing brace, which each case adds
+	const (
+		usdtMargined = `{"e":"bookTicker","u":18446744073709551615,"E":1791283218110,"T":1791283218109,"s":"BTCUSDT","ps":"BTCUSDTPAIR","b":"123456789.12345678","B":"0.00000001","a":"123456790.5","A":"4.613"`
+		coinMargined = `{"e":"bookTicker","u":11747023575855,"E":1791283450746,"T":1791283450745,"s":"BTCUSD_261225","ps":"BTCUSD","b":"86135.4","B":"2649","a":"86135.5","A":"3010"`
+	)
+	usdtMarginedTicker := func(symbolType uint64) []any {
+		return []any{&FuturesBookTicker{
+			EventType: "bookTicker", UpdateID: math.MaxUint64, EventTime: fixtureTime(1791283218110), TransactionTime: fixtureTime(1791283218109), Symbol: "BTCUSDT", Pair: "BTCUSDTPAIR",
+			BestBidPrice: 123456789.12345678, BestBidQuantity: 0.00000001, BestAskPrice: 123456790.5, BestAskQuantity: 4.613, SymbolType: symbolType,
+		}}
+	}
+	coinMarginedTicker := func(symbolType uint64) []any {
+		return []any{&FuturesBookTicker{
+			EventType: "bookTicker", UpdateID: 11747023575855, EventTime: fixtureTime(1791283450746), TransactionTime: fixtureTime(1791283450745), Symbol: "BTCUSD_261225", Pair: "BTCUSD",
+			BestBidPrice: 86135.4, BestBidQuantity: 2649, BestAskPrice: 86135.5, BestAskQuantity: 3010, SymbolType: symbolType,
+		}}
+	}
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "USDⓈ-M symbol", a: asset.USDTMarginedFutures, stream: "btcusdt@bookTicker", data: usdtMargined + `,"st":1}`, relayed: usdtMarginedTicker(1)},
+		{name: "COIN-M delivery contract", a: asset.CoinMarginedFutures, stream: "btcusd_261225@bookTicker", data: coinMargined + `,"st":2}`, relayed: coinMarginedTicker(2)},
+		{name: "COIN-M symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, stream: "btcusd_261225@bookTicker", data: coinMargined + `,"st":2}`, relayed: coinMarginedTicker(2)},
+		{name: "USDⓈ-M symbol on the COIN-M connection", a: asset.CoinMarginedFutures, stream: "btcusdt@bookTicker", data: usdtMargined + `,"st":1}`, relayed: usdtMarginedTicker(1)},
+		{name: "symbol with an unknown symbol type", a: asset.USDTMarginedFutures, stream: "btcusdt@bookTicker", data: usdtMargined + `,"st":3}`, relayed: usdtMarginedTicker(3)},
+		{name: "every symbol, USDⓈ-M entry on its connection", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: usdtMargined + `,"st":1}`, relayed: usdtMarginedTicker(1)},
+		{name: "every symbol, COIN-M entry on its connection", a: asset.CoinMarginedFutures, stream: "!bookTicker", data: coinMargined + `,"st":2}`, relayed: coinMarginedTicker(2)},
+		{name: "every symbol, COIN-M entry on the USDⓈ-M connection", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: coinMargined + `,"st":2}`},
+		{name: "every symbol, USDⓈ-M entry on the COIN-M connection", a: asset.CoinMarginedFutures, stream: "!bookTicker", data: usdtMargined + `,"st":1}`},
+		{name: "every symbol, USDⓈ-M connection's entry without a symbol type", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: usdtMargined + `}`, relayed: usdtMarginedTicker(0)},
+		{name: "every symbol, COIN-M connection's entry without a symbol type", a: asset.CoinMarginedFutures, stream: "!bookTicker", data: coinMargined + `}`, relayed: coinMarginedTicker(0)},
+		{name: "every symbol, unknown symbol type", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: usdtMargined + `,"st":3}`, err: errUnknownSymbolType},
+		{name: "undecodable", a: asset.USDTMarginedFutures, stream: "btcusdt@bookTicker", data: `{"e":"bookTicker","u":"invalid"}`, undecodable: true},
+		{name: "every symbol, undecodable", a: asset.USDTMarginedFutures, stream: "!bookTicker", data: `{"e":"bookTicker","u":-1,"st":1}`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return ex.processFuturesBookTicker(ctx, tc.stream, []byte(tc.data), tc.a)
+	})
+}
+
+func TestProcessFuturesAggregateTrade(t *testing.T) {
+	// Serial: the cases that save trades start the trade package's processor, which is package-level state
+
+	// The payloads lack their symbol type and closing brace, which each case adds
+	const (
+		usdtMargined = `{"e":"aggTrade","E":1791283227690,"a":18446744073709551615,"s":"BTCUSDT","p":"123456789.12345678","q":"0.00000001","nq":"4.571","f":8149533714,"l":8149533773,"T":1791283227688,"m":true`
+		coinMargined = `{"e":"aggTrade","E":1791283466486,"a":499297335,"s":"BTCUSD_261225","p":"86137.7","q":"3","f":1157454905,"l":1157454906,"T":1791283466336,"m":false`
+		// The trade buffer cannot be read, so a trade it refuses shows whether a trade was offered to it
+		noQuantity = `{"e":"aggTrade","a":499297336,"s":"BTCUSDT","p":"86000","q":"0","T":1791283227688,"m":true}`
+	)
+	usdtMarginedTrade := trade.Data{TID: "18446744073709551615", CurrencyPair: testUSDTMarginedFuturesPair, AssetType: asset.USDTMarginedFutures, Side: order.Sell, Price: 123456789.12345678, Amount: 0.00000001, Timestamp: time.UnixMilli(1791283227688)}
+	coinMarginedTrade := trade.Data{TID: "499297335", CurrencyPair: testCoinMarginedFuturesDeliveryPair, AssetType: asset.CoinMarginedFutures, Side: order.Buy, Price: 86137.7, Amount: 3, Timestamp: time.UnixMilli(1791283466336)}
+	noQuantityTrade := trade.Data{TID: "499297336", CurrencyPair: testUSDTMarginedFuturesPair, AssetType: asset.USDTMarginedFutures, Side: order.Sell, Price: 86000, Timestamp: time.UnixMilli(1791283227688)}
+	for _, tc := range []struct {
+		name                     string
+		a                        asset.Item
+		tradeFeed, saveTradeData bool
+		fullRelay                bool
+		data                     string
+		relayed                  *trade.Data // the relayed trade without its exchange name, or nil for none
+		err                      error
+		errText                  string
+		undecodable              bool
+	}{
+		{name: "USDⓈ-M trade whose buyer is the maker", a: asset.USDTMarginedFutures, tradeFeed: true, data: usdtMargined + `,"st":1}`, relayed: &usdtMarginedTrade},
+		{name: "COIN-M delivery contract's trade whose seller is the maker", a: asset.CoinMarginedFutures, tradeFeed: true, data: coinMargined + `,"st":2}`, relayed: &coinMarginedTrade},
+		{name: "COIN-M trade on the USDⓈ-M connection", a: asset.USDTMarginedFutures, tradeFeed: true, data: coinMargined + `,"st":2}`, relayed: &coinMarginedTrade},
+		{name: "USDⓈ-M trade on the COIN-M connection", a: asset.CoinMarginedFutures, tradeFeed: true, data: usdtMargined + `,"st":1}`, relayed: &usdtMarginedTrade},
+		{name: "USDⓈ-M connection's trade without a symbol type", a: asset.USDTMarginedFutures, tradeFeed: true, data: usdtMargined + `}`, relayed: &usdtMarginedTrade},
+		{name: "COIN-M connection's trade without a symbol type", a: asset.CoinMarginedFutures, tradeFeed: true, data: coinMargined + `}`, relayed: &coinMarginedTrade},
+		{name: "trade feed and saving off", a: asset.USDTMarginedFutures, data: `"undecodable"`},
+		{name: "undecodable", a: asset.USDTMarginedFutures, tradeFeed: true, data: `"undecodable"`, undecodable: true},
+		{name: "undecodable while saving trades", a: asset.USDTMarginedFutures, saveTradeData: true, data: `"undecodable"`, undecodable: true},
+		{name: "undecodable last field", a: asset.USDTMarginedFutures, tradeFeed: true, data: usdtMargined + `,"st":"invalid"}`, undecodable: true},
+		{name: "saves trades with saving on", a: asset.USDTMarginedFutures, saveTradeData: true, data: noQuantity, errText: "received invalid trade data"},
+		{name: "does not save trades with saving off", a: asset.USDTMarginedFutures, tradeFeed: true, data: noQuantity, relayed: &noQuantityTrade},
+		{name: "relays and saves trades with the trade feed and saving on", a: asset.USDTMarginedFutures, tradeFeed: true, saveTradeData: true, data: noQuantity, relayed: &noQuantityTrade, errText: "received invalid trade data"},
+		{name: "relay full", a: asset.USDTMarginedFutures, tradeFeed: true, fullRelay: true, data: usdtMargined + `,"st":1}`, errText: "channel buffer is full"},
+		{name: "unknown symbol type", a: asset.USDTMarginedFutures, tradeFeed: true, data: usdtMargined + `,"st":3}`, err: errUnknownSymbolType},
+		{name: "symbol of the other product", a: asset.CoinMarginedFutures, tradeFeed: true, data: usdtMargined + `,"st":2}`, err: currency.ErrPairNotFound},
+		{name: "USDⓈ-M pair not enabled", a: asset.USDTMarginedFutures, tradeFeed: true, data: `{"e":"aggTrade","a":1,"s":"ETHUSDT","p":"2713.41","q":"4.577","T":1791283227688,"st":1}`},
+		{name: "COIN-M pair not enabled", a: asset.CoinMarginedFutures, tradeFeed: true, data: `{"e":"aggTrade","a":1,"s":"ETHUSD_PERP","p":"2713.41","q":"4","T":1791283227688,"st":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newFuturesStreamTestExchange(t)
+			ex.Features.Enabled.TradeFeed, ex.Features.Enabled.SaveTradeData = tc.tradeFeed, tc.saveTradeData
+			if tc.fullRelay {
+				ex.Websocket.DataHandler = stream.NewRelay(1)
+				require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "fills the relay"), "Send must not error")
+			}
+			ex.Websocket.Trade.Setup(tc.tradeFeed, ex.Websocket.DataHandler)
+			err := ex.processFuturesAggregateTrade([]byte(tc.data), tc.a)
+			switch {
+			case tc.undecodable:
+				assert.Error(t, err, "processFuturesAggregateTrade should reject an undecodable payload")
+			case tc.errText != "":
+				assert.ErrorContains(t, err, tc.errText, "processFuturesAggregateTrade should report a trade the relay or the trade buffer refuses")
+			default:
+				assert.ErrorIs(t, err, tc.err, "processFuturesAggregateTrade should return the expected error")
+			}
+			if tc.fullRelay {
+				return
+			}
+			var exp []any
+			if tc.relayed != nil {
+				relayed := *tc.relayed
+				relayed.Exchange = ex.Name
+				exp = []any{[]trade.Data{relayed}}
+			}
+			assert.Equal(t, exp, relayedPayloads(ex), "processFuturesAggregateTrade should relay an enabled pair's trade once with the trade feed on")
+		})
+	}
+}
+
+func TestProcessFuturesLiquidation(t *testing.T) {
+	t.Parallel()
+	// The orders lack their symbol type and the closing braces, which each case adds
+	const (
+		usdtMargined = `{"e":"forceOrder","E":1791285206184,"o":{"s":"BTCUSDT","ps":"BTCUSDTPAIR","S":"SELL","o":"LIMIT","f":"IOC","q":"0.042","p":"123456789.12345678","ap":"86012.3","X":"FILLED","l":"0.00000001","z":"0.041","T":1791285205175`
+		coinMargined = `{"e":"forceOrder","E":1591154240950,"o":{"s":"BTCUSD_261225","ps":"BTCUSD","S":"BUY","o":"MARKET","f":"GTC","q":"5","p":"85425.5","ap":"85496.5","X":"NEW","l":"1","z":"2","T":1591154240949`
+	)
+	usdtMarginedOrder := func(symbolType uint64) []any {
+		return []any{&FuturesLiquidationOrder{EventType: "forceOrder", EventTime: fixtureTime(1791285206184), Order: FuturesLiquidationOrderDetail{
+			Symbol: "BTCUSDT", Pair: "BTCUSDTPAIR", Side: "SELL", OrderType: "LIMIT", TimeInForce: "IOC", OriginalQuantity: 0.042, Price: 123456789.12345678, AveragePrice: 86012.3,
+			OrderStatus: "FILLED", OrderLastFilledQuantity: 0.00000001, OrderFilledAccumulatedQuantity: 0.041, OrderTradeTime: fixtureTime(1791285205175), SymbolType: symbolType,
+		}}}
+	}
+	coinMarginedOrder := func(symbolType uint64) []any {
+		return []any{&FuturesLiquidationOrder{EventType: "forceOrder", EventTime: fixtureTime(1591154240950), Order: FuturesLiquidationOrderDetail{
+			Symbol: "BTCUSD_261225", Pair: "BTCUSD", Side: "BUY", OrderType: "MARKET", TimeInForce: "GTC", OriginalQuantity: 5, Price: 85425.5, AveragePrice: 85496.5,
+			OrderStatus: "NEW", OrderLastFilledQuantity: 1, OrderFilledAccumulatedQuantity: 2, OrderTradeTime: fixtureTime(1591154240949), SymbolType: symbolType,
+		}}}
+	}
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "USDⓈ-M symbol", a: asset.USDTMarginedFutures, stream: "btcusdt@forceOrder", data: usdtMargined + `,"st":1}}`, relayed: usdtMarginedOrder(1)},
+		{name: "COIN-M delivery contract", a: asset.CoinMarginedFutures, stream: "btcusd_261225@forceOrder", data: coinMargined + `,"st":2}}`, relayed: coinMarginedOrder(2)},
+		{name: "COIN-M symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, stream: "btcusd_261225@forceOrder", data: coinMargined + `,"st":2}}`, relayed: coinMarginedOrder(2)},
+		{name: "USDⓈ-M symbol on the COIN-M connection", a: asset.CoinMarginedFutures, stream: "btcusdt@forceOrder", data: usdtMargined + `,"st":1}}`, relayed: usdtMarginedOrder(1)},
+		{name: "symbol with an unknown symbol type", a: asset.USDTMarginedFutures, stream: "btcusdt@forceOrder", data: usdtMargined + `,"st":3}}`, relayed: usdtMarginedOrder(3)},
+		{name: "every symbol, USDⓈ-M order on its connection", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: usdtMargined + `,"st":1}}`, relayed: usdtMarginedOrder(1)},
+		{name: "every symbol, COIN-M order on its connection", a: asset.CoinMarginedFutures, stream: "!forceOrder@arr", data: coinMargined + `,"st":2}}`, relayed: coinMarginedOrder(2)},
+		{name: "every symbol, COIN-M order on the USDⓈ-M connection", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: coinMargined + `,"st":2}}`},
+		{name: "every symbol, USDⓈ-M order on the COIN-M connection", a: asset.CoinMarginedFutures, stream: "!forceOrder@arr", data: usdtMargined + `,"st":1}}`},
+		{name: "every symbol, USDⓈ-M connection's order without a symbol type", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: usdtMargined + `}}`, relayed: usdtMarginedOrder(0)},
+		{name: "every symbol, COIN-M connection's order without a symbol type", a: asset.CoinMarginedFutures, stream: "!forceOrder@arr", data: coinMargined + `}}`, relayed: coinMarginedOrder(0)},
+		{name: "every symbol, unknown symbol type", a: asset.CoinMarginedFutures, stream: "!forceOrder@arr", data: coinMargined + `,"st":3}}`, err: errUnknownSymbolType},
+		{name: "undecodable", a: asset.USDTMarginedFutures, stream: "btcusdt@forceOrder", data: `{"e":"forceOrder","o":{"T":"invalid"}}`, undecodable: true},
+		{name: "every symbol, undecodable", a: asset.USDTMarginedFutures, stream: "!forceOrder@arr", data: `{"e":"forceOrder","o":{"st":"invalid"}}`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return ex.processFuturesLiquidation(ctx, tc.stream, []byte(tc.data), tc.a)
+	})
+}
+
+func TestProcessFuturesContractInfo(t *testing.T) {
+	t.Parallel()
+	// The payloads lack their symbol type and closing brace, which each case adds
+	const (
+		listed = `{"e":"contractInfo","E":1669356423908,"s":"BTCUSDT","ct":"PERPETUAL","dt":4133404800000,"ot":1569398400000,"cs":"TRADING",` +
+			`"bks":[{"bs":1,"bnf":0.5,"bnc":5000,"mmr":0.01,"cf":0.25,"mi":21,"ma":50},{"bs":2,"bnf":5001,"bnc":123456789.12345678,"mmr":0.025,"cf":75,"mi":11,"ma":20}]`
+		bracketChanged = `{"e":"contractInfo","E":1669647330375,"s":"BTCUSD_261225","ps":"BTCUSD","ct":"NEXT_QUARTER","dt":1798185600000,"ot":1666594800000,"cs":"PENDING_TRADING",` +
+			`"bks":[{"bs":3,"bnf":7,"bnc":500000,"mmr":0.0065,"cf":76,"mi":51,"ma":75}]`
+		settling = `{"e":"contractInfo","E":1798185600001,"s":"BTCUSD_261225","ps":"BTCUSD","ct":"CURRENT_QUARTER","dt":1798185600000,"ot":1666594800000,"cs":"SETTLING"`
+	)
+	usdtMargined := func(symbolType uint64) []any {
+		return []any{&FuturesContractInfo{
+			EventType: "contractInfo", EventTime: fixtureTime(1669356423908), Symbol: "BTCUSDT", ContractType: "PERPETUAL", DeliveryDateTime: fixtureTime(4133404800000), OnboardDateTime: fixtureTime(1569398400000),
+			ContractStatus: "TRADING", SymbolType: symbolType, NotionalBrackets: []FuturesContractInfoBracket{
+				{NotionalBracket: 1, BracketFloorNotional: 0.5, BracketNotionalCap: 5000, MaintenanceRatio: 0.01, AuxiliaryNumber: 0.25, MinLeverage: 21, MaxLeverage: 50},
+				{NotionalBracket: 2, BracketFloorNotional: 5001, BracketNotionalCap: 123456789.12345678, MaintenanceRatio: 0.025, AuxiliaryNumber: 75, MinLeverage: 11, MaxLeverage: 20},
+			},
+		}}
+	}
+	coinMargined := func(symbolType uint64) []any {
+		return []any{&FuturesContractInfo{
+			EventType: "contractInfo", EventTime: fixtureTime(1669647330375), Symbol: "BTCUSD_261225", Pair: "BTCUSD", ContractType: "NEXT_QUARTER", DeliveryDateTime: fixtureTime(1798185600000), OnboardDateTime: fixtureTime(1666594800000),
+			ContractStatus: "PENDING_TRADING", SymbolType: symbolType, NotionalBrackets: []FuturesContractInfoBracket{
+				{NotionalBracket: 3, BracketFloorNotional: 7, BracketNotionalCap: 500000, MaintenanceRatio: 0.0065, AuxiliaryNumber: 76, MinLeverage: 51, MaxLeverage: 75},
+			},
+		}}
+	}
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "USDⓈ-M contract on its connection", a: asset.USDTMarginedFutures, data: listed + `,"st":1}`, relayed: usdtMargined(1)},
+		{name: "COIN-M contract on its connection", a: asset.CoinMarginedFutures, data: bracketChanged + `,"st":2}`, relayed: coinMargined(2)},
+		{name: "contract without brackets", a: asset.CoinMarginedFutures, data: settling + `,"st":2}`, relayed: []any{&FuturesContractInfo{
+			EventType: "contractInfo", EventTime: fixtureTime(1798185600001), Symbol: "BTCUSD_261225", Pair: "BTCUSD", ContractType: "CURRENT_QUARTER", DeliveryDateTime: fixtureTime(1798185600000), OnboardDateTime: fixtureTime(1666594800000),
+			ContractStatus: "SETTLING", SymbolType: 2,
+		}}},
+		{name: "COIN-M contract on the USDⓈ-M connection", a: asset.USDTMarginedFutures, data: bracketChanged + `,"st":2}`},
+		{name: "USDⓈ-M contract on the COIN-M connection", a: asset.CoinMarginedFutures, data: listed + `,"st":1}`},
+		{name: "USDⓈ-M connection's contract without a symbol type", a: asset.USDTMarginedFutures, data: listed + `}`, relayed: usdtMargined(0)},
+		{name: "COIN-M connection's contract without a symbol type", a: asset.CoinMarginedFutures, data: bracketChanged + `}`, relayed: coinMargined(0)},
+		{name: "unknown symbol type", a: asset.USDTMarginedFutures, data: listed + `,"st":3}`, err: errUnknownSymbolType},
+		{name: "undecodable", a: asset.USDTMarginedFutures, data: `{"e":"contractInfo","bks":{}}`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return ex.processFuturesContractInfo(ctx, []byte(tc.data), tc.a)
+	})
+}
+
+func TestProcessFuturesMarkPrices(t *testing.T) {
+	t.Parallel()
+	// entry returns an update whose numbers n sets apart from every other entry's, as Binance sends it and decoded
+	entry := func(n int, symbol string, symbolType uint64) (payload string, decoded FuturesMarkPrice) {
+		payload = fmt.Sprintf(`{"e":"markPriceUpdate","E":17912832390%d1,"s":%q,"p":"%d2","i":"%d3","P":"%d4","r":"-0.0000%d5","ap":"%d6","T":17913024000%d7,"st":%d}`, n, symbol, n, n, n, n, n, n, symbolType)
+		scaled := float64(n * 10)
+		return payload, FuturesMarkPrice{
+			EventType: "markPriceUpdate", EventTime: fixtureTime(1791283239001 + int64(n)*10), Symbol: symbol, MarkPrice: types.Number(scaled + 2), IndexPrice: types.Number(scaled + 3), EstimatedSettlePrice: types.Number(scaled + 4),
+			FundingRate: types.Number(-(scaled + 5) / 1e6), MarkPriceMovingAverage: types.Number(scaled + 6), NextFundingTime: fixtureTime(1791302400007 + int64(n)*10), SymbolType: symbolType,
+		}
+	}
+	perpetual, perpetualPrice := entry(1, "BTCUSDT", 1)
+	delivery, deliveryPrice := entry(2, "BTCUSD_261225", 2)
+	inverse, inversePrice := entry(3, "BTCUSD_PERP", 2)
+	linear, linearPrice := entry(4, "ETHUSDT", 1)
+	untyped, untypedPrice := entry(5, "SOLUSDT", 0)
+	unknown, unknownPrice := entry(6, "BTCUSDT", 3)
+	merged := "[" + strings.Join([]string{delivery, perpetual, unknown, linear, inverse, untyped}, ",") + "]"
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "USDⓈ-M symbol", a: asset.USDTMarginedFutures, data: perpetual, relayed: []any{&perpetualPrice}},
+		{name: "COIN-M delivery contract", a: asset.CoinMarginedFutures, data: delivery, relayed: []any{&deliveryPrice}},
+		{name: "COIN-M symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, data: inverse, relayed: []any{&inversePrice}},
+		{name: "symbol with an unknown symbol type", a: asset.CoinMarginedFutures, data: unknown, relayed: []any{&unknownPrice}},
+		{name: "USDⓈ-M connection's entries of every symbol", a: asset.USDTMarginedFutures, data: merged, relayed: []any{[]FuturesMarkPrice{perpetualPrice, linearPrice, untypedPrice}}},
+		{name: "COIN-M connection's entries of every symbol", a: asset.CoinMarginedFutures, data: merged, relayed: []any{[]FuturesMarkPrice{deliveryPrice, inversePrice, untypedPrice}}},
+		{name: "one entry", a: asset.CoinMarginedFutures, data: "[" + inverse + "]", relayed: []any{[]FuturesMarkPrice{inversePrice}}},
+		{name: "entries of the other product alone", a: asset.CoinMarginedFutures, data: "[" + perpetual + "," + linear + "]"},
+		{name: "no entry", a: asset.USDTMarginedFutures, data: `[]`},
+		{name: "undecodable", a: asset.USDTMarginedFutures, data: `{"e":"markPriceUpdate","T":"invalid"}`, undecodable: true},
+		{name: "undecodable entry", a: asset.USDTMarginedFutures, data: "[" + perpetual + `,{"e":"markPriceUpdate","T":"invalid"}]`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return ex.processFuturesMarkPrices(ctx, []byte(tc.data), tc.a)
+	})
+}
+
+func TestProcessFuturesAssetIndices(t *testing.T) {
+	t.Parallel()
+	const (
+		btcusd = `{"e":"assetIndexUpdate","E":1791285204000,"s":"BTCUSD","i":"86156.1448564","b":"0.05","a":"0.06","B":"81848.33761358","A":"90463.95209922","q":"0.025","g":"0.035","Q":"84002.24123499","G":"88310.04847781"}`
+		adausd = `{"e":"assetIndexUpdate","E":1791285204001,"s":"ADAUSD","i":"0.99968617","b":"0.0001","a":"0.0002","B":"0.9995862","A":"0.99978614","q":"0.0003","g":"0.0004","Q":"0.9993862","G":"0.99998614"}`
+	)
+	btcusdIndex := FuturesAssetIndex{
+		EventType: "assetIndexUpdate", EventTime: fixtureTime(1791285204000), Symbol: "BTCUSD", IndexPrice: 86156.1448564, BidBuffer: 0.05, AskBuffer: 0.06, BidRate: 81848.33761358, AskRate: 90463.95209922,
+		AutoExchangeBidBuffer: 0.025, AutoExchangeAskBuffer: 0.035, AutoExchangeBidRate: 84002.24123499, AutoExchangeAskRate: 88310.04847781,
+	}
+	adausdIndex := FuturesAssetIndex{
+		EventType: "assetIndexUpdate", EventTime: fixtureTime(1791285204001), Symbol: "ADAUSD", IndexPrice: 0.99968617, BidBuffer: 0.0001, AskBuffer: 0.0002, BidRate: 0.9995862, AskRate: 0.99978614,
+		AutoExchangeBidBuffer: 0.0003, AutoExchangeAskBuffer: 0.0004, AutoExchangeBidRate: 0.9993862, AutoExchangeAskRate: 0.99998614,
+	}
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "one asset's index", data: btcusd, relayed: []any{&btcusdIndex}},
+		{name: "every asset's index", data: "[" + btcusd + "," + adausd + "]", relayed: []any{[]FuturesAssetIndex{btcusdIndex, adausdIndex}}},
+		{name: "array of one index", data: "[" + adausd + "]", relayed: []any{[]FuturesAssetIndex{adausdIndex}}},
+		{name: "no index", data: `[]`},
+		{name: "undecodable", data: `{"e":"assetIndexUpdate","E":"invalid"}`, undecodable: true},
+		{name: "undecodable entry", data: "[" + btcusd + `,{"e":"assetIndexUpdate","E":"invalid"}]`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		return ex.processFuturesAssetIndices(ctx, []byte(tc.data))
+	})
+}
+
+// testFuturesTickerStream checks process, a handler of 24 hour tickers, over single tickers and all-market arrays. Its
+// tickers carry the JSON fields of a mini ticker and those extra returns, whose values complete sets in the ticker they
+// make. Every number of the nth ticker is its own
+func testFuturesTickerStream(t *testing.T, extra func(n int) string, complete func(n int, p *ticker.Price), process func(*Exchange, context.Context, []byte, asset.Item) error) {
+	t.Helper()
+	registerRelayPauseKey()
+	entry := func(n int, symbol string, symbolType uint64) string {
+		payload := fmt.Sprintf(`{"E":17912832390%d0,"s":%q,"c":"%d1","o":"%d2","h":"%d3","l":"%d4","v":"%d5","q":"%d6"%s`, n, symbol, n, n, n, n, n, n, extra(n))
+		if symbolType == 0 {
+			return payload + "}"
+		}
+		return payload + `,"st":` + strconv.FormatUint(symbolType, 10) + "}"
+	}
+	price := func(n int, pair currency.Pair, a asset.Item) ticker.Price {
+		scaled := float64(n * 10)
+		p := ticker.Price{
+			Last: scaled + 1, Open: scaled + 2, High: scaled + 3, Low: scaled + 4, BaseVolume: scaled + 5, QuoteVolume: scaled + 6,
+			Pair: pair, AssetType: a, LastUpdated: time.UnixMilli(1791283239000 + int64(n)*10),
+		}
+		if a == asset.CoinMarginedFutures {
+			p.BaseVolume, p.QuoteVolume = scaled+6, 0
+		}
+		complete(n, &p)
+		return p
+	}
+	// Entries of every kind an all-market array may hold for either connection. A symbol listed for the connection does not
+	// make up for a symbol type that is not its own
+	merged := "[" + strings.Join([]string{
+		entry(1, "BTCUSD_261225", 2), entry(2, "BTCUSDT_261225", 1), entry(3, "BTCUSDT", 2), entry(4, "BTCUSD_PERP", 1), entry(5, "BTCUSDT", 3), entry(6, "BTCUSD_PERP", 3),
+		entry(7, "ETHUSDT", 1), entry(8, "ETHUSD_PERP", 2), entry(9, "NOTLISTEDUSDT", 1), entry(1, "NOTLISTED_PERP", 2), entry(3, "BTCUSDT", 0), entry(4, "BTCUSD_PERP", 0),
+	}, ",") + "]"
+	for _, tc := range []struct {
+		name        string
+		a           asset.Item // the connection's asset
+		data        string
+		prices      []ticker.Price // the tickers stored and relayed, without their exchange name
+		err         error
+		undecodable bool
+	}{
+		{name: "USDⓈ-M symbol", a: asset.USDTMarginedFutures, data: entry(1, "BTCUSDT", 1), prices: []ticker.Price{price(1, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)}},
+		{name: "USDⓈ-M delivery contract", a: asset.USDTMarginedFutures, data: entry(2, "BTCUSDT_261225", 1), prices: []ticker.Price{price(2, testUSDTMarginedFuturesDeliveryPair, asset.USDTMarginedFutures)}},
+		{name: "COIN-M symbol", a: asset.CoinMarginedFutures, data: entry(3, "BTCUSD_PERP", 2), prices: []ticker.Price{price(3, testCoinMarginedFuturesPair, asset.CoinMarginedFutures)}},
+		{name: "COIN-M delivery contract", a: asset.CoinMarginedFutures, data: entry(4, "BTCUSD_261225", 2), prices: []ticker.Price{price(4, testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures)}},
+		{name: "COIN-M symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, data: entry(5, "BTCUSD_PERP", 2), prices: []ticker.Price{price(5, testCoinMarginedFuturesPair, asset.CoinMarginedFutures)}},
+		{name: "USDⓈ-M symbol on the COIN-M connection", a: asset.CoinMarginedFutures, data: entry(6, "BTCUSDT", 1), prices: []ticker.Price{price(6, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)}},
+		{name: "USDⓈ-M connection's symbol without a symbol type", a: asset.USDTMarginedFutures, data: entry(7, "BTCUSDT", 0), prices: []ticker.Price{price(7, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures)}},
+		{name: "COIN-M connection's symbol without a symbol type", a: asset.CoinMarginedFutures, data: entry(8, "BTCUSD_PERP", 0), prices: []ticker.Price{price(8, testCoinMarginedFuturesPair, asset.CoinMarginedFutures)}},
+		{name: "unknown symbol type", a: asset.USDTMarginedFutures, data: entry(1, "BTCUSDT", 3), err: errUnknownSymbolType},
+		{name: "symbol of the other product", a: asset.USDTMarginedFutures, data: entry(1, "BTCUSDT", 2), err: currency.ErrPairNotFound},
+		{name: "USDⓈ-M pair not enabled", a: asset.USDTMarginedFutures, data: entry(1, "ETHUSDT", 1)},
+		{name: "COIN-M pair not enabled", a: asset.CoinMarginedFutures, data: entry(1, "ETHUSD_PERP", 2)},
+		{name: "undecodable", a: asset.USDTMarginedFutures, data: `{"E":"invalid","s":"BTCUSDT","st":1}`, undecodable: true},
+		{name: "every symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, data: merged, prices: []ticker.Price{
+			price(2, testUSDTMarginedFuturesDeliveryPair, asset.USDTMarginedFutures), price(3, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures),
+		}},
+		{name: "every symbol on the COIN-M connection", a: asset.CoinMarginedFutures, data: merged, prices: []ticker.Price{
+			price(1, testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures), price(4, testCoinMarginedFuturesPair, asset.CoinMarginedFutures),
+		}},
+		{name: "array of one ticker", a: asset.CoinMarginedFutures, data: "[" + entry(5, "BTCUSD_PERP", 2) + "]", prices: []ticker.Price{price(5, testCoinMarginedFuturesPair, asset.CoinMarginedFutures)}},
+		{name: "array without an enabled pair of the connection", a: asset.USDTMarginedFutures, data: "[" + entry(1, "BTCUSD_PERP", 2) + "," + entry(2, "ETHUSDT", 1) + "]"},
+		{name: "empty array", a: asset.USDTMarginedFutures, data: "[]"},
+		{name: "undecodable array", a: asset.USDTMarginedFutures, data: "[" + entry(1, "BTCUSDT", 1) + `,{"E":"invalid","s":"BTCUSDT_261225","st":1}]`, undecodable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesStreamTestExchange(t)
+			exp := slices.Clone(tc.prices)
+			for i := range exp {
+				exp[i].ExchangeName = ex.Name
+			}
+			stored := func() []ticker.Price {
+				tickers, _ := ticker.GetExchangeTickers(ex.Name) // fails while the exchange has no ticker stored
+				prices := make([]ticker.Price, len(tickers))
+				for i := range tickers {
+					prices[i] = *tickers[i]
+				}
+				return prices
+			}
+			var relays int
+			err := process(ex, &relayPauseContext{Context: t.Context(), pause: func() {
+				relays++
+				assert.ElementsMatch(t, exp, stored(), "every ticker should be stored before it is relayed")
+			}}, []byte(tc.data), tc.a)
+			if tc.undecodable {
+				assert.Error(t, err, "an undecodable payload should be reported")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "handling the payload should return the expected error")
+			}
+			assert.ElementsMatch(t, exp, stored(), "the tickers of the connection's product and enabled pairs should be stored alone")
+			if len(exp) == 0 {
+				assert.Empty(t, relayedPayloads(ex), "nothing should be relayed without a ticker stored")
+				return
+			}
+			assert.Equal(t, 1, relays, "the tickers stored should be relayed once with the caller's context")
+			relayed := any(&exp[0])
+			if tc.data[0] == '[' {
+				relayed = exp
+			}
+			assert.Equal(t, []any{relayed}, relayedPayloads(ex), "the tickers stored should be relayed in the payload's order, those of an array together")
+
+			ex.Websocket.DataHandler = stream.NewRelay(1)
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "fills the relay"), "Send must not error")
+			assert.ErrorContains(t, process(ex, t.Context(), []byte(tc.data), tc.a), "channel buffer is full", "a ticker that cannot be relayed should be reported")
+		})
+	}
+	for name, data := range map[string]string{
+		"ticker that fails processing": entry(1, "BTCUSDT", 1),
+		"array that fails processing":  "[" + entry(1, "BTCUSDT", 1) + "," + entry(2, "BTCUSDT_261225", 1) + "]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesStreamTestExchange(t)
+			ex.Name = "" // the store refuses a ticker without its exchange's name
+			assert.ErrorIs(t, process(ex, t.Context(), []byte(data), asset.USDTMarginedFutures), common.ErrExchangeNameNotSet, "a ticker the store refuses should be reported")
+			assert.Empty(t, relayedPayloads(ex), "a ticker the store refuses should not be relayed")
+		})
+	}
+}
+
+func TestProcessFuturesTickers(t *testing.T) {
+	t.Parallel()
+	testFuturesTickerStream(t, func(n int) string {
+		return fmt.Sprintf(`,"e":"24hrTicker","ps":"PAIR","p":"%d07","P":"%d8","w":"%d9","Q":"%d17","O":1791196800%d00,"C":1791283239%d99,"F":%d18,"L":%d19,"n":%d20`, n, n, n, n, n, n, n, n, n)
+	}, func(n int, p *ticker.Price) {
+		p.PercentChange24Hour, p.VolumeWeightedAveragePrice, p.LastSize = float64(n*10+8), float64(n*10+9), float64(n*100+17)
+	}, (*Exchange).processFuturesTickers)
+}
+
+func TestFuturesTickerPrice(t *testing.T) {
+	t.Parallel()
+	source := &FuturesTicker{
+		EventType: "24hrTicker", EventTime: fixtureTime(1791283239234), Symbol: "SYMBOL", Pair: "PAIR", PriceChange: 9.9, PriceChangePercent: -0.012, WeightedAveragePrice: 85685.71, LastPrice: 123456789.12345678,
+		LastQuantity: 0.00000001, OpenPrice: 86016.5, HighPrice: 123456790, LowPrice: 84910, TotalTradedBaseAssetVolume: 119489.809, TotalTradedQuoteAssetVolume: 10238568766.13,
+		StatisticsOpenTime: fixtureTime(1791196800000), StatisticsCloseTime: fixtureTime(1791283239999), FirstTradeID: 8146765064, LastTradeID: 8149534072, TotalNumberOfTrades: 2756829, SymbolType: 7,
+	}
+	exp := func(pair currency.Pair, a asset.Item, baseVolume, quoteVolume float64) ticker.Price {
+		return ticker.Price{
+			Last: 123456789.12345678, LastSize: 0.00000001, VolumeWeightedAveragePrice: 85685.71, High: 123456790, Low: 84910, Open: 86016.5, PercentChange24Hour: -0.012,
+			BaseVolume: baseVolume, QuoteVolume: quoteVolume, Pair: pair, ExchangeName: "ticker conversion", AssetType: a, LastUpdated: time.UnixMilli(1791283239234),
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		t    *FuturesTicker
+		pair currency.Pair
+		a    asset.Item
+		exp  ticker.Price
+	}{
+		{"USDⓈ-M", source, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures, exp(testUSDTMarginedFuturesPair, asset.USDTMarginedFutures, 119489.809, 10238568766.13)},
+		{"COIN-M", source, testCoinMarginedFuturesPair, asset.CoinMarginedFutures, exp(testCoinMarginedFuturesPair, asset.CoinMarginedFutures, 10238568766.13, 0)},
+		{"COIN-M delivery contract", source, testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures, exp(testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures, 10238568766.13, 0)},
+		{"no trade in the window", &FuturesTicker{EventTime: fixtureTime(1791283239234), FirstTradeID: -1, LastTradeID: -1}, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures, ticker.Price{
+			Pair: testUSDTMarginedFuturesPair, ExchangeName: "ticker conversion", AssetType: asset.USDTMarginedFutures, LastUpdated: time.UnixMilli(1791283239234),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.Name = "ticker conversion"
+			assert.Equal(t, tc.exp, ex.futuresTickerPrice(tc.t, tc.pair, tc.a), "futuresTickerPrice should convert every field, COIN-M's base volume being its quote volume field")
+		})
+	}
+}
+
+func TestProcessFuturesMiniTickers(t *testing.T) {
+	t.Parallel()
+	testFuturesTickerStream(t, func(int) string { return `,"e":"24hrMiniTicker","ps":"PAIR"` }, func(int, *ticker.Price) {}, (*Exchange).processFuturesMiniTickers)
+}
+
+func TestFuturesMiniTickerPrice(t *testing.T) {
+	t.Parallel()
+	source := &FuturesMiniTicker{
+		EventType: "24hrMiniTicker", EventTime: fixtureTime(1791283239234), Symbol: "SYMBOL", Pair: "PAIR", ClosePrice: 123456789.12345678, OpenPrice: 0.00000001, HighPrice: 123456790, LowPrice: 0.00000002,
+		TotalTradedBaseAssetVolume: 119489.809, TotalTradedQuoteAssetVolume: 10238568766.13, SymbolType: 7,
+	}
+	for _, tc := range []struct {
+		name                    string
+		pair                    currency.Pair
+		a                       asset.Item
+		baseVolume, quoteVolume float64
+	}{
+		{"USDⓈ-M", testUSDTMarginedFuturesPair, asset.USDTMarginedFutures, 119489.809, 10238568766.13},
+		{"USDⓈ-M delivery contract", testUSDTMarginedFuturesDeliveryPair, asset.USDTMarginedFutures, 119489.809, 10238568766.13},
+		{"COIN-M", testCoinMarginedFuturesPair, asset.CoinMarginedFutures, 10238568766.13, 0},
+		{"COIN-M delivery contract", testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures, 10238568766.13, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.Name = "mini ticker conversion"
+			assert.Equal(t, ticker.Price{
+				Last: 123456789.12345678, Open: 0.00000001, High: 123456790, Low: 0.00000002, BaseVolume: tc.baseVolume, QuoteVolume: tc.quoteVolume,
+				Pair: tc.pair, ExchangeName: "mini ticker conversion", AssetType: tc.a, LastUpdated: time.UnixMilli(1791283239234),
+			}, ex.futuresMiniTickerPrice(source, tc.pair, tc.a), "futuresMiniTickerPrice should convert every field, COIN-M's base volume being its quote volume field")
+		})
+	}
+}
+
+func TestProcessFuturesKline(t *testing.T) {
+	t.Parallel()
+	// payload returns a candle of symbol whose own symbol, taker volumes and other times and counts are not the item's
+	payload := func(symbol, interval string, closed bool) string {
+		return fmt.Sprintf(`{"e":"kline","E":1791283466336,"s":%q,"k":{"t":1791283440000,"T":1791283499999,"s":"SYMBOL","i":%q,"f":1157454853,"L":1157454905,"o":"86111.5","c":"123456789.12345678","h":"123456790","l":"0.00000001","v":"546","n":53,"x":%t,"q":"0.63398896","V":"543","Q":"0.63050617","B":"1"}}`, symbol, interval, closed)
+	}
+	item := func(pair currency.Pair, a asset.Item, interval kline.Interval, issues string) []any {
+		return []any{kline.Item{Exchange: "futures candles", Pair: pair, Asset: a, Interval: interval, Candles: []kline.Candle{{
+			Time: time.UnixMilli(1791283440000), Open: 86111.5, High: 123456790, Low: 0.00000001, Close: 123456789.12345678, Volume: 546, ValidationIssues: issues,
+		}}}}
+	}
+	testFuturesStreamCases(t, []futuresStreamCase{
+		{name: "closed USDⓈ-M candle", a: asset.USDTMarginedFutures, data: payload("BTCUSDT", "1m", true), relayed: item(testUSDTMarginedFuturesPair, asset.USDTMarginedFutures, kline.OneMin, "")},
+		{name: "open USDⓈ-M delivery contract candle", a: asset.USDTMarginedFutures, data: payload("BTCUSDT_261225", "3d", false), relayed: item(testUSDTMarginedFuturesDeliveryPair, asset.USDTMarginedFutures, kline.ThreeDay, kline.PartialCandle)},
+		{name: "open COIN-M candle", a: asset.CoinMarginedFutures, data: payload("BTCUSD_PERP", "1w", false), relayed: item(testCoinMarginedFuturesPair, asset.CoinMarginedFutures, kline.OneWeek, kline.PartialCandle)},
+		{name: "closed COIN-M delivery contract candle", a: asset.CoinMarginedFutures, data: payload("BTCUSD_261225", "1M", true), relayed: item(testCoinMarginedFuturesDeliveryPair, asset.CoinMarginedFutures, kline.OneMonth, "")},
+		{name: "unknown interval", a: asset.USDTMarginedFutures, data: payload("BTCUSDT", "2m", true), err: kline.ErrInvalidInterval},
+		{name: "COIN-M symbol on the USDⓈ-M connection", a: asset.USDTMarginedFutures, data: payload("BTCUSD_PERP", "1m", true), err: currency.ErrPairNotFound},
+		{name: "USDⓈ-M symbol on the COIN-M connection", a: asset.CoinMarginedFutures, data: payload("BTCUSDT", "1m", true), err: currency.ErrPairNotFound},
+		{name: "USDⓈ-M pair not enabled", a: asset.USDTMarginedFutures, data: payload("ETHUSDT", "1m", true)},
+		{name: "COIN-M pair not enabled", a: asset.CoinMarginedFutures, data: payload("ETHUSD_PERP", "1m", true)},
+		{name: "undecodable", a: asset.USDTMarginedFutures, data: `{"e":"kline","s":"BTCUSDT","k":{"t":"invalid","i":"1m"}}`, undecodable: true},
+	}, func(ctx context.Context, ex *Exchange, tc *futuresStreamCase) error {
+		ex.Name = "futures candles"
+		return ex.processFuturesKline(ctx, []byte(tc.data), tc.a)
+	})
 }
 
 func TestHandleFuturesUserData(t *testing.T) { //nolint:tparallel // the cases share ex and conn, so they run in order while the test runs in parallel
@@ -9340,6 +10817,68 @@ func TestStoreBalanceEvent(t *testing.T) {
 	}
 }
 
+func TestWithBalanceStore(t *testing.T) {
+	t.Parallel()
+	held := func(mu *sync.Mutex) bool {
+		if !mu.TryLock() {
+			return true
+		}
+		mu.Unlock()
+		return false
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "stored"},
+		{name: "store failure", err: accounts.ErrNoBalances},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			var calls int
+			err := ex.withBalanceStore(func() error {
+				calls++
+				assert.True(t, held(&ex.balanceRefresh.storeMu), "the balance store lock should be held while the balances are stored")
+				assert.False(t, held(&ex.balanceRefresh.mu), "the refresher's own lock should be left for the store to take")
+				return tc.err
+			})
+			assert.Equal(t, tc.err, err, "withBalanceStore should return the store's error as it is")
+			assert.Equal(t, 1, calls, "withBalanceStore should store once")
+			assert.False(t, held(&ex.balanceRefresh.storeMu), "the balance store lock should be let go of once the balances are stored")
+		})
+	}
+	t.Run("panic", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		assert.Panics(t, func() { _ = ex.withBalanceStore(func() error { panic("store failure") }) }, "withBalanceStore should not hide a panic")
+		assert.False(t, held(&ex.balanceRefresh.storeMu), "the balance store lock should be let go of after a panic")
+	})
+	t.Run("one store at a time", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.balanceRefresh.storeMu.Lock()
+		stored := make(chan error, 1)
+		go func() { stored <- ex.withBalanceStore(func() error { return nil }) }()
+		select {
+		case <-stored:
+			require.FailNow(t, "a store must wait for the one before it")
+		case <-time.After(50 * time.Millisecond):
+		}
+		ex.balanceRefresh.storeMu.Unlock()
+		receiveNoError(t, stored, "a store must go ahead once the one before it ends")
+	})
+	t.Run("exchanges apart", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, new(Exchange).withBalanceStore(func() error {
+			stored := make(chan error, 1)
+			go func() { stored <- new(Exchange).withBalanceStore(func() error { return nil }) }()
+			receiveNoError(t, stored, "another exchange's store must not wait")
+			return nil
+		}), "withBalanceStore should not error")
+	})
+}
+
 func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases record events on one exchange, so they run in order while the test runs in parallel
 	t.Parallel()
 	base := time.UnixMilli(1791300000000)
@@ -9409,6 +10948,57 @@ func TestBalanceEventsRecorded(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Equal(t, uint64(202), ex.balanceEventsRecorded(), "every event recorded beside the reads should be counted")
+}
+
+func TestBalanceEventTimes(t *testing.T) {
+	t.Parallel()
+	base := time.UnixMilli(1791300000000)
+	ex, other := new(Exchange), new(Exchange)
+	assert.Nil(t, ex.balanceEventTimes(asset.USDTMarginedFutures), "an asset without events should have no times")
+	require.True(t, ex.balanceRefresh.mu.TryLock(), "reading the times must let go of the lock")
+	ex.balanceRefresh.mu.Unlock()
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, base, currency.BTC, currency.ETH)
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Second), currency.ETH)
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(-time.Second), currency.BTC, currency.USDT)
+	ex.recordBalanceEvent(asset.CoinMarginedFutures, base.Add(time.Minute), currency.BTC)
+	ex.recordBalanceEvent(asset.Options, time.Time{}, currency.USDT)
+	other.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC)
+	usdtMargined := map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Second), currency.USDT.Item: base.Add(-time.Second)}
+	coinMargined := map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Minute)}
+	assert.Equal(t, usdtMargined, ex.balanceEventTimes(asset.USDTMarginedFutures), "each currency should have the time of its latest event, which an earlier one leaves as it is")
+	assert.Equal(t, coinMargined, ex.balanceEventTimes(asset.CoinMarginedFutures), "each asset should have times of its own")
+	assert.Empty(t, ex.balanceEventTimes(asset.Options), "an event without a time should leave its currency without one")
+	assert.Nil(t, ex.balanceEventTimes(asset.Margin), "an asset without events should have no times beside those that have")
+	assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Hour)}, other.balanceEventTimes(asset.USDTMarginedFutures), "another account's exchange should have times of its own")
+
+	times := ex.balanceEventTimes(asset.USDTMarginedFutures)
+	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC, currency.BNB)
+	assert.Equal(t, usdtMargined, times, "a later event should not change the times returned before it")
+	clear(times)
+	assert.Equal(t, map[*currency.Item]time.Time{
+		currency.BTC.Item: base.Add(time.Hour), currency.ETH.Item: base.Add(time.Second), currency.USDT.Item: base.Add(-time.Second), currency.BNB.Item: base.Add(time.Hour),
+	}, ex.balanceEventTimes(asset.USDTMarginedFutures), "changing the times returned should not change the recorded ones")
+
+	t.Run("beside events being recorded", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.balanceRefresh.mu.Lock()
+		read := make(chan map[*currency.Item]time.Time, 1)
+		go func() { read <- ex.balanceEventTimes(asset.USDTMarginedFutures) }()
+		select {
+		case <-read:
+			require.FailNow(t, "the times must not be read while an event is recorded")
+		case <-time.After(50 * time.Millisecond):
+		}
+		ex.balanceRefresh.eventTimes = map[asset.Item]map[*currency.Item]time.Time{asset.USDTMarginedFutures: {currency.BTC.Item: base}}
+		ex.balanceRefresh.mu.Unlock()
+		select {
+		case times := <-read:
+			assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base}, times, "the times should include the event recorded before they are read")
+		case <-time.After(30 * time.Second):
+			require.FailNow(t, "the times must be read once the event is recorded")
+		}
+	})
 }
 
 func TestRecordBalanceSnapshot(t *testing.T) {

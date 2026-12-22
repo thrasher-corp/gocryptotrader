@@ -394,7 +394,7 @@ func (e *Exchange) GetUSDTMarginedFuturesContinuousKlineData(ctx context.Context
 	params.Set("pair", pair)
 	params.Set("contractType", string(arg.ContractType))
 	var resp []USDTMarginedFuturesKlineResponse
-	return resp, e.usdtMarginedFuturesKlineData(ctx, "/fapi/v1/continuousKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
+	return resp, e.sendUSDTMarginedFuturesKlineRequest(ctx, "/fapi/v1/continuousKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
 }
 
 // USDTMarginedFuturesExchangeInfo returns the trading rules and symbols from Exchange Information
@@ -447,7 +447,7 @@ func (e *Exchange) GetUSDTMarginedFuturesIndexPriceKlineCandlesticks(ctx context
 	params := url.Values{}
 	params.Set("pair", pair)
 	var resp []USDTMarginedFuturesPriceKlineResponse
-	return resp, e.usdtMarginedFuturesKlineData(ctx, "/fapi/v1/indexPriceKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
+	return resp, e.sendUSDTMarginedFuturesKlineRequest(ctx, "/fapi/v1/indexPriceKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
 }
 
 // USDTMarginedFuturesKlineData returns a symbol's klines from Kline/Candlestick Data
@@ -470,11 +470,11 @@ func (e *Exchange) usdtMarginedFuturesSymbolKlineData(ctx context.Context, path 
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol)
-	return e.usdtMarginedFuturesKlineData(ctx, path, params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, result)
+	return e.sendUSDTMarginedFuturesKlineRequest(ctx, path, params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, result)
 }
 
-// usdtMarginedFuturesKlineData validates and sends a kline request whose params already identify the instrument
-func (e *Exchange) usdtMarginedFuturesKlineData(ctx context.Context, path string, params url.Values, interval kline.Interval, startTime, endTime time.Time, limit uint64, result any) error {
+// sendUSDTMarginedFuturesKlineRequest validates and sends a kline request whose params already identify the instrument
+func (e *Exchange) sendUSDTMarginedFuturesKlineRequest(ctx context.Context, path string, params url.Values, interval kline.Interval, startTime, endTime time.Time, limit uint64, result any) error {
 	if interval == 0 {
 		return kline.ErrInvalidInterval
 	}
@@ -882,12 +882,12 @@ func (e *Exchange) USDTMarginedFuturesAutoCancelAllOpenOrders(ctx context.Contex
 // USDTMarginedFuturesQueryAlgoOrder returns an algo (conditional) order's state from Query Algo Order, by its algo ID
 // or, when algoID is 0, its client algo ID
 func (e *Exchange) USDTMarginedFuturesQueryAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*USDTMarginedFuturesAlgoOrderResponse, error) {
-	return e.usdtMarginedFuturesQueryAlgoOrder(ctx, algoID, clientAlgoID, usdtMarginedFuturesDefaultRate)
+	return e.usdtMarginedFuturesQueryAlgoOrderAtRate(ctx, algoID, clientAlgoID, usdtMarginedFuturesDefaultRate)
 }
 
-// usdtMarginedFuturesQueryAlgoOrder queries an algo order drawing on f, so that the lookup a cancellation makes can
-// draw on the cancel pool as the cancellation does, rather than queue behind order book snapshots on the IP pool
-func (e *Exchange) usdtMarginedFuturesQueryAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string, f request.EndpointLimit) (*USDTMarginedFuturesAlgoOrderResponse, error) {
+// usdtMarginedFuturesQueryAlgoOrderAtRate queries an algo order drawing on f, so that the lookup a cancellation makes
+// can draw on the cancel pool as the cancellation does, rather than queue behind order book snapshots on the IP pool
+func (e *Exchange) usdtMarginedFuturesQueryAlgoOrderAtRate(ctx context.Context, algoID uint64, clientAlgoID string, f request.EndpointLimit) (*USDTMarginedFuturesAlgoOrderResponse, error) {
 	params, err := algoOrderIDParams(algoID, clientAlgoID)
 	if err != nil {
 		return nil, err
@@ -1155,12 +1155,12 @@ func (e *Exchange) USDTMarginedFuturesCancelBatchOrders(ctx context.Context, sym
 // USDTMarginedFuturesGetOrderData returns an order's state from Query Order, by its order ID or, when orderID is 0, its
 // client order ID. Cancelled or expired orders without fills drop out after three days, and every order after 90 days
 func (e *Exchange) USDTMarginedFuturesGetOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*USDTMarginedFuturesOrderResponse, error) {
-	return e.usdtMarginedFuturesGetOrderData(ctx, symbol, orderID, origClientOrderID, usdtMarginedFuturesDefaultRate)
+	return e.usdtMarginedFuturesGetOrderDataAtRate(ctx, symbol, orderID, origClientOrderID, usdtMarginedFuturesDefaultRate)
 }
 
-// usdtMarginedFuturesGetOrderData queries an order drawing on f, so that the lookup an untyped cancellation or
+// usdtMarginedFuturesGetOrderDataAtRate queries an order drawing on f, so that the lookup an untyped cancellation or
 // modification makes can draw on the cancel pool, rather than queue behind order book snapshots on the IP pool
-func (e *Exchange) usdtMarginedFuturesGetOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*USDTMarginedFuturesOrderResponse, error) {
+func (e *Exchange) usdtMarginedFuturesGetOrderDataAtRate(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*USDTMarginedFuturesOrderResponse, error) {
 	params, err := e.usdtMarginedFuturesOrderIDParams(symbol, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
@@ -1380,12 +1380,12 @@ func (e *Exchange) USDTMarginedFuturesChangeInitialMarginType(ctx context.Contex
 // USDTMarginedFuturesCurrentAllAlgoOpenOrders returns open algo (conditional) orders from Current All Algo Open Orders;
 // each argument is an optional filter, and an empty symbol returns every symbol's orders
 func (e *Exchange) USDTMarginedFuturesCurrentAllAlgoOpenOrders(ctx context.Context, algoType AlgoType, symbol currency.Pair, algoID uint64) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
-	return e.usdtMarginedFuturesCurrentAllAlgoOpenOrders(ctx, algoType, symbol, algoID, usdtMarginedFuturesOpenAlgoOrdersAllRate)
+	return e.usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(ctx, algoType, symbol, algoID, usdtMarginedFuturesOpenAlgoOrdersAllRate)
 }
 
-// usdtMarginedFuturesCurrentAllAlgoOpenOrders lists open algo orders, drawing on allSymbols for a listing of every
-// symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
-func (e *Exchange) usdtMarginedFuturesCurrentAllAlgoOpenOrders(ctx context.Context, algoType AlgoType, symbol currency.Pair, algoID uint64, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
+// usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate lists open algo orders, drawing on allSymbols for a listing of
+// every symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
+func (e *Exchange) usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(ctx context.Context, algoType AlgoType, symbol currency.Pair, algoID uint64, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
 	params := url.Values{}
 	rateLimit := allSymbols
 	if algoType != "" {
@@ -1409,12 +1409,12 @@ func (e *Exchange) usdtMarginedFuturesCurrentAllAlgoOpenOrders(ctx context.Conte
 // USDTMarginedFuturesAllAccountOpenOrders returns the open orders of one symbol or, with an empty symbol, every symbol,
 // from Current All Open Orders
 func (e *Exchange) USDTMarginedFuturesAllAccountOpenOrders(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesOrderResponse, error) {
-	return e.usdtMarginedFuturesAllAccountOpenOrders(ctx, symbol, usdtMarginedFuturesGetAllOpenOrdersRate)
+	return e.usdtMarginedFuturesAllAccountOpenOrdersAtRate(ctx, symbol, usdtMarginedFuturesGetAllOpenOrdersRate)
 }
 
-// usdtMarginedFuturesAllAccountOpenOrders lists open orders, drawing on allSymbols for a listing of every symbol's, so
-// the listing a cancellation of every symbol's orders makes can draw on the cancel pool
-func (e *Exchange) usdtMarginedFuturesAllAccountOpenOrders(ctx context.Context, symbol currency.Pair, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesOrderResponse, error) {
+// usdtMarginedFuturesAllAccountOpenOrdersAtRate lists open orders, drawing on allSymbols for a listing of every
+// symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
+func (e *Exchange) usdtMarginedFuturesAllAccountOpenOrdersAtRate(ctx context.Context, symbol currency.Pair, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesOrderResponse, error) {
 	params := url.Values{}
 	rateLimit := allSymbols
 	if !symbol.IsEmpty() {

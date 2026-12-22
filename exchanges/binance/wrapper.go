@@ -973,44 +973,44 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _
 // fundingHistoryPageLimit is the most deposit or withdrawal records one request returns
 const fundingHistoryPageLimit = 1000
 
-// allDeposits returns every deposit of the default window with its source address, requesting pages until one is not
-// full
-func (e *Exchange) allDeposits(ctx context.Context) ([]DepositRecordResponse, error) {
-	var deposits []DepositRecordResponse
-	for {
-		page, err := e.DepositHistory(ctx, &DepositHistoryRequest{
-			IncludeSource: true,
-			Offset:        uint64(len(deposits)),
-			Limit:         fundingHistoryPageLimit,
-		})
+// pagedFundingHistory returns the records of a deposit or withdrawal history, requesting pages until one is not full. A
+// record added between two requests can move others on to the next page, so a record listed again is returned once, as
+// last listed, and one without an ID, which cannot be told from another, is kept
+func pagedFundingHistory[T any](fetch func(offset uint64) ([]T, error), idOf func(*T) string) ([]T, error) {
+	var records []T
+	indexes := make(map[string]int)
+	for offset := uint64(0); ; offset += fundingHistoryPageLimit {
+		page, err := fetch(offset)
 		if err != nil {
 			return nil, err
 		}
-		deposits = append(deposits, page...)
+		for i := range page {
+			id := idOf(&page[i])
+			if index, ok := indexes[id]; ok && id != "" {
+				records[index] = page[i]
+				continue
+			}
+			indexes[id] = len(records)
+			records = append(records, page[i])
+		}
 		if len(page) < fundingHistoryPageLimit {
-			return deposits, nil
+			return records, nil
 		}
 	}
 }
 
-// allWithdrawals returns every withdrawal of a coin, or of every coin, in the default window, requesting pages until one
-// is not full
+// allDeposits returns the deposits of the default window with their source addresses
+func (e *Exchange) allDeposits(ctx context.Context) ([]DepositRecordResponse, error) {
+	return pagedFundingHistory(func(offset uint64) ([]DepositRecordResponse, error) {
+		return e.DepositHistory(ctx, &DepositHistoryRequest{IncludeSource: true, Offset: offset, Limit: fundingHistoryPageLimit})
+	}, func(d *DepositRecordResponse) string { return d.ID })
+}
+
+// allWithdrawals returns the withdrawals of a coin, or of every coin, in the default window
 func (e *Exchange) allWithdrawals(ctx context.Context, coin currency.Code) ([]WithdrawalRecordResponse, error) {
-	var withdrawals []WithdrawalRecordResponse
-	for {
-		page, err := e.WithdrawHistory(ctx, &WithdrawHistoryRequest{
-			Coin:   coin,
-			Offset: uint64(len(withdrawals)),
-			Limit:  fundingHistoryPageLimit,
-		})
-		if err != nil {
-			return nil, err
-		}
-		withdrawals = append(withdrawals, page...)
-		if len(page) < fundingHistoryPageLimit {
-			return withdrawals, nil
-		}
-	}
+	return pagedFundingHistory(func(offset uint64) ([]WithdrawalRecordResponse, error) {
+		return e.WithdrawHistory(ctx, &WithdrawHistoryRequest{Coin: coin, Offset: offset, Limit: fundingHistoryPageLimit})
+	}, func(w *WithdrawalRecordResponse) string { return w.ID })
 }
 
 // depositStatusString returns the documented name of a deposit status, or the code of an undocumented one
@@ -1593,6 +1593,20 @@ func checkUntimedSpotTimeInForce(orderType OrderType, tif order.TimeInForce) err
 	return nil
 }
 
+// checkUntimedFuturesTimeInForce refuses a time in force that a USDⓈ-M or COIN-M order sent without one would not keep,
+// as checkUntimedSpotTimeInForce does on spot: a MARKET order expires what it cannot fill at once, and a STOP_MARKET,
+// TAKE_PROFIT_MARKET or TRAILING_STOP_MARKET order waits until it is cancelled or triggers a market order
+func checkUntimedFuturesTimeInForce(orderType OrderType, tif order.TimeInForce) error {
+	accepted := order.GoodTillCancel
+	if orderType == marketOrderType {
+		accepted |= order.ImmediateOrCancel
+	}
+	if tif&^accepted != 0 {
+		return fmt.Errorf("%w: %s on %s orders", order.ErrUnsupportedTimeInForce, tif, orderType)
+	}
+	return nil
+}
+
 // spotOneCancelsTheOtherLegs holds the side and the two orders of an OCO order list
 type spotOneCancelsTheOtherLegs struct {
 	side                 Side
@@ -1690,7 +1704,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		resolved.Type = t
 		s = &resolved
 	}
-	resp, err := e.submitOrder(ctx, s)
+	resp, err := e.submitResolvedOrder(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -1721,8 +1735,8 @@ func placesPostOnly(s *order.Submit) bool {
 	return false
 }
 
-// submitOrder places a submission resolved to the type it is placed as through its asset's route
-func (e *Exchange) submitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
+// submitResolvedOrder places a submission resolved to the type it is placed as through its asset's route
+func (e *Exchange) submitResolvedOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	switch s.AssetType {
 	case asset.Spot:
 		if s.Type == order.OCO {
@@ -1986,7 +2000,7 @@ type futuresOrderValues struct {
 }
 
 // newFuturesOrderValues works out the values of a USDⓈ-M or COIN-M order; only limit priced types take a price and a
-// time in force
+// time in force, and another type is refused with a time in force it would not keep
 func (e *Exchange) newFuturesOrderValues(ctx context.Context, s *order.Submit) (*futuresOrderValues, error) {
 	side, err := orderSideString(s.Side)
 	if err != nil {
@@ -2014,6 +2028,10 @@ func (e *Exchange) newFuturesOrderValues(ctx context.Context, s *order.Submit) (
 				return nil, errGoodTillDateRequired
 			}
 			v.goodTillDate = s.EndTime
+		}
+	default:
+		if err := checkUntimedFuturesTimeInForce(orderType, s.TimeInForce); err != nil {
+			return nil, err
 		}
 	}
 	if v.positionSide, v.reduceOnly, err = e.futuresPositionSide(ctx, s); err != nil {
@@ -2567,7 +2585,7 @@ func (e *Exchange) untaggedOrderList(ctx context.Context, a asset.Item, pair cur
 // finds
 func (e *Exchange) cancelFuturesOrder(ctx context.Context, o *order.Cancel, orderID uint64, isAlgo bool) error {
 	if isAlgo || isAlgoOrderType(o.AssetType, o.Type) {
-		_, err := e.cancelFuturesAlgoOrder(ctx, o.AssetType, orderID, o.ClientOrderID)
+		_, err := e.cancelConditionalOrder(ctx, o.AssetType, orderID, o.ClientOrderID)
 		return cancelError(err)
 	}
 	if namesOrderOrAlgoOrder(o.AssetType, o.Type) {
@@ -2576,7 +2594,7 @@ func (e *Exchange) cancelFuturesOrder(ctx context.Context, o *order.Cancel, orde
 			return err
 		}
 		if algo != nil {
-			if _, err := e.cancelFuturesAlgoOrder(ctx, o.AssetType, algo.AlgoID, ""); err != nil {
+			if _, err := e.cancelConditionalOrder(ctx, o.AssetType, algo.AlgoID, ""); err != nil {
 				return fmt.Errorf("error cancelling algo order: %w", cancelError(err))
 			}
 			return nil
@@ -2604,9 +2622,9 @@ func namesOrderOrAlgoOrder(a asset.Item, t order.Type) bool {
 	return isUntypedRequest(t) || (a == asset.CoinMarginedFutures && isConditionalOrderType(t))
 }
 
-// cancelFuturesAlgoOrder cancels a USDⓈ-M or COIN-M algo (conditional) order by its algo ID or, when algoID is 0, its
+// cancelConditionalOrder cancels a USDⓈ-M or COIN-M algo (conditional) order by its algo ID or, when algoID is 0, its
 // client algo ID
-func (e *Exchange) cancelFuturesAlgoOrder(ctx context.Context, a asset.Item, algoID uint64, clientAlgoID string) (*USDTMarginedFuturesCancelAlgoOrderResponse, error) {
+func (e *Exchange) cancelConditionalOrder(ctx context.Context, a asset.Item, algoID uint64, clientAlgoID string) (*USDTMarginedFuturesCancelAlgoOrderResponse, error) {
 	if a == asset.CoinMarginedFutures {
 		return e.CoinMarginedFuturesCancelAlgoOrder(ctx, algoID, clientAlgoID)
 	}
@@ -2621,7 +2639,7 @@ func (e *Exchange) pairAlgoOrder(ctx context.Context, a asset.Item, pair currenc
 	if a == asset.CoinMarginedFutures {
 		algo, err = e.futuresQueryAlgoOrder(ctx, algoID, clientAlgoID, f)
 	} else {
-		algo, err = e.usdtMarginedFuturesQueryAlgoOrder(ctx, algoID, clientAlgoID, f)
+		algo, err = e.usdtMarginedFuturesQueryAlgoOrderAtRate(ctx, algoID, clientAlgoID, f)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("error fetching algo order: %w", err)
@@ -2666,9 +2684,9 @@ func (e *Exchange) untaggedAlgoOrder(ctx context.Context, a asset.Item, pair cur
 		clientOrderID = ""
 	}
 	if a == asset.CoinMarginedFutures {
-		_, err = e.coinMarginedFuturesGetOrderData(ctx, pair, orderID, clientOrderID, rate)
+		_, err = e.coinMarginedFuturesGetOrderDataAtRate(ctx, pair, orderID, clientOrderID, rate)
 	} else {
-		_, err = e.usdtMarginedFuturesGetOrderData(ctx, pair, orderID, clientOrderID, rate)
+		_, err = e.usdtMarginedFuturesGetOrderDataAtRate(ctx, pair, orderID, clientOrderID, rate)
 	}
 	switch {
 	case err == nil:
@@ -2965,9 +2983,9 @@ func (e *Exchange) cancelAllSpotOrders(ctx context.Context, pair currency.Pair, 
 		useWebsocket := e.canUseWebsocketAPIForOrders()
 		if err := e.sendOnShare(ctx, spotCancelAllListingRate, spotOpenOrdersAllRate, func(ctx context.Context, f request.EndpointLimit) (err error) {
 			if useWebsocket {
-				open, err = e.wsCurrentOpenOrders(ctx, currency.EMPTYPAIR, f)
+				open, err = e.wsCurrentOpenOrdersAtRate(ctx, currency.EMPTYPAIR, f)
 			} else {
-				open, err = e.openOrders(ctx, currency.EMPTYPAIR, f)
+				open, err = e.openOrdersAtRate(ctx, currency.EMPTYPAIR, f)
 			}
 			return err
 		}); err != nil {
@@ -3072,14 +3090,14 @@ func (e *Exchange) cancelAllUSDTMarginedOrders(ctx context.Context, pair currenc
 	if pair.IsEmpty() {
 		var open []USDTMarginedFuturesOrderResponse
 		if err := e.sendOnShare(ctx, usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesGetAllOpenOrdersRate, func(ctx context.Context, f request.EndpointLimit) (err error) {
-			open, err = e.usdtMarginedFuturesAllAccountOpenOrders(ctx, currency.EMPTYPAIR, f)
+			open, err = e.usdtMarginedFuturesAllAccountOpenOrdersAtRate(ctx, currency.EMPTYPAIR, f)
 			return err
 		}); err != nil {
 			return err
 		}
 		var openAlgo []USDTMarginedFuturesAlgoOrderResponse
 		if err := e.sendOnShare(ctx, usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, func(ctx context.Context, f request.EndpointLimit) (err error) {
-			openAlgo, err = e.usdtMarginedFuturesCurrentAllAlgoOpenOrders(ctx, "", currency.EMPTYPAIR, 0, f)
+			openAlgo, err = e.usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(ctx, "", currency.EMPTYPAIR, 0, f)
 			return err
 		}); err != nil {
 			return err
@@ -3167,7 +3185,7 @@ func (e *Exchange) cancelAllOptionsOrders(ctx context.Context, pair currency.Pai
 	if pair.IsEmpty() {
 		var open []OptionsOpenOrderResponse
 		if err := e.sendOnShare(ctx, optionsCancelAllListingRate, optionsAllQueryOpenOrdersRate, func(ctx context.Context, f request.EndpointLimit) (err error) {
-			open, err = e.getCurrentOpenOptionsOrders(ctx, &OptionsOpenOrdersRequest{}, f)
+			open, err = e.getCurrentOpenOptionsOrdersAtRate(ctx, &OptionsOpenOrdersRequest{}, f)
 			return err
 		}); err != nil {
 			return err
@@ -3374,9 +3392,9 @@ func (e *Exchange) marginOrderInfo(ctx context.Context, orderID string, pair cur
 // be used for orders and REST otherwise, drawing on f
 func (e *Exchange) spotOrder(ctx context.Context, pair currency.Pair, orderID uint64, clientOrderID string, f request.EndpointLimit) (*TradeOrderResponse, error) {
 	if e.canUseWebsocketAPIForOrders() {
-		return e.wsQueryOrder(ctx, pair, orderID, clientOrderID, f)
+		return e.wsQueryOrderAtRate(ctx, pair, orderID, clientOrderID, f)
 	}
-	return e.queryOrder(ctx, pair, clientOrderID, orderID, f)
+	return e.queryOrderAtRate(ctx, pair, clientOrderID, orderID, f)
 }
 
 // spotOrderList returns pair's spot OCO order list with orderListID, unless it is 0, and listClientOrderID, unless it is
@@ -3386,9 +3404,9 @@ func (e *Exchange) spotOrderList(ctx context.Context, orderListID uint64, listCl
 	var list *OneCancelsTheOtherOrderResponse
 	var err error
 	if e.canUseWebsocketAPIForOrders() {
-		list, err = e.wsQueryOneCancelsTheOtherOrder(ctx, orderListID, listClientOrderID, f)
+		list, err = e.wsQueryOneCancelsTheOtherOrderAtRate(ctx, orderListID, listClientOrderID, f)
 	} else {
-		list, err = e.getOneCancelsTheOtherOrders(ctx, orderListID, listClientOrderID, f)
+		list, err = e.getOneCancelsTheOtherOrdersAtRate(ctx, orderListID, listClientOrderID, f)
 	}
 	if err != nil {
 		return nil, cancelError(fmt.Errorf("error fetching order list: %w", err))

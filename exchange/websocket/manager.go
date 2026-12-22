@@ -65,14 +65,14 @@ var (
 	errCannotObtainOutboundConnection       = errors.New("cannot obtain outbound connection")
 	errMessageFilterNotComparable           = errors.New("message filter is not comparable")
 	errFailedToAuthenticate                 = errors.New("failed to authenticate")
+	errAuthenticatedEndpointsUnavailable    = errors.New("authenticated endpoints cannot be used")
 	errTrafficTimeout                       = errors.New("traffic timeout")
 	errOptionalConnectionSubscriptions      = errors.New("an optional connection cannot take subscriptions")
 	errOptionalConnectionUnsupported        = errors.New("optional connections need multi-connection management")
 )
 
-// An optional connection that is not up is dialled again this long after its last attempt. Each of its dials, the first
-// included, is bounded, so that neither the websocket's lock nor the connections set up after it wait for a whole
-// handshake timeout
+// An optional connection that is not up is dialled again this long after its last attempt started. Each of its dials is
+// bounded, so that Connect does not wait out a handshake timeout
 const (
 	optionalConnectionRetryDelay  = 30 * time.Second
 	optionalConnectionDialTimeout = 10 * time.Second
@@ -186,12 +186,13 @@ type websocket struct {
 	subscriptions *subscription.Store
 	connections   []Connection
 	downSince     time.Time
-	// optionalRetryAt is the earliest time the connection monitor dials an optional connection that is not up, a retry
-	// delay after the last attempt, so that one failing or lost soon after it connects is dialled at most once per delay;
-	// guarded by the manager's m
+	// optionalRetryAt is the earliest time an optional connection that is not up is dialled again, a retry delay after its
+	// last attempt started, so that one failing or lost soon after it connects is dialled at most once per delay. It and
+	// the other optional fields are guarded by the manager's m
 	optionalRetryAt time.Time
-	// optionalReaderDone is closed when the reader last started for the optional connection returns; guarded by the
-	// manager's m
+	// optionalAttempt is the connection an attempt is establishing, nil while none runs and once a shutdown has ended it
+	optionalAttempt *connection
+	// optionalReaderDone is closed once the last attempt's connection is no longer read
 	optionalReaderDone chan struct{}
 }
 
@@ -441,58 +442,69 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 	return nil
 }
 
-// createConnection dials a new connection for the websocket under dialCtx, then tracks it, reads its messages and
-// authenticates it under ctx, which outlives a bounded dial
-func (m *Manager) createConnection(dialCtx, ctx context.Context, ws *websocket) (Connection, error) {
+// createConnection dials a new connection for the websocket, then tracks it, reads its messages and authenticates it.
+// The caller must hold m.m
+func (m *Manager) createConnection(ctx context.Context, ws *websocket) (Connection, error) {
 	conn := m.createConnectionFromSetup(ws.setup)
-	if ws.setup.Optional {
-		// An optional connection is released on its own while the others stay up, so the connection monitor finds its
-		// faults instead of reconnecting the websocket, and shutting it down stops its routines
-		stop := make(chan struct{})
-		conn.readMessageErrors, conn.shutdown, conn.stopRoutines = make(chan error, 1), stop, sync.OnceFunc(func() { close(stop) })
-		ws.optionalRetryAt = time.Now().Add(optionalConnectionRetryDelay)
-	}
-
-	// The connection is only tracked once connected, so a rollback cannot reach it; close it here in case the
-	// connector dialled before failing.
-	if err := ws.setup.Connector(dialCtx, conn); err != nil {
-		return nil, fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(err, conn.Shutdown()))
-	}
-
-	if !conn.IsConnected() {
-		return nil, fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
+	authenticate, err := m.dialConnection(ctx, conn, ws.setup)
+	if err != nil {
+		return nil, err
 	}
 
 	m.trackConnection(conn, ws)
 
 	m.Wg.Add(1)
-	if ws.setup.Optional {
-		done := make(chan struct{})
-		ws.optionalReaderDone = done
-		go func() {
-			defer close(done)
-			m.Reader(ctx, conn, ws.setup.Handler)
-		}()
-	} else {
-		go m.Reader(ctx, conn, ws.setup.Handler)
-	}
+	go m.Reader(ctx, conn, ws.setup.Handler)
 
-	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
-		if err := ws.setup.Authenticate(ctx, conn); err != nil {
+	if authenticate {
+		if err := authenticateConnection(ctx, conn, ws.setup); err != nil {
 			// Released so a later flush or request cannot reuse the connection without a login
 			m.connectionManagerMu.Lock()
 			defer m.connectionManagerMu.Unlock()
 			delete(m.connections, conn)
 			ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
-			// A connection already closed, by its handler for example, is no failure to close it, as when an optional
-			// connection is dropped
-			if shutdownErr := conn.Shutdown(); !errors.Is(shutdownErr, net.ErrClosed) {
-				err = common.AppendError(err, shutdownErr)
-			}
-			return nil, fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
+			return nil, err
 		}
 	}
 	return conn, nil
+}
+
+// dialConnection runs the setup's connector on conn and reports whether conn is to be authenticated. It closes conn
+// when it returns an error, which is errAuthenticatedEndpointsUnavailable when authenticated endpoints stopped being
+// usable during the dial of a setup needing them, for the caller to leave the setup unconnected as it would have before
+// the dial
+func (m *Manager) dialConnection(ctx context.Context, conn *connection, setup *ConnectionSetup) (authenticate bool, err error) {
+	// The connection is only tracked once connected, so a rollback cannot reach it; close it here in case the
+	// connector dialled before failing.
+	if err := setup.Connector(ctx, conn); err != nil {
+		return false, fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(err, conn.Shutdown()))
+	}
+
+	if !conn.IsConnected() {
+		return false, fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
+	}
+
+	// Read once, so that a connection needing a login is never kept without one
+	canAuthenticate := m.CanUseAuthenticatedEndpoints()
+	if setup.AuthenticatedOnly && !canAuthenticate {
+		if err := conn.Shutdown(); err != nil {
+			log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] failed to close a connection that cannot be authenticated: %v", m.exchangeName, setup.URL, err)
+		}
+		return false, errAuthenticatedEndpointsUnavailable
+	}
+	return setup.Authenticate != nil && canAuthenticate, nil
+}
+
+// authenticateConnection runs the setup's login on conn, closing conn when it fails
+func authenticateConnection(ctx context.Context, conn *connection, setup *ConnectionSetup) error {
+	err := setup.Authenticate(ctx, conn)
+	if err == nil {
+		return nil
+	}
+	// A connection already closed, by its handler for example, is no failure to close it, as when an optional
+	// connection is dropped
+	err = common.AppendError(err, common.ExcludeError(conn.Shutdown(), net.ErrClosed))
+	return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
 }
 
 // createConnectionFromSetup returns a websocket connection from a setup
@@ -569,13 +581,57 @@ func (m *Manager) trackConnection(conn Connection, ws *websocket) {
 // connection mode, no connection setups in multi connection mode) or when a multi connection attempt leaves the
 // websocket disconnected after ctx has ended. The monitor reuses the ctx of the attempt that started it for every
 // retry and reconnection, even after it ends, so pass a ctx that stays live for as long as the websocket is wanted.
+// Optional connections are connected once the others are up and the websocket counts as connected. Connect waits for
+// them and returns an error from one with the others left up. Shutting the websocket down meanwhile ends their attempts.
 func (m *Manager) Connect(ctx context.Context) error {
+	var optional common.ErrorCollector
+	err := m.start(ctx, &optional)
+	return common.AppendError(err, optional.Collect())
+}
+
+// start connects the websocket and starts connecting its optional connections, whose failures optional collects
+func (m *Manager) start(ctx context.Context, optional *common.ErrorCollector) error {
 	if m.IsEnabled() && !m.IsConnecting() && !m.IsConnected() && m.preConnect != nil {
 		m.preConnect(ctx)
 	}
 	m.m.Lock()
 	defer m.m.Unlock()
-	return m.connect(ctx)
+	err := m.connect(ctx)
+	if !errors.Is(err, errAlreadyConnected) {
+		m.connectOptional(ctx, optional)
+	}
+	return err
+}
+
+// reconnect connects a websocket the connection monitor found disconnected, without waiting for its optional
+// connections, which leaves the monitor free to handle the next fault
+func (m *Manager) reconnect(ctx context.Context) {
+	var optional common.ErrorCollector
+	if err := m.start(ctx, &optional); err != nil {
+		log.Errorln(log.WebsocketMgr, err)
+	}
+	go logOptionalFailures(&optional)
+}
+
+// restart shuts the websocket down and connects it again, without waiting for its optional connections, whose attempts
+// outlive ctx
+// assumes m.m is held
+func (m *Manager) restart(ctx context.Context) error {
+	if err := m.shutdown(); err != nil {
+		return err
+	}
+	err := m.connect(ctx)
+	var optional common.ErrorCollector
+	m.connectOptional(context.WithoutCancel(ctx), &optional)
+	go logOptionalFailures(&optional)
+	return err
+}
+
+// logOptionalFailures waits for the attempts at optional connections and logs those that failed
+func logOptionalFailures(optional *common.ErrorCollector) {
+	if err := optional.Collect(); err != nil {
+		log.Errorln(log.WebsocketMgr, err)
+	}
 }
 
 func (m *Manager) connect(ctx context.Context) error {
@@ -667,11 +723,9 @@ func (m *Manager) connect(ctx context.Context) error {
 	// subscriptionError is a non-fatal error that does not shutdown connections
 	var subscriptionError error
 
-	// optionalError reports optional connections that could not be established, which leaves the others connected
-	var optionalError error
-
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
+		ws.optionalRetryAt = time.Time{}
 		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
 			continue
 		}
@@ -712,25 +766,17 @@ func (m *Manager) connect(ctx context.Context) error {
 			multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketDataHandlerUnset)
 			break
 		}
+		if ws.setup.Optional {
+			continue // Connected once the others are up
+		}
 		if ws.setup.Subscriber == nil && !ws.setup.SubscriptionsNotRequired {
 			multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriberUnset)
 			break
 		}
 
 		if ws.setup.SubscriptionsNotRequired && len(subs) == 0 {
-			var err error
-			if ws.setup.Optional {
-				// An optional connection's dial is bounded here as when it is tried again, so it cannot hold the
-				// connections after it back for a whole handshake timeout
-				dialCtx, cancel := context.WithTimeout(ctx, optionalConnectionDialTimeout)
-				_, err = m.createConnection(dialCtx, ctx, ws)
-				cancel()
-			} else {
-				err = m.createConnectAndSubscribe(ctx, ws, nil)
-			}
-			if err != nil {
-				if ws.setup.Optional {
-					optionalError = common.AppendError(optionalError, m.dropOptionalConnection(ws, fmt.Errorf("cannot connect to optional [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, err)))
+			if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
+				if errors.Is(err, errAuthenticatedEndpointsUnavailable) {
 					continue
 				}
 				multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
@@ -768,6 +814,9 @@ func (m *Manager) connect(ctx context.Context) error {
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, batchRemainingSubs); err != nil {
+				if errors.Is(err, errAuthenticatedEndpointsUnavailable) {
+					break
+				}
 				if errors.Is(err, common.ErrFatal) {
 					multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
 					break
@@ -805,19 +854,17 @@ func (m *Manager) connect(ctx context.Context) error {
 
 	m.reportConnectionsRestored(ctx)
 
-	return common.AppendError(subscriptionError, optionalError)
+	return subscriptionError
 }
 
-// dropOptionalConnection releases an optional connection that could not be established or was lost, returning err with
-// any error releasing it other than closing a socket already closed
+// dropOptionalConnection releases an optional connection that was lost, returning err with any error releasing it other
+// than closing a socket already closed
 // assumes m.m is held
 func (m *Manager) dropOptionalConnection(ws *websocket, err error) error {
 	m.connectionManagerMu.Lock()
 	defer m.connectionManagerMu.Unlock()
 	for _, conn := range ws.connections {
-		if shutdownErr := conn.Shutdown(); shutdownErr != nil && !errors.Is(shutdownErr, net.ErrClosed) {
-			err = common.AppendError(err, shutdownErr)
-		}
+		err = common.AppendError(err, common.ExcludeError(conn.Shutdown(), net.ErrClosed))
 		conn.Subscriptions().Clear()
 		delete(m.connections, conn)
 	}
@@ -826,74 +873,155 @@ func (m *Manager) dropOptionalConnection(ws *websocket, err error) error {
 	return err
 }
 
-// connectOptional replaces lost optional connections and tries again those that could not be established, once each is
-// due another attempt, while the websocket is connected. It holds the websocket's lock, as connecting the websocket
-// does, so an attempt cannot interleave with a shutdown or reconnection. Only the dial is bounded: the connection is
-// authenticated and read under ctx, authentication waiting on its requests' own response limits as when connecting the
-// websocket, so that a slow server is not cut off partway through, and neither bounds a write stalled by a peer that
-// stops reading. A websocket without optional connections returns without the lock, so its connection monitor never
-// waits on a flush or shutdown
-func (m *Manager) connectOptional(ctx context.Context) {
+// retryOptional starts connecting the optional connections that are down and due another attempt, once the lock is free.
+// It returns without taking the lock for a websocket that has none
+func (m *Manager) retryOptional(ctx context.Context) {
 	if !slices.ContainsFunc(m.snapshotConnectionManager(), func(ws *websocket) bool { return ws.setup.Optional }) {
 		return
 	}
 	m.m.Lock()
 	defer m.m.Unlock()
-	if !m.IsConnected() {
+	var optional common.ErrorCollector
+	m.connectOptional(ctx, &optional)
+	if m.verbose {
+		go func() {
+			if err := optional.Collect(); err != nil {
+				log.Debugf(log.WebsocketMgr, "%s websocket: %v, retrying in %s", m.exchangeName, err, optionalConnectionRetryDelay)
+			}
+		}()
+	}
+}
+
+// connectOptional releases the optional connections that were lost and starts an attempt at each optional setup that is
+// down and due one, all while the websocket is connected. The attempts run at the same time, and optional collects their
+// failures. Each setup has one attempt at a time, and none before its last connection's handler has returned, as a
+// connector may reset what that handler is using
+// assumes m.m is held
+func (m *Manager) connectOptional(ctx context.Context, optional *common.ErrorCollector) {
+	if !m.IsEnabled() || !m.IsConnected() {
 		return
 	}
-	for _, ws := range m.snapshotConnectionManager() {
-		if !ws.setup.Optional {
+	for i, ws := range m.snapshotConnectionManager() {
+		if !ws.setup.Optional || ws.optionalAttempt != nil || !ws.optionalReaderReturned() {
 			continue
 		}
-		if conns := m.snapshotManagedConnections(ws); len(conns) != 0 {
-			conn, ok := conns[0].(*connection)
-			// An empty fault queue tells a shutdown from a fault only once its reader has returned, as the reader relays the
-			// fault that marks it down before returning
-			if !ok || conn.IsConnected() || !ws.optionalReaderReturned() {
-				continue
-			}
-			var fault error
-			select {
-			case fault = <-conn.readMessageErrors:
-				m.reportOptionalConnectionLost(ctx, ws, fault)
-			default: // Shut down rather than faulted, which, as for the websocket, is not reported
-			}
-			if err := m.dropOptionalConnection(ws, fault); err != nil {
-				log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost: %v", m.exchangeName, ws.setup.URL, err)
-			} else {
-				log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost", m.exchangeName, ws.setup.URL)
-			}
-		}
-		// A replacement's connector may reset what the released connection's handler is still using, so its reader must
-		// return first, as shutting the websocket down waits for its readers before connecting again
-		if !ws.optionalReaderReturned() {
-			continue
-		}
+		m.releaseLostOptional(ctx, ws)
 		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
 			continue
 		}
 		if time.Now().Before(ws.optionalRetryAt) {
 			continue
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, optionalConnectionDialTimeout)
-		_, err := m.createConnection(dialCtx, ctx, ws)
-		cancel()
-		if err != nil {
-			err = m.dropOptionalConnection(ws, err)
-			if m.verbose {
-				log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection not established, retrying in %s: %v", m.exchangeName, ws.setup.URL, optionalConnectionRetryDelay, err)
+		attempt := m.startOptional(ctx, ws)
+		optional.Go(func() error {
+			if err := attempt(); err != nil {
+				return fmt.Errorf("cannot connect to optional [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, err)
 			}
-			continue
-		}
-		log.Infof(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection established", m.exchangeName, ws.setup.URL)
-		// A setup lost with the websocket that connecting it again could not establish is restored here
-		m.reportConnectionsRestored(ctx)
+			return nil
+		})
 	}
 }
 
-// optionalReaderReturned reports whether the reader last started for the optional connection has returned, true when none
-// has started; the caller holds the manager's m
+// releaseLostOptional releases an optional setup's connection, if it has one, once its reader has returned. One a fault
+// dropped is reported lost, while one that was shut down is not, as a websocket shut down is not
+// assumes m.m is held
+func (m *Manager) releaseLostOptional(ctx context.Context, ws *websocket) {
+	conns := m.snapshotManagedConnections(ws)
+	if len(conns) == 0 {
+		return
+	}
+	var fault error
+	if conn, ok := conns[0].(*connection); ok {
+		select {
+		case fault = <-conn.readMessageErrors:
+			m.reportOptionalConnectionLost(ctx, ws, fault)
+		default:
+		}
+	}
+	if err := m.dropOptionalConnection(ws, fault); err != nil {
+		log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost: %v", m.exchangeName, ws.setup.URL, err)
+	} else {
+		log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost", m.exchangeName, ws.setup.URL)
+	}
+}
+
+// startOptional starts an attempt at an optional setup's connection and returns the function that makes it, which has to
+// run without m.m held. Shutting the websocket down ends the attempt and waits for its dial, login and reader
+// assumes m.m is held
+func (m *Manager) startOptional(ctx context.Context, ws *websocket) (attempt func() error) {
+	ws.optionalRetryAt = time.Now().Add(optionalConnectionRetryDelay)
+	// The connection is released on its own while the others stay up, so the connection monitor finds its faults
+	// instead of reconnecting the websocket, and shutting it down stops its routines and ends its context
+	ctx, cancel := context.WithCancel(ctx)
+	stop, readerDone := make(chan struct{}), make(chan struct{})
+	conn := m.createConnectionFromSetup(ws.setup)
+	conn.readMessageErrors, conn.shutdown = make(chan error, 1), stop
+	conn.stopRoutines = sync.OnceFunc(func() {
+		close(stop)
+		cancel()
+	})
+	ws.optionalAttempt, ws.optionalReaderDone = conn, readerDone
+	m.Wg.Add(1)
+	return func() error {
+		keep, err := m.loginOptional(ctx, conn, ws.setup, readerDone)
+		m.Wg.Done()
+		return m.settleOptional(ctx, ws, conn, keep, err)
+	}
+}
+
+// loginOptional dials an optional setup's connection, reads its messages and logs in to it. The connection is closed if
+// that fails or, once its connector has returned, if ctx ends before keep is called, which then returns false. Only the
+// dial is bounded: the login waits on its requests' own response limits, so that a slow server is not cut off partway
+// through
+func (m *Manager) loginOptional(ctx context.Context, conn *connection, setup *ConnectionSetup, readerDone chan<- struct{}) (keep func() bool, err error) {
+	dialCtx, cancel := context.WithTimeout(ctx, optionalConnectionDialTimeout)
+	defer cancel()
+	authenticate, err := m.dialConnection(dialCtx, conn, setup)
+	if err != nil {
+		close(readerDone)
+		return nil, err
+	}
+	keep = context.AfterFunc(ctx, func() { _ = conn.Shutdown() })
+	// A connector can keep the connection it dialled for requests, so its reader starts before the login. The reader's
+	// own count in m.Wg ends before readerDone is closed, so another has a shutdown wait until then
+	m.Wg.Add(1)
+	m.Wg.Go(func() {
+		defer close(readerDone)
+		m.Reader(ctx, conn, setup.Handler)
+	})
+	if authenticate {
+		err = authenticateConnection(ctx, conn, setup)
+	}
+	return keep, err
+}
+
+// settleOptional ends an attempt at an optional setup, keeping the connection it established. Neither an attempt that
+// shutting the websocket down ended nor one that found authenticated endpoints unusable is a failure
+func (m *Manager) settleOptional(ctx context.Context, ws *websocket, conn *connection, keep func() bool, err error) error {
+	m.m.Lock()
+	defer m.m.Unlock()
+	if ws.optionalAttempt != conn {
+		return nil // A shutdown ended the attempt
+	}
+	ws.optionalAttempt = nil
+	if errors.Is(err, errAuthenticatedEndpointsUnavailable) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !keep() {
+		return ErrNotConnected
+	}
+	m.trackConnection(conn, ws)
+	log.Infof(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection established", m.exchangeName, ws.setup.URL)
+	// A setup lost, alone or with the websocket, is restored here
+	m.reportConnectionsRestored(ctx)
+	return nil
+}
+
+// optionalReaderReturned reports whether the last attempt's connection is no longer read, true before the first attempt;
+// the caller holds the manager's m
 func (ws *websocket) optionalReaderReturned() bool {
 	if ws.optionalReaderDone == nil {
 		return true
@@ -1018,7 +1146,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
 
-	conn, err := m.createConnection(ctx, ctx, ws)
+	conn, err := m.createConnection(ctx, ws)
 	if err != nil {
 		return err
 	}
@@ -1127,7 +1255,8 @@ func (m *Manager) shutdown() error {
 
 // teardown closes every connection, waits for the routines tracked by Wg and renews ShutdownC, leaving the manager
 // disconnected and ready for a fresh connection attempt. It is shared by shutdown and a failed connect, which can leave
-// sockets and readers behind. Close errors are returned separately as they are non-fatal. The caller must hold m.m.
+// sockets and readers behind. Close errors are returned separately as they are non-fatal, apart from those of optional
+// connections still being established, which are dropped with their attempts. The caller must hold m.m.
 func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	// During the shutdown process, all errors are treated as non-fatal to avoid issues when the connection has already
 	// been closed. In such cases, attempting to close the connection may result in a
@@ -1138,6 +1267,10 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	// Shutdown managed connections
 	m.connectionManagerMu.Lock()
 	for _, ws := range m.connectionManager {
+		if ws.optionalAttempt != nil {
+			ws.optionalAttempt.stopRoutines() // Its context ends its dial and login, and closes its connection
+			ws.optionalAttempt = nil
+		}
 		for _, conn := range ws.connections {
 			if err := conn.Shutdown(); err != nil {
 				nonFatalCloseConnectionErrors = common.AppendError(nonFatalCloseConnectionErrors, err)
@@ -1361,10 +1494,7 @@ func (m *Manager) SetProxyAddress(ctx context.Context, proxyAddr string) error {
 	if !m.IsConnected() {
 		return nil
 	}
-	if err := m.shutdown(); err != nil {
-		return err
-	}
-	return m.connect(ctx)
+	return m.restart(ctx)
 }
 
 // GetProxyAddress returns the current websocket proxy
@@ -1466,9 +1596,7 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 		}
 		// Speedier reconnection, instead of waiting for the next cycle.
 		if m.IsEnabled() && (!m.IsConnected() && !m.IsConnecting()) {
-			if connectErr := m.Connect(ctx); connectErr != nil {
-				log.Errorln(log.WebsocketMgr, connectErr)
-			}
+			m.reconnect(ctx)
 		}
 		if !errors.Is(err, errConnectionFault) {
 			if err := m.DataHandler.Send(ctx, err); err != nil {
@@ -1496,12 +1624,9 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 			return true
 		}
 		if !m.IsConnecting() && !m.IsConnected() {
-			err := m.Connect(ctx)
-			if err != nil {
-				log.Errorln(log.WebsocketMgr, err)
-			}
+			m.reconnect(ctx)
 		} else if m.IsConnected() {
-			m.connectOptional(ctx)
+			m.retryOptional(ctx)
 		}
 		t.Reset(m.connectionMonitorDelay)
 	}

@@ -2066,6 +2066,129 @@ func TestCoinMarginedFuturesGetOrderData(t *testing.T) {
 	assert.NotNil(t, result, "CoinMarginedFuturesGetOrderData should return the order")
 }
 
+func TestCoinMarginedFuturesGetOrderDataAtRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		err           error
+	}{
+		{"empty symbol", currency.EMPTYPAIR, 1573346959, "gct-1", currency.ErrCurrencyPairEmpty},
+		{"neither ID", testCoinMarginedFuturesPair, 0, "", order.ErrOrderIDNotSet},
+		{"symbol without a pair format", testCoinMarginedFuturesPair, 1573346959, "gct-1", currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).coinMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, coinMarginedFuturesDefaultRate)
+			require.ErrorIs(t, err, tc.err, "coinMarginedFuturesGetOrderDataAtRate must return the expected error")
+			assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
+		})
+	}
+
+	// CoinMarginedFuturesGetOrderData looks an order up on the IP pool, and an untyped cancellation or modification on the
+	// cancel pool
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		limit         request.EndpointLimit
+		query         string
+		exp           CoinMarginedFuturesOrderDetailResponse
+	}{
+		{"order ID", testCoinMarginedFuturesPair, 1573346959, "", coinMarginedFuturesDefaultRate, "orderId=1573346959&symbol=BTCUSD_PERP", CoinMarginedFuturesOrderDetailResponse{OrderID: 1573346959, Symbol: "BTCUSD_PERP"}},
+		{"order ID for a cancellation", testCoinMarginedFuturesPair, 1573346959, "", coinMarginedFuturesCancelRate, "orderId=1573346959&symbol=BTCUSD_PERP", CoinMarginedFuturesOrderDetailResponse{OrderID: 1573346959, Symbol: "BTCUSD_PERP"}},
+		{"largest order ID", testCoinMarginedFuturesPair, math.MaxUint64, "", coinMarginedFuturesDefaultRate, "orderId=18446744073709551615&symbol=BTCUSD_PERP", CoinMarginedFuturesOrderDetailResponse{OrderID: math.MaxUint64, Symbol: "BTCUSD_PERP"}},
+		{"client order ID", currency.NewPairWithDelimiter("btcusd", "perp", currency.DashDelimiter), 0, "gct-1", coinMarginedFuturesDefaultRate, "origClientOrderId=gct-1&symbol=BTCUSD_PERP", CoinMarginedFuturesOrderDetailResponse{OrderID: 1573346959, Symbol: "BTCUSD_PERP"}},
+		{"client order ID for a cancellation", testCoinMarginedFuturesPair, 0, "gct-1", coinMarginedFuturesCancelRate, "origClientOrderId=gct-1&symbol=BTCUSD_PERP", CoinMarginedFuturesOrderDetailResponse{OrderID: 1573346959, Symbol: "BTCUSD_PERP"}},
+		{"both IDs of a delivery contract's order", currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), 1573346959, "gct-1", coinMarginedFuturesDefaultRate, "orderId=1573346959&origClientOrderId=gct-1&symbol=BTCUSD_261225", CoinMarginedFuturesOrderDetailResponse{OrderID: 1573346959, Symbol: "BTCUSD_261225"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reply := `{"symbol":"` + tc.exp.Symbol + `","orderId":` + strconv.FormatUint(tc.exp.OrderID, 10) + `,"clientOrderId":"gct-1","pair":"BTCUSD","price":"9020.5","avgPrice":"9022.5","origQty":"10","executedQty":"4","cumBase":"0.04432225","side":"SELL","positionSide":"SHORT","status":"PARTIALLY_FILLED","time":1579276756075,"updateTime":1579276756076}`
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET dapi.test/dapi/v1/order?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.coinMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, tc.limit)
+			require.NoError(t, err, "coinMarginedFuturesGetOrderDataAtRate must not error")
+			exp := tc.exp
+			exp.ClientOrderID, exp.Pair, exp.Price, exp.AveragePrice, exp.OriginalQuantity, exp.ExecutedQuantity, exp.CumulativeBase = "gct-1", "BTCUSD", 9020.5, 9022.5, 10, 4, 0.04432225
+			exp.Side, exp.PositionSide, exp.Status = SideSell, "SHORT", "PARTIALLY_FILLED"
+			exp.Time, exp.UpdateTime = types.Time(time.UnixMilli(1579276756075)), types.Time(time.UnixMilli(1579276756076))
+			assert.Equal(t, &exp, result, "coinMarginedFuturesGetOrderDataAtRate should return the order asked for")
+			assert.Equal(t, 1, sent(), "coinMarginedFuturesGetOrderDataAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET dapi.test/dapi/v1/order?orderId=1&symbol=BTCUSD_PERP", tc.reply})
+			result, err := ex.coinMarginedFuturesGetOrderDataAtRate(t.Context(), testCoinMarginedFuturesPair, 1, "", coinMarginedFuturesDefaultRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "coinMarginedFuturesGetOrderDataAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "coinMarginedFuturesGetOrderDataAtRate should return the refusal as sent")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "coinMarginedFuturesGetOrderDataAtRate should return the refusal's HTTP status")
+			if tc.notFound {
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "coinMarginedFuturesGetOrderDataAtRate should report the order as not found")
+			} else {
+				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "coinMarginedFuturesGetOrderDataAtRate should not report the order as not found")
+			}
+			assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
+		})
+	}
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ensureTradablePairs(t)
+		if mockTests && !e.HTTPRecording {
+			result, err := e.coinMarginedFuturesGetOrderDataAtRate(t.Context(), coinmTradablePair, 1573346959, "", coinMarginedFuturesCancelRate)
+			require.NoError(t, err, "coinMarginedFuturesGetOrderDataAtRate must not error")
+			exp := &CoinMarginedFuturesOrderDetailResponse{
+				AveragePrice: 9022.5, ClientOrderID: "abc", CumulativeBase: 0.04432225, ExecutedQuantity: 4, OrderID: 1573346959,
+				OriginalQuantity: 10, OriginalType: "TRAILING_STOP_MARKET", Price: 9020.5, ReduceOnly: true, Side: SideBuy, PositionSide: "SHORT",
+				Status: "PARTIALLY_FILLED", StopPrice: 9300, ClosePosition: true, Symbol: "BTCUSD_PERP", Pair: "BTCUSD",
+				Time: types.Time(time.UnixMilli(1579276756075)), TimeInForce: "GTC", OrderType: "TRAILING_STOP_MARKET", ActivatePrice: 9020,
+				PriceRate: 0.3, UpdateTime: types.Time(time.UnixMilli(1579276756075)), WorkingType: "CONTRACT_PRICE", PriceProtect: true,
+				PriceMatch: "OPPONENT", SelfTradePreventionMode: "EXPIRE_MAKER",
+			}
+			assert.Equal(t, exp, result, "coinMarginedFuturesGetOrderDataAtRate should decode every field")
+			return
+		}
+		// liveTestOrderID is the order ID of a COIN-M order of the account's on coinmTradablePair. Please supply your own for
+		// live testing
+		liveTestOrderID := uint64(0)
+		if liveTestOrderID == 0 {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := e.coinMarginedFuturesGetOrderDataAtRate(t.Context(), coinmTradablePair, liveTestOrderID, "", coinMarginedFuturesCancelRate)
+		require.NoError(t, err, "coinMarginedFuturesGetOrderDataAtRate must not error")
+		require.NotNil(t, result, "coinMarginedFuturesGetOrderDataAtRate must return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "coinMarginedFuturesGetOrderDataAtRate should return the order asked for")
+		assert.NotEmpty(t, result.Status, "coinMarginedFuturesGetOrderDataAtRate should return the order's status")
+	})
+	t.Run("an order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("a stand-in case above refuses order ID 1 as Binance's error code table describes")
+		}
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		ensureTradablePairs(t)
+		result, err := e.coinMarginedFuturesGetOrderDataAtRate(t.Context(), coinmTradablePair, 1, "", coinMarginedFuturesDefaultRate)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "coinMarginedFuturesGetOrderDataAtRate must report the order as not found")
+		assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
+	})
+}
+
 func TestOrderIdentityParams(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

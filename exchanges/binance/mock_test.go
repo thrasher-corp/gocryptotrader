@@ -37,9 +37,7 @@ func setupMockExchange(ex *Exchange) error {
 	if err := testexch.Setup(ex); err != nil {
 		return err
 	}
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	if err := testexch.MockHTTPInstance(ex); err != nil {
 		return err
 	}
@@ -98,9 +96,12 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestAddIPRestrictionForSubAccountAPIKey":                        TestAddIPRestrictionForSubAccountAPIKey,
 			"TestAdjustCrossMarginMaxLeverage":                               TestAdjustCrossMarginMaxLeverage,
 			"TestCancelAlgoOrder":                                            TestCancelAlgoOrder,
+			"TestCancelAllCoinMarginedOrders":                                TestCancelAllCoinMarginedOrders,
+			"TestCancelAllMarginOrders":                                      TestCancelAllMarginOrders,
 			"TestCancelAllOpenMarginAccountOrdersOnSymbol":                   TestCancelAllOpenMarginAccountOrdersOnSymbol,
 			"TestCancelAllOpenOrderOnSymbol":                                 TestCancelAllOpenOrderOnSymbol,
 			"TestCancelAllOptionOrdersOnSpecificSymbol":                      TestCancelAllOptionOrdersOnSpecificSymbol,
+			"TestCancelAllOptionsOrders":                                     TestCancelAllOptionsOrders,
 			"TestCancelAllOptionsOrdersByUnderlying":                         TestCancelAllOptionsOrdersByUnderlying,
 			"TestCancelAllOrders":                                            TestCancelAllOrders,
 			"TestCancelAllPortfolioMarginCoinMarginedAlgoOpenOrders":         TestCancelAllPortfolioMarginCoinMarginedAlgoOpenOrders,
@@ -108,8 +109,11 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestCancelAllPortfolioMarginMarginOpenOrdersBySymbol":           TestCancelAllPortfolioMarginMarginOpenOrdersBySymbol,
 			"TestCancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders":         TestCancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders,
 			"TestCancelAllPortfolioMarginUSDTMarginedOrders":                 TestCancelAllPortfolioMarginUSDTMarginedOrders,
+			"TestCancelAllSpotOrders":                                        TestCancelAllSpotOrders,
+			"TestCancelAllUSDTMarginedOrders":                                TestCancelAllUSDTMarginedOrders,
 			"TestCancelBatchOptionsOrders":                                   TestCancelBatchOptionsOrders,
 			"TestCancelBatchOrders":                                          TestCancelBatchOrders,
+			"TestCancelConditionalOrder":                                     TestCancelConditionalOrder,
 			"TestCancelExistingOrder":                                        TestCancelExistingOrder,
 			"TestCancelExistingOrderAndSendNewOrder":                         TestCancelExistingOrderAndSendNewOrder,
 			"TestCancelFuturesAlgoOrder":                                     TestCancelFuturesAlgoOrder,
@@ -119,6 +123,7 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestCancelOneCancelsTheOtherOrder":                              TestCancelOneCancelsTheOtherOrder,
 			"TestCancelOptionsOrder":                                         TestCancelOptionsOrder,
 			"TestCancelOrder":                                                TestCancelOrder,
+			"TestCancelOrderBatch":                                           TestCancelOrderBatch,
 			"TestCancelPortfolioMarginCoinMarginedAlgoOrder":                 TestCancelPortfolioMarginCoinMarginedAlgoOrder,
 			"TestCancelPortfolioMarginCoinMarginedOrder":                     TestCancelPortfolioMarginCoinMarginedOrder,
 			"TestCancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders": TestCancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders,
@@ -227,6 +232,7 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestRedeemSOL":                                                  TestRedeemSOL,
 			"TestRepayPortfolioMarginProBankruptcyLoan":                      TestRepayPortfolioMarginProBankruptcyLoan,
 			"TestRepayPortfolioMarginProFuturesNegativeBalance":              TestRepayPortfolioMarginProFuturesNegativeBalance,
+			"TestRequestFundCollectionByAsset":                               TestRequestFundCollectionByAsset,
 			"TestResetOptionsMarketMakerProtection":                          TestResetOptionsMarketMakerProtection,
 			"TestSendOptionsAutoCancelAllOpenOrdersHeartbeat":                TestSendOptionsAutoCancelAllOpenOrdersHeartbeat,
 			"TestSendQuoteRequest":                                           TestSendQuoteRequest,
@@ -243,8 +249,17 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestSubAccountTransferWithFuturesBroker":                        TestSubAccountTransferWithFuturesBroker,
 			"TestSubAccountTransferWithSpotBroker":                           TestSubAccountTransferWithSpotBroker,
 			"TestSubAccountWalletTransfer":                                   TestSubAccountWalletTransfer,
+			"TestSubmitCoinMarginedOrder":                                    TestSubmitCoinMarginedOrder,
 			"TestSubmitDepositQuestionnaire":                                 TestSubmitDepositQuestionnaire,
+			"TestSubmitFuturesAlgoOrder":                                     TestSubmitFuturesAlgoOrder,
+			"TestSubmitMarginOneCancelsTheOtherOrder":                        TestSubmitMarginOneCancelsTheOtherOrder,
+			"TestSubmitMarginOrder":                                          TestSubmitMarginOrder,
+			"TestSubmitOptionsOrder":                                         TestSubmitOptionsOrder,
 			"TestSubmitOrder":                                                TestSubmitOrder,
+			"TestSubmitResolvedOrder":                                        TestSubmitResolvedOrder,
+			"TestSubmitSpotOneCancelsTheOtherOrder":                          TestSubmitSpotOneCancelsTheOtherOrder,
+			"TestSubmitSpotOrder":                                            TestSubmitSpotOrder,
+			"TestSubmitUSDTMarginedOrder":                                    TestSubmitUSDTMarginedOrder,
 			"TestSubscribeDualInvestmentProducts":                            TestSubscribeDualInvestmentProducts,
 			"TestSubscribeETHStaking":                                        TestSubscribeETHStaking,
 			"TestSubscribeToFlexibleProducts":                                TestSubscribeToFlexibleProducts,

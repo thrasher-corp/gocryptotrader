@@ -77,18 +77,14 @@ func newTestExchange(tb testing.TB) *Exchange {
 	ex.Name = tb.Name()
 	if mockTests {
 		require.NoError(tb, testexch.MockHTTPInstance(ex), "MockHTTPInstance must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 		return ex
 	}
 	if useTestNet {
 		require.NoError(tb, setTestnetURLs(ex), "setTestnetURLs must not error")
 	}
 	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(apiCredentials)
+		sharedtestvalues.SetTestCredentials(ex, apiCredentials)
 	}
 	return ex
 }
@@ -2416,6 +2412,45 @@ func TestDistinctSubscriptions(t *testing.T) {
 	})
 }
 
+func TestGetSubscriptionTemplate(t *testing.T) {
+	t.Parallel()
+	shared, err := e.GetSubscriptionTemplate(nil)
+	require.NoError(t, err, "GetSubscriptionTemplate must not error")
+	require.NotNil(t, shared, "GetSubscriptionTemplate must return a template")
+	assetPairs := map[asset.Item]currency.Pairs{
+		asset.Spot:   {currency.NewPairWithDelimiter("BTC", "USDT", "-"), currency.NewPairWithDelimiter("ETH", "BTC", "-")},
+		asset.Margin: {currency.NewPairWithDelimiter("LTC", "USDT", "-")},
+	}
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		exp  string
+		err  error
+	}{
+		{name: "ticker", sub: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot}, exp: "btcusdt@ticker|ethbtc@ticker|"},
+		{name: "another asset's trades", sub: &subscription.Subscription{Channel: subscription.AllTradesChannel, Asset: asset.Margin}, exp: "ltcusdt@trade|"},
+		{name: "candles", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.FifteenMin}, exp: "btcusdt@kline_15m|ethbtc@kline_15m|"},
+		{name: "order book", sub: &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Margin, Levels: 20, Interval: kline.HundredMilliseconds}, exp: "ltcusdt@depth20@100ms|"},
+		{name: "asset without pairs", sub: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Options}},
+		{name: "unsupported channel", sub: &subscription.Subscription{Channel: subscription.MyOrdersChannel, Asset: asset.Spot}, err: errUnsupportedChannel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpl, err := e.GetSubscriptionTemplate(tc.sub)
+			require.NoError(t, err, "GetSubscriptionTemplate must not error")
+			assert.Same(t, shared, tmpl, "GetSubscriptionTemplate should return the one template for every subscription")
+			var out strings.Builder
+			err = tmpl.Execute(&out, map[string]any{"S": tc.sub, "AssetPairs": assetPairs, "PairSeparator": "|"})
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "the template should report a channel it cannot name")
+				return
+			}
+			require.NoError(t, err, "the template must execute")
+			assert.Equal(t, tc.exp, out.String(), "the template should name the stream of each of the asset's pairs")
+		})
+	}
+}
+
 func TestChannelName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2528,6 +2563,147 @@ func TestSubscribeBadResp(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrUnknownError, "Subscribe must error ErrUnknownError")
 	assert.ErrorContains(t, err, "carrots", "Subscribe should error containing the response")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "a failed subscription should be removed")
+}
+
+// connectSpotStream connects ex's spot stream connection without subscriptions and returns it. A mock server answers
+// its requests with result, except in live tests, where Binance answers those whose result is null
+func connectSpotStream(t *testing.T, ex *Exchange, result string) websocket.Connection {
+	t.Helper()
+	setup := ex.spotStreamConnectionSetup(ex.Config)
+	setup.SubscriptionsNotRequired = true
+	if mockTests || result != json.Null {
+		useMockWebsocket(t, ex, setup, func(tb testing.TB, msg []byte, w *gws.Conn) error {
+			tb.Helper()
+			var req WebsocketPayloadRequest
+			require.NoError(tb, json.Unmarshal(msg, &req), "Unmarshal must not error")
+			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":%s,"id":%q}`, result, req.ID))
+		})
+	} else {
+		useWebsocket(t, ex, setup)
+	}
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(asset.Spot)
+	require.NoError(t, err, "GetConnection must not error")
+	return conn
+}
+
+func TestUnsubscribe(t *testing.T) {
+	t.Parallel()
+	testSubscriptionBatches(t, wsUnsubscribeMethod, (*Exchange).Unsubscribe)
+
+	t.Run("connection's own subscriptions", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := connectSpotStream(t, ex, json.Null)
+		streams := func() subscription.List {
+			return subscription.List{
+				{Channel: subscription.TickerChannel, Asset: asset.Spot, QualifiedChannel: "btcusdt@ticker"},
+				{Channel: subscription.AllTradesChannel, Asset: asset.Spot, QualifiedChannel: "btcusdt@trade"},
+			}
+		}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, streams()...), "AddSuccessfulSubscriptions must not error")
+		subs := streams()
+		require.NoError(t, ex.Subscribe(t.Context(), conn, subs), "Subscribe must not error")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 4, "the connection's subscriptions should be stored beside those kept apart from it")
+		require.NoError(t, ex.Unsubscribe(t.Context(), conn, subs), "Unsubscribe must not error")
+		assert.Equal(t, map[string]subscription.State{"btcusdt@ticker": subscription.UnsubscribedState, "btcusdt@trade": subscription.UnsubscribedState}, subscriptionStates(subs), "Unsubscribe should mark each subscription unsubscribed")
+		assert.Equal(t, map[string]subscription.State{"btcusdt@ticker": subscription.SubscribedState, "btcusdt@trade": subscription.SubscribedState}, subscriptionStates(ex.Websocket.GetSubscriptions()), "Unsubscribe should leave the subscriptions kept apart from the connection")
+	})
+}
+
+func TestManageSubs(t *testing.T) {
+	t.Parallel()
+	const (
+		accepted = `{"result":null,"id":<id>}`
+		refused  = `{"result":{"error":"carrots"},"id":<id>}`
+		streams  = "; Channels: btcusdt@aggTrade, btcusdt@kline_1m, btcusdt@ticker"
+	)
+	testSubscriptionRequests(t, []subscriptionRequestCase{
+		{name: "subscription accepted", method: wsSubscribeMethod, reply: accepted, state: subscription.SubscribedState, stored: true},
+		{
+			name: "subscription answered with a result", method: wsSubscribeMethod, reply: refused, state: subscription.UnsubscribedState,
+			errs:    []error{websocket.ErrSubscriptionFailure, common.ErrUnknownError},
+			errText: `subscription failure: unknown error: {"error":"carrots"}` + streams,
+		},
+		{
+			name: "subscription answered with the text null", method: wsSubscribeMethod, reply: `{"result":"null","id":<id>}`, state: subscription.UnsubscribedState,
+			errs: []error{websocket.ErrSubscriptionFailure, common.ErrUnknownError},
+		},
+		{
+			name: "subscription answered without a result", method: wsSubscribeMethod, reply: `{"error":{"code":2,"msg":"Invalid request"},"id":<id>}`, state: subscription.UnsubscribedState,
+			errs: []error{jsonparser.KeyPathNotFoundError},
+		},
+		{
+			name: "subscription unanswered", method: wsSubscribeMethod, replyErr: websocket.ErrSignatureTimeout, state: subscription.UnsubscribedState,
+			errs:    []error{websocket.ErrSignatureTimeout},
+			errText: websocket.ErrSignatureTimeout.Error() + streams,
+		},
+		{
+			name: "subscription recorded before it is accepted", method: wsSubscribeMethod, reply: accepted, recorded: true, state: subscription.SubscribedState, stored: true,
+			errs: []error{subscription.ErrInStateAlready},
+		},
+		{
+			name: "subscription removed before it is refused", method: wsSubscribeMethod, reply: refused, removed: true, state: subscription.UnsubscribedState,
+			errs: []error{websocket.ErrSubscriptionFailure, common.ErrUnknownError, subscription.ErrNotFound},
+		},
+		{name: "unsubscription accepted", method: wsUnsubscribeMethod, reply: accepted, state: subscription.UnsubscribedState},
+		{
+			name: "unsubscription refused", method: wsUnsubscribeMethod, reply: refused, state: subscription.UnsubscribingState, stored: true,
+			errs:    []error{websocket.ErrSubscriptionFailure, common.ErrUnknownError},
+			errText: `subscription failure: unknown error: {"error":"carrots"}` + streams,
+		},
+		{
+			name: "unsubscription unanswered", method: wsUnsubscribeMethod, replyErr: websocket.ErrSignatureTimeout, state: subscription.UnsubscribingState, stored: true,
+			errs: []error{websocket.ErrSignatureTimeout},
+		},
+		{
+			name: "subscription removed before its unsubscription is accepted", method: wsUnsubscribeMethod, reply: accepted, removed: true, state: subscription.UnsubscribedState,
+			errs: []error{subscription.ErrNotFound},
+		},
+	}, (*Exchange).manageSubs)
+
+	t.Run("each request has its own ID", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.Websocket = sharedtestvalues.NewTestWebsocket()
+		ctx, conn := newRepliedConnection(t, func(string) (string, error) { return accepted, nil })
+		subs := subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: "btcusdt@ticker"}}
+		require.NoError(t, ex.manageSubs(ctx, conn, wsSubscribeMethod, subs), "manageSubs must subscribe")
+		require.NoError(t, ex.manageSubs(ctx, conn, wsUnsubscribeMethod, subs), "manageSubs must unsubscribe")
+		require.Len(t, conn.signatures, 2, "manageSubs must send one request a call")
+		for _, signature := range conn.signatures {
+			assert.IsType(t, "", signature, "replies should be matched by the text wsHandleData reads from them")
+			assert.NotEmpty(t, signature, "a request should have an ID")
+		}
+		assert.NotEqual(t, conn.signatures[0], conn.signatures[1], "a request should not take the ID of the one before it")
+	})
+
+	newSubs := func() subscription.List {
+		return subscription.List{{Channel: subscription.TickerChannel, Asset: asset.Spot, QualifiedChannel: "btcusdt@ticker"}}
+	}
+	t.Run("connection's own refused subscription", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := connectSpotStream(t, ex, `{"error":"carrots"}`)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, newSubs()...), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, ex.manageSubs(t.Context(), conn, wsSubscribeMethod, newSubs()), common.ErrUnknownError, "manageSubs should report the refusal")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 1, "the refused subscription should be removed")
+		assert.Equal(t, map[string]subscription.State{"btcusdt@ticker": subscription.SubscribedState}, subscriptionStates(ex.Websocket.GetSubscriptions()), "the refused subscription alone should be removed, not the one kept apart from the connection")
+	})
+	t.Run("connection's own subscriptions", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := connectSpotStream(t, ex, json.Null)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, newSubs()...), "AddSuccessfulSubscriptions must not error")
+		subs := newSubs()
+		require.NoError(t, ex.manageSubs(t.Context(), conn, wsSubscribeMethod, subs), "manageSubs must subscribe a stream kept apart from the connection already")
+		assert.Equal(t, subscription.SubscribedState, subs[0].State(), "manageSubs should mark the subscription subscribed")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "the connection's subscription should be stored beside the one kept apart from it")
+		require.NoError(t, ex.manageSubs(t.Context(), conn, wsUnsubscribeMethod, subs), "manageSubs must unsubscribe the connection's own subscription")
+		assert.Equal(t, subscription.UnsubscribedState, subs[0].State(), "manageSubs should mark the subscription unsubscribed")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 1, "the connection's own subscription should be removed")
+		assert.Equal(t, map[string]subscription.State{"btcusdt@ticker": subscription.SubscribedState}, subscriptionStates(ex.Websocket.GetSubscriptions()), "the subscription kept apart from the connection should be left alone")
+	})
 }
 
 func TestSetup(t *testing.T) {

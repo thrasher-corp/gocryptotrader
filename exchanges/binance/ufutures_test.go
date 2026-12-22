@@ -1868,36 +1868,97 @@ func TestUSDTMarginedFuturesSymbolKlineData(t *testing.T) {
 	})
 }
 
-func TestUSDTMarginedFuturesKlineDataRequest(t *testing.T) {
+func TestSendUSDTMarginedFuturesKlineRequest(t *testing.T) {
 	t.Parallel()
-	var resp []any
-	err := e.usdtMarginedFuturesKlineData(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, 0, time.Time{}, time.Time{}, 0, &resp)
-	require.ErrorIs(t, err, kline.ErrInvalidInterval, "usdtMarginedFuturesKlineData must reject an empty interval")
-	startTime, endTime := getTime()
-	err = e.usdtMarginedFuturesKlineData(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, kline.OneMin, endTime, startTime, 0, &resp)
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "usdtMarginedFuturesKlineData must reject a start time after the end time")
-
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254945)
 	for _, tc := range []struct {
-		name     string
-		interval kline.Interval
-		limit    uint64
-		exp      url.Values
+		name       string
+		interval   kline.Interval
+		start, end time.Time
+		err        error
 	}{
-		{"one month with a limit", kline.OneMonth, 3, url.Values{"symbol": {"BTCUSDT"}, "interval": {"1M"}, "limit": {"3"}}},
-		{"one minute without a limit", kline.OneMin, 0, url.Values{"symbol": {"BTCUSDT"}, "interval": {"1m"}}},
+		{"empty interval", 0, startTime, endTime, kline.ErrInvalidInterval},
+		{"start time after the end time", kline.OneMin, endTime, startTime, common.ErrStartAfterEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/fapi/v1/klines", r.URL.Path, "usdtMarginedFuturesKlineData should request the given path")
-				assert.Equal(t, tc.exp, r.URL.Query(), "usdtMarginedFuturesKlineData should send the interval as Binance writes it, and any limit")
-				_, err := w.Write([]byte(`[]`))
-				assert.NoError(t, err, "Write should not error")
-			})
-			var result []any
-			require.NoError(t, ex.usdtMarginedFuturesKlineData(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, tc.interval, time.Time{}, time.Time{}, tc.limit, &result), "usdtMarginedFuturesKlineData must not error")
+			ex, sent := newExactRequestsExchange(t)
+			var result []USDTMarginedFuturesKlineResponse
+			err := ex.sendUSDTMarginedFuturesKlineRequest(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, tc.interval, tc.start, tc.end, 0, &result)
+			require.ErrorIs(t, err, tc.err, "sendUSDTMarginedFuturesKlineRequest must return the expected error")
+			assert.Nil(t, result, "sendUSDTMarginedFuturesKlineRequest should decode no klines")
+			assert.Zero(t, sent(), "sendUSDTMarginedFuturesKlineRequest should send nothing")
 		})
 	}
+
+	// Listed with the later kline first, so that sorting the reply changes it
+	const reply = `[[1744104300000,"79014.30","79014.30","78841.60","78848.60","731.011",1744104599999,"57669955.92550",13569,"299.749","23646539.94610","0"],` +
+		`[1744104000000,"78966.30","79061.60","78964.10","79014.40","324.734",1744104299999,"25659455.72410",9663,"167.358","13223691.09530","0"]]`
+	exp := []USDTMarginedFuturesKlineResponse{
+		{
+			OpenTime: types.Time(time.UnixMilli(1744104300000)), Open: 79014.3, High: 79014.3, Low: 78841.6, Close: 78848.6, Volume: 731.011,
+			CloseTime: types.Time(time.UnixMilli(1744104599999)), QuoteAssetVolume: 57669955.9255, NumberOfTrades: 13569,
+			TakerBuyBaseAssetVolume: 299.749, TakerBuyQuoteAssetVolume: 23646539.9461,
+		},
+		{
+			OpenTime: types.Time(time.UnixMilli(1744104000000)), Open: 78966.3, High: 79061.6, Low: 78964.1, Close: 79014.4, Volume: 324.734,
+			CloseTime: types.Time(time.UnixMilli(1744104299999)), QuoteAssetVolume: 25659455.7241, NumberOfTrades: 9663,
+			TakerBuyBaseAssetVolume: 167.358, TakerBuyQuoteAssetVolume: 13223691.0953,
+		},
+	}
+	for _, tc := range []struct {
+		name, path string
+		instrument url.Values
+		interval   kline.Interval
+		start, end time.Time
+		limit      uint64
+		drawsOn    request.EndpointLimit
+		query      string
+	}{
+		{"a symbol's by interval alone", "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, kline.OneMin, time.Time{}, time.Time{}, 0, usdtMarginedFuturesKline1000Rate, "interval=1m&symbol=BTCUSDT"},
+		{"a symbol's by month", "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, kline.OneMonth, time.Time{}, time.Time{}, 1, usdtMarginedFuturesKline100Rate, "interval=1M&limit=1&symbol=BTCUSDT"},
+		{"a pair's between two times", "/fapi/v1/indexPriceKlines", url.Values{"pair": {"BTCUSDT"}}, kline.FiveMin, startTime, endTime, 499, usdtMarginedFuturesKline500Rate, "endTime=1744190254945&interval=5m&limit=499&pair=BTCUSDT&startTime=1744103854944"},
+		{"a contract's since a time", "/fapi/v1/continuousKlines", url.Values{"pair": {"BTCUSDT"}, "contractType": {"PERPETUAL"}}, kline.OneDay, startTime, time.Time{}, 1000, usdtMarginedFuturesKline1000Rate, "contractType=PERPETUAL&interval=1d&limit=1000&pair=BTCUSDT&startTime=1744103854944"},
+		{"a contract's until a time", "/fapi/v1/continuousKlines", url.Values{"pair": {"BTCUSDT"}, "contractType": {"CURRENT_QUARTER"}}, kline.OneHour, time.Time{}, endTime, 1500, usdtMarginedFuturesKlineMaxRate, "contractType=CURRENT_QUARTER&endTime=1744190254945&interval=1h&limit=1500&pair=BTCUSDT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"GET fapi.test" + tc.path + "?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			var result []USDTMarginedFuturesKlineResponse
+			require.NoError(t, ex.sendUSDTMarginedFuturesKlineRequest(t.Context(), tc.path, tc.instrument, tc.interval, tc.start, tc.end, tc.limit, &result), "sendUSDTMarginedFuturesKlineRequest must not error")
+			assert.Equal(t, exp, result, "sendUSDTMarginedFuturesKlineRequest should decode each kline in the order sent")
+			assert.Equal(t, 1, sent(), "sendUSDTMarginedFuturesKlineRequest should send one request")
+		})
+	}
+	t.Run("a request refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t, exactRequest{"GET fapi.test/fapi/v1/klines?interval=1m&symbol=BTCUSDT", `{"code":-1121,"msg":"Invalid symbol."}`})
+		var result []USDTMarginedFuturesKlineResponse
+		err := ex.sendUSDTMarginedFuturesKlineRequest(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, kline.OneMin, time.Time{}, time.Time{}, 0, &result)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "sendUSDTMarginedFuturesKlineRequest must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "sendUSDTMarginedFuturesKlineRequest should return the refusal as sent")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "sendUSDTMarginedFuturesKlineRequest should return the refusal's HTTP status")
+		assert.Nil(t, result, "sendUSDTMarginedFuturesKlineRequest should decode no klines")
+	})
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		start, end := getTime()
+		var result []USDTMarginedFuturesKlineResponse
+		err := e.sendUSDTMarginedFuturesKlineRequest(t.Context(), "/fapi/v1/klines", url.Values{"symbol": {"BTCUSDT"}}, kline.OneDay, start, end, 5, &result)
+		require.NoError(t, err, "sendUSDTMarginedFuturesKlineRequest must not error")
+		if mockTests && !e.HTTPRecording {
+			assert.Equal(t, []USDTMarginedFuturesKlineResponse{{
+				OpenTime: types.Time(time.UnixMilli(1744156800000)), Open: 76298, High: 83554.9, Low: 74578.5, Close: 82588, Volume: 560649.862,
+				CloseTime: types.Time(time.UnixMilli(1744243199999)), QuoteAssetVolume: 44072322884.0975, NumberOfTrades: 8799174,
+				TakerBuyBaseAssetVolume: 279060.371, TakerBuyQuoteAssetVolume: 21941548090.1517,
+			}}, result, "sendUSDTMarginedFuturesKlineRequest should decode every field")
+			return
+		}
+		assert.NotEmpty(t, result, "sendUSDTMarginedFuturesKlineRequest should return klines")
+	})
 }
 
 func TestUSDTMarginedFuturesGlobalLongShortRatio(t *testing.T) {
@@ -2824,6 +2885,115 @@ func TestUSDTMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	}
 }
 
+func TestUSDTMarginedFuturesQueryAlgoOrderAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("neither ID", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t)
+		result, err := ex.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), 0, "", usdtMarginedFuturesDefaultRate)
+		require.ErrorIs(t, err, order.ErrOrderIDNotSet, "usdtMarginedFuturesQueryAlgoOrderAtRate must require an algo ID or a client algo ID")
+		assert.Nil(t, result, "usdtMarginedFuturesQueryAlgoOrderAtRate should return no algo order")
+		assert.Zero(t, sent(), "usdtMarginedFuturesQueryAlgoOrderAtRate should send nothing")
+	})
+
+	// USDTMarginedFuturesQueryAlgoOrder looks an algo order up on the IP pool, and a cancellation on the cancel pool
+	for _, tc := range []struct {
+		name         string
+		algoID       uint64
+		clientAlgoID string
+		limit        request.EndpointLimit
+		query        string
+	}{
+		{"algo ID", 2146760, "", usdtMarginedFuturesDefaultRate, "algoId=2146760"},
+		{"algo ID for a cancellation", 2146760, "", usdtMarginedFuturesCancelRate, "algoId=2146760"},
+		{"largest algo ID", 18446744073709551615, "", usdtMarginedFuturesDefaultRate, "algoId=18446744073709551615"},
+		{"client algo ID", 0, "gct-1", usdtMarginedFuturesDefaultRate, "clientAlgoId=gct-1"},
+		{"client algo ID with capitals and a slash for a cancellation", 0, "Desk/A:B", usdtMarginedFuturesCancelRate, "clientAlgoId=Desk%2FA%3AB"},
+		{"both IDs", 2146760, "gct-1", usdtMarginedFuturesDefaultRate, "algoId=2146760"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &USDTMarginedFuturesAlgoOrderResponse{
+				AlgoID: 2146760, ClientAlgoID: cmp.Or(tc.clientAlgoID, "gct-2"), AlgoType: AlgoTypeConditional, OrderType: "STOP", Symbol: "ETHUSDT",
+				Side: SideSell, Quantity: 0.01, AlgoStatus: "NEW", TriggerPrice: 2700.5, Price: 2700.00000001,
+				CreateTime: types.Time(time.UnixMilli(1750485492076)), ActualOrderID: "20072994037", TakeProfitTriggerPrice: 2900,
+			}
+			if tc.algoID != 0 {
+				exp.AlgoID = tc.algoID
+			}
+			reply := `{"algoId":` + strconv.FormatUint(exp.AlgoID, 10) + `,"clientAlgoId":"` + exp.ClientAlgoID + `","algoType":"CONDITIONAL","orderType":"STOP","symbol":"ETHUSDT","side":"SELL","quantity":"0.01","algoStatus":"NEW","triggerPrice":"2700.5","price":"2700.00000001","createTime":1750485492076,"actualOrderId":"20072994037","tpTriggerPrice":"2900"}`
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/algoOrder?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), tc.algoID, tc.clientAlgoID, tc.limit)
+			require.NoError(t, err, "usdtMarginedFuturesQueryAlgoOrderAtRate must not error")
+			assert.Equal(t, exp, result, "usdtMarginedFuturesQueryAlgoOrderAtRate should return the algo order asked for")
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesQueryAlgoOrderAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an algo order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/algoOrder?algoId=1", tc.reply})
+			result, err := ex.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), 1, "", usdtMarginedFuturesDefaultRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "usdtMarginedFuturesQueryAlgoOrderAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "usdtMarginedFuturesQueryAlgoOrderAtRate should return the refusal as sent")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "usdtMarginedFuturesQueryAlgoOrderAtRate should return the refusal's HTTP status")
+			if tc.notFound {
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesQueryAlgoOrderAtRate should report the algo order as not found")
+			} else {
+				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesQueryAlgoOrderAtRate should not report the algo order as not found")
+			}
+			assert.Nil(t, result, "usdtMarginedFuturesQueryAlgoOrderAtRate should return no algo order")
+		})
+	}
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if mockTests && !e.HTTPRecording {
+			result, err := e.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), 2146760, "", usdtMarginedFuturesCancelRate)
+			require.NoError(t, err, "usdtMarginedFuturesQueryAlgoOrderAtRate must not error")
+			exp := &USDTMarginedFuturesAlgoOrderResponse{
+				AlgoID: 2146760, ClientAlgoID: "6B2I9XVcJpCjqPAJ4YoFX7", AlgoType: AlgoTypeConditional, OrderType: "TAKE_PROFIT",
+				Symbol: "BTCUSDT", Side: SideSell, PositionSide: "LONG", TimeInForce: "GTC", Quantity: 0.01, AlgoStatus: "FINISHED",
+				TriggerPrice: 90000, Price: 90000, IcebergQuantity: "null", SelfTradePreventionMode: "EXPIRE_MAKER",
+				WorkingType: "MARK_PRICE", PriceMatch: "QUEUE", ClosePosition: true, PriceProtect: true, ReduceOnly: true,
+				CreateTime: types.Time(time.UnixMilli(1750485492076)), UpdateTime: types.Time(time.UnixMilli(1750485492076)),
+				TriggerTime: types.Time(time.UnixMilli(1750514545091)), GoodTillDate: types.Time(time.UnixMilli(1750550400000)),
+				ActualOrderID: "20072994037", ActualPrice: 90000, ActualType: OrderTypeLimit, ActualQuantity: 0.01, TakeProfitOrderType: OrderTypeLimit,
+			}
+			assert.Equal(t, exp, result, "usdtMarginedFuturesQueryAlgoOrderAtRate should decode every field")
+			return
+		}
+		// liveTestAlgoID is the algo ID of a USDⓈ-M algo order of the account's. Please supply your own for live testing
+		liveTestAlgoID := uint64(0)
+		if liveTestAlgoID == 0 {
+			t.Skip("liveTestAlgoID names no algo order of the account's to look up")
+		}
+		result, err := e.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), liveTestAlgoID, "", usdtMarginedFuturesCancelRate)
+		require.NoError(t, err, "usdtMarginedFuturesQueryAlgoOrderAtRate must not error")
+		require.NotNil(t, result, "usdtMarginedFuturesQueryAlgoOrderAtRate must return the algo order")
+		assert.Equal(t, liveTestAlgoID, result.AlgoID, "usdtMarginedFuturesQueryAlgoOrderAtRate should return the algo order asked for")
+		assert.NotEmpty(t, result.AlgoStatus, "usdtMarginedFuturesQueryAlgoOrderAtRate should return the algo order's status")
+	})
+	t.Run("an algo order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.usdtMarginedFuturesQueryAlgoOrderAtRate(t.Context(), 1, "", usdtMarginedFuturesDefaultRate)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesQueryAlgoOrderAtRate must report the algo order as not found")
+		assert.Nil(t, result, "usdtMarginedFuturesQueryAlgoOrderAtRate should return no algo order")
+	})
+}
+
 func TestUSDTMarginedFuturesNewAlgoOrder(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesNewAlgoOrder(t.Context(), nil)
@@ -3499,6 +3669,126 @@ func TestUSDTMarginedFuturesGetOrderData(t *testing.T) {
 	}
 }
 
+func TestUSDTMarginedFuturesGetOrderDataAtRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		err           error
+	}{
+		{"empty symbol", currency.EMPTYPAIR, 123, "gct-1", currency.ErrCurrencyPairEmpty},
+		{"neither ID", currency.NewBTCUSDT(), 0, "", order.ErrOrderIDNotSet},
+		{"symbol without a pair format", currency.NewBTCUSDT(), 123, "gct-1", currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).usdtMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, usdtMarginedFuturesDefaultRate)
+			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesGetOrderDataAtRate must return the expected error")
+			assert.Nil(t, result, "usdtMarginedFuturesGetOrderDataAtRate should return no order")
+		})
+	}
+
+	// USDTMarginedFuturesGetOrderData looks an order up on the IP pool, and an untyped cancellation or modification on the
+	// cancel pool
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		orderID       uint64
+		clientOrderID string
+		limit         request.EndpointLimit
+		query         string
+		exp           USDTMarginedFuturesOrderResponse
+	}{
+		{"order ID", currency.NewBTCUSDT(), 123, "", usdtMarginedFuturesDefaultRate, "orderId=123&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT"}},
+		{"order ID for a cancellation", currency.NewBTCUSDT(), 123, "", usdtMarginedFuturesCancelRate, "orderId=123&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT"}},
+		{"largest order ID", currency.NewBTCUSDT(), 18446744073709551615, "", usdtMarginedFuturesDefaultRate, "orderId=18446744073709551615&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 18446744073709551615, Symbol: "BTCUSDT"}},
+		{"client order ID", currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), 0, "gct-1", usdtMarginedFuturesDefaultRate, "origClientOrderId=gct-1&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT"}},
+		{"client order ID for a cancellation", currency.NewBTCUSDT(), 0, "gct-1", usdtMarginedFuturesCancelRate, "origClientOrderId=gct-1&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT"}},
+		{"client order ID with a slash and a colon", currency.NewBTCUSDT(), 0, "Desk/A:B", usdtMarginedFuturesDefaultRate, "origClientOrderId=Desk%2FA%3AB&symbol=BTCUSDT", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT"}},
+		{"both IDs of a delivery contract's order", currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), 123, "gct-1", usdtMarginedFuturesDefaultRate, "orderId=123&origClientOrderId=gct-1&symbol=BTCUSDT_261225", USDTMarginedFuturesOrderResponse{OrderID: 123, Symbol: "BTCUSDT_261225"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clientOrderID := cmp.Or(tc.clientOrderID, "gct-1")
+			reply := `{"symbol":"` + tc.exp.Symbol + `","orderId":` + strconv.FormatUint(tc.exp.OrderID, 10) + `,"clientOrderId":"` + clientOrderID + `","price":"80000.1","avgPrice":"80000.05","origQty":"0.002","executedQty":"0.001","cumQuote":"80.00005","side":"SELL","positionSide":"SHORT","status":"PARTIALLY_FILLED","time":1744118000000,"updateTime":1744118400000}`
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/order?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, tc.limit)
+			require.NoError(t, err, "usdtMarginedFuturesGetOrderDataAtRate must not error")
+			exp := tc.exp
+			exp.ClientOrderID, exp.Price, exp.AveragePrice, exp.OriginalQuantity, exp.ExecutedQuantity, exp.CumulativeQuote = clientOrderID, 80000.1, 80000.05, 0.002, 0.001, 80.00005
+			exp.Side, exp.PositionSide, exp.Status = SideSell, "SHORT", "PARTIALLY_FILLED"
+			exp.Time, exp.UpdateTime = types.Time(time.UnixMilli(1744118000000)), types.Time(time.UnixMilli(1744118400000))
+			assert.Equal(t, &exp, result, "usdtMarginedFuturesGetOrderDataAtRate should return the order asked for")
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesGetOrderDataAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/order?orderId=1&symbol=BTCUSDT", tc.reply})
+			result, err := ex.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), currency.NewBTCUSDT(), 1, "", usdtMarginedFuturesDefaultRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "usdtMarginedFuturesGetOrderDataAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "usdtMarginedFuturesGetOrderDataAtRate should return the refusal as sent")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "usdtMarginedFuturesGetOrderDataAtRate should return the refusal's HTTP status")
+			if tc.notFound {
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesGetOrderDataAtRate should report the order as not found")
+			} else {
+				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesGetOrderDataAtRate should not report the order as not found")
+			}
+			assert.Nil(t, result, "usdtMarginedFuturesGetOrderDataAtRate should return no order")
+		})
+	}
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if mockTests && !e.HTTPRecording {
+			result, err := e.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), currency.NewBTCUSDT(), 123, "", usdtMarginedFuturesCancelRate)
+			require.NoError(t, err, "usdtMarginedFuturesGetOrderDataAtRate must not error")
+			exp := &USDTMarginedFuturesOrderResponse{
+				ClientOrderID: "testOrder", ExecutedQuantity: 0.001, OrderID: 123, OriginalQuantity: 0.002, Price: 80000, ReduceOnly: true,
+				Side: SideBuy, PositionSide: "LONG", Status: "PARTIALLY_FILLED", StopPrice: 79000, ClosePosition: true, Symbol: "BTCUSDT",
+				TimeInForce: "GTD", Type: OrderTypeLimit, OriginalType: "TAKE_PROFIT", UpdateTime: types.Time(time.UnixMilli(1744118400000)),
+				WorkingType: "MARK_PRICE", PriceProtect: true, PriceMatch: "QUEUE", SelfTradePreventionMode: "EXPIRE_MAKER",
+				GoodTillDate: types.Time(time.UnixMilli(1744300800000)), AveragePrice: 80000, CumulativeQuote: 80,
+				Time: types.Time(time.UnixMilli(1744118000000)), ActivatePrice: 79500, PriceRate: 0.3,
+			}
+			assert.Equal(t, exp, result, "usdtMarginedFuturesGetOrderDataAtRate should decode every field")
+			return
+		}
+		// liveTestOrderID is the order ID of a USDⓈ-M order of the account's on BTCUSDT. Please supply your own for live
+		// testing
+		liveTestOrderID := uint64(0)
+		if liveTestOrderID == 0 {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := e.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), currency.NewBTCUSDT(), liveTestOrderID, "", usdtMarginedFuturesCancelRate)
+		require.NoError(t, err, "usdtMarginedFuturesGetOrderDataAtRate must not error")
+		require.NotNil(t, result, "usdtMarginedFuturesGetOrderDataAtRate must return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "usdtMarginedFuturesGetOrderDataAtRate should return the order asked for")
+		assert.NotEmpty(t, result.Status, "usdtMarginedFuturesGetOrderDataAtRate should return the order's status")
+	})
+	t.Run("an order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), currency.NewBTCUSDT(), 1, "", usdtMarginedFuturesDefaultRate)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesGetOrderDataAtRate must report the order as not found")
+		assert.Nil(t, result, "usdtMarginedFuturesGetOrderDataAtRate should return no order")
+	})
+}
+
 func TestUSDTMarginedFuturesOrderIDParams(t *testing.T) {
 	t.Parallel()
 	symbol := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
@@ -4152,6 +4442,111 @@ func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 	}
 }
 
+func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		result, err := new(Exchange).usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(t.Context(), "", currency.NewBTCUSDT(), 0, usdtMarginedFuturesOpenAlgoOrdersAllRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate must return the error formatting the symbol")
+		assert.Nil(t, result, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return no algo orders")
+	})
+
+	// Listed with the greater symbol, algo ID and client algo ID first, so that sorting a listing changes it
+	const (
+		ethOrder    = `{"algoId":18446744073709551615,"clientAlgoId":"gct-3","algoType":"CONDITIONAL","orderType":"STOP","symbol":"ETHUSDT","side":"SELL","price":"2700.00000001","createTime":1750485493000}`
+		btcOrder    = `{"algoId":2146761,"clientAlgoId":"gct-2","algoType":"CONDITIONAL","orderType":"TAKE_PROFIT","symbol":"BTCUSDT","side":"BUY","price":"80000.5","createTime":1750485492000}`
+		oldBTCOrder = `{"algoId":2146760,"clientAlgoId":"gct-1","algoType":"CONDITIONAL","orderType":"STOP","symbol":"BTCUSDT","side":"SELL","price":"79000","createTime":1750485491000}`
+	)
+	eth := USDTMarginedFuturesAlgoOrderResponse{AlgoID: 18446744073709551615, ClientAlgoID: "gct-3", AlgoType: AlgoTypeConditional, OrderType: "STOP", Symbol: "ETHUSDT", Side: SideSell, Price: 2700.00000001, CreateTime: types.Time(time.UnixMilli(1750485493000))}
+	btc := USDTMarginedFuturesAlgoOrderResponse{AlgoID: 2146761, ClientAlgoID: "gct-2", AlgoType: AlgoTypeConditional, OrderType: "TAKE_PROFIT", Symbol: "BTCUSDT", Side: SideBuy, Price: 80000.5, CreateTime: types.Time(time.UnixMilli(1750485492000))}
+	oldBTC := USDTMarginedFuturesAlgoOrderResponse{AlgoID: 2146760, ClientAlgoID: "gct-1", AlgoType: AlgoTypeConditional, OrderType: "STOP", Symbol: "BTCUSDT", Side: SideSell, Price: 79000, CreateTime: types.Time(time.UnixMilli(1750485491000))}
+	// USDTMarginedFuturesCurrentAllAlgoOpenOrders lists every symbol's algo orders on the IP pool, and a cancellation of
+	// every symbol's orders on the cancel pool, while one symbol's listing always draws the IP pool's single weight
+	for _, tc := range []struct {
+		name                string
+		algoType            AlgoType
+		symbol              currency.Pair
+		algoID              uint64
+		allSymbols, drawsOn request.EndpointLimit
+		query, reply        string
+		exp                 []USDTMarginedFuturesAlgoOrderResponse
+	}{
+		{"every symbol's", "", currency.EMPTYPAIR, 0, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, "", "[" + ethOrder + "," + btcOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{eth, btc}},
+		{"every symbol's for a cancellation", "", currency.EMPTYPAIR, 0, usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesCancelAllListingRate, "", "[" + ethOrder + "," + btcOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{eth, btc}},
+		{"every symbol's with none open", "", currency.EMPTYPAIR, 0, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, "", "[]", []USDTMarginedFuturesAlgoOrderResponse{}},
+		{"every symbol's of an algo type", AlgoTypeConditional, currency.EMPTYPAIR, 0, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, "?algoType=CONDITIONAL", "[" + ethOrder + "," + btcOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{eth, btc}},
+		{"every symbol's of the largest algo ID", "", currency.EMPTYPAIR, 18446744073709551615, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, "?algoId=18446744073709551615", "[" + ethOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{eth}},
+		{"every symbol's of the smallest algo ID, which is not open", "", currency.EMPTYPAIR, 1, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesOpenAlgoOrdersAllRate, "?algoId=1", "[]", []USDTMarginedFuturesAlgoOrderResponse{}},
+		{"a symbol's", "", currency.NewBTCUSDT(), 0, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesDefaultRate, "?symbol=BTCUSDT", "[" + btcOrder + "," + oldBTCOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{btc, oldBTC}},
+		{"a symbol's for a cancellation", "", currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), 0, usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesDefaultRate, "?symbol=ETHUSDT", "[" + ethOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{eth}},
+		{"a symbol's of an algo type and algo ID", AlgoTypeConditional, currency.NewBTCUSDT(), 2146761, usdtMarginedFuturesOpenAlgoOrdersAllRate, usdtMarginedFuturesDefaultRate, "?algoId=2146761&algoType=CONDITIONAL&symbol=BTCUSDT", "[" + btcOrder + "]", []USDTMarginedFuturesAlgoOrderResponse{btc}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/openAlgoOrders" + tc.query, tc.reply})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(t.Context(), tc.algoType, tc.symbol, tc.algoID, tc.allSymbols)
+			require.NoError(t, err, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate must not error")
+			assert.Equal(t, tc.exp, result, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return each algo order in the order listed")
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should send one request")
+		})
+	}
+	t.Run("a listing refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/openAlgoOrders?symbol=BTCUSDT", `{"code":-1121,"msg":"Invalid symbol."}`})
+		result, err := ex.usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(t.Context(), "", currency.NewBTCUSDT(), 0, usdtMarginedFuturesOpenAlgoOrdersAllRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return the refusal as sent")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return the refusal's HTTP status")
+		assert.Nil(t, result, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return no algo orders")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		allSymbols request.EndpointLimit
+		exp        USDTMarginedFuturesAlgoOrderResponse
+	}{
+		{
+			"every symbol's, mocked or live", currency.EMPTYPAIR, usdtMarginedFuturesCancelAllListingRate,
+			USDTMarginedFuturesAlgoOrderResponse{
+				AlgoID: 2146760, ClientAlgoID: "6B2I9XVcJpCjqPAJ4YoFX7", AlgoType: AlgoTypeConditional, OrderType: "TAKE_PROFIT",
+				Symbol: "BTCUSDT", Side: SideSell, PositionSide: "LONG", TimeInForce: "GTC", Quantity: 0.01, AlgoStatus: "NEW",
+				TriggerPrice: 90000, Price: 90000, IcebergQuantity: "null", SelfTradePreventionMode: "EXPIRE_MAKER",
+				WorkingType: "MARK_PRICE", PriceMatch: "QUEUE", ClosePosition: true, PriceProtect: true, ReduceOnly: true,
+				CreateTime: types.Time(time.UnixMilli(1750485492076)), UpdateTime: types.Time(time.UnixMilli(1750485492076)),
+				TriggerTime: types.Time(time.UnixMilli(1750514545091)), GoodTillDate: types.Time(time.UnixMilli(1750550400000)),
+				ActualOrderID: "20072994037", ActualPrice: 90000, TakeProfitTriggerPrice: 91000, TakeProfitPrice: 91000,
+				StopLossTriggerPrice: 85000, StopLossPrice: 85000, TakeProfitOrderType: OrderTypeLimit,
+			},
+		},
+		{
+			"a symbol's, mocked or live", currency.NewBTCUSDT(), usdtMarginedFuturesOpenAlgoOrdersAllRate,
+			USDTMarginedFuturesAlgoOrderResponse{
+				AlgoID: 2146764, ClientAlgoID: "gct-um-take-profit", AlgoType: AlgoTypeConditional, OrderType: "TAKE_PROFIT", Symbol: "BTCUSDT",
+				Side: SideSell, PositionSide: "BOTH", TimeInForce: "GTC", Quantity: 0.002, AlgoStatus: "TRIGGERED", TriggerPrice: 94000,
+				Price: 95000, IcebergQuantity: "null", SelfTradePreventionMode: "EXPIRE_MAKER", WorkingType: "CONTRACT_PRICE",
+				PriceMatch: "NONE", ReduceOnly: true, CreateTime: types.Time(time.UnixMilli(1750485496000)),
+				UpdateTime: types.Time(time.UnixMilli(1750485497000)), TriggerTime: types.Time(time.UnixMilli(1750485497000)),
+				ActualOrderID: "20072994038",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			result, err := e.usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(t.Context(), "", tc.symbol, 0, tc.allSymbols)
+			require.NoError(t, err, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate must not error")
+			if mockTests && !e.HTTPRecording {
+				assert.Equal(t, []USDTMarginedFuturesAlgoOrderResponse{tc.exp}, result, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate should return the open algo orders")
+		})
+	}
+}
+
 func TestUSDTMarginedFuturesAllAccountOpenOrders(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -4193,6 +4588,92 @@ func TestUSDTMarginedFuturesAllAccountOpenOrders(t *testing.T) { //nolint:tparal
 				}
 				assert.Equal(t, exp, result, "USDTMarginedFuturesAllAccountOpenOrders should decode every field")
 			}
+		})
+	}
+}
+
+func TestUSDTMarginedFuturesAllAccountOpenOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		result, err := new(Exchange).usdtMarginedFuturesAllAccountOpenOrdersAtRate(t.Context(), currency.NewBTCUSDT(), usdtMarginedFuturesGetAllOpenOrdersRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "usdtMarginedFuturesAllAccountOpenOrdersAtRate must return the error formatting the symbol")
+		assert.Nil(t, result, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return no orders")
+	})
+
+	// Listed with the greater symbol, order ID and client order ID first, so that sorting a listing changes it
+	const (
+		ethOrder    = `{"orderId":18446744073709551615,"clientOrderId":"gct-3","symbol":"ETHUSDT","side":"SELL","price":"2700.00000001","avgPrice":"0","time":1744118002000}`
+		btcOrder    = `{"orderId":22542180,"clientOrderId":"gct-2","symbol":"BTCUSDT","side":"BUY","price":"80000.5","avgPrice":"80000.25","time":1744118001000}`
+		oldBTCOrder = `{"orderId":22542179,"clientOrderId":"gct-1","symbol":"BTCUSDT","side":"SELL","price":"81000","avgPrice":"0","time":1744118000000}`
+	)
+	eth := USDTMarginedFuturesOrderResponse{OrderID: 18446744073709551615, ClientOrderID: "gct-3", Symbol: "ETHUSDT", Side: SideSell, Price: 2700.00000001, Time: types.Time(time.UnixMilli(1744118002000))}
+	btc := USDTMarginedFuturesOrderResponse{OrderID: 22542180, ClientOrderID: "gct-2", Symbol: "BTCUSDT", Side: SideBuy, Price: 80000.5, AveragePrice: 80000.25, Time: types.Time(time.UnixMilli(1744118001000))}
+	oldBTC := USDTMarginedFuturesOrderResponse{OrderID: 22542179, ClientOrderID: "gct-1", Symbol: "BTCUSDT", Side: SideSell, Price: 81000, Time: types.Time(time.UnixMilli(1744118000000))}
+	// USDTMarginedFuturesAllAccountOpenOrders lists every symbol's orders on the IP pool, and a cancellation of every
+	// symbol's on the cancel pool, while one symbol's listing always draws the IP pool's single weight
+	for _, tc := range []struct {
+		name                string
+		symbol              currency.Pair
+		allSymbols, drawsOn request.EndpointLimit
+		query, reply        string
+		exp                 []USDTMarginedFuturesOrderResponse
+	}{
+		{"every symbol's", currency.EMPTYPAIR, usdtMarginedFuturesGetAllOpenOrdersRate, usdtMarginedFuturesGetAllOpenOrdersRate, "", "[" + ethOrder + "," + btcOrder + "]", []USDTMarginedFuturesOrderResponse{eth, btc}},
+		{"every symbol's for a cancellation", currency.EMPTYPAIR, usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesCancelAllListingRate, "", "[" + ethOrder + "," + btcOrder + "]", []USDTMarginedFuturesOrderResponse{eth, btc}},
+		{"every symbol's with none open", currency.EMPTYPAIR, usdtMarginedFuturesGetAllOpenOrdersRate, usdtMarginedFuturesGetAllOpenOrdersRate, "", "[]", []USDTMarginedFuturesOrderResponse{}},
+		{"a symbol's", currency.NewBTCUSDT(), usdtMarginedFuturesGetAllOpenOrdersRate, usdtMarginedFuturesDefaultRate, "?symbol=BTCUSDT", "[" + btcOrder + "," + oldBTCOrder + "]", []USDTMarginedFuturesOrderResponse{btc, oldBTC}},
+		{"a symbol's for a cancellation", currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), usdtMarginedFuturesCancelAllListingRate, usdtMarginedFuturesDefaultRate, "?symbol=ETHUSDT", "[" + ethOrder + "]", []USDTMarginedFuturesOrderResponse{eth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/openOrders" + tc.query, tc.reply})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.usdtMarginedFuturesAllAccountOpenOrdersAtRate(t.Context(), tc.symbol, tc.allSymbols)
+			require.NoError(t, err, "usdtMarginedFuturesAllAccountOpenOrdersAtRate must not error")
+			assert.Equal(t, tc.exp, result, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return each order in the order listed")
+			assert.Equal(t, 1, sent(), "usdtMarginedFuturesAllAccountOpenOrdersAtRate should send one request")
+		})
+	}
+	t.Run("a listing refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET fapi.test/fapi/v1/openOrders?symbol=BTCUSDT", `{"code":-1121,"msg":"Invalid symbol."}`})
+		result, err := ex.usdtMarginedFuturesAllAccountOpenOrdersAtRate(t.Context(), currency.NewBTCUSDT(), usdtMarginedFuturesGetAllOpenOrdersRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "usdtMarginedFuturesAllAccountOpenOrdersAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return the refusal as sent")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return the refusal's HTTP status")
+		assert.Nil(t, result, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return no orders")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		symbol     currency.Pair
+		allSymbols request.EndpointLimit
+	}{
+		{"every symbol's, mocked or live", currency.EMPTYPAIR, usdtMarginedFuturesCancelAllListingRate},
+		{"a symbol's, mocked or live", currency.NewBTCUSDT(), usdtMarginedFuturesGetAllOpenOrdersRate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			result, err := e.usdtMarginedFuturesAllAccountOpenOrdersAtRate(t.Context(), tc.symbol, tc.allSymbols)
+			require.NoError(t, err, "usdtMarginedFuturesAllAccountOpenOrdersAtRate must not error")
+			if mockTests && !e.HTTPRecording {
+				exp := []USDTMarginedFuturesOrderResponse{
+					{
+						ClientOrderID: "testOrder", ExecutedQuantity: 0.001, OrderID: 22542179, OriginalQuantity: 0.002, Price: 80000, ReduceOnly: true,
+						Side: SideBuy, PositionSide: "LONG", Status: "PARTIALLY_FILLED", StopPrice: 79000, ClosePosition: true, Symbol: "BTCUSDT",
+						TimeInForce: "GTD", Type: OrderTypeLimit, OriginalType: "TAKE_PROFIT", UpdateTime: types.Time(time.UnixMilli(1744118400000)),
+						WorkingType: "MARK_PRICE", PriceProtect: true, PriceMatch: "QUEUE", SelfTradePreventionMode: "EXPIRE_MAKER",
+						GoodTillDate: types.Time(time.UnixMilli(1744300800000)), AveragePrice: 80000, CumulativeQuote: 80,
+						Time: types.Time(time.UnixMilli(1744118000000)), ActivatePrice: 79500, PriceRate: 0.3,
+					},
+				}
+				assert.Equal(t, exp, result, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "usdtMarginedFuturesAllAccountOpenOrdersAtRate should return the open orders")
 		})
 	}
 }

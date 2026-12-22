@@ -597,12 +597,12 @@ func (e *Exchange) GetOptionPositionInformation(ctx context.Context, symbol curr
 
 // GetCurrentOpenOptionsOrders returns the Current Open Option Orders of a symbol, or of every symbol when it is empty
 func (e *Exchange) GetCurrentOpenOptionsOrders(ctx context.Context, req *OptionsOpenOrdersRequest) ([]OptionsOpenOrderResponse, error) {
-	return e.getCurrentOpenOptionsOrders(ctx, req, optionsAllQueryOpenOrdersRate)
+	return e.getCurrentOpenOptionsOrdersAtRate(ctx, req, optionsAllQueryOpenOrdersRate)
 }
 
-// getCurrentOpenOptionsOrders lists open options orders, drawing on allSymbols for a listing of every symbol's, so the
-// listing a cancellation of every symbol's orders makes can draw on the cancel pool
-func (e *Exchange) getCurrentOpenOptionsOrders(ctx context.Context, req *OptionsOpenOrdersRequest, allSymbols request.EndpointLimit) ([]OptionsOpenOrderResponse, error) {
+// getCurrentOpenOptionsOrdersAtRate lists open options orders, drawing on allSymbols for a listing of every symbol's,
+// so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
+func (e *Exchange) getCurrentOpenOptionsOrdersAtRate(ctx context.Context, req *OptionsOpenOrdersRequest, allSymbols request.EndpointLimit) ([]OptionsOpenOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}

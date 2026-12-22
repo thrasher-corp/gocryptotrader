@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3459,6 +3460,108 @@ func TestOpenOrders(t *testing.T) {
 	})
 }
 
+func TestOpenOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("symbol without a pair format", func(t *testing.T) {
+		t.Parallel()
+		result, err := new(Exchange).openOrdersAtRate(t.Context(), currency.NewBTCUSDT(), spotOpenOrdersAllRate)
+		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "openOrdersAtRate must return the error formatting the symbol")
+		assert.Nil(t, result, "openOrdersAtRate should return no orders")
+	})
+
+	// Listed with the greater symbol, ID and client order ID first, so that sorting a listing changes it
+	const (
+		ethOrder    = `{"symbol":"ETHUSDT","orderId":18446744073709551615,"orderListId":-1,"clientOrderId":"gct-3","price":"2700.00000001","side":"SELL","time":1744108000000}`
+		btcOrder    = `{"symbol":"BTCUSDT","orderId":2,"orderListId":7,"clientOrderId":"gct-2","price":"123456789.12345678","side":"BUY","time":1744106000000}`
+		oldBTCOrder = `{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"gct-1","price":"84000.00000000","side":"SELL","time":1744104000000}`
+	)
+	eth := TradeOrderResponse{Symbol: "ETHUSDT", OrderID: 18446744073709551615, OrderListID: -1, ClientOrderID: "gct-3", Price: 2700.00000001, Side: SideSell, Time: types.Time(time.UnixMilli(1744108000000))}
+	btc := TradeOrderResponse{Symbol: "BTCUSDT", OrderID: 2, OrderListID: 7, ClientOrderID: "gct-2", Price: 123456789.12345678, Side: SideBuy, Time: types.Time(time.UnixMilli(1744106000000))}
+	oldBTC := TradeOrderResponse{Symbol: "BTCUSDT", OrderID: 1, OrderListID: -1, ClientOrderID: "gct-1", Price: 84000, Side: SideSell, Time: types.Time(time.UnixMilli(1744104000000))}
+	// OpenOrders lists every symbol's orders on the IP pool, and a cancellation of every symbol's on the cancel pool, while
+	// one symbol's listing always draws its own lighter weight
+	for _, tc := range []struct {
+		name                string
+		pair                currency.Pair
+		allSymbols, drawsOn request.EndpointLimit
+		query, reply        string
+		exp                 []TradeOrderResponse
+	}{
+		{"every symbol's", currency.EMPTYPAIR, spotOpenOrdersAllRate, spotOpenOrdersAllRate, "", "[" + ethOrder + "," + btcOrder + "]", []TradeOrderResponse{eth, btc}},
+		{"every symbol's for a cancellation", currency.EMPTYPAIR, spotCancelAllListingRate, spotCancelAllListingRate, "", "[" + ethOrder + "," + btcOrder + "]", []TradeOrderResponse{eth, btc}},
+		{"every symbol's with none open", currency.EMPTYPAIR, spotOpenOrdersAllRate, spotOpenOrdersAllRate, "", "[]", []TradeOrderResponse{}},
+		{"a symbol's", currency.NewBTCUSDT(), spotOpenOrdersAllRate, spotOpenOrdersSpecificRate, "?symbol=BTCUSDT", "[" + btcOrder + "," + oldBTCOrder + "]", []TradeOrderResponse{btc, oldBTC}},
+		{"a symbol's for a cancellation", currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter), spotCancelAllListingRate, spotOpenOrdersSpecificRate, "?symbol=ETHUSDT", "[" + ethOrder + "]", []TradeOrderResponse{eth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/openOrders" + tc.query, tc.reply})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			// Spot and margin symbols are formatted alike, so ex holds the spot format alone
+			ex.CurrencyPairs.Load(&newSingleAssetExchange(t, asset.Spot).CurrencyPairs)
+			result, err := ex.openOrdersAtRate(t.Context(), tc.pair, tc.allSymbols)
+			require.NoError(t, err, "openOrdersAtRate must not error")
+			assert.Equal(t, tc.exp, result, "openOrdersAtRate should return each order in the order listed")
+			assert.Equal(t, 1, sent(), "openOrdersAtRate should send one request")
+		})
+	}
+	t.Run("a listing refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/openOrders?symbol=BTCUSDT", `{"code":-1121,"msg":"Invalid symbol."}`})
+		result, err := ex.openOrdersAtRate(t.Context(), currency.NewBTCUSDT(), spotOpenOrdersAllRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "openOrdersAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "openOrdersAtRate should return the refusal as sent")
+		assert.ErrorIs(t, err, currency.ErrPairNotFound, "openOrdersAtRate should report the symbol as not found")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "openOrdersAtRate should return the refusal's HTTP status")
+		assert.Nil(t, result, "openOrdersAtRate should return no orders")
+	})
+
+	stopLoss := TradeOrderResponse{
+		Symbol: "BTCUSDT", OrderID: 2, OrderListID: -1, ClientOrderID: "myOrder2", Price: 84000, OriginalQuantity: 0.01,
+		Status: "NEW", TimeInForce: order.GoodTillCancel, Type: "STOP_LOSS_LIMIT", Side: SideSell,
+		Time: types.Time(time.Unix(1744106000, 0)), UpdateTime: types.Time(time.Unix(1744106000, 0)), WorkingTime: -1,
+		SelfTradePreventionMode: "EXPIRE_MAKER", IcebergQuantity: 0.002, StopPrice: 85000, StrategyID: 37463720,
+		StrategyType: 1000000, TrailingDeltaInBasisPoints: 200, TrailingTime: -1, PegPriceType: "MARKET_PEG",
+		PegOffsetType: "PRICE_LEVEL", PegOffsetValue: 1, PeggedPrice: 84000,
+	}
+	partlyFilled := func(symbol string, orderID uint64, clientOrderID string, price, filledQuote types.Number, at int64) TradeOrderResponse {
+		return TradeOrderResponse{
+			Symbol: symbol, OrderID: orderID, OrderListID: -1, ClientOrderID: clientOrderID, Price: price, OriginalQuantity: 0.01,
+			ExecutedQuantity: 0.001, CumulativeQuoteQuantity: filledQuote, Status: "PARTIALLY_FILLED",
+			TimeInForce: order.GoodTillCancel, Type: OrderTypeLimit, Side: SideBuy, Time: types.Time(time.UnixMilli(at)),
+			UpdateTime: types.Time(time.UnixMilli(at)), IsWorking: true, WorkingTime: at, SelfTradePreventionMode: "DECREMENT",
+			PreventedMatchID: 1, PreventedQuantity: 0.00058, UsedSOR: true, WorkingFloor: "SOR",
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		everyPair  bool
+		allSymbols request.EndpointLimit
+		exp        []TradeOrderResponse
+	}{
+		{"every symbol's, mocked or live", true, spotCancelAllListingRate, []TradeOrderResponse{stopLoss, partlyFilled("ETHUSDT", 4, "myOrder4", 2700, 2.7, 1744108000000)}},
+		{"a symbol's, mocked or live", false, spotOpenOrdersAllRate, []TradeOrderResponse{stopLoss, partlyFilled("BTCUSDT", 5, "myOrder5", 86000, 86, 1744109000000)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			ensureTradablePairs(t)
+			pair := currency.EMPTYPAIR
+			if !tc.everyPair {
+				pair = spotTradablePair
+			}
+			result, err := e.openOrdersAtRate(t.Context(), pair, tc.allSymbols)
+			require.NoError(t, err, "openOrdersAtRate must not error")
+			if mockTests && !e.HTTPRecording {
+				assert.Equal(t, tc.exp, result, "openOrdersAtRate should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "openOrdersAtRate should return the orders")
+		})
+	}
+}
+
 func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
 	t.Parallel()
 	_, err := e.QueryOrder(t.Context(), currency.EMPTYPAIR, "", 1337)
@@ -3576,6 +3679,130 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 	}
 }
 
+func TestQueryOrderAtRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		clientOrderID string
+		orderID       uint64
+		err           error
+	}{
+		{"empty symbol", currency.EMPTYPAIR, "gct-1", 28, currency.ErrCurrencyPairEmpty},
+		{"neither ID", currency.NewBTCUSDT(), "", 0, order.ErrOrderIDNotSet},
+		{"symbol without a pair format", currency.NewBTCUSDT(), "gct-1", 28, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).queryOrderAtRate(t.Context(), tc.symbol, tc.clientOrderID, tc.orderID, spotOrderQueryRate)
+			require.ErrorIs(t, err, tc.err, "queryOrderAtRate must return the expected error")
+			assert.Nil(t, result, "queryOrderAtRate should return no order")
+		})
+	}
+
+	// QueryOrder looks an order up on the IP pool, and an untyped cancellation on the cancel pool
+	for _, tc := range []struct {
+		name          string
+		symbol        currency.Pair
+		clientOrderID string
+		orderID       uint64
+		limit         request.EndpointLimit
+		query         string
+	}{
+		{"order ID", currency.NewBTCUSDT(), "", 28, spotOrderQueryRate, "orderId=28&symbol=BTCUSDT"},
+		{"order ID for a cancellation", currency.NewBTCUSDT(), "", 28, spotCancelLookupRate, "orderId=28&symbol=BTCUSDT"},
+		{"largest order ID", currency.NewBTCUSDT(), "", 18446744073709551615, spotOrderQueryRate, "orderId=18446744073709551615&symbol=BTCUSDT"},
+		{"client order ID", currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), "gct-1", 0, spotOrderQueryRate, "origClientOrderId=gct-1&symbol=BTCUSDT"},
+		{"client order ID for a cancellation", currency.NewBTCUSDT(), "gct-1", 0, spotCancelLookupRate, "origClientOrderId=gct-1&symbol=BTCUSDT"},
+		{"both IDs", currency.NewBTCUSDT(), "gct-1", 28, spotOrderQueryRate, "orderId=28&origClientOrderId=gct-1&symbol=BTCUSDT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &TradeOrderResponse{
+				Symbol: "BTCUSDT", OrderID: 28, OrderListID: 7, ClientOrderID: "gct-1", Price: 123456789.12345678, OriginalQuantity: 0.00000002,
+				ExecutedQuantity: 0.00000001, Status: "PARTIALLY_FILLED", Side: SideSell, Time: types.Time(time.UnixMilli(1744106000123)),
+			}
+			if tc.orderID != 0 {
+				exp.OrderID = tc.orderID
+			}
+			reply := `{"symbol":"BTCUSDT","orderId":` + strconv.FormatUint(exp.OrderID, 10) + `,"orderListId":7,"clientOrderId":"gct-1","price":"123456789.12345678","origQty":"0.00000002","executedQty":"0.00000001","status":"PARTIALLY_FILLED","side":"SELL","time":1744106000123}`
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/order?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.limit)
+			// Spot and margin symbols are formatted alike, so ex holds the spot format alone
+			ex.CurrencyPairs.Load(&newSingleAssetExchange(t, asset.Spot).CurrencyPairs)
+			result, err := ex.queryOrderAtRate(t.Context(), tc.symbol, tc.clientOrderID, tc.orderID, tc.limit)
+			require.NoError(t, err, "queryOrderAtRate must not error")
+			assert.Equal(t, exp, result, "queryOrderAtRate should return the order asked for")
+			assert.Equal(t, 1, sent(), "queryOrderAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		refusal  *APIError
+		notFound bool
+	}{
+		{"an order refused as not existing", `{"code":-2013,"msg":"Order does not exist."}`, &APIError{Code: -2013, Message: "Order does not exist."}, true},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/order?orderId=1&symbol=BTCUSDT", tc.reply})
+			result, err := ex.queryOrderAtRate(t.Context(), currency.NewBTCUSDT(), "", 1, spotOrderQueryRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "queryOrderAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "queryOrderAtRate should return the refusal as sent")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "queryOrderAtRate should return the refusal's HTTP status")
+			if tc.notFound {
+				assert.ErrorIs(t, err, order.ErrOrderNotFound, "queryOrderAtRate should report the order as not found")
+			} else {
+				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "queryOrderAtRate should not report the order as not found")
+			}
+			assert.Nil(t, result, "queryOrderAtRate should return no order")
+		})
+	}
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ensureTradablePairs(t)
+		if mockTests && !e.HTTPRecording {
+			result, err := e.queryOrderAtRate(t.Context(), spotTradablePair, "", 41, spotCancelLookupRate)
+			require.NoError(t, err, "queryOrderAtRate must not error")
+			exp := &TradeOrderResponse{
+				Symbol: "BTCUSDT", OrderID: 41, OrderListID: -1, ClientOrderID: "gct-spot-limit", Price: 80000, OriginalQuantity: 0.001,
+				ExecutedQuantity: 0.0005, CumulativeQuoteQuantity: 39.995, Status: "PARTIALLY_FILLED", TimeInForce: order.GoodTillCancel,
+				Type: OrderTypeLimit, Side: SideBuy, Time: types.Time(time.UnixMilli(1791284812000)), UpdateTime: types.Time(time.UnixMilli(1791284812500)),
+				IsWorking: true, WorkingTime: 1791284812000, SelfTradePreventionMode: "NONE",
+			}
+			assert.Equal(t, exp, result, "queryOrderAtRate should decode every field")
+			return
+		}
+		// liveTestOrderID is the order ID of a spot order of the account's on spotTradablePair. Please supply your own for
+		// live testing
+		liveTestOrderID := uint64(0)
+		if liveTestOrderID == 0 {
+			t.Skip("liveTestOrderID names no order of the account's to look up")
+		}
+		result, err := e.queryOrderAtRate(t.Context(), spotTradablePair, "", liveTestOrderID, spotCancelLookupRate)
+		require.NoError(t, err, "queryOrderAtRate must not error")
+		require.NotNil(t, result, "queryOrderAtRate must return the order")
+		assert.Equal(t, liveTestOrderID, result.OrderID, "queryOrderAtRate should return the order asked for")
+		assert.NotEmpty(t, result.Status, "queryOrderAtRate should return the order's status")
+	})
+	t.Run("an order Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("a stand-in case above refuses order ID 1 as Binance's error code table describes")
+		}
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		ensureTradablePairs(t)
+		result, err := e.queryOrderAtRate(t.Context(), spotTradablePair, "", 1, spotOrderQueryRate)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "queryOrderAtRate must report the order as not found")
+		assert.Nil(t, result, "queryOrderAtRate should return no order")
+	})
+}
+
 func TestGetOneCancelsTheOtherOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOneCancelsTheOtherOrders(t.Context(), 0, "")
@@ -3610,6 +3837,111 @@ func TestGetOneCancelsTheOtherOrders(t *testing.T) {
 		return
 	}
 	assert.Equal(t, uint64(123456), result.OrderListID, "GetOneCancelsTheOtherOrders should return the order list")
+}
+
+func TestGetOneCancelsTheOtherOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	t.Run("neither ID", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t)
+		result, err := ex.getOneCancelsTheOtherOrdersAtRate(t.Context(), 0, "", getOneCancelsTheOtherListRate)
+		require.ErrorIs(t, err, order.ErrOrderIDNotSet, "getOneCancelsTheOtherOrdersAtRate must require an ID")
+		assert.Nil(t, result, "getOneCancelsTheOtherOrdersAtRate should return no order list")
+		assert.Zero(t, sent(), "getOneCancelsTheOtherOrdersAtRate should send nothing")
+	})
+
+	// GetOneCancelsTheOtherOrders looks a list up on the IP pool, and an untyped cancellation on the cancel pool
+	for _, tc := range []struct {
+		name              string
+		orderListID       uint64
+		listClientOrderID string
+		limit             request.EndpointLimit
+		query             string
+	}{
+		{"order list ID", 27, "", getOneCancelsTheOtherListRate, "orderListId=27"},
+		{"order list ID for a cancellation", 27, "", spotCancelLookupRate, "orderListId=27"},
+		{"largest order list ID", 18446744073709551615, "", getOneCancelsTheOtherListRate, "orderListId=18446744073709551615"},
+		{"list client order ID", 0, "gct-list-1", getOneCancelsTheOtherListRate, "origClientOrderId=gct-list-1"},
+		{"list client order ID for a cancellation", 0, "gct-list-1", spotCancelLookupRate, "origClientOrderId=gct-list-1"},
+		{"both IDs", 27, "gct-list-1", getOneCancelsTheOtherListRate, "orderListId=27&origClientOrderId=gct-list-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp := &OneCancelsTheOtherOrderResponse{
+				OrderListID: 27, ContingencyType: "OCO", ListStatusType: "EXEC_STARTED", ListOrderStatus: "EXECUTING",
+				ListClientOrderID: "gct-list-1", TransactionTime: types.Time(time.UnixMilli(1565245913483)), Symbol: "LTCBTC",
+				Orders: []OrderListOrder{{Symbol: "LTCBTC", OrderID: 5, ClientOrderID: "gct-take"}, {Symbol: "LTCBTC", OrderID: 4, ClientOrderID: "gct-stop"}},
+			}
+			if tc.orderListID != 0 {
+				exp.OrderListID = tc.orderListID
+			}
+			reply := `{"orderListId":` + strconv.FormatUint(exp.OrderListID, 10) + `,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-list-1","transactionTime":1565245913483,"symbol":"LTCBTC","orders":[{"symbol":"LTCBTC","orderId":5,"clientOrderId":"gct-take"},{"symbol":"LTCBTC","orderId":4,"clientOrderId":"gct-stop"}]}`
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/orderList?" + tc.query, reply})
+			limitRequestsTo(t, ex, tc.limit)
+			result, err := ex.getOneCancelsTheOtherOrdersAtRate(t.Context(), tc.orderListID, tc.listClientOrderID, tc.limit)
+			require.NoError(t, err, "getOneCancelsTheOtherOrdersAtRate must not error")
+			assert.Equal(t, exp, result, "getOneCancelsTheOtherOrdersAtRate should return the order list asked for")
+			assert.Equal(t, 1, sent(), "getOneCancelsTheOtherOrdersAtRate should send one request")
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		reply   string
+		refusal *APIError
+	}{
+		{"an order list refused as not existing", `{"code":-2011,"msg":"Order list does not exist."}`, &APIError{Code: -2011, Message: "Order list does not exist."}},
+		{"a lookup refused for its timestamp", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/api/v3/orderList?orderListId=1", tc.reply})
+			result, err := ex.getOneCancelsTheOtherOrdersAtRate(t.Context(), 1, "", getOneCancelsTheOtherListRate)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "getOneCancelsTheOtherOrdersAtRate must return the refusal")
+			assert.Equal(t, tc.refusal, apiErr, "getOneCancelsTheOtherOrdersAtRate should return the refusal as sent")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "getOneCancelsTheOtherOrdersAtRate should return the refusal's HTTP status")
+			assert.Nil(t, result, "getOneCancelsTheOtherOrdersAtRate should return no order list")
+		})
+	}
+
+	t.Run("mocked or live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		if mockTests && !e.HTTPRecording {
+			result, err := e.getOneCancelsTheOtherOrdersAtRate(t.Context(), 123456, "h2USkA5YQpaXHPIrkd96xE", spotCancelLookupRate)
+			require.NoError(t, err, "getOneCancelsTheOtherOrdersAtRate must not error")
+			exp := &OneCancelsTheOtherOrderResponse{
+				OrderListID: 123456, ContingencyType: "OCO", ListStatusType: "EXEC_STARTED", ListOrderStatus: "EXECUTING",
+				ListClientOrderID: "h2USkA5YQpaXHPIrkd96xE", TransactionTime: types.Time(time.UnixMilli(1791284811009)), Symbol: "LTCBTC",
+				Orders: []OrderListOrder{{Symbol: "LTCBTC", OrderID: 4, ClientOrderID: "qD1gy3kc3Gx0rihm9Y3xwS"}, {Symbol: "LTCBTC", OrderID: 5, ClientOrderID: "ARzZ9I00CPM8i3NhmU9Ega"}},
+			}
+			assert.Equal(t, exp, result, "getOneCancelsTheOtherOrdersAtRate should decode every field")
+			return
+		}
+		// liveTestOrderListID is the order list ID of a spot order list of the account's. Please supply your own for live
+		// testing
+		liveTestOrderListID := uint64(0)
+		if liveTestOrderListID == 0 {
+			t.Skip("liveTestOrderListID names no order list of the account's to look up")
+		}
+		result, err := e.getOneCancelsTheOtherOrdersAtRate(t.Context(), liveTestOrderListID, "", spotCancelLookupRate)
+		require.NoError(t, err, "getOneCancelsTheOtherOrdersAtRate must not error")
+		require.NotNil(t, result, "getOneCancelsTheOtherOrdersAtRate must return the order list")
+		assert.Equal(t, liveTestOrderListID, result.OrderListID, "getOneCancelsTheOtherOrdersAtRate should return the order list asked for")
+		assert.NotEmpty(t, result.Orders, "getOneCancelsTheOtherOrdersAtRate should return the order list's orders")
+	})
+	t.Run("an order list Binance does not know", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("a stand-in case above refuses order list ID 1")
+		}
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.getOneCancelsTheOtherOrdersAtRate(t.Context(), 1, "", getOneCancelsTheOtherListRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "getOneCancelsTheOtherOrdersAtRate must return Binance's refusal")
+		assert.Equalf(t, int64(-2011), apiErr.Code, "getOneCancelsTheOtherOrdersAtRate should be refused for the unknown order list, not for the request: %s", apiErr)
+		assert.Nil(t, result, "getOneCancelsTheOtherOrdersAtRate should return no order list")
+	})
 }
 
 func TestGetAllocations(t *testing.T) {
@@ -3902,10 +4234,28 @@ func newTestServerExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})
 	server := httptest.NewTestServer(t, capRequests(t, handler))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.SetHTTPClient(callerContextClient(t, server.Client())), "SetHTTPClient must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpotSupplementary.String(), server.URL), "SetRunningURL must not error")
 	return ex
+}
+
+// callerContextClient returns client, which then fails the test on a request whose context never ends, such as a
+// background context or one detached from the caller's without a timeout of its own. The balance refresh a stream event
+// starts outlives the event, so requests for futures and options balances may have such a context
+func callerContextClient(t *testing.T, client *http.Client) *http.Client {
+	t.Helper()
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(t, ok, "the client must use an http.Transport")
+	// The transport is given each request on asking for its proxy. Wrapping the transport instead would keep
+	// SetHTTPClientTimeout from setting its timeout
+	transport.Proxy = func(r *http.Request) (*url.URL, error) {
+		if !slices.Contains([]string{"/fapi/v3/balance", "/dapi/v1/account", "/eapi/v1/marginAccount"}, r.URL.Path) {
+			assert.NotNilf(t, r.Context().Done(), "%s %s should be sent with a context that can end", r.Method, r.URL.Path)
+		}
+		return http.ProxyURL(nil)(r)
+	}
+	return client
 }
 
 // limitRequestsTo leaves ex's requester the rate limit usable alone, so that a request drawing on any other fails before
@@ -3924,6 +4274,48 @@ func newSingleAssetExchange(t *testing.T, a asset.Item) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, ex.CurrencyPairs.StoreFormat(a, &currency.PairFormat{Uppercase: true}, false), "StoreFormat must not error")
 	return ex
+}
+
+// exactRequest is a request a test expects, without its recvWindow, signature and timestamp, and the reply it gets, such
+// as {"GET fapi.test/fapi/v1/premiumIndex?symbol=BTCUSDT", "{}"}. A signed request starts with "signed "
+type exactRequest struct{ request, reply string }
+
+// newExactRequestsExchange returns a test exchange whose requests must be exactly wants, in order, and a function
+// reporting how many were sent. Each endpoint has a host of its own, and a reply that is a Binance error is sent with a
+// 400 status
+func newExactRequestsExchange(t *testing.T, wants ...exactRequest) (ex *Exchange, sent func() int) {
+	t.Helper()
+	var count atomic.Int32
+	ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		got := r.Method + " " + r.Host + r.URL.Path
+		if query := unsignedQuery(r).Encode(); query != "" {
+			got += "?" + query
+		}
+		if r.URL.Query().Has("signature") {
+			got = "signed " + got
+		}
+		i := int(count.Add(1)) - 1
+		if !assert.Lessf(t, i, len(wants), "%s should not be sent", got) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		assert.Equalf(t, wants[i].request, got, "request %d should be the expected one", i)
+		if strings.HasPrefix(wants[i].reply, `{"code":-`) {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		_, err := w.Write([]byte(wants[i].reply))
+		assert.NoError(t, err, "Write should not error")
+	})
+	for u, host := range map[exchange.URL]string{
+		exchange.RestSpotSupplementary:    "sapi.test",
+		exchange.RestFuturesSupplementary: "papi.test",
+		exchange.RestUSDTMargined:         "fapi.test",
+		exchange.RestCoinMargined:         "dapi.test",
+		exchange.RestOptions:              "eapi.test",
+	} {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), "http://"+host), "SetRunningURL must not error for %s", u)
+	}
+	return ex, func() int { return int(count.Load()) }
 }
 
 // testRouteRequest sends a request with send to a test server exchange replying with reply, whose requester holds only

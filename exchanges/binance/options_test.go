@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -1433,6 +1434,116 @@ func TestGetCurrentOpenOptionsOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetCurrentOpenOptionsOrders should return orders")
+}
+
+func TestGetCurrentOpenOptionsOrdersAtRate(t *testing.T) {
+	t.Parallel()
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254945)
+	put := currency.NewPairWithDelimiter("BTC", "260410-72000-P", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name string
+		req  *OptionsOpenOrdersRequest
+		err  error
+	}{
+		{"nil request", nil, common.ErrNilPointer},
+		{"start after end", &OptionsOpenOrdersRequest{Symbol: put, StartTime: endTime, EndTime: startTime}, common.ErrStartAfterEnd},
+		{"symbol without a pair format", &OptionsOpenOrdersRequest{Symbol: put, StartTime: startTime, EndTime: endTime}, currency.ErrPairManagerNotInitialised},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).getCurrentOpenOptionsOrdersAtRate(t.Context(), tc.req, optionsAllQueryOpenOrdersRate)
+			require.ErrorIs(t, err, tc.err, "getCurrentOpenOptionsOrdersAtRate must return the expected error")
+			assert.Nil(t, result, "getCurrentOpenOptionsOrdersAtRate should return no orders")
+		})
+	}
+
+	// Listed with the greater ID, symbol and client order ID first, so that sorting a listing changes it
+	const (
+		ethOrder    = `{"orderId":18446744073709551615,"symbol":"ETH-261225-3000-C","price":"123456789.12345678","quantity":"0.02","executedQty":"0.00000001","side":"BUY","clientOrderId":"gct-3","createTime":1744121400000}`
+		btcOrder    = `{"orderId":4611875134427365377,"symbol":"BTC-260410-72000-P","price":"1300","quantity":"0.01","executedQty":"0.004","side":"SELL","clientOrderId":"gct-2","createTime":1744120800000}`
+		oldBTCOrder = `{"orderId":4611875134427365376,"symbol":"BTC-260410-72000-P","price":"1200","quantity":"0.03","executedQty":"0","side":"BUY","clientOrderId":"gct-1","createTime":1744120700000}`
+	)
+	openOrder := func(orderID uint64, symbol string, price, quantity, executed types.Number, side Side, clientOrderID string, created int64) OptionsOpenOrderResponse {
+		return OptionsOpenOrderResponse{OrderID: orderID, Symbol: symbol, Price: price, Quantity: quantity, ExecutedQuantity: executed, Side: side, ClientOrderID: clientOrderID, CreateTime: types.Time(time.UnixMilli(created))}
+	}
+	eth := openOrder(math.MaxUint64, "ETH-261225-3000-C", 123456789.12345678, 0.02, 0.00000001, SideBuy, "gct-3", 1744121400000)
+	btc := openOrder(4611875134427365377, "BTC-260410-72000-P", 1300, 0.01, 0.004, SideSell, "gct-2", 1744120800000)
+	oldBTC := openOrder(4611875134427365376, "BTC-260410-72000-P", 1200, 0.03, 0, SideBuy, "gct-1", 1744120700000)
+	// GetCurrentOpenOptionsOrders lists every symbol's orders on the IP pool, and a cancellation of every symbol's on the
+	// cancel pool, while one symbol's listing always draws the IP pool's single weight
+	for _, tc := range []struct {
+		name                string
+		req                 *OptionsOpenOrdersRequest
+		allSymbols, drawsOn request.EndpointLimit
+		query, reply        string
+		exp                 []OptionsOpenOrderResponse
+	}{
+		{"every symbol's", &OptionsOpenOrdersRequest{}, optionsAllQueryOpenOrdersRate, optionsAllQueryOpenOrdersRate, "", "[" + ethOrder + "," + btcOrder + "]", []OptionsOpenOrderResponse{eth, btc}},
+		{"every symbol's for a cancellation", &OptionsOpenOrdersRequest{}, optionsCancelAllListingRate, optionsCancelAllListingRate, "", "[" + ethOrder + "," + btcOrder + "]", []OptionsOpenOrderResponse{eth, btc}},
+		{"every symbol's with none open", &OptionsOpenOrdersRequest{}, optionsAllQueryOpenOrdersRate, optionsAllQueryOpenOrdersRate, "", "[]", []OptionsOpenOrderResponse{}},
+		{"every symbol's of the largest order ID", &OptionsOpenOrdersRequest{OrderID: math.MaxUint64}, optionsAllQueryOpenOrdersRate, optionsAllQueryOpenOrdersRate, "?orderId=18446744073709551615", "[" + ethOrder + "]", []OptionsOpenOrderResponse{eth}},
+		{"every symbol's since a time", &OptionsOpenOrdersRequest{StartTime: startTime}, optionsAllQueryOpenOrdersRate, optionsAllQueryOpenOrdersRate, "?startTime=1744103854944", "[" + ethOrder + "," + btcOrder + "]", []OptionsOpenOrderResponse{eth, btc}},
+		{"every symbol's until a time", &OptionsOpenOrdersRequest{EndTime: endTime}, optionsAllQueryOpenOrdersRate, optionsAllQueryOpenOrdersRate, "?endTime=1744190254945", "[" + ethOrder + "," + btcOrder + "]", []OptionsOpenOrderResponse{eth, btc}},
+		{"a symbol's", &OptionsOpenOrdersRequest{Symbol: put}, optionsAllQueryOpenOrdersRate, optionsDefaultRate, "?symbol=BTC-260410-72000-P", "[" + btcOrder + "," + oldBTCOrder + "]", []OptionsOpenOrderResponse{btc, oldBTC}},
+		{"a symbol's for a cancellation", &OptionsOpenOrdersRequest{Symbol: currency.NewPairWithDelimiter("btc", "260410-72000-p", currency.UnderscoreDelimiter)}, optionsCancelAllListingRate, optionsDefaultRate, "?symbol=BTC-260410-72000-P", "[" + btcOrder + "," + oldBTCOrder + "]", []OptionsOpenOrderResponse{btc, oldBTC}},
+		{"a symbol's of an order ID between two times", &OptionsOpenOrdersRequest{Symbol: put, OrderID: 4611875134427365377, StartTime: startTime, EndTime: endTime}, optionsAllQueryOpenOrdersRate, optionsDefaultRate, "?endTime=1744190254945&orderId=4611875134427365377&startTime=1744103854944&symbol=BTC-260410-72000-P", "[" + btcOrder + "]", []OptionsOpenOrderResponse{btc}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET eapi.test/eapi/v1/openOrders" + tc.query, tc.reply})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			result, err := ex.getCurrentOpenOptionsOrdersAtRate(t.Context(), tc.req, tc.allSymbols)
+			require.NoError(t, err, "getCurrentOpenOptionsOrdersAtRate must not error")
+			assert.Equal(t, tc.exp, result, "getCurrentOpenOptionsOrdersAtRate should return each order in the order listed")
+			assert.Equal(t, 1, sent(), "getCurrentOpenOptionsOrdersAtRate should send one request")
+		})
+	}
+	t.Run("a listing refused for its symbol", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t, exactRequest{"signed GET eapi.test/eapi/v1/openOrders?symbol=BTC-260410-72000-P", `{"code":-1121,"msg":"Invalid symbol."}`})
+		result, err := ex.getCurrentOpenOptionsOrdersAtRate(t.Context(), &OptionsOpenOrdersRequest{Symbol: put}, optionsAllQueryOpenOrdersRate)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "getCurrentOpenOptionsOrdersAtRate must return the refusal")
+		assert.Equal(t, &APIError{Code: -1121, Message: "Invalid symbol."}, apiErr, "getCurrentOpenOptionsOrdersAtRate should return the refusal as sent")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "getCurrentOpenOptionsOrdersAtRate should return the refusal's HTTP status")
+		assert.Nil(t, result, "getCurrentOpenOptionsOrdersAtRate should return no orders")
+	})
+
+	recorded := func(orderID uint64, clientOrderID, status string, executed, average types.Number, created, updated int64) OptionsOpenOrderResponse {
+		return OptionsOpenOrderResponse{
+			OrderID: orderID, Symbol: "BTC-260410-72000-P", Price: 1300, Quantity: 0.01, ExecutedQuantity: executed, Side: SideSell,
+			Type: OrderTypeLimit, TimeInForce: "GTC", UpdateTime: types.Time(time.UnixMilli(updated)), Status: status, AveragePrice: average,
+			ClientOrderID: clientOrderID, QuantityScale: 2, OptionSide: "PUT", QuoteAsset: currency.USDT, MarketMakerProtection: true,
+			CreateTime: types.Time(time.UnixMilli(created)), SelfTradePreventionMode: "EXPIRE_MAKER",
+		}
+	}
+	accepted := recorded(4611875134427365380, "gct-options-open", "ACCEPTED", 0, 0, 1744121300000, 1744121300000)
+	for _, tc := range []struct {
+		name       string
+		everyPair  bool
+		allSymbols request.EndpointLimit
+		exp        []OptionsOpenOrderResponse
+	}{
+		{"every symbol's, mocked or live", true, optionsCancelAllListingRate, []OptionsOpenOrderResponse{accepted}},
+		{"a symbol's, mocked or live", false, optionsAllQueryOpenOrdersRate, []OptionsOpenOrderResponse{accepted, recorded(4611875134427365381, "gct-options-partial", "PARTIALLY_FILLED", 0.004, 1300, 1744121400000, 1744121500000)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			ensureTradablePairs(t)
+			req := &OptionsOpenOrdersRequest{}
+			if !tc.everyPair {
+				req.Symbol = optionsTradablePair
+			}
+			result, err := e.getCurrentOpenOptionsOrdersAtRate(t.Context(), req, tc.allSymbols)
+			require.NoError(t, err, "getCurrentOpenOptionsOrdersAtRate must not error")
+			if mockTests && !e.HTTPRecording {
+				assert.Equal(t, tc.exp, result, "getCurrentOpenOptionsOrdersAtRate should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "getCurrentOpenOptionsOrdersAtRate should return the orders")
+		})
+	}
 }
 
 func TestGetOptionsOrdersHistory(t *testing.T) {

@@ -48,10 +48,10 @@ var (
 	errUnknownUserDataStreamSubscription = errors.New("unknown user data stream subscription")
 )
 
-// wsAPIConnection keeps the WebSocket API connection for the requests sent on it. Looking the connection up through the
-// websocket manager waits on the manager's lock, which connecting and flushing hold across every dial, so each order
-// request would wait while any connection connects
-type wsAPIConnection struct {
+// websocketAPIConnection keeps the WebSocket API connection for the requests sent on it. Looking the connection up
+// through the websocket manager waits on the manager's lock, which connecting and flushing hold while they dial the
+// streams, so each order request would wait while a stream connects
+type websocketAPIConnection struct {
 	mu   sync.RWMutex
 	conn websocket.Connection
 	// requests counts the requests sent on conn that have not returned, and retired stops conn taking more once a
@@ -64,14 +64,14 @@ type wsAPIConnection struct {
 }
 
 // set keeps conn for requests, which wait up to responseLimit for their responses
-func (w *wsAPIConnection) set(conn websocket.Connection, responseLimit time.Duration) {
+func (w *websocketAPIConnection) set(conn websocket.Connection, responseLimit time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.conn, w.requests, w.retired, w.responseLimit = conn, new(sync.WaitGroup), false, responseLimit
 }
 
 // get returns the connection kept for requests, or nil once it has been retired
-func (w *wsAPIConnection) get() websocket.Connection {
+func (w *websocketAPIConnection) get() websocket.Connection {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.retired {
@@ -81,7 +81,7 @@ func (w *wsAPIConnection) get() websocket.Connection {
 }
 
 // kept returns the connection kept for requests, retired or not
-func (w *wsAPIConnection) kept() websocket.Connection {
+func (w *websocketAPIConnection) kept() websocket.Connection {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.conn
@@ -89,7 +89,7 @@ func (w *wsAPIConnection) kept() websocket.Connection {
 
 // acquire returns the connection kept for requests, counting a request in flight on it until release is called, or a
 // nil connection once it has been retired
-func (w *wsAPIConnection) acquire() (conn websocket.Connection, release func()) {
+func (w *websocketAPIConnection) acquire() (conn websocket.Connection, release func()) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.conn == nil || w.retired {
@@ -102,7 +102,7 @@ func (w *wsAPIConnection) acquire() (conn websocket.Connection, release func()) 
 // retire stops conn taking requests, when it is the connection kept for them, and returns a function that waits for the
 // requests in flight on it to return, or for their response limit. A second notice for the same connection waits for
 // the same requests
-func (w *wsAPIConnection) retire(conn websocket.Connection) (wait func()) {
+func (w *websocketAPIConnection) retire(conn websocket.Connection) (wait func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if conn == nil || w.conn != conn {
@@ -230,36 +230,36 @@ func (u *userDataStreams) reset() {
 	clear(u.subscriptions)
 }
 
-// wsParams holds a WebSocket API request's parameters as the JSON types the documentation gives them: strings
+// websocketParams holds a WebSocket API request's parameters as the JSON types the documentation gives them: strings
 // (including decimals), integers, booleans and string arrays. A SIGNED request's signature covers the same text
-type wsParams map[string]any
+type websocketParams map[string]any
 
-func (p wsParams) setString(key, value string) {
+func (p websocketParams) setString(key, value string) {
 	if value != "" {
 		p[key] = value
 	}
 }
 
-func (p wsParams) setUint(key string, value uint64) {
+func (p websocketParams) setUint(key string, value uint64) {
 	if value != 0 {
 		p[key] = value
 	}
 }
 
 // setFloat sends a decimal as a string in plain notation, since Binance rejects exponents
-func (p wsParams) setFloat(key string, value float64) {
+func (p websocketParams) setFloat(key string, value float64) {
 	if value != 0 {
 		p[key] = strconv.FormatFloat(value, 'f', -1, 64)
 	}
 }
 
-func (p wsParams) setTime(key string, value time.Time) {
+func (p websocketParams) setTime(key string, value time.Time) {
 	if !value.IsZero() {
 		p[key] = value.UnixMilli()
 	}
 }
 
-func (p wsParams) setBool(key string, value bool) {
+func (p websocketParams) setBool(key string, value bool) {
 	if value {
 		p[key] = true
 	}
@@ -267,7 +267,7 @@ func (p wsParams) setBool(key string, value bool) {
 
 // signaturePayload returns the parameters as name=value pairs sorted by name and joined by '&', which is what a SIGNED
 // request signs; values are not percent-encoded
-func (p wsParams) signaturePayload() (string, error) {
+func (p websocketParams) signaturePayload() (string, error) {
 	var sb strings.Builder
 	for i, key := range slices.Sorted(maps.Keys(p)) {
 		if i > 0 {
@@ -301,7 +301,7 @@ func (p wsParams) signaturePayload() (string, error) {
 }
 
 // setSymbols sets symbol for one pair and symbols for several, the two forms the market data methods accept
-func (e *Exchange) setSymbols(params wsParams, pairs currency.Pairs) error {
+func (e *Exchange) setSymbols(params websocketParams, pairs currency.Pairs) error {
 	symbols := make([]string, len(pairs))
 	for i := range pairs {
 		if pairs[i].IsEmpty() {
@@ -323,7 +323,7 @@ func (e *Exchange) setSymbols(params wsParams, pairs currency.Pairs) error {
 }
 
 // setSymbol sets a required symbol
-func (e *Exchange) setSymbol(params wsParams, pair currency.Pair) error {
+func (e *Exchange) setSymbol(params websocketParams, pair currency.Pair) error {
 	if pair.IsEmpty() {
 		return currency.ErrCurrencyPairEmpty
 	}
@@ -380,7 +380,7 @@ func (e *Exchange) WebsocketConnectAPI(ctx context.Context, conn websocket.Conne
 
 // WebsocketAuthenticateAPI subscribes the WebSocket API connection to the spot account's User Data Stream when spot is
 // enabled. A failure is reported instead of returned, and tried again in the background: an authentication error would
-// take every connection down, while this connection still serves requests without user data
+// close the connection, which still serves requests without user data
 func (e *Exchange) WebsocketAuthenticateAPI(ctx context.Context, conn websocket.Connection) error {
 	if e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil {
 		if _, err := e.subscribeUserDataStream(ctx, conn); err != nil {
@@ -405,7 +405,12 @@ func (e *Exchange) retrySpotUserDataStream(ctx context.Context, conn websocket.C
 	})
 }
 
+// reportUserDataStreamError relays why an account's user data stream is unavailable, unless ctx has ended, as it does
+// when its connection is shut down
 func (e *Exchange) reportUserDataStreamError(ctx context.Context, a asset.Item, err error) {
+	if ctx.Err() != nil {
+		return
+	}
 	err = fmt.Errorf("%s %s user data stream unavailable: %w", e.Name, a, err)
 	if errSend := e.Websocket.DataHandler.Send(ctx, err); errSend != nil {
 		log.Errorf(log.WebsocketMgr, "%s: %s", errSend, err)
@@ -414,7 +419,7 @@ func (e *Exchange) reportUserDataStreamError(ctx context.Context, a asset.Item, 
 
 // IsAPIStreamConnected reports whether the WebSocket API connection is established and taking requests
 func (e *Exchange) IsAPIStreamConnected() bool {
-	_, release, err := e.acquireWsAPIConnection()
+	_, release, err := e.acquireWebsocketAPIConnection()
 	if err != nil {
 		return false
 	}
@@ -702,11 +707,11 @@ func (e *Exchange) processListStatus(ctx context.Context, a asset.Item, event []
 	return e.Websocket.DataHandler.Send(ctx, &detail)
 }
 
-// acquireWsAPIConnection returns the WebSocket API connection while the websocket is connected, counting a request in
-// flight on it until release is called, so that a serverShutdown event closes the connection only once the request
-// returns. The connection kept is the one last connected; connecting the WebSocket API again, as the websocket
-// reconnects or as the connection monitor replaces it alone, keeps the new one
-func (e *Exchange) acquireWsAPIConnection() (conn websocket.Connection, release func(), err error) {
+// acquireWebsocketAPIConnection returns the WebSocket API connection while the websocket is connected, counting a
+// request in flight on it until release is called, so that a serverShutdown event closes the connection only once the
+// request returns or its response limit passes. The connection kept is the one last connected; connecting the WebSocket
+// API again, as the websocket reconnects or as the connection monitor replaces it alone, keeps the new one
+func (e *Exchange) acquireWebsocketAPIConnection() (conn websocket.Connection, release func(), err error) {
 	if !e.Websocket.IsConnected() {
 		return nil, nil, websocket.ErrNotConnected
 	}
@@ -732,18 +737,18 @@ func isConnected(conn websocket.Connection) bool {
 
 // SendWebsocketAPIRequest sends a WebSocket API request and decodes its result into result, which may be nil
 func (e *Exchange) SendWebsocketAPIRequest(ctx context.Context, epl request.EndpointLimit, method string, params map[string]any, result any) error {
-	conn, release, err := e.acquireWsAPIConnection()
+	conn, release, err := e.acquireWebsocketAPIConnection()
 	if err != nil {
 		return err
 	}
 	defer release()
-	return e.sendWsAPIRequest(ctx, conn, epl, &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}, result)
+	return e.sendWebsocketAPIRequestOn(ctx, conn, epl, &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}, result)
 }
 
 // SendSignedWebsocketAPIRequest signs a WebSocket API request with the API key and secret, sends it and decodes its
 // result into result, which may be nil
 func (e *Exchange) SendSignedWebsocketAPIRequest(ctx context.Context, epl request.EndpointLimit, method string, params map[string]any, result any) error {
-	conn, release, err := e.acquireWsAPIConnection()
+	conn, release, err := e.acquireWebsocketAPIConnection()
 	if err != nil {
 		return err
 	}
@@ -751,26 +756,26 @@ func (e *Exchange) SendSignedWebsocketAPIRequest(ctx context.Context, epl reques
 	if params == nil {
 		params = make(map[string]any)
 	}
-	if err := e.rateLimitAndSignWsAPIParams(ctx, epl, params); err != nil {
+	if err := e.rateLimitAndSignWebsocketAPIParams(ctx, epl, params); err != nil {
 		return err
 	}
-	return e.sendWsAPIRequest(ctx, conn, wsConnectionMessageRate, &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}, result)
+	return e.sendWebsocketAPIRequestOn(ctx, conn, wsConnectionMessageRate, &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}, result)
 }
 
-// rateLimitAndSignWsAPIParams waits for a SIGNED request's rate limit, then signs it. Binance rejects a timestamp older
-// than recvWindow when the request arrives, which a wait after signing could exceed when requests queue for a pool.
-// The request is then sent on wsConnectionMessageRate, which finds no limiter on the WebSocket API connection, so the
-// pool is charged once
-func (e *Exchange) rateLimitAndSignWsAPIParams(ctx context.Context, epl request.EndpointLimit, params wsParams) error {
+// rateLimitAndSignWebsocketAPIParams waits for a SIGNED request's rate limit, then signs it. Binance rejects a
+// timestamp older than recvWindow when the request arrives, which a wait after signing could exceed when requests queue
+// for a pool. The request is then sent on wsConnectionMessageRate, which finds no limiter on the WebSocket API
+// connection, so the pool is charged once
+func (e *Exchange) rateLimitAndSignWebsocketAPIParams(ctx context.Context, epl request.EndpointLimit, params websocketParams) error {
 	if err := e.Requester.InitiateRateLimit(ctx, epl); err != nil {
 		return err
 	}
-	return e.signWsAPIParams(ctx, params)
+	return e.signWebsocketAPIParams(ctx, params)
 }
 
-// signWsAPIParams adds the API key, timestamp and HMAC-SHA256 signature a SIGNED request requires. A signature from an
-// earlier attempt is left out of the new one, since Binance verifies the signature over every other parameter
-func (e *Exchange) signWsAPIParams(ctx context.Context, params wsParams) error {
+// signWebsocketAPIParams adds the API key, timestamp and HMAC-SHA256 signature a SIGNED request requires. A signature
+// from an earlier attempt is left out of the new one, since Binance verifies the signature over every other parameter
+func (e *Exchange) signWebsocketAPIParams(ctx context.Context, params websocketParams) error {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return err
@@ -790,7 +795,8 @@ func (e *Exchange) signWsAPIParams(ctx context.Context, params wsParams) error {
 	return nil
 }
 
-func (e *Exchange) sendWsAPIRequest(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, req *WebsocketAPIRequest, result any) error {
+// sendWebsocketAPIRequestOn sends a WebSocket API request on conn and decodes its result into result, which may be nil
+func (e *Exchange) sendWebsocketAPIRequestOn(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, req *WebsocketAPIRequest, result any) error {
 	// The connection writes a request whatever its context, so a request cancelled while it waited, such as an order,
 	// must not be sent
 	if err := ctx.Err(); err != nil {
@@ -816,7 +822,7 @@ func (e *Exchange) sendWsAPIRequest(ctx context.Context, conn websocket.Connecti
 	if result == nil {
 		return nil
 	}
-	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+	if len(resp.Result) == 0 || string(resp.Result) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(resp.Result, result)
@@ -824,7 +830,7 @@ func (e *Exchange) sendWsAPIRequest(ctx context.Context, conn websocket.Connecti
 
 // sendUserDataStreamSubscription sends a User Data Stream subscription request on the endpoint limit epl, recording the
 // subscription against the asset of its account
-func (e *Exchange) sendUserDataStreamSubscription(ctx context.Context, conn websocket.Connection, a asset.Item, epl request.EndpointLimit, method string, params wsParams, result any) error {
+func (e *Exchange) sendUserDataStreamSubscription(ctx context.Context, conn websocket.Connection, a asset.Item, epl request.EndpointLimit, method string, params websocketParams, result any) error {
 	// A request cancelled before it is sent creates no subscription to wait for
 	if err := ctx.Err(); err != nil {
 		return err
@@ -832,12 +838,12 @@ func (e *Exchange) sendUserDataStreamSubscription(ctx context.Context, conn webs
 	req := &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}
 	e.userData.expect(req.ID, a)
 	defer e.userData.returned(req.ID)
-	return e.sendWsAPIRequest(ctx, conn, epl, req, result)
+	return e.sendWebsocketAPIRequestOn(ctx, conn, epl, req, result)
 }
 
 // GetWebsocketAveragePrice returns the current average price of a symbol (Current average price)
 func (e *Exchange) GetWebsocketAveragePrice(ctx context.Context, symbol currency.Pair) (*WebsocketAveragePriceResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -848,7 +854,7 @@ func (e *Exchange) GetWebsocketAveragePrice(ctx context.Context, symbol currency
 // GetWebsocketOrderbook returns the order book of a symbol (Order book); limit defaults to 100 levels when zero, and
 // symbolStatus filters by trading status (TRADING, HALT, BREAK or CANCEL_ONLY) when set
 func (e *Exchange) GetWebsocketOrderbook(ctx context.Context, symbol currency.Pair, limit uint64, symbolStatus SymbolStatus) (*OrderBookResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -860,14 +866,14 @@ func (e *Exchange) GetWebsocketOrderbook(ctx context.Context, symbol currency.Pa
 
 // GetWebsocketCandlestick returns klines of a symbol (Klines)
 func (e *Exchange) GetWebsocketCandlestick(ctx context.Context, arg *WebsocketKlinesRequest) ([]CandleStickResponse, error) {
-	return e.getWsKlines(ctx, "klines", arg)
+	return e.getWebsocketKlines(ctx, "klines", arg)
 }
 
-func (e *Exchange) getWsKlines(ctx context.Context, method string, arg *WebsocketKlinesRequest) ([]CandleStickResponse, error) {
+func (e *Exchange) getWebsocketKlines(ctx context.Context, method string, arg *WebsocketKlinesRequest) ([]CandleStickResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -899,7 +905,7 @@ func (e *Exchange) GetWebsocketRollingWindowPriceChanges(ctx context.Context, ar
 	if err := checkListLength("symbols", len(arg.Symbols), tickerSymbolsLimit); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbols(params, arg.Symbols); err != nil {
 		return nil, err
 	}
@@ -937,7 +943,7 @@ func (e *Exchange) GetWebsocket24HourPriceChanges(ctx context.Context, arg *Webs
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbols(params, arg.Symbols); err != nil {
 		return nil, err
 	}
@@ -950,7 +956,7 @@ func (e *Exchange) GetWebsocket24HourPriceChanges(ctx context.Context, arg *Webs
 // GetWebsocketSymbolOrderbookTicker returns the best bid and ask of symbols (Symbol order book ticker); every symbol's
 // when symbols is empty. symbolStatus filters by trading status (TRADING, HALT, BREAK or CANCEL_ONLY) when set
 func (e *Exchange) GetWebsocketSymbolOrderbookTicker(ctx context.Context, symbols currency.Pairs, symbolStatus SymbolStatus) ([]WebsocketBookTickerResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbols(params, symbols); err != nil {
 		return nil, err
 	}
@@ -966,7 +972,7 @@ func (e *Exchange) GetWebsocketSymbolOrderbookTicker(ctx context.Context, symbol
 // GetWebsocketSymbolPriceTicker returns the latest price of symbols (Symbol price ticker); every symbol's when symbols
 // is empty. symbolStatus filters by trading status (TRADING, HALT, BREAK or CANCEL_ONLY) when set
 func (e *Exchange) GetWebsocketSymbolPriceTicker(ctx context.Context, symbols currency.Pairs, symbolStatus SymbolStatus) ([]WebsocketPriceTickerResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbols(params, symbols); err != nil {
 		return nil, err
 	}
@@ -991,7 +997,7 @@ func (e *Exchange) GetWebsocketTradingDayTickers(ctx context.Context, arg *Webso
 	if err := checkListLength("symbols", len(arg.Symbols), tickerSymbolsLimit); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbols(params, arg.Symbols); err != nil {
 		return nil, err
 	}
@@ -1007,7 +1013,7 @@ func (e *Exchange) GetWebsocketAggregatedTrades(ctx context.Context, arg *Websoc
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1025,7 +1031,7 @@ func (e *Exchange) GetWebsocketAggregatedTrades(ctx context.Context, arg *Websoc
 // GetWebsocketMostRecentTrades returns the most recent trades of a symbol (Recent trades); limit defaults to 500 when
 // zero
 func (e *Exchange) GetWebsocketMostRecentTrades(ctx context.Context, symbol currency.Pair, limit uint64) ([]RecentTradeResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -1037,7 +1043,7 @@ func (e *Exchange) GetWebsocketMostRecentTrades(ctx context.Context, symbol curr
 // GetWebsocketOptimisedCandlestick returns klines of a symbol modified for the presentation of candlestick charts (UI
 // Klines)
 func (e *Exchange) GetWebsocketOptimisedCandlestick(ctx context.Context, arg *WebsocketKlinesRequest) ([]CandleStickResponse, error) {
-	return e.getWsKlines(ctx, "uiKlines", arg)
+	return e.getWebsocketKlines(ctx, "uiKlines", arg)
 }
 
 // WebsocketLogOutOfSession forgets the API key a session.logon authenticated the session with (Log out of the session)
@@ -1055,7 +1061,7 @@ func (e *Exchange) GetWebsocketSessionStatus(ctx context.Context) (*WebsocketSes
 
 // WebsocketCancelOpenOrders cancels every open order of a symbol, including order lists (Cancel open orders)
 func (e *Exchange) WebsocketCancelOpenOrders(ctx context.Context, symbol currency.Pair) ([]WebsocketCancelOrderResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -1071,7 +1077,7 @@ func (e *Exchange) WebsocketCancelExistingOrder(ctx context.Context, arg *Websoc
 	if arg.OrderID == 0 && arg.OriginalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1100,7 +1106,7 @@ func (e *Exchange) WebsocketCancelAndReplaceTradeOrder(ctx context.Context, arg 
 	if arg.Type == "" {
 		return nil, order.ErrTypeIsInvalid
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1140,7 +1146,7 @@ func (e *Exchange) WebsocketCancelOneCancelsTheOtherOrder(ctx context.Context, a
 	if arg.OrderListID == 0 && arg.ListClientOrderID == "" {
 		return nil, errOrderListIDRequired
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1170,7 +1176,7 @@ func (e *Exchange) WebsocketPlaceOneCancelsTheOtherOrder(ctx context.Context, ar
 	if arg.StopPrice <= 0 && arg.TrailingDeltaInBasisPoints == 0 {
 		return nil, errStopPriceOrTrailingDeltaRequired
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1216,24 +1222,24 @@ func (e *Exchange) WebsocketPlaceOneCancelsTheOtherOrderList(ctx context.Context
 	if arg.Below.Type == "" {
 		return nil, fmt.Errorf("%w: belowType is required", order.ErrTypeIsInvalid)
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
 	params["side"] = arg.Side
 	params.setFloat("quantity", arg.Quantity)
 	params.setString("listClientOrderId", arg.ListClientOrderID)
-	setWsOneCancelsTheOtherLegParams(params, "above", &arg.Above)
-	setWsOneCancelsTheOtherLegParams(params, "below", &arg.Below)
+	setWebsocketOneCancelsTheOtherLegParams(params, "above", &arg.Above)
+	setWebsocketOneCancelsTheOtherLegParams(params, "below", &arg.Below)
 	params.setString("newOrderRespType", string(arg.NewOrderResponseType))
 	params.setString("selfTradePreventionMode", string(arg.SelfTradePreventionMode))
 	var resp *WebsocketOrderListResponse
 	return resp, e.SendSignedWebsocketAPIRequest(ctx, spotOneCancelsTheOtherOrderRate, "orderList.place.oco", params, &resp)
 }
 
-// setWsOneCancelsTheOtherLegParams sets the parameters of an order list's above or below order, which carry the order's
-// position as a prefix
-func setWsOneCancelsTheOtherLegParams(params wsParams, leg string, arg *OneCancelsTheOtherOrderListLeg) {
+// setWebsocketOneCancelsTheOtherLegParams sets the parameters of an order list's above or below order, which carry the
+// order's position as a prefix
+func setWebsocketOneCancelsTheOtherLegParams(params websocketParams, leg string, arg *OneCancelsTheOtherOrderListLeg) {
 	params[leg+"Type"] = arg.Type
 	params.setString(leg+"ClientOrderId", arg.ClientOrderID)
 	params.setFloat(leg+"IcebergQty", arg.IcebergQuantity)
@@ -1249,7 +1255,7 @@ func setWsOneCancelsTheOtherLegParams(params wsParams, leg string, arg *OneCance
 }
 
 // orderParams validates an order.place or order.test request and returns its parameters
-func (e *Exchange) orderParams(arg *WebsocketPlaceOrderRequest) (wsParams, error) {
+func (e *Exchange) orderParams(arg *WebsocketPlaceOrderRequest) (websocketParams, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -1259,7 +1265,7 @@ func (e *Exchange) orderParams(arg *WebsocketPlaceOrderRequest) (wsParams, error
 	if arg.Type == "" {
 		return nil, order.ErrTypeIsInvalid
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1309,7 +1315,7 @@ func (e *Exchange) WebsocketTestNewOrder(ctx context.Context, arg *WebsocketPlac
 }
 
 // wsSOROrderParams validates a sor.order.place or sor.order.test request and returns its parameters
-func (e *Exchange) wsSOROrderParams(arg *WebsocketSOROrderRequest) (wsParams, error) {
+func (e *Exchange) wsSOROrderParams(arg *WebsocketSOROrderRequest) (websocketParams, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -1322,7 +1328,7 @@ func (e *Exchange) wsSOROrderParams(arg *WebsocketSOROrderRequest) (wsParams, er
 	if arg.Quantity <= 0 {
 		return nil, limits.ErrAmountBelowMin
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1368,7 +1374,7 @@ func (e *Exchange) WebsocketTestNewOrderUsingSOR(ctx context.Context, arg *Webso
 
 // WebsocketAccountCommissionRates returns the account's commission rates for a symbol (Account Commission Rates)
 func (e *Exchange) WebsocketAccountCommissionRates(ctx context.Context, symbol currency.Pair) (*WebsocketAccountCommissionResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -1386,7 +1392,7 @@ func (e *Exchange) WebsocketQueryAccountOrderRateLimits(ctx context.Context) ([]
 // GetWebsocketAccountInfo returns the account's information and balances (Account information); omitZeroBalances leaves
 // out the zero balances
 func (e *Exchange) GetWebsocketAccountInfo(ctx context.Context, omitZeroBalances bool) (*AccountResponse, error) {
-	params := wsParams{}
+	params := websocketParams{}
 	params.setBool("omitZeroBalances", omitZeroBalances)
 	var resp *AccountResponse
 	return resp, e.SendSignedWebsocketAPIRequest(ctx, spotAccountInformationRate, "account.status", params, &resp)
@@ -1401,7 +1407,7 @@ func (e *Exchange) WebsocketQueryAccountOneCancelsTheOtherOrderHistory(ctx conte
 	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	params.setUint("fromId", arg.FromID)
 	params.setTime("startTime", arg.StartTime)
 	params.setTime("endTime", arg.EndTime)
@@ -1416,7 +1422,7 @@ func (e *Exchange) WebsocketQueryAccountOrderHistory(ctx context.Context, arg *W
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1436,7 +1442,7 @@ func (e *Exchange) WebsocketAccountAllocation(ctx context.Context, arg *Websocke
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1461,7 +1467,7 @@ func (e *Exchange) WebsocketAccountPreventedMatches(ctx context.Context, arg *We
 	if arg.PreventedMatchID == 0 && arg.OrderID == 0 {
 		return nil, order.ErrOrderIDNotSet
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1482,7 +1488,7 @@ func (e *Exchange) WebsocketAccountTradeHistory(ctx context.Context, arg *Websoc
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, arg.Symbol); err != nil {
 		return nil, err
 	}
@@ -1507,13 +1513,13 @@ func (e *Exchange) WebsocketCurrentOpenOneCancelsTheOtherOrders(ctx context.Cont
 // WebsocketCurrentOpenOrders returns the account's open orders of a symbol, or of every symbol when symbol is empty
 // (Current open orders)
 func (e *Exchange) WebsocketCurrentOpenOrders(ctx context.Context, symbol currency.Pair) ([]TradeOrderResponse, error) {
-	return e.wsCurrentOpenOrders(ctx, symbol, spotOpenOrdersAllRate)
+	return e.wsCurrentOpenOrdersAtRate(ctx, symbol, spotOpenOrdersAllRate)
 }
 
-// wsCurrentOpenOrders lists open orders over the WebSocket API, drawing on allSymbols for a listing of every symbol's,
-// so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
-func (e *Exchange) wsCurrentOpenOrders(ctx context.Context, symbol currency.Pair, allSymbols request.EndpointLimit) ([]TradeOrderResponse, error) {
-	params := wsParams{}
+// wsCurrentOpenOrdersAtRate lists open orders over the WebSocket API, drawing on allSymbols for a listing of every
+// symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
+func (e *Exchange) wsCurrentOpenOrdersAtRate(ctx context.Context, symbol currency.Pair, allSymbols request.EndpointLimit) ([]TradeOrderResponse, error) {
+	params := websocketParams{}
 	epl := allSymbols
 	if !symbol.IsEmpty() {
 		if err := e.setSymbol(params, symbol); err != nil {
@@ -1528,16 +1534,16 @@ func (e *Exchange) wsCurrentOpenOrders(ctx context.Context, symbol currency.Pair
 // WebsocketQueryOneCancelsTheOtherOrder returns an order list by its order list ID or client order list ID (Query Order
 // list)
 func (e *Exchange) WebsocketQueryOneCancelsTheOtherOrder(ctx context.Context, orderListID uint64, listClientOrderID string) (*OneCancelsTheOtherOrderResponse, error) {
-	return e.wsQueryOneCancelsTheOtherOrder(ctx, orderListID, listClientOrderID, getOneCancelsTheOtherListRate)
+	return e.wsQueryOneCancelsTheOtherOrderAtRate(ctx, orderListID, listClientOrderID, getOneCancelsTheOtherListRate)
 }
 
-// wsQueryOneCancelsTheOtherOrder returns an order list drawing on f, so the lookup an untyped cancellation makes can draw
-// on the cancel pool
-func (e *Exchange) wsQueryOneCancelsTheOtherOrder(ctx context.Context, orderListID uint64, listClientOrderID string, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
+// wsQueryOneCancelsTheOtherOrderAtRate returns an order list drawing on f, so the lookup an untyped cancellation makes
+// can draw on the cancel pool
+func (e *Exchange) wsQueryOneCancelsTheOtherOrderAtRate(ctx context.Context, orderListID uint64, listClientOrderID string, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
 	if orderListID == 0 && listClientOrderID == "" {
 		return nil, errOrderListIDRequired
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	params.setUint("orderListId", orderListID)
 	// The method takes the client order list ID as origClientOrderId
 	params.setString("origClientOrderId", listClientOrderID)
@@ -1547,15 +1553,16 @@ func (e *Exchange) wsQueryOneCancelsTheOtherOrder(ctx context.Context, orderList
 
 // WebsocketQueryOrder returns an order by its order ID or client order ID (Query order)
 func (e *Exchange) WebsocketQueryOrder(ctx context.Context, symbol currency.Pair, orderID uint64, originalClientOrderID string) (*TradeOrderResponse, error) {
-	return e.wsQueryOrder(ctx, symbol, orderID, originalClientOrderID, spotOrderQueryRate)
+	return e.wsQueryOrderAtRate(ctx, symbol, orderID, originalClientOrderID, spotOrderQueryRate)
 }
 
-// wsQueryOrder returns an order drawing on f, so the lookup an untyped cancellation makes can draw on the cancel pool
-func (e *Exchange) wsQueryOrder(ctx context.Context, symbol currency.Pair, orderID uint64, originalClientOrderID string, f request.EndpointLimit) (*TradeOrderResponse, error) {
+// wsQueryOrderAtRate returns an order drawing on f, so the lookup an untyped cancellation makes can draw on the cancel
+// pool
+func (e *Exchange) wsQueryOrderAtRate(ctx context.Context, symbol currency.Pair, orderID uint64, originalClientOrderID string, f request.EndpointLimit) (*TradeOrderResponse, error) {
 	if orderID == 0 && originalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	params := wsParams{}
+	params := websocketParams{}
 	if err := e.setSymbol(params, symbol); err != nil {
 		return nil, err
 	}
@@ -1569,7 +1576,7 @@ func (e *Exchange) wsQueryOrder(ctx context.Context, symbol currency.Pair, order
 // (Subscribe to User Data Stream through signature subscription). It needs no session logon, so it works with every API
 // key type
 func (e *Exchange) WebsocketSubscribeUserDataStream(ctx context.Context) (*WebsocketUserDataStreamSubscriptionResponse, error) {
-	conn, release, err := e.acquireWsAPIConnection()
+	conn, release, err := e.acquireWebsocketAPIConnection()
 	if err != nil {
 		return nil, err
 	}
@@ -1578,8 +1585,8 @@ func (e *Exchange) WebsocketSubscribeUserDataStream(ctx context.Context) (*Webso
 }
 
 func (e *Exchange) subscribeUserDataStream(ctx context.Context, conn websocket.Connection) (*WebsocketUserDataStreamSubscriptionResponse, error) {
-	params := wsParams{}
-	if err := e.rateLimitAndSignWsAPIParams(ctx, userDataStreamSubscribeRate, params); err != nil {
+	params := websocketParams{}
+	if err := e.rateLimitAndSignWebsocketAPIParams(ctx, userDataStreamSubscribeRate, params); err != nil {
 		return nil, err
 	}
 	var resp *WebsocketUserDataStreamSubscriptionResponse

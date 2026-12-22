@@ -35,7 +35,7 @@ type Exchange struct {
 	// balanceRefresh refreshes the derivatives balances user data stream balance events change
 	balanceRefresh balanceRefresher
 	// wsAPI is the WebSocket API connection requests are sent on
-	wsAPI wsAPIConnection
+	wsAPI websocketAPIConnection
 	// userDataRetry tries failed user data stream subscriptions again
 	userDataRetry userDataRetries
 	// listenKeyExpiries holds the user data stream expiries awaiting a ListenKeyRenewed
@@ -1007,12 +1007,12 @@ func (e *Exchange) GetAccount(ctx context.Context, omitZeroBalances bool) (*Acco
 
 // OpenOrders returns the current open orders on a symbol, or on every symbol for an empty pair, which weighs far more
 func (e *Exchange) OpenOrders(ctx context.Context, pair currency.Pair) ([]TradeOrderResponse, error) {
-	return e.openOrders(ctx, pair, spotOpenOrdersAllRate)
+	return e.openOrdersAtRate(ctx, pair, spotOpenOrdersAllRate)
 }
 
-// openOrders lists open orders, drawing on allSymbols for a listing of every symbol's, so the listing a cancellation of
-// every symbol's orders makes can draw on the cancel pool
-func (e *Exchange) openOrders(ctx context.Context, pair currency.Pair, allSymbols request.EndpointLimit) ([]TradeOrderResponse, error) {
+// openOrdersAtRate lists open orders, drawing on allSymbols for a listing of every symbol's, so the listing a
+// cancellation of every symbol's orders makes can draw on the cancel pool
+func (e *Exchange) openOrdersAtRate(ctx context.Context, pair currency.Pair, allSymbols request.EndpointLimit) ([]TradeOrderResponse, error) {
 	params := url.Values{}
 	rateLimit := allSymbols
 	if !pair.IsEmpty() {
@@ -1029,12 +1029,12 @@ func (e *Exchange) openOrders(ctx context.Context, pair currency.Pair, allSymbol
 
 // QueryOrder checks an order's status by orderID or origClientOrderID
 func (e *Exchange) QueryOrder(ctx context.Context, symbol currency.Pair, origClientOrderID string, orderID uint64) (*TradeOrderResponse, error) {
-	return e.queryOrder(ctx, symbol, origClientOrderID, orderID, spotOrderQueryRate)
+	return e.queryOrderAtRate(ctx, symbol, origClientOrderID, orderID, spotOrderQueryRate)
 }
 
-// queryOrder checks an order's status drawing on f, so the lookup an untyped cancellation makes can draw on the cancel
-// pool
-func (e *Exchange) queryOrder(ctx context.Context, symbol currency.Pair, origClientOrderID string, orderID uint64, f request.EndpointLimit) (*TradeOrderResponse, error) {
+// queryOrderAtRate checks an order's status drawing on f, so the lookup an untyped cancellation makes can draw on the
+// cancel pool
+func (e *Exchange) queryOrderAtRate(ctx context.Context, symbol currency.Pair, origClientOrderID string, orderID uint64, f request.EndpointLimit) (*TradeOrderResponse, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
@@ -1060,12 +1060,12 @@ func (e *Exchange) queryOrder(ctx context.Context, symbol currency.Pair, origCli
 // GetOneCancelsTheOtherOrders queries an order list by orderListID or by its list client order ID, which the endpoint
 // takes as origClientOrderId
 func (e *Exchange) GetOneCancelsTheOtherOrders(ctx context.Context, orderListID uint64, origClientOrderID string) (*OneCancelsTheOtherOrderResponse, error) {
-	return e.getOneCancelsTheOtherOrders(ctx, orderListID, origClientOrderID, getOneCancelsTheOtherListRate)
+	return e.getOneCancelsTheOtherOrdersAtRate(ctx, orderListID, origClientOrderID, getOneCancelsTheOtherListRate)
 }
 
-// getOneCancelsTheOtherOrders queries an order list drawing on f, so the lookup an untyped cancellation makes can draw
-// on the cancel pool
-func (e *Exchange) getOneCancelsTheOtherOrders(ctx context.Context, orderListID uint64, origClientOrderID string, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
+// getOneCancelsTheOtherOrdersAtRate queries an order list drawing on f, so the lookup an untyped cancellation makes can
+// draw on the cancel pool
+func (e *Exchange) getOneCancelsTheOtherOrdersAtRate(ctx context.Context, orderListID uint64, origClientOrderID string, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
 	if orderListID == 0 && origClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
@@ -1304,7 +1304,7 @@ func (e *Exchange) sendRequest(ctx context.Context, f request.EndpointLimit, aut
 		return nil
 	}
 	// The request layer rejects an empty body itself, so only a null body is left to catch
-	if string(raw) == "null" {
+	if string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	return json.Unmarshal(raw, result)

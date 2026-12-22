@@ -11,6 +11,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +35,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
@@ -204,6 +208,20 @@ func TestReportConnectionRestored(t *testing.T) {
 }
 
 func TestReportOptionalConnectionLost(t *testing.T) {
+	// Reads the process-wide log hook, so it runs alone, before the parallel cases
+	t.Run("without room to relay a loss", func(t *testing.T) {
+		logged := testutils.CaptureLogs(t, t.Name())
+		m, _, first, _ := newReportingManager(t)
+		m.exchangeName = t.Name()
+		for m.DataHandler.Send(t.Context(), "earlier") == nil { //nolint:revive // each call takes up room
+		}
+		errFull := m.DataHandler.Send(t.Context(), ConnectionLost{})
+		require.Error(t, errFull, "Send must error for a full relay")
+		m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
+		assert.Equal(t, []string{"[ERROR] WEBSOCKET " + t.Name() + " websocket: reporting connection down: " + errFull.Error()}, logged(), "a loss that cannot be relayed should be logged")
+		assert.False(t, first.downSince.IsZero(), "the setup should be marked down whether or not its loss is relayed")
+	})
+
 	t.Parallel()
 
 	t.Run("reports a setup holding connections once until restored", func(t *testing.T) {
@@ -290,11 +308,17 @@ func TestOptionalReaderReturned(t *testing.T) {
 		{name: "reader running", done: running},
 		{name: "reader returned", done: returned, exp: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ws := &websocket{optionalReaderDone: tc.done}
-			assert.Equal(t, tc.exp, ws.optionalReaderReturned(), "optionalReaderReturned should report whether the reader has returned")
-		})
+		// A connection can stop being read before its attempt is settled, and one kept is read with no attempt under way
+		for name, attempt := range map[string]*connection{"no attempt under way": nil, "an attempt under way": new(connection)} {
+			t.Run(tc.name+" with "+name, func(t *testing.T) {
+				t.Parallel()
+				ws := &websocket{optionalReaderDone: tc.done, optionalAttempt: attempt}
+				for range 2 {
+					assert.Equal(t, tc.exp, ws.optionalReaderReturned(), "optionalReaderReturned should report whether the reader has returned, each time it is asked")
+				}
+				assert.Same(t, attempt, ws.optionalAttempt, "optionalReaderReturned should leave the attempt alone")
+			})
+		}
 	}
 }
 
@@ -1259,7 +1283,7 @@ func TestOptionalConnection(t *testing.T) {
 	}
 	readerReturned := func(t *testing.T, done chan struct{}) {
 		t.Helper()
-		require.NotNil(t, done, "the optional connection must have started a reader")
+		require.NotNil(t, done, "the optional setup must have been tried")
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -1278,13 +1302,11 @@ func TestOptionalConnection(t *testing.T) {
 	// connectOptionalWithin runs a connection monitor pass, failing rather than hanging should the pass wait on a reader
 	connectOptionalWithin := func(t *testing.T, m *Manager) {
 		t.Helper()
-		returned := make(chan struct{})
-		go func() {
-			m.connectOptional(t.Context())
-			close(returned)
-		}()
+		returned := make(chan error, 1)
+		go func() { returned <- tryOptional(t, m) }()
 		select {
-		case <-returned:
+		case err := <-returned:
+			require.NoError(t, err, "connectOptional must not error")
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "connectOptional must not wait on a reader")
 		}
@@ -1310,30 +1332,6 @@ func TestOptionalConnection(t *testing.T) {
 		assert.ErrorIs(t, err, errOptionalConnectionUnsupported, "SetupNewConnection should reject an optional connection without multi-connection management")
 	})
 
-	t.Run("a websocket without optional connections leaves its lock alone", func(t *testing.T) {
-		t.Parallel()
-		m := NewManager()
-		setup := newDefaultSetup()
-		setup.UseMultiConnectionManagement = true
-		require.NoError(t, m.Setup(setup), "Setup must not error")
-		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
-			URL: mockURL, Handler: noopHandler, SubscriptionsNotRequired: true,
-			Connector: func(context.Context, Connection) error { return nil },
-		}), "SetupNewConnection must not error")
-		m.m.Lock()
-		defer m.m.Unlock()
-		returned := make(chan struct{})
-		go func() {
-			m.connectOptional(t.Context())
-			close(returned)
-		}()
-		select {
-		case <-returned:
-		case <-time.After(5 * time.Second):
-			assert.Fail(t, "connectOptional should not wait on the websocket's lock")
-		}
-	})
-
 	t.Run("a required setup without subscriptions is not tried with the optional ones", func(t *testing.T) {
 		t.Parallel()
 		m, optional, dialOptional := newManager(t, time.Hour)
@@ -1351,7 +1349,7 @@ func TestOptionalConnection(t *testing.T) {
 		require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the optional connection's failure")
 		dialOptional.Store(true)
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		require.Equal(t, 1, connections(m, optional), "a due attempt must establish the optional connection")
 		assert.Zero(t, dials.Load(), "a required setup without subscriptions should not be dialled")
 	})
@@ -1461,14 +1459,14 @@ func TestOptionalConnection(t *testing.T) {
 		released := dialled
 		readerReturned(t, latestReader(m, optional))
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.ErrorIs(t, tryOptional(t, m), errFailedToAuthenticate, "a retry that fails to authenticate must be returned")
 		require.NotSame(t, released, dialled, "a due retry must dial a new connection")
 		assert.Zero(t, connections(m, optional), "a retry that fails to authenticate should release its connection")
 	})
 
 	t.Run("a retry after failing to authenticate waits for the released connection's reader", func(t *testing.T) {
 		t.Parallel()
-		// Of the optional setups ahead of the one tested, one is refused and starts no reader while the other stays
+		// Of the optional setups ahead of the one tested, one is refused, so nothing reads for it, while the other stays
 		// connected, so that checking either's reader in place of the released connection's goes wrong one way or the other;
 		// the one after it is due a retry, which waiting on the released connection's reader must not hold back
 		m, refused, _ := newManager(t, time.Hour)
@@ -1515,7 +1513,7 @@ func TestOptionalConnection(t *testing.T) {
 			require.FailNow(t, "the optional connection's reader must be handling a message as it fails to authenticate")
 		}
 		require.Zero(t, connections(m, optional), "the connection that failed to authenticate must be released")
-		require.Nil(t, latestReader(m, refused), "the refused optional setup must not start a reader")
+		readerReturned(t, latestReader(m, refused))
 		require.NotNil(t, firstConnection(m, live), "the live optional connection must be established")
 
 		retryNow(m, optional)
@@ -1527,7 +1525,7 @@ func TestOptionalConnection(t *testing.T) {
 
 		unblock()
 		require.Eventually(t, func() bool {
-			m.connectOptional(t.Context())
+			assert.NoError(t, tryOptional(t, m), "connectOptional should not error")
 			return connections(m, optional) == 1
 		}, 5*time.Second, 10*time.Millisecond, "a retry must follow once the released connection's reader returns")
 		assert.Equal(t, int32(2), attempts.Load(), "the retry should authenticate a new connection")
@@ -1548,19 +1546,19 @@ func TestOptionalConnection(t *testing.T) {
 		readerReturned(t, latestReader(m, optional))
 
 		lostFrom := time.Now()
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		lostBy := time.Now()
 		assert.Zero(t, connections(m, optional), "the lost connection should be released")
 		down := requireConnectionReport[ConnectionLost](t, m)
 		assert.ErrorIs(t, down.Err, errConnectionFault, "the loss should be reported with its fault")
 		down.Err = nil
 		assert.Equal(t, ConnectionLost{URL: mockURL, MessageFilter: "optional", Subscriptions: optional.subscriptions.List()}, down, "the loss should name the optional setup")
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		assert.Zero(t, connections(m, optional), "a connection lost soon after it connected should wait for its retry")
 		requireNoConnectionReport(t, m)
 		retryNow(m, optional)
 		restoredFrom := time.Now()
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		restoredBy := time.Now()
 		replaced := firstConnection(m, optional)
 		require.NotNil(t, replaced, "a due attempt must replace the lost connection")
@@ -1574,7 +1572,7 @@ func TestOptionalConnection(t *testing.T) {
 		replacedReader := latestReader(m, optional)
 		require.NoError(t, replaced.Shutdown(), "Shutdown must not error")
 		readerReturned(t, replacedReader)
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		again := firstConnection(m, optional)
 		require.NotNil(t, again, "a connection shut down after its retry delay must be replaced once its reader returns")
 		assert.NotSame(t, replaced, again, "the connection shut down should be replaced")
@@ -1594,7 +1592,7 @@ func TestOptionalConnection(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				// Of the optional setups ahead of the one tested, one is refused and starts no reader while the other stays
+				// Of the optional setups ahead of the one tested, one is refused, so nothing reads for it, while the other stays
 				// connected, so that checking either's reader in place of the tested connection's goes wrong one way or the
 				// other; the one after it is due a retry, which waiting on the tested connection's reader must not hold back
 				m, refused, _ := newManager(t, time.Hour)
@@ -1604,7 +1602,7 @@ func TestOptionalConnection(t *testing.T) {
 				dialLive.Store(true)
 				dialOptional.Store(true)
 				require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the refused optional connections")
-				require.Nil(t, latestReader(m, refused), "the refused optional setup must not start a reader")
+				readerReturned(t, latestReader(m, refused))
 				require.NotNil(t, firstConnection(m, live), "the live optional connection must be established")
 				conn := firstConnection(m, optional)
 				require.NotNil(t, conn, "the optional connection must be established")
@@ -1777,14 +1775,14 @@ func TestOptionalConnection(t *testing.T) {
 		assert.Nil(t, up.MessageFilter, "connecting again should report only the required setup restored")
 		requireNoConnectionReport(t, m)
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.ErrorIs(t, tryOptional(t, m), errRefused, "a refused attempt must be returned")
 		assert.Zero(t, connections(m, optional), "a refused attempt should keep no connection")
 		requireNoConnectionReport(t, m)
 
 		dialOptional.Store(true)
 		retryNow(m, optional)
 		restoredFrom := time.Now()
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		restoredBy := time.Now()
 		require.Equal(t, 1, connections(m, optional), "a due attempt must establish the optional connection")
 		up = requireConnectionReport[ConnectionRestored](t, m)
@@ -1824,7 +1822,7 @@ func TestOptionalConnection(t *testing.T) {
 
 		unblock()
 		require.Eventually(t, func() bool {
-			m.connectOptional(t.Context())
+			assert.NoError(t, tryOptional(t, m), "connectOptional should not error")
 			conn := firstConnection(m, optional)
 			return conn != nil && conn != held
 		}, 5*time.Second, 10*time.Millisecond, "a replacement must follow once the lost connection's reader returns")
@@ -1836,12 +1834,12 @@ func TestOptionalConnection(t *testing.T) {
 		require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the optional connection's failure")
 		scheduled := retryAt(m, optional)
 
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		assert.Equal(t, scheduled, retryAt(m, optional), "an attempt should wait until it is due")
 
 		retryNow(m, optional)
 		attempted := time.Now()
-		m.connectOptional(t.Context())
+		require.ErrorIs(t, tryOptional(t, m), errRefused, "a refused attempt must be returned")
 		failed := time.Now()
 		assert.Zero(t, connections(m, optional), "a failed attempt should keep no connection")
 		assert.WithinRange(t, retryAt(m, optional), attempted.Add(optionalConnectionRetryDelay), failed.Add(optionalConnectionRetryDelay), "a failed attempt should schedule the next a retry delay later")
@@ -1853,7 +1851,7 @@ func TestOptionalConnection(t *testing.T) {
 			return nil
 		}
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		require.Equal(t, 1, connections(m, optional), "a due attempt must establish the optional connection")
 		// The dial's deadline does not reach the reader, so the connection's messages are read once the attempt is over
 		conn := firstConnection(m, optional)
@@ -1866,12 +1864,12 @@ func TestOptionalConnection(t *testing.T) {
 		}
 
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		assert.Same(t, conn, firstConnection(m, optional), "an established connection should not be dialled again")
 
 		require.NoError(t, m.Shutdown(), "Shutdown must not error")
 		retryNow(m, optional)
-		m.connectOptional(t.Context())
+		require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 		assert.Zero(t, connections(m, optional), "nothing should be tried while the websocket is disconnected")
 	})
 
@@ -1909,7 +1907,7 @@ func TestOptionalConnection(t *testing.T) {
 				m.SetCanUseAuthenticatedEndpoints(true)
 				called := time.Now()
 				if tc.retry {
-					m.connectOptional(t.Context())
+					require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				} else {
 					require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 				}
@@ -1953,6 +1951,8 @@ func TestOptionalConnection(t *testing.T) {
 
 func TestManagerConnectOptional(t *testing.T) {
 	t.Parallel()
+	type contextKey struct{}
+	errRefused := errors.New("connection refused")
 
 	// relayContext returns a handler that relays the error of the context each message is handled under
 	relayContext := func() (handler func(context.Context, Connection, []byte) error, handled <-chan error) {
@@ -2040,16 +2040,16 @@ func TestManagerConnectOptional(t *testing.T) {
 				assert.Zero(t, dials.Load(), "Connect should skip the restricted setup")
 				require.NoError(t, ordinary.Shutdown(), "the ordinary connection must close")
 				synctest.Wait()
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				time.Sleep(optionalConnectionRetryDelay)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.NotSame(t, ordinary, get("ordinary"), "an eligible setup after the restricted one should reconnect")
 				assert.Zero(t, dials.Load(), "connectOptional should skip the restricted setup while authentication is off")
 				assert.Zero(t, logins.Load(), "connectOptional should skip login while authentication is off")
 				requireNoConnectionReport(t, m)
 
 				m.SetCanUseAuthenticatedEndpoints(true)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.Equal(t, int32(1), dials.Load(), "the restricted setup should dial when authentication becomes available")
 				assert.Equal(t, tc.wantLogins, logins.Load(), "the connection should authenticate when a callback is set")
 				first, ok := get("restricted").(*connection)
@@ -2059,19 +2059,19 @@ func TestManagerConnectOptional(t *testing.T) {
 				m.SetCanUseAuthenticatedEndpoints(false)
 				require.NoError(t, first.Connection.NetConn().Close(), "closing the restricted socket must not error")
 				synctest.Wait()
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				_, err := m.GetConnection("restricted")
 				assert.ErrorIs(t, err, ErrNotConnected, "no restricted connection should be available after the fault while authentication is off")
 				lost := requireConnectionReport[ConnectionLost](t, m)
 				assert.Equal(t, "restricted", lost.MessageFilter, "the restricted setup should be reported lost")
 				assert.ErrorIs(t, lost.Err, errConnectionFault, "the report should contain the read fault")
 				time.Sleep(optionalConnectionRetryDelay)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.Equal(t, int32(1), dials.Load(), "the restricted setup should stay down even when a retry is due")
 				requireNoConnectionReport(t, m)
 
 				m.SetCanUseAuthenticatedEndpoints(true)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.NotSame(t, first, get("restricted"), "the restricted setup should have a replacement")
 				assert.Equal(t, int32(2), dials.Load(), "connectOptional should dial one replacement")
 				assert.Equal(t, 2*tc.wantLogins, logins.Load(), "the replacement should authenticate when a callback is set")
@@ -2087,14 +2087,10 @@ func TestManagerConnectOptional(t *testing.T) {
 		name string
 		// faultFoundAfter is how long after the restricted connection's dial the pass finding its fault runs
 		faultFoundAfter time.Duration
-		// disabledByDial has an optional setup registered before the restricted one switch authentication off as the pass
-		// finding the fault dials it again, in place of the test
-		disabledByDial bool
 	}{
 		{name: "authentication restored before the retry is due"},
 		{name: "fault found partway into the retry delay", faultFoundAfter: optionalConnectionRetryDelay / 2},
 		{name: "fault found once the retry is due", faultFoundAfter: optionalConnectionRetryDelay},
-		{name: "authentication switched off by an earlier setup's dial", faultFoundAfter: optionalConnectionRetryDelay, disabledByDial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2116,18 +2112,6 @@ func TestManagerConnectOptional(t *testing.T) {
 					time.Sleep(setup.ExchangeConfig.ConnectionMonitorDelay)
 				})
 				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{URL: mockURL, MessageFilter: "public", Connector: dial, Handler: handler, SubscriptionsNotRequired: true}), "the public setup must register")
-				if tc.disabledByDial {
-					var earlierDials atomic.Int32
-					require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
-						URL: mockURL, MessageFilter: "earlier", Handler: handler, SubscriptionsNotRequired: true, Optional: true,
-						Connector: func(ctx context.Context, conn Connection) error {
-							if earlierDials.Add(1) > 1 {
-								m.SetCanUseAuthenticatedEndpoints(false)
-							}
-							return dial(ctx, conn)
-						},
-					}), "the earlier optional setup must register")
-				}
 				restrictedHandler, handled := relayContext()
 				var dials, logins atomic.Int32
 				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
@@ -2149,27 +2133,17 @@ func TestManagerConnectOptional(t *testing.T) {
 					return conn
 				}
 				m.SetCanUseAuthenticatedEndpoints(true)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				public := get("public")
 				first, ok := get("restricted").(*connection)
 				require.True(t, ok, "the restricted connection must expose its socket")
 				require.Equal(t, int32(1), logins.Load(), "the restricted connection must authenticate")
 
 				time.Sleep(tc.faultFoundAfter)
-				var earlier Connection
-				if tc.disabledByDial {
-					earlier = get("earlier")
-					require.NoError(t, earlier.Shutdown(), "the earlier connection must close")
-				} else {
-					m.SetCanUseAuthenticatedEndpoints(false)
-				}
+				m.SetCanUseAuthenticatedEndpoints(false)
 				require.NoError(t, first.Connection.NetConn().Close(), "closing the restricted socket must not error")
 				synctest.Wait()
-				m.connectOptional(t.Context())
-				if tc.disabledByDial {
-					assert.NotSame(t, earlier, get("earlier"), "the earlier setup should be replaced in the pass finding the fault")
-					require.False(t, m.CanUseAuthenticatedEndpoints(), "the earlier setup's dial must switch authentication off")
-				}
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				lost := requireConnectionReport[ConnectionLost](t, m)
 				assert.Equal(t, "restricted", lost.MessageFilter, "the restricted setup should be reported lost")
 				assert.ErrorIs(t, lost.Err, errConnectionFault, "the report should contain the read fault")
@@ -2180,20 +2154,20 @@ func TestManagerConnectOptional(t *testing.T) {
 
 				m.SetCanUseAuthenticatedEndpoints(true)
 				if tc.faultFoundAfter < optionalConnectionRetryDelay {
-					m.connectOptional(t.Context())
+					require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 					_, err = m.GetConnection("restricted")
 					assert.ErrorIs(t, err, ErrNotConnected, "the restricted setup should wait for its retry once authentication is restored")
 					assert.Equal(t, int32(1), dials.Load(), "the restricted setup should not dial before its retry is due")
 					requireNoConnectionReport(t, m)
 					time.Sleep(optionalConnectionRetryDelay - tc.faultFoundAfter - time.Nanosecond)
-					m.connectOptional(t.Context())
+					require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 					_, err = m.GetConnection("restricted")
 					assert.ErrorIs(t, err, ErrNotConnected, "the restricted setup should wait for its retry until it is due")
 					assert.Equal(t, int32(1), dials.Load(), "the restricted setup should not dial an instant before its retry is due")
 					requireNoConnectionReport(t, m)
 					time.Sleep(time.Nanosecond)
 				}
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.NotSame(t, first, get("restricted"), "the restricted setup should have a replacement")
 				assert.Equal(t, int32(2), dials.Load(), "connectOptional should dial one replacement")
 				assert.Equal(t, int32(2), logins.Load(), "the replacement should authenticate")
@@ -2272,7 +2246,7 @@ func TestManagerConnectOptional(t *testing.T) {
 				require.NoError(t, first.Connection.NetConn().Close(), "closing the restricted socket must not error")
 				require.NoError(t, next.Shutdown(), "the next connection must close")
 				synctest.Wait()
-				m.connectOptional(t.Context())
+				require.ErrorIs(t, tryOptional(t, m), errDastardlyReason, "the refused replacement must be returned")
 				assert.Equal(t, "restricted", requireConnectionReport[ConnectionLost](t, m).MessageFilter, "the restricted setup should be reported lost")
 				_, err := m.GetConnection("restricted")
 				assert.ErrorIs(t, err, ErrNotConnected, "the refused replacement should leave no restricted connection")
@@ -2285,18 +2259,18 @@ func TestManagerConnectOptional(t *testing.T) {
 
 				require.NoError(t, later.Shutdown(), "the later connection must close")
 				synctest.Wait()
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.NotSame(t, later, get("later"), "a later setup due a retry should reconnect while the restricted one waits for its own")
 				_, err = m.GetConnection("restricted")
 				assert.ErrorIs(t, err, ErrNotConnected, "the restricted setup should wait for its retry after the refused replacement")
 				assert.Equal(t, int32(2), dials.Load(), "the restricted setup should not dial again straight after the refused replacement")
 				time.Sleep(optionalConnectionRetryDelay - tc.refusalTakes - time.Nanosecond)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.Equal(t, int32(2), dials.Load(), "the restricted setup should not dial an instant before its retry is due")
 				requireNoConnectionReport(t, m)
 
 				time.Sleep(time.Nanosecond)
-				m.connectOptional(t.Context())
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
 				assert.NotSame(t, first, get("restricted"), "the restricted setup should have a replacement once its retry is due")
 				assert.Equal(t, int32(3), dials.Load(), "connectOptional should dial one more replacement")
 				assert.Equal(t, tc.wantLogins, logins.Load(), "each replacement dialled should authenticate")
@@ -2304,6 +2278,689 @@ func TestManagerConnectOptional(t *testing.T) {
 				assert.Same(t, public, get("public"), "the public connection should not be replaced")
 				requireNoConnectionReport(t, m)
 				requireUsable(t, get("restricted"), handled)
+			})
+		})
+	}
+
+	t.Run("returns each failure with its setup's number and URL and connects the setups between them", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t,
+				&ConnectionSetup{MessageFilter: "first", Optional: true, Connector: func(context.Context, Connection) error { return errors.New("refused at its dial") }},
+				&ConnectionSetup{MessageFilter: "between", Optional: true},
+				&ConnectionSetup{MessageFilter: "last", Optional: true, Authenticate: func(context.Context, Connection) error { return errors.New("refused at its login") }},
+			)
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			err := tryOptional(t, m)
+			require.Error(t, err, "connectOptional must return the failures")
+			assert.ErrorContains(t, err, "cannot connect to optional [conn:2] [URL:"+m.connectionManager[1].setup.URL+"]: "+common.ErrFatal.Error()+": refused at its dial", "connectOptional should return the first setup's failure")
+			assert.ErrorContains(t, err, "cannot connect to optional [conn:4] [URL:"+m.connectionManager[3].setup.URL+"]: "+common.ErrFatal.Error()+" "+errFailedToAuthenticate.Error()+": refused at its login", "connectOptional should return the last setup's failure")
+			assert.NotContains(t, err.Error(), "[conn:3]", "connectOptional should return nothing for a setup it connected")
+			assert.True(t, requireManagedConnection(t, m, "between").IsConnected(), "the setup between them should be connected")
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error with no attempt due")
+		})
+	})
+
+	t.Run("returns a connector's own cancellation", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error { return context.Canceled }})
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			err := tryOptional(t, m)
+			require.ErrorIs(t, err, context.Canceled, "a cancellation that is not the websocket's shutdown must be returned")
+			assert.ErrorContains(t, err, "[conn:2] [URL:"+m.connectionManager[1].setup.URL+"]", "the cancellation should be returned with its setup's number and URL")
+		})
+	})
+
+	t.Run("authentication switched off by another setup's dial while an authenticated only setup is dialled", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			restrictedDialling, switchedOff := make(chan struct{}), make(chan struct{})
+			var m *Manager
+			var dial func(context.Context, Connection) error
+			var otherDials, restrictedDials, logins atomic.Int32
+			m, dial, _ = newOptionalTestManager(t,
+				&ConnectionSetup{MessageFilter: "other", Optional: true, Connector: func(ctx context.Context, conn Connection) error {
+					if otherDials.Add(1) == 2 {
+						if err := awaitAnswer(ctx, restrictedDialling); err != nil {
+							return err
+						}
+						m.SetCanUseAuthenticatedEndpoints(false)
+						close(switchedOff)
+					}
+					return dial(ctx, conn)
+				}},
+				&ConnectionSetup{MessageFilter: "restricted", Optional: true, AuthenticatedOnly: true, Connector: func(ctx context.Context, conn Connection) error {
+					if restrictedDials.Add(1) == 2 {
+						close(restrictedDialling)
+						if err := awaitAnswer(ctx, switchedOff); err != nil {
+							return err
+						}
+					}
+					return dial(ctx, conn)
+				}, Authenticate: func(context.Context, Connection) error {
+					logins.Add(1)
+					return nil
+				}},
+			)
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			required, other, restricted := requireManagedConnection(t, m, "required"), requireManagedConnection(t, m, "other"), requireManagedConnection(t, m, "restricted")
+			time.Sleep(optionalConnectionRetryDelay)
+			require.NoError(t, other.Shutdown(), "the other connection must close")
+			require.NoError(t, restricted.Connection.NetConn().Close(), "closing the restricted socket must not error")
+			synctest.Wait()
+
+			require.NoError(t, tryOptional(t, m), "a setup that cannot log in must not be a failure")
+			assert.Equal(t, "restricted", requireConnectionReport[ConnectionLost](t, m).MessageFilter, "the restricted setup should be reported lost")
+			requireNoConnectionReport(t, m)
+			assert.NotSame(t, other, requireManagedConnection(t, m, "other"), "the other setup should be connected again")
+			_, err := m.GetConnection("restricted")
+			assert.ErrorIs(t, err, ErrNotConnected, "the restricted setup should keep no connection it cannot log in to")
+			assert.Equal(t, int32(2), restrictedDials.Load(), "the restricted setup should be dialled again")
+			assert.Equal(t, int32(1), logins.Load(), "the restricted setup should not log in with authentication off")
+			assert.Same(t, required, requireManagedConnection(t, m, "required"), "the required connection should be left up")
+
+			m.SetCanUseAuthenticatedEndpoints(true)
+			time.Sleep(optionalConnectionRetryDelay)
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.True(t, requireManagedConnection(t, m, "restricted").IsConnected(), "the restricted setup should be connected once it can log in")
+			assert.Equal(t, int32(2), logins.Load(), "the restricted setup should log in again")
+			assert.Equal(t, "restricted", requireConnectionReport[ConnectionRestored](t, m).MessageFilter, "the restricted setup should be reported restored")
+		})
+	})
+
+	t.Run("leaves alone a required setup without a connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
+			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+				URL: m.connectionManager[0].setup.URL, MessageFilter: "unsubscribed",
+				Connector: func(context.Context, Connection) error {
+					assert.Fail(t, "a required setup without subscriptions to make should not be dialled")
+					return errDastardlyReason
+				},
+				Handler:               func(context.Context, Connection, []byte) error { return nil },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+				Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+				Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+			}), "SetupNewConnection must not error")
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional setup should be connected")
+		})
+	})
+
+	reading, returned := make(chan struct{}), make(chan struct{})
+	close(returned)
+	lost := func(faults ...error) *connection {
+		conn := &connection{subscriptions: subscription.NewStore(), readMessageErrors: make(chan error, 1)}
+		for _, fault := range faults {
+			conn.readMessageErrors <- fault
+		}
+		return conn
+	}
+	fault := fmt.Errorf("%w: test fault", errConnectionFault)
+	for _, tc := range []struct {
+		name              string
+		required          bool
+		disabled          bool
+		disconnected      bool
+		conn              *connection
+		reader            chan struct{}
+		attempting        bool
+		authenticatedOnly bool
+		canAuthenticate   bool
+		// tried has the setup due its next attempt in retryAfter, rather than its first at any time
+		tried      bool
+		retryAfter time.Duration
+		releases   bool
+		reports    bool
+		dials      bool
+	}{
+		{name: "required setup", required: true},
+		{name: "websocket disabled", disabled: true},
+		{name: "websocket disabled with a lost connection", disabled: true, conn: lost(fault), reader: returned},
+		{name: "websocket disconnected", disconnected: true},
+		{name: "websocket disconnected with a lost connection", disconnected: true, conn: lost(fault), reader: returned},
+		{name: "connection still read", conn: lost(fault), reader: reading},
+		{name: "no connection while the last one is still read", reader: reading},
+		{name: "attempt under way", attempting: true, reader: returned},
+		{name: "authentication off for an authenticated only setup", authenticatedOnly: true},
+		{name: "retry not yet due", tried: true, retryAfter: time.Nanosecond},
+		{name: "lost connection of a setup not due a retry", conn: lost(fault), reader: returned, tried: true, retryAfter: time.Nanosecond, releases: true, reports: true},
+		{name: "lost connection with authentication off for an authenticated only setup", conn: lost(fault), reader: returned, authenticatedOnly: true, releases: true, reports: true},
+		{name: "first attempt", dials: true},
+		{name: "retry due", tried: true, reader: returned, dials: true},
+		{name: "retry overdue", tried: true, retryAfter: -time.Second, reader: returned, dials: true},
+		{name: "authenticated only setup with authentication on", authenticatedOnly: true, canAuthenticate: true, dials: true},
+		{name: "authentication off for a setup that works without it", dials: true},
+		{name: "faulted connection of a setup due a retry", conn: lost(fault), reader: returned, releases: true, reports: true, dials: true},
+		{name: "connection shut down before a fault, of a setup due a retry", conn: lost(), reader: returned, releases: true, dials: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				var dialContext any
+				m := NewManager()
+				m.useMultiConnectionManagement = true
+				m.SetCanUseAuthenticatedEndpoints(tc.canAuthenticate)
+				m.setEnabled(!tc.disabled)
+				if !tc.disconnected {
+					m.setState(connectedState)
+				}
+				ws := &websocket{subscriptions: subscription.NewStore(), optionalReaderDone: tc.reader, setup: &ConnectionSetup{
+					URL: "wss://optional", MessageFilter: "optional", Optional: !tc.required, AuthenticatedOnly: tc.authenticatedOnly,
+					Connector: func(ctx context.Context, _ Connection) error {
+						dials.Add(1)
+						dialContext = ctx.Value(contextKey{})
+						return errRefused
+					},
+				}}
+				m.connectionManager = []*websocket{ws}
+				if tc.tried {
+					ws.optionalRetryAt = time.Now().Add(tc.retryAfter)
+				}
+				if tc.attempting {
+					ws.optionalAttempt = &connection{}
+				}
+				attempt, retryAt := ws.optionalAttempt, ws.optionalRetryAt
+				var conns []Connection
+				if tc.conn != nil {
+					m.trackConnection(tc.conn, ws)
+					conns = []Connection{tc.conn}
+				}
+				ctx := request.WithHeaders(context.WithValue(t.Context(), contextKey{}, "websocket"), http.Header{"Caller": {"websocket"}})
+				var optional common.ErrorCollector
+				m.m.Lock()
+				m.connectOptional(ctx, &optional)
+				m.m.Unlock()
+				err := optional.Collect()
+				if tc.dials {
+					require.ErrorIs(t, err, errRefused, "the failed attempt must be collected with why it was refused")
+					assert.ErrorContains(t, err, "cannot connect to optional [conn:1] [URL:wss://optional]: ", "the failure should name its setup's number and URL")
+					assert.Equal(t, int32(1), dials.Load(), "a setup due an attempt should be dialled once")
+					assert.Equal(t, "websocket", dialContext, "the attempt's context should come from the caller's")
+					assert.Equal(t, time.Now().Add(optionalConnectionRetryDelay), ws.optionalRetryAt, "the next attempt should be due a retry delay after this one started")
+				} else {
+					require.NoError(t, err, "connectOptional must not fail without an attempt")
+					assert.Zero(t, dials.Load(), "no attempt should be made")
+					assert.Equal(t, retryAt, ws.optionalRetryAt, "the setup's retry should be left alone")
+				}
+				assert.Same(t, attempt, ws.optionalAttempt, "an attempt already under way should be left alone, and one made here should be over")
+				if tc.releases {
+					conns = nil
+				}
+				assert.Equal(t, conns, ws.connections, "only a lost connection should be released")
+				if tc.reports {
+					exp := ConnectionLost{URL: "wss://optional", MessageFilter: "optional", Subscriptions: ws.subscriptions.List(), Err: fault}
+					require.Len(t, m.DataHandler.C, 1, "the loss must be reported once")
+					assert.Equal(t, stream.Payload{Ctx: common.FreezeContext(ctx), Data: exp}, <-m.DataHandler.C, "the loss should be reported with its fault under the caller's context")
+				}
+				requireNoConnectionReport(t, m)
+			})
+		})
+	}
+
+	t.Run("setups due an attempt are tried at the same time", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var dial func(context.Context, Connection) error
+			slow := func(ctx context.Context, conn Connection) error {
+				time.Sleep(5 * time.Second)
+				return dial(ctx, conn)
+			}
+			m, dial, _ := newOptionalTestManager(t,
+				&ConnectionSetup{MessageFilter: "first", Optional: true, Connector: slow},
+				&ConnectionSetup{MessageFilter: "second", Optional: true, Connector: slow},
+			)
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			started := time.Now()
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.Equal(t, 5*time.Second, time.Since(started), "neither setup should wait for the other's server")
+			assert.True(t, requireManagedConnection(t, m, "first").IsConnected(), "the first setup should be connected")
+			assert.True(t, requireManagedConnection(t, m, "second").IsConnected(), "the second setup should be connected")
+		})
+	})
+
+	for _, during := range []string{"dial", "login"} {
+		t.Run("a slow "+during+" leaves the websocket's lock free", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				var dials, logins atomic.Int32
+				var dial func(context.Context, Connection) error
+				m, dial, open := newOptionalTestManager(t, &ConnectionSetup{
+					MessageFilter: "optional", Optional: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						dials.Add(1)
+						if during == "dial" {
+							if err := awaitAnswer(ctx, answer); err != nil {
+								return err
+							}
+						}
+						return dial(ctx, conn)
+					},
+					Authenticate: func(ctx context.Context, _ Connection) error {
+						logins.Add(1)
+						if during == "login" {
+							return awaitAnswer(ctx, answer)
+						}
+						return nil
+					},
+				})
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws := m.connectionManager[1]
+				result := make(chan error, 1)
+				go func() { result <- tryOptional(t, m) }()
+				synctest.Wait()
+				require.Equal(t, int32(1), dials.Load(), "the attempt must dial")
+				require.True(t, lockFree(m), "an attempt must leave the websocket's lock free while its server answers")
+				_, err := m.GetConnection("optional")
+				require.ErrorIs(t, err, ErrNotConnected, "a connection must not be found before it has logged in")
+				ws.optionalRetryAt = time.Time{} // So that only the attempt under way holds another back
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error while an attempt is under way")
+				assert.Equal(t, int32(1), dials.Load(), "one attempt should run at a time")
+
+				close(answer)
+				require.NoError(t, <-result, "the attempt must not error once its server answers")
+				conn := requireManagedConnection(t, m, "optional")
+				assert.True(t, conn.IsConnected(), "the optional connection should be up")
+				assert.Equal(t, int32(1), logins.Load(), "the optional connection should log in once")
+				assert.Equal(t, int64(2), open.Load(), "the server should hold the required and the optional connection")
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error once the connection is up")
+				assert.Same(t, conn, requireManagedConnection(t, m, "optional"), "a connection that is up should be kept")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		during string
+		// outlasts is how long the attempt runs on once its context has ended, after which it succeeds
+		outlasts time.Duration
+	}{
+		{name: "dial cut off", during: "dial"},
+		{name: "dial answered after its context ended", during: "dial", outlasts: 5 * time.Second},
+		{name: "login cut off", during: "login"},
+		{name: "login answered after its context ended", during: "login", outlasts: 5 * time.Second},
+	} {
+		t.Run("shutting the websocket down ends an attempt, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				wait := func(ctx context.Context) error {
+					err := awaitAnswer(ctx, nil)
+					if ctx.Err() == nil || tc.outlasts == 0 {
+						return err
+					}
+					time.Sleep(tc.outlasts)
+					return nil
+				}
+				var dialled atomic.Pointer[connection]
+				var dial func(context.Context, Connection) error
+				m, dial, open := newOptionalTestManager(t, &ConnectionSetup{
+					MessageFilter: "optional", Optional: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						if c, ok := conn.(*connection); ok {
+							dialled.Store(c)
+						}
+						if tc.during == "dial" {
+							if err := wait(ctx); err != nil {
+								return err
+							}
+						}
+						return dial(context.WithoutCancel(ctx), conn)
+					},
+					Authenticate: func(ctx context.Context, _ Connection) error {
+						if tc.during == "login" {
+							return wait(ctx)
+						}
+						return nil
+					},
+				})
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws := m.connectionManager[1]
+				ws.downSince = time.Now()
+				result := make(chan error, 1)
+				go func() { result <- tryOptional(t, m) }()
+				synctest.Wait()
+				require.Empty(t, result, "the attempt must be waiting for its server")
+
+				started := time.Now()
+				require.NoError(t, m.Shutdown(), "Shutdown must not error")
+				assert.Equal(t, tc.outlasts, time.Since(started), "shutting down should end the attempt's context, then wait for the attempt")
+				assert.True(t, ws.optionalReaderReturned(), "shutting down should wait for the attempt's reader")
+				require.NoError(t, <-result, "an attempt a shutdown ended must not be a failure")
+				synctest.Wait()
+				assert.Zero(t, open.Load(), "neither connection should be left open")
+				conn := dialled.Load()
+				require.NotNil(t, conn, "the attempt must have dialled")
+				assert.False(t, conn.IsConnected(), "an attempt a shutdown ended should leave its connection down")
+				assert.Nil(t, ws.optionalAttempt, "the attempt should be over")
+				assert.Empty(t, ws.connections, "an attempt a shutdown ended should keep no connection")
+				assert.Empty(t, m.connections, "the manager should track no connection")
+				requireNoConnectionReport(t, m)
+			})
+		})
+	}
+
+	t.Run("an attempt a restart ended leaves the next one alone", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			answer := make(chan struct{})
+			var logins atomic.Int32
+			m, _, open := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Authenticate: func(ctx context.Context, _ Connection) error {
+				logins.Add(1)
+				return awaitAnswer(ctx, answer)
+			}})
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			ws := m.connectionManager[1]
+			result := make(chan error, 1)
+			go func() { result <- tryOptional(t, m) }()
+			synctest.Wait()
+			m.m.Lock()
+			err := m.restart(t.Context())
+			next := ws.optionalAttempt
+			m.m.Unlock()
+			require.NoError(t, err, "restart must not error")
+			require.NotNil(t, next, "restarting the websocket must try the optional setup again at once")
+			require.NoError(t, <-result, "an attempt a restart ended must not be a failure")
+			synctest.Wait()
+			assert.Equal(t, int32(2), logins.Load(), "the next attempt should log in")
+			assert.Same(t, next, ws.optionalAttempt, "the attempt that was ended should leave the next one under way")
+			close(answer)
+			synctest.Wait()
+			assert.Same(t, next, requireManagedConnection(t, m, "optional"), "the next attempt should establish the optional connection")
+			assert.Equal(t, int64(2), open.Load(), "the server should hold the required and the optional connection")
+		})
+	})
+
+	for _, login := range []bool{true, false} {
+		t.Run("authentication switched off by the dial of an authenticated only setup, with a login "+strconv.FormatBool(login), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials, logins atomic.Int32
+				var m *Manager
+				var dial func(context.Context, Connection) error
+				setup := &ConnectionSetup{
+					MessageFilter: "optional", Optional: true, AuthenticatedOnly: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						if dials.Add(1) == 1 {
+							m.SetCanUseAuthenticatedEndpoints(false)
+						}
+						return dial(ctx, conn)
+					},
+				}
+				if login {
+					setup.Authenticate = func(context.Context, Connection) error { logins.Add(1); return nil }
+				}
+				m, dial, open := newOptionalTestManager(t, setup)
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws := m.connectionManager[1]
+				ws.downSince = time.Now()
+				require.NoError(t, tryOptional(t, m), "a setup that can no longer log in must be left down rather than fail")
+				synctest.Wait()
+				assert.Equal(t, int64(1), open.Load(), "the connection that can no longer log in should be closed")
+				_, err := m.GetConnection("optional")
+				assert.ErrorIs(t, err, ErrNotConnected, "no connection should be kept without a login")
+				assert.Zero(t, logins.Load(), "nothing should log in once authentication is off")
+				requireNoConnectionReport(t, m)
+
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+				assert.Equal(t, int32(1), dials.Load(), "the next attempt should wait for its retry")
+				time.Sleep(optionalConnectionRetryDelay)
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+				assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the setup should connect once authentication is back")
+				if login {
+					assert.Equal(t, int32(1), logins.Load(), "the connection kept should log in")
+				}
+				exp := ConnectionRestored{URL: setup.URL, MessageFilter: "optional", Subscriptions: ws.subscriptions.List(), Downtime: optionalConnectionRetryDelay}
+				assert.Equal(t, exp, requireConnectionReport[ConnectionRestored](t, m), "the setup should be reported restored once it has a connection")
+			})
+		})
+	}
+
+	errCloseFault := errors.New("close fault")
+	for _, tc := range []struct {
+		name string
+		dial bool
+		// readFault has the connection the connector dialled see a read fault, which leaves it not connected
+		readFault bool
+		connErr   error
+		login     func(Connection) error
+		closeErr  error
+		want      []error
+	}{
+		{name: "connector failing before it dials", connErr: errRefused, want: []error{common.ErrFatal, errRefused}},
+		{name: "connector failing after it dials", dial: true, connErr: errConnectionFault, want: []error{common.ErrFatal, errConnectionFault}},
+		{name: "connector returning after a read fault on the connection it dialled", dial: true, readFault: true, want: []error{common.ErrFatal, ErrNotConnected}},
+		{name: "login refused", dial: true, login: func(Connection) error { return errConnectionFault }, want: []error{common.ErrFatal, errFailedToAuthenticate, errConnectionFault}},
+		{name: "login refused on a connection already closed", dial: true, login: func(conn Connection) error { return common.AppendError(errRefused, conn.Shutdown()) }, want: []error{common.ErrFatal, errFailedToAuthenticate, errRefused}},
+		{name: "login refused with a failure to close the connection", dial: true, login: func(Connection) error { return errRefused }, closeErr: errCloseFault, want: []error{common.ErrFatal, errFailedToAuthenticate, errRefused, errCloseFault}},
+		{name: "connection shut down during its login", dial: true, login: func(conn Connection) error { return conn.Shutdown() }, want: []error{ErrNotConnected}},
+	} {
+		t.Run(tc.name+" releases the connection", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				_, dialer, optionalOpen := newConnectionCountingServer(t)
+				failToClose(dialer, tc.closeErr)
+				var dialled *connection
+				optional := &ConnectionSetup{
+					MessageFilter: "optional", Optional: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						var ok bool
+						if dialled, ok = conn.(*connection); !ok {
+							return common.GetTypeAssertError("*connection", conn)
+						}
+						if tc.dial {
+							if err := conn.Dial(ctx, dialer, nil, nil); err != nil {
+								return err
+							}
+						}
+						if tc.readFault {
+							dialled.setConnectedStatus(false)
+						}
+						return tc.connErr
+					},
+				}
+				if tc.login != nil {
+					optional.Authenticate = func(_ context.Context, conn Connection) error { return tc.login(conn) }
+				}
+				m, _, _ := newOptionalTestManager(t, optional)
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws := m.connectionManager[1]
+				ws.downSince = time.Now()
+				err := tryOptional(t, m)
+				for _, want := range tc.want {
+					assert.ErrorIs(t, err, want, "connectOptional should return why the connection was not established")
+				}
+				assert.NotErrorIs(t, err, net.ErrClosed, "connectOptional should not report closing a connection already closed")
+				synctest.Wait()
+				assert.Zero(t, optionalOpen.Load(), "the connection should be closed")
+				require.NotNil(t, dialled, "the attempt must call the connector")
+				assert.False(t, dialled.IsConnected(), "the connection should be down")
+				select {
+				case _, ok := <-dialled.shutdown:
+					assert.False(t, ok, "the connection's routines should be stopped")
+				default:
+					assert.Fail(t, "the connection's routines should be stopped")
+				}
+				assert.Empty(t, ws.connections, "the setup should track no connection")
+				assert.Len(t, m.connections, 1, "the manager should track only the required connection")
+				assert.True(t, ws.optionalReaderReturned(), "the connection should no longer be read")
+				assert.True(t, m.IsConnected(), "the websocket should stay connected")
+				assert.Empty(t, m.ReadMessageErrors, "the failed attempt should leave the websocket's fault queue empty")
+				requireNoConnectionReport(t, m)
+			})
+		})
+	}
+
+	t.Run("authentication switched off as an earlier setup is released holds back a later setup", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			_, dialer, _ := newConnectionCountingServer(t)
+			var m *Manager
+			dialNet := dialer.NetDialContext
+			dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dialNet(ctx, network, addr)
+				return &closeHookConn{Conn: conn, closing: func() { m.SetCanUseAuthenticatedEndpoints(false) }}, err
+			}
+			var dials atomic.Int32
+			var dial func(context.Context, Connection) error
+			m, dial, _ = newOptionalTestManager(t,
+				&ConnectionSetup{MessageFilter: "earlier", Optional: true, Connector: func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }},
+				&ConnectionSetup{MessageFilter: "later", Optional: true, AuthenticatedOnly: true, Connector: func(ctx context.Context, conn Connection) error {
+					dials.Add(1)
+					return dial(ctx, conn)
+				}},
+			)
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			for _, filter := range []string{"earlier", "later"} {
+				require.NoErrorf(t, requireManagedConnection(t, m, filter).Connection.NetConn().SetReadDeadline(time.Now()), "SetReadDeadline must not error for %s", filter)
+			}
+			time.Sleep(optionalConnectionRetryDelay)
+			require.True(t, m.CanUseAuthenticatedEndpoints(), "authentication must be on until the earlier connection closes")
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.True(t, requireManagedConnection(t, m, "earlier").IsConnected(), "the earlier setup should be connected again")
+			assert.Equal(t, int32(1), dials.Load(), "the later setup should not be dialled with authentication off")
+		})
+	})
+
+	t.Run("a connection faulted during its login is replaced as one lost after it", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var logins atomic.Int32
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Authenticate: func(_ context.Context, conn Connection) error {
+				if logins.Add(1) > 1 {
+					return nil
+				}
+				c, ok := conn.(*connection)
+				if !ok {
+					return common.GetTypeAssertError("*connection", conn)
+				}
+				err := c.Connection.NetConn().Close()
+				synctest.Wait() // The connection's reader relays the fault
+				return err
+			}})
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			requireNoConnectionReport(t, m)
+			time.Sleep(optionalConnectionRetryDelay)
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.ErrorIs(t, requireConnectionReport[ConnectionLost](t, m).Err, errConnectionFault, "the connection should be reported lost with its fault")
+			assert.Zero(t, requireConnectionReport[ConnectionRestored](t, m).Downtime, "the replacement should be reported restored")
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the replacement should be up")
+			assert.Empty(t, m.ReadMessageErrors, "the fault should leave the websocket's fault queue empty")
+		})
+	})
+
+	for _, readFault := range []bool{false, true} {
+		t.Run("a connection is tracked, read and logged in under a context that ends with it, a read fault "+strconv.FormatBool(readFault), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				dials, logins, reads := make(chan context.Context, 2), make(chan context.Context, 2), make(chan context.Context, 2)
+				var dialConn, loginConn, readConn Connection
+				var read string
+				var dial func(context.Context, Connection) error
+				m, dial, open := newOptionalTestManager(t, &ConnectionSetup{
+					MessageFilter: "optional", Optional: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						dialConn = conn
+						dials <- ctx
+						if err := dial(ctx, conn); err != nil {
+							return err
+						}
+						conn.SetupPingHandler(request.Unset, PingHandler{MessageType: gws.TextMessage, Message: []byte("ping"), Delay: 24 * time.Hour})
+						return nil
+					},
+					Authenticate: func(ctx context.Context, conn Connection) error {
+						loginConn = conn
+						logins <- ctx
+						return nil
+					},
+					Handler: func(ctx context.Context, conn Connection, message []byte) error {
+						readConn, read = conn, string(message)
+						reads <- ctx
+						return nil
+					},
+				})
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws := m.connectionManager[1]
+				ws.downSince = time.Now().Add(-time.Minute)
+				started := time.Now()
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+				conn := requireManagedConnection(t, m, "optional")
+				assert.Equal(t, []Connection{conn}, ws.connections, "the setup should track the connection")
+				assert.Same(t, ws, m.connections[conn], "the manager should track the connection as the setup's")
+				assert.Len(t, m.connections, 2, "the manager should track the required and the optional connection")
+				assert.Equal(t, time.Minute, requireConnectionReport[ConnectionRestored](t, m).Downtime, "the setup should be reported restored")
+
+				require.Len(t, dials, 1, "the connection must be dialled once")
+				require.Len(t, logins, 1, "the connection must log in once")
+				dialCtx, loginCtx := <-dials, <-logins
+				deadline, bounded := dialCtx.Deadline()
+				assert.True(t, bounded, "the dial should be bounded")
+				assert.Equal(t, started.Add(optionalConnectionDialTimeout), deadline, "the dial should be bounded by the optional dial timeout")
+				_, bounded = loginCtx.Deadline()
+				assert.False(t, bounded, "the login should not be bounded by the dial's timeout")
+				assert.Same(t, conn, dialConn, "the connector should dial the connection kept")
+				assert.Same(t, conn, loginConn, "the login should be the connection kept's")
+
+				require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
+				var readCtx context.Context
+				select {
+				case readCtx = <-reads:
+				case <-time.After(time.Minute):
+					require.Fail(t, "the connection's reader must handle the echo")
+				}
+				assert.Equal(t, "echo", read, "the connection's reader should handle its messages")
+				assert.Same(t, conn, readConn, "the connection's reader should handle the connection kept's messages")
+				assert.NoError(t, readCtx.Err(), "the reader's context should be live while the connection is up")
+				assert.NoError(t, loginCtx.Err(), "the login's context should be live while the connection is up")
+				assert.False(t, ws.optionalReaderReturned(), "the connection's reader should be running")
+				select {
+				case <-conn.shutdown:
+					assert.Fail(t, "the connection's routines should run until it is shut down")
+				default:
+				}
+
+				if readFault {
+					require.NoError(t, conn.Connection.NetConn().SetReadDeadline(time.Now().Add(-time.Second)), "SetReadDeadline must not error")
+					synctest.Wait()
+					assert.True(t, ws.optionalReaderReturned(), "the connection's reader should return once its read fails")
+					assert.False(t, conn.IsConnected(), "the failed read should leave the connection down")
+					require.Len(t, conn.readMessageErrors, 1, "the failed read must leave its fault for the connection monitor")
+					assert.ErrorIs(t, <-conn.readMessageErrors, errConnectionFault, "the failed read should leave a connection fault")
+					assert.Empty(t, m.ReadMessageErrors, "the failed read should leave the websocket's fault queue empty")
+				}
+				require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+				synctest.Wait()
+				assert.True(t, ws.optionalReaderReturned(), "the connection's reader should return once it is shut down")
+				assert.ErrorIs(t, readCtx.Err(), context.Canceled, "the reader's context should end with the connection")
+				assert.ErrorIs(t, loginCtx.Err(), context.Canceled, "the login's context should end with the connection")
+				select {
+				case _, ok := <-conn.shutdown:
+					assert.False(t, ok, "shutting the connection down should stop its routines")
+				default:
+					assert.Fail(t, "shutting the connection down should stop its routines")
+				}
+				select {
+				case <-m.ShutdownC:
+					assert.Fail(t, "shutting the connection down should leave the websocket's routines running")
+				default:
+				}
+				assert.Equal(t, int64(1), open.Load(), "the server should hold only the required connection")
 			})
 		})
 	}
@@ -2346,6 +3003,1383 @@ func TestOptionalConnectionFirstDialBounded(t *testing.T) {
 	assert.Less(t, deadline.Sub(called), defaultHandshakeTimeout, "the first dial should end before a whole handshake timeout")
 }
 
+// newOptionalTestManager returns a manager with a required setup, then the given optional ones, all without
+// subscriptions, along with the connector that dials their echo server, which a setup without one of its own is given,
+// and the number of connections the server holds open. It must be called in a synctest bubble, whose cleanup outlasts
+// the connection monitor
+func newOptionalTestManager(t *testing.T, optional ...*ConnectionSetup) (m *Manager, dial func(context.Context, Connection) error, open *atomic.Int64) {
+	t.Helper()
+	mockURL, dialer, open := newConnectionCountingServer(t)
+	dial = func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
+	m = NewManager()
+	setup := newDefaultSetup()
+	setup.UseMultiConnectionManagement = true
+	setup.ExchangeConfig.ConnectionMonitorDelay = 24 * time.Hour
+	setup.ExchangeConfig.WebsocketTrafficTimeout = 24 * time.Hour
+	require.NoError(t, m.Setup(setup), "Setup must not error")
+	t.Cleanup(func() {
+		m.setEnabled(false)
+		if err := m.Shutdown(); err != nil {
+			assert.ErrorIs(t, err, ErrNotConnected, "Shutdown should only fail with the websocket disconnected")
+		}
+		// The connection monitor exits at its next check, which the bubble must reach before it ends
+		time.Sleep(2 * setup.ExchangeConfig.ConnectionMonitorDelay)
+		assert.Zero(t, open.Load(), "every connection the case dialled should close")
+	})
+	for _, s := range append([]*ConnectionSetup{{MessageFilter: "required"}}, optional...) {
+		s.URL, s.SubscriptionsNotRequired = fmt.Sprintf("%s?setup=%v", mockURL, s.MessageFilter), true
+		if s.Connector == nil {
+			s.Connector = dial
+		}
+		if s.Handler == nil {
+			s.Handler = func(context.Context, Connection, []byte) error { return nil }
+		}
+		require.NoErrorf(t, m.SetupNewConnection(s), "SetupNewConnection must not error for %v", s.MessageFilter)
+	}
+	return m, dial, open
+}
+
+// awaitAnswer stands in for a server that answers once answer is closed. It gives up when ctx ends or after an hour, so
+// that a case waiting for it in error fails: the connection monitor keeps a bubble's clock moving, so nothing else
+// would
+func awaitAnswer(ctx context.Context, answer <-chan struct{}) error {
+	select {
+	case <-answer:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Hour):
+		return errors.New("server did not answer")
+	}
+}
+
+func requireManagedConnection(t *testing.T, m *Manager, filter string) *connection {
+	t.Helper()
+	found, err := m.GetConnection(filter)
+	require.NoErrorf(t, err, "GetConnection must find a connection for %s", filter)
+	conn, ok := found.(*connection)
+	require.Truef(t, ok, "GetConnection must return a managed connection for %s", filter)
+	return conn
+}
+
+// connectRequired connects m without trying its optional setups
+func connectRequired(t *testing.T, m *Manager) error {
+	t.Helper()
+	m.m.Lock()
+	defer m.m.Unlock()
+	return m.connect(t.Context())
+}
+
+// tryOptional tries the optional setups that are due an attempt and returns their failures once every attempt is over
+func tryOptional(t *testing.T, m *Manager) error {
+	t.Helper()
+	var optional common.ErrorCollector
+	m.m.Lock()
+	m.connectOptional(t.Context(), &optional)
+	m.m.Unlock()
+	return optional.Collect()
+}
+
+// callerContext returns a context with a value and a deadline, which is short of the limit on an optional dial, and
+// inherits, which reports whether another context has both
+func callerContext(t *testing.T) (ctx context.Context, inherits func(context.Context) bool) {
+	t.Helper()
+	type contextKey struct{}
+	deadline := time.Now().Add(optionalConnectionDialTimeout / 2)
+	ctx, cancel := context.WithDeadline(context.WithValue(t.Context(), contextKey{}, "caller"), deadline)
+	t.Cleanup(cancel)
+	return ctx, func(other context.Context) bool {
+		got, ok := other.Deadline()
+		return ok && got.Equal(deadline) && other.Value(contextKey{}) == "caller"
+	}
+}
+
+// hasReturned reports whether done, closed as a routine returns, has been closed
+func hasReturned(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+func lockFree(m *Manager) bool {
+	if !m.m.TryLock() {
+		return false
+	}
+	m.m.Unlock()
+	return true
+}
+
+func TestManagerRetryOptional(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// newLockedManager returns a manager marked connected with one setup, whose dials it counts, and with its lock held
+	// until unlock is called. No test using it may be in a synctest bubble, which cannot wait on a lock
+	newLockedManager := func(t *testing.T, optional bool) (m *Manager, dials *atomic.Int32, unlock func()) {
+		t.Helper()
+		dials = new(atomic.Int32)
+		m = NewManager()
+		m.useMultiConnectionManagement = true
+		m.setEnabled(true)
+		m.setState(connectedState)
+		m.connectionManager = []*websocket{{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{Optional: optional, Connector: func(context.Context, Connection) error {
+			dials.Add(1)
+			return errDastardlyReason
+		}}}}
+		m.m.Lock()
+		unlock = sync.OnceFunc(m.m.Unlock)
+		t.Cleanup(unlock)
+		return m, dials, unlock
+	}
+
+	t.Run("a websocket without optional connections leaves its lock alone", func(t *testing.T) {
+		m, dials, _ := newLockedManager(t, false)
+		returned := make(chan struct{})
+		go func() {
+			m.retryOptional(t.Context())
+			close(returned)
+		}()
+		select {
+		case <-returned:
+			assert.Zero(t, dials.Load(), "a required connection should not be dialled")
+		case <-time.After(5 * time.Second):
+			assert.Fail(t, "retryOptional should not wait on the websocket's lock")
+		}
+	})
+
+	t.Run("a websocket with an optional connection waits for its lock", func(t *testing.T) {
+		m, dials, unlock := newLockedManager(t, true)
+		returned := make(chan struct{})
+		go func() {
+			m.retryOptional(t.Context())
+			close(returned)
+		}()
+		assert.Never(t, func() bool { return dials.Load() != 0 }, 50*time.Millisecond, 5*time.Millisecond, "nothing should be dialled while the websocket's lock is held")
+		unlock()
+		select {
+		case <-returned:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "retryOptional must return once the websocket's lock is free")
+		}
+		assert.Eventually(t, func() bool { return dials.Load() == 1 }, 5*time.Second, 5*time.Millisecond, "the optional connection should be dialled once the lock is free")
+	})
+
+	for _, verbose := range []bool{false, true} {
+		t.Run("a slow server that refuses a connection, verbose "+strconv.FormatBool(verbose), func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, t.Name())
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				ctx, inherits := callerContext(t)
+				var dials atomic.Int32
+				m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, _ Connection) error {
+					dials.Add(1)
+					assert.True(t, inherits(ctx), "the attempt's context should come from the caller's")
+					return common.AppendError(awaitAnswer(ctx, answer), errDastardlyReason)
+				}})
+				m.exchangeName, m.verbose = t.Name(), verbose
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				logged() // What connecting logs when verbose
+				started := time.Now()
+				m.retryOptional(ctx)
+				require.Zero(t, time.Since(started), "retryOptional must not wait for the attempt")
+				require.True(t, lockFree(m), "retryOptional must release the websocket's lock")
+				synctest.Wait()
+				require.Equal(t, int32(1), dials.Load(), "the optional connection must be dialled")
+				assert.Empty(t, logged(), "nothing should be logged while the attempt is under way")
+				close(answer)
+				synctest.Wait()
+				var want []string
+				if verbose {
+					want = []string{"[DEBUG] WEBSOCKET " + t.Name() + " websocket: cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error() + ", retrying in 30s"}
+				}
+				assert.Equal(t, want, logged(), "a failed retry should be logged only when verbose")
+			})
+		})
+	}
+
+	t.Run("a lost connection is released and reported though the context has ended", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			require.NoError(t, requireManagedConnection(t, m, "optional").Connection.NetConn().Close(), "closing the optional connection's socket must not error")
+			synctest.Wait()
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			m.retryOptional(ctx)
+			_, err := m.GetConnection("optional")
+			assert.ErrorIs(t, err, ErrNotConnected, "the lost connection should no longer be found")
+			assert.Equal(t, "optional", requireConnectionReport[ConnectionLost](t, m).MessageFilter, "the connection should be reported lost")
+			requireNoConnectionReport(t, m)
+		})
+	})
+
+	t.Run("a connection established logs no failure", func(t *testing.T) {
+		logged := testutils.CaptureLogs(t, t.Name())
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
+			m.exchangeName, m.verbose = t.Name(), true
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			m.retryOptional(t.Context())
+			synctest.Wait()
+			conn := requireManagedConnection(t, m, "optional")
+			assert.True(t, conn.IsConnected(), "the optional connection should be up")
+			assert.NotContains(t, strings.Join(logged(), "\n"), "retrying in", "no retry should be logged for a connection that is up")
+		})
+	})
+}
+
+func TestManagerReleaseLostOptional(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	errCloseFault := errors.New("close fault")
+	fault := fmt.Errorf("%w: test fault", errConnectionFault)
+	for _, tc := range []struct {
+		name string
+		// connection has the setup hold the connection dialled, and other one that is not the manager's own type
+		connection, other bool
+		fault             error
+		closeErr          error
+		// downSince has the setup already reported lost
+		downSince bool
+		reported  bool
+		logged    string
+	}{
+		{name: "no connection"},
+		{name: "faulted connection", connection: true, fault: fault, reported: true, logged: "optional connection lost: " + fault.Error()},
+		{name: "faulted connection failing to close", connection: true, fault: fault, closeErr: errCloseFault, reported: true, logged: "optional connection lost: " + fault.Error() + ", " + errCloseFault.Error()},
+		{name: "faulted connection of a setup already reported lost", connection: true, fault: fault, downSince: true, logged: "optional connection lost: " + fault.Error()},
+		{name: "connection shut down before a fault", connection: true, logged: "optional connection lost"},
+		{name: "connection shut down before a fault, failing to close", connection: true, closeErr: errCloseFault, logged: "optional connection lost: " + errCloseFault.Error()},
+		{name: "connection that queues no fault", other: true, logged: "optional connection lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, t.Name())
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			failToClose(dialer, tc.closeErr)
+			m := NewManager()
+			m.exchangeName = t.Name()
+			m.useMultiConnectionManagement = true
+			ws := &websocket{setup: &ConnectionSetup{URL: wsURL, MessageFilter: "optional", Optional: true}, subscriptions: subscription.NewStore()}
+			var downSince time.Time
+			if tc.downSince {
+				downSince = time.Now().Add(-time.Hour)
+			}
+			retryAt := time.Now().Add(time.Hour)
+			ws.downSince, ws.optionalRetryAt = downSince, retryAt
+			if tc.connection {
+				conn := m.createConnectionFromSetup(ws.setup)
+				conn.readMessageErrors = make(chan error, 1)
+				require.NoError(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must not error")
+				if tc.fault != nil {
+					conn.readMessageErrors <- tc.fault
+				}
+				m.trackConnection(conn, ws)
+			}
+			if tc.other {
+				m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, ws)
+			}
+			ctx := request.WithHeaders(t.Context(), http.Header{"Caller": {"release"}})
+			m.releaseLostOptional(ctx, ws)
+			assert.Empty(t, ws.connections, "the setup should hold no connection")
+			assert.Empty(t, m.connections, "the manager should track no connection")
+			assert.Equal(t, retryAt, ws.optionalRetryAt, "the setup's retry should be left alone")
+			assert.Eventually(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection should be closed")
+			if tc.reported {
+				exp := ConnectionLost{URL: wsURL, MessageFilter: "optional", Subscriptions: ws.subscriptions.List(), Err: tc.fault}
+				require.Len(t, m.DataHandler.C, 1, "the loss must be reported once")
+				assert.Equal(t, stream.Payload{Ctx: common.FreezeContext(ctx), Data: exp}, <-m.DataHandler.C, "the loss should be reported with its fault under the caller's context")
+				assert.NotZero(t, ws.downSince, "the setup should be marked down")
+			} else {
+				assert.Equal(t, downSince, ws.downSince, "the setup's outage should be left alone")
+			}
+			requireNoConnectionReport(t, m)
+			var want []string
+			if tc.logged != "" {
+				want = []string{"[WARN] WEBSOCKET " + t.Name() + " websocket: [URL:" + wsURL + "] " + tc.logged}
+			}
+			assert.Equal(t, want, logged(), "a connection released should be logged once, with its fault and any failure to close it")
+		})
+	}
+}
+
+func TestManagerStartOptional(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		loginErr error
+	}{
+		{name: "established"},
+		{name: "refused", loginErr: errDastardlyReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				ctx, inherits := callerContext(t)
+				var dialled Connection
+				limiter := request.NewRateLimitWithWeight(time.Second, 1, 1)
+				var dial func(context.Context, Connection) error
+				setup := &ConnectionSetup{
+					MessageFilter: "optional", Optional: true, ResponseMaxLimit: time.Minute, RateLimit: limiter,
+					Connector: func(ctx context.Context, conn Connection) error {
+						dialled = conn
+						assert.True(t, inherits(ctx), "the attempt's context should come from the caller's")
+						if err := awaitAnswer(ctx, answer); err != nil {
+							return err
+						}
+						return dial(ctx, conn)
+					},
+					Authenticate: func(context.Context, Connection) error { return tc.loginErr },
+				}
+				m, dial, open := newOptionalTestManager(t, setup)
+				m.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				ws, downSince := m.connectionManager[1], time.Now()
+				ws.downSince = downSince
+				ctx = request.WithHeaders(ctx, http.Header{"Caller": {"start"}})
+				m.m.Lock()
+				attempt := m.startOptional(ctx, ws)
+				m.m.Unlock()
+				assert.Equal(t, time.Now().Add(optionalConnectionRetryDelay), ws.optionalRetryAt, "the next attempt should be due a retry delay after this one started")
+				conn := ws.optionalAttempt
+				require.NotNil(t, conn, "the setup must have an attempt under way")
+				assert.False(t, ws.optionalReaderReturned(), "the next attempt should wait for this one's connection to be read no longer")
+				assert.Empty(t, ws.connections, "the connection should not be tracked before it is established")
+				assert.Equal(t, setup.URL, conn.URL, "the connection should be the setup's")
+				assert.Equal(t, time.Minute, conn.ResponseMaxLimit, "the connection should have the setup's response limit")
+				assert.Same(t, limiter, conn.RateLimit, "the connection should have the setup's rate limiter")
+				assert.NotEqual(t, m.ReadMessageErrors, conn.readMessageErrors, "the connection should report its faults apart from the websocket's")
+				assert.Equal(t, 1, cap(conn.readMessageErrors), "the connection's reader should not wait to report its fault")
+				synctest.Wait()
+				assert.Nil(t, dialled, "nothing should be dialled until the attempt is made")
+
+				result := make(chan error, 1)
+				go func() { result <- attempt() }()
+				synctest.Wait()
+				assert.Same(t, conn, dialled, "the attempt should dial the setup's new connection")
+				close(answer)
+				require.ErrorIs(t, <-result, tc.loginErr, "the attempt must return only why it failed")
+				assert.Nil(t, ws.optionalAttempt, "the attempt should be over")
+				if tc.loginErr != nil {
+					synctest.Wait()
+					assert.Empty(t, ws.connections, "a failed attempt should keep no connection")
+					assert.Equal(t, downSince, ws.downSince, "a failed attempt should leave the setup's outage alone")
+					assert.Equal(t, int64(1), open.Load(), "a failed attempt should close its connection")
+					return
+				}
+				assert.Equal(t, []Connection{conn}, ws.connections, "the setup should keep the connection")
+				assert.True(t, conn.IsConnected(), "the connection should be up")
+				require.Len(t, m.DataHandler.C, 1, "the setup must be reported restored once")
+				payload := <-m.DataHandler.C
+				assert.Equal(t, common.FreezeContext(ctx), payload.Ctx, "the setup should be reported restored under the caller's context")
+				assert.IsType(t, ConnectionRestored{}, payload.Data, "the setup should be reported restored")
+			})
+		})
+	}
+
+	t.Run("ending the attempt stops only its connection's routines", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		attemptContexts := make(chan context.Context, 1)
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{Optional: true, Connector: func(ctx context.Context, _ Connection) error {
+			attemptContexts <- ctx
+			return ctx.Err()
+		}}}
+		m.m.Lock()
+		attempt := m.startOptional(t.Context(), ws)
+		m.m.Unlock()
+		conn := ws.optionalAttempt
+		select {
+		case <-conn.shutdown:
+			require.Fail(t, "the connection's routines must run until it is shut down")
+		default:
+		}
+		conn.stopRoutines()
+		select {
+		case <-conn.shutdown:
+		default:
+			assert.Fail(t, "ending the attempt should stop the connection's routines")
+		}
+		select {
+		case <-m.ShutdownC:
+			assert.Fail(t, "ending the attempt should leave the websocket's routines running")
+		default:
+		}
+		assert.NotPanics(t, func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") }, "shutting the connection down should not stop its routines twice")
+		require.ErrorIs(t, attempt(), context.Canceled, "ending the attempt must end the context it is made under")
+		require.Len(t, attemptContexts, 1, "the attempt must be dialled")
+		assert.ErrorIs(t, (<-attemptContexts).Err(), context.Canceled, "the attempt should be dialled under the context that was ended")
+	})
+
+	t.Run("a shutdown waits for the attempt from its start, and the attempt for the websocket's lock to end", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.setState(connectedState)
+		dialling, answer := make(chan struct{}), make(chan struct{})
+		answerNow := sync.OnceFunc(func() { close(answer) })
+		t.Cleanup(answerNow)
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{Optional: true, Connector: func(context.Context, Connection) error {
+			close(dialling)
+			select {
+			case <-answer:
+			case <-time.After(5 * time.Second): // Unanswered if startOptional makes the attempt itself
+			}
+			return errDastardlyReason
+		}}}
+		m.connectionManager = []*websocket{ws}
+		m.m.Lock()
+		attempt := m.startOptional(t.Context(), ws)
+		m.m.Unlock()
+		result, shutDown := make(chan error, 1), make(chan error, 1)
+		go func() { shutDown <- m.Shutdown() }()
+		require.Eventually(t, func() bool { return !m.IsConnected() }, 5*time.Second, time.Millisecond, "the shutdown must have the websocket's lock")
+		stillWaits := func(attemptIs string) {
+			t.Helper()
+			select {
+			case <-shutDown:
+				assert.Failf(t, "a shutdown should wait for the attempt", "the attempt is %s", attemptIs)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		stillWaits("not made yet")
+		go func() { result <- attempt() }()
+		select {
+		case <-dialling:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the attempt must dial")
+		}
+		stillWaits("dialling")
+		answerNow()
+		for _, tc := range []struct {
+			name string
+			err  <-chan error
+		}{
+			{"the shutdown", shutDown},
+			{"the attempt it ended", result},
+		} {
+			select {
+			case err := <-tc.err:
+				assert.NoErrorf(t, err, "%s should not error", tc.name)
+			case <-time.After(5 * time.Second):
+				require.Failf(t, "neither may wait for the other for ever", "%s must return", tc.name)
+			}
+		}
+	})
+}
+
+func TestManagerLoginOptional(t *testing.T) {
+	t.Parallel()
+	errCloseFault := errors.New("close fault")
+
+	// login runs loginOptional for setup under ctx, on a connection of its own
+	login := func(ctx context.Context, m *Manager, setup *ConnectionSetup) (conn *connection, keep func() bool, readerDone chan struct{}, err error) {
+		conn, readerDone = m.createConnectionFromSetup(setup), make(chan struct{})
+		conn.readMessageErrors = make(chan error, 1)
+		keep, err = m.loginOptional(ctx, conn, setup, readerDone)
+		return conn, keep, readerDone, err
+	}
+
+	for _, tc := range []struct {
+		name string
+		// within is the caller's own limit on the dial, or zero for none
+		within time.Duration
+		want   time.Duration
+	}{
+		{name: "limit on a dial that is not answered", want: optionalConnectionDialTimeout},
+		{name: "shorter limit of the caller's", within: time.Second, want: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.within != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.within)
+					defer cancel()
+				}
+				m := NewManager()
+				started := time.Now()
+				_, _, readerDone, err := login(ctx, m, &ConnectionSetup{Connector: func(ctx context.Context, _ Connection) error { return awaitAnswer(ctx, nil) }})
+				require.ErrorIs(t, err, context.DeadlineExceeded, "loginOptional must return that the dial took too long")
+				assert.Equal(t, tc.want, time.Since(started), "the dial should be given up at its limit")
+				assert.True(t, hasReturned(readerDone), "a connection never read should count as read no longer")
+				m.Wg.Wait() // Nothing is left running
+			})
+		})
+	}
+
+	t.Run("a login may take longer than a dial", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, _ := newConnectionCountingServer(t)
+			m := NewManager()
+			m.SetCanUseAuthenticatedEndpoints(true)
+			conn, _, _, err := login(t.Context(), m, &ConnectionSetup{
+				URL:       wsURL,
+				Connector: func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				Handler:   func(context.Context, Connection, []byte) error { return nil },
+				Authenticate: func(ctx context.Context, _ Connection) error {
+					time.Sleep(2 * optionalConnectionDialTimeout)
+					return ctx.Err()
+				},
+			})
+			require.NoError(t, err, "loginOptional must not limit the login as it does the dial")
+			assert.True(t, conn.IsConnected(), "the connection should be up")
+			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+			m.Wg.Wait()
+		})
+	})
+
+	for _, tc := range []struct {
+		name            string
+		login           bool
+		canAuthenticate bool
+		wantLogins      int
+	}{
+		{name: "setup with a login", login: true, canAuthenticate: true, wantLogins: 1},
+		{name: "setup with a login while authentication is off", login: true},
+		{name: "setup without a login", canAuthenticate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				wsURL, dialer, open := newConnectionCountingServer(t)
+				m := NewManager()
+				m.SetCanUseAuthenticatedEndpoints(tc.canAuthenticate)
+				caller, inherits := callerContext(t)
+				var readContext context.Context
+				dialContexts := make(chan context.Context, 1)
+				var loginConn, readConn Connection
+				var logins int
+				read := make(chan string, 1)
+				setup := &ConnectionSetup{
+					URL: wsURL,
+					Connector: func(ctx context.Context, conn Connection) error {
+						dialContexts <- ctx
+						assert.True(t, lockFree(m), "the connection should be dialled without the websocket's lock")
+						return conn.Dial(ctx, dialer, nil, nil)
+					},
+					Handler: func(ctx context.Context, conn Connection, message []byte) error {
+						readConn, readContext = conn, ctx
+						read <- string(message)
+						return nil
+					},
+				}
+				exchangeMessage := func(conn Connection) error {
+					if err := conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")); err != nil {
+						return err
+					}
+					select {
+					case message := <-read:
+						assert.Equal(t, "echo", message, "the reader should handle the answer")
+						return nil
+					case <-time.After(time.Minute):
+						return errors.New("answer not read")
+					}
+				}
+				if tc.login {
+					setup.Authenticate = func(ctx context.Context, conn Connection) error {
+						loginConn = conn
+						logins++
+						assert.True(t, inherits(ctx), "the login should run under the attempt's context")
+						assert.True(t, lockFree(m), "the connection should log in without the websocket's lock")
+						return exchangeMessage(conn) // A login needs the connection's reader for its answer
+					}
+				}
+				ctx, cancel := context.WithCancel(caller)
+				defer cancel()
+				conn, keep, readerDone, err := login(ctx, m, setup)
+				require.NoError(t, err, "loginOptional must not error")
+				require.Equal(t, tc.wantLogins, logins, "the connection must log in only when it has a login to make")
+				dialContext := <-dialContexts
+				assert.True(t, inherits(dialContext), "the dial's context should come from the attempt's")
+				assert.ErrorIs(t, dialContext.Err(), context.Canceled, "the dial's context should be released")
+				if tc.wantLogins != 0 {
+					assert.Same(t, conn, loginConn, "the login should be for the connection given")
+				}
+				assert.Empty(t, m.connections, "loginOptional should leave tracking the connection to its caller")
+				require.NoError(t, exchangeMessage(conn), "the connection's messages must be read")
+				assert.True(t, inherits(readContext), "the reader's context should come from the attempt's")
+				assert.NoError(t, readContext.Err(), "the reader's context should outlive the dial's")
+
+				require.True(t, keep(), "the connection must be kept while its context is live")
+				cancel()
+				synctest.Wait()
+				assert.True(t, conn.IsConnected(), "a connection kept should be left up as its attempt's context ends")
+				require.NoError(t, exchangeMessage(conn), "the connection's messages must still be read")
+				assert.Same(t, conn, readConn, "the reader should handle the messages of the connection given")
+				assert.False(t, hasReturned(readerDone), "the connection should be read until it is shut down")
+				require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+				m.Wg.Wait()
+				assert.True(t, hasReturned(readerDone), "the reader should have returned once nothing is waited for")
+				synctest.Wait()
+				assert.Zero(t, open.Load(), "the connection should be closed")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		login    func(Connection) error
+		closeErr error
+		want     error
+	}{
+		{name: "login refused", login: func(Connection) error { return errDastardlyReason }, want: errDastardlyReason},
+		{name: "login refused with a connection that fails to close", login: func(Connection) error { return errDastardlyReason }, closeErr: errCloseFault, want: errCloseFault},
+		{name: "login cut off by its connection closing", login: func(conn Connection) error { return common.AppendError(net.ErrClosed, conn.Shutdown()) }, want: net.ErrClosed},
+		{name: "login cancelled", login: func(Connection) error { return context.Canceled }, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				wsURL, dialer, open := newConnectionCountingServer(t)
+				failToClose(dialer, tc.closeErr)
+				m := NewManager()
+				m.SetCanUseAuthenticatedEndpoints(true)
+				conn, _, readerDone, err := login(t.Context(), m, &ConnectionSetup{
+					URL:          wsURL,
+					Connector:    func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+					Handler:      func(context.Context, Connection, []byte) error { return nil },
+					Authenticate: func(_ context.Context, conn Connection) error { return tc.login(conn) },
+				})
+				require.ErrorIs(t, err, errFailedToAuthenticate, "loginOptional must return the failed login")
+				assert.ErrorIs(t, err, common.ErrFatal, "a failed login should be fatal to the connection")
+				assert.ErrorIs(t, err, tc.want, "loginOptional should return why the login failed")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+				m.Wg.Wait()
+				assert.True(t, hasReturned(readerDone), "the reader should have returned once nothing is waited for")
+				synctest.Wait()
+				assert.Zero(t, open.Load(), "the connection should be closed")
+			})
+		})
+	}
+
+	t.Run("context ended during the login", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			m := NewManager()
+			m.SetCanUseAuthenticatedEndpoints(true)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			conn, keep, readerDone, err := login(ctx, m, &ConnectionSetup{
+				URL:       wsURL,
+				Connector: func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				Handler:   func(context.Context, Connection, []byte) error { return nil },
+				Authenticate: func(ctx context.Context, _ Connection) error {
+					require.Equal(t, int64(1), open.Load(), "the connection must be open as it logs in")
+					cancel()
+					require.ErrorIs(t, ctx.Err(), context.Canceled, "the login's context must end with the attempt's")
+					synctest.Wait()
+					assert.Zero(t, open.Load(), "the connection should close as its context ends, whatever its login does")
+					return nil
+				},
+			})
+			require.NoError(t, err, "loginOptional must not error for a login that succeeded")
+			assert.False(t, keep(), "a connection whose context ended should not be kept")
+			assert.False(t, conn.IsConnected(), "the connection should be down")
+			m.Wg.Wait()
+			assert.True(t, hasReturned(readerDone), "the reader should have returned once nothing is waited for")
+		})
+	})
+}
+
+func TestManagerSettleOptional(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	own, next := &connection{subscriptions: subscription.NewStore()}, &connection{subscriptions: subscription.NewStore()}
+	for _, tc := range []struct {
+		name string
+		// attempt is the setup's as this one ends: its own, none once a shutdown ended it, or one started since
+		attempt *connection
+		err     error
+		// ended has the connection's context end before the attempt does
+		ended     bool
+		downSince bool
+		want      error
+		kept      bool
+	}{
+		{name: "established", attempt: own, kept: true},
+		{name: "established for a setup reported lost", attempt: own, downSince: true, kept: true},
+		{name: "failed", attempt: own, err: fmt.Errorf("%w: %w", common.ErrFatal, errDastardlyReason), want: errDastardlyReason},
+		{name: "failed for a setup reported lost", attempt: own, err: errDastardlyReason, downSince: true, want: errDastardlyReason},
+		{name: "authentication switched off", attempt: own, err: errAuthenticatedEndpointsUnavailable},
+		{name: "authentication switched off, with the error wrapped", attempt: own, err: fmt.Errorf("%w: %w", common.ErrFatal, errAuthenticatedEndpointsUnavailable)},
+		{name: "connection's context ended", attempt: own, ended: true, want: ErrNotConnected},
+		{name: "established as a shutdown ended it"},
+		{name: "failed as a shutdown ended it", err: errDastardlyReason},
+		{name: "established for a setup reported lost, with another attempt started since", attempt: next, downSince: true},
+		{name: "failed with another attempt started since", attempt: next, err: errDastardlyReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, t.Name())
+			m := NewManager()
+			m.exchangeName = t.Name()
+			m.useMultiConnectionManagement = true
+			ws := &websocket{setup: &ConnectionSetup{URL: "wss://optional", MessageFilter: "optional", Optional: true}, subscriptions: subscription.NewStore(), optionalAttempt: tc.attempt}
+			m.connectionManager = []*websocket{ws}
+			if tc.downSince {
+				ws.downSince = time.Now().Add(-time.Hour)
+			}
+			ws.optionalRetryAt = time.Now().Add(time.Hour)
+			downSince, retryAt := ws.downSince, ws.optionalRetryAt
+			var keep func() bool
+			if tc.err == nil {
+				keep = func() bool {
+					assert.False(t, lockFree(m), "the connection should be kept with the websocket's lock held")
+					return !tc.ended
+				}
+			}
+			ctx := request.WithHeaders(t.Context(), http.Header{"Caller": {"settle"}})
+			err := m.settleOptional(ctx, ws, own, keep, tc.err)
+			require.True(t, lockFree(m), "settleOptional must release the websocket's lock")
+			require.ErrorIs(t, err, tc.want, "settleOptional must return only why the attempt failed")
+			assert.Equal(t, retryAt, ws.optionalRetryAt, "the setup's retry should be left alone")
+			if tc.attempt == next {
+				assert.Same(t, next, ws.optionalAttempt, "the next attempt should be left under way")
+			} else {
+				assert.Nil(t, ws.optionalAttempt, "the setup should have no attempt under way")
+			}
+			if !tc.kept {
+				assert.Empty(t, ws.connections, "the setup should track no connection")
+				assert.Empty(t, m.connections, "the manager should track no connection")
+				assert.Equal(t, downSince, ws.downSince, "the setup's outage should be left alone until it has a connection")
+				requireNoConnectionReport(t, m)
+				assert.Empty(t, logged(), "nothing should be logged without a connection")
+				return
+			}
+			assert.Equal(t, []Connection{own}, ws.connections, "the setup should track the connection")
+			assert.Equal(t, map[Connection]*websocket{own: ws}, m.connections, "the manager should track the connection as the setup's")
+			assert.Equal(t, []string{"[INFO] WEBSOCKET " + t.Name() + " websocket: [URL:wss://optional] optional connection established"}, logged(), "the connection should be logged once")
+			if tc.downSince {
+				require.Len(t, m.DataHandler.C, 1, "the setup must be reported restored once")
+				payload := <-m.DataHandler.C
+				assert.Equal(t, common.FreezeContext(ctx), payload.Ctx, "the setup should be reported restored under the caller's context")
+				up, ok := payload.Data.(ConnectionRestored)
+				require.Truef(t, ok, "the setup must be reported restored, not %#v", payload.Data)
+				assert.GreaterOrEqual(t, up.Downtime, time.Hour, "the downtime should run from the loss")
+				up.Downtime = 0
+				assert.Equal(t, ConnectionRestored{URL: "wss://optional", MessageFilter: "optional", Subscriptions: ws.subscriptions.List()}, up, "the setup should be reported restored")
+				assert.Zero(t, ws.downSince, "the setup should no longer be down")
+			}
+			requireNoConnectionReport(t, m)
+		})
+	}
+
+	t.Run("waits for the websocket's lock", func(t *testing.T) {
+		m := NewManager()
+		ws := &websocket{setup: new(ConnectionSetup), subscriptions: subscription.NewStore(), optionalAttempt: own}
+		m.m.Lock()
+		unlock := sync.OnceFunc(m.m.Unlock)
+		t.Cleanup(unlock)
+		var kept atomic.Bool
+		result := make(chan error, 1)
+		go func() {
+			result <- m.settleOptional(t.Context(), ws, own, func() bool { kept.Store(true); return true }, nil)
+		}()
+		assert.Never(t, kept.Load, 50*time.Millisecond, 5*time.Millisecond, "nothing should be kept while the websocket's lock is held")
+		unlock()
+		select {
+		case err := <-result:
+			assert.NoError(t, err, "settleOptional should not error")
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "settleOptional must return once the lock is free")
+		}
+		assert.True(t, kept.Load(), "the connection should be kept once the lock is free")
+	})
+}
+
+func TestManagerStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		state    uint32
+		disabled bool
+		// authenticatedOnly has the optional setup need authenticated endpoints, which can be used
+		authenticatedOnly bool
+		want              error
+		names             string
+	}{
+		{name: "disconnected", state: disconnectedState},
+		{name: "disconnected, with an authenticated only optional setup", state: disconnectedState, authenticatedOnly: true},
+		{name: "never connected", state: uninitialisedState},
+		{name: "disabled", state: disconnectedState, disabled: true, want: ErrWebsocketNotEnabled},
+		{name: "disabled but not yet shut down", state: connectedState, disabled: true, want: ErrWebsocketNotEnabled},
+		{name: "connecting", state: connectingState, want: errAlreadyReconnecting, names: "GTX "},
+		{name: "connected", state: connectedState, want: errAlreadyConnected, names: "GTX "},
+	} {
+		t.Run("websocket "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				ctx, inherits := callerContext(t)
+				var requiredDials, optionalDials, prepared atomic.Int32
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, AuthenticatedOnly: tc.authenticatedOnly, Connector: func(ctx context.Context, _ Connection) error {
+					optionalDials.Add(1)
+					assert.True(t, inherits(ctx), "the optional connection should be dialled under the caller's context")
+					return common.AppendError(awaitAnswer(ctx, answer), errDastardlyReason)
+				}})
+				m.connectionManager[0].setup.Connector = func(ctx context.Context, conn Connection) error {
+					requiredDials.Add(1)
+					assert.True(t, inherits(ctx), "the required connection should be dialled under the caller's context")
+					assert.False(t, lockFree(m), "the required connection should be dialled with the websocket's lock held")
+					return dial(ctx, conn)
+				}
+				// Connecting makes a setup with a retry still to come due at once, while one overdue already shows any attempt
+				retryAt := time.Now().Add(time.Hour)
+				if tc.want != nil {
+					retryAt = time.Now().Add(-time.Second)
+				}
+				m.connectionManager[1].optionalRetryAt = retryAt
+				m.SetCanUseAuthenticatedEndpoints(true)
+				m.preConnect = func(ctx context.Context) {
+					prepared.Add(1)
+					assert.True(t, inherits(ctx), "the exchange should prepare under the caller's context")
+					assert.True(t, lockFree(m), "the exchange should prepare without the websocket's lock")
+				}
+				m.setEnabled(!tc.disabled)
+				m.setState(tc.state)
+				var optional common.ErrorCollector
+				started := time.Now()
+				err := m.start(ctx, &optional)
+				assert.Zero(t, time.Since(started), "start should not wait for the optional connection")
+				require.True(t, lockFree(m), "start must release the websocket's lock")
+				synctest.Wait()
+				if tc.want != nil {
+					require.ErrorIs(t, err, tc.want, "start must return why it did not connect")
+					assert.EqualError(t, err, tc.names+tc.want.Error(), "start should name the exchange of a websocket already connecting or connected")
+					assert.Equal(t, retryAt, m.connectionManager[1].optionalRetryAt, "start should leave the optional connection's retry alone")
+					assert.Zero(t, prepared.Load(), "the exchange should prepare only for a connection attempt")
+					assert.Zero(t, requiredDials.Load(), "start should not dial the required connection")
+					assert.Zero(t, optionalDials.Load(), "start should not dial the optional connection")
+					m.setState(disconnectedState) // Nothing is connected, so there is nothing for the cleanup to shut down
+					return
+				}
+				require.NoError(t, err, "start must not error")
+				assert.Equal(t, int32(1), prepared.Load(), "the exchange should prepare once")
+				assert.Equal(t, int32(1), requiredDials.Load(), "the required connection should be dialled once")
+				assert.True(t, requireManagedConnection(t, m, "required").IsConnected(), "the required connection should be up")
+				require.Equal(t, int32(1), optionalDials.Load(), "connecting must leave the optional setup due an attempt at once")
+				close(answer)
+				assert.ErrorIs(t, optional.Collect(), errDastardlyReason, "the optional connection's failure should be collected")
+				assert.True(t, m.IsConnected(), "the optional connection's failure should leave the websocket connected")
+			})
+		})
+	}
+
+	t.Run("waits for the websocket's lock", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.setEnabled(true)
+		dialled := make(chan struct{})
+		m.connector = func() error { close(dialled); return errDastardlyReason }
+		m.connectionMonitorRunning.Store(true) // Nothing is connected, so there is nothing to monitor
+		m.m.Lock()
+		unlock := sync.OnceFunc(m.m.Unlock)
+		t.Cleanup(unlock)
+		result := make(chan error, 1)
+		go func() { result <- m.start(t.Context(), new(common.ErrorCollector)) }()
+		select {
+		case <-dialled:
+			require.Fail(t, "start must not dial while another routine holds the websocket's lock")
+		case <-time.After(50 * time.Millisecond):
+		}
+		unlock()
+		select {
+		case err := <-result:
+			assert.ErrorIs(t, err, errDastardlyReason, "start should connect once the lock is released")
+		case <-time.After(5 * time.Second):
+			assert.Fail(t, "start should connect once the lock is released")
+		}
+	})
+
+	t.Run("required connection refused", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var dials atomic.Int32
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+				dials.Add(1)
+				return errDastardlyReason
+			}})
+			errRefused := errors.New("connection refused")
+			m.connectionManager[0].setup.Connector = func(context.Context, Connection) error { return errRefused }
+			var optional common.ErrorCollector
+			err := m.start(t.Context(), &optional)
+			require.ErrorIs(t, err, errRefused, "start must return the required connection's failure")
+			assert.ErrorIs(t, err, common.ErrFatal, "the required connection's failure should be fatal")
+			assert.False(t, m.IsConnected(), "the websocket should be disconnected")
+			assert.NoError(t, optional.Collect(), "no optional connection should fail")
+			assert.Zero(t, dials.Load(), "no optional connection should be dialled for a disconnected websocket")
+		})
+	})
+
+	t.Run("subscription refused", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
+			refuseSubscription(m.connectionManager[0].setup, errDastardlyReason)
+			var optional common.ErrorCollector
+			require.ErrorIs(t, m.start(t.Context(), &optional), errDastardlyReason, "start must return the refused subscription")
+			assert.True(t, m.IsConnected(), "a refused subscription should leave the websocket connected")
+			require.NoError(t, optional.Collect(), "the optional connection must not fail")
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up")
+		})
+	})
+
+	t.Run("authenticated only optional setup due once authentication is back", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, AuthenticatedOnly: true})
+			m.SetCanUseAuthenticatedEndpoints(false)
+			m.connectionManager[1].optionalRetryAt = time.Now().Add(time.Hour)
+			var optional common.ErrorCollector
+			require.NoError(t, m.start(t.Context(), &optional), "start must not error")
+			require.NoError(t, optional.Collect(), "a setup skipped must not be a failure")
+			_, err := m.GetConnection("optional")
+			require.ErrorIs(t, err, ErrNotConnected, "the optional connection must not be dialled without authentication")
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should not wait for the retry of an attempt made before the websocket connected")
+		})
+	})
+}
+
+// refuseSubscription has setup make a subscription that its server refuses with err
+func refuseSubscription(setup *ConnectionSetup, err error) {
+	setup.SubscriptionsNotRequired = false
+	setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "refused"}}, nil }
+	setup.Subscriber = func(context.Context, Connection, subscription.List) error { return err }
+}
+
+func TestManagerRestart(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	type contextKey struct{}
+
+	// newRestartTestManager returns a manager whose optional connection, once held, waits for answer and is then refused
+	// with optionalErr if set. The optional connection's dials give the value their context has
+	newRestartTestManager := func(t *testing.T, optionalErr error) (m *Manager, held *atomic.Bool, answer chan struct{}, dials chan any) {
+		t.Helper()
+		held, answer, dials = new(atomic.Bool), make(chan struct{}), make(chan any, 4)
+		var dial func(context.Context, Connection) error
+		m, dial, _ = newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, conn Connection) error {
+			dials <- ctx.Value(contextKey{})
+			if held.Load() {
+				if err := awaitAnswer(ctx, answer); err != nil {
+					return err
+				}
+				if optionalErr != nil {
+					return optionalErr
+				}
+			}
+			return dial(ctx, conn)
+		}})
+		return m, held, answer, dials
+	}
+	restart := func(ctx context.Context, m *Manager) error {
+		m.m.Lock()
+		defer m.m.Unlock()
+		return m.restart(ctx)
+	}
+
+	t.Run("disconnected websocket", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _, dials := newRestartTestManager(t, nil)
+			err := restart(t.Context(), m)
+			require.ErrorIs(t, err, errCannotShutdown, "restart must return that the websocket cannot be shut down")
+			assert.ErrorIs(t, err, ErrNotConnected, "restart should return why the websocket cannot be shut down")
+			synctest.Wait()
+			assert.False(t, m.IsConnected(), "restart should not connect a websocket it could not shut down")
+			assert.Empty(t, dials, "restart should dial no optional connection for a websocket it could not shut down")
+		})
+	})
+
+	for _, tc := range []struct {
+		name        string
+		optionalErr error
+	}{
+		{name: "optional connection established"},
+		{name: "optional connection refused", optionalErr: errDastardlyReason},
+	} {
+		t.Run("connected websocket, "+tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, "cannot connect")
+			synctest.Test(t, func(t *testing.T) {
+				m, held, answer, dials := newRestartTestManager(t, tc.optionalErr)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				require.Len(t, dials, 1, "the optional connection must be dialled")
+				<-dials
+				required, optional := requireManagedConnection(t, m, "required"), requireManagedConnection(t, m, "optional")
+				held.Store(true)
+				m.preConnect = func(context.Context) {
+					assert.Fail(t, "the exchange should not prepare with the websocket's lock held")
+				}
+				ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), contextKey{}, "caller"), time.Second)
+				defer cancel()
+				connector := m.connectionManager[0].setup.Connector
+				m.connectionManager[0].setup.Connector = func(requiredContext context.Context, conn Connection) error {
+					assert.Equal(t, "caller", requiredContext.Value(contextKey{}), "the required connection's context should carry the caller's values")
+					assert.Equal(t, ctx.Done(), requiredContext.Done(), "the required connection's context should end with the caller's")
+					return connector(requiredContext, conn)
+				}
+				started := time.Now()
+				require.NoError(t, restart(ctx, m), "restart must not error")
+				assert.Zero(t, time.Since(started), "restart should not wait for the optional connection")
+				assert.False(t, required.IsConnected(), "restart should shut the required connection down")
+				assert.False(t, optional.IsConnected(), "restart should shut the optional connection down")
+				assert.True(t, m.IsConnected(), "the websocket should be connected again")
+				replacement := requireManagedConnection(t, m, "required")
+				assert.NotSame(t, required, replacement, "the required connection should be dialled again")
+				assert.True(t, replacement.IsConnected(), "the required connection should be up again")
+				cancel() // As the caller's context ends once its call returns
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				require.Len(t, dials, 1, "the optional connection must be dialled again")
+				assert.Equal(t, "caller", <-dials, "the optional connection's context should carry the caller's values")
+				_, err := m.GetConnection("optional")
+				require.ErrorIs(t, err, ErrNotConnected, "the optional connection must not be found while its server is slow")
+				assert.Empty(t, logged(), "nothing should be logged while the attempt is under way")
+				close(answer)
+				synctest.Wait()
+				if tc.optionalErr == nil {
+					assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up again, though the caller's context has ended")
+					assert.Empty(t, logged(), "no failure should be logged")
+					return
+				}
+				_, err = m.GetConnection("optional")
+				assert.ErrorIs(t, err, ErrNotConnected, "a refused optional connection should not be kept")
+				assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error()}, logged(), "the optional connection's failure should be logged once")
+			})
+		})
+	}
+
+	t.Run("required connection refused", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _, dials := newRestartTestManager(t, nil)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			require.Len(t, dials, 1, "the optional connection must be dialled")
+			<-dials
+			m.connectionManager[0].setup.Connector = func(context.Context, Connection) error { return errDastardlyReason }
+			require.ErrorIs(t, restart(t.Context(), m), errDastardlyReason, "restart must return the required connection's failure")
+			synctest.Wait()
+			assert.False(t, m.IsConnected(), "the websocket should be left disconnected")
+			assert.Empty(t, dials, "the optional connection should not be dialled for a disconnected websocket")
+		})
+	})
+
+	t.Run("subscription refused", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _, _ := newRestartTestManager(t, nil)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			refuseSubscription(m.connectionManager[0].setup, errDastardlyReason)
+			require.ErrorIs(t, restart(t.Context(), m), errDastardlyReason, "restart must return the refused subscription")
+			synctest.Wait()
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up again")
+		})
+	})
+}
+
+func TestManagerReconnect(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	for _, tc := range []struct {
+		name            string
+		requiredErr     error
+		subscriptionErr error
+		optionalErr     error
+	}{
+		{name: "every connection established"},
+		{name: "required connection refused", requiredErr: errDastardlyReason},
+		{name: "optional connection refused", optionalErr: errDastardlyReason},
+		{name: "subscription and optional connection refused", subscriptionErr: errors.New("subscription refused"), optionalErr: errDastardlyReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, "[conn:")
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				ctx, inherits := callerContext(t)
+				var dials, prepared atomic.Int32
+				var dial func(context.Context, Connection) error
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, conn Connection) error {
+					dials.Add(1)
+					assert.True(t, inherits(ctx), "the optional connection should be dialled under the caller's context")
+					if err := awaitAnswer(ctx, answer); err != nil {
+						return err
+					}
+					if tc.optionalErr != nil {
+						return tc.optionalErr
+					}
+					return dial(ctx, conn)
+				}})
+				if tc.requiredErr != nil {
+					m.connectionManager[0].setup.Connector = func(context.Context, Connection) error { return tc.requiredErr }
+				}
+				if tc.subscriptionErr != nil {
+					refuseSubscription(m.connectionManager[0].setup, tc.subscriptionErr)
+				}
+				m.preConnect = func(ctx context.Context) {
+					prepared.Add(1)
+					assert.True(t, inherits(ctx), "the exchange should prepare under the caller's context")
+				}
+				refused := 0
+				if tc.optionalErr != nil {
+					refused = 1
+				}
+				failure := " [URL:" + m.connectionManager[refused].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error()
+				started := time.Now()
+				m.reconnect(ctx)
+				assert.Zero(t, time.Since(started), "reconnect should not wait for the optional connection")
+				assert.Equal(t, int32(1), prepared.Load(), "the exchange should prepare for the reconnection")
+				synctest.Wait()
+				if tc.requiredErr != nil {
+					assert.False(t, m.IsConnected(), "the websocket should stay disconnected")
+					assert.Zero(t, dials.Load(), "the optional connection should not be dialled for a disconnected websocket")
+					assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to [conn:1]" + failure + " "}, logged(), "the required connection's failure should be logged once")
+					return
+				}
+				assert.True(t, requireManagedConnection(t, m, "required").IsConnected(), "the required connection should be up")
+				assert.Equal(t, int32(1), dials.Load(), "the optional connection should be dialled once")
+				var want []string
+				if tc.subscriptionErr != nil {
+					want = []string{"[ERROR] WEBSOCKET subscription error on [conn:1] [URL:" + m.connectionManager[0].setup.URL + "]: " + ErrSubscriptionFailure.Error() + ": " + tc.subscriptionErr.Error() + " "}
+				}
+				assert.Equal(t, want, logged(), "only a refused subscription should be logged while the attempt is under way")
+				close(answer)
+				synctest.Wait()
+				if tc.optionalErr != nil {
+					assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to optional [conn:2]" + failure}, logged(), "the optional connection's failure should be logged once")
+					return
+				}
+				assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up once its server answers")
+				assert.Empty(t, logged(), "no failure should be logged")
+			})
+		})
+	}
+}
+
+func TestLogOptionalFailures(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	for _, tc := range []struct {
+		name string
+		errs []error // the result of each attempt, which take a minute more each
+		want []string
+	}{
+		{name: "no attempt failed", errs: []error{nil}},
+		{name: "an attempt failed", errs: []error{errDastardlyReason}, want: []string{"[ERROR] WEBSOCKET " + errDastardlyReason.Error()}},
+		{name: "an attempt was cancelled", errs: []error{context.Canceled}, want: []string{"[ERROR] WEBSOCKET " + context.Canceled.Error()}},
+		{
+			name: "two attempts failed", errs: []error{errDastardlyReason, nil, errConnectionFault},
+			want: []string{"[ERROR] WEBSOCKET " + common.AppendError(errDastardlyReason, errConnectionFault).Error()},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, "")
+			synctest.Test(t, func(t *testing.T) {
+				var optional common.ErrorCollector
+				for i, err := range tc.errs {
+					optional.Go(func() error {
+						time.Sleep(time.Duration(i+1) * time.Minute)
+						return err
+					})
+				}
+				started := time.Now()
+				logOptionalFailures(&optional)
+				assert.Equal(t, time.Duration(len(tc.errs))*time.Minute, time.Since(started), "logOptionalFailures should wait for the attempts")
+				assert.Equal(t, tc.want, logged(), "each failure should be logged")
+			})
+		})
+	}
+}
+
+func TestManagerDialConnection(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	errCloseFault := errors.New("close fault")
+	on, off := true, false
+
+	for _, tc := range []struct {
+		name              string
+		authenticatedOnly bool
+		login             bool
+		canAuthenticate   bool
+		// switched is what the dial switches the use of authenticated endpoints to, when set
+		switched *bool
+		want     bool
+	}{
+		{name: "setup with a login", login: true, canAuthenticate: true, want: true},
+		{name: "setup with a login while authentication is off", login: true},
+		{name: "setup without a login", canAuthenticate: true},
+		{name: "setup without a login while authentication is off"},
+		{name: "authenticated only setup with a login", authenticatedOnly: true, login: true, canAuthenticate: true, want: true},
+		{name: "authenticated only setup without a login", authenticatedOnly: true, canAuthenticate: true},
+		{name: "authentication switched off by the dial of a setup that works without it", login: true, canAuthenticate: true, switched: &off},
+		{name: "authentication switched on by the dial of a setup that works without it", login: true, switched: &on, want: true},
+		{name: "authentication switched on by the dial of an authenticated only setup", authenticatedOnly: true, login: true, switched: &on, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			m := NewManager()
+			m.SetCanUseAuthenticatedEndpoints(tc.canAuthenticate)
+			ctx, inherits := callerContext(t)
+			var dialled Connection
+			setup := &ConnectionSetup{
+				URL: wsURL, AuthenticatedOnly: tc.authenticatedOnly,
+				Connector: func(ctx context.Context, conn Connection) error {
+					dialled = conn
+					assert.True(t, inherits(ctx), "the connector should dial under the context given")
+					if tc.switched != nil {
+						m.SetCanUseAuthenticatedEndpoints(*tc.switched)
+					}
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+			}
+			if tc.login {
+				setup.Authenticate = func(context.Context, Connection) error {
+					assert.Fail(t, "dialConnection should leave the login to its caller")
+					return nil
+				}
+			}
+			conn := m.createConnectionFromSetup(setup)
+			authenticate, err := m.dialConnection(ctx, conn, setup)
+			require.NoError(t, err, "dialConnection must not error")
+			assert.Equal(t, tc.want, authenticate, "dialConnection should report whether the connection is to log in")
+			assert.True(t, conn.IsConnected(), "the connection should be up")
+			assert.Same(t, conn, dialled, "the connector should dial the connection given")
+			assert.Empty(t, m.connections, "dialConnection should leave tracking the connection to its caller")
+			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+			require.Eventually(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection must close")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		dial bool
+		// readFault has the connection the connector dialled see a read fault, which leaves it not connected
+		readFault bool
+		connErr   error
+		closeErr  error
+		// authenticatedOnly has the dial switch the use of authenticated endpoints off for a setup that needs them
+		authenticatedOnly bool
+		withoutLogin      bool
+		want              []error
+	}{
+		{name: "connector failing before it dials", connErr: errConnectionFault, want: []error{common.ErrFatal, errConnectionFault}},
+		{name: "connector failing after it dials", dial: true, connErr: errConnectionFault, want: []error{common.ErrFatal, errConnectionFault}},
+		{name: "connector failing after it dials with a failure to close the connection", dial: true, connErr: errConnectionFault, closeErr: errCloseFault, want: []error{common.ErrFatal, errConnectionFault, errCloseFault}},
+		{name: "connector returning without a connection", want: []error{common.ErrFatal, ErrNotConnected}},
+		{name: "connector returning after a read fault", dial: true, readFault: true, want: []error{common.ErrFatal, ErrNotConnected}},
+		{name: "connector returning after a read fault with a failure to close the connection", dial: true, readFault: true, closeErr: errCloseFault, want: []error{common.ErrFatal, ErrNotConnected, errCloseFault}},
+		{name: "connector of an authenticated only setup failing as authentication is switched off", authenticatedOnly: true, dial: true, connErr: errConnectionFault, want: []error{common.ErrFatal, errConnectionFault}},
+		{name: "connector of an authenticated only setup returning without a connection as authentication is switched off", authenticatedOnly: true, want: []error{common.ErrFatal, ErrNotConnected}},
+		{name: "authentication switched off by the dial of an authenticated only setup", authenticatedOnly: true, dial: true},
+		{name: "authentication switched off by the dial of an authenticated only setup without a login", authenticatedOnly: true, withoutLogin: true, dial: true},
+		{name: "authentication switched off by the dial of an authenticated only setup with a failure to close the connection", authenticatedOnly: true, dial: true, closeErr: errCloseFault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			failToClose(dialer, tc.closeErr)
+			logged := testutils.CaptureLogs(t, t.Name())
+			m := NewManager()
+			m.exchangeName = t.Name()
+			m.SetCanUseAuthenticatedEndpoints(true)
+			setup := &ConnectionSetup{
+				URL: wsURL, AuthenticatedOnly: tc.authenticatedOnly,
+				Authenticate: func(context.Context, Connection) error { return nil },
+				Connector: func(ctx context.Context, conn Connection) error {
+					m.SetCanUseAuthenticatedEndpoints(!tc.authenticatedOnly)
+					if tc.dial {
+						if err := conn.Dial(ctx, dialer, nil, nil); err != nil {
+							return err
+						}
+					}
+					if c, ok := conn.(*connection); ok && tc.readFault {
+						c.setConnectedStatus(false)
+					}
+					return tc.connErr
+				},
+			}
+			if tc.withoutLogin {
+				setup.Authenticate = nil
+			}
+			conn := m.createConnectionFromSetup(setup)
+			t.Cleanup(func() { _ = conn.Shutdown() }) // Already closed on the passing path, where closing the socket a second time errors
+			authenticate, err := m.dialConnection(t.Context(), conn, setup)
+			assert.False(t, authenticate, "a connection dialConnection closed should not log in")
+			var warnings []string
+			if tc.want == nil {
+				require.ErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "dialConnection must return that authentication cannot be used")
+				assert.Equal(t, errAuthenticatedEndpointsUnavailable, err, "dialConnection should return nothing else, as the setup is left as it was before the dial")
+				if tc.closeErr != nil {
+					warnings = []string{"[WARN] WEBSOCKET " + t.Name() + " websocket: [URL:" + wsURL + "] failed to close a connection that cannot be authenticated: " + tc.closeErr.Error()}
+				}
+			}
+			assert.Equal(t, warnings, logged(), "a failure to close the connection should be logged when it is not returned")
+			for _, want := range tc.want {
+				assert.ErrorIs(t, err, want, "dialConnection should return why the connection was not established")
+			}
+			if tc.want != nil {
+				assert.NotErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "a failed dial should not be taken for one that cannot log in")
+			}
+			assert.False(t, conn.IsConnected(), "the connection should be down")
+			require.Eventually(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "dialConnection must close a connection the connector dialled")
+		})
+	}
+}
+
+func TestAuthenticateConnection(t *testing.T) {
+	t.Parallel()
+	errCloseFault := errors.New("close fault")
+	refused := func(Connection) error { return errConnectionFault }
+	for _, tc := range []struct {
+		name     string
+		login    func(Connection) error
+		closeErr error
+		want     []error
+		// closed has the login itself fail with net.ErrClosed, which closing the connection must not hide
+		closed bool
+	}{
+		{name: "login accepted", login: func(Connection) error { return nil }},
+		{name: "login refused", login: refused, want: []error{errConnectionFault}},
+		{name: "login refused on a connection already closed", login: func(conn Connection) error { return common.AppendError(errConnectionFault, conn.Shutdown()) }, want: []error{errConnectionFault}},
+		{name: "login cancelled", login: func(Connection) error { return context.Canceled }, want: []error{context.Canceled}},
+		{name: "login cut off by its socket closing", login: func(Connection) error { return net.ErrClosed }, want: []error{net.ErrClosed}, closed: true},
+		{name: "login refused with a failure to close the connection", login: refused, closeErr: errCloseFault, want: []error{errConnectionFault, errCloseFault}},
+		{name: "login refused with a failure to close the connection joined with its socket being closed", login: refused, closeErr: common.AppendError(net.ErrClosed, errCloseFault), want: []error{errConnectionFault, errCloseFault}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			failToClose(dialer, tc.closeErr)
+			caller, inherits := callerContext(t)
+			ctx, cancel := context.WithCancel(caller)
+			var loginConn Connection
+			var logins int
+			setup := &ConnectionSetup{URL: wsURL, Authenticate: func(ctx context.Context, conn Connection) error {
+				loginConn = conn
+				logins++
+				assert.True(t, inherits(ctx), "the login should run under the context given")
+				cancel() // The login's own result decides, even once its context has ended
+				return tc.login(conn)
+			}}
+			conn := NewManager().createConnectionFromSetup(setup)
+			require.NoError(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must not error")
+			t.Cleanup(func() { _ = conn.Shutdown() }) // Already closed after a refused login, where closing the socket a second time errors
+			err := authenticateConnection(ctx, conn, setup)
+			assert.Same(t, conn, loginConn, "the login should be for the connection given")
+			assert.Equal(t, 1, logins, "the connection should log in once")
+			if tc.want == nil {
+				require.NoError(t, err, "authenticateConnection must not error")
+				assert.True(t, conn.IsConnected(), "the connection should stay up")
+				return
+			}
+			for _, want := range append([]error{common.ErrFatal, errFailedToAuthenticate}, tc.want...) {
+				assert.ErrorIs(t, err, want, "authenticateConnection should return the failed login and any failure to close the connection")
+			}
+			if !tc.closed {
+				assert.NotErrorIs(t, err, net.ErrClosed, "authenticateConnection should not report closing a connection already closed")
+			}
+			assert.False(t, conn.IsConnected(), "the connection should be shut down")
+			require.Eventually(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "a refused login must close the connection")
+		})
+	}
+}
+
 func TestManagerDropOptionalConnection(t *testing.T) {
 	t.Parallel()
 	errCloseFault := errors.New("close fault")
@@ -2375,6 +4409,7 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 		{name: "connection whose reader is still handling a message", connections: 1, err: errConnectionFault, holdReader: true, want: []error{errConnectionFault}},
 		{name: "connection failing to close", connections: 1, err: errConnectionFault, closeErr: errCloseFault, want: []error{errConnectionFault, errCloseFault}},
 		{name: "connection failing to close with a transport error", connections: 1, err: errConnectionFault, closeErr: errTransportClose, want: []error{errConnectionFault, errTransportClose, errCloseFault}},
+		{name: "connection failing to close with a fault joined with its socket being closed", connections: 1, err: errConnectionFault, closeErr: common.AppendError(net.ErrClosed, errCloseFault), want: []error{errConnectionFault, errCloseFault}},
 		{name: "connection failing to close after a shutdown", connections: 1, closeErr: errCloseFault, want: []error{errCloseFault}},
 		{name: "every connection of the setup", connections: 2, err: errConnectionFault, want: []error{errConnectionFault}},
 		{name: "setup without a connection", err: errConnectionFault, want: []error{errConnectionFault}},
@@ -2386,15 +4421,7 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 			t.Parallel()
 			wsURL, dialer, openConnections := newConnectionCountingServer(t)
 			closingDialer := *dialer
-			if tc.closeErr != nil {
-				closingDialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-					conn, err := dialer.NetDialContext(ctx, network, addr)
-					if err != nil {
-						return nil, err
-					}
-					return &closeFailureConn{Conn: conn, err: tc.closeErr}, nil
-				}
-			}
+			failToClose(&closingDialer, tc.closeErr)
 			m := NewManager()
 			held, release := make(chan struct{}, 1), make(chan struct{})
 			releaseReader := sync.OnceFunc(func() { close(release) })
@@ -2426,17 +4453,27 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 				}}
 			}
 			ws, other := newSetup(&closingDialer), newSetup(dialer)
-			otherConn, err := m.createConnection(t.Context(), t.Context(), other)
-			require.NoError(t, err, "createConnection must not error for the other setup")
-			require.NotNil(t, otherConn, "createConnection must return the other setup's connection")
+			m.setEnabled(true)
+			m.setState(connectedState)
+			connect := func(ws *websocket) *connection {
+				t.Helper()
+				// An attempt leaves a setup that has a connection, or whose last reader is running, alone
+				kept := ws.connections
+				ws.connections, ws.optionalReaderDone, ws.optionalRetryAt = nil, nil, time.Time{}
+				m.connectionManager = []*websocket{ws}
+				require.NoError(t, tryOptional(t, m), "connectOptional must not error")
+				require.Len(t, ws.connections, 1, "connectOptional must establish a connection")
+				conn, ok := ws.connections[0].(*connection)
+				require.True(t, ok, "connectOptional must establish a managed connection")
+				ws.connections = slices.Concat(kept, ws.connections)
+				return conn
+			}
+			otherConn := connect(other)
 			require.NoError(t, otherConn.Subscriptions().Add(&subscription.Subscription{Channel: "other"}), "Add must not error for the other connection")
 			require.NoError(t, other.subscriptions.Add(&subscription.Subscription{Channel: "other"}), "Add must not error for the other setup")
 			conns := make([]*connection, 0, tc.connections)
 			for i := range tc.connections {
-				conn, err := m.createConnection(t.Context(), t.Context(), ws)
-				require.NoError(t, err, "createConnection must not error")
-				c, ok := conn.(*connection)
-				require.True(t, ok, "createConnection must return a managed connection")
+				c := connect(ws)
 				require.NoError(t, c.Subscriptions().Add(&subscription.Subscription{Channel: "dropped" + strconv.Itoa(i)}), "Add must not error for the connection")
 				require.NoError(t, ws.subscriptions.Add(&subscription.Subscription{Channel: "dropped" + strconv.Itoa(i)}), "Add must not error for the setup")
 				conns = append(conns, c)
@@ -2465,8 +4502,16 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 				}
 			}
 			ws.downSince = tc.downSince
+			stops := make([]func(), len(conns))
+			for i, conn := range conns {
+				stops[i] = conn.stopRoutines
+				conn.stopRoutines = func() {
+					assert.False(t, m.connectionManagerMu.TryRLock(), "no connection should be found while the setup's are released")
+					stops[i]()
+				}
+			}
 
-			err = m.dropOptionalConnection(ws, dropErr)
+			err := m.dropOptionalConnection(ws, dropErr)
 			select {
 			case payload := <-m.DataHandler.C:
 				assert.Failf(t, "dropOptionalConnection should leave reporting a loss to its caller", "relayed %#v", payload.Data)
@@ -2482,7 +4527,8 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 			assert.NotErrorIs(t, err, net.ErrClosed, "dropOptionalConnection should not report closing a connection already closed")
 			assert.Nil(t, ws.connections, "the setup should hold no connection")
 			assert.Zero(t, ws.subscriptions.Len(), "the setup's subscriptions should be cleared")
-			for _, conn := range conns {
+			for i, conn := range conns {
+				conn.stopRoutines = stops[i]
 				assert.False(t, conn.IsConnected(), "each connection should be shut down")
 				assert.Zero(t, conn.Subscriptions().Len(), "each connection's subscriptions should be cleared")
 				select {
@@ -2506,9 +4552,7 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 			assert.Equal(t, []Connection{otherConn}, other.connections, "the other setup should keep its connection")
 			assert.Equal(t, 1, other.subscriptions.Len(), "the other setup should keep its subscriptions")
 			assert.Equal(t, 1, otherConn.Subscriptions().Len(), "the other connection should keep its subscriptions")
-			otherConnection, ok := otherConn.(*connection)
-			require.True(t, ok, "createConnection must return a managed connection for the other setup")
-			assert.True(t, otherConnection.IsConnected(), "the other connection should stay up")
+			assert.True(t, otherConn.IsConnected(), "the other connection should stay up")
 			require.Eventually(t, func() bool { return openConnections.Load() == 1 }, 5*time.Second, 10*time.Millisecond, "the server must hold only the other connection")
 			require.NoError(t, otherConn.Shutdown(), "Shutdown must not error for the other connection")
 			resetManagerForNextConnectAttempt(t, m)
@@ -2518,24 +4562,12 @@ func TestManagerDropOptionalConnection(t *testing.T) {
 
 func TestManagerCreateConnection(t *testing.T) {
 	t.Parallel()
-	type contextKey struct{}
 	handler := func(context.Context, Connection, []byte) error { return nil }
 	errCloseFault := errors.New("close fault")
-	failToClose := func(dialer *gws.Dialer, closeErr error) {
-		dial := dialer.NetDialContext
-		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &closeFailureConn{Conn: conn, err: closeErr}, nil
-		}
-	}
 
 	for _, tc := range []struct {
-		name     string
-		optional bool
-		dial     bool
+		name string
+		dial bool
 		// readFault has the connection the connector dialled see a read fault, which leaves it not connected
 		readFault bool
 		connErr   error
@@ -2548,15 +4580,11 @@ func TestManagerCreateConnection(t *testing.T) {
 		{name: "connector returning without a connection", want: ErrNotConnected},
 		{name: "connector returning after a read fault on the connection it dialled", dial: true, readFault: true, want: ErrNotConnected},
 		{name: "connector returning after a read fault with a failure to close the connection", dial: true, readFault: true, closeErr: errCloseFault, want: ErrNotConnected},
-		{name: "optional connector failing after it dials", optional: true, dial: true, connErr: errConnectionFault, want: errConnectionFault},
-		{name: "optional connector returning after a read fault on the connection it dialled", optional: true, dial: true, readFault: true, want: ErrNotConnected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			wsURL, dialer, openConnections := newConnectionCountingServer(t)
-			if tc.closeErr != nil {
-				failToClose(dialer, tc.closeErr)
-			}
+			failToClose(dialer, tc.closeErr)
 			m := NewManager()
 			var dialled *connection
 			t.Cleanup(func() {
@@ -2567,9 +4595,8 @@ func TestManagerCreateConnection(t *testing.T) {
 				assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "every connection the case dialled should close")
 			})
 			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
-				URL:      wsURL,
-				Optional: tc.optional,
-				Handler:  handler,
+				URL:     wsURL,
+				Handler: handler,
 				Connector: func(ctx context.Context, conn Connection) error {
 					var ok bool
 					dialled, ok = conn.(*connection)
@@ -2585,7 +4612,7 @@ func TestManagerCreateConnection(t *testing.T) {
 					return tc.connErr
 				},
 			}}
-			conn, err := m.createConnection(t.Context(), t.Context(), ws)
+			conn, err := m.createConnection(t.Context(), ws)
 			require.ErrorIs(t, err, common.ErrFatal, "createConnection must return a fatal error")
 			assert.ErrorIs(t, err, tc.want, "createConnection should return why the connection was not established")
 			if tc.closeErr != nil {
@@ -2594,145 +4621,167 @@ func TestManagerCreateConnection(t *testing.T) {
 			assert.Nil(t, conn, "createConnection should return no connection")
 			assert.Empty(t, ws.connections, "the websocket should track no connection")
 			assert.Empty(t, m.connections, "the manager should track no connection")
-			if tc.optional {
-				require.NotNil(t, dialled, "createConnection must call the connector")
-				select {
-				case _, ok := <-dialled.shutdown:
-					assert.False(t, ok, "releasing the optional connection should stop its routines")
-				default:
-					assert.Fail(t, "releasing the optional connection should stop its routines")
-				}
-			}
 			require.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "createConnection must close a connection the connector dialled")
+			resetManagerForNextConnectAttempt(t, m) // Nothing is left to wait for
 		})
 	}
 
-	for _, tc := range []struct {
-		name     string
-		optional bool
-		// subscriptionsNotRequired sets the setup up without subscriptions, as an optional setup must be registered
-		subscriptionsNotRequired bool
-		// readFault times the connection's read out once it has handled a message, before it is shut down
-		readFault bool
-	}{
-		{name: "connection"},
-		{name: "optional connection", optional: true},
-		{name: "optional connection without subscriptions", optional: true, subscriptionsNotRequired: true},
-		{name: "optional connection timing out a read", optional: true, subscriptionsNotRequired: true, readFault: true},
-	} {
-		t.Run(tc.name+" is tracked, read and authenticated under the connection's context", func(t *testing.T) {
-			t.Parallel()
-			wsURL, dialer, openConnections := newConnectionCountingServer(t)
-			m := NewManager()
-			var dialled []Connection
-			t.Cleanup(func() {
-				for _, conn := range dialled {
-					// Shut down again on the passing path, where closing the socket a second time errors
-					_ = conn.Shutdown()
-				}
-				resetManagerForNextConnectAttempt(t, m)
-				assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "every connection the case dialled should close")
-			})
-			m.SetCanUseAuthenticatedEndpoints(true)
-			var connectorContext, loginContext any
-			var connectorConn, loginConn Connection
-			var logins int
-			type handledMessage struct {
-				context any
-				conn    Connection
-			}
-			handled := make(chan handledMessage, 1)
-			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
-				URL:                      wsURL,
-				Optional:                 tc.optional,
-				SubscriptionsNotRequired: tc.subscriptionsNotRequired,
-				Connector: func(ctx context.Context, conn Connection) error {
-					connectorContext, connectorConn = ctx.Value(contextKey{}), conn
-					dialled = append(dialled, conn)
-					return conn.Dial(ctx, dialer, nil, nil)
-				},
-				Authenticate: func(ctx context.Context, conn Connection) error {
-					loginContext, loginConn = ctx.Value(contextKey{}), conn
-					logins++
-					return nil
-				},
-				Handler: func(ctx context.Context, conn Connection, _ []byte) error {
-					select {
-					case handled <- handledMessage{context: ctx.Value(contextKey{}), conn: conn}:
-					default:
-					}
-					return nil
-				},
-			}}
-			connectionContext := context.WithValue(t.Context(), contextKey{}, "connection")
-			before := time.Now()
-			conn, err := m.createConnection(context.WithValue(t.Context(), contextKey{}, "dial"), connectionContext, ws)
-			after := time.Now()
-			require.NoError(t, err, "createConnection must not error")
-			require.NotNil(t, conn, "createConnection must return the connection")
-			assert.Equal(t, []Connection{conn}, ws.connections, "the websocket should track the connection")
-			assert.Equal(t, map[Connection]*websocket{conn: ws}, m.connections, "the manager should track the connection as the websocket's")
-			assert.Equal(t, "dial", connectorContext, "the connector should dial under the dial context")
-			assert.Equal(t, "connection", loginContext, "the login should run under the connection's context")
-			assert.Equal(t, 1, logins, "createConnection should authenticate the connection once")
-			assert.Same(t, conn, connectorConn, "the connector should dial the connection created")
-			assert.Same(t, conn, loginConn, "the login should authenticate the connection created")
-			c, ok := conn.(*connection)
-			require.True(t, ok, "createConnection must return a managed connection")
-			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
-			select {
-			case got := <-handled:
-				assert.Equal(t, "connection", got.context, "the reader should handle messages under the connection's context")
-				assert.Same(t, conn, got.conn, "the reader should handle the messages of the connection created")
-			case <-time.After(5 * time.Second):
-				require.Fail(t, "the reader must handle the echoed message")
-			}
-			if tc.optional {
-				assert.WithinRange(t, ws.optionalRetryAt, before.Add(optionalConnectionRetryDelay), after.Add(optionalConnectionRetryDelay), "an optional connection should be dialled again no sooner than a retry delay after this attempt")
-				assert.NotEqual(t, m.ReadMessageErrors, c.readMessageErrors, "an optional connection should report its faults apart from the websocket's")
-				assert.False(t, ws.optionalReaderReturned(), "the optional connection's reader should be running")
-				select {
-				case <-c.shutdown:
-					assert.Fail(t, "an optional connection's routines should run until it is shut down")
-				default:
-				}
-			} else {
-				assert.Zero(t, ws.optionalRetryAt, "a connection that is not optional should have no retry time")
-				assert.Equal(t, m.ReadMessageErrors, c.readMessageErrors, "a connection that is not optional should report its faults to the websocket")
-				assert.Nil(t, ws.optionalReaderDone, "a connection that is not optional should leave the optional reader unset")
-				assert.Equal(t, m.ShutdownC, c.shutdown, "a connection that is not optional should stop with the websocket's routines")
-			}
-			if tc.readFault {
-				require.NoError(t, c.Connection.NetConn().SetReadDeadline(time.Now().Add(-time.Second)), "SetReadDeadline must not error")
-				require.Eventually(t, ws.optionalReaderReturned, 5*time.Second, 10*time.Millisecond, "the optional connection's reader must return once its read fails")
-				assert.False(t, c.IsConnected(), "the failed read should leave the connection disconnected")
-				select {
-				case fault := <-c.readMessageErrors:
-					assert.ErrorIs(t, fault, errConnectionFault, "the failed read should leave a connection fault for the connection monitor")
-				default:
-					assert.Fail(t, "the failed read should leave a fault for the connection monitor")
-				}
-				assert.Empty(t, m.ReadMessageErrors, "the failed read should leave the websocket's fault queue empty")
-			}
-			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
-			if tc.optional {
-				require.Eventually(t, ws.optionalReaderReturned, 5*time.Second, 10*time.Millisecond, "the optional connection's reader must report returning once the connection is shut down")
-				select {
-				case _, ok := <-c.shutdown:
-					assert.False(t, ok, "shutting the optional connection down should stop its routines")
-				default:
-					assert.Fail(t, "shutting the optional connection down should stop its routines")
-				}
-			}
-			select {
-			case <-m.ShutdownC:
-				assert.Fail(t, "shutting a connection down should leave the websocket's routines running")
-			default:
+	t.Run("a refused login waits for the connections to be read before it releases its own", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dialer, _ := newConnectionCountingServer(t)
+		m := NewManager()
+		m.SetCanUseAuthenticatedEndpoints(true)
+		refusing, result := make(chan struct{}), make(chan error, 1)
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL: wsURL, Handler: handler,
+			Connector: func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+			Authenticate: func(context.Context, Connection) error {
+				m.connectionManagerMu.RLock()
+				close(refusing)
+				return errDastardlyReason
+			},
+		}}
+		go func() {
+			_, err := m.createConnection(t.Context(), ws)
+			result <- err
+		}()
+		select {
+		case <-refusing:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "createConnection must log in")
+		}
+		select {
+		case <-result:
+			assert.Fail(t, "createConnection should wait for the lock the connections are read under")
+		case <-time.After(50 * time.Millisecond):
+		}
+		assert.Len(t, ws.connections, 1, "the connection should stay tracked while the connections are read")
+		m.connectionManagerMu.RUnlock()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, errDastardlyReason, "createConnection must return why the login was refused")
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "createConnection must return once the lock is free")
+		}
+		assert.Empty(t, ws.connections, "the connection should be released")
+		resetManagerForNextConnectAttempt(t, m)
+	})
+
+	t.Run("a connection is tracked, read and authenticated under one context", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dialer, openConnections := newConnectionCountingServer(t)
+		m := NewManager()
+		var dialled Connection
+		t.Cleanup(func() {
+			if dialled != nil {
+				// Shut down again on the passing path, where closing the socket a second time errors
+				_ = dialled.Shutdown()
 			}
 			resetManagerForNextConnectAttempt(t, m)
-			require.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection must close")
+			assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection the case dialled should close")
 		})
-	}
+		m.SetCanUseAuthenticatedEndpoints(true)
+		ctx, inherits := callerContext(t)
+		var loginConn Connection
+		var logins int
+		type handledMessage struct {
+			inherits bool
+			conn     Connection
+			tracked  []Connection
+		}
+		handled := make(chan handledMessage, 1)
+		var got handledMessage
+		var ws *websocket
+		ws = &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL: wsURL,
+			Connector: func(ctx context.Context, conn Connection) error {
+				dialled = conn
+				assert.True(t, inherits(ctx), "the connector should dial under the connection's context")
+				if err := conn.Dial(ctx, dialer, nil, nil); err != nil {
+					return err
+				}
+				return conn.SendRawMessage(ctx, request.Unset, gws.TextMessage, []byte("echo"))
+			},
+			Authenticate: func(ctx context.Context, conn Connection) error {
+				loginConn = conn
+				logins++
+				assert.True(t, inherits(ctx), "the login should run under the connection's context")
+				select {
+				case got = <-handled: // A login needs the connection's reader for its answer
+					return nil
+				case <-time.After(5 * time.Second):
+					return errors.New("message not handled")
+				}
+			},
+			Handler: func(ctx context.Context, conn Connection, _ []byte) error {
+				select {
+				case handled <- handledMessage{inherits: inherits(ctx), conn: conn, tracked: m.snapshotManagedConnections(ws)}:
+				default:
+				}
+				return nil
+			},
+		}}
+		conn, err := m.createConnection(ctx, ws)
+		require.NoError(t, err, "createConnection must not error")
+		require.NotNil(t, conn, "createConnection must return the connection")
+		assert.Equal(t, []Connection{conn}, ws.connections, "the websocket should track the connection")
+		assert.Equal(t, map[Connection]*websocket{conn: ws}, m.connections, "the manager should track the connection as the websocket's")
+		assert.Equal(t, 1, logins, "createConnection should authenticate the connection once")
+		assert.Same(t, conn, dialled, "the connector should dial the connection created")
+		assert.Same(t, conn, loginConn, "the login should authenticate the connection created")
+		c, ok := conn.(*connection)
+		require.True(t, ok, "createConnection must return a managed connection")
+		assert.Equal(t, []Connection{conn}, got.tracked, "the connection should be tracked before its first message is handled")
+		assert.True(t, got.inherits, "the reader should handle messages under the connection's context")
+		assert.Same(t, conn, got.conn, "the reader should handle the messages of the connection created")
+		assert.Zero(t, ws.optionalRetryAt, "a connection that is not optional should have no retry time")
+		assert.Equal(t, m.ReadMessageErrors, c.readMessageErrors, "a connection that is not optional should report its faults to the websocket")
+		assert.Nil(t, ws.optionalReaderDone, "a connection that is not optional should leave the optional reader unset")
+		assert.Equal(t, m.ShutdownC, c.shutdown, "a connection that is not optional should stop with the websocket's routines")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+		select {
+		case <-m.ShutdownC:
+			assert.Fail(t, "shutting a connection down should leave the websocket's routines running")
+		default:
+		}
+		resetManagerForNextConnectAttempt(t, m)
+		require.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection must close")
+	})
+
+	t.Run("authentication switched off by the dial of an authenticated only setup keeps no connection", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dialer, openConnections := newConnectionCountingServer(t)
+		m := NewManager()
+		m.SetCanUseAuthenticatedEndpoints(true)
+		var dialled Connection
+		t.Cleanup(func() {
+			if dialled != nil {
+				// Shut down again on the passing path, where closing the socket a second time errors
+				_ = dialled.Shutdown()
+			}
+			resetManagerForNextConnectAttempt(t, m)
+		})
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL: wsURL, Handler: handler, AuthenticatedOnly: true,
+			Connector: func(ctx context.Context, conn Connection) error {
+				dialled = conn
+				m.SetCanUseAuthenticatedEndpoints(false)
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			Authenticate: func(context.Context, Connection) error {
+				assert.Fail(t, "createConnection should not log in once authentication is off")
+				return nil
+			},
+		}}
+		conn, err := m.createConnection(t.Context(), ws)
+		require.ErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "createConnection must report that the connection could not log in")
+		assert.NotErrorIs(t, err, common.ErrFatal, "a setup left unconnected should not be fatal to the others")
+		assert.Nil(t, conn, "createConnection should return no connection")
+		assert.Empty(t, ws.connections, "the websocket should track no connection")
+		assert.Empty(t, m.connections, "the manager should track no connection")
+		m.Wg.Wait() // No reader is left behind
+		require.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "createConnection must close the connection")
+	})
 
 	for _, tc := range []struct {
 		name            string
@@ -2756,9 +4805,10 @@ func TestManagerCreateConnection(t *testing.T) {
 					resetManagerForNextConnectAttempt(t, m)
 				}
 			})
+			handled := make(chan string, 1)
 			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
 				URL:     wsURL,
-				Handler: handler,
+				Handler: func(_ context.Context, _ Connection, message []byte) error { handled <- string(message); return nil },
 				Connector: func(ctx context.Context, conn Connection) error {
 					dialled = conn
 					return conn.Dial(ctx, dialer, nil, nil)
@@ -2769,7 +4819,7 @@ func TestManagerCreateConnection(t *testing.T) {
 			}
 			var conn Connection
 			var err error
-			require.NotPanics(t, func() { conn, err = m.createConnection(t.Context(), t.Context(), ws) }, "createConnection must not panic")
+			require.NotPanics(t, func() { conn, err = m.createConnection(t.Context(), ws) }, "createConnection must not panic")
 			require.NoError(t, err, "createConnection must not error")
 			require.NotNil(t, conn, "createConnection must return the connection")
 			assert.Same(t, dialled, conn, "createConnection should return the connection it dialled")
@@ -2777,30 +4827,32 @@ func TestManagerCreateConnection(t *testing.T) {
 				assert.Zero(t, logins, "createConnection should not log in")
 			}
 			assert.Equal(t, []Connection{conn}, ws.connections, "the websocket should track the connection")
+			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
+			select {
+			case message := <-handled:
+				assert.Equal(t, "echo", message, "the connection should be read without a login")
+			case <-time.After(5 * time.Second):
+				assert.Fail(t, "the connection should be read without a login")
+			}
 		})
 	}
 
 	for _, tc := range []struct {
-		name                     string
-		optional                 bool
-		subscriptionsNotRequired bool
-		sibling                  bool
-		login                    func(Connection) error
-		closeErr                 error
+		name     string
+		sibling  bool
+		login    func(Connection) error
+		closeErr error
 	}{
 		{name: "failed login", login: func(Connection) error { return errConnectionFault }},
-		{name: "failed login on an optional connection", optional: true, login: func(Connection) error { return errConnectionFault }},
-		{name: "failed login on an optional connection without subscriptions", optional: true, subscriptionsNotRequired: true, login: func(Connection) error { return errConnectionFault }},
 		{name: "failed login on a connection already closed", login: func(conn Connection) error { return common.AppendError(errConnectionFault, conn.Shutdown()) }},
 		{name: "failed login with a failure to close the connection", login: func(Connection) error { return errConnectionFault }, closeErr: errCloseFault},
+		{name: "failed login with a failure to close the connection joined with its socket being closed", login: func(Connection) error { return errConnectionFault }, closeErr: common.AppendError(net.ErrClosed, errCloseFault)},
 		{name: "failed login beside another connection of the setup", sibling: true, login: func(Connection) error { return errConnectionFault }},
 	} {
 		t.Run(tc.name+" releases the connection", func(t *testing.T) {
 			t.Parallel()
 			wsURL, dialer, openConnections := newConnectionCountingServer(t)
-			if tc.closeErr != nil {
-				failToClose(dialer, tc.closeErr)
-			}
+			failToClose(dialer, tc.closeErr)
 			m := NewManager()
 			var dialledConns []Connection
 			t.Cleanup(func() {
@@ -2814,10 +4866,8 @@ func TestManagerCreateConnection(t *testing.T) {
 			var dialled *connection
 			var loginConn Connection
 			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
-				URL:                      wsURL,
-				Optional:                 tc.optional,
-				SubscriptionsNotRequired: tc.subscriptionsNotRequired,
-				Handler:                  handler,
+				URL:     wsURL,
+				Handler: handler,
 				Connector: func(ctx context.Context, conn Connection) error {
 					dialledConns = append(dialledConns, conn)
 					var ok bool
@@ -2834,7 +4884,7 @@ func TestManagerCreateConnection(t *testing.T) {
 			var wantSubs subscription.List
 			if tc.sibling {
 				// Established while authenticated endpoints cannot be used, so that only the next connection logs in
-				sibling, err := m.createConnection(t.Context(), t.Context(), ws)
+				sibling, err := m.createConnection(t.Context(), ws)
 				require.NoError(t, err, "createConnection must not error for the setup's other connection")
 				other, ok := sibling.(*connection)
 				require.True(t, ok, "createConnection must return a managed connection for the setup's other connection")
@@ -2846,13 +4896,13 @@ func TestManagerCreateConnection(t *testing.T) {
 				wantSubs = subscription.List{sub}
 			}
 			m.SetCanUseAuthenticatedEndpoints(true)
-			conn, err := m.createConnection(t.Context(), t.Context(), ws)
+			conn, err := m.createConnection(t.Context(), ws)
 			require.ErrorIs(t, err, errFailedToAuthenticate, "createConnection must report the failed login")
 			assert.ErrorIs(t, err, common.ErrFatal, "a failed login should be fatal")
 			assert.ErrorIs(t, err, errConnectionFault, "createConnection should keep the login's own error")
 			assert.NotErrorIs(t, err, net.ErrClosed, "releasing the connection should not report closing a connection already closed")
 			if tc.closeErr != nil {
-				assert.ErrorIs(t, err, tc.closeErr, "releasing the connection should report a failure to close it")
+				assert.ErrorIs(t, err, errCloseFault, "releasing the connection should report a failure to close it")
 			}
 			assert.Nil(t, conn, "createConnection should return no connection")
 			require.NotNil(t, dialled, "createConnection must dial the connection")
@@ -2866,14 +4916,6 @@ func TestManagerCreateConnection(t *testing.T) {
 			assert.ElementsMatch(t, wantSubs, ws.subscriptions.List(), "the setup should keep its other connections' subscriptions")
 			for _, sub := range ws.subscriptions.List() {
 				assert.Equal(t, subscription.SubscribedState, sub.State(), "the setup's other subscriptions should stay subscribed")
-			}
-			if tc.optional {
-				select {
-				case _, ok := <-dialled.shutdown:
-					assert.False(t, ok, "releasing the optional connection should stop its routines")
-				default:
-					assert.Fail(t, "releasing the optional connection should stop its routines")
-				}
 			}
 			require.Eventually(t, func() bool { return openConnections.Load() == int64(len(others)) }, 5*time.Second, 10*time.Millisecond, "the failed login must close its own connection")
 			for _, other := range others {
@@ -3041,6 +5083,74 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
 
+	for _, duplicate := range []bool{false, true} {
+		t.Run("subscribes once under the caller's context, a subscription already the connection's "+strconv.FormatBool(duplicate), func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = true
+			wsURL, dialer, _ := newConnectionCountingServer(t)
+			ctx, inherits := callerContext(t)
+			subs := subscription.List{{Channel: "one"}, {Channel: "two"}}
+			var subscribes int
+			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+				URL:     wsURL,
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+				Connector: func(ctx context.Context, conn Connection) error {
+					assert.True(t, inherits(ctx), "the connection should be dialled under the caller's context")
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+			}}
+			t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
+			ws.setup.Subscriber = func(ctx context.Context, conn Connection, got subscription.List) error {
+				subscribes++
+				assert.True(t, inherits(ctx), "the subscriber should run under the caller's context")
+				assert.Equal(t, []Connection{conn}, ws.connections, "the subscriber should be given the connection made")
+				assert.Equal(t, subs, got, "the subscriber should be given the subscriptions")
+				if duplicate {
+					require.NoError(t, conn.Subscriptions().Add(got[0]), "Add must not error for the connection")
+				}
+				return common.AppendError(ws.subscriptions.Add(got[0]), ws.subscriptions.Add(got[1]))
+			}
+			err := m.createConnectAndSubscribe(ctx, ws, subs)
+			assert.Equal(t, 1, subscribes, "the connection should subscribe once")
+			if duplicate {
+				require.ErrorIs(t, err, subscription.ErrDuplicate, "createConnectAndSubscribe must return why a subscription was not recorded")
+				assert.ErrorIs(t, err, ErrSubscriptionFailure, "a subscription that was not recorded should be a subscription failure")
+				return
+			}
+			require.NoError(t, err, "createConnectAndSubscribe must not error")
+			assert.ElementsMatch(t, subs, ws.connections[0].Subscriptions().List(), "the connection should hold its subscriptions")
+		})
+	}
+
+	t.Run("authentication switched off by the dial of an authenticated only setup subscribes nothing", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		wsURL, dialer, openConnections := newConnectionCountingServer(t)
+		m.SetCanUseAuthenticatedEndpoints(true)
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL:               wsURL,
+			AuthenticatedOnly: true,
+			Handler:           func(context.Context, Connection, []byte) error { return nil },
+			Connector: func(ctx context.Context, conn Connection) error {
+				m.SetCanUseAuthenticatedEndpoints(false)
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			Subscriber: func(context.Context, Connection, subscription.List) error {
+				assert.Fail(t, "nothing should be subscribed without a connection")
+				return nil
+			},
+		}}
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}})
+		require.ErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "createConnectAndSubscribe must return that the connection could not log in")
+		assert.NotErrorIs(t, err, common.ErrFatal, "a setup left unconnected should not be fatal to the others")
+		assert.NotErrorIs(t, err, ErrSubscriptionFailure, "a setup left unconnected should not be a subscription failure")
+		assert.Empty(t, ws.connections, "the websocket should track no connection")
+		assert.Zero(t, ws.subscriptions.Len(), "the setup should hold no subscription")
+		m.Wg.Wait() // No reader is left behind
+		require.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the connection must close")
+	})
+
 	errCloseFault := errors.New("close fault")
 	for _, tc := range []struct {
 		name     string
@@ -3062,16 +5172,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			t.Parallel()
 			m := NewManager()
 			wsURL, dialer, openConnections := newConnectionCountingServer(t)
-			if tc.closeErr != nil {
-				dial := dialer.NetDialContext
-				dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-					conn, err := dial(ctx, network, addr)
-					if err != nil {
-						return nil, err
-					}
-					return &closeFailureConn{Conn: conn, err: tc.closeErr}, nil
-				}
-			}
+			failToClose(dialer, tc.closeErr)
 			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
 				URL:          wsURL,
 				Handler:      func(context.Context, Connection, []byte) error { return nil },
@@ -3174,6 +5275,229 @@ func TestConnect(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("an optional connection leaves the websocket connected and its lock free while its server is slow", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			answer := make(chan struct{})
+			answerNow := sync.OnceFunc(func() { close(answer) })
+			defer answerNow()
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, _ Connection) error {
+				return common.AppendError(awaitAnswer(ctx, answer), errDastardlyReason)
+			}})
+			result := make(chan error, 1)
+			go func() { result <- m.Connect(t.Context()) }()
+			synctest.Wait()
+			assert.True(t, m.IsConnected(), "the websocket should count as connected")
+			require.True(t, m.m.TryLock(), "Connect must leave the websocket's lock free")
+			m.m.Unlock()
+			required := requireManagedConnection(t, m, "required")
+			assert.Empty(t, result, "Connect should wait for the optional connection's first attempt")
+			answerNow()
+			assert.ErrorIs(t, <-result, errDastardlyReason, "Connect should return why the optional connection was not established")
+			assert.True(t, m.IsConnected(), "the websocket should stay connected")
+			assert.True(t, required.IsConnected(), "the required connection should stay up")
+		})
+	})
+
+	t.Run("an optional connection's failure is returned with the others' subscription failures", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error { return errDastardlyReason }})
+			errRefused := errors.New("subscription refused")
+			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+				URL: m.connectionManager[0].setup.URL, MessageFilter: "subscribed", Connector: dial,
+				Handler:               func(context.Context, Connection, []byte) error { return nil },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "one"}}, nil },
+				Subscriber:            func(context.Context, Connection, subscription.List) error { return errRefused },
+				Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+			}), "SetupNewConnection must not error")
+			err := m.Connect(t.Context())
+			assert.ErrorIs(t, err, errRefused, "Connect should return why the subscription failed")
+			assert.ErrorIs(t, err, errDastardlyReason, "Connect should return why the optional connection was not established")
+			assert.True(t, m.IsConnected(), "neither failure should disconnect the websocket")
+		})
+	})
+
+	t.Run("each connection is dialled under the caller's context", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, inherits := callerContext(t)
+			var dials atomic.Int32
+			var dial func(context.Context, Connection) error
+			connector := func(ctx context.Context, conn Connection) error {
+				dials.Add(1)
+				assert.True(t, inherits(ctx), "the connection should be dialled under the caller's context")
+				return dial(ctx, conn)
+			}
+			m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: connector})
+			m.connectionManager[0].setup.Connector = connector
+			require.NoError(t, m.Connect(ctx), "Connect must not error")
+			assert.Equal(t, int32(2), dials.Load(), "the required and the optional connection should be dialled")
+			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up once Connect returns")
+		})
+	})
+
+	t.Run("a websocket already connected leaves its optional connection alone", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var dials atomic.Int32
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+				dials.Add(1)
+				return errDastardlyReason
+			}})
+			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
+			time.Sleep(optionalConnectionRetryDelay)
+			err := m.Connect(t.Context())
+			require.ErrorIs(t, err, errAlreadyConnected, "Connect must refuse a websocket already connected")
+			assert.NotErrorIs(t, err, errDastardlyReason, "Connect should not try the optional connection of a websocket already connected")
+			assert.Equal(t, int32(1), dials.Load(), "Connect should not dial for a websocket already connected")
+		})
+	})
+
+	t.Run("a websocket disabled but not yet shut down leaves its optional connection alone", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var dials atomic.Int32
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+				dials.Add(1)
+				return errDastardlyReason
+			}})
+			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
+			require.NoError(t, m.Disable(), "Disable must not error")
+			time.Sleep(optionalConnectionRetryDelay)
+			err := m.Connect(t.Context())
+			require.ErrorIs(t, err, ErrWebsocketNotEnabled, "Connect must refuse a disabled websocket")
+			assert.NotErrorIs(t, err, errDastardlyReason, "Connect should not try the optional connection of a disabled websocket")
+			assert.Equal(t, int32(1), dials.Load(), "Connect should not dial for a disabled websocket")
+		})
+	})
+
+	t.Run("a required connection's failure leaves the optional one undialled", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+				assert.Fail(t, "an optional connection should not be dialled for a disconnected websocket")
+				return nil
+			}})
+			m.connectionManager[0].setup.Connector = func(context.Context, Connection) error { return errDastardlyReason }
+			err := m.Connect(t.Context())
+			require.ErrorIs(t, err, errDastardlyReason, "Connect must return the required connection's failure")
+			assert.False(t, m.IsConnected(), "the websocket should be disconnected")
+		})
+	})
+
+	for _, tc := range []struct {
+		name string
+		// subscriptions is how many the authenticated only setup generates, one to a connection, or none for a setup
+		// that needs no subscriptions
+		subscriptions int
+		// switchesOn is the dial that switches authentication off
+		switchesOn  int32
+		connections int
+	}{
+		{name: "setup without subscriptions", switchesOn: 1},
+		{name: "first of a setup's connections", subscriptions: 3, switchesOn: 1},
+		{name: "second of a setup's connections", subscriptions: 3, switchesOn: 2, connections: 1},
+	} {
+		t.Run("authentication switched off by the dial of an authenticated only "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				m, dial, open := newOptionalTestManager(t)
+				connector := func(ctx context.Context, conn Connection) error {
+					if dials.Add(1) == tc.switchesOn {
+						m.SetCanUseAuthenticatedEndpoints(false)
+					}
+					return dial(ctx, conn)
+				}
+				handler := func(context.Context, Connection, []byte) error { return nil }
+				subs := make(subscription.List, tc.subscriptions)
+				for i := range subs {
+					subs[i] = &subscription.Subscription{Channel: strconv.Itoa(i), Authenticated: true}
+				}
+				wsURL := m.connectionManager[0].setup.URL
+				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+					URL: wsURL, MessageFilter: "authenticated", AuthenticatedOnly: true, MaxSubscriptions: 1, SubscriptionsNotRequired: tc.subscriptions == 0, Connector: connector, Handler: handler,
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subs, nil },
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(conn, subs...)
+					},
+					Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
+				}), "SetupNewConnection must not error for the authenticated only setup")
+				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{URL: wsURL, MessageFilter: "later", SubscriptionsNotRequired: true, Connector: dial, Handler: handler}), "SetupNewConnection must not error for the later setup")
+				refuseSubscription(m.connectionManager[0].setup, errDastardlyReason)
+				m.SetCanUseAuthenticatedEndpoints(true)
+				err := m.Connect(t.Context())
+				require.ErrorIs(t, err, errDastardlyReason, "Connect must keep an earlier setup's subscription failure")
+				assert.NotErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "Connect should leave a setup that can no longer log in unconnected rather than fail")
+				assert.NotErrorIs(t, err, common.ErrFatal, "a setup left unconnected should not be fatal to the others")
+				assert.True(t, m.IsConnected(), "the websocket should be connected")
+				assert.True(t, requireManagedConnection(t, m, "required").IsConnected(), "the connection before it should stay up")
+				assert.True(t, requireManagedConnection(t, m, "later").IsConnected(), "the connection after it should be up")
+				assert.Equal(t, tc.switchesOn, dials.Load(), "nothing more should be dialled for the setup once authentication is off")
+				assert.Len(t, m.connectionManager[1].connections, tc.connections, "the setup should keep the connections made before authentication was switched off")
+				assert.Equal(t, tc.connections, m.connectionManager[1].subscriptions.Len(), "the setup should hold the subscriptions of the connections it keeps")
+				synctest.Wait()
+				assert.Equal(t, int64(2+tc.connections), open.Load(), "the server should hold only the connections kept")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		unset func(*ConnectionSetup)
+		want  error
+	}{
+		{name: "connector", unset: func(setup *ConnectionSetup) { setup.Connector = nil }, want: errNoConnectFunc},
+		{name: "handler", unset: func(setup *ConnectionSetup) { setup.Handler = nil }, want: errWebsocketDataHandlerUnset},
+	} {
+		t.Run("an optional setup without a "+tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
+				tc.unset(m.connectionManager[1].setup)
+				require.ErrorIs(t, m.Connect(t.Context()), tc.want, "Connect must return what the setup lacks")
+				assert.False(t, m.IsConnected(), "the websocket should be left disconnected")
+			})
+		})
+	}
+
+	t.Run("a refused batch disconnects the websocket", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, _, open := newOptionalTestManager(t)
+			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+				URL: m.connectionManager[0].setup.URL, MessageFilter: "refused",
+				Connector:             func(context.Context, Connection) error { return errDastardlyReason },
+				Handler:               func(context.Context, Connection, []byte) error { return nil },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "one"}}, nil },
+				Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+				Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+			}), "SetupNewConnection must not error")
+			err := m.Connect(t.Context())
+			require.ErrorIs(t, err, errDastardlyReason, "Connect must return why the connection was refused")
+			assert.ErrorIs(t, err, common.ErrFatal, "a refused connection should be fatal")
+			assert.False(t, m.IsConnected(), "the websocket should be left disconnected")
+			synctest.Wait()
+			assert.Zero(t, open.Load(), "the connection made before it should be closed")
+		})
+	})
+
+	t.Run("a single connection keeps why its subscriptions could not be generated", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.connector = noopConnect
+		m.GenerateSubs = func(context.Context) (subscription.List, error) { return nil, errDastardlyReason }
+		m.trafficTimeout, m.connectionMonitorDelay = time.Minute, time.Hour
+		m.connectionMonitorRunning.Store(true) // Nothing reconnects the websocket
+		m.setEnabled(true)
+		t.Cleanup(func() { assert.NoError(t, m.Shutdown(), "Shutdown should not error") })
+		err := m.Connect(t.Context())
+		require.ErrorIs(t, err, ErrSubscriptionFailure, "Connect must return a subscription failure")
+		assert.ErrorIs(t, err, errDastardlyReason, "Connect should return why it could not generate subscriptions")
+		assert.True(t, m.IsConnected(), "the websocket should stay connected")
+	})
 }
 
 // closeFailureConn closes the connection it wraps but reports err, as a transport can fail to release a connection
@@ -3184,6 +5508,32 @@ type closeFailureConn struct {
 
 func (c *closeFailureConn) Close() error {
 	return common.AppendError(c.Conn.Close(), c.err)
+}
+
+// closeHookConn calls closing before it closes the connection it wraps
+type closeHookConn struct {
+	net.Conn
+	closing func()
+}
+
+func (c *closeHookConn) Close() error {
+	c.closing()
+	return c.Conn.Close()
+}
+
+// failToClose has the connections dialer opens report err as they close, or leaves dialer alone when err is nil
+func failToClose(dialer *gws.Dialer, err error) {
+	if err == nil {
+		return
+	}
+	dial := dialer.NetDialContext
+	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, dialErr := dial(ctx, network, addr)
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		return &closeFailureConn{Conn: conn, err: err}, nil
+	}
 }
 
 // newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
@@ -3955,6 +6305,188 @@ func TestManager(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestSetProxyAddress(t *testing.T) {
+	t.Parallel()
+	const proxy = "http://127.0.0.1:1337"
+
+	for _, tc := range []struct {
+		name    string
+		address string
+		check   func(*testing.T, error)
+	}{
+		{name: "invalid address", address: "garbagio", check: func(t *testing.T, err error) {
+			t.Helper()
+			var urlErr *url.Error
+			require.ErrorAs(t, err, &urlErr, "SetProxyAddress must return why the address is invalid")
+			assert.Equal(t, "garbagio", urlErr.URL, "SetProxyAddress should name the invalid address")
+		}},
+		{name: "address already set", address: proxy, check: func(t *testing.T, err error) {
+			t.Helper()
+			assert.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress should refuse the address already set")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			conn := &connection{ProxyURL: proxy}
+			m.proxyAddr, m.Conn = proxy, conn
+			m.setState(connectedState)
+			tc.check(t, m.SetProxyAddress(t.Context(), tc.address))
+			assert.Equal(t, proxy, m.GetProxyAddress(), "the websocket's proxy should be left alone")
+			assert.Equal(t, proxy, conn.ProxyURL, "the connection's proxy should be left alone")
+			assert.True(t, m.IsConnected(), "the websocket should not reconnect")
+		})
+	}
+
+	for _, tc := range []struct {
+		name           string
+		from, to       string
+		withoutPublic  bool
+		withoutPrivate bool
+	}{
+		{name: "given a new address", from: "http://127.0.0.1:1", to: proxy},
+		{name: "given no address", from: "http://127.0.0.1:1"},
+		{name: "given no address again"},
+		{name: "with only an authenticated connection", to: proxy, withoutPublic: true},
+		{name: "with only a public connection", to: proxy, withoutPrivate: true},
+	} {
+		t.Run("disconnected websocket "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.proxyAddr = tc.from
+			conns := make([]*connection, 5)
+			for i := range conns {
+				conns[i] = &connection{ProxyURL: tc.from}
+			}
+			m.connectionManager = []*websocket{{connections: []Connection{conns[0], conns[1]}}, {connections: []Connection{conns[2]}}}
+			m.Conn, m.AuthConn = conns[3], conns[4]
+			if tc.withoutPublic {
+				m.Conn, conns = nil, slices.Delete(conns, 3, 4)
+			}
+			if tc.withoutPrivate {
+				m.AuthConn, conns = nil, conns[:4]
+			}
+			m.setState(disconnectedState)
+			require.NoError(t, m.SetProxyAddress(t.Context(), tc.to), "SetProxyAddress must not error")
+			assert.Equal(t, tc.to, m.GetProxyAddress(), "the websocket's next connections should use the address")
+			for _, conn := range conns {
+				assert.Equal(t, tc.to, conn.ProxyURL, "each connection should use the address for its next dial")
+			}
+			assert.False(t, m.IsConnected(), "the websocket should stay disconnected")
+		})
+	}
+
+	t.Run("waits for the websocket's lock", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.m.Lock()
+		unlock := sync.OnceFunc(m.m.Unlock)
+		t.Cleanup(unlock)
+		result := make(chan error, 1)
+		go func() { result <- m.SetProxyAddress(t.Context(), proxy) }()
+		assert.Never(t, func() bool { return len(result) != 0 }, 50*time.Millisecond, 5*time.Millisecond, "SetProxyAddress should not return while another routine holds the websocket's lock")
+		unlock()
+		select {
+		case err := <-result:
+			require.NoError(t, err, "SetProxyAddress must not error")
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "SetProxyAddress must return once the lock is free")
+		}
+		assert.Equal(t, proxy, m.GetProxyAddress(), "the address should be set once the lock is free")
+	})
+
+	t.Run("connected websocket given no address", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, inherits := callerContext(t)
+			var dials atomic.Int32
+			var dial func(context.Context, Connection) error
+			m, dial, _ := newOptionalTestManager(t)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			first := requireManagedConnection(t, m, "required")
+			m.proxyAddr = proxy
+			m.connectionManager[0].setup.Connector = func(ctx context.Context, conn Connection) error {
+				dials.Add(1)
+				assert.True(t, inherits(ctx), "the websocket should reconnect under the caller's context")
+				return dial(ctx, conn)
+			}
+			require.NoError(t, m.SetProxyAddress(ctx, ""), "SetProxyAddress must not error")
+			assert.Equal(t, int32(1), dials.Load(), "the websocket should reconnect without the proxy")
+			second := requireManagedConnection(t, m, "required")
+			assert.NotSame(t, first, second, "the connection made through the proxy should be replaced")
+			assert.Empty(t, second.ProxyURL, "the replacement should use no proxy")
+		})
+	})
+
+	for _, tc := range []struct {
+		name        string
+		requiredErr error
+		optionalErr error
+	}{
+		{name: "connected websocket"},
+		{name: "connected websocket whose optional connection is refused", optionalErr: errDastardlyReason},
+		{name: "connected websocket whose required connection is refused", requiredErr: errDastardlyReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				answer := make(chan struct{})
+				proxied := new(atomic.Bool)
+				var dial func(context.Context, Connection) error
+				// Each connector notes the proxy it is given and dials without it, as the server has none
+				connector := func(filter string, err error) func(context.Context, Connection) error {
+					return func(ctx context.Context, conn Connection) error {
+						c, ok := conn.(*connection)
+						if !ok {
+							return common.GetTypeAssertError("*connection", conn)
+						}
+						if c.ProxyURL != "" {
+							assert.Equalf(t, proxy, c.ProxyURL, "%s should be dialled through the proxy", filter)
+							proxied.Store(true)
+							if filter == "optional" {
+								if err := awaitAnswer(ctx, answer); err != nil {
+									return err
+								}
+							}
+							if err != nil {
+								return err
+							}
+						}
+						conn.SetProxy("")
+						return dial(ctx, conn)
+					}
+				}
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: connector("optional", tc.optionalErr)})
+				m.connectionManager[0].setup.Connector = connector("required", tc.requiredErr)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				require.False(t, proxied.Load(), "no connection must be dialled through a proxy before one is set")
+				required := requireManagedConnection(t, m, "required")
+				started := time.Now()
+				err := m.SetProxyAddress(t.Context(), proxy)
+				assert.Zero(t, time.Since(started), "SetProxyAddress should not wait for the optional connection")
+				assert.Equal(t, proxy, m.GetProxyAddress(), "the websocket should keep the address")
+				assert.True(t, proxied.Load(), "the required connection should be dialled through the proxy")
+				assert.False(t, required.IsConnected(), "the connections made without the proxy should be shut down")
+				close(answer)
+				synctest.Wait()
+				if tc.requiredErr != nil {
+					require.ErrorIs(t, err, tc.requiredErr, "SetProxyAddress must return why the websocket could not reconnect")
+					assert.False(t, m.IsConnected(), "the websocket should be left disconnected")
+					return
+				}
+				require.NoError(t, err, "SetProxyAddress must not error")
+				assert.True(t, requireManagedConnection(t, m, "required").IsConnected(), "the websocket should reconnect")
+				_, err = m.GetConnection("optional")
+				if tc.optionalErr != nil {
+					assert.ErrorIs(t, err, ErrNotConnected, "a refused optional connection should not be kept")
+				} else {
+					assert.NoError(t, err, "the optional connection should follow in the background")
+				}
+			})
+		})
+	}
+}
+
 // TestSetCanUseAuthenticatedEndpoints logic test
 func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 	t.Parallel()
@@ -3970,8 +6502,12 @@ func TestDial(t *testing.T) {
 
 	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
 
-	testCases := []testStruct{
+	testCases := []struct {
+		name string
+		testStruct
+	}{
 		{
+			name: "connection with a rate limit",
 			WC: connection{
 				ExchangeName:     "test1",
 				Verbose:          true,
@@ -3981,6 +6517,7 @@ func TestDial(t *testing.T) {
 			},
 		},
 		{
+			name:  "no URL",
 			Error: errors.New(" Error: malformed ws or wss URL"),
 			WC: connection{
 				ExchangeName:     "test2",
@@ -3990,6 +6527,7 @@ func TestDial(t *testing.T) {
 			},
 		},
 		{
+			name: "connection through a proxy",
 			WC: connection{
 				ExchangeName:     "test3",
 				Verbose:          true,
@@ -3999,21 +6537,195 @@ func TestDial(t *testing.T) {
 			},
 		},
 	}
-	// Mock server rejects parallel connections
 	for i := range testCases {
-		if testCases[i].WC.ProxyURL != "" && !useProxyTests {
-			t.Log("Proxy testing not enabled, skipping")
-			continue
-		}
-		err := testCases[i].WC.Dial(t.Context(), dialer, http.Header{}, nil)
-		if err != nil {
-			if testCases[i].Error != nil && strings.Contains(err.Error(), testCases[i].Error.Error()) {
+		// Not parallel: the mock server rejects parallel connections
+		t.Run(testCases[i].name, func(t *testing.T) {
+			tc := &testCases[i]
+			if tc.WC.ProxyURL != "" && !useProxyTests {
+				t.Skip("Proxy testing not enabled, skipping")
+			}
+			err := tc.WC.Dial(t.Context(), dialer, http.Header{}, nil)
+			if tc.Error != nil {
+				require.ErrorContains(t, err, tc.Error.Error(), "Dial must return the expected error")
 				return
 			}
-			t.Fatal(err)
-		}
-		shutdownOnCleanup(t, &testCases[i].WC)
+			require.NoError(t, err, "Dial must not error")
+			shutdownOnCleanup(t, &tc.WC)
+		})
 	}
+
+	t.Run("sends the query and headers given", func(t *testing.T) {
+		t.Parallel()
+		requests := make(chan *http.Request, 1)
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests <- r
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		conn := &connection{URL: "ws" + server.URL[len("http"):] + "/ws"}
+		require.NoError(t, conn.Dial(t.Context(), dialer, http.Header{"Caller": {"dial"}}, url.Values{"key": {"value"}}), "Dial must not error")
+		shutdownOnCleanup(t, conn)
+		require.Len(t, requests, 1, "Dial must send one request")
+		r := <-requests
+		assert.Equal(t, "/ws?key=value", r.URL.RequestURI(), "Dial should send the query given")
+		assert.Equal(t, []string{"dial"}, r.Header["Caller"], "Dial should send the headers given")
+	})
+
+	t.Run("a proxy that is not a URL", func(t *testing.T) {
+		t.Parallel()
+		var parseErr *url.Error
+		err := (&connection{URL: "ws://localhost", ProxyURL: "http://proxy:port"}).Dial(t.Context(), new(gws.Dialer), nil, nil)
+		require.ErrorAs(t, err, &parseErr, "Dial must return why the proxy cannot be used")
+		assert.Equal(t, "http://proxy:port", parseErr.URL, "Dial should name the proxy")
+	})
+
+	t.Run("a dialer without a dial function uses the network", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
+		t.Cleanup(server.Close)
+		conn := &connection{URL: "ws" + server.URL[len("http"):]}
+		require.NoError(t, conn.Dial(t.Context(), new(gws.Dialer), nil, nil), "Dial must not error")
+		assert.True(t, conn.IsConnected(), "the connection should be up")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+	})
+
+	t.Run("a dialer's NetDialContext is given the context, and preferred to its NetDial", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dialer, _ := newConnectionCountingServer(t)
+		ctx, inherits := callerContext(t)
+		dial := dialer.NetDialContext
+		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			assert.True(t, inherits(ctx), "the network connection should be dialled under the caller's context")
+			return dial(ctx, network, addr)
+		}
+		dialer.NetDial = func(string, string) (net.Conn, error) { return nil, errDastardlyReason }
+		conn := &connection{URL: wsURL}
+		require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+	})
+
+	for _, cancelled := range []bool{false, true} {
+		t.Run("a refused network connection, its context cancelled "+strconv.FormatBool(cancelled), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				conn := &connection{URL: "ws://server.invalid"}
+				err := conn.Dial(ctx, &gws.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) {
+					if cancelled {
+						cancel()
+					}
+					return nil, errDastardlyReason
+				}}, nil, nil)
+				require.ErrorIs(t, err, errDastardlyReason, "Dial must return why the network connection was refused")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+				synctest.Wait() // Anything left running would close a connection that was never made
+			})
+		})
+	}
+
+	unanswered := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	for _, tc := range []struct {
+		name     string
+		proxyURL string
+		// netDial has the dialer set NetDial, which takes no context, in place of NetDialContext
+		netDial bool
+		// netDialTLS has the dialer set NetDialTLSContext, which makes the TLS handshake itself, in place of NetDialContext
+		netDialTLS bool
+	}{
+		{name: "server"},
+		{name: "server dialled without a context", netDial: true},
+		{name: "server whose TLS handshake the dialer made", netDialTLS: true},
+		{name: "proxy", proxyURL: "http://proxy.invalid"},
+	} {
+		t.Run("a cancelled context ends the wait for the answer of a "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				server, dialer := mockws.NewTestServer(t, unanswered)
+				dial, scheme := dialer.NetDialContext, "ws"
+				if tc.netDial {
+					dialer = &gws.Dialer{NetDial: func(network, addr string) (net.Conn, error) { return dial(t.Context(), network, addr) }}
+				}
+				if tc.netDialTLS {
+					dialer, scheme = &gws.Dialer{NetDialTLSContext: dial}, "wss"
+				}
+				conn := &connection{URL: scheme + server.URL[len("http"):], ProxyURL: tc.proxyURL}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- conn.Dial(ctx, dialer, nil, nil) }()
+				synctest.Wait()
+				require.Empty(t, result, "Dial must be waiting for the answer")
+				started := time.Now()
+				cancel()
+				require.ErrorIs(t, <-result, context.Canceled, "Dial must return that its context was cancelled")
+				assert.Zero(t, time.Since(started), "Dial should return as soon as its context is cancelled")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+			})
+		})
+	}
+
+	t.Run("a context's deadline ends the wait for an answer", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			server, dialer := mockws.NewTestServer(t, unanswered)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			started := time.Now()
+			err := (&connection{URL: "ws" + server.URL[len("http"):]}).Dial(ctx, dialer, nil, nil)
+			assert.Equal(t, time.Second, time.Since(started), "Dial should return at its context's deadline")
+			var netErr net.Error
+			require.ErrorAs(t, err, &netErr, "Dial must return a timeout")
+			assert.True(t, netErr.Timeout(), "Dial should return a timeout")
+		})
+	})
+
+	t.Run("a context cancelled as the server answers leaves no connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dial := dialer.NetDialContext
+			dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				netConn, err := dial(ctx, network, addr)
+				return &readHookConn{Conn: netConn, read: cancel}, err
+			}
+			conn := &connection{URL: wsURL}
+			require.ErrorIs(t, conn.Dial(ctx, dialer, nil, nil), context.Canceled, "Dial must return that its context was cancelled")
+			assert.False(t, conn.IsConnected(), "the connection should be down")
+			synctest.Wait()
+			assert.Zero(t, open.Load(), "the network connection should be closed")
+		})
+	})
+
+	t.Run("a context cancelled after the dial leaves the connection up", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, _ := newConnectionCountingServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			conn := &connection{URL: wsURL}
+			require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
+			cancel()
+			synctest.Wait()
+			assert.True(t, conn.IsConnected(), "the connection should stay up")
+			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
+			assert.Equal(t, "echo", string(conn.ReadMessage().Raw), "the connection should be read")
+			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+		})
+	})
+}
+
+// readHookConn calls read each time the connection it wraps has been read
+type readHookConn struct {
+	net.Conn
+	read func()
+}
+
+func (c *readHookConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.read()
+	return n, err
 }
 
 // TestSendMessage logic test
@@ -4795,6 +7507,31 @@ func TestConnectionShutdown(t *testing.T) {
 
 	err = wc.Shutdown()
 	require.NoError(t, err, "Shutdown must not error")
+
+	t.Run("nil connection", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, (*connection)(nil).Shutdown(), "Shutdown should not error")
+	})
+
+	for _, dialled := range []bool{false, true} {
+		t.Run("stops the connection's own routines last, dialled "+strconv.FormatBool(dialled), func(t *testing.T) {
+			t.Parallel()
+			var stops int
+			wc := &connection{URL: wc.URL}
+			wc.stopRoutines = func() {
+				stops++
+				if dialled {
+					assert.False(t, wc.IsConnected(), "the connection should be marked down before its routines stop")
+					assert.ErrorIs(t, wc.Connection.NetConn().Close(), net.ErrClosed, "the socket should be closed before the connection's routines stop")
+				}
+			}
+			if dialled {
+				require.NoError(t, wc.Dial(t.Context(), dialer, nil, nil), "Dial must not error")
+			}
+			require.NoError(t, wc.Shutdown(), "Shutdown must not error")
+			assert.Equal(t, 1, stops, "Shutdown should stop the connection's routines")
+		})
+	}
 }
 
 // stalledWriteConn simulates a peer which has stopped reading; once stalled, writes block until the connection is
@@ -5125,7 +7862,10 @@ func TestMonitorConnection(t *testing.T) {
 	ws.setState(connectedState)
 	ws.ReadMessageErrors <- errConnectionFault
 	require.False(t, innerShell())
+}
 
+func TestManagerObserveConnection(t *testing.T) {
+	// Not parallel: the log config and hook CaptureLogs sets are process-wide
 	for _, tc := range []struct {
 		name   string
 		holder func(*Manager) error // What the lock's holder does before it releases m.m
@@ -5135,7 +7875,6 @@ func TestMonitorConnection(t *testing.T) {
 		{name: "reports nothing for a fault after a shutdown made while it waits", holder: func(m *Manager) error { return m.shutdown() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			m := NewManager()
 			m.defaultURL = "wss://default"
 			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
@@ -5165,6 +7904,181 @@ func TestMonitorConnection(t *testing.T) {
 			assert.False(t, m.IsConnected(), "the websocket should be shut down")
 		})
 	}
+
+	for _, during := range []string{"dial", "login"} {
+		t.Run("a slow "+during+" of an optional connection holds back neither a check nor a fault", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts atomic.Int32
+				answered := new(atomic.Bool)
+				wait := func(ctx context.Context) error {
+					attempts.Add(1)
+					if answered.Load() {
+						return nil
+					}
+					return awaitAnswer(ctx, nil)
+				}
+				var dial func(context.Context, Connection) error
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{
+					MessageFilter: "optional", Optional: true,
+					Connector: func(ctx context.Context, conn Connection) error {
+						if during == "dial" {
+							if err := wait(ctx); err != nil {
+								return err
+							}
+						}
+						return dial(ctx, conn)
+					},
+					Authenticate: func(ctx context.Context, _ Connection) error {
+						if during == "login" {
+							return wait(ctx)
+						}
+						return nil
+					},
+				})
+				m.SetCanUseAuthenticatedEndpoints(true)
+				m.connectionMonitorRunning.Store(true) // The test observes the connection in place of the monitor
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				required := requireManagedConnection(t, m, "required")
+				started := time.Now()
+				timer := time.NewTimer(0)
+				assert.False(t, m.observeConnection(t.Context(), timer), "a check should keep monitoring")
+				synctest.Wait()
+				require.Equal(t, int32(1), attempts.Load(), "a check must try the optional connection")
+
+				require.NoError(t, required.Connection.NetConn().Close(), "closing the required connection's socket must not error")
+				assert.False(t, m.observeConnection(t.Context(), timer), "a fault should keep monitoring")
+				assert.Zero(t, time.Since(started), "neither the check nor the fault should wait for the optional connection")
+				replacement := requireManagedConnection(t, m, "required")
+				assert.NotSame(t, required, replacement, "the lost connection should be replaced")
+				assert.True(t, replacement.IsConnected(), "the replacement should be up")
+				assert.ErrorIs(t, requireConnectionReport[ConnectionLost](t, m).Err, errConnectionFault, "the loss should be reported with its fault")
+				assert.Equal(t, "required", requireConnectionReport[ConnectionRestored](t, m).MessageFilter, "the replacement should be reported restored")
+
+				answered.Store(true)
+				time.Sleep(24 * time.Hour) // Until the next check, past any attempt's limits
+				assert.False(t, m.observeConnection(t.Context(), timer), "a check should keep monitoring")
+				synctest.Wait()
+				assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "a later check should establish the optional connection")
+				assert.Same(t, replacement, requireManagedConnection(t, m, "required"), "the required connection should be left up")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		// state is the websocket's before the check or error, and connected has it connected first instead
+		state     uint32
+		connected bool
+		disabled  bool
+		err       error
+		exit      bool
+		// up has the websocket connected afterwards, and connecting has it left alone as it was
+		up         bool
+		connecting bool
+		// triesOptional has the optional connection, whose server never answers, tried in the background
+		triesOptional bool
+		relayed       []any
+	}{
+		{name: "a check of a disconnected websocket connects it", state: disconnectedState, up: true, triesOptional: true},
+		{name: "a check of a connected websocket leaves it up", connected: true, up: true, triesOptional: true},
+		{name: "a check of a connecting websocket leaves it alone", state: connectingState, connecting: true},
+		{name: "a check of a disabled websocket shuts it down and ends the monitor", connected: true, disabled: true, exit: true},
+		{name: "a check of a disabled websocket already down ends the monitor", state: disconnectedState, disabled: true, exit: true},
+		{name: "a fault connects a disconnected websocket", state: disconnectedState, err: errConnectionFault, up: true, triesOptional: true},
+		{name: "a fault of a connecting websocket connects it again", state: connectingState, err: errConnectionFault, up: true, triesOptional: true},
+		{name: "a fault leaves a disabled websocket down", state: disconnectedState, disabled: true, err: errConnectionFault},
+		{name: "an error that is no fault leaves a connecting websocket alone", state: connectingState, err: errDastardlyReason, connecting: true, relayed: []any{errDastardlyReason}},
+		{name: "an error that is no fault is relayed", connected: true, err: errDastardlyReason, up: true, relayed: []any{errDastardlyReason}},
+		{name: "an error that is no fault is relayed for a disabled websocket", connected: true, disabled: true, err: errDastardlyReason, up: true, relayed: []any{errDastardlyReason}},
+		{name: "an error that is no fault connects a disconnected websocket", state: disconnectedState, err: errDastardlyReason, up: true, triesOptional: true, relayed: []any{errDastardlyReason}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := testutils.CaptureLogs(t, "")
+			synctest.Test(t, func(t *testing.T) {
+				ctx, inherits := callerContext(t)
+				var attempts atomic.Int32
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, _ Connection) error {
+					attempts.Add(1)
+					assert.True(t, inherits(ctx), "the optional connection should be dialled under the monitor's context")
+					return awaitAnswer(ctx, nil)
+				}})
+				m.connectionMonitorRunning.Store(true) // The test observes the connection in place of the monitor
+				var first *connection
+				if tc.connected {
+					require.NoError(t, connectRequired(t, m), "connect must not error")
+					first = requireManagedConnection(t, m, "required")
+				} else {
+					m.setState(tc.state)
+				}
+				m.connectionManager[0].setup.Connector = func(ctx context.Context, conn Connection) error {
+					assert.True(t, inherits(ctx), "the websocket should reconnect under the monitor's context")
+					return dial(ctx, conn)
+				}
+				m.setEnabled(!tc.disabled)
+				timer := time.NewTimer(0)
+				if tc.err != nil {
+					timer.Reset(time.Hour)
+					m.ReadMessageErrors <- tc.err
+				}
+				ctx = request.WithHeaders(ctx, http.Header{"Caller": {"monitor"}})
+				started := time.Now()
+				assert.Equal(t, tc.exit, m.observeConnection(ctx, timer), "observeConnection should report whether the monitor ends")
+				assert.Zero(t, time.Since(started), "the monitor should not wait for the optional connection")
+				synctest.Wait()
+				var wantAttempts int32
+				if tc.triesOptional {
+					wantAttempts = 1
+				}
+				assert.Equal(t, wantAttempts, attempts.Load(), "the optional connection should be tried once with the websocket connected, and not without")
+				assert.Equal(t, !tc.exit, m.connectionMonitorRunning.Load(), "the monitor should be marked stopped once it ends")
+				assert.Equal(t, tc.up, m.IsConnected(), "the websocket should be left as expected")
+				assert.Equal(t, tc.connecting, m.IsConnecting(), "only a websocket left alone should still be connecting")
+				for _, message := range logged() {
+					assert.NotContains(t, message, "[ERROR]", "nothing should fail")
+				}
+				var relayed []any
+				for len(m.DataHandler.C) != 0 {
+					payload := <-m.DataHandler.C
+					assert.Equal(t, common.FreezeContext(ctx), payload.Ctx, "an error should be relayed under the monitor's context")
+					relayed = append(relayed, payload.Data)
+				}
+				assert.Equal(t, tc.relayed, relayed, "only an error that is no fault should be relayed")
+				if tc.connected && tc.up {
+					assert.Same(t, first, requireManagedConnection(t, m, "required"), "the connection should be left up")
+				}
+				if tc.exit {
+					assert.False(t, timer.Stop(), "no check should be due once the monitor ends")
+				} else {
+					due := m.connectionMonitorDelay
+					if tc.err != nil {
+						due = time.Hour
+					}
+					select {
+					case at := <-timer.C:
+						assert.Equal(t, due, at.Sub(started), "the next check should be due the monitor's delay after a check, and an error should leave it due when it was")
+					case <-time.After(2 * m.connectionMonitorDelay):
+						assert.Fail(t, "another check should be due")
+					}
+				}
+				if !tc.up {
+					m.setState(disconnectedState) // Nothing is connected, so there is nothing for the cleanup to shut down
+				}
+			})
+		})
+	}
+
+	t.Run("an error that is no fault without room to relay it is logged", func(t *testing.T) {
+		logged := testutils.CaptureLogs(t, t.Name())
+		m := NewManager()
+		m.exchangeName = t.Name()
+		for m.DataHandler.Send(t.Context(), "earlier") == nil { //nolint:revive // each call takes up room
+		}
+		errFull := m.DataHandler.Send(t.Context(), errDastardlyReason)
+		require.Error(t, errFull, "Send must error for a full relay")
+		m.ReadMessageErrors <- errDastardlyReason
+		assert.False(t, m.observeConnection(t.Context(), time.NewTimer(time.Hour)), "the monitor should carry on")
+		assert.Equal(t, []string{"[ERROR] WEBSOCKET " + t.Name() + " websocket: connectionMonitor data handler err: " + errFull.Error()}, logged(), "an error that cannot be relayed should be logged")
+	})
 }
 
 func TestConnectionReports(t *testing.T) {
@@ -5691,6 +8605,115 @@ func TestTeardown(t *testing.T) {
 			}
 		})
 	}
+	t.Run("every connection is closed and its failure to close returned", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.setState(connectedState)
+		dial := func(name string) (*connection, error) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			closeErr := errors.New(name + " failed to close")
+			failToClose(dialer, closeErr)
+			conn := m.createConnectionFromSetup(&ConnectionSetup{URL: wsURL})
+			require.NoErrorf(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must not error for the %s connection", name)
+			require.NoErrorf(t, conn.Subscriptions().Add(&subscription.Subscription{Channel: name}), "Add must not error for the %s connection", name)
+			t.Cleanup(func() {
+				_ = conn.Shutdown() // Shut down again on the passing path, where closing the socket a second time errors
+				assert.Eventuallyf(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "the %s connection should close", name)
+			})
+			return conn, closeErr
+		}
+		conns, closeErrs := make([]*connection, 5), make([]error, 5)
+		for i, name := range []string{"first", "second", "later", "public", "private"} {
+			conns[i], closeErrs[i] = dial(name)
+		}
+		setup := func(conns ...Connection) *websocket {
+			ws := &websocket{setup: new(ConnectionSetup), subscriptions: subscription.NewStore()}
+			for _, conn := range conns {
+				m.trackConnection(conn, ws)
+			}
+			require.NoError(t, ws.subscriptions.Add(&subscription.Subscription{Channel: "managed"}), "Add must not error for the setup")
+			return ws
+		}
+		m.connectionManager = []*websocket{setup(conns[0], conns[1]), setup(conns[2])}
+		m.Conn, m.AuthConn = conns[3], conns[4]
+		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "public"}), "Add must not error")
+		m.ReadMessageErrors <- errConnectionFault
+		shutdown := m.ShutdownC
+
+		m.m.Lock()
+		nonFatal, err := m.teardown()
+		m.m.Unlock()
+		require.NoError(t, err, "teardown must not error")
+		for i, conn := range conns {
+			assert.False(t, conn.IsConnected(), "every connection should be shut down")
+			assert.ErrorIs(t, nonFatal, closeErrs[i], "every failure to close a connection should be returned as one that is not fatal")
+		}
+		for _, conn := range conns[:3] {
+			assert.Zero(t, conn.Subscriptions().Len(), "every managed connection's subscriptions should be cleared")
+		}
+		for _, ws := range m.connectionManager {
+			assert.Empty(t, ws.connections, "no setup should track a connection")
+			assert.Zero(t, ws.subscriptions.Len(), "no setup should hold a subscription")
+		}
+		assert.Empty(t, m.connections, "the manager should track no connection")
+		assert.Zero(t, m.subscriptions.Len(), "the websocket should hold no subscription")
+		assert.False(t, m.IsConnected(), "the websocket should be disconnected")
+		assert.Empty(t, m.ReadMessageErrors, "a fault of a connection shut down should be dropped")
+		select {
+		case <-shutdown:
+		default:
+			assert.Fail(t, "the websocket's routines should be stopped")
+		}
+		select {
+		case <-m.ShutdownC:
+			assert.Fail(t, "the next connections' routines should run")
+		default:
+		}
+		for _, conn := range conns[3:] {
+			assert.Equal(t, m.ShutdownC, conn.shutdown, "a connection dialled again should stop with the websocket's next routines")
+		}
+	})
+
+	t.Run("attempts at optional connections are ended", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		var ended [2]int
+		attempting := func(i int) *websocket {
+			return &websocket{setup: &ConnectionSetup{Optional: true}, subscriptions: subscription.NewStore(), optionalAttempt: &connection{stopRoutines: func() { ended[i]++ }}}
+		}
+		idle := &websocket{setup: &ConnectionSetup{Optional: true}, subscriptions: subscription.NewStore()}
+		m.connectionManager = []*websocket{attempting(0), idle, attempting(1)}
+		m.m.Lock()
+		nonFatal, err := m.teardown()
+		m.m.Unlock()
+		require.NoError(t, err, "teardown must not error")
+		assert.NoError(t, nonFatal, "ending an attempt should not fail")
+		assert.Equal(t, [2]int{1, 1}, ended, "teardown should end each attempt once")
+		for _, ws := range m.connectionManager {
+			assert.Nil(t, ws.optionalAttempt, "teardown should leave no attempt under way")
+		}
+	})
+	t.Run("waits for the websocket's routines", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m := NewManager()
+			running, torn := make(chan struct{}), make(chan struct{})
+			m.Wg.Go(func() { <-running })
+			go func() {
+				defer close(torn)
+				m.m.Lock()
+				defer m.m.Unlock()
+				_, err := m.teardown()
+				assert.NoError(t, err, "teardown should not error")
+			}()
+			synctest.Wait()
+			assert.False(t, hasReturned(torn), "teardown should wait for a routine still running")
+			close(running)
+			synctest.Wait()
+			assert.True(t, hasReturned(torn), "teardown should return once no routine is running")
+		})
+	})
 	t.Run("a snapshot a reader loads while teardown waits for it", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()

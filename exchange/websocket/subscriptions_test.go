@@ -956,6 +956,158 @@ func TestFlushChannels(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name string
+		// inFull has the flush reconnect the websocket, and established has the optional connection up before it
+		inFull, established bool
+	}{
+		{name: "in place"},
+		{name: "in full", inFull: true},
+		{name: "in full once the optional connection is up", inFull: true, established: true},
+	} {
+		t.Run("a slow optional connection does not hold back a flush "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				var dial func(context.Context, Connection) error
+				m, dial, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(ctx context.Context, conn Connection) error {
+					if dials.Add(1) == 1 && tc.established {
+						return dial(ctx, conn)
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}})
+				m.features.Unsubscribe = !tc.inFull
+				require.NoError(t, connectRequired(t, m), "connect must not error")
+				required := requireManagedConnection(t, m, "required")
+				attempt := make(chan error, 1)
+				go func() { attempt <- tryOptional(t, m) }()
+				synctest.Wait()
+				require.Equal(t, int32(1), dials.Load(), "the optional connection must be dialled")
+				require.Len(t, attempt, map[bool]int{true: 1}[tc.established], "the attempt must be over only once the optional connection is up")
+				ctx, inherits := callerContext(t)
+				m.connectionManager[0].setup.Connector = func(ctx context.Context, conn Connection) error {
+					assert.True(t, inherits(ctx), "the websocket should reconnect under the caller's context")
+					return dial(ctx, conn)
+				}
+				started := time.Now()
+				require.NoError(t, m.FlushChannels(ctx), "FlushChannels must not error")
+				assert.Zero(t, time.Since(started), "FlushChannels should not wait for the optional connection")
+				replaced := required != requireManagedConnection(t, m, "required")
+				assert.Equal(t, tc.inFull, replaced, "only a full reconnection should replace the required connection")
+				if tc.inFull {
+					assert.NoError(t, <-attempt, "neither an attempt that is over nor one the reconnection ended should be a failure")
+				} else {
+					assert.ErrorIs(t, <-attempt, context.DeadlineExceeded, "an attempt a flush leaves alone should run to its dial's limit")
+				}
+			})
+		})
+	}
+
+	t.Run("a full reconnection leaves out why an optional connection was refused", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var dials atomic.Int32
+			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+				dials.Add(1)
+				return errDastardlyReason
+			}})
+			m.features.Unsubscribe = false
+			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
+			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+			synctest.Wait()
+			assert.Equal(t, int32(2), dials.Load(), "the optional connection should be tried again in the background")
+			assert.True(t, m.IsConnected(), "the websocket should stay connected")
+		})
+	})
+
+	t.Run("a refused subscription is returned with its setup's number and URL", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, inherits := callerContext(t)
+			m, dial, _ := newOptionalTestManager(t)
+			later := &ConnectionSetup{
+				URL: m.connectionManager[0].setup.URL + "-later", MessageFilter: "later",
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+				Connector: func(ctx context.Context, conn Connection) error {
+					assert.True(t, inherits(ctx), "the setup should be dialled under the caller's context")
+					return dial(ctx, conn)
+				},
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+				Subscriber:            func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+				Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+			}
+			require.NoError(t, m.SetupNewConnection(later), "SetupNewConnection must not error")
+			require.NoError(t, m.Connect(ctx), "Connect must not error")
+			later.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "later"}}, nil
+			}
+			err := m.FlushChannels(ctx)
+			require.ErrorIs(t, err, errDastardlyReason, "FlushChannels must return why the subscription was refused")
+			assert.ErrorContains(t, err, "subscription error on [conn:2] [URL:"+later.URL+"]", "FlushChannels should name the setup")
+		})
+	})
+
+	t.Run("authentication switched off by the dial of an authenticated only setup carries on to later setups", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, inherits := callerContext(t)
+			var dials, generated atomic.Int32
+			m, dial, open := newOptionalTestManager(t)
+			wsURL := m.connectionManager[0].setup.URL
+			for _, filter := range []string{"earlier", "authenticated", "later"} {
+				require.NoErrorf(t, m.SetupNewConnection(&ConnectionSetup{
+					URL: wsURL, MessageFilter: filter, AuthenticatedOnly: filter == "authenticated",
+					Handler: func(context.Context, Connection, []byte) error { return nil },
+					Connector: func(ctx context.Context, conn Connection) error {
+						if filter == "authenticated" {
+							dials.Add(1)
+							m.SetCanUseAuthenticatedEndpoints(false)
+						}
+						return dial(ctx, conn)
+					},
+					GenerateSubscriptions: func(ctx context.Context) (subscription.List, error) {
+						assert.False(t, lockFree(m), "subscriptions should be generated with the websocket's lock held")
+						assert.True(t, inherits(ctx), "subscriptions should be generated under the caller's context")
+						switch filter {
+						case "earlier":
+							if m.CanUseAuthenticatedEndpoints() {
+								return subscription.List{{Channel: filter}}, ErrSubscriptionPartial
+							}
+						case "authenticated":
+							generated.Add(1)
+						case "later":
+							if dials.Load() == 0 {
+								return nil, nil
+							}
+						}
+						return subscription.List{{Channel: filter}}, nil
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(conn, subs...)
+					},
+					Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
+				}), "SetupNewConnection must not error for %s", filter)
+			}
+			m.SetCanUseAuthenticatedEndpoints(false)
+			require.NoError(t, m.Connect(ctx), "Connect must not error")
+			require.NoError(t, m.FlushChannels(ctx), "FlushChannels must not error")
+			require.Zero(t, generated.Load(), "no subscription must be generated for the authenticated only setup while authentication is off")
+			m.SetCanUseAuthenticatedEndpoints(true)
+			err := m.FlushChannels(ctx)
+			require.ErrorIs(t, err, ErrSubscriptionPartial, "FlushChannels must keep an earlier setup's error")
+			assert.NotErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "FlushChannels should leave a setup that can no longer log in unconnected rather than fail")
+			assert.NotErrorIs(t, err, common.ErrFatal, "a setup left unconnected should not be fatal to the flush")
+			assert.Equal(t, int32(1), dials.Load(), "the authenticated only setup should be dialled")
+			_, err = m.GetConnection("authenticated")
+			assert.ErrorIs(t, err, ErrNotConnected, "the authenticated only setup should keep no connection without a login")
+			assert.Zero(t, m.connectionManager[2].subscriptions.Len(), "the authenticated only setup should hold no subscription")
+			assert.True(t, requireManagedConnection(t, m, "later").IsConnected(), "the flush should carry on to the later setup")
+			synctest.Wait()
+			assert.Equal(t, int64(3), open.Load(), "the server should hold only the connections kept")
+		})
+	})
+
 	t.Run("reports a lost setup restored when a flush connects it", func(t *testing.T) {
 		t.Parallel()
 		// The error rows fail the flush after it has reconnected "dropped", so its report must still go out
