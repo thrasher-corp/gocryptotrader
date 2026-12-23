@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -29,7 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
-	gctlog "github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 const unexpected = "unexpected values"
@@ -1157,34 +1156,16 @@ func TestExecuteRequest(t *testing.T) {
 		}
 	})
 
-	// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults
+	// Not parallel: Capture takes over the process-wide logger
 	t.Run("unrecorded raw body logged", func(t *testing.T) {
-		var mu sync.Mutex
-		var skipped []string
-		require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-		gctlog.SetCustomLogHook(func(_, _ string, a ...any) bool {
-			if line := fmt.Sprint(a...); strings.Contains(line, "mock recording skipped") {
-				mu.Lock()
-				skipped = append(skipped, line)
-				mu.Unlock()
-			}
-			return true
-		})
-		t.Cleanup(func() {
-			gctlog.SetCustomLogHook(nil)
-			assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{}), "SetGlobalLogConfig should not error")
-		})
-
+		logged := logtest.Capture(t)
 		service, _ := newRecordingFixture(t, `{"routes":null}`)
 		require.NoError(t, executeRecordedRequest(t, service, "PK\x03\x04report", new([]byte), false), "executeRequest must not error")
-		mu.Lock()
-		assert.Empty(t, skipped, "a skipped recording should not be logged unless verbose")
-		mu.Unlock()
+		assert.Empty(t, logged(), "a skipped recording should not be logged unless verbose")
 
 		require.NoError(t, executeRecordedRequest(t, service, "PK\x03\x04report", new([]byte), true), "executeRequest must not error when verbose")
-		mu.Lock()
-		defer mu.Unlock()
-		assert.Equal(t, []string{service + " mock recording skipped GET /export: response body is not JSON"}, skipped, "a skipped recording should be logged when verbose")
+		skipped := slices.DeleteFunc(logged(), func(l logtest.Line) bool { return !strings.Contains(l.Message, "mock recording skipped") })
+		assert.Equal(t, []logtest.Line{{Header: "[DEBUG]", SubLogger: "REQUESTER", Message: service + " mock recording skipped GET /export: response body is not JSON"}}, skipped, "a skipped recording should be logged when verbose")
 	})
 }
 

@@ -619,6 +619,7 @@ func TestCheckResponsePayload(t *testing.T) {
 			{name: "csv", data: "date,uid,info\n2026-10-09T00:30:00Z,02d7e8f9-a0b1-486f-7081-92a3b4c5d6e7,conversion\n", notJSON: true},
 			{name: "csv led by a number", data: "1760000000,conversion\n", notJSON: true},
 			{name: "empty", notJSON: true},
+			{name: "number beyond the float64 range", data: `{"amount":1e999}`, notJSON: true},
 			{name: "json string", data: `"report"`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

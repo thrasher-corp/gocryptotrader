@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -48,21 +50,27 @@ func newLiveWsTradingTestExchange(ctx context.Context, t *testing.T) *Exchange {
 	return ex
 }
 
-// newWsTradingTestExchange returns an exchange whose private connection is served by a mock server, which checks each
-// request against exp, the expected request without its req_id, and answers with replies, setting their req_id to the
-// request's
+// newWsTradingTestExchange returns an exchange whose private connection is served by a mock server, which checks that
+// each request has an ID of its own and, unless exp is empty, is exp without its req_id, and answers with replies, setting
+// their req_id to the request's
 func newWsTradingTestExchange(t *testing.T, exp string, replies ...string) *Exchange {
 	t.Helper()
+	var ids sync.Map
 	ex := newTestExchange(t)
 	seedTestAssetNames(ex)
-	ex.wsToken = wsTradingTestToken
+	ex.wsToken = heldWebsocketToken{token: wsTradingTestToken, renewAt: time.Now().Add(time.Hour)}
 	mock := func(tb testing.TB, msg []byte, w *gws.Conn) error {
 		tb.Helper()
 		reqID, err := jsonparser.GetInt(msg, "req_id")
 		if err != nil {
 			return err
 		}
-		assert.JSONEq(tb, exp, string(jsonparser.Delete(slices.Clone(msg), "req_id")), "request should be the expected one")
+		assert.NotZero(tb, reqID, "request should have an ID")
+		_, used := ids.LoadOrStore(reqID, true)
+		assert.False(tb, used, "request should have an ID of its own, which tells its replies from another request's")
+		if exp != "" {
+			assert.JSONEq(tb, exp, string(jsonparser.Delete(slices.Clone(msg), "req_id")), "request should be the expected one")
+		}
 		for _, r := range replies {
 			reply, err := jsonparser.Set([]byte(r), []byte(strconv.FormatInt(reqID, 10)), "req_id")
 			if err != nil {
@@ -79,6 +87,13 @@ func newWsTradingTestExchange(t *testing.T, exp string, replies ...string) *Exch
 	ex.Websocket.SetSubscriptionsNotRequired()
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	return ex
+}
+
+// testRefusedWebsocketRequest checks that call returns the error of a request refused in a reply naming method
+func testRefusedWebsocketRequest(t *testing.T, method string, call func(*Exchange) error) {
+	t.Helper()
+	ex := newWsTradingTestExchange(t, "", `{"method":"`+method+`","success":false,"error":"EGeneral:Permission denied"}`)
+	assert.ErrorIs(t, call(ex), request.ErrAuthRequestFailed, "a refused request's error should be returned")
 }
 
 // wsTestTime parses an RFC3339 time
@@ -184,6 +199,47 @@ func TestWebsocketAddOrder(t *testing.T) {
 		}, result, "WebsocketAddOrder should decode the reply")
 	})
 
+	for _, tc := range []struct {
+		name, params string
+		order        WebsocketOrder
+	}{
+		{
+			name:   "limit price offset of 0",
+			params: `"order_type":"trailing-stop-limit","side":"sell","order_qty":0.5,"limit_price":0,"limit_price_type":"quote","triggers":{"price":500,"price_type":"quote"},"conditional":{"order_type":"stop-loss","trigger_price":5,"trigger_price_type":"pct"}`,
+			order: WebsocketOrder{
+				OrderType: "trailing-stop-limit", Side: "sell", Quantity: 0.5, LimitPriceType: "quote",
+				Triggers:    &WebsocketOrderTriggers{Price: 500, PriceType: "quote"},
+				Conditional: &WebsocketConditionalOrder{OrderType: "stop-loss", TriggerPrice: 5, TriggerPriceType: "pct"},
+			},
+		},
+		{
+			name:   "limit price offset of 0 on its close order",
+			params: `"order_type":"market","side":"buy","order_qty":0.5,"conditional":{"order_type":"trailing-stop-limit","limit_price":0,"limit_price_type":"pct","trigger_price":2,"trigger_price_type":"pct"}`,
+			order: WebsocketOrder{
+				OrderType: "market", Side: "buy", Quantity: 0.5,
+				Conditional: &WebsocketConditionalOrder{OrderType: "trailing-stop-limit", LimitPriceType: "pct", TriggerPrice: 2, TriggerPriceType: "pct"},
+			},
+		},
+		{
+			name:   "limit close order",
+			params: `"order_type":"limit","side":"buy","order_qty":0.5,"limit_price":28400,"conditional":{"order_type":"limit","limit_price":30000}`,
+			order: WebsocketOrder{
+				OrderType: "limit", Side: "buy", Quantity: 0.5, LimitPrice: 28400,
+				Conditional: &WebsocketConditionalOrder{OrderType: "limit", LimitPrice: 30000},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWsTradingTestExchange(t,
+				`{"method":"add_order","params":{`+tc.params+`,"symbol":"BTC/USD","token":"`+wsTradingTestToken+`"}}`,
+				`{"method":"add_order","result":{"order_id":"AA5JGQ-SBMRC-SCJ7J7"},"success":true}`,
+			)
+			_, err := ex.WebsocketAddOrder(t.Context(), &WebsocketAddOrderRequest{Pair: spotTestPair, Order: tc.order})
+			assert.NoError(t, err, "WebsocketAddOrder should not error")
+		})
+	}
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		ex := newLiveWsTradingTestExchange(t.Context(), t)
@@ -227,6 +283,25 @@ func TestWebsocketEditOrder(t *testing.T) {
 	}
 	_, err = newTestExchange(t).WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1", Pair: spotTestPair})
 	require.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketEditOrder must return the error sending the request")
+	for _, tc := range []struct {
+		param string
+		req   *WebsocketEditOrderRequest
+	}{
+		{"post_only", &WebsocketEditOrderRequest{PostOnly: true}},
+		{"reduce_only", &WebsocketEditOrderRequest{ReduceOnly: true}},
+		{"validate", &WebsocketEditOrderRequest{Validate: true}},
+	} {
+		t.Run(tc.param, func(t *testing.T) {
+			t.Parallel()
+			tc.req.OrderID, tc.req.Pair, tc.req.LimitPrice = "ORDERX-IDXXX-XXXXX1", spotTestPair, 80000
+			ex := newWsTradingTestExchange(t,
+				`{"method":"edit_order","params":{"order_id":"ORDERX-IDXXX-XXXXX1","symbol":"BTC/USD","limit_price":80000,"`+tc.param+`":true,"token":"`+wsTradingTestToken+`"}}`,
+				`{"method":"edit_order","result":{"order_id":"ORDERX-IDXXX-XXXXX2","original_order_id":"ORDERX-IDXXX-XXXXX1"},"success":true}`,
+			)
+			_, err := ex.WebsocketEditOrder(t.Context(), tc.req)
+			assert.NoError(t, err, "WebsocketEditOrder should not error")
+		})
+	}
 
 	ex := newWsTradingTestExchange(t,
 		`{"method":"edit_order","params":{"order_id":"ORDERX-IDXXX-XXXXX1","symbol":"BTC/USD","order_qty":0.2123456789,"limit_price":26500.5,"display_qty":0.1,"fee_preference":"base","post_only":true,"reduce_only":true,"triggers":{"reference":"index","price":-2,"price_type":"pct"},"order_userref":7,"validate":true,"deadline":"2026-10-09T09:59:59Z","token":"`+wsTradingTestToken+`"}}`,
@@ -348,6 +423,11 @@ func TestWebsocketAmendOrder(t *testing.T) {
 		request string
 	}{
 		{
+			name:    "a limit price type alone",
+			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 5, LimitPriceType: "pct"},
+			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":5,"limit_price_type":"pct","token":"` + wsTradingTestToken + `"}}`,
+		},
+		{
 			name:    "pair name",
 			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 412.5, PairName: "TSLAx/USD"},
 			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":412.5,"symbol":"TSLAx/USD","token":"` + wsTradingTestToken + `"}}`,
@@ -356,6 +436,11 @@ func TestWebsocketAmendOrder(t *testing.T) {
 			name:    "empty pair with a delimiter",
 			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 412.5, Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})},
 			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":412.5,"token":"` + wsTradingTestToken + `"}}`,
+		},
+		{
+			name:    "limit price offset of 0",
+			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPriceType: "quote"},
+			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":0,"limit_price_type":"quote","token":"` + wsTradingTestToken + `"}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -522,6 +607,20 @@ func TestWebsocketCancelAllOrdersAfter(t *testing.T) {
 			assert.ErrorIsf(t, err, errInvalidTimeout, "WebsocketCancelAllOrdersAfter should reject a timeout of %s", timeout)
 		})
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		testRefusedWebsocketRequest(t, "cancel_all_orders_after", func(ex *Exchange) error {
+			_, err := ex.WebsocketCancelAllOrdersAfter(t.Context(), 0)
+			return err
+		})
+	})
+	t.Run("the shortest timeout", func(t *testing.T) {
+		ex := newWsTradingTestExchange(t,
+			`{"method":"cancel_all_orders_after","params":{"timeout":1,"token":"`+wsTradingTestToken+`"}}`,
+			`{"method":"cancel_all_orders_after","result":{"currentTime":"2023-09-21T15:49:29Z","triggerTime":"2023-09-21T15:49:30Z"},"success":true}`,
+		)
+		_, err := ex.WebsocketCancelAllOrdersAfter(t.Context(), time.Second)
+		assert.NoError(t, err, "WebsocketCancelAllOrdersAfter should accept a one-second timeout")
+	})
 	ex := newWsTradingTestExchange(t,
 		`{"method":"cancel_all_orders_after","params":{"timeout":100,"token":"`+wsTradingTestToken+`"}}`,
 		`{"method":"cancel_all_orders_after","result":{"currentTime":"2023-09-21T15:49:29Z","triggerTime":"2023-09-21T15:51:09Z"},"success":true,"time_in":"2023-09-21T15:49:28.627900Z","time_out":"2023-09-21T15:49:28.649057Z"}`,
@@ -618,6 +717,32 @@ func TestWebsocketBatchAddOrders(t *testing.T) {
 	}
 	_, err = e.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, Orders: []WebsocketOrder{valid, {OrderType: "limit", Side: "sell"}}})
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "WebsocketBatchAddOrders must reject an invalid order")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedWebsocketRequest(t, "batch_add", func(ex *Exchange) error {
+			_, err := ex.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, Orders: []WebsocketOrder{valid, valid}})
+			return err
+		})
+	})
+	t.Run("15 orders", func(t *testing.T) {
+		t.Parallel()
+		orders, sent, results := slices.Repeat([]WebsocketOrder{valid}, 15), make([]string, 15), make([]string, 15)
+		exp := make([]WebsocketAddOrderResponse, 15)
+		for i := range int32(15) {
+			ref := strconv.Itoa(int(i) + 1)
+			orders[i].UserReference = i + 1
+			exp[i] = WebsocketAddOrderResponse{OrderID: "ORDERX-IDXXX-XXXX" + ref, OrderUserReference: i + 1}
+			sent[i] = `{"limit_price":1010.1,"order_qty":1,"order_type":"limit","order_userref":` + ref + `,"side":"buy"}`
+			results[i] = `{"order_id":"` + exp[i].OrderID + `","order_userref":` + ref + `}`
+		}
+		ex := newWsTradingTestExchange(t,
+			`{"method":"batch_add","params":{"orders":[`+strings.Join(sent, ",")+`],"symbol":"BTC/USD","token":"`+wsTradingTestToken+`"}}`,
+			`{"method":"batch_add","result":[`+strings.Join(results, ",")+`],"success":true}`,
+		)
+		result, err := ex.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, Orders: orders})
+		require.NoError(t, err, "WebsocketBatchAddOrders must accept 15 orders")
+		assert.Equal(t, exp, result, "WebsocketBatchAddOrders should return each order's result")
+	})
 	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, PairName: "AAPLx/USD", Orders: []WebsocketOrder{valid, valid}})
@@ -691,6 +816,37 @@ func TestWebsocketBatchCancelOrders(t *testing.T) {
 			assert.ErrorIsf(t, err, errBatchSize, "WebsocketBatchCancelOrders should reject %d orders", n)
 		})
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedWebsocketRequest(t, "batch_cancel", func(ex *Exchange) error {
+			_, err := ex.WebsocketBatchCancelOrders(t.Context(), &WebsocketBatchCancelOrdersRequest{Orders: []string{"1", "2"}})
+			return err
+		})
+	})
+	ids := make([]string, 50)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	for _, tc := range []struct {
+		name   string
+		req    *WebsocketBatchCancelOrdersRequest
+		params string
+		count  uint64
+	}{
+		{"an order ID and a client order ID", &WebsocketBatchCancelOrdersRequest{Orders: ids[:1], ClientOrderIDs: []string{"6d1b345e-2821-40e2-ad83-4ecb18a06876"}}, `"orders":["1"],"cl_ord_id":["6d1b345e-2821-40e2-ad83-4ecb18a06876"]`, 2},
+		{"50 order IDs", &WebsocketBatchCancelOrdersRequest{Orders: ids}, `"orders":["` + strings.Join(ids, `","`) + `"]`, 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWsTradingTestExchange(t,
+				`{"method":"batch_cancel","params":{`+tc.params+`,"token":"`+wsTradingTestToken+`"}}`,
+				`{"method":"batch_cancel","result":{"count":`+strconv.FormatUint(tc.count, 10)+`},"success":true}`,
+			)
+			result, err := ex.WebsocketBatchCancelOrders(t.Context(), tc.req)
+			require.NoErrorf(t, err, "WebsocketBatchCancelOrders must accept %s", tc.name)
+			assert.Equalf(t, tc.count, result.Count, "WebsocketBatchCancelOrders should return the number of orders cancelled for %s", tc.name)
+		})
+	}
 	ex := newWsTradingTestExchange(t,
 		`{"method":"batch_cancel","params":{"orders":["1","2","ORDERX-IDXXX-XXXXX3"],"cl_ord_id":["6d1b345e-2821-40e2-ad83-4ecb18a06876"],"token":"`+wsTradingTestToken+`"}}`,
 		`{"method":"batch_cancel","result":{"count":4,"warnings":["Order already pending cancel"]},"success":true,"time_in":"2022-06-13T08:09:10.123456Z","time_out":"2022-06-13T08:09:10.7890123Z"}`,
@@ -706,6 +862,22 @@ func TestWebsocketBatchCancelOrders(t *testing.T) {
 		TimeIn:   wsTestTime(t, "2022-06-13T08:09:10.123456Z"),
 		TimeOut:  wsTestTime(t, "2022-06-13T08:09:10.7890123Z"),
 	}, result, "WebsocketBatchCancelOrders should decode every field")
+
+	for name, orders := range map[string][]string{"nil": nil, "empty": {}} {
+		t.Run("client order IDs alone, with "+name+" orders", func(t *testing.T) {
+			t.Parallel()
+			ex := newWsTradingTestExchange(t,
+				`{"method":"batch_cancel","params":{"orders":[],"cl_ord_id":["6d1b345e-2821-40e2-ad83-4ecb18a06876","6d1b345e-2821-40e2-ad83-4ecb18a06877"],"token":"`+wsTradingTestToken+`"}}`,
+				`{"method":"batch_cancel","result":{"count":2},"success":true}`,
+			)
+			req := &WebsocketBatchCancelOrdersRequest{Orders: orders, ClientOrderIDs: []string{"6d1b345e-2821-40e2-ad83-4ecb18a06876", "6d1b345e-2821-40e2-ad83-4ecb18a06877"}}
+			exp := &WebsocketBatchCancelOrdersRequest{Orders: slices.Clone(orders), ClientOrderIDs: slices.Clone(req.ClientOrderIDs)}
+			result, err := ex.WebsocketBatchCancelOrders(t.Context(), req)
+			require.NoError(t, err, "WebsocketBatchCancelOrders must not error")
+			assert.EqualValues(t, 2, result.Count, "WebsocketBatchCancelOrders should return the number of orders cancelled")
+			assert.Equal(t, exp, req, "WebsocketBatchCancelOrders should leave the caller's request as it was")
+		})
+	}
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -783,7 +955,7 @@ func TestWebsocketOrderParams(t *testing.T) {
 		OrderType:           "stop-loss-limit",
 		Side:                "buy",
 		OrderQuantity:       1.2,
-		LimitPrice:          28400,
+		LimitPrice:          new(28400.0),
 		LimitPriceType:      "static",
 		Triggers:            triggers,
 		TimeInForce:         "gtd",
@@ -800,6 +972,28 @@ func TestWebsocketOrderParams(t *testing.T) {
 		SenderSubID:         "trader-7",
 	}
 	assert.Equal(t, exp, params, "params should send every field set, with times in UTC")
+}
+
+func TestWebsocketLimitPrice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		price     float64
+		priceType string
+		exp       *float64
+	}{
+		{name: "unset"},
+		{name: "unset with a type", priceType: "static"},
+		{name: "price", price: 26500.4, exp: new(26500.4)},
+		{name: "offset", price: -150, priceType: "quote", exp: new(-150.0)},
+		{name: "offset of 0", priceType: "quote", exp: new(0.0)},
+		{name: "percentage of 0", priceType: "pct", exp: new(0.0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, wsLimitPrice(tc.price, tc.priceType), "wsLimitPrice should return the limit price to send")
+		})
+	}
 }
 
 func TestWebsocketPrivateRequest(t *testing.T) {
@@ -862,6 +1056,40 @@ func TestWebsocketPrivateRequests(t *testing.T) {
 	require.Len(t, resps, 2, "wsPrivateRequests must return the replies expected")
 	assert.True(t, resps[0].Success, "wsPrivateRequests should decode a successful reply")
 	assert.Equal(t, "EGeneral:Internal error", resps[1].Error, "wsPrivateRequests should decode a failed reply without erroring")
+	resps, err = ex.wsPrivateRequests(t.Context(), "cancel_all", params, 2)
+	require.NoError(t, err, "wsPrivateRequests must not error for a second request")
+	require.Len(t, resps, 2, "wsPrivateRequests must return two replies to the second request")
+	assert.Equal(t, "EGeneral:Internal error", resps[1].Error, "wsPrivateRequests should return the second request's replies in order")
+	for _, tc := range []struct {
+		name      string
+		cancelled bool
+		err       error
+	}{
+		{"an unanswered request", false, context.DeadlineExceeded},
+		{"an unanswered request its caller cancels", true, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				ex := newTestExchange(t)
+				ex.wsToken = heldWebsocketToken{token: wsTradingTestToken, renewAt: time.Now().Add(time.Hour)}
+				var requests []string
+				useBubbleWebsocket(t, ex, wsPrivateConnection, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
+					requests = append(requests, string(jsonparser.Delete(slices.Clone(msg), "req_id")))
+					if tc.cancelled {
+						cancel()
+					}
+					return nil
+				})
+				_, err := ex.wsPrivateRequests(ctx, "cancel_all", &wsTokenParams{}, 1)
+				assert.ErrorIs(t, err, tc.err, "wsPrivateRequests should return the error of a request that ends without a reply")
+				synctest.Wait()
+				assert.Equal(t, []string{`{"method":"cancel_all","params":{"token":"` + wsTradingTestToken + `"}}`}, requests, "wsPrivateRequests should have sent the request")
+			})
+		})
+	}
 }
 
 func TestWebsocketTokenParamsSetToken(t *testing.T) {

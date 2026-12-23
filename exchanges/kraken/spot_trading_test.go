@@ -3,7 +3,9 @@ package kraken
 import (
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,6 +285,16 @@ func TestAmendOrder(t *testing.T) {
 			body: `{"txid":"OHYO67-6LP66-HMQ437","order_qty":"2","pair":"AAPLxUSD"}`,
 		},
 		{
+			name: "prices above the market",
+			req:  &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", LimitPrice: OrderPrice{Value: 5, Offset: "+"}, TriggerPrice: OrderPrice{Value: 6, Offset: "+"}},
+			body: `{"txid":"OHYO67-6LP66-HMQ437","limit_price":"+5","trigger_price":"+6"}`,
+		},
+		{
+			name: "prices below the market",
+			req:  &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", LimitPrice: OrderPrice{Value: 5, Offset: "-"}, TriggerPrice: OrderPrice{Value: 6, Offset: "-"}},
+			body: `{"txid":"OHYO67-6LP66-HMQ437","limit_price":"-5","trigger_price":"-6"}`,
+		},
+		{
 			name: "empty pair with a delimiter",
 			req:  &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", OrderQuantity: 2, Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})},
 			body: `{"txid":"OHYO67-6LP66-HMQ437","order_qty":"2"}`,
@@ -372,6 +384,25 @@ func TestEditOrder(t *testing.T) {
 		exp := &EditOrderResponse{TransactionID: "OFVXHJ-KPQ3B-VS7ELA", OriginalTransactionID: "OHYO67-6LP66-HMQ437", OrdersCancelled: 1, Status: "ok"}
 		assert.Equal(t, exp, result, "EditOrder should decode the reply")
 	})
+	for _, tc := range []struct {
+		name string
+		req  *EditOrderRequest
+		body string
+	}{
+		{name: "post only", req: &EditOrderRequest{PostOnly: true}, body: `"oflags":"post"`},
+		{name: "cancel response", req: &EditOrderRequest{CancelResponse: true}, body: `"cancel_response":true`},
+		{name: "+ and - prices", req: &EditOrderRequest{Price: OrderPrice{Value: 5, Offset: "+"}, SecondaryPrice: OrderPrice{Value: 6, Offset: "-"}}, body: `"price":"+5","price2":"-6"`},
+		{name: "- and # prices", req: &EditOrderRequest{Price: OrderPrice{Value: 5, Offset: "-"}, SecondaryPrice: OrderPrice{Value: 6, Offset: "#"}}, body: `"price":"-5","price2":"#6"`},
+		{name: "# and + prices", req: &EditOrderRequest{Price: OrderPrice{Value: 5, Offset: "#"}, SecondaryPrice: OrderPrice{Value: 6, Offset: "+"}}, body: `"price":"#5","price2":"+6"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.req.Pair, tc.req.TransactionID = spotTestPair, "OHYO67-6LP66-HMQ437"
+			ex := newTradingRequestServer(t, "/0/private/EditOrder", `{"pair":"XBTUSD","txid":"OHYO67-6LP66-HMQ437",`+tc.body+`}`, `{"error":[],"result":{"status":"ok","txid":"OFVXHJ-KPQ3B-VS7ELA","originaltxid":"OHYO67-6LP66-HMQ437"}}`)
+			_, err := ex.EditOrder(t.Context(), tc.req)
+			assert.NoError(t, err, "EditOrder should not error")
+		})
+	}
 	_, err = new(Exchange).EditOrder(t.Context(), &EditOrderRequest{Pair: spotTestPair, TransactionID: "OHYO67-6LP66-HMQ437"})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "EditOrder must return the error formatting the pair")
 
@@ -476,6 +507,11 @@ func TestCancelExistingOrder(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelExistingOrder must reject a request without an order identifier")
 	_, err = e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{TransactionID: "OYVGEW-VYV5B-UUEXSK", UserReference: 1680953421})
 	require.ErrorIs(t, err, errMultipleOrderIdentifiers, "CancelExistingOrder must reject a transaction ID with another identifier")
+	t.Run("transaction ID with a client order ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{TransactionID: "OYVGEW-VYV5B-UUEXSK", ClientOrderID: "arb-20240509-00010"})
+		assert.ErrorIs(t, err, errMultipleOrderIdentifiers, "CancelExistingOrder should reject a transaction ID with a client order ID")
+	})
 	_, err = e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{UserReference: 1680953421, ClientOrderID: "arb-20240509-00010"})
 	require.ErrorIs(t, err, errMultipleOrderIdentifiers, "CancelExistingOrder must reject a user reference with a client order ID")
 
@@ -504,6 +540,13 @@ func TestCancelExistingOrder(t *testing.T) {
 
 func TestCancelAllOpenOrders(t *testing.T) {
 	// Serial, so cancelling every open order cannot cancel one that a parallel test placed
+	t.Run("a refused request", func(t *testing.T) {
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.CancelAllOpenOrders(t.Context())
+			return err
+		})
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllOpenOrders(t.Context())
 	require.NoError(t, err, "CancelAllOpenOrders must not error")
@@ -522,6 +565,17 @@ func TestCancelAllOrdersAfter(t *testing.T) {
 			require.ErrorIsf(t, err, errInvalidCancelTimeout, "CancelAllOrdersAfter must reject a timeout of %s", timeout)
 		})
 	}
+	t.Run("the shortest timeout", func(t *testing.T) {
+		ex := newTradingRequestServer(t, "/0/private/CancelAllOrdersAfter", `{"timeout":1}`, `{"error":[],"result":{"currentTime":"2023-03-24T17:41:56Z","triggerTime":"2023-03-24T17:41:57Z"}}`)
+		_, err := ex.CancelAllOrdersAfter(t.Context(), time.Second)
+		assert.NoError(t, err, "CancelAllOrdersAfter should accept a one-second timeout")
+	})
+	t.Run("a refused request", func(t *testing.T) {
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.CancelAllOrdersAfter(t.Context(), 0)
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases run in order, as disabling the switch last leaves it off after a live run
@@ -591,6 +645,24 @@ func TestAddOrderBatch(t *testing.T) {
 		t.Parallel()
 		_, err := e.AddOrderBatch(t.Context(), &AddOrderBatchRequest{Pair: spotTestPair, PairName: "AAPLxUSD", Orders: []OrderParameters{limitOrder, limitOrder}})
 		assert.ErrorIs(t, err, errPairNameConflict, "AddOrderBatch should reject a pair together with a pair name")
+	})
+	t.Run("15 orders", func(t *testing.T) {
+		t.Parallel()
+		orders, sent, results := slices.Repeat([]OrderParameters{limitOrder}, 15), make([]string, 15), make([]string, 15)
+		exp := &AddOrderBatchResponse{Orders: make([]BatchOrderResult, 15)}
+		for i := range int32(15) {
+			ref := strconv.Itoa(int(i) + 1)
+			orders[i].UserReference = i + 1
+			exp.Orders[i].TransactionID = "O65KZW-J4AW3-VFS7" + ref
+			sent[i] = `{"userref":` + ref + `,"ordertype":"limit","type":"buy","volume":"1","price":"25000"}`
+			results[i] = `{"txid":"` + exp.Orders[i].TransactionID + `"}`
+		}
+		ex := newTradingRequestServer(t, "/0/private/AddOrderBatch",
+			`{"orders":[`+strings.Join(sent, ",")+`],"pair":"XBTUSD"}`,
+			`{"error":[],"result":{"orders":[`+strings.Join(results, ",")+`]}}`)
+		result, err := ex.AddOrderBatch(t.Context(), &AddOrderBatchRequest{Pair: spotTestPair, Orders: orders})
+		require.NoError(t, err, "AddOrderBatch must accept 15 orders")
+		assert.Equal(t, exp, result, "AddOrderBatch should return each order's result")
 	})
 	t.Run("pair name", func(t *testing.T) {
 		t.Parallel()
@@ -785,6 +857,12 @@ func TestCancelOrderBatch(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOrderBatch must reject a zero user reference")
 	_, err = e.CancelOrderBatch(t.Context(), &CancelOrderBatchRequest{ClientOrderIDs: []string{""}})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOrderBatch must reject an empty client order ID")
+	t.Run("client order IDs alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingRequestServer(t, "/0/private/CancelOrderBatch", `{"cl_ord_ids":["arb-20240509-00010"]}`, `{"error":[],"result":{"count":1}}`)
+		_, err := ex.CancelOrderBatch(t.Context(), &CancelOrderBatchRequest{ClientOrderIDs: []string{"arb-20240509-00010"}})
+		assert.NoError(t, err, "CancelOrderBatch should not error")
+	})
 
 	ex := e
 	if mockTests {
@@ -898,6 +976,7 @@ func TestCheckOrderPrices(t *testing.T) {
 		{name: "relative trailing stop", orderType: "trailing-stop", price: OrderPrice{Value: 50, Offset: "+"}},
 		{name: "absolute trailing stop", orderType: "trailing-stop", price: OrderPrice{Value: 19500}, err: errInvalidOrderPrice},
 		{name: "trailing stop limit", orderType: "trailing-stop-limit", price: OrderPrice{Value: 50, Offset: "+"}, secondaryPrice: OrderPrice{Value: 10, Offset: "-"}},
+		{name: "trailing stop limit above its trigger price", orderType: "trailing-stop-limit", price: OrderPrice{Value: 50, Offset: "+"}, secondaryPrice: OrderPrice{Value: 10, Offset: "+"}},
 		{name: "trailing stop limit with an absolute limit price", orderType: "trailing-stop-limit", price: OrderPrice{Value: 50, Offset: "+"}, secondaryPrice: OrderPrice{Value: 19500}, err: errInvalidOrderPrice},
 		{name: "trailing stop limit with a last price limit offset", orderType: "trailing-stop-limit", price: OrderPrice{Value: 50, Offset: "+"}, secondaryPrice: OrderPrice{Value: 10, Offset: "#"}, err: errInvalidOrderPrice},
 		{name: "trailing stop limit with an absolute trigger price", orderType: "trailing-stop-limit", price: OrderPrice{Value: 19500}, secondaryPrice: OrderPrice{Value: 10, Offset: "-"}, err: errInvalidOrderPrice},
@@ -976,6 +1055,11 @@ func TestOrderParametersParams(t *testing.T) {
 	require.NoError(t, err, "params must not error for a margin order without a volume")
 	assert.Equal(t, map[string]any{"ordertype": "market", "type": "sell", "volume": "0", "leverage": "3"}, body, "params should send a margin order without a volume")
 	assert.Nil(t, closeOrder, "params should return no conditional close order without one")
+	t.Run("settle-position order without a volume", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := (&OrderParameters{OrderType: "settle-position", Side: "sell"}).params()
+		assert.NoError(t, err, "params should not error for a settle-position order without a volume")
+	})
 
 	o := &OrderParameters{
 		ClientOrderID:       "6d1b345e-2821-40e2-ad83-4ecb18a06876",
@@ -1026,12 +1110,29 @@ func TestConditionalCloseOrderParams(t *testing.T) {
 	assert.ErrorIs(t, err, order.ErrTypeIsInvalid, "params should reject an order type a conditional close order cannot take")
 	_, err = (&ConditionalCloseOrder{OrderType: "trailing-stop", Price: OrderPrice{Value: 19000}}).params()
 	assert.ErrorIs(t, err, errInvalidOrderPrice, "params should reject a trailing stop at an absolute price")
+	for name, c := range map[string]ConditionalCloseOrder{
+		"a negative price":                               {OrderType: "stop-loss-limit", Price: OrderPrice{Value: -1}, SecondaryPrice: OrderPrice{Value: 18900}},
+		"a negative secondary price":                     {OrderType: "stop-loss-limit", Price: OrderPrice{Value: 19000}, SecondaryPrice: OrderPrice{Value: -1}},
+		"a # limit price of a trailing stop limit order": {OrderType: "trailing-stop-limit", Price: OrderPrice{Value: 5, Offset: "+"}, SecondaryPrice: OrderPrice{Value: 1, Offset: "#"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := c.params()
+			assert.ErrorIsf(t, err, errInvalidOrderPrice, "params should reject %s", name)
+		})
+	}
 	params, err := (&ConditionalCloseOrder{OrderType: "limit"}).params()
 	require.NoError(t, err, "params must not error without prices")
 	assert.Equal(t, map[string]any{"ordertype": "limit"}, params, "params should send only the order type without prices")
 	params, err = (&ConditionalCloseOrder{OrderType: "stop-loss-limit", Price: OrderPrice{Value: 19000}, SecondaryPrice: OrderPrice{Value: 18900}}).params()
 	require.NoError(t, err, "params must not error")
 	assert.Equal(t, map[string]any{"ordertype": "stop-loss-limit", "price": "19000", "price2": "18900"}, params, "params should send both prices")
+	t.Run("trailing stop limit order", func(t *testing.T) {
+		t.Parallel()
+		params, err := (&ConditionalCloseOrder{OrderType: "trailing-stop-limit", Price: OrderPrice{Value: 5, Offset: "+"}, SecondaryPrice: OrderPrice{Value: 1, Offset: "-"}}).params()
+		require.NoError(t, err, "params must not error for a trailing stop limit order")
+		assert.Equal(t, map[string]any{"ordertype": "trailing-stop-limit", "price": "+5", "price2": "-1"}, params, "params should send both offsets")
+	})
 }
 
 func TestFormatOrderTime(t *testing.T) {

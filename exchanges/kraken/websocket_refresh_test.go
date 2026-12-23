@@ -978,6 +978,19 @@ func TestSaveSpotBalances(t *testing.T) {
 	require.NoError(t, err, "GetBalance must not error")
 	assert.Equal(t, 65.0, b.Total, "saveSpotBalances should store a read numbered as the stored one")
 
+	t.Run("an older read after another account's", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		other := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: testSecret})
+		require.NoError(t, ex.saveSpotBalances(t.Context(), 2, balances(100)), "saveSpotBalances must not error")
+		require.NoError(t, ex.saveSpotBalances(other, 3, balances(10)), "saveSpotBalances must not error for another account")
+		require.NoError(t, ex.saveSpotBalances(t.Context(), 1, balances(50)), "saveSpotBalances must not error for an older read")
+		b, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), asset.Spot, currency.USD)
+		require.NoError(t, err, "GetBalance must not error")
+		assert.Equal(t, 100.0, b.Total, "saveSpotBalances should not store a read older than the account's stored one, whichever account was stored last")
+	})
+
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false
 	sharedtestvalues.SetTestCredentials(noCreds, &accounts.Credentials{})

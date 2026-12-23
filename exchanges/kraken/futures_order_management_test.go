@@ -55,6 +55,13 @@ func TestSendFuturesOrder(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidOrderPrice, "SendFuturesOrder must reject a NaN limit price")
 	_, err = new(Exchange).SendFuturesOrder(t.Context(), &FuturesSendOrderRequest{Symbol: futuresTestPair, Side: "buy", OrderType: "lmt", Size: 0.001, LimitPrice: 81500})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "SendFuturesOrder must return the error formatting the symbol")
+	t.Run("a broker without an algorithm ID", func(t *testing.T) {
+		t.Parallel()
+		testFuturesRequestQuery(t, "broker=AB12CD34EF56GH78&orderType=mkt&side=buy&size=0.001&symbol=PF_XBTUSD", func(ex *Exchange) error {
+			_, err := ex.SendFuturesOrder(t.Context(), &FuturesSendOrderRequest{Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 0.001, Broker: "AB12CD34EF56GH78"})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -509,6 +516,10 @@ func TestCancelAllFuturesOrders(t *testing.T) {
 			require.ErrorIsf(t, err, currency.ErrCurrencyCodeEmpty, "CancelAllFuturesOrders must reject %q, which lacks a base or a quote", pair)
 		})
 	}
+	t.Run("a symbol it cannot format", func(t *testing.T) {
+		_, err := new(Exchange).CancelAllFuturesOrders(t.Context(), &FuturesCancelAllOrdersRequest{Symbol: futuresTestPair})
+		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "CancelAllFuturesOrders should return the error formatting the symbol")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
@@ -588,6 +599,12 @@ func TestCancelAllFuturesOrdersAfter(t *testing.T) {
 			require.ErrorIsf(t, err, errFuturesInvalidTimeout, "CancelAllFuturesOrdersAfter must reject a timeout of %s", timeout)
 		})
 	}
+	t.Run("a refused request", func(t *testing.T) {
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.CancelAllFuturesOrdersAfter(t.Context(), new(FuturesCancelAllOrdersAfterRequest))
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases run in order, as disabling the switch last leaves it off after a live run
@@ -672,6 +689,15 @@ func TestFuturesBatchOrder(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "FuturesBatchOrder must reject an invalid instruction: %s", tc.name)
 		})
 	}
+	t.Run("a broker without an algorithm ID", func(t *testing.T) {
+		t.Parallel()
+		cancel := FuturesBatchInstruction{Cancel: &FuturesBatchCancelInstruction{OrderID: futuresTradingBatchLimitID}}
+		query := url.Values{"broker": {"AB12CD34EF56GH78"}, "json": {`{"batchOrder":[{"order":"cancel","order_id":"` + futuresTradingBatchLimitID + `"}]}`}}
+		testFuturesRequestQuery(t, query.Encode(), func(ex *Exchange) error {
+			_, err := ex.FuturesBatchOrder(t.Context(), &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{cancel}, Broker: "AB12CD34EF56GH78"})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	batchLimitBeforeEdit := &FuturesOrder{
@@ -1001,6 +1027,18 @@ func TestGetFuturesOrdersStatus(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesOrdersStatus must reject a request without IDs")
 	_, err = e.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{OrderIDs: []string{futuresTradingBatchLimitID}, ClientOrderIDs: []string{""}})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesOrdersStatus must reject an empty ID")
+	t.Run("an empty order ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{OrderIDs: []string{""}})
+		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesOrdersStatus should reject an empty order ID")
+	})
+	t.Run("client order IDs alone", func(t *testing.T) {
+		t.Parallel()
+		testFuturesRequestQuery(t, "cliOrdIds=gct-trailing-3", func(ex *Exchange) error {
+			_, err := ex.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{ClientOrderIDs: []string{"gct-trailing-3"}})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{

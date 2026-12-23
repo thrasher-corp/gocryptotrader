@@ -117,10 +117,14 @@ func (m *Manager) initSubscriptionStore(conn Connection) *subscription.Store {
 
 // ResubscribeToChannel resubscribes to channel
 // Sets state to Resubscribing, and exchanges which want to maintain a lock on it can respect this state and not RemoveSubscription
-// Errors if subscription is already subscribing
+// Errors if subscription is already resubscribing, or if multi-connection management does not hold the connection
 // Unlike UnsubscribeChannels and SubscribeToChannels, it leaves a managed connection's store as it is, because the subscription stays on that connection,
 // even when it fails, as another resubscribe of the subscription can still be waiting on its subscribe
 func (m *Manager) ResubscribeToChannel(ctx context.Context, conn Connection, s *subscription.Subscription) error {
+	// After a reconnect the subscription can be the new connection's, whose state must stay as it is
+	if _, ok := m.managedWebsocket(conn); m.useMultiConnectionManagement && !ok {
+		return fmt.Errorf("%w: resubscribing to %s", errConnectionNotFound, s)
+	}
 	l := subscription.List{s}
 	if err := s.SetState(subscription.ResubscribingState); err != nil {
 		return fmt.Errorf("%w: %s", err, s)

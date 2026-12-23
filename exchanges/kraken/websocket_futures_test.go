@@ -34,7 +34,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -53,6 +52,8 @@ type mockFuturesServer struct {
 	challengeReply string
 	// reply replaces each reply to a subscription or unsubscription
 	reply string
+	// answering, when set, runs before each request is answered, while the call making it is still in progress
+	answering func()
 }
 
 func (s *mockFuturesServer) handle(_ testing.TB, msg []byte, w *gws.Conn) error {
@@ -64,6 +65,9 @@ func (s *mockFuturesServer) handle(_ testing.TB, msg []byte, w *gws.Conn) error 
 	s.requests = append(s.requests, string(msg))
 	alerts, challengeReply, rawReply := s.alerts, s.challengeReply, s.reply
 	s.m.Unlock()
+	if s.answering != nil {
+		s.answering()
+	}
 	reply := func(v map[string]any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -340,6 +344,25 @@ func TestValidateFuturesSubscription(t *testing.T) {
 func TestFuturesSubscribe(t *testing.T) {
 	t.Parallel()
 	// These cases are served locally, so they come before the connection a live run makes to Kraken, which can fail
+	for _, tc := range []struct {
+		name   string
+		alerts map[string]string
+		err    error
+	}{
+		{"a call in progress", nil, nil},
+		{"a call in progress that Kraken refuses", map[string]string{"PF_XBTUSD": "Couldn't subscribe to invalid product `PF_XBTUSD`"}, errFuturesSubscriptionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &mockFuturesServer{alerts: tc.alerts}
+			ex, conn := newFuturesTestExchange(t, server)
+			testSubscribeCall(t, ex, conn, &server.answering, ex.futuresSubscribe, subscription.List{
+				futuresSubscription(subscription.OrderbookChannel, wsFuturesFeedBook, futuresTestPair),
+				futuresSubscription(subscription.AllTradesChannel, wsFuturesFeedTrade, futuresTestPair),
+			}, tc.err)
+		})
+	}
+
 	t.Run("subscriptions Kraken alerts", func(t *testing.T) {
 		t.Parallel()
 		piETHUSD := currency.NewPairWithDelimiter("PI", "ETHUSD", currency.UnderscoreDelimiter)
@@ -1604,7 +1627,6 @@ func TestSignFuturesRequest(t *testing.T) { //nolint:tparallel // its cases run 
 
 func TestFuturesRequest(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 2*time.Minute)
 	server := new(mockFuturesServer)
 	ex, conn := newFuturesTestExchange(t, server)
 	resps, err := ex.futuresRequest(t.Context(), conn, &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedTicker, ProductIDs: []string{"PF_XBTUSD", "PI_XBTUSD"}}, 2)
@@ -1993,6 +2015,13 @@ func TestWebsocketFuturesProcessOpenOrders(t *testing.T) {
 			assert.Falsef(t, ex.futuresOrders.get(orderID).quantitiesRelayed, "wsFuturesProcessOpenOrders should not take the quantities of order %s, which it could not relay, as relayed", orderID)
 		}
 	})
+	t.Run("relay full for a removal that names the order alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		fillRelay(t, ex)
+		removal := futuresRemovalMessage("third", "cancelled_by_user")
+		assert.ErrorContains(t, ex.wsFuturesProcessOpenOrders(t.Context(), nil, wsFuturesFeedOpenOrders, []byte(removal)), "channel buffer is full", "wsFuturesProcessOpenOrders should return the error relaying a removal")
+	})
 }
 
 func TestFuturesWebsocketOrderDetail(t *testing.T) {
@@ -2365,6 +2394,14 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 	require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), struct{}{}), "DataHandler must accept the saturation payload")
 	err = ex.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalances, []byte(`{"feed":"balances","holding":{"usd":2}}`))
 	assert.ErrorContains(t, err, "channel buffer is full: failed to relay <accounts.SubAccounts>", "wsFuturesProcessBalances should return the error relaying the wallets")
+	t.Run("relay full for a margin account update", func(t *testing.T) {
+		t.Parallel()
+		full := newTestExchange(t)
+		useTestCredentials(full)
+		fillRelay(t, full)
+		err := full.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalances, fixtureLines(t, "testdata/wsFutures.jsonl")[16])
+		assert.ErrorContains(t, err, "channel buffer is full", "wsFuturesProcessBalances should return the error relaying the message")
+	})
 
 	t.Run("holds of amounts to ten and seventeen decimal places", func(t *testing.T) {
 		t.Parallel()

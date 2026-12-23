@@ -643,6 +643,20 @@ func TestFuturesOrderRemovedWithOrder(t *testing.T) {
 			assert.Equal(t, tc.reason, state.reason, "a removal carrying the order should record why it was removed")
 		})
 	}
+
+	t.Run("an order placed after it", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		seedTestAssetNames(ex)
+		details := futuresOrderUpdatesOn(t, ex, &futuresTestConn{name: "conn"},
+			futuresEmptySnapshot,
+			futuresEmptyFillsSnapshot,
+			`{"feed":"open_orders","order":`+futuresOpenOrder("o-5", 10, 0)+`,"is_cancel":true,"reason":"cancelled_by_user"}`,
+			futuresFillMessage(wsFuturesFeedFills, "o-6", "f-1", "PF_XBTUSD", 10, 0, 20000, 0.2, "USD"),
+		)
+		require.Len(t, details, 2, "the removal and the fill must each relay an order update")
+		assert.Equal(t, order.Filled, details[1].Status, "a removal carrying its order should leave the snapshots covering the connection, so a later order's fills can still show it filled")
+	})
 }
 
 func TestFuturesOrderEditRejectedAfterItsRemoval(t *testing.T) {
@@ -2164,6 +2178,30 @@ func TestFuturesOrderTrackerFill(t *testing.T) {
 	fill("o-3", "f-6", 0.0001, 0.0002)
 	assert.Equal(t, 0.0003, fill("o-3", "f-7", 0.0002, 0).fillQuantity, "fill should add up fills of 0.0001 and 0.0002 as decimals")
 
+	for _, tc := range []struct {
+		name, fillID string
+		remaining    float64
+	}{
+		{"another fill", "f-2", 0.6},
+		{"a repeated fill", "f-1", 0.7},
+	} {
+		t.Run("an order kept since "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var recent futuresOrderTracker
+				report := func(orderID, fillID string, remaining float64) {
+					recent.fill(nil, &WebsocketFuturesFill{Instrument: "PF_XBTUSD", OrderID: orderID, FillID: fillID, Quantity: 0.1, RemainingOrderQuantity: remaining}, true)
+				}
+				report("o-1", "f-1", 0.7)
+				time.Sleep(futuresOrderRetention - time.Second)
+				report("o-1", tc.fillID, tc.remaining)
+				time.Sleep(2 * time.Second)
+				report("o-2", "f-3", 0.7)
+				assert.Contains(t, recent.get("o-1").fillIDs, "f-1", "fill should keep an order filled within the retention, with its earlier fill")
+			})
+		})
+	}
+
 	// A fill clears a report ahead of the fills once the fills reach it and leave of the reported quantity what it does
 	tracker.snapshot(nil, nil)
 	tracker.fillsSnapshot(nil)
@@ -2957,7 +2995,9 @@ func TestFuturesOrderTrackerPrune(t *testing.T) {
 	t.Run("removed, not reported for a fraction of a second either side of futuresOrderRetention", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			// The bubble's clock starts on a whole second and stands still, so these ages are exact to the millisecond
+			// The bubble's clock stands still, so these ages are exact. It starts on a whole second, where a time cut to one
+			// reads the same
+			time.Sleep(250 * time.Millisecond)
 			tracker := &futuresOrderTracker{orders: map[string]*futuresOrderState{
 				"just under": {reason: "cancelled_by_user", updated: time.Now().Add(-futuresOrderRetention + 100*time.Millisecond)},
 				"just over":  {reason: "cancelled_by_user", updated: time.Now().Add(-futuresOrderRetention - 100*time.Millisecond)},
@@ -3705,6 +3745,20 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 	assert.Equal(t, expStored, ex.futuresWalletsStored[*ex.GetDefaultCredentials()], "saveFuturesFeedBalances should record the message each store came from, and nothing it did not store")
 	ex.futuresBalancesMu.Unlock()
 
+	t.Run("a snapshot whose cash wallet alone was stored after it arrived", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		usd := func(total float64) accounts.CurrencyBalances {
+			return accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: total, Free: total}}
+		}
+		require.NoError(t, ex.saveFuturesBalances(t.Context(), 2, cash(usd(12))), "saveFuturesBalances must not error")
+		subAccts, err := ex.saveFuturesFeedBalances(t.Context(), 1, true, new(false), append(cash(usd(8)), &accounts.SubAccount{ID: "flex", AssetType: asset.Futures, Balances: usd(9)}))
+		require.NoError(t, err, "saveFuturesFeedBalances must not error")
+		assert.Equal(t, map[string]accounts.CurrencyBalances{"flex": usd(9)}, futuresWalletBalances(subAccts), "saveFuturesFeedBalances should return the wallet after the one stored since the snapshot arrived")
+		assert.Equal(t, map[string]accounts.CurrencyBalances{"cash": usd(12), "flex": usd(9)}, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should store the wallet after the one stored since the snapshot arrived")
+	})
+
 	t.Run("unified wallet", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -3788,6 +3842,38 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 		noCreds.futuresUnifiedWallets = map[accounts.Credentials]bool{*onceCreds: true}
 		_, err = noCreds.saveFuturesFeedBalances(&credentialsOnceContext{Context: onceCtx}, 7, false, nil, flex(8))
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "saveFuturesFeedBalances should return the error storing the unified wallet emptied")
+
+		t.Run("credentials lost before it is emptied for a message without wallets", func(t *testing.T) {
+			t.Parallel()
+			_, err := noCreds.saveFuturesFeedBalances(&credentialsOnceContext{Context: onceCtx}, 8, false, &unified, nil)
+			assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "saveFuturesFeedBalances should return the error emptying the unified wallet")
+		})
+		t.Run("a margin account listed after it", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			useTestCredentials(ex)
+			margin := &accounts.SubAccount{ID: "fi_xbtusd", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{currency.XBT: {Currency: currency.XBT, Total: 1, Free: 1}}}
+			subAccts, err := ex.saveFuturesFeedBalances(t.Context(), 1, true, &unified, append(flex(100), margin))
+			require.NoError(t, err, "saveFuturesFeedBalances must not error for a margin account beside the unified wallet")
+			exp := map[string]accounts.CurrencyBalances{"flex": {}, "fi_xbtusd": {currency.XBT: {Currency: currency.XBT, Total: 1, Free: 1}}}
+			assert.Equal(t, exp, futuresWalletBalances(subAccts), "saveFuturesFeedBalances should return a margin account listed after the unified wallet")
+			assert.Equal(t, exp, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should store a margin account listed after the unified wallet")
+		})
+		t.Run("another account's, reported after a separate one", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			useTestCredentials(ex)
+			_, err := ex.saveFuturesFeedBalances(t.Context(), 1, true, &separate, nil)
+			require.NoError(t, err, "saveFuturesFeedBalances must not error for a separate wallet")
+			other := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: testSecret})
+			_, err = ex.saveFuturesFeedBalances(other, 2, true, &unified, nil)
+			require.NoError(t, err, "saveFuturesFeedBalances must not error for another account's unified wallet")
+			subAccts, err := ex.saveFuturesFeedBalances(t.Context(), 3, false, nil, flex(100))
+			require.NoError(t, err, "saveFuturesFeedBalances must not error for an update leaving out the wallet's kind")
+			exp := futuresWalletBalances(flex(100))
+			assert.Equal(t, exp, futuresWalletBalances(subAccts), "saveFuturesFeedBalances should return the separate wallet as reported")
+			assert.Equal(t, exp, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should keep a wallet separate after another account's was reported unified")
+		})
 	})
 
 	t.Run("transition to a separate wallet", func(t *testing.T) {

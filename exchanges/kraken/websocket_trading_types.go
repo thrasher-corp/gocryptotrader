@@ -15,10 +15,12 @@ type WebsocketOrder struct {
 	// Side is buy or sell
 	Side string
 	// Quantity is in the base asset
-	Quantity   float64
+	Quantity float64
+	// LimitPrice is not sent when it is 0, unless LimitPriceType is quote or pct
 	LimitPrice float64
-	// LimitPriceType is static, the default, pct for a percentage or quote for an offset in the quote currency. On a
-	// trailing-stop-limit order the limit price is an offset from the trigger price
+	// LimitPriceType is static, pct for a percentage or quote for an offset in the quote currency. It defaults to static,
+	// or to quote on a trailing-stop-limit order, whose limit price is an offset from the trigger price, with 0 putting the
+	// limit at that price
 	LimitPriceType string
 	// Triggers sets a stop-loss, take-profit or trailing-stop order's trigger
 	Triggers *WebsocketOrderTriggers
@@ -67,7 +69,8 @@ type WebsocketOrderTriggers struct {
 // side
 type WebsocketConditionalOrder struct {
 	OrderType string `json:"order_type"`
-	// LimitPrice is required on limit, stop-loss-limit and take-profit-limit close orders
+	// LimitPrice is required on limit, stop-loss-limit and take-profit-limit close orders. It is not sent when it is 0,
+	// unless LimitPriceType is quote or pct
 	LimitPrice     float64 `json:"limit_price,omitempty"`
 	LimitPriceType string  `json:"limit_price_type,omitempty"`
 	// TriggerPrice and TriggerPriceType set a triggered close order's trigger
@@ -145,7 +148,8 @@ type WebsocketAmendOrderRequest struct {
 	Quantity float64
 	// DisplayQuantity is at least a fifteenth of the remaining quantity
 	DisplayQuantity float64
-	LimitPrice      float64
+	// LimitPrice is not sent when it is 0, unless LimitPriceType is quote or pct
+	LimitPrice float64
 	// LimitPriceType is static, the default except on trailing-stop-limit orders, pct or quote
 	LimitPriceType string
 	// PostOnly rejects a limit price change that cannot rest in the book
@@ -254,7 +258,7 @@ type wsOrderParams struct {
 	OrderType      string                  `json:"order_type"`
 	Side           string                  `json:"side"`
 	OrderQuantity  float64                 `json:"order_qty"`
-	LimitPrice     float64                 `json:"limit_price,omitempty"`
+	LimitPrice     *float64                `json:"limit_price,omitempty"`
 	LimitPriceType string                  `json:"limit_price_type,omitempty"`
 	Triggers       *WebsocketOrderTriggers `json:"triggers,omitempty"`
 	TimeInForce    string                  `json:"time_in_force,omitempty"`
@@ -265,13 +269,19 @@ type wsOrderParams struct {
 	ExpireTime     string                  `json:"expire_time,omitempty"`
 	ClientOrderID  string                  `json:"cl_ord_id,omitempty"`
 	// OrderUserReference is signed, as Kraken's user references are 32-bit integers that may be negative
-	OrderUserReference  int32                      `json:"order_userref,omitempty"`
-	Conditional         *WebsocketConditionalOrder `json:"conditional,omitempty"`
-	DisplayQuantity     float64                    `json:"display_qty,omitempty"`
-	FeePreference       string                     `json:"fee_preference,omitempty"`
-	SelfTradePrevention string                     `json:"stp_type,omitempty"`
-	CashOrderQuantity   float64                    `json:"cash_order_qty,omitempty"`
-	SenderSubID         string                     `json:"sender_sub_id,omitempty"`
+	OrderUserReference  int32               `json:"order_userref,omitempty"`
+	Conditional         *wsConditionalOrder `json:"conditional,omitempty"`
+	DisplayQuantity     float64             `json:"display_qty,omitempty"`
+	FeePreference       string              `json:"fee_preference,omitempty"`
+	SelfTradePrevention string              `json:"stp_type,omitempty"`
+	CashOrderQuantity   float64             `json:"cash_order_qty,omitempty"`
+	SenderSubID         string              `json:"sender_sub_id,omitempty"`
+}
+
+// wsConditionalOrder holds a conditional close order's parameters, with its limit price as wsLimitPrice returns it
+type wsConditionalOrder struct {
+	*WebsocketConditionalOrder
+	LimitPrice *float64 `json:"limit_price,omitempty"`
 }
 
 // wsAddOrderParams holds the parameters of add_order
@@ -303,17 +313,17 @@ type wsEditOrderParams struct {
 
 // wsAmendOrderParams holds the parameters of amend_order
 type wsAmendOrderParams struct {
-	OrderID          string  `json:"order_id,omitempty"`
-	ClientOrderID    string  `json:"cl_ord_id,omitempty"`
-	Symbol           string  `json:"symbol,omitempty"`
-	OrderQuantity    float64 `json:"order_qty,omitempty"`
-	DisplayQuantity  float64 `json:"display_qty,omitempty"`
-	LimitPrice       float64 `json:"limit_price,omitempty"`
-	LimitPriceType   string  `json:"limit_price_type,omitempty"`
-	PostOnly         bool    `json:"post_only,omitempty"`
-	TriggerPrice     float64 `json:"trigger_price,omitempty"`
-	TriggerPriceType string  `json:"trigger_price_type,omitempty"`
-	Deadline         string  `json:"deadline,omitempty"`
+	OrderID          string   `json:"order_id,omitempty"`
+	ClientOrderID    string   `json:"cl_ord_id,omitempty"`
+	Symbol           string   `json:"symbol,omitempty"`
+	OrderQuantity    float64  `json:"order_qty,omitempty"`
+	DisplayQuantity  float64  `json:"display_qty,omitempty"`
+	LimitPrice       *float64 `json:"limit_price,omitempty"`
+	LimitPriceType   string   `json:"limit_price_type,omitempty"`
+	PostOnly         bool     `json:"post_only,omitempty"`
+	TriggerPrice     float64  `json:"trigger_price,omitempty"`
+	TriggerPriceType string   `json:"trigger_price_type,omitempty"`
+	Deadline         string   `json:"deadline,omitempty"`
 	wsTokenParams
 }
 

@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,10 +29,31 @@ const (
 	futuresHistoryTestNextToken = "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI="
 )
 
+// testFuturesRequestQuery checks that call sends query and no other parameter
+func testFuturesRequestQuery(t *testing.T, query string, call func(*Exchange) error) {
+	t.Helper()
+	var sent atomic.Bool
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		sent.Store(true)
+		assert.Equal(t, query, r.URL.Query().Encode(), "the request should carry only the parameters set")
+		_, err := w.Write([]byte(`{}`))
+		assert.NoError(t, err, "Write should not error")
+	})
+	assert.NoError(t, call(ex), "the request should not error")
+	assert.True(t, sent.Load(), "the request should be sent")
+}
+
 func TestGetFuturesExecutionEvents(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesExecutionEvents(t.Context(), &FuturesHistoryExecutionEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesExecutionEvents must reject a reversed window")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesExecutionEvents(t.Context(), nil)
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	order := FuturesHistoryOrder{
@@ -142,6 +164,18 @@ func TestGetFuturesOrderEvents(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesOrderEvents(t.Context(), &FuturesHistoryOrderEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesOrderEvents must reject a reversed window")
+	for query, req := range map[string]*FuturesHistoryOrderEventsRequest{
+		"opened=true": {Opened: new(true)},
+		"closed=true": {Closed: new(true)},
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			testFuturesRequestQuery(t, query, func(ex *Exchange) error {
+				_, err := ex.GetFuturesOrderEvents(t.Context(), req)
+				return err
+			})
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	placed := FuturesHistoryOrder{
@@ -439,6 +473,33 @@ func TestGetFuturesPositionEvents(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesPositionEvents(t.Context(), &FuturesHistoryPositionEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesPositionEvents must reject a reversed window")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesPositionEvents(t.Context(), nil)
+			return err
+		})
+	})
+	for query, req := range map[string]*FuturesHistoryPositionEventsRequest{
+		"sort=asc":                 {Ascending: true},
+		"opened=true":              {Opened: true},
+		"closed=true":              {Closed: true},
+		"increased=true":           {Increased: true},
+		"decreased=true":           {Decreased: true},
+		"reversed=true":            {Reversed: true},
+		"no_change=true":           {NoChange: true},
+		"trades=true":              {Trades: true},
+		"funding_realization=true": {FundingRealisation: true},
+		"settlement=true":          {Settlement: true},
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			testFuturesRequestQuery(t, query, func(ex *Exchange) error {
+				_, err := ex.GetFuturesPositionEvents(t.Context(), req)
+				return err
+			})
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -564,6 +625,29 @@ func TestGetFuturesAccountLog(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesAccountLog must reject a reversed window")
 	_, err = e.GetFuturesAccountLog(t.Context(), &FuturesHistoryAccountLogRequest{FromID: 10, ToID: 9})
 	require.ErrorIs(t, err, errInvalidAccountLogRange, "GetFuturesAccountLog must reject a reversed ID range")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesAccountLog(t.Context(), nil)
+			return err
+		})
+	})
+	for query, req := range map[string]*FuturesHistoryAccountLogRequest{
+		"from=9":                  {FromID: 9},
+		"to=9":                    {ToID: 9},
+		"from=9&to=9":             {FromID: 9, ToID: 9},
+		"count=2&from=9":          {FromID: 9, Count: 2},
+		"sort=asc":                {Ascending: true},
+		"conversion_details=true": {ConversionDetails: true},
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			testFuturesRequestQuery(t, query, func(ex *Exchange) error {
+				_, err := ex.GetFuturesAccountLog(t.Context(), req)
+				return err
+			})
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -667,6 +751,13 @@ func TestGetFuturesAccountLogCSV(t *testing.T) {
 	_, err = ex.GetFuturesAccountLogCSV(t.Context(), nil)
 	assert.ErrorIs(t, err, errAPIResponse, "GetFuturesAccountLogCSV should return the history API's error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFuturesAccountLogCSV should keep the status error")
+	t.Run("without conversion details", func(t *testing.T) {
+		t.Parallel()
+		testFuturesRequestQuery(t, "", func(ex *Exchange) error {
+			_, err := ex.GetFuturesAccountLogCSV(t.Context(), new(FuturesHistoryAccountLogCSVRequest))
+			return err
+		})
+	})
 
 	if mockTests {
 		return

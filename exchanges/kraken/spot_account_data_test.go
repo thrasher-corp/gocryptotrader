@@ -247,6 +247,14 @@ var (
 
 func TestGetAccountBalance(t *testing.T) {
 	t.Parallel()
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetAccountBalance(t.Context(), nil)
+			return err
+		})
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountBalance(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetAccountBalance must not error")
@@ -318,6 +326,14 @@ func TestGetCreditLines(t *testing.T) {
 
 func TestGetTradeBalance(t *testing.T) {
 	t.Parallel()
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetTradeBalance(t.Context(), nil)
+			return err
+		})
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeBalance(t.Context(), &TradeBalanceRequest{Asset: currency.ZUSD, RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetTradeBalance must not error")
@@ -352,6 +368,23 @@ func TestGetOpenOrders(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidLimit, "GetOpenOrders must reject a page limit above 100")
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{Cursor: "gqNrZXm-T3BlbjI"})
 	require.ErrorIs(t, err, errCursorWithoutPaging, "GetOpenOrders must reject a cursor without cursor pagination")
+	for _, tc := range []struct {
+		name string
+		req  *OpenOrdersRequest
+		body string
+	}{
+		{name: "with trades", req: &OpenOrdersRequest{IncludeTrades: true}, body: `{"trades":true}`},
+		{name: "without taker consolidation", req: &OpenOrdersRequest{WithoutTakerConsolidation: true}, body: `{"consolidate_taker":false}`},
+		{name: "a page of 100 orders", req: &OpenOrdersRequest{WithCursor: true, Limit: 100}, body: `{"with_cursor":true,"limit":100}`},
+		{name: "101 orders without pages", req: &OpenOrdersRequest{Limit: 101}, body: `{"limit":101}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingRequestServer(t, "/0/private/OpenOrders", tc.body, `{"error":[],"result":{"open":{}}}`)
+			_, err := ex.GetOpenOrders(t.Context(), tc.req)
+			assert.NoError(t, err, "GetOpenOrders should not error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -405,6 +438,21 @@ func TestGetClosedOrders(t *testing.T) {
 	require.ErrorIs(t, err, errOffsetWithCursor, "GetClosedOrders must reject an offset with cursor pagination")
 	_, err = e.GetClosedOrders(t.Context(), &ClosedOrdersRequest{Cursor: "gqNrZXm-Q2xvc2VkMg"})
 	require.ErrorIs(t, err, errCursorWithoutPaging, "GetClosedOrders must reject a cursor without cursor pagination")
+	for _, tc := range []struct {
+		name string
+		req  *ClosedOrdersRequest
+		body string
+	}{
+		{name: "with trades", req: &ClosedOrdersRequest{IncludeTrades: true}, body: `{"trades":true}`},
+		{name: "without taker consolidation", req: &ClosedOrdersRequest{WithoutTakerConsolidation: true}, body: `{"consolidate_taker":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingRequestServer(t, "/0/private/ClosedOrders", tc.body, `{"error":[],"result":{"closed":{}}}`)
+			_, err := ex.GetClosedOrders(t.Context(), tc.req)
+			assert.NoError(t, err, "GetClosedOrders should not error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -517,6 +565,13 @@ func TestGetOrderAmends(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOrderAmends must reject a nil request")
 	_, err = e.GetOrderAmends(t.Context(), &OrderAmendsRequest{})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetOrderAmends must reject an empty order ID")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetOrderAmends(t.Context(), &OrderAmendsRequest{OrderID: "OQCLML-BW3P3-BUCMWZ"})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderAmends(t.Context(), &OrderAmendsRequest{OrderID: "OQCLML-BW3P3-BUCMWZ", RebaseMultiplier: "base"})
@@ -586,6 +641,13 @@ func TestGetTradesHistory(t *testing.T) {
 		_, err := e.GetTradesHistory(t.Context(), &TradesHistoryRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "GetTradesHistory should reject a pair together with a pair name")
 	})
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetTradesHistory(t.Context(), nil)
+			return err
+		})
+	})
 	for _, tc := range []struct {
 		name string
 		req  *TradesHistoryRequest
@@ -594,6 +656,12 @@ func TestGetTradesHistory(t *testing.T) {
 		{name: "pair name", req: &TradesHistoryRequest{PairName: "AAPLxUSD", AssetClass: "equity_pair"}, body: `{"pair":"AAPLxUSD","aclass":"equity_pair"}`},
 		{name: "pair name without an asset class", req: &TradesHistoryRequest{PairName: "XBTUSD"}, body: `{"pair":"XBTUSD"}`},
 		{name: "empty pair with a delimiter", req: &TradesHistoryRequest{Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})}, body: `{}`},
+		{name: "with trades", req: &TradesHistoryRequest{IncludeTrades: true}, body: `{"trades":true}`},
+		{name: "with ledgers", req: &TradesHistoryRequest{IncludeLedgers: true}, body: `{"ledgers":true}`},
+		{name: "without a count", req: &TradesHistoryRequest{WithoutCount: true}, body: `{"without_count":true}`},
+		{name: "without taker consolidation", req: &TradesHistoryRequest{WithoutTakerConsolidation: true}, body: `{"consolidate_taker":false}`},
+		{name: "an offset", req: &TradesHistoryRequest{Offset: 50}, body: `{"ofs":50}`},
+		{name: "a limit", req: &TradesHistoryRequest{Limit: 25}, body: `{"limit":25}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -687,6 +755,13 @@ func TestGetOpenPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOpenPositions(t.Context(), &OpenPositionsRequest{TradeIDs: []string{""}})
 	require.ErrorIs(t, err, errTradeIDEmpty, "GetOpenPositions must reject an empty trade ID")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetOpenPositions(t.Context(), nil)
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOpenPositions(t.Context(), &OpenPositionsRequest{
@@ -746,6 +821,13 @@ func TestGetConsolidatedOpenPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetConsolidatedOpenPositions(t.Context(), &OpenPositionsRequest{TradeIDs: []string{""}})
 	require.ErrorIs(t, err, errTradeIDEmpty, "GetConsolidatedOpenPositions must reject an empty trade ID")
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.GetConsolidatedOpenPositions(t.Context(), nil)
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConsolidatedOpenPositions(t.Context(), &OpenPositionsRequest{
@@ -1302,6 +1384,14 @@ func TestAPIKeyInfoResponseUnmarshalJSON(t *testing.T) {
 
 func TestListWalletAccounts(t *testing.T) {
 	t.Parallel()
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedRequest(t, func(ex *Exchange) error {
+			_, err := ex.ListWalletAccounts(t.Context())
+			return err
+		})
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ListWalletAccounts(t.Context())
 	require.NoError(t, err, "ListWalletAccounts must not error")

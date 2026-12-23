@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -48,6 +49,9 @@ const (
 
 	// wsPingDelay keeps a connection active, as Kraken closes connections after about a minute without traffic
 	wsPingDelay = 27 * time.Second
+
+	// wsTokenReplaceWait limits how long a token's replacement can take, and how soon another is tried after one fails
+	wsTokenReplaceWait = 10 * time.Second
 
 	wsMethodSubscribe   = "subscribe"
 	wsMethodUnsubscribe = "unsubscribe"
@@ -88,6 +92,9 @@ var channelNames = map[string]string{
 
 // spotAccountChannels are the account's websocket v2 channels, which take no symbols
 var spotAccountChannels = []string{wsChannelExecutions, wsChannelBalances}
+
+// bookChannels are the websocket v2 channels and the futures feed that stream order books
+var bookChannels = []string{wsChannelBook, wsChannelLevel3, wsFuturesFeedBook}
 
 var defaultSubscriptions = subscription.List{
 	{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
@@ -308,7 +315,50 @@ func (e *Exchange) generatePrivateSubscriptions(ctx context.Context) (subscripti
 
 // subscribeForConnection subscribes a connection to subscriptions
 func (e *Exchange) subscribeForConnection(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	defer e.startSubscribing(subs)()
 	return e.manageSubs(ctx, conn, wsMethodSubscribe, subs)
+}
+
+// startSubscribing records a subscribe call as the last to request its order books, which a retry of one of them waits
+// for. The function it returns ends the call
+func (e *Exchange) startSubscribing(subs subscription.List) (finish func()) {
+	call := make(chan struct{})
+	e.bookCallsMu.Lock()
+	defer e.bookCallsMu.Unlock()
+	if e.bookCalls == nil {
+		e.bookCalls = make(map[key.PairAsset]chan struct{})
+	}
+	for _, s := range subs {
+		if !slices.Contains(bookChannels, s.QualifiedChannel) {
+			continue
+		}
+		for _, p := range s.Pairs {
+			e.bookCalls[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: s.Asset}] = call
+		}
+	}
+	return func() { close(call) }
+}
+
+// startResubscribing records a retry of an order book as the last call to request it, which the retry of a later failure
+// waits for, unless the book has been requested since call. The function it returns ends the retry
+func (e *Exchange) startResubscribing(p currency.Pair, a asset.Item, call chan struct{}) (finish func(), ok bool) {
+	k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
+	e.bookCallsMu.Lock()
+	defer e.bookCallsMu.Unlock()
+	if e.bookCalls[k] != call {
+		return nil, false
+	}
+	retry := make(chan struct{})
+	e.bookCalls[k] = retry
+	return func() { close(retry) }, true
+}
+
+// lastBookCall returns the last call to request a pair's order book, as a channel closed once it returns, or nil if none
+// has
+func (e *Exchange) lastBookCall(p currency.Pair, a asset.Item) chan struct{} {
+	e.bookCallsMu.Lock()
+	defer e.bookCallsMu.Unlock()
+	return e.bookCalls[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
 }
 
 // unsubscribeForConnection unsubscribes a connection from subscriptions
@@ -581,28 +631,76 @@ func (e *Exchange) bookDepth(p currency.Pair) (int, bool) {
 }
 
 // websocketToken returns the token private subscriptions and requests carry. refresh fetches a new one, which a
-// subscription made on a new connection needs, as a token must be used within 15 minutes of its creation; a token
-// stays valid while a connection keeps a private subscription made with it
+// subscription made on a new connection needs, as a token must be used within 15 minutes of its creation. Otherwise the
+// token held is returned, after trying to replace one about to expire with the credentials it was fetched with: Kraken
+// keeps a token valid for longer while a connection keeps a private subscription made with it, but the one held can be a
+// refused or removed subscription's
 func (e *Exchange) websocketToken(ctx context.Context, refresh bool) (string, error) {
-	if !refresh {
-		e.wsTokenMu.RLock()
-		token := e.wsToken
-		e.wsTokenMu.RUnlock()
-		if token != "" {
-			return token, nil
+	if refresh {
+		fetched, err := e.fetchWebsocketToken(ctx)
+		if err != nil {
+			return "", err
+		}
+		e.wsTokenMu.Lock()
+		defer e.wsTokenMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		e.wsToken, e.wsSubscriptionToken = fetched, fetched.token
+		return fetched.token, nil
+	}
+	// Held over a request for a token, so those made meanwhile wait for one token rather than each fetch their own
+	e.wsTokenMu.Lock()
+	defer e.wsTokenMu.Unlock()
+	switch {
+	case e.wsToken.token == "":
+		fetched, err := e.fetchWebsocketToken(ctx)
+		if err != nil {
+			return "", err
+		}
+		e.wsToken = fetched
+	case !time.Now().Before(e.wsToken.renewAt):
+		deadline, ok := ctx.Deadline()
+		hurried := ok && time.Until(deadline) < wsTokenReplaceWait
+		replaceCtx, cancel := context.WithTimeout(accounts.DeployCredentialsToContext(ctx, &e.wsToken.credentials), wsTokenReplaceWait)
+		defer cancel()
+		fetched, err := e.fetchWebsocketToken(replaceCtx)
+		switch {
+		case err == nil:
+			e.wsToken = fetched
+		case ctx.Err() != nil, hurried && errors.Is(err, context.DeadlineExceeded):
+			// The failure can be down to this request's own deadline, so the next request tries again
+		default:
+			e.wsToken.renewAt = time.Now().Add(wsTokenReplaceWait)
 		}
 	}
-	resp, err := e.GetWebsocketToken(ctx)
-	if err != nil {
+	// The caller has given up on a request whose context ended while it waited, so it must not be sent
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if resp.Token == "" {
-		return "", errWebsocketTokenEmpty
+	// The last subscription's token can outlive a replacement, which no subscription keeps valid
+	if !time.Now().Before(e.wsToken.expires) && e.wsSubscriptionToken != "" {
+		return e.wsSubscriptionToken, nil
 	}
-	e.wsTokenMu.Lock()
-	e.wsToken = resp.Token
-	e.wsTokenMu.Unlock()
-	return resp.Token, nil
+	return e.wsToken.token, nil
+}
+
+// fetchWebsocketToken fetches a websocket token, which is due for replacement a minute before it expires
+func (e *Exchange) fetchWebsocketToken(ctx context.Context) (heldWebsocketToken, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return heldWebsocketToken{}, err
+	}
+	requested := time.Now()
+	resp, err := e.GetWebsocketToken(ctx)
+	if err != nil {
+		return heldWebsocketToken{}, err
+	}
+	if resp.Token == "" {
+		return heldWebsocketToken{}, errWebsocketTokenEmpty
+	}
+	expires := requested.Add(resp.ExpiresIn.Duration())
+	return heldWebsocketToken{token: resp.Token, credentials: *creds, expires: expires, renewAt: expires.Add(-time.Minute)}, nil
 }
 
 // wsHandleData routes a message from either connection: replies to requests by their request ID, and channel messages
@@ -805,21 +903,36 @@ func (e *Exchange) resubscribeSpotBook(conn websocket.Connection, channel string
 // reaches a connection's store only after its subscriber returns, and not on every path. It resubscribes in the
 // background, since the reply is read by the connection's reader, which is running this
 func (e *Exchange) resubscribeOrderbook(conn websocket.Connection, s *subscription.Subscription) {
-	k := bookSubscriptionKey{s}
-	var sub *subscription.Subscription
-	if conn != nil {
-		sub = conn.Subscriptions().Get(k)
-	}
-	// A connection's store keeps a subscription the manager has dropped, such as one a library caller unsubscribed, and
-	// resubscribing it would replace the manager's subscription, so one found there is taken only while the manager
-	// holds it
-	if sub == nil || e.Websocket.GetSubscription(sub) != sub {
-		sub = e.Websocket.GetSubscription(k)
-	}
-	if sub == nil {
+	call := e.lastBookCall(s.Pairs[0], s.Asset)
+	if call == nil {
+		// Without a call to request it, the book has no subscription
 		return
 	}
 	go func() {
+		// Once a subscribe call returns, the manager checks that its subscriptions are stored, and resubscribing removes one
+		// until Kraken answers, so this waits for the whole call, even if the book's subscription is stored before then
+		<-call
+		k := bookSubscriptionKey{s}
+		var sub *subscription.Subscription
+		if conn != nil {
+			// The manager can have dropped the subscription a connection's store holds, as when Kraken refuses to resubscribe
+			// it, or hold another equal to it, as when a caller resubscribes with one, so this takes the manager's
+			if own := conn.Subscriptions().Get(k); own != nil {
+				sub = e.Websocket.GetSubscription(own)
+			}
+		}
+		if sub == nil {
+			sub = e.Websocket.GetSubscription(k)
+		}
+		if sub == nil {
+			return
+		}
+		// A later call to request the book, such as another failure's retry, is left to bring the new snapshot
+		finish, ok := e.startResubscribing(s.Pairs[0], s.Asset, call)
+		if !ok {
+			return
+		}
+		defer finish()
 		if err := e.Websocket.ResubscribeToChannel(context.Background(), conn, sub); err != nil && !errors.Is(err, subscription.ErrInStateAlready) {
 			log.Errorf(log.WebsocketMgr, "%s resubscribing to the %s %s order book: %s", e.Name, s.Pairs, s.Asset, err)
 		}

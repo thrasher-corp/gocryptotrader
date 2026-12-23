@@ -201,8 +201,7 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 	})
 }
 
-// TestResubscribe tests Resubscribing to existing subscriptions
-func TestResubscribe(t *testing.T) {
+func TestResubscribeToChannel(t *testing.T) {
 	t.Parallel()
 	ws := NewManager()
 
@@ -222,6 +221,16 @@ func TestResubscribe(t *testing.T) {
 	assert.ErrorIs(t, ws.ResubscribeToChannel(t.Context(), nil, channel[0]), subscription.ErrNotFound, "Resubscribe should error when channel isn't subscribed yet")
 	assert.NoError(t, ws.SubscribeToChannels(t.Context(), nil, channel), "Subscribe should not error")
 	assert.NoError(t, ws.ResubscribeToChannel(t.Context(), nil, channel[0]), "Resubscribe should not error now the channel is subscribed")
+
+	t.Run("a connection the manager doesn't hold", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		s := &subscription.Subscription{Channel: "resubTest"}
+		require.NoError(t, m.AddSuccessfulSubscriptions(nil, s), "AddSuccessfulSubscriptions must not error")
+		assert.ErrorIs(t, m.ResubscribeToChannel(t.Context(), &connection{}, s), errConnectionNotFound, "ResubscribeToChannel should error for a connection the manager doesn't hold")
+		assert.Equal(t, subscription.SubscribedState, s.State(), "ResubscribeToChannel should leave the subscription's state, as another connection can now hold it")
+	})
 
 	t.Run("global store at subscription limit", func(t *testing.T) {
 		t.Parallel()

@@ -66,6 +66,10 @@ var (
 // compiles each type's decoder on first use behind one lock, which can hold that work up for several seconds
 const testWaitTimeout = 30 * time.Second
 
+// testOperationTimeout gives an operation of several requests, or a read held while others are made, more time to finish
+// than testWaitTimeout gives a single one
+const testOperationTimeout = 2 * time.Minute
+
 // testExchangeConfig returns the test configuration's Kraken settings encoded as JSON, loading the configuration once,
 // so each test exchange decodes a copy of its own rather than keeping the whole configuration reachable
 var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
@@ -306,6 +310,14 @@ func newHTTPTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	}
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	return ex
+}
+
+// testRefusedRequest checks that call returns the error of a signed request refused by its status, or in its reply
+func testRefusedRequest(t *testing.T, call func(*Exchange) error) {
+	t.Helper()
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	assert.ErrorIs(t, call(ex), request.ErrAuthRequestFailed, "the error of a request refused by its status should be returned")
+	assert.ErrorIs(t, call(newErrorReplyTestExchange(t)), errAPIResponse, "the error of a request refused in its reply should be returned")
 }
 
 func decodedTestSecret(t *testing.T) string {
@@ -815,6 +827,15 @@ func TestSendHeaderAuthenticatedHTTPRequest(t *testing.T) {
 	assert.Equal(t, &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}, apiErr, "APIError should hold the problem's title and type")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendHeaderAuthenticatedHTTPRequest should match the problem type's mapped error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendHeaderAuthenticatedHTTPRequest should keep the status error")
+	t.Run("credentials unset", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a request without credentials should not be sent")
+		})
+		ex.SetCredentials(&accounts.Credentials{})
+		err := ex.SendHeaderAuthenticatedHTTPRequest(t.Context(), http.MethodGet, "/funding/v1/addresses", nil, nil, nil)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendHeaderAuthenticatedHTTPRequest should return the credentials error")
+	})
 }
 
 func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
@@ -1240,7 +1261,8 @@ func TestSendFuturesAuthenticatedRequest(t *testing.T) {
 			return standin.Reply{Status: http.StatusOK, Body: `{"result":"success"}`}, nil
 		})), "SetHTTPClient must not error")
 		synctest.Test(t, func(t *testing.T) {
-			time.Sleep(1500 * time.Millisecond)
+			// The bubble's clock starts on a whole second, where a time cut to any unit reads the same
+			time.Sleep(1234567891 * time.Nanosecond)
 			sent := time.Now()
 			_, err := clocked.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
 			require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
@@ -1252,12 +1274,11 @@ func TestSendFuturesAuthenticatedRequest(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var result *FuturesAccountsResponse
-		ctx := boundedContext(t)
-		body, err := e.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, &result, false)
+		body, err := e.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, &result, false)
 		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error")
 		assert.Nil(t, body, "sendFuturesAuthenticatedRequest should return no body when it decodes the reply")
 		require.NotNil(t, result, "sendFuturesAuthenticatedRequest must decode the reply")
-		raw, err := e.sendFuturesAuthenticatedRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, true)
+		raw, err := e.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, true)
 		require.NoError(t, err, "sendFuturesAuthenticatedRequest must not error for the reply as sent")
 		if mockTests && !e.HTTPRecording {
 			exp := FuturesCashAccount{Type: "cashAccount", Balances: map[string]types.Number{"xbt": 141.31756797, "xrp": 52465.1254}}

@@ -134,6 +134,7 @@ func (e *Exchange) generateFuturesSubscriptions(ctx context.Context) (subscripti
 
 // futuresSubscribe subscribes the futures connection to subscriptions
 func (e *Exchange) futuresSubscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	defer e.startSubscribing(subs)()
 	return e.manageFuturesSubs(ctx, conn, wsFuturesEventSubscribe, subs)
 }
 

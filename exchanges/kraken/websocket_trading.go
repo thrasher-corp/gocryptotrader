@@ -110,7 +110,7 @@ func (e *Exchange) WebsocketAmendOrder(ctx context.Context, req *WebsocketAmendO
 		ClientOrderID:    req.ClientOrderID,
 		OrderQuantity:    req.Quantity,
 		DisplayQuantity:  req.DisplayQuantity,
-		LimitPrice:       req.LimitPrice,
+		LimitPrice:       wsLimitPrice(req.LimitPrice, req.LimitPriceType),
 		LimitPriceType:   req.LimitPriceType,
 		PostOnly:         req.PostOnly,
 		TriggerPrice:     req.TriggerPrice,
@@ -255,7 +255,12 @@ func (e *Exchange) WebsocketBatchCancelOrders(ctx context.Context, req *Websocke
 	if n := len(req.Orders) + len(req.ClientOrderIDs); n < 2 || n > 50 {
 		return nil, fmt.Errorf("%w: %d orders, 2 to 50 are allowed", errBatchSize, n)
 	}
-	resp, err := e.wsPrivateRequest(ctx, "batch_cancel", &wsBatchCancelParams{Orders: req.Orders, ClientOrderIDs: req.ClientOrderIDs})
+	params := &wsBatchCancelParams{Orders: req.Orders, ClientOrderIDs: req.ClientOrderIDs}
+	if params.Orders == nil {
+		// Kraken lists orders as a required array, with no exception for client order IDs alone
+		params.Orders = []string{}
+	}
+	resp, err := e.wsPrivateRequest(ctx, "batch_cancel", params)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +306,7 @@ func (o *WebsocketOrder) params() (*wsOrderParams, error) {
 		OrderType:           o.OrderType,
 		Side:                o.Side,
 		OrderQuantity:       o.Quantity,
-		LimitPrice:          o.LimitPrice,
+		LimitPrice:          wsLimitPrice(o.LimitPrice, o.LimitPriceType),
 		LimitPriceType:      o.LimitPriceType,
 		Triggers:            o.Triggers,
 		TimeInForce:         o.TimeInForce,
@@ -310,12 +315,14 @@ func (o *WebsocketOrder) params() (*wsOrderParams, error) {
 		ReduceOnly:          o.ReduceOnly,
 		ClientOrderID:       o.ClientOrderID,
 		OrderUserReference:  o.UserReference,
-		Conditional:         o.Conditional,
 		DisplayQuantity:     o.DisplayQuantity,
 		FeePreference:       o.FeePreference,
 		SelfTradePrevention: o.SelfTradePrevention,
 		CashOrderQuantity:   o.CashOrderQuantity,
 		SenderSubID:         o.SenderSubID,
+	}
+	if c := o.Conditional; c != nil {
+		p.Conditional = &wsConditionalOrder{WebsocketConditionalOrder: c, LimitPrice: wsLimitPrice(c.LimitPrice, c.LimitPriceType)}
 	}
 	if !o.EffectiveTime.IsZero() {
 		p.EffectiveTime = o.EffectiveTime.UTC().Format(time.RFC3339)
@@ -324,6 +331,15 @@ func (o *WebsocketOrder) params() (*wsOrderParams, error) {
 		p.ExpireTime = o.ExpireTime.UTC().Format(time.RFC3339)
 	}
 	return p, nil
+}
+
+// wsLimitPrice returns a limit price as a request carries it, nil for one left unset. A 0 is only sent as an offset, which
+// puts a trailing stop limit order's limit at its trigger price
+func wsLimitPrice(price float64, priceType string) *float64 {
+	if price == 0 && priceType != "quote" && priceType != "pct" {
+		return nil
+	}
+	return &price
 }
 
 // wsPrivateRequest sends a request on the private connection with the websocket token added, returning its reply, or

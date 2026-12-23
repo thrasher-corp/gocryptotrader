@@ -34,12 +34,19 @@ import (
 type Exchange struct {
 	exchange.Base
 	assetNames assetNames
-	// wsToken is the token private websocket subscriptions and requests carry
-	wsToken   string
-	wsTokenMu sync.RWMutex
+	// wsToken is the token private websocket requests carry, and wsSubscriptionToken the last one fetched for a
+	// subscription or by AuthenticateWebsocket, which they carry instead once wsToken has expired without being replaced
+	wsToken             heldWebsocketToken
+	wsSubscriptionToken string
+	wsTokenMu           sync.Mutex
 	// bookDepths holds the depth each order book is subscribed with, which updates are truncated to
 	bookDepths   map[key.PairAsset]int
 	bookDepthsMu sync.Mutex
+	// bookCalls holds the last call to request each order book, a subscribe call or a failed book's retry, as a channel
+	// closed once it returns. An entry outlives its call, so a retry that has waited for one can tell whether another has
+	// requested the book since
+	bookCalls   map[key.PairAsset]chan struct{}
+	bookCallsMu sync.Mutex
 	// level3Books holds each level 3 order book, which updates are applied to before it is loaded whole
 	level3Books   map[key.PairAsset]*level3Book
 	level3BooksMu sync.Mutex
@@ -83,6 +90,14 @@ type Exchange struct {
 	// REST read relies on the feed's word, and takes a wallet the feed has not reported as unified. futuresBalancesMu
 	// guards it
 	futuresUnifiedWallets map[accounts.Credentials]bool
+}
+
+// heldWebsocketToken holds a websocket token, the credentials it was fetched with, when it expires and when to replace it
+type heldWebsocketToken struct {
+	token       string
+	credentials accounts.Credentials
+	expires     time.Time
+	renewAt     time.Time
 }
 
 // futuresMarginRead holds the currency of each single-collateral margin account a futures REST read listed, by its REST
