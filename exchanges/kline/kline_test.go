@@ -1035,6 +1035,50 @@ func TestHasDataAtDate(t *testing.T) {
 	if dateRanges.HasDataAtDate(tt2.Add(time.Hour * 24)) {
 		t.Error("should not have data")
 	}
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		start    time.Time
+		interval Interval
+		slots    int
+		limit    uint64
+		withData []int
+	}{
+		{name: "sub-second interval", start: start, interval: HundredMilliseconds, slots: 20, withData: []int{3, 19}},
+		{name: "partial final second", start: start, interval: HundredMilliseconds, slots: 15, withData: []int{2, 12}},
+		{name: "start and end within one second", start: start.Add(300 * time.Millisecond), interval: HundredMilliseconds, slots: 4, withData: []int{0, 2}},
+		{name: "ranges split within a second", start: start, interval: HundredMilliseconds, slots: 20, limit: 7, withData: []int{3, 6, 7, 19}},
+		{name: "data on one side of each split", start: start, interval: HundredMilliseconds, slots: 20, limit: 7, withData: []int{6, 14}},
+		{name: "interval of a second and a half", start: start, interval: Interval(1500 * time.Millisecond), slots: 4, withData: []int{1, 2}},
+		{name: "whole-second interval", start: start, interval: OneMin, slots: 5, limit: 2, withData: []int{1, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			end := tc.start.Add(tc.interval.Duration() * time.Duration(tc.slots))
+			ranges, err := CalculateCandleDateRanges(tc.start, end, tc.interval, tc.limit)
+			require.NoError(t, err, "CalculateCandleDateRanges must not error")
+			candles := make([]Candle, tc.slots)
+			for i := range candles {
+				candles[i].Time = tc.start.Add(tc.interval.Duration() * time.Duration(i))
+				if slices.Contains(tc.withData, i) {
+					candles[i].Close = 1337
+				}
+			}
+			require.NoError(t, ranges.SetHasDataFromCandles(candles), "SetHasDataFromCandles must not error")
+
+			for i := range candles {
+				opens := candles[i].Time
+				expected := slices.Contains(tc.withData, i)
+				assert.Equalf(t, expected, ranges.HasDataAtDate(opens), "HasDataAtDate should be correct at the start of slot %d", i)
+				assert.Equalf(t, expected, ranges.HasDataAtDate(opens.Add(tc.interval.Duration()-1)), "HasDataAtDate should be correct at the last nanosecond of slot %d", i)
+				assert.Equalf(t, expected, ranges.HasDataAtDate(opens.In(time.FixedZone("", 34200))), "HasDataAtDate should be correct in another time zone for slot %d", i)
+			}
+			assert.False(t, ranges.HasDataAtDate(tc.start.Add(-1)), "HasDataAtDate should be false before the start")
+			assert.False(t, ranges.HasDataAtDate(end), "HasDataAtDate should be false at the end")
+			assert.False(t, ranges.HasDataAtDate(end.Add(1)), "HasDataAtDate should be false after the end")
+		})
+	}
 }
 
 func TestIntervalsPerYear(t *testing.T) {

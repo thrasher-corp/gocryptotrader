@@ -696,18 +696,21 @@ func CalculateCandleDateRanges(start, end time.Time, interval Interval, limit ui
 // HasDataAtDate determines whether a there is any data at a set
 // date inside the existing limits
 func (h *IntervalRangeHolder) HasDataAtDate(t time.Time) bool {
-	tu := t.Unix()
-	if tu < h.Start.Ticks || tu > h.End.Ticks {
+	if t.Before(h.Start.Time) || t.After(h.End.Time) {
 		return false
 	}
+	tu := t.Unix()
 	for i := range h.Ranges {
-		if tu < h.Ranges[i].Start.Ticks || tu >= h.Ranges[i].End.Ticks {
+		if t.Before(h.Ranges[i].Start.Time) || !t.Before(h.Ranges[i].End.Time) {
 			continue
 		}
 
 		for j := range h.Ranges[i].Intervals {
+			// Ticks rule out most intervals cheaply, but only Time can tell apart intervals within the same second
 			if tu >= h.Ranges[i].Intervals[j].Start.Ticks &&
-				tu < h.Ranges[i].Intervals[j].End.Ticks {
+				tu <= h.Ranges[i].Intervals[j].End.Ticks &&
+				!t.Before(h.Ranges[i].Intervals[j].Start.Time) &&
+				t.Before(h.Ranges[i].Intervals[j].End.Time) {
 				return h.Ranges[i].Intervals[j].HasData
 			}
 		}
