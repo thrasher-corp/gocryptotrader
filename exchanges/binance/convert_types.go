@@ -120,7 +120,7 @@ type ConvertQuoteRequest struct {
 	ToAmount   float64
 	// WalletType is SPOT (default), FUNDING, EARN or a combination such as SPOT_FUNDING
 	WalletType ConvertWalletType
-	// ValidTime is how long the quote is valid: 10s (default), 30s or 1m
+	// ValidTime is how long the quote is valid: 10s (default) or 30s
 	ValidTime QuoteValidTime
 }
 

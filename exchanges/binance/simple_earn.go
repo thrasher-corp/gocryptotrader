@@ -304,7 +304,7 @@ func (e *Exchange) RedeemFlexibleProduct(ctx context.Context, req *RedeemFlexibl
 	if req.RedeemAll {
 		params.Set("redeemAll", "true")
 	}
-	if req.Amount > 0 {
+	if req.Amount != 0 {
 		params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	}
 	if req.DestinationAccount != "" {

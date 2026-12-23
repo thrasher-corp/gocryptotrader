@@ -555,7 +555,7 @@ func (e *Exchange) NewPortfolioMarginCoinMarginedOrder(ctx context.Context, arg 
 	if arg.TimeInForce != "" {
 		params.Set("timeInForce", string(arg.TimeInForce))
 	}
-	if arg.Quantity > 0 {
+	if arg.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	}
 	if arg.ReduceOnly {
@@ -583,7 +583,7 @@ func (e *Exchange) portfolioMarginNewFuturesOrderParams(symbol currency.Pair, a 
 	if orderType == "" {
 		return nil, order.ErrTypeIsInvalid
 	}
-	if price > 0 && priceMatch != "" {
+	if price != 0 && priceMatch != "" {
 		return nil, errPriceMatchWithPrice
 	}
 	params := url.Values{}
@@ -592,7 +592,7 @@ func (e *Exchange) portfolioMarginNewFuturesOrderParams(symbol currency.Pair, a 
 	}
 	params.Set("side", side)
 	params.Set("type", orderType)
-	if price > 0 {
+	if price != 0 {
 		params.Set("price", strconv.FormatFloat(price, 'f', -1, 64))
 	}
 	if priceMatch != "" {
@@ -701,16 +701,16 @@ func (e *Exchange) NewPortfolioMarginMarginOrder(ctx context.Context, arg *Portf
 	}
 	params.Set("side", side)
 	params.Set("type", string(arg.OrderType))
-	if arg.Quantity > 0 {
+	if arg.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	}
-	if arg.QuoteOrderQuantity > 0 {
+	if arg.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", strconv.FormatFloat(arg.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if arg.Price > 0 {
+	if arg.Price != 0 {
 		params.Set("price", strconv.FormatFloat(arg.Price, 'f', -1, 64))
 	}
-	if arg.StopPrice > 0 {
+	if arg.StopPrice != 0 {
 		params.Set("stopPrice", strconv.FormatFloat(arg.StopPrice, 'f', -1, 64))
 	}
 	if arg.NewClientOrderID != "" {
@@ -719,7 +719,7 @@ func (e *Exchange) NewPortfolioMarginMarginOrder(ctx context.Context, arg *Portf
 	if arg.NewOrderResponseType != "" {
 		params.Set("newOrderRespType", string(arg.NewOrderResponseType))
 	}
-	if arg.IcebergQuantity > 0 {
+	if arg.IcebergQuantity != 0 {
 		params.Set("icebergQty", strconv.FormatFloat(arg.IcebergQuantity, 'f', -1, 64))
 	}
 	if arg.SideEffectType != "" {
@@ -783,7 +783,7 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedOrder(ctx context.Context, arg 
 	if arg.TimeInForce != "" {
 		params.Set("timeInForce", string(arg.TimeInForce))
 	}
-	if arg.Quantity > 0 {
+	if arg.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	}
 	if arg.ReduceOnly {
@@ -909,7 +909,7 @@ func (e *Exchange) PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(ctx co
 	if arg.StopPrice <= 0 {
 		return nil, fmt.Errorf("%w: stopPrice is required", limits.ErrPriceBelowMin)
 	}
-	if arg.StopLimitPrice > 0 && arg.StopLimitTimeInForce == "" {
+	if arg.StopLimitPrice != 0 && arg.StopLimitTimeInForce == "" {
 		return nil, errStopLimitTimeInForceRequired
 	}
 	params := url.Values{}
@@ -925,17 +925,17 @@ func (e *Exchange) PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(ctx co
 		params.Set("limitClientOrderId", arg.LimitClientOrderID)
 	}
 	params.Set("price", strconv.FormatFloat(arg.Price, 'f', -1, 64))
-	if arg.LimitIcebergQuantity > 0 {
+	if arg.LimitIcebergQuantity != 0 {
 		params.Set("limitIcebergQty", strconv.FormatFloat(arg.LimitIcebergQuantity, 'f', -1, 64))
 	}
 	if arg.StopClientOrderID != "" {
 		params.Set("stopClientOrderId", arg.StopClientOrderID)
 	}
 	params.Set("stopPrice", strconv.FormatFloat(arg.StopPrice, 'f', -1, 64))
-	if arg.StopLimitPrice > 0 {
+	if arg.StopLimitPrice != 0 {
 		params.Set("stopLimitPrice", strconv.FormatFloat(arg.StopLimitPrice, 'f', -1, 64))
 	}
-	if arg.StopIcebergQuantity > 0 {
+	if arg.StopIcebergQuantity != 0 {
 		params.Set("stopIcebergQty", strconv.FormatFloat(arg.StopIcebergQuantity, 'f', -1, 64))
 	}
 	if arg.StopLimitTimeInForce != "" {
@@ -1280,7 +1280,7 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, 
 	if arg.TimeInForce == "GTD" && arg.GoodTillDate.IsZero() {
 		return nil, errGoodTillDateRequired
 	}
-	if arg.ClosePosition && (arg.Quantity > 0 || arg.ReduceOnly) {
+	if arg.ClosePosition && (arg.Quantity != 0 || arg.ReduceOnly) {
 		return nil, errClosePositionConflict
 	}
 	params.Set("algoType", string(arg.AlgoType))
@@ -1290,10 +1290,10 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, 
 	if arg.TimeInForce != "" {
 		params.Set("timeInForce", string(arg.TimeInForce))
 	}
-	if arg.Quantity > 0 {
+	if arg.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	}
-	if arg.TriggerPrice > 0 {
+	if arg.TriggerPrice != 0 {
 		params.Set("triggerPrice", strconv.FormatFloat(arg.TriggerPrice, 'f', -1, 64))
 	}
 	if arg.WorkingType != "" {
@@ -1308,10 +1308,10 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, 
 	if arg.ReduceOnly {
 		params.Set("reduceOnly", "true")
 	}
-	if arg.ActivatePrice > 0 {
+	if arg.ActivatePrice != 0 {
 		params.Set("activatePrice", strconv.FormatFloat(arg.ActivatePrice, 'f', -1, 64))
 	}
-	if arg.CallbackRate > 0 {
+	if arg.CallbackRate != 0 {
 		params.Set("callbackRate", strconv.FormatFloat(arg.CallbackRate, 'f', -1, 64))
 	}
 	if arg.ClientAlgoID != "" {
@@ -1447,7 +1447,7 @@ func (e *Exchange) NewPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, 
 	if arg.AlgoType == "" {
 		return nil, errAlgoTypeRequired
 	}
-	if arg.ClosePosition && (arg.Quantity > 0 || arg.ReduceOnly) {
+	if arg.ClosePosition && (arg.Quantity != 0 || arg.ReduceOnly) {
 		return nil, errClosePositionConflict
 	}
 	params.Set("algoType", string(arg.AlgoType))
@@ -1457,10 +1457,10 @@ func (e *Exchange) NewPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, 
 	if arg.TimeInForce != "" {
 		params.Set("timeInForce", string(arg.TimeInForce))
 	}
-	if arg.Quantity > 0 {
+	if arg.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	}
-	if arg.TriggerPrice > 0 {
+	if arg.TriggerPrice != 0 {
 		params.Set("triggerPrice", strconv.FormatFloat(arg.TriggerPrice, 'f', -1, 64))
 	}
 	if arg.WorkingType != "" {
@@ -1475,10 +1475,10 @@ func (e *Exchange) NewPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, 
 	if arg.ReduceOnly {
 		params.Set("reduceOnly", "true")
 	}
-	if arg.ActivatePrice > 0 {
+	if arg.ActivatePrice != 0 {
 		params.Set("activatePrice", strconv.FormatFloat(arg.ActivatePrice, 'f', -1, 64))
 	}
-	if arg.CallbackRate > 0 {
+	if arg.CallbackRate != 0 {
 		params.Set("callbackRate", strconv.FormatFloat(arg.CallbackRate, 'f', -1, 64))
 	}
 	if arg.ClientAlgoID != "" {

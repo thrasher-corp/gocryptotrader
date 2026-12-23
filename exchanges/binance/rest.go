@@ -40,6 +40,8 @@ type Exchange struct {
 	userDataRetry userDataRetries
 	// listenKeyExpiries holds the user data stream expiries awaiting a ListenKeyRenewed
 	listenKeyExpiries listenKeyExpiries
+	// listenKeyAccounts holds the accounts the user data streams' listen keys were requested for
+	listenKeyAccounts listenKeyAccounts
 }
 
 const (
@@ -522,13 +524,13 @@ func (e *Exchange) newOrderParams(req *NewOrderRequest) (url.Values, error) {
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", strconv.FormatFloat(req.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	}
 	if req.NewClientOrderID != "" {
@@ -540,13 +542,13 @@ func (e *Exchange) newOrderParams(req *NewOrderRequest) (url.Values, error) {
 	if req.StrategyType != 0 {
 		params.Set("strategyType", strconv.FormatUint(req.StrategyType, 10))
 	}
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", strconv.FormatFloat(req.StopPrice, 'f', -1, 64))
 	}
 	if req.TrailingDeltaInBasisPoints != 0 {
 		params.Set("trailingDelta", strconv.FormatUint(req.TrailingDeltaInBasisPoints, 10))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", strconv.FormatFloat(req.IcebergQuantity, 'f', -1, 64))
 	}
 	if req.NewOrderResponseType != "" {
@@ -664,13 +666,13 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", strconv.FormatFloat(req.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	}
 	if req.CancelNewClientOrderID != "" {
@@ -691,13 +693,13 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.StrategyType != 0 {
 		params.Set("strategyType", strconv.FormatUint(req.StrategyType, 10))
 	}
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", strconv.FormatFloat(req.StopPrice, 'f', -1, 64))
 	}
 	if req.TrailingDeltaInBasisPoints != 0 {
 		params.Set("trailingDelta", strconv.FormatUint(req.TrailingDeltaInBasisPoints, 10))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", strconv.FormatFloat(req.IcebergQuantity, 'f', -1, 64))
 	}
 	if req.NewOrderResponseType != "" {
@@ -795,10 +797,10 @@ func setOneCancelsTheOtherLegParams(params url.Values, leg string, arg *OneCance
 	if arg.IcebergQuantity != 0 {
 		params.Set(leg+"IcebergQty", strconv.FormatFloat(arg.IcebergQuantity, 'f', -1, 64))
 	}
-	if arg.Price > 0 {
+	if arg.Price != 0 {
 		params.Set(leg+"Price", strconv.FormatFloat(arg.Price, 'f', -1, 64))
 	}
-	if arg.StopPrice > 0 {
+	if arg.StopPrice != 0 {
 		params.Set(leg+"StopPrice", strconv.FormatFloat(arg.StopPrice, 'f', -1, 64))
 	}
 	if arg.TrailingDeltaInBasisPoints != 0 {
@@ -896,7 +898,7 @@ func (e *Exchange) sorOrderParams(req *SOROrderRequest) (url.Values, error) {
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	}
 	if req.NewClientOrderID != "" {
@@ -908,7 +910,7 @@ func (e *Exchange) sorOrderParams(req *SOROrderRequest) (url.Values, error) {
 	if req.StrategyType != 0 {
 		params.Set("strategyType", strconv.FormatUint(req.StrategyType, 10))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", strconv.FormatFloat(req.IcebergQuantity, 'f', -1, 64))
 	}
 	if req.NewOrderResponseType != "" {

@@ -716,6 +716,7 @@ func TestSubAccountDepositAddressParams(t *testing.T) {
 		{"lower-case coin", &SubAccountDepositAddressRequest{Email: "destination@example.com", Coin: currency.ETH.Lower()}, url.Values{"email": {"destination@example.com"}, "coin": {"ETH"}}, nil},
 		{"coin on a network", &SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.XRP, Network: "XRP"}, url.Values{"email": {"the_address@example.com"}, "coin": {"XRP"}, "network": {"XRP"}}, nil},
 		{"email in mixed case", &SubAccountDepositAddressRequest{Email: "Desk.A@example.com", Coin: currency.BTC}, url.Values{"email": {"Desk.A@example.com"}, "coin": {"BTC"}}, nil},
+		{"negative amount", &SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.BTC, Amount: -0.1}, url.Values{"email": {"the_address@example.com"}, "coin": {"BTC"}, "amount": {"-0.1"}}, nil},
 		{"small amount without a network", &SubAccountDepositAddressRequest{Email: "the_address@example.com", Coin: currency.BTC, Amount: 0.00001}, url.Values{"email": {"the_address@example.com"}, "coin": {"BTC"}, "amount": {"0.00001"}}, nil},
 		{
 			"lightning amount",

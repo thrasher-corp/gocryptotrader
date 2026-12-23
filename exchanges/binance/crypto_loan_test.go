@@ -165,6 +165,22 @@ func TestFlexibleLoanBorrow(t *testing.T) {
 	_, err = e.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "FlexibleLoanBorrow must reject no loan or collateral amount")
 
+	t.Run("negative loan amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v2/loan/flexible/borrow?collateralAmount=5&collateralCoin=USDC&loanAmount=-1&loanCoin=ATOM", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC, LoanAmount: -1, CollateralAmount: 5})
+		assert.ErrorIs(t, err, errAPIResponse, "FlexibleLoanBorrow should return the refusal")
+		assert.Equal(t, 1, sent(), "FlexibleLoanBorrow should send it for Binance to refuse")
+	})
+
+	t.Run("negative collateral amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v2/loan/flexible/borrow?collateralAmount=-5&collateralCoin=USDC&loanAmount=1&loanCoin=ATOM", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC, LoanAmount: 1, CollateralAmount: -5})
+		assert.ErrorIs(t, err, errAPIResponse, "FlexibleLoanBorrow should return the refusal")
+		assert.Equal(t, 1, sent(), "FlexibleLoanBorrow should send it for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{
 		LoanCoin:       currency.ATOM,

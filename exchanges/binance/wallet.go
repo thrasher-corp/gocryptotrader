@@ -356,7 +356,7 @@ func (e *Exchange) GetDepositAddressForCurrency(ctx context.Context, coin curren
 	if network != "" {
 		params.Set("network", network)
 	}
-	if amount > 0 {
+	if amount != 0 {
 		params.Set("amount", strconv.FormatFloat(amount, 'f', -1, 64))
 	}
 	var resp *DepositAddressResponse

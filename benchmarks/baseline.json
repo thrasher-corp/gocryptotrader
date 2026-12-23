@@ -222,8 +222,8 @@
     "bytes": 880
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/OutboundAccountPosition": {
-    "allocs": 17,
-    "bytes": 1801
+    "allocs": 23,
+    "bytes": 2906
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/PartialDepth": {
     "allocs": 12,

@@ -676,7 +676,7 @@ func TestWebsocketHandleOptionsUserData(t *testing.T) {
 			LatestDirection: order.Short, LastUpdated: time.UnixMilli(1762917544206),
 		}},
 		&order.Detail{
-			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 3660, Amount: 0.2, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366,
+			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 3660, Amount: 0.2, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366, CostAsset: currency.USDT,
 			RemainingAmount: 0.1, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226548", ClientOrderID: "TEST",
 			Type: order.Limit, Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Options, Date: time.UnixMilli(1762917544206),
 			LastUpdated: time.UnixMilli(1762917544206), Pair: testOptionsPair,
@@ -728,18 +728,18 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 	}
 	exp := []any{
 		&order.Detail{
-			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, RemainingAmount: 0.3, FeeAsset: currency.USDT, Exchange: ex.Name,
+			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, RemainingAmount: 0.3, CostAsset: currency.USDT, FeeAsset: currency.USDT, Exchange: ex.Name,
 			OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Sell, Status: order.New,
 			AssetType: asset.Options, Date: time.UnixMilli(1791300000000), LastUpdated: time.UnixMilli(1791300000000), Pair: testOptionsPair,
 		},
 		&order.Detail{
-			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366,
+			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366, CostAsset: currency.USDT,
 			RemainingAmount: 0.2, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit,
 			Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Options, Date: time.UnixMilli(1791300000100),
 			LastUpdated: time.UnixMilli(1791300000100), Pair: testOptionsPair, Trades: trades[:1],
 		},
 		&order.Detail{
-			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.3, Cost: 1098,
+			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.3, Cost: 1098, CostAsset: currency.USDT,
 			FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Sell,
 			Status: order.Filled, AssetType: asset.Options, Date: time.UnixMilli(1791300000200), LastUpdated: time.UnixMilli(1791300000200),
 			CloseTime: time.UnixMilli(1791300000200), Pair: testOptionsPair, Trades: trades[1:],
@@ -1201,6 +1201,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 				exp := tc.exp.Copy()
 				exp.Price = 3660
 				exp.Amount = 0.3
+				exp.CostAsset = currency.USDT
 				if !tc.omitCommission {
 					exp.FeeAsset = currency.USDT
 				}
@@ -1510,6 +1511,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 								exp.ReduceOnly = reduceOnly
 								exp.Price = 3660
 								exp.Amount = 0.4
+								exp.CostAsset = currency.USDT
 								exp.Exchange = ex.Name
 								exp.OrderID = "4611869636869226551"
 								exp.ClientOrderID = "gct-order"

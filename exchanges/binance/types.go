@@ -447,7 +447,6 @@ type QuoteValidTime string
 const (
 	QuoteValidTime10Seconds QuoteValidTime = "10s"
 	QuoteValidTime30Seconds QuoteValidTime = "30s"
-	QuoteValidTime1Minute   QuoteValidTime = "1m"
 )
 
 // OptionType is the optionType parameter of the dual investment product list, and the option type dual investment
@@ -739,6 +738,7 @@ var (
 	errRewardTypeMissing           = errors.New("reward type is required")
 	errInvalidBrokerID             = errors.New("missing brokerID")
 	errBatchCancelRequiresSamePair = errors.New("batch cancellation requires a single asset type and pair")
+	errBatchCancelIDShared         = errors.New("order ID has the text of another entry's client order ID")
 	errInvalidListElement          = errors.New("invalid comma separated list element")
 	errTooManyItems                = errors.New("list holds more items than Binance takes in one request")
 )

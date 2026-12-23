@@ -303,10 +303,25 @@ func (e *Exchange) SetProperty(ctx context.Context, conn websocket.Connection, p
 	return e.sendDerivativesStreamCommand(ctx, conn, wsSetPropertyMethod, []any{property, value})
 }
 
+// configuredAccountContext returns ctx without the credentials and sub-account of a client that enabled the websocket,
+// as the websocket manager connects, reconnects and reads under that client's context, while the user data streams are
+// the configured account's. Without a usable configured account ctx is returned as it is
+func (e *Exchange) configuredAccountContext(ctx context.Context) context.Context {
+	if ctx.Value(accounts.ContextCredentialsFlag) == nil && ctx.Value(accounts.ContextSubAccountFlag) == nil {
+		return ctx
+	}
+	configured := context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
+	if !e.AreCredentialsValid(configured) {
+		return ctx
+	}
+	return configured
+}
+
 // generateUserDataSubscriptions returns a user data stream subscription for an asset when authenticated websocket use
 // is possible. The listen key is fetched when subscribing, so none is kept where subscriptions are listed, and
 // QualifiedChannel holds the channel's name instead
 func (e *Exchange) generateUserDataSubscriptions(ctx context.Context, a asset.Item) (subscription.List, error) {
+	ctx = e.configuredAccountContext(ctx)
 	if !e.Websocket.CanUseAuthenticatedEndpoints() || !e.GetAssetTypes(true).Contains(a) || !e.AreCredentialsValid(ctx) {
 		return subscription.List{}, nil
 	}
@@ -318,8 +333,10 @@ func (e *Exchange) generateUserDataSubscriptions(ctx context.Context, a asset.It
 // stays registered while it is tried again in the background, so that the websocket manager, subscribing through it,
 // records it against its connection, which a flush then keeps up, and a flush wanting the stream leaves it to the retry.
 // The retry, and the keepalives of a subscription it makes, outlast ctx, as the subscription stays registered until the
-// retry subscribes it or the connection or websocket goes down
+// retry subscribes it or the connection or websocket goes down. The streams are those of configuredAccountContext's
+// account
 func (e *Exchange) SubscribeUserData(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	ctx = e.configuredAccountContext(ctx)
 	var errs error
 	for _, s := range subs {
 		err := e.subscribeUserDataKeptAlive(ctx, ctx, conn, s)
@@ -429,8 +446,10 @@ func isUnsubscribedState(state subscription.State) bool {
 // UnsubscribeUserData unsubscribes a private connection from its user data streams. The account's active listen key
 // is fetched again because a renewal may have replaced the one first subscribed; it is not closed, since every
 // client of the account shares it. A failed unsubscription ends the subscription too, as one left registered would
-// neither be kept alive and renewed nor be subscribed again by a flush that wants the stream
+// neither be kept alive and renewed nor be subscribed again by a flush that wants the stream. The streams are those of
+// configuredAccountContext's account
 func (e *Exchange) UnsubscribeUserData(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	ctx = e.configuredAccountContext(ctx)
 	var errs error
 	for _, s := range subs {
 		if err := s.SetState(subscription.UnsubscribingState); err != nil {
@@ -499,21 +518,27 @@ func (e *Exchange) requestListenKey(ctx context.Context, a asset.Item) (string, 
 		return "", req, err
 	}
 	e.listenKeyExpiries.returned(a, listenKey, req)
+	e.listenKeyAccounts.record(listenKey, creds)
 	return listenKey, req, nil
 }
 
-// pinCredentials returns ctx carrying the credentials a request under it signs with, and those credentials, so that
-// what the reply records is kept for the account that signed the request should the exchange's credentials change
-// meanwhile. A context carrying credentials already keeps them
+// pinCredentials returns ctx carrying the credentials a request under it signs with, and those credentials, so that what
+// the reply records is kept for the account that signed the request, should the exchange's credentials or those in ctx's
+// store change meanwhile. Without usable credentials it returns ctx unchanged with the error
 func (e *Exchange) pinCredentials(ctx context.Context) (context.Context, *accounts.Credentials, error) {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
-	if ctx.Value(accounts.ContextCredentialsFlag) != nil {
-		return ctx, creds, nil
-	}
 	return accounts.DeployCredentialsToContext(ctx, creds), creds, nil
+}
+
+// signingContext returns ctx carrying the credentials a request under it signs with, so that a call making several
+// signs them all for one account. Without usable credentials it returns ctx unchanged, as a request that needs them
+// returns the error
+func (e *Exchange) signingContext(ctx context.Context) context.Context {
+	ctx, _, _ = e.pinCredentials(ctx)
+	return ctx
 }
 
 // keepaliveUserDataStream extends the validity of the account's listen key for an asset
@@ -649,6 +674,39 @@ type listenKeyExpiries struct {
 	keys map[asset.Item][]listenKeyEvent
 	// awaiting holds each asset's awaiting expiries in the order they were recorded
 	awaiting map[asset.Item][]listenKeyEvent
+}
+
+// listenKeyAccounts holds the credentials each listen key was requested with, as its stream's events are that account's
+// whichever one is configured when they arrive. A key the account has replaced is kept, as events of its stream may
+// still await handling
+type listenKeyAccounts struct {
+	mu   sync.Mutex
+	keys map[string]accounts.Credentials
+}
+
+// record keeps the credentials a listen key was last requested with
+func (l *listenKeyAccounts) record(listenKey string, creds *accounts.Credentials) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keys == nil {
+		l.keys = make(map[string]accounts.Credentials)
+	}
+	l.keys[listenKey] = *creds
+}
+
+// accountContext returns ctx carrying the credentials that the listen key naming a user data frame's stream was
+// requested with, or ctx as it is when none are recorded
+func (l *listenKeyAccounts) accountContext(ctx context.Context, frame []byte) context.Context {
+	listenKey, err := jsonparser.GetString(frame, "stream")
+	if err != nil {
+		return ctx
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if creds, ok := l.keys[listenKey]; ok {
+		return accounts.DeployCredentialsToContext(ctx, &creds)
+	}
+	return ctx
 }
 
 // listenKeyEvent is a listen key Binance returned, or an expiry of one awaiting a ListenKeyRenewed, with its number
@@ -1444,6 +1502,7 @@ func (e *Exchange) wsHandleUSDTMarginedFuturesUserData(ctx context.Context, conn
 // handleFuturesUserData routes a USDⓈ-M or COIN-M user data frame. Its stream name is the listen key, so frames are
 // routed on their event type and errors never quote the frame
 func (e *Exchange) handleFuturesUserData(ctx context.Context, conn websocket.Connection, respRaw []byte, a asset.Item) error {
+	ctx = e.configuredAccountContext(ctx)
 	if id, err := jsonparser.GetInt(respRaw, "id"); err == nil {
 		return conn.RequireMatchWithData(id, respRaw)
 	}
@@ -1459,9 +1518,9 @@ func (e *Exchange) handleFuturesUserData(ctx context.Context, conn websocket.Con
 	case "MARGIN_CALL":
 		return sendDecoded[FuturesMarginCall](ctx, e, data)
 	case "ACCOUNT_UPDATE":
-		return e.processFuturesAccountUpdate(ctx, data, a)
+		return e.processFuturesAccountUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data, a)
 	case "ORDER_TRADE_UPDATE":
-		return e.processFuturesOrderTradeUpdate(ctx, data, a)
+		return e.processFuturesOrderTradeUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data, a)
 	case "ACCOUNT_CONFIG_UPDATE":
 		return sendDecoded[FuturesAccountConfigUpdate](ctx, e, data)
 	case "TRADE_LITE":
@@ -1521,38 +1580,41 @@ func changesOpenOrderMargin(executionType string) bool {
 	}
 }
 
-// userDataPair returns the pair of a user data symbol. A COIN-M or options symbol listed since the available pairs were
-// last updated gets the pair FetchTradablePairs stores for it; a USDⓈ-M perpetual symbol cannot be split into its
-// assets without exchange information, so an unknown USDⓈ-M symbol has none
+// userDataPair returns the pair of an order's or a position's symbol. A symbol that is not an available pair's, as when
+// it was listed since those were last updated, is split without exchange information: a COIN-M, options or USDⓈ-M
+// delivery symbol at its delimiter, and any other before the longest quote currency of an available pair that ends it,
+// which a quote currency new to Binance can mislead. One that no such currency ends has no pair
 func (e *Exchange) userDataPair(symbol string, a asset.Item) (currency.Pair, error) {
-	pair, err := e.MatchSymbolWithAvailablePairs(symbol, a, true)
-	if !errors.Is(err, currency.ErrPairNotFound) {
-		return pair, err
+	pair, err := e.MatchSymbolWithAvailablePairs(symbol, a, a != asset.Spot && a != asset.Margin)
+	if err == nil {
+		return pair, nil
 	}
-	var delimiter string
-	switch a {
-	case asset.USDTMarginedFutures:
-		// A delivery contract's symbol splits at its delivery date; a perpetual's base and quote need exchange information
-		if !strings.Contains(symbol, currency.UnderscoreDelimiter) {
-			return currency.EMPTYPAIR, err
+	format, formatErr := e.GetPairFormat(a, false)
+	if formatErr != nil {
+		return currency.EMPTYPAIR, formatErr
+	}
+	var base, quote string
+	switch {
+	case a == asset.Options:
+		base, quote, _ = strings.Cut(symbol, currency.DashDelimiter)
+	case a == asset.CoinMarginedFutures, a == asset.USDTMarginedFutures && strings.Contains(symbol, currency.UnderscoreDelimiter):
+		base, quote, _ = strings.Cut(symbol, currency.UnderscoreDelimiter)
+	case !strings.Contains(symbol, currency.UnderscoreDelimiter):
+		available, availableErr := e.CurrencyPairs.GetPairs(a, false)
+		if availableErr != nil {
+			return currency.EMPTYPAIR, availableErr
 		}
-		delimiter = currency.UnderscoreDelimiter
-	case asset.CoinMarginedFutures:
-		delimiter = currency.UnderscoreDelimiter
-	case asset.Options:
-		delimiter = currency.DashDelimiter
-	default:
+		for i := range available {
+			q := available[i].Quote.Upper().String()
+			if b, ok := strings.CutSuffix(symbol, q); ok && len(q) > len(quote) {
+				base, quote = b, q
+			}
+		}
+	}
+	if base == "" || quote == "" {
 		return currency.EMPTYPAIR, err
 	}
-	pair, splitErr := currency.NewPairDelimiter(symbol, delimiter)
-	if splitErr != nil {
-		return currency.EMPTYPAIR, fmt.Errorf("%w: %w", err, splitErr)
-	}
-	format, err := e.GetPairFormat(a, false)
-	if err != nil {
-		return currency.EMPTYPAIR, err
-	}
-	return pair.Format(format), nil
+	return currency.NewPair(currency.NewCode(base), currency.NewCode(quote)).Format(format), nil
 }
 
 // processFuturesAccountUpdate stores changed balances and relays them with the changed positions. The event carries
@@ -1571,23 +1633,23 @@ func (e *Exchange) processFuturesAccountUpdate(ctx context.Context, data []byte,
 		}
 		subAccount := accounts.NewSubAccount(a, "")
 		var relayErr error
-		if err := e.storeBalanceEvent(ctx, a, resp.TransactionTime.Time(), codes, func(accepted map[*currency.Item]bool) error {
+		if err := e.storeBalanceEvent(ctx, a, resp.TransactionTime.Time(), codes, func(ctx context.Context, creds *accounts.Credentials, accepted map[*currency.Item]bool) error {
 			for _, b := range resp.UpdateData.Balances {
 				if !accepted[b.Asset.Item] {
 					continue
 				}
-				balance, err := e.Accounts.UpdateBalance(ctx, "", a, b.Asset, func(balance *accounts.Balance) {
-					// Unrealised profit can lift the free balance above the wallet balance, which the hold cannot show, so
-					// an unchanged wallet balance keeps the free balance REST reported
-					if total := b.WalletBalance.Float64(); total != balance.Total {
-						balance.Total = total
-						balance.Free = max(total-balance.Hold, 0)
-					}
-				})
-				if err != nil {
-					return err
+				// A currency without a stored balance has an empty one
+				balance, _ := e.Accounts.GetBalance("", creds, a, b.Asset)
+				// Unrealised profit can lift the free balance above the wallet balance, which the hold cannot show, so an
+				// unchanged wallet balance keeps the free balance REST reported
+				if total := b.WalletBalance.Float64(); total != balance.Total {
+					balance.Total = total
+					balance.Free = max(total-balance.Hold, 0)
 				}
 				subAccount.Balances.Set(b.Asset, balance)
+			}
+			if err := e.saveEventBalances(ctx, subAccount); err != nil {
+				return err
 			}
 			if len(subAccount.Balances) > 0 {
 				// Relayed under the balance store lock, which a refresh relays under too, so neither overtakes the other
@@ -1622,6 +1684,30 @@ func (e *Exchange) processFuturesAccountUpdate(ctx context.Context, data []byte,
 	return e.Websocket.DataHandler.Send(ctx, positions)
 }
 
+// saveEventBalances stores the balances of a user data stream event with one save, so that no read of the account falls
+// between the two sides of a trade. A balance that names no asset is left out and its error returned, rather than holding
+// back the others: the event is recorded for the currencies it names by then, so an older poll leaves their stored
+// balances as they are. The caller holds the balance store lock
+func (e *Exchange) saveEventBalances(ctx context.Context, subAccount *accounts.SubAccount) error {
+	var errs error
+	arrived := time.Now()
+	for c, balance := range subAccount.Balances {
+		if c.IsEmpty() {
+			errs = common.AppendError(errs, currency.ErrCurrencyCodeEmpty)
+			delete(subAccount.Balances, c)
+			continue
+		}
+		balance.UpdatedAt = arrived
+		subAccount.Balances[c] = balance
+	}
+	if len(subAccount.Balances) == 0 {
+		return errs
+	}
+	// Save hands subscribers the balances it is given, so they are given a copy of those the event relays
+	saved := &accounts.SubAccount{AssetType: subAccount.AssetType, Balances: maps.Clone(subAccount.Balances)}
+	return common.AppendError(errs, e.Accounts.Save(ctx, accounts.SubAccounts{saved}, false))
+}
+
 // balanceRefreshInterval is the least time between the REST balance refreshes of an asset that its user data stream
 // balance events start, so a burst of events costs one refresh at the end of each interval
 const balanceRefreshInterval = time.Second
@@ -1631,39 +1717,62 @@ const balanceRefreshInterval = time.Second
 const balanceRefreshAttempts = 5
 
 // balanceRefresher runs the REST balance refreshes the USDⓈ-M, COIN-M and options user data stream balance events and
-// order events start, one at a time for each asset. Balance events carry no available balance, and fills and open
-// orders change the margin held, which only a REST snapshot reports
+// order events start, one at a time for each account's asset. Balance events carry no available balance, and fills and
+// open orders change the margin held, which only a REST snapshot reports
 type balanceRefresher struct {
-	mu      sync.Mutex
-	running map[asset.Item]bool
-	// pending marks an asset whose balances changed again while its refresh ran, so it is refreshed once more
-	pending map[asset.Item]bool
-	// confirming marks an asset whose next refresh to succeed without lagging the stream follows an order event, which
-	// REST snapshots carry no time to show they include, so that refresh is made once more an interval later
-	confirming map[asset.Item]bool
-	// eventTimes holds, by asset and currency, the transaction time of the latest stream event to report the
-	// currency's balance, which a REST snapshot must not predate
-	eventTimes map[asset.Item]map[*currency.Item]time.Time
-	// recordedEvents counts the stream balance events recorded, and eventNumbers holds, by asset and currency, the count
-	// the latest event to report the currency brought it to. A REST poll tells an event recorded since its request by
+	mu sync.Mutex
+	// states holds the refreshes and update times of each account's balances of an asset, as a user data stream or a
+	// poll can be of an account other than the configured one, whose balances are ordered by their own updates alone
+	states map[assetAccount]*balanceState
+	// recordedEvents counts the stream balance events recorded. A REST poll tells an event recorded since its request by
 	// the count rather than the time, as the clock advances in steps on Windows and can read the same for both
 	recordedEvents uint64
-	eventNumbers   map[asset.Item]map[*currency.Item]uint64
-	// snapshotTimes holds, by asset, the account update time of the latest REST snapshot stored for the configured
-	// account where Binance gives one for the whole account, which an older REST reply must not replace, and which a
-	// spot stream event, carrying an account update time of its own, must not predate
-	snapshotTimes map[asset.Item]time.Time
-	// currencySnapshotTimes holds, by asset and currency, the REST update time of the latest balance stored for the
-	// configured account by a poll or a refresh, which an older REST reply must not replace
-	currencySnapshotTimes map[asset.Item]map[*currency.Item]time.Time
-	// snapshotAccount is the configured account whose snapshots snapshotTimes and currencySnapshotTimes record, as
-	// another account's snapshots do not order its own
-	snapshotAccount accounts.Credentials
 	// interval is the time between refreshes of an asset, balanceRefreshInterval when zero
 	interval time.Duration
 	// storeMu keeps a balance event from being stored while a REST snapshot is accepted, by a refresh or a poll, so a
 	// snapshot is judged against every event stored before it and no event is stored between its checks and its store
 	storeMu sync.Mutex
+}
+
+// balanceState holds the refreshes of an account's balances of an asset and the times they are ordered by
+type balanceState struct {
+	running bool
+	// pending marks balances that changed again while their refresh ran, so they are refreshed once more
+	pending bool
+	// confirming marks balances whose next refresh to succeed without lagging the stream follows an order event, which
+	// REST snapshots carry no time to show they include, so that refresh is made once more an interval later
+	confirming bool
+	// eventTimes holds, by currency, the latest transaction time of the stream events that reported the currency's
+	// balance, which a REST snapshot must not predate, and eventNumbers the count the last of them recorded brought
+	// recordedEvents to
+	eventTimes   map[*currency.Item]time.Time
+	eventNumbers map[*currency.Item]uint64
+	// snapshotTime is the account update time of the latest REST snapshot stored, where Binance gives one for the whole
+	// account, which an older REST reply must not replace, and which a spot stream event, carrying an account update
+	// time of its own, must not predate
+	snapshotTime time.Time
+	// currencySnapshotTimes holds, by currency, the REST update time of the latest balance a poll or a refresh stored,
+	// which an older REST reply must not replace
+	currencySnapshotTimes map[*currency.Item]time.Time
+}
+
+// stateOf returns the state of an account's balances of an asset, adding it on first use. The caller holds r.mu while
+// it looks the state up and uses it
+func (r *balanceRefresher) stateOf(creds *accounts.Credentials, a asset.Item) *balanceState {
+	account := assetAccount{creds: *creds, asset: a}
+	state, ok := r.states[account]
+	if !ok {
+		state = &balanceState{
+			eventTimes:            make(map[*currency.Item]time.Time),
+			eventNumbers:          make(map[*currency.Item]uint64),
+			currencySnapshotTimes: make(map[*currency.Item]time.Time),
+		}
+		if r.states == nil {
+			r.states = make(map[assetAccount]*balanceState)
+		}
+		r.states[account] = state
+	}
+	return state
 }
 
 // withBalanceStore runs f holding the balance store lock, which events hold to store their balances and refreshes and
@@ -1677,28 +1786,31 @@ func (e *Exchange) withBalanceStore(f func() error) error {
 // storeBalanceEvent records a user data stream balance event and stores its balances with store, under the balance
 // store lock, then refreshes the available balances the event does not carry. The refresh starts once the balances are
 // stored, so its request follows the stores and its snapshot is not taken as older than them. Each currency is accepted
-// separately, and only against earlier events: their transaction times share the matching engine's clock, which REST
+// separately, and only against its account's earlier events: their times share the matching engine's clock, which REST
 // update times are not documented to keep, and an event older than a REST snapshot is followed on its connection by the
 // event of the later change the snapshot saw. Binance documents the USDⓈ-M and COIN-M user data streams as ordered by
-// transaction time on each connection, and the options stream is taken to be ordered the same way
-func (e *Exchange) storeBalanceEvent(ctx context.Context, a asset.Item, transactionTime time.Time, codes []currency.Code, store func(map[*currency.Item]bool) error) error {
+// transaction time on each connection, and the options stream is taken to be ordered the same way. store is given the
+// event's account and a context carrying its credentials, so that the balances it reads and saves are that account's
+func (e *Exchange) storeBalanceEvent(ctx context.Context, a asset.Item, transactionTime time.Time, codes []currency.Code, store func(ctx context.Context, creds *accounts.Credentials, accepted map[*currency.Item]bool) error) error {
+	ctx, creds, err := e.pinCredentials(ctx)
+	if err != nil {
+		return err
+	}
 	accepted := make(map[*currency.Item]bool, len(codes))
 	acceptedCodes := make([]currency.Code, 0, len(codes))
 	if err := e.withBalanceStore(func() error {
-		r := &e.balanceRefresh
-		r.mu.Lock()
+		eventTimes := e.balanceEventTimes(creds, a)
 		for _, c := range codes {
-			if !transactionTime.Before(r.eventTimes[a][c.Item]) {
+			if !transactionTime.Before(eventTimes[c.Item]) {
 				accepted[c.Item] = true
 				acceptedCodes = append(acceptedCodes, c)
 			}
 		}
-		r.mu.Unlock()
 		if len(accepted) == 0 {
 			return nil
 		}
-		e.recordBalanceEvent(a, transactionTime, acceptedCodes...)
-		return store(accepted)
+		e.recordBalanceEvent(creds, a, transactionTime, acceptedCodes...)
+		return store(ctx, creds, accepted)
 	}); err != nil {
 		return err
 	}
@@ -1708,30 +1820,19 @@ func (e *Exchange) storeBalanceEvent(ctx context.Context, a asset.Item, transact
 	return nil
 }
 
-// recordBalanceEvent records when a user data stream balance event changed an asset's balances, which a REST snapshot
-// of them must not predate, and numbers it as the latest event of each of its currencies
-func (e *Exchange) recordBalanceEvent(a asset.Item, transactionTime time.Time, codes ...currency.Code) {
+// recordBalanceEvent records when a user data stream balance event changed an account's balances of an asset, which a
+// REST snapshot of them must not predate, and numbers it as the latest event of each of its currencies
+func (e *Exchange) recordBalanceEvent(creds *accounts.Credentials, a asset.Item, transactionTime time.Time, codes ...currency.Code) {
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.eventTimes == nil {
-		r.eventTimes = make(map[asset.Item]map[*currency.Item]time.Time)
-	}
-	if r.eventTimes[a] == nil {
-		r.eventTimes[a] = make(map[*currency.Item]time.Time)
-	}
-	if r.eventNumbers == nil {
-		r.eventNumbers = make(map[asset.Item]map[*currency.Item]uint64)
-	}
-	if r.eventNumbers[a] == nil {
-		r.eventNumbers[a] = make(map[*currency.Item]uint64)
-	}
+	state := r.stateOf(creds, a)
 	r.recordedEvents++
 	for _, c := range codes {
-		if transactionTime.After(r.eventTimes[a][c.Item]) {
-			r.eventTimes[a][c.Item] = transactionTime
+		if transactionTime.After(state.eventTimes[c.Item]) {
+			state.eventTimes[c.Item] = transactionTime
 		}
-		r.eventNumbers[a][c.Item] = r.recordedEvents
+		state.eventNumbers[c.Item] = r.recordedEvents
 	}
 }
 
@@ -1743,81 +1844,49 @@ func (e *Exchange) balanceEventsRecorded() uint64 {
 	return r.recordedEvents
 }
 
-// recordBalanceSnapshot records accepted REST update times only for the account whose events the stream delivers,
-// replacing those of an account configured before it. Account-wide times also cover currencies omitted by a full
-// snapshot; refreshes pass only the currencies they stored.
+// recordBalanceSnapshot records the REST update times of an account's balances once they are stored. Account-wide times
+// also cover currencies omitted by a full snapshot; refreshes pass only the currencies they stored.
 func (e *Exchange) recordBalanceSnapshot(ctx context.Context, a asset.Item, asOf time.Time, updated map[*currency.Item]time.Time) {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return
 	}
-	if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-		return
-	}
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.snapshotAccount != *creds {
-		r.snapshotAccount = *creds
-		r.snapshotTimes, r.currencySnapshotTimes = nil, nil
-	}
-	if r.snapshotTimes == nil {
-		r.snapshotTimes = make(map[asset.Item]time.Time)
-	}
-	if asOf.After(r.snapshotTimes[a]) {
-		r.snapshotTimes[a] = asOf
-	}
-	if len(updated) == 0 {
-		return
-	}
-	if r.currencySnapshotTimes == nil {
-		r.currencySnapshotTimes = make(map[asset.Item]map[*currency.Item]time.Time)
-	}
-	if r.currencySnapshotTimes[a] == nil {
-		r.currencySnapshotTimes[a] = make(map[*currency.Item]time.Time)
+	state := r.stateOf(creds, a)
+	if asOf.After(state.snapshotTime) {
+		state.snapshotTime = asOf
 	}
 	for c, updateTime := range updated {
-		if updateTime.After(r.currencySnapshotTimes[a][c]) {
-			r.currencySnapshotTimes[a][c] = updateTime
+		if updateTime.After(state.currencySnapshotTimes[c]) {
+			state.currencySnapshotTimes[c] = updateTime
 		}
 	}
 }
 
-// balanceSnapshotTime returns the account update time of the latest REST snapshot of an asset's balances stored for the
-// configured account
-func (e *Exchange) balanceSnapshotTime(a asset.Item) time.Time {
-	streamed := e.GetDefaultCredentials()
+// balanceSnapshotTime returns the account update time of the latest REST snapshot of an account's balances of an asset
+func (e *Exchange) balanceSnapshotTime(creds *accounts.Credentials, a asset.Item) time.Time {
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	snapshotTime, _ := r.snapshotTimesOf(streamed, a)
-	return snapshotTime
+	return r.stateOf(creds, a).snapshotTime
 }
 
-// snapshotTimesOf returns the account update time of the latest REST snapshot of an asset's balances stored for an
-// account, and the REST update time of each currency's latest balance, none where they are another account's. The
-// caller holds r.mu
-func (r *balanceRefresher) snapshotTimesOf(creds *accounts.Credentials, a asset.Item) (snapshotTime time.Time, currencyTimes map[*currency.Item]time.Time) {
-	if creds == nil || *creds != r.snapshotAccount {
-		return time.Time{}, nil
-	}
-	return r.snapshotTimes[a], maps.Clone(r.currencySnapshotTimes[a])
-}
-
-// balanceEventTimes returns the transaction time of the latest user data stream event to report each of an asset's
-// currencies
-func (e *Exchange) balanceEventTimes(a asset.Item) map[*currency.Item]time.Time {
+// balanceEventTimes returns the transaction time of the latest user data stream event to report each currency of an
+// account's balances of an asset
+func (e *Exchange) balanceEventTimes(creds *accounts.Credentials, a asset.Item) map[*currency.Item]time.Time {
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return maps.Clone(r.eventTimes[a])
+	return maps.Clone(r.stateOf(creds, a).eventTimes)
 }
 
-// refreshBalances refreshes an asset's available balances over REST once a user data stream balance event has stored
-// its balances, or an order event has changed the margin open orders hold, or has the refresh running for it go once
-// more. An order event passes confirm, so that its refresh is made once more an interval later. Refreshes run while the
-// websocket is connected, or connecting, as a private connection streams while the manager dials the connections after
-// it
+// refreshBalances refreshes an account's available balances of an asset over REST once a user data stream balance event
+// has stored its balances, or an order event has changed the margin open orders hold, or has the refresh running for
+// them go once more. An order event passes confirm, so that its refresh is made once more an interval later. Refreshes
+// run while the websocket is connected, or connecting, as a private connection streams while the manager dials the
+// connections after it
 func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, confirm bool) {
 	r := &e.balanceRefresh
 	r.mu.Lock()
@@ -1825,32 +1894,32 @@ func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, confirm bo
 	if !e.Websocket.IsConnected() && !e.Websocket.IsConnecting() {
 		return
 	}
-	if confirm {
-		if r.confirming == nil {
-			r.confirming = make(map[asset.Item]bool)
-		}
-		r.confirming[a] = true
-	}
-	if r.running[a] {
-		r.pending[a] = true
-		return
-	}
-	if r.running == nil {
-		r.running = make(map[asset.Item]bool)
-		r.pending = make(map[asset.Item]bool)
-	}
-	r.running[a] = true
 	// The refresh outlives the event: it stops when the websocket disconnects, and a later event's refresh must not end
 	// with this event's context
-	go e.runBalanceRefresh(context.WithoutCancel(ctx), a, cmp.Or(r.interval, balanceRefreshInterval))
+	ctx, creds, err := e.pinCredentials(context.WithoutCancel(ctx))
+	if err != nil {
+		log.Errorf(log.WebsocketMgr, "%s %s balance refresh after a user data stream event failed: %v", e.Name, a, err)
+		return
+	}
+	state := r.stateOf(creds, a)
+	if confirm {
+		state.confirming = true
+	}
+	if state.running {
+		state.pending = true
+		return
+	}
+	state.running = true
+	go e.runBalanceRefresh(ctx, state, a, cmp.Or(r.interval, balanceRefreshInterval))
 }
 
-// runBalanceRefresh refreshes an asset's available balances, then once more after each interval in which they changed
-// again, or in which REST still lagged the stream, the refresh failed or an order event's refresh awaited confirmation,
-// at most balanceRefreshAttempts times for one event, and once more to confirm an order event's refresh that succeeds
-// without lagging on the last, while the websocket is connected or connecting; a confirmation the attempts leave unmade
-// is left to the asset's next refresh, and a refresh already under way when it disconnects finishes its request
-func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval time.Duration) {
+// runBalanceRefresh refreshes the available balances of an asset that state belongs to, those of the account ctx
+// carries credentials of, then once more after each interval in which they changed again, or in which REST still lagged
+// the stream, the refresh failed or an order event's refresh awaited confirmation, at most balanceRefreshAttempts times
+// for one event, and once more to confirm an order event's refresh that succeeds without lagging on the last, while the
+// websocket is connected or connecting; a confirmation the attempts leave unmade is left to the balances' next refresh,
+// and a refresh already under way when it disconnects finishes its request
+func (e *Exchange) runBalanceRefresh(ctx context.Context, state *balanceState, a asset.Item, interval time.Duration) {
 	r := &e.balanceRefresh
 	// unconfirmed reports that the latest refresh to succeed without lagging was an order event's, which another must follow
 	var unconfirmed bool
@@ -1859,13 +1928,12 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 		// rather than being cleared here
 		r.mu.Lock()
 		if !e.Websocket.IsConnected() && !e.Websocket.IsConnecting() {
-			r.running[a], r.pending[a] = false, false
-			delete(r.confirming, a)
+			state.running, state.pending, state.confirming = false, false, false
 			r.mu.Unlock()
 			return
 		}
-		confirm := r.confirming[a]
-		delete(r.confirming, a)
+		confirm := state.confirming
+		state.confirming = false
 		r.mu.Unlock()
 		lagging, err := e.refreshAvailableBalances(ctx, a)
 		if err != nil {
@@ -1876,12 +1944,12 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 		current := err == nil && !lagging
 		r.mu.Lock()
 		if confirm && !current {
-			r.confirming[a] = true
+			state.confirming = true
 		}
 		if current {
 			unconfirmed = confirm
 		}
-		again := r.pending[a]
+		again := state.pending
 		if again {
 			// Another event changed the balances, so its refresh has attempts of its own
 			attempts = 0
@@ -1889,10 +1957,9 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 			again = !current && attempts < balanceRefreshAttempts || confirm && current
 		}
 		if !again && unconfirmed {
-			r.confirming[a] = true
+			state.confirming = true
 		}
-		r.pending[a] = false
-		r.running[a] = again
+		state.pending, state.running = false, again
 		r.mu.Unlock()
 		if !again {
 			return
@@ -1910,28 +1977,22 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 // is accepted, and the balances stored from it relayed, under the balance store lock, so that relays keep the order of
 // the stores. The balances are stored for the credentials the refresh starts with, which sign its request
 func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (lagging bool, err error) {
-	// Without usable credentials ctx is kept, for accountBalances to refuse the asset or report the credentials
-	ctx, _, _ = e.pinCredentials(ctx)
+	ctx = e.signingContext(ctx)
 	requested := time.Now()
 	subAccount, updated, _, err := e.accountBalances(ctx, a)
 	if err != nil {
 		return false, err
 	}
 	err = e.withBalanceStore(func() error {
-		eventTimes := e.balanceEventTimes(a)
 		creds, err := e.GetCredentials(ctx)
 		if err != nil {
 			return err
 		}
 		r := &e.balanceRefresh
 		r.mu.Lock()
-		snapshotTime, snapshotTimes := r.snapshotTimesOf(creds, a)
+		state := r.stateOf(creds, a)
+		eventTimes, snapshotTime, snapshotTimes := maps.Clone(state.eventTimes), state.snapshotTime, maps.Clone(state.currencySnapshotTimes)
 		r.mu.Unlock()
-		// The event and snapshot times are the configured account's, whose user data streams report them, so another
-		// account's refresh is not judged against them
-		if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-			eventTimes, snapshotTimes, snapshotTime = nil, nil, time.Time{}
-		}
 		accepted := make(map[*currency.Item]time.Time)
 		refreshed := accounts.NewSubAccount(a, "")
 		var errs error
@@ -1977,34 +2038,27 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 	return lagging, err
 }
 
-// keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the configured account
+// keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the poll's account
 // where a stream event or a later REST snapshot is newer, or where the snapshot shows a currency at its latest event's
 // time with another wallet balance or with an event recorded since the request. A currency the snapshot leaves out
 // keeps its stored balance while its latest event is newer than every time the snapshot shows.
 // It returns whether the balances are out of date.
 // The caller holds the balance store lock until the snapshot is stored
 func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) bool {
-	eventTimes := e.balanceEventTimes(a)
-	latestTimes := maps.Clone(eventTimes)
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return false
 	}
-	if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-		return false
-	}
 	r := &e.balanceRefresh
 	r.mu.Lock()
-	if latestTimes == nil {
-		latestTimes = make(map[*currency.Item]time.Time)
-	}
-	snapshotTime, currencyTimes := r.snapshotTimesOf(creds, a)
-	for c, updateTime := range currencyTimes {
+	state := r.stateOf(creds, a)
+	eventTimes, eventNumbers, snapshotTime := maps.Clone(state.eventTimes), maps.Clone(state.eventNumbers), state.snapshotTime
+	latestTimes := maps.Clone(eventTimes)
+	for c, updateTime := range state.currencySnapshotTimes {
 		if updateTime.After(latestTimes[c]) {
 			latestTimes[c] = updateTime
 		}
 	}
-	eventNumbers := maps.Clone(r.eventNumbers[a])
 	r.mu.Unlock()
 	newest := asOf
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
@@ -2147,6 +2201,7 @@ func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []by
 		// Matches the quote total the order queries report as the cost; a COIN-M order's cost is in the base asset,
 		// which needs the contract size the event lacks
 		d.Cost = o.AveragePrice.Decimal().Mul(o.OrderFilledAccumulatedQuantity.Decimal()).InexactFloat64()
+		d.CostAsset = futuresCostAsset(a, pair)
 	}
 	if orderType == order.TrailingStop || o.OriginalOrderType == "TRAILING_STOP_MARKET" {
 		// Binance documents the stop price as meaningless for trailing stops, which trigger at their activation price;

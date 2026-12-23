@@ -602,6 +602,14 @@ func TestRedeemFlexibleProduct(t *testing.T) {
 	_, err = e.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RedeemFlexibleProduct must reject a zero amount unless redeeming all")
 
+	t.Run("negative amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/simple-earn/flexible/redeem?amount=-0.1234&productId=BTC001&redeemAll=true", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001", RedeemAll: true, Amount: -0.1234})
+		assert.ErrorIs(t, err, errAPIResponse, "RedeemFlexibleProduct should return the refusal")
+		assert.Equal(t, 1, sent(), "RedeemFlexibleProduct should send it for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001", Amount: 0.1234, DestinationAccount: "FUND"})
 	require.NoError(t, err, "RedeemFlexibleProduct must not error")

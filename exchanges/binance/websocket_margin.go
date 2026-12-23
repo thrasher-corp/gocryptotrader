@@ -20,6 +20,7 @@ func (e *Exchange) generateMarginUserDataSubscriptions(ctx context.Context) (sub
 // wsHandleMarginUserData routes margin user data stream frames, which carry the cross and isolated margin accounts'
 // events. Their stream name is the listen key, so frames are routed on their event type and errors never quote the frame
 func (e *Exchange) wsHandleMarginUserData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	ctx = e.configuredAccountContext(ctx)
 	if id, err := jsonparser.GetInt(respRaw, "id"); err == nil {
 		return conn.RequireMatchWithData(id, respRaw)
 	}

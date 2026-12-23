@@ -700,6 +700,7 @@ func TestAlgoNewOrderParams(t *testing.T) {
 			name: "USDⓈ-M delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, side: "SELL", quantity: 0.12,
 			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "side": {"SELL"}, "quantity": {"0.12"}},
 		},
+		{name: "negative limit price", symbol: currency.NewBTCUSDT(), a: asset.Spot, side: "BUY", quantity: 0.012, limitPrice: -78100.5, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"0.012"}, "limitPrice": {"-78100.5"}}},
 		{name: "spot limit price in cents", symbol: currency.NewBTCUSDT(), a: asset.Spot, side: "BUY", quantity: 0.012, limitPrice: 150000.01, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"0.012"}, "limitPrice": {"150000.01"}}},
 		{
 			name: "spot quantity a step under the largest at the largest limit price", symbol: currency.NewBTCUSDT(), a: asset.Spot, side: "SELL", quantity: 8999.99999, limitPrice: 1000000,

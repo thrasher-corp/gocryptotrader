@@ -161,7 +161,7 @@ func (e *Exchange) algoNewOrderParams(symbol currency.Pair, a asset.Item, side s
 	if clientAlgoID != "" {
 		params.Set("clientAlgoId", clientAlgoID)
 	}
-	if limitPrice > 0 {
+	if limitPrice != 0 {
 		params.Set("limitPrice", strconv.FormatFloat(limitPrice, 'f', -1, 64))
 	}
 	return params, nil

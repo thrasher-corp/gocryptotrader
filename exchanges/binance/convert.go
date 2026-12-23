@@ -108,7 +108,7 @@ func (e *Exchange) PlaceLimitOrder(ctx context.Context, arg *ConvertLimitOrderRe
 	if arg.LimitPrice <= 0 {
 		return nil, fmt.Errorf("%w: limitPrice is required", limits.ErrPriceBelowMin)
 	}
-	if (arg.BaseAmount > 0) == (arg.QuoteAmount > 0) {
+	if (arg.BaseAmount != 0) == (arg.QuoteAmount != 0) {
 		return nil, fmt.Errorf("%w: baseAmount or quoteAmount", errExactlyOneAmountRequired)
 	}
 	if arg.Side == "" {
@@ -121,10 +121,10 @@ func (e *Exchange) PlaceLimitOrder(ctx context.Context, arg *ConvertLimitOrderRe
 	params.Set("baseAsset", arg.BaseAsset.Upper().String())
 	params.Set("quoteAsset", arg.QuoteAsset.Upper().String())
 	params.Set("limitPrice", strconv.FormatFloat(arg.LimitPrice, 'f', -1, 64))
-	if arg.BaseAmount > 0 {
+	if arg.BaseAmount != 0 {
 		params.Set("baseAmount", strconv.FormatFloat(arg.BaseAmount, 'f', -1, 64))
 	}
-	if arg.QuoteAmount > 0 {
+	if arg.QuoteAmount != 0 {
 		params.Set("quoteAmount", strconv.FormatFloat(arg.QuoteAmount, 'f', -1, 64))
 	}
 	params.Set("side", string(arg.Side))
@@ -154,16 +154,16 @@ func (e *Exchange) SendQuoteRequest(ctx context.Context, arg *ConvertQuoteReques
 	if arg.ToAsset.IsEmpty() {
 		return nil, fmt.Errorf("%w: toAsset is required", currency.ErrCurrencyCodeEmpty)
 	}
-	if (arg.FromAmount > 0) == (arg.ToAmount > 0) {
+	if (arg.FromAmount != 0) == (arg.ToAmount != 0) {
 		return nil, fmt.Errorf("%w: fromAmount or toAmount", errExactlyOneAmountRequired)
 	}
 	params := url.Values{}
 	params.Set("fromAsset", arg.FromAsset.Upper().String())
 	params.Set("toAsset", arg.ToAsset.Upper().String())
-	if arg.FromAmount > 0 {
+	if arg.FromAmount != 0 {
 		params.Set("fromAmount", strconv.FormatFloat(arg.FromAmount, 'f', -1, 64))
 	}
-	if arg.ToAmount > 0 {
+	if arg.ToAmount != 0 {
 		params.Set("toAmount", strconv.FormatFloat(arg.ToAmount, 'f', -1, 64))
 	}
 	if arg.WalletType != "" {

@@ -991,7 +991,11 @@ func TestFlushChannels(t *testing.T) {
 					return dial(ctx, conn)
 				}
 				require.True(t, lockFree(m), "the optional connection's attempt must leave the websocket's lock free")
-				require.NoError(t, <-returnAtOnce(t, func() error { return m.FlushChannels(ctx) }), "FlushChannels must not error")
+				require.NoError(t, <-returnAtOnce(t, func() error {
+					err := m.FlushChannels(ctx)
+					assert.True(t, m.IsConnected() && required.IsConnected() == !tc.inFull, "the websocket should be connected again when FlushChannels returns")
+					return err
+				}), "FlushChannels must not error")
 				replaced := required != requireManagedConnection(t, m, "required")
 				assert.Equal(t, tc.inFull, replaced, "only a full reconnection should replace the required connection")
 				if tc.inFull {

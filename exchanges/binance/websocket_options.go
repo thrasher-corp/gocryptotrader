@@ -230,6 +230,7 @@ func (e *Exchange) processOptionsKline(ctx context.Context, data []byte) error {
 // wsHandleOptionsUserData routes options user data stream frames. Their stream name is the listen key, so frames are
 // routed on their event type and errors never quote the frame
 func (e *Exchange) wsHandleOptionsUserData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	ctx = e.configuredAccountContext(ctx)
 	if id, err := jsonparser.GetInt(respRaw, "id"); err == nil {
 		return conn.RequireMatchWithData(id, respRaw)
 	}
@@ -245,9 +246,9 @@ func (e *Exchange) wsHandleOptionsUserData(ctx context.Context, conn websocket.C
 	case "ACCOUNT_UPDATE":
 		return sendDecoded[OptionsAccountUpdate](ctx, e, data)
 	case "BALANCE_POSITION_UPDATE":
-		return e.processOptionsBalancePositionUpdate(ctx, data)
+		return e.processOptionsBalancePositionUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data)
 	case "ORDER_TRADE_UPDATE":
-		return e.processOptionsOrderTradeUpdate(ctx, data)
+		return e.processOptionsOrderTradeUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data)
 	case "GREEK_UPDATE":
 		return sendDecoded[OptionsGreekUpdate](ctx, e, data)
 	case "RISK_LEVEL_CHANGE":
@@ -275,23 +276,23 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 		}
 		subAccount := accounts.NewSubAccount(asset.Options, "")
 		var relayErr error
-		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), codes, func(accepted map[*currency.Item]bool) error {
+		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), codes, func(ctx context.Context, creds *accounts.Credentials, accepted map[*currency.Item]bool) error {
 			for _, b := range resp.Balances {
 				if !accepted[b.MarginAsset.Item] {
 					continue
 				}
-				balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Options, b.MarginAsset, func(balance *accounts.Balance) {
-					// Unrealised profit can lift the free balance above the account balance, which the hold cannot show,
-					// so an unchanged account balance keeps the free balance REST reported
-					if total := b.AccountBalance.Float64(); total != balance.Total {
-						balance.Total = total
-						balance.Free = max(total-balance.Hold, 0)
-					}
-				})
-				if err != nil {
-					return err
+				// A currency without a stored balance has an empty one
+				balance, _ := e.Accounts.GetBalance("", creds, asset.Options, b.MarginAsset)
+				// Unrealised profit can lift the free balance above the account balance, which the hold cannot show, so an
+				// unchanged account balance keeps the free balance REST reported
+				if total := b.AccountBalance.Float64(); total != balance.Total {
+					balance.Total = total
+					balance.Free = max(total-balance.Hold, 0)
 				}
 				subAccount.Balances.Set(b.MarginAsset, balance)
+			}
+			if err := e.saveEventBalances(ctx, subAccount); err != nil {
+				return err
 			}
 			if len(subAccount.Balances) > 0 {
 				// Relayed under the balance store lock, which a refresh relays under too, so neither overtakes the other
@@ -366,6 +367,7 @@ func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []by
 		AverageExecutedPrice: o.AveragePrice.Float64(),
 		ExecutedAmount:       o.OrderFilledAccumulatedQuantity.Float64(),
 		Cost:                 o.AveragePrice.Decimal().Mul(o.OrderFilledAccumulatedQuantity.Decimal()).InexactFloat64(),
+		CostAsset:            currency.USDT, // The event names no quote asset, and Binance's options are quoted in USDT
 		RemainingAmount:      remainingAmount(o.OriginalQuantity, o.OrderFilledAccumulatedQuantity),
 		FeeAsset:             o.CommissionAsset,
 		Exchange:             e.Name,

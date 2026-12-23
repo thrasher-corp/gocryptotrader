@@ -74,11 +74,11 @@ func (e *Exchange) FlexibleLoanBorrow(ctx context.Context, req *FlexibleLoanBorr
 	}
 	params := url.Values{}
 	params.Set("loanCoin", req.LoanCoin.Upper().String())
-	if req.LoanAmount > 0 {
+	if req.LoanAmount != 0 {
 		params.Set("loanAmount", strconv.FormatFloat(req.LoanAmount, 'f', -1, 64))
 	}
 	params.Set("collateralCoin", req.CollateralCoin.Upper().String())
-	if req.CollateralAmount > 0 {
+	if req.CollateralAmount != 0 {
 		params.Set("collateralAmount", strconv.FormatFloat(req.CollateralAmount, 'f', -1, 64))
 	}
 	var resp *FlexibleLoanBorrowResponse

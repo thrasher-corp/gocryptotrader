@@ -179,6 +179,29 @@ func TestPlaceLimitOrder(t *testing.T) {
 	_, err = e.PlaceLimitOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errExpiredTypeRequired, "PlaceLimitOrder must reject an empty expiry type")
 
+	t.Run("negative base amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/limit/placeOrder?baseAmount=-0.01&baseAsset=BTC&expiredType=7_D&limitPrice=0.0122&quoteAsset=ETH&side=SELL", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.PlaceLimitOrder(t.Context(), &ConvertLimitOrderRequest{BaseAsset: currency.BTC, QuoteAsset: currency.ETH, LimitPrice: 0.0122, BaseAmount: -0.01, Side: SideSell, ExpiredType: "7_D"})
+		assert.ErrorIs(t, err, errAPIResponse, "PlaceLimitOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "PlaceLimitOrder should send it for Binance to refuse")
+	})
+
+	t.Run("negative quote amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/limit/placeOrder?baseAsset=BTC&expiredType=7_D&limitPrice=0.0122&quoteAmount=-0.01&quoteAsset=ETH&side=SELL", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.PlaceLimitOrder(t.Context(), &ConvertLimitOrderRequest{BaseAsset: currency.BTC, QuoteAsset: currency.ETH, LimitPrice: 0.0122, QuoteAmount: -0.01, Side: SideSell, ExpiredType: "7_D"})
+		assert.ErrorIs(t, err, errAPIResponse, "PlaceLimitOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "PlaceLimitOrder should send it for Binance to refuse")
+	})
+
+	t.Run("a negative amount beside another", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t)
+		_, err := ex.PlaceLimitOrder(t.Context(), &ConvertLimitOrderRequest{BaseAsset: currency.BTC, QuoteAsset: currency.ETH, LimitPrice: 0.0122, BaseAmount: 0.01, QuoteAmount: -0.000122, Side: SideSell, ExpiredType: "7_D"})
+		assert.ErrorIs(t, err, errExactlyOneAmountRequired, "PlaceLimitOrder should refuse two amounts")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.ExpiredType = "7_D"
 	result, err := e.PlaceLimitOrder(t.Context(), arg)
@@ -225,7 +248,7 @@ func TestSendQuoteRequest(t *testing.T) {
 	_, err := e.SendQuoteRequest(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SendQuoteRequest must reject a nil request")
 
-	arg := &ConvertQuoteRequest{ToAsset: currency.USDT, FromAmount: 10, WalletType: "FUNDING", ValidTime: "1m"}
+	arg := &ConvertQuoteRequest{ToAsset: currency.USDT, FromAmount: 10, WalletType: "FUNDING", ValidTime: "30s"}
 	_, err = e.SendQuoteRequest(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SendQuoteRequest must reject an empty from asset")
 
@@ -240,6 +263,29 @@ func TestSendQuoteRequest(t *testing.T) {
 	arg.FromAmount, arg.ToAmount = 10, 20
 	_, err = e.SendQuoteRequest(t.Context(), arg)
 	require.ErrorIs(t, err, errExactlyOneAmountRequired, "SendQuoteRequest must reject both amounts")
+
+	t.Run("negative from amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/getQuote?fromAmount=-10&fromAsset=BTC&toAsset=USDT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.SendQuoteRequest(t.Context(), &ConvertQuoteRequest{FromAsset: currency.BTC, ToAsset: currency.USDT, FromAmount: -10})
+		assert.ErrorIs(t, err, errAPIResponse, "SendQuoteRequest should return the refusal")
+		assert.Equal(t, 1, sent(), "SendQuoteRequest should send it for Binance to refuse")
+	})
+
+	t.Run("negative to amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/getQuote?fromAsset=BTC&toAmount=-10&toAsset=USDT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.SendQuoteRequest(t.Context(), &ConvertQuoteRequest{FromAsset: currency.BTC, ToAsset: currency.USDT, ToAmount: -10})
+		assert.ErrorIs(t, err, errAPIResponse, "SendQuoteRequest should return the refusal")
+		assert.Equal(t, 1, sent(), "SendQuoteRequest should send it for Binance to refuse")
+	})
+
+	t.Run("a negative amount beside another", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t)
+		_, err := ex.SendQuoteRequest(t.Context(), &ConvertQuoteRequest{FromAsset: currency.BTC, ToAsset: currency.USDT, FromAmount: 10, ToAmount: -20})
+		assert.ErrorIs(t, err, errExactlyOneAmountRequired, "SendQuoteRequest should refuse two amounts")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.ToAmount = 0

@@ -252,7 +252,7 @@ func BenchmarkWebsocketHandleData(b *testing.B) {
 			handle := ex.wsHandleData
 			if tc.userData {
 				// The fixture's events are the spot account's subscription 0
-				ex.userData.expect("spot", asset.Spot)
+				ex.userData.expect("spot", configuredAccount(ex, asset.Spot))
 				ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
 				handle = ex.wsHandleSpotAPIData
 			}

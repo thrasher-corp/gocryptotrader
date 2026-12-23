@@ -1738,6 +1738,14 @@ func TestNewPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginCoinMarginedOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errPriceMatchWithPrice, "NewPortfolioMarginCoinMarginedOrder must reject a price with priceMatch")
 
+	t.Run("negative quantity", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/cm/order?quantity=-2&side=SELL&symbol=BTCUSD_PERP&type=MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.NewPortfolioMarginCoinMarginedOrder(t.Context(), &PortfolioMarginCoinMarginedOrderRequest{Symbol: testCoinMarginedFuturesPair, Side: order.Sell, OrderType: "MARKET", Quantity: -2})
+		assert.ErrorIs(t, err, errAPIResponse, "NewPortfolioMarginCoinMarginedOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "NewPortfolioMarginCoinMarginedOrder should send it for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
@@ -1844,9 +1852,10 @@ func TestPortfolioMarginNewFuturesOrderParams(t *testing.T) {
 			name: "USDⓈ-M price below a cent", symbol: currency.NewPair(currency.VTHO, currency.USDT), a: asset.USDTMarginedFutures, side: order.Buy, orderType: "LIMIT", price: 0.0007297,
 			exp: url.Values{"symbol": {"VTHOUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"0.0007297"}},
 		},
+		{name: "USDⓈ-M price match with a negative price", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", price: -1, priceMatch: "QUEUE", err: errPriceMatchWithPrice},
 		{
-			name: "USDⓈ-M price match leaving out a negative price", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, side: order.Sell, orderType: "LIMIT", price: -1, priceMatch: "QUEUE",
-			exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "priceMatch": {"QUEUE"}},
+			name: "COIN-M negative price", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Buy, orderType: "LIMIT", price: -75000.5,
+			exp: url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"BUY"}, "type": {"LIMIT"}, "price": {"-75000.5"}},
 		},
 		{
 			name: "COIN-M limit order matching the opponent", symbol: cmPair, a: asset.CoinMarginedFutures, side: order.Sell, orderType: "LIMIT", priceMatch: "OPPONENT",
@@ -2152,6 +2161,14 @@ func TestNewPortfolioMarginMarginOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginMarginOrder(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewPortfolioMarginMarginOrder must reject an empty order type")
 
+	t.Run("negative values", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/margin/order?icebergQty=-0.0005&price=-60000&quantity=-0.001&quoteOrderQty=-100&side=SELL&stopPrice=-60100&symbol=BTCUSDT&type=STOP_LOSS_LIMIT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.NewPortfolioMarginMarginOrder(t.Context(), &PortfolioMarginMarginOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "STOP_LOSS_LIMIT", Quantity: -0.001, QuoteOrderQuantity: -100, Price: -60000, StopPrice: -60100, IcebergQuantity: -0.0005})
+		assert.ErrorIs(t, err, errAPIResponse, "NewPortfolioMarginMarginOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "NewPortfolioMarginMarginOrder should send the values for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	autoRepayAtCancel := false
@@ -2314,6 +2331,14 @@ func TestNewPortfolioMarginUSDTMarginedOrder(t *testing.T) {
 	arg.TimeInForce = "GTD"
 	_, err = e.NewPortfolioMarginUSDTMarginedOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errGoodTillDateRequired, "NewPortfolioMarginUSDTMarginedOrder must reject a GTD order without a good till date")
+
+	t.Run("negative quantity", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/um/order?quantity=-0.02&side=SELL&symbol=BTCUSDT&type=MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.NewPortfolioMarginUSDTMarginedOrder(t.Context(), &PortfolioMarginUSDTMarginedOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "MARKET", Quantity: -0.02})
+		assert.ErrorIs(t, err, errAPIResponse, "NewPortfolioMarginUSDTMarginedOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "NewPortfolioMarginUSDTMarginedOrder should send it for Binance to refuse")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
@@ -2590,6 +2615,30 @@ func TestPortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t *testing.T) {
 	arg.StopLimitPrice = 59900
 	_, err = e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errStopLimitTimeInForceRequired, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must reject a stop limit price without a time in force")
+
+	t.Run("negative values", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/margin/order/oco?limitIcebergQty=-0.01&price=70000&quantity=0.1&side=SELL&stopIcebergQty=-0.02&stopLimitPrice=-59900&stopLimitTimeInForce=GTC&stopPrice=60000&symbol=BTCUSDT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), &PortfolioMarginMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, Quantity: 0.1, Price: 70000, StopPrice: 60000, LimitIcebergQuantity: -0.01, StopLimitPrice: -59900, StopIcebergQuantity: -0.02, StopLimitTimeInForce: "GTC"})
+		assert.ErrorIs(t, err, errAPIResponse, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder should send the values for Binance to refuse")
+	})
+
+	t.Run("without a stop limit price", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/margin/order/oco?price=70000&quantity=0.1&side=SELL&stopPrice=60000&symbol=BTCUSDT", `{"orderListId":1}`})
+		result, err := ex.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), &PortfolioMarginMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, Quantity: 0.1, Price: 70000, StopPrice: 60000})
+		require.NoError(t, err, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must not require a time in force")
+		assert.Equal(t, uint64(1), result.OrderListID, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder should return the order list")
+		assert.Equal(t, 1, sent(), "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder should place the order list")
+	})
+
+	t.Run("negative stop limit price without a time in force", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t)
+		_, err := ex.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), &PortfolioMarginMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, Quantity: 0.1, Price: 70000, StopPrice: 60000, StopLimitPrice: -59900})
+		assert.ErrorIs(t, err, errStopLimitTimeInForceRequired, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder should require its time in force as for any other")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
@@ -3539,6 +3588,21 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginUSDTMarginedAlgoOrder must reject closePosition with reduceOnly")
 
+	t.Run("negative values", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/um/algo/order?activatePrice=-76000&algoType=CONDITIONAL&callbackRate=-1&quantity=-0.01&side=SELL&symbol=BTCUSDT&triggerPrice=-74000&type=TRAILING_STOP_MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "TRAILING_STOP_MARKET", Quantity: -0.01, TriggerPrice: -74000, ActivatePrice: -76000, CallbackRate: -1})
+		assert.ErrorIs(t, err, errAPIResponse, "NewPortfolioMarginUSDTMarginedAlgoOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "NewPortfolioMarginUSDTMarginedAlgoOrder should send the values for Binance to refuse")
+	})
+
+	t.Run("closePosition with a negative quantity", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t)
+		_, err := ex.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "TAKE_PROFIT_MARKET", TriggerPrice: 75000, ClosePosition: true, Quantity: -0.01})
+		assert.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginUSDTMarginedAlgoOrder should refuse them together")
+	})
+
 	t.Run("timed-out order is sent once", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := newStalledRequestExchange(t, http.MethodPost, "/papi/v1/um/algo/order")
@@ -3979,6 +4043,21 @@ func TestNewPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 	arg.ReduceOnly = true
 	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginCoinMarginedAlgoOrder must reject closePosition with reduceOnly")
+
+	t.Run("negative values", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/cm/algo/order?activatePrice=-76000&algoType=CONDITIONAL&callbackRate=-1&quantity=-2&side=SELL&symbol=BTCUSD_PERP&triggerPrice=-74000&type=TRAILING_STOP_MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: testCoinMarginedFuturesPair, Side: order.Sell, OrderType: "TRAILING_STOP_MARKET", Quantity: -2, TriggerPrice: -74000, ActivatePrice: -76000, CallbackRate: -1})
+		assert.ErrorIs(t, err, errAPIResponse, "NewPortfolioMarginCoinMarginedAlgoOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "NewPortfolioMarginCoinMarginedAlgoOrder should send the values for Binance to refuse")
+	})
+
+	t.Run("closePosition with a negative quantity", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newExactRequestsExchange(t)
+		_, err := ex.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: testCoinMarginedFuturesPair, Side: order.Sell, OrderType: "TAKE_PROFIT_MARKET", TriggerPrice: 75000, ClosePosition: true, Quantity: -2})
+		assert.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginCoinMarginedAlgoOrder should refuse them together")
+	})
 
 	t.Run("timed-out order is sent once", func(t *testing.T) {
 		t.Parallel()

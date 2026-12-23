@@ -880,6 +880,14 @@ func TestGetDepositAddressForCurrency(t *testing.T) {
 	_, err := e.GetDepositAddressForCurrency(t.Context(), currency.EMPTYCODE, "", 0)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddressForCurrency must reject an empty coin")
 
+	t.Run("negative amount", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed GET sapi.test/sapi/v1/capital/deposit/address?amount=-0.001&coin=BTC&network=LIGHTNING", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.GetDepositAddressForCurrency(t.Context(), currency.BTC, "LIGHTNING", -0.001)
+		assert.ErrorIs(t, err, errAPIResponse, "GetDepositAddressForCurrency should return the refusal")
+		assert.Equal(t, 1, sent(), "GetDepositAddressForCurrency should send it for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name    string

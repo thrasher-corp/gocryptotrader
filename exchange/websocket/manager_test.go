@@ -7966,7 +7966,7 @@ func TestManagerObserveConnection(t *testing.T) {
 				require.Equal(t, int32(1), attempts.Load(), "a check must try the optional connection")
 
 				require.NoError(t, required.Connection.NetConn().Close(), "closing the required connection's socket must not error")
-				assert.False(t, <-returnAtOnce(t, observe), "a fault should keep monitoring")
+				assert.True(t, <-returnAtOnce(t, func() bool { return !observe() && m.IsConnected() }), "a fault should keep monitoring, with the websocket connected again")
 				replacement := requireManagedConnection(t, m, "required")
 				assert.NotSame(t, required, replacement, "the lost connection should be replaced")
 				assert.True(t, replacement.IsConnected(), "the replacement should be up")

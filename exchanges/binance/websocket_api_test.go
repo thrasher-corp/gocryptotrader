@@ -201,7 +201,16 @@ func newExactWebsocketAPIExchange(t *testing.T, want, reply string) (ex *Exchang
 func userDataAssets(ex *Exchange) map[uint64]asset.Item {
 	ex.userData.mu.Lock()
 	defer ex.userData.mu.Unlock()
-	return maps.Clone(ex.userData.subscriptions)
+	assets := make(map[uint64]asset.Item, len(ex.userData.subscriptions))
+	for id, account := range ex.userData.subscriptions {
+		assets[id] = account.asset
+	}
+	return assets
+}
+
+// configuredAccount returns the account the exchange's configured credentials sign for on an asset
+func configuredAccount(ex *Exchange, a asset.Item) *assetAccount {
+	return &assetAccount{creds: *ex.GetDefaultCredentials(), asset: a}
 }
 
 func TestSignWebsocketAPIParams(t *testing.T) {
@@ -443,8 +452,7 @@ func TestUserDataStreamSubscriptionLateResponse(t *testing.T) {
 	// Binance made the subscription, so its events must still find their account
 	releaseResponse()
 	assert.Eventually(t, func() bool {
-		a, ok := ex.userData.asset(7)
-		return ok && a == asset.Spot
+		return maps.Equal(userDataAssets(ex), map[uint64]asset.Item{7: asset.Spot})
 	}, 30*time.Second, 10*time.Millisecond, "a subscription answered after its request was cancelled should be recorded")
 }
 
@@ -465,14 +473,14 @@ func TestUserDataStreamsEndWithConnection(t *testing.T) {
 	require.NoError(t, err, "GetConnection must not error")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err = ex.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
+	err = ex.sendUserDataStreamSubscription(ctx, conn, configuredAccount(ex, asset.Spot), wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
 	require.ErrorIs(t, err, context.Canceled, "sendUserDataStreamSubscription must return the cancellation")
 	assert.Zero(t, pending(), "a subscription request cancelled before it was sent should not be pending")
 
 	// The connection reconnects without authenticating, so only the new connection can end the last one's state
-	ex.userData.expect("answered", asset.Spot)
+	ex.userData.expect("answered", configuredAccount(ex, asset.Spot))
 	ex.userData.recordResponse("answered", []byte(`{"id":"answered","status":200,"result":{"subscriptionId":3}}`))
-	ex.userData.expect("unanswered", asset.Spot)
+	ex.userData.expect("unanswered", configuredAccount(ex, asset.Spot))
 	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	assert.Zero(t, pending(), "a new connection should end the last one's subscription requests")
@@ -615,29 +623,35 @@ func assertWaitsFor(t *testing.T, release, call func()) {
 	}
 }
 
+// spotAccount and marginAccount are the accounts whose subscriptions the user data stream record tests register
+var (
+	spotAccount   = assetAccount{accounts.Credentials{Key: "spot-key", Secret: "spot-secret"}, asset.Spot}
+	marginAccount = assetAccount{accounts.Credentials{Key: "margin-key", Secret: "margin-secret", SubAccount: "margin-sub-account"}, asset.Margin}
+)
+
 func TestUserDataStreamsExpect(t *testing.T) {
 	t.Parallel()
-	u := userDataStreams{subscriptions: map[uint64]asset.Item{3: asset.Margin}}
-	u.expect("spot", asset.Spot)
-	u.expect("margin", asset.Margin)
+	u := userDataStreams{subscriptions: map[uint64]assetAccount{3: marginAccount}}
+	u.expect("spot", &spotAccount)
+	u.expect("margin", &marginAccount)
 	u.returned("spot")
-	u.expect("Spot", asset.Spot)
+	u.expect("Spot", &spotAccount)
 	exp := &userDataStreams{
-		pending:       map[string]asset.Item{"spot": asset.Spot, "margin": asset.Margin, "Spot": asset.Spot},
-		awaiting:      map[string]asset.Item{"margin": asset.Margin, "Spot": asset.Spot},
-		subscriptions: map[uint64]asset.Item{3: asset.Margin},
+		pending:       map[string]assetAccount{"spot": spotAccount, "margin": marginAccount, "Spot": spotAccount},
+		awaiting:      map[string]assetAccount{"margin": marginAccount, "Spot": spotAccount},
+		subscriptions: map[uint64]assetAccount{3: marginAccount},
 	}
 	assert.Equal(t, exp, &u, "expect should add each request to those pending and those awaited, and change nothing else")
-	u.expect("Spot", asset.Margin)
-	exp.pending["Spot"], exp.awaiting["Spot"] = asset.Margin, asset.Margin
+	u.expect("Spot", &marginAccount)
+	exp.pending["Spot"], exp.awaiting["Spot"] = marginAccount, marginAccount
 	assert.Equal(t, exp, &u, "expect should take the account a request ID was last registered for")
 
 	u.reset()
-	u.expect("spot", asset.Spot)
-	exp = &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{"spot": asset.Spot}, subscriptions: u.subscriptions}
+	u.expect("spot", &spotAccount)
+	exp = &userDataStreams{pending: map[string]assetAccount{"spot": spotAccount}, awaiting: map[string]assetAccount{"spot": spotAccount}, subscriptions: u.subscriptions}
 	assert.Equal(t, exp, &u, "expect should register requests after a reset")
 	u.mu.Lock()
-	assertWaitsFor(t, u.mu.Unlock, func() { u.expect("waiting", asset.Spot) })
+	assertWaitsFor(t, u.mu.Unlock, func() { u.expect("waiting", &spotAccount) })
 }
 
 func TestUserDataStreamsReturned(t *testing.T) {
@@ -645,29 +659,29 @@ func TestUserDataStreamsReturned(t *testing.T) {
 	var u userDataStreams
 	u.returned("unknown")
 	assert.Equal(t, new(userDataStreams), &u, "returned should change nothing before a request is made")
-	u.expect("First", asset.Spot)
-	u.expect("second", asset.Spot)
-	u.expect("third", asset.Margin)
+	u.expect("First", &spotAccount)
+	u.expect("second", &spotAccount)
+	u.expect("third", &marginAccount)
 	// Each call after the first finds no request awaited under its ID
 	for _, requestID := range []string{"First", "First", "unknown"} {
 		u.returned(requestID)
 	}
 	exp := &userDataStreams{
-		pending:  map[string]asset.Item{"First": asset.Spot, "second": asset.Spot, "third": asset.Margin},
-		awaiting: map[string]asset.Item{"second": asset.Spot, "third": asset.Margin},
+		pending:  map[string]assetAccount{"First": spotAccount, "second": spotAccount, "third": marginAccount},
+		awaiting: map[string]assetAccount{"second": spotAccount, "third": marginAccount},
 	}
 	assert.Equal(t, exp, &u, "returned should end the wait for its request alone, and leave it pending for a late response")
 
 	u.recordResponse("second", []byte(`{"id":"second","status":200,"result":{"subscriptionId":4}}`))
 	u.returned("second")
 	exp = &userDataStreams{
-		pending:       map[string]asset.Item{"First": asset.Spot, "third": asset.Margin},
-		awaiting:      map[string]asset.Item{"third": asset.Margin},
-		subscriptions: map[uint64]asset.Item{4: asset.Spot},
+		pending:       map[string]assetAccount{"First": spotAccount, "third": marginAccount},
+		awaiting:      map[string]assetAccount{"third": marginAccount},
+		subscriptions: map[uint64]assetAccount{4: spotAccount},
 	}
 	assert.Equal(t, exp, &u, "returned should leave the subscription a request's response recorded")
 	u.returned("third")
-	exp.awaiting = map[string]asset.Item{}
+	exp.awaiting = map[string]assetAccount{}
 	assert.Equal(t, exp, &u, "returned should leave the requests pending and the subscriptions recorded when no request is awaited any more")
 	u.mu.Lock()
 	assertWaitsFor(t, u.mu.Unlock, func() { u.returned("unknown") })
@@ -678,29 +692,29 @@ func TestUserDataStreamsRecordResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, requestID, response string
 		// exp holds every subscription after the response, of which 0 and 5 were recorded before it
-		exp map[uint64]asset.Item
+		exp map[uint64]assetAccount
 	}{
-		{"spot subscription", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":1}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, 1: asset.Spot}},
-		{"margin subscription", "margin", `{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, 1: asset.Margin}},
-		{"largest subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":18446744073709551615}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin, math.MaxUint64: asset.Spot}},
-		{"subscription ID in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":5}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Spot}},
-		{"subscription ID zero in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":0}}`, map[uint64]asset.Item{0: asset.Spot, 5: asset.Margin}},
-		{"rejection", "Spot", `{"id":"Spot","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
-		{"null result", "Spot", `{"id":"Spot","status":200,"result":null}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
-		{"null subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":null}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
-		{"subscription ID outside the result", "Spot", `{"id":"Spot","status":200,"subscriptionId":7,"result":{}}`, map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin}},
+		{"spot subscription", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":1}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount, 1: spotAccount}},
+		{"margin subscription", "margin", `{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount, 1: marginAccount}},
+		{"largest subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":18446744073709551615}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount, math.MaxUint64: spotAccount}},
+		{"subscription ID in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":5}}`, map[uint64]assetAccount{0: marginAccount, 5: spotAccount}},
+		{"subscription ID zero in use", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":0}}`, map[uint64]assetAccount{0: spotAccount, 5: marginAccount}},
+		{"rejection", "Spot", `{"id":"Spot","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount}},
+		{"null result", "Spot", `{"id":"Spot","status":200,"result":null}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount}},
+		{"null subscription ID", "Spot", `{"id":"Spot","status":200,"result":{"subscriptionId":null}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount}},
+		{"subscription ID outside the result", "Spot", `{"id":"Spot","status":200,"subscriptionId":7,"result":{}}`, map[uint64]assetAccount{0: marginAccount, 5: marginAccount}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			u := userDataStreams{
-				pending:       map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin, "given up": asset.Spot},
-				awaiting:      map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin},
-				subscriptions: map[uint64]asset.Item{0: asset.Margin, 5: asset.Margin},
+				pending:       map[string]assetAccount{"Spot": spotAccount, "margin": marginAccount, "given up": spotAccount},
+				awaiting:      map[string]assetAccount{"Spot": spotAccount, "margin": marginAccount},
+				subscriptions: map[uint64]assetAccount{0: marginAccount, 5: marginAccount},
 			}
 			u.recordResponse(tc.requestID, []byte(tc.response))
 			exp := &userDataStreams{
-				pending:       map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin, "given up": asset.Spot},
-				awaiting:      map[string]asset.Item{"Spot": asset.Spot, "margin": asset.Margin},
+				pending:       map[string]assetAccount{"Spot": spotAccount, "margin": marginAccount, "given up": spotAccount},
+				awaiting:      map[string]assetAccount{"Spot": spotAccount, "margin": marginAccount},
 				subscriptions: tc.exp,
 			}
 			delete(exp.pending, tc.requestID)
@@ -712,13 +726,13 @@ func TestUserDataStreamsRecordResponse(t *testing.T) {
 	t.Run("rejection of an account already subscribed", func(t *testing.T) {
 		t.Parallel()
 		var u userDataStreams
-		u.expect("spot", asset.Spot)
-		u.expect("margin", asset.Margin)
-		u.expect("rejected", asset.Spot)
+		u.expect("spot", &spotAccount)
+		u.expect("margin", &marginAccount)
+		u.expect("rejected", &spotAccount)
 		u.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
 		u.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
 		u.recordResponse("rejected", []byte(`{"id":"rejected","status":400,"error":{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}}`))
-		assert.Equal(t, map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin}, u.subscriptions, "successful responses should record their subscriptions, and a rejection should leave them alone")
+		assert.Equal(t, map[uint64]assetAccount{0: spotAccount, 1: marginAccount}, u.subscriptions, "successful responses should record their subscriptions, and a rejection should leave them alone")
 		assert.Empty(t, u.pending, "responses should end their requests' pending state")
 	})
 
@@ -727,21 +741,21 @@ func TestUserDataStreamsRecordResponse(t *testing.T) {
 		var u userDataStreams
 		u.recordResponse("unknown", []byte(`{"id":"unknown","status":200,"result":{"subscriptionId":3}}`))
 		assert.Equal(t, new(userDataStreams), &u, "a response to a request that is not a subscription should not record one")
-		u.expect("spot", asset.Spot)
-		u.expect("margin", asset.Margin)
+		u.expect("spot", &spotAccount)
+		u.expect("margin", &marginAccount)
 		u.returned("spot")
 		u.recordResponse("unknown", []byte(`{"id":"unknown","status":200,"result":{"subscriptionId":3}}`))
 		response := []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`)
 		u.recordResponse("spot", response)
 		exp := &userDataStreams{
-			pending:       map[string]asset.Item{"margin": asset.Margin},
-			awaiting:      map[string]asset.Item{"margin": asset.Margin},
-			subscriptions: map[uint64]asset.Item{0: asset.Spot},
+			pending:       map[string]assetAccount{"margin": marginAccount},
+			awaiting:      map[string]assetAccount{"margin": marginAccount},
+			subscriptions: map[uint64]assetAccount{0: spotAccount},
 		}
 		assert.Equal(t, exp, &u, "a response should record its subscription though its sender gave up, and one to an unknown request nothing")
 		u.remove(0)
 		u.recordResponse("spot", response)
-		exp.subscriptions = map[uint64]asset.Item{}
+		exp.subscriptions = map[uint64]assetAccount{}
 		assert.Equal(t, exp, &u, "a response should record its subscription once")
 		u.mu.Lock()
 		assertWaitsFor(t, u.mu.Unlock, func() { u.recordResponse("unknown", nil) })
@@ -777,71 +791,76 @@ func TestParseSubscriptionID(t *testing.T) {
 	}
 }
 
-func TestUserDataStreamsAsset(t *testing.T) {
+func TestUserDataStreamsAccount(t *testing.T) {
 	t.Parallel()
 	u := userDataStreams{
-		pending:       map[string]asset.Item{"7": asset.Spot},
-		awaiting:      map[string]asset.Item{"7": asset.Spot},
-		subscriptions: map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, math.MaxUint64: asset.Spot},
+		pending:       map[string]assetAccount{"7": spotAccount},
+		awaiting:      map[string]assetAccount{"7": spotAccount},
+		subscriptions: map[uint64]assetAccount{0: spotAccount, 1: marginAccount, math.MaxUint64: spotAccount},
 	}
 	for _, tc := range []struct {
 		name    string
 		streams *userDataStreams
 		id      uint64
-		exp     asset.Item
+		exp     assetAccount
 		ok      bool
 	}{
-		{"spot subscription", &u, 0, asset.Spot, true},
-		{"margin subscription", &u, 1, asset.Margin, true},
-		{"largest subscription ID", &u, math.MaxUint64, asset.Spot, true},
-		{"unknown subscription", &u, 7, asset.Empty, false},
-		{"nothing subscribed yet", new(userDataStreams), 0, asset.Empty, false},
+		{"spot subscription", &u, 0, spotAccount, true},
+		{"margin subscription", &u, 1, marginAccount, true},
+		{"largest subscription ID", &u, math.MaxUint64, spotAccount, true},
+		{"unknown subscription", &u, 7, assetAccount{}, false},
+		{"nothing subscribed yet", new(userDataStreams), 0, assetAccount{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			a, ok := tc.streams.asset(tc.id)
-			assert.Equal(t, tc.ok, ok, "asset should report whether the subscription is known")
-			assert.Equal(t, tc.exp, a, "asset should return the asset of the subscription's account")
+			account, ok := tc.streams.account(tc.id)
+			assert.Equal(t, tc.ok, ok, "account should report whether the subscription is known")
+			assert.Equal(t, tc.exp, account, "account should return the subscription's account")
 		})
 	}
 	u.mu.Lock()
-	assertWaitsFor(t, u.mu.Unlock, func() { u.asset(0) })
+	assertWaitsFor(t, u.mu.Unlock, func() { u.account(0) })
 }
 
 func TestUserDataStreamsHas(t *testing.T) {
 	t.Parallel()
 	// So many other accounts' streams that a check of one of them alone would rarely pass
-	subscriptions, awaiting := make(map[uint64]asset.Item), make(map[string]asset.Item)
+	subscriptions, awaiting := make(map[uint64]assetAccount), make(map[string]assetAccount)
 	for i := range uint64(1000) {
-		subscriptions[i], awaiting[strconv.FormatUint(i, 10)] = asset.Margin, asset.Margin
+		subscriptions[i], awaiting[strconv.FormatUint(i, 10)] = marginAccount, marginAccount
 	}
 	subscribed, requested := maps.Clone(subscriptions), maps.Clone(awaiting)
-	subscribed[1000], requested["spot"] = asset.Spot, asset.Spot
+	subscribed[1000], requested["spot"] = spotAccount, spotAccount
+	anotherAccount, subAccount, anotherAsset := spotAccount, spotAccount, spotAccount
+	anotherAccount.creds.Key, subAccount.creds.SubAccount, anotherAsset.asset = "another-key", "sub-account", asset.Margin
 	for _, tc := range []struct {
 		name    string
 		streams *userDataStreams
-		a       asset.Item
+		account assetAccount
 		exp     bool
 	}{
-		{"nothing subscribed", new(userDataStreams), asset.Spot, false},
-		{"other accounts' subscriptions and requests", &userDataStreams{pending: awaiting, awaiting: awaiting, subscriptions: subscriptions}, asset.Spot, false},
-		{"spot subscribed", &userDataStreams{subscriptions: subscribed}, asset.Spot, true},
-		{"spot request awaited", &userDataStreams{pending: requested, awaiting: requested}, asset.Spot, true},
-		{"spot request given up", &userDataStreams{pending: requested, awaiting: awaiting, subscriptions: subscriptions}, asset.Spot, false},
-		{"margin subscribed", &userDataStreams{subscriptions: map[uint64]asset.Item{1: asset.Margin}}, asset.Margin, true},
-		{"margin request awaited", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}}, asset.Margin, true},
-		{"margin request awaited beside a spot subscription", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Margin, true},
-		{"spot subscribed beside a margin request awaited", &userDataStreams{awaiting: map[string]asset.Item{"margin": asset.Margin}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Spot, true},
-		{"spot subscribed and awaited, but not margin", &userDataStreams{awaiting: map[string]asset.Item{"spot": asset.Spot}, subscriptions: map[uint64]asset.Item{0: asset.Spot}}, asset.Margin, false},
+		{"nothing subscribed", new(userDataStreams), spotAccount, false},
+		{"other accounts' subscriptions and requests", &userDataStreams{pending: awaiting, awaiting: awaiting, subscriptions: subscriptions}, spotAccount, false},
+		{"spot subscribed", &userDataStreams{subscriptions: subscribed}, spotAccount, true},
+		{"spot request awaited", &userDataStreams{pending: requested, awaiting: requested}, spotAccount, true},
+		{"spot request given up", &userDataStreams{pending: requested, awaiting: awaiting, subscriptions: subscriptions}, spotAccount, false},
+		{"margin subscribed", &userDataStreams{subscriptions: map[uint64]assetAccount{1: marginAccount}}, marginAccount, true},
+		{"margin request awaited", &userDataStreams{awaiting: map[string]assetAccount{"margin": marginAccount}}, marginAccount, true},
+		{"margin request awaited beside a spot subscription", &userDataStreams{awaiting: map[string]assetAccount{"margin": marginAccount}, subscriptions: map[uint64]assetAccount{0: spotAccount}}, marginAccount, true},
+		{"spot subscribed beside a margin request awaited", &userDataStreams{awaiting: map[string]assetAccount{"margin": marginAccount}, subscriptions: map[uint64]assetAccount{0: spotAccount}}, spotAccount, true},
+		{"spot subscribed and awaited, but not margin", &userDataStreams{awaiting: map[string]assetAccount{"spot": spotAccount}, subscriptions: map[uint64]assetAccount{0: spotAccount}}, marginAccount, false},
+		{"spot subscribed and awaited with another API key", &userDataStreams{awaiting: map[string]assetAccount{"spot": anotherAccount}, subscriptions: map[uint64]assetAccount{0: anotherAccount}}, spotAccount, false},
+		{"margin subscribed and awaited with spot's credentials", &userDataStreams{awaiting: map[string]assetAccount{"margin": anotherAsset}, subscriptions: map[uint64]assetAccount{0: anotherAsset}}, spotAccount, false},
+		{"spot subscribed and awaited for a sub-account", &userDataStreams{awaiting: map[string]assetAccount{"spot": subAccount}, subscriptions: map[uint64]assetAccount{0: subAccount}}, spotAccount, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, tc.streams.has(tc.a), "has should report whether the account's stream is subscribed or its subscription awaited")
+			assert.Equal(t, tc.exp, tc.streams.has(&tc.account), "has should report whether the account's stream is subscribed or its subscription awaited")
 		})
 	}
 	var u userDataStreams
 	u.mu.Lock()
-	assertWaitsFor(t, u.mu.Unlock, func() { u.has(asset.Spot) })
+	assertWaitsFor(t, u.mu.Unlock, func() { u.has(&spotAccount) })
 	require.True(t, u.mu.TryLock(), "has must release the lock")
 	u.mu.Unlock()
 }
@@ -851,19 +870,19 @@ func TestUserDataStreamsRemove(t *testing.T) {
 	var unused userDataStreams
 	unused.remove(0)
 	assert.Equal(t, new(userDataStreams), &unused, "remove should change nothing before a subscription is recorded")
-	newStreams := func(subscriptions map[uint64]asset.Item) *userDataStreams {
-		return &userDataStreams{pending: map[string]asset.Item{"0": asset.Spot}, awaiting: map[string]asset.Item{"0": asset.Spot}, subscriptions: subscriptions}
+	newStreams := func(subscriptions map[uint64]assetAccount) *userDataStreams {
+		return &userDataStreams{pending: map[string]assetAccount{"0": spotAccount}, awaiting: map[string]assetAccount{"0": spotAccount}, subscriptions: subscriptions}
 	}
-	u := newStreams(map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, 2: asset.Spot, 1<<32 + 1: asset.Spot})
+	u := newStreams(map[uint64]assetAccount{0: spotAccount, 1: marginAccount, 2: spotAccount, 1<<32 + 1: spotAccount})
 	u.remove(9)
-	assert.Equal(t, newStreams(map[uint64]asset.Item{0: asset.Spot, 1: asset.Margin, 2: asset.Spot, 1<<32 + 1: asset.Spot}), u, "remove should change nothing for an ID without a subscription")
+	assert.Equal(t, newStreams(map[uint64]assetAccount{0: spotAccount, 1: marginAccount, 2: spotAccount, 1<<32 + 1: spotAccount}), u, "remove should change nothing for an ID without a subscription")
 	for _, id := range []uint64{0, 0, 1<<32 + 1} { // The second 0 finds no subscription either
 		u.remove(id)
 	}
-	assert.Equal(t, newStreams(map[uint64]asset.Item{1: asset.Margin, 2: asset.Spot}), u, "remove should forget its subscription alone")
+	assert.Equal(t, newStreams(map[uint64]assetAccount{1: marginAccount, 2: spotAccount}), u, "remove should forget its subscription alone")
 	u.remove(1)
 	u.remove(2)
-	assert.Equal(t, newStreams(map[uint64]asset.Item{}), u, "remove should leave the requests alone when it forgets the last subscription")
+	assert.Equal(t, newStreams(map[uint64]assetAccount{}), u, "remove should leave the requests alone when it forgets the last subscription")
 	u.mu.Lock()
 	assertWaitsFor(t, u.mu.Unlock, func() { u.remove(1) })
 }
@@ -873,10 +892,10 @@ func TestUserDataStreamsReset(t *testing.T) {
 	var u userDataStreams
 	u.reset()
 	assert.Equal(t, new(userDataStreams), &u, "reset should change nothing before a request is made")
-	u.expect("spot", asset.Spot)
-	u.expect("margin", asset.Margin)
+	u.expect("spot", &spotAccount)
+	u.expect("margin", &marginAccount)
 	u.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
-	u.expect("unanswered", asset.Spot)
+	u.expect("unanswered", &spotAccount)
 	u.returned("unanswered")
 	u.reset()
 	assert.Empty(t, u.pending, "reset should forget every request, awaited or not")
@@ -888,9 +907,9 @@ func TestUserDataStreamsReset(t *testing.T) {
 		name    string
 		streams *userDataStreams
 	}{
-		{"a request awaited alone", &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{"spot": asset.Spot}}},
-		{"a request given up alone", &userDataStreams{pending: map[string]asset.Item{"spot": asset.Spot}, awaiting: map[string]asset.Item{}}},
-		{"a subscription alone", &userDataStreams{subscriptions: map[uint64]asset.Item{0: asset.Spot}}},
+		{"a request awaited alone", &userDataStreams{pending: map[string]assetAccount{"spot": spotAccount}, awaiting: map[string]assetAccount{"spot": spotAccount}}},
+		{"a request given up alone", &userDataStreams{pending: map[string]assetAccount{"spot": spotAccount}, awaiting: map[string]assetAccount{}}},
+		{"a subscription alone", &userDataStreams{subscriptions: map[uint64]assetAccount{0: spotAccount}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -3487,6 +3506,24 @@ func TestWebsocketSubscribeUserDataStream(t *testing.T) {
 		assert.Equal(t, exp, got, "WebsocketSubscribeUserDataStream should return the subscription")
 	}
 	assert.Equal(t, map[uint64]asset.Item{got.SubscriptionID: asset.Spot}, userDataAssets(ex), "the subscription should deliver the spot account's events")
+
+	t.Run("caller with an account of its own", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		var signer any
+		ex.wsAPI.set(&answeredConnection{answer: func(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+			if req, ok := payload.(*WebsocketAPIRequest); ok {
+				signer = req.Params["apiKey"]
+			}
+			return []byte(`{"status":200,"result":{"subscriptionId":1}}`), nil
+		}}, time.Minute)
+		_, err := ex.WebsocketSubscribeUserDataStream(clientContexts["another account's credentials"](t.Context()))
+		require.NoError(t, err, "WebsocketSubscribeUserDataStream must not error")
+		assert.Equal(t, "other-key", signer, "the request should be signed for the caller's account")
+	})
 }
 
 func TestSubscribeUserDataStream(t *testing.T) {
@@ -3559,6 +3596,47 @@ func TestSubscribeUserDataStream(t *testing.T) {
 		timestamp, ok = requests[1].Params["timestamp"].(int64)
 		require.True(t, ok, "timestamp must be an integer")
 		assert.Greater(t, time.UnixMilli(timestamp).Sub(before), 50*time.Millisecond, "subscribeUserDataStream should sign a request after its wait")
+	})
+
+	t.Run("records the account that signs the request", func(t *testing.T) {
+		t.Parallel()
+		signer := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+		other := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+		for name, inContext := range map[string]bool{"the configured account": false, "the context's account": true} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				sharedtestvalues.SetTestCredentials(ex, signer)
+				callerCtx := t.Context()
+				if inContext {
+					ex.SetCredentials(other)
+					callerCtx = accounts.DeployCredentialsToContext(callerCtx, signer)
+				}
+				// The exchange's credentials change at the call's second look at them, or else while its request is answered
+				change := sync.OnceFunc(func() { ex.SetCredentials(other) })
+				conn := &answeredConnection{answer: func(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+					req, ok := payload.(*WebsocketAPIRequest)
+					if !assert.True(t, ok, "subscribeUserDataStream should send a WebSocket API request") {
+						return nil, websocket.ErrSignatureTimeout
+					}
+					assert.Equal(t, signer.Key, req.Params["apiKey"], "the request should be signed by the account the call started with")
+					change()
+					response := fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":7}}`, req.ID)
+					ex.userData.recordResponse(req.ID, response)
+					return response, nil
+				}}
+				var lookups int
+				ctx := credentialsWatchingContext{Context: callerCtx, onCredentials: func() {
+					lookups++
+					if lookups == 2 {
+						change()
+					}
+				}}
+				_, err := ex.subscribeUserDataStream(ctx, conn)
+				require.NoError(t, err, "subscribeUserDataStream must not error")
+				assert.Equal(t, map[uint64]assetAccount{7: {*signer, asset.Spot}}, ex.userData.subscriptions, "the subscription should be recorded for the account that signed its request")
+			})
+		}
 	})
 
 	for _, tc := range []struct {
@@ -4044,6 +4122,53 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 			assert.Empty(t, relayedPayloads(ex), "WebsocketAuthenticateAPI should send no subscription request with spot disabled")
 		})
 	}
+
+	for name, enabledWith := range clientContexts {
+		t.Run("enabled with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.SkipAuthCheck = false
+			configured := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+			sharedtestvalues.SetTestCredentials(ex, configured)
+			ex.userDataRetry.delay = time.Millisecond
+			// The first subscription is refused, so that the second is its retry's, and the third follows the stream's end
+			signers := make(chan string, 3)
+			useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+				tb.Helper()
+				var req struct {
+					ID     string `json:"id"`
+					Params struct {
+						APIKey string `json:"apiKey"`
+					} `json:"params"`
+				}
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return err
+				}
+				signers <- req.Params.APIKey
+				if len(signers) == 1 {
+					return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":{"code":-1001,"msg":"Internal error"}}`, req.ID))
+				}
+				return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":%d}}`, req.ID, len(signers)))
+			})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ctx := enabledWith(t.Context())
+			require.NoError(t, ex.Websocket.Connect(ctx), "Connect must not error")
+			subscribed := func(id uint64) func() bool {
+				return func() bool { return maps.Equal(userDataAssets(ex), map[uint64]asset.Item{id: asset.Spot}) }
+			}
+			require.Eventually(t, subscribed(2), 30*time.Second, time.Millisecond, "the refused subscription must be made again")
+			conn := ex.wsAPI.get()
+			require.NoError(t, ex.wsHandleSpotAPIData(ctx, conn, []byte(`{"subscriptionId":2,"event":{"e":"outboundAccountPosition","E":1791285058231,"u":1791285058230,"B":[{"a":"BTC","f":"1","l":"0"}]}}`)), "the balance event must be handled")
+			stored, err := ex.Accounts.GetBalance("", configured, asset.Spot, currency.BTC)
+			require.NoError(t, err, "the event must be stored for the configured account")
+			assert.Equal(t, 1.0, stored.Total, "the event's balance should be stored")
+			require.NoError(t, ex.wsHandleSpotAPIData(ctx, conn, []byte(`{"subscriptionId":2,"event":{"e":"eventStreamTerminated","E":1791285058232}}`)), "the stream's end must be handled")
+			require.Eventually(t, subscribed(3), 30*time.Second, time.Millisecond, "the stream must be subscribed again")
+			for range 3 {
+				assert.Equal(t, configured.Key, <-signers, "each subscription should be the configured account's")
+			}
+		})
+	}
 }
 
 func TestReportUserDataStreamError(t *testing.T) {
@@ -4146,8 +4271,8 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 	ex := newTestExchange(t)
 	ex.SkipAuthCheck = true
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-	ex.userData.expect("spot", asset.Spot)
-	ex.userData.expect("margin", asset.Margin)
+	ex.userData.expect("spot", configuredAccount(ex, asset.Spot))
+	ex.userData.expect("margin", configuredAccount(ex, asset.Margin))
 	ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
 	ex.userData.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
 	for _, line := range fixtureLines(t, "testdata/wsSpotUserData.jsonl") {
@@ -4357,7 +4482,7 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		ex := newTestExchange(t)
 		ex.SkipAuthCheck = true
 		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-		ex.userData.expect("spot", asset.Spot)
+		ex.userData.expect("spot", configuredAccount(ex, asset.Spot))
 		ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
 		// The cases share ex in order, so each also checks that a frame leaves nothing for the next
 		for _, tc := range []struct {
@@ -4429,6 +4554,24 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		assert.ErrorIs(t, got.Err, errUnknownOrderStatus, "the classification error should explain the list order status")
 	})
 
+	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+		t.Run("relays "+a.String()+" orders of a symbol listed since the pairs were stored", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			require.NoError(t, ex.processExecutionReport(t.Context(), a, []byte(`{"e":"executionReport","s":"NEWCOINUSDT","i":5,"X":"NEW","o":"LIMIT","S":"BUY","f":"GTC"}`)), "processExecutionReport must not error")
+			require.NoError(t, ex.processListStatus(t.Context(), a, []byte(`{"e":"listStatus","s":"NEWCOINUSDT","g":3,"c":"OCO","L":"EXECUTING"}`)), "processListStatus must not error")
+			payloads := relayedPayloads(ex)
+			require.Len(t, payloads, 3, "relay must hold the order, the list status and its order list")
+			assert.IsType(t, &WebsocketListStatus{}, payloads[1], "the list status should be relayed before its order list")
+			for i, id := range map[int]string{0: "5", 2: "list-3"} {
+				d, ok := payloads[i].(*order.Detail)
+				require.Truef(t, ok, "payload %d must be an order detail", i)
+				assert.Equal(t, id, d.OrderID, "the order should be relayed")
+				assert.Equal(t, currency.NewPairWithDelimiter("NEWCOIN", "USDT", currency.DashDelimiter), d.Pair, "the order should be relayed with its pair")
+			}
+		})
+	}
+
 	t.Run("closes the WebSocket API connection on server shutdown", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -4474,7 +4617,7 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 			t.Run(tc.delta+" "+tc.asset.String(), func(t *testing.T) {
 				t.Parallel()
 				ex := newTestExchange(t)
-				ex.userData.expect("spot", asset.Spot)
+				ex.userData.expect("spot", &assetAccount{asset: asset.Spot})
 				ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":7}}`))
 				frame := `{"subscriptionId":7,"event":{"e":"balanceUpdate","E":1791285058331,"a":"` + tc.asset.String() + `","d":"` + tc.delta + `","T":1791285058329}}`
 				require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), nil, []byte(frame)), "wsHandleSpotAPIData must not error")
@@ -4557,7 +4700,7 @@ func TestProcessAccountPosition(t *testing.T) {
 				if !assert.False(t, ex.balanceRefresh.storeMu.TryLock(), "each balance should be stored holding the balance store lock") {
 					ex.balanceRefresh.storeMu.Unlock()
 				}
-				assert.Equal(t, eventTimes, ex.balanceEventTimes(asset.Spot), "each currency's event should be recorded at the account update time before a balance is stored")
+				assert.Equal(t, eventTimes, ex.balanceEventTimes(creds, asset.Spot), "each currency's event should be recorded at the account update time before a balance is stored")
 			}}
 			ctx := &relayPauseContext{Context: t.Context(), pause: func() {
 				relays++
@@ -4570,10 +4713,10 @@ func TestProcessAccountPosition(t *testing.T) {
 			if !tc.accepted {
 				assert.Zero(t, stores, "an event predating the stored snapshot should store nothing")
 				assert.Empty(t, relayedPayloads(ex), "an event predating the stored snapshot should not be relayed")
-				assert.Empty(t, ex.balanceEventTimes(asset.Spot), "an event predating the stored snapshot should not be recorded")
+				assert.Empty(t, ex.balanceEventTimes(creds, asset.Spot), "an event predating the stored snapshot should not be recorded")
 				return
 			}
-			assert.Equal(t, 3, stores, "each balance should be stored once")
+			assert.Equal(t, 1, stores, "the event's balances should be stored together")
 			assert.Equal(t, 1, relays, "the balances should be relayed once, with the caller's context")
 			assert.Equal(t, spotAccount(btc, usdt, eth), relayedAccounts(t, ex), "processAccountPosition should relay the event's balances alone")
 		})
@@ -4637,7 +4780,7 @@ func TestProcessAccountPosition(t *testing.T) {
 		for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 			_, err := ex.Accounts.SubAccounts(creds, a)
 			assert.ErrorIsf(t, err, accounts.ErrNoSubAccounts, "a margin event should store no %s balance", a)
-			assert.Emptyf(t, ex.balanceEventTimes(a), "a margin event should be recorded for no %s balance", a)
+			assert.Emptyf(t, ex.balanceEventTimes(creds, a), "a margin event should be recorded for no %s balance", a)
 		}
 	})
 
@@ -5034,7 +5177,7 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 			eventsBefore := ex.balanceEventsRecorded()
 			var streamed accounts.Balance
 			if tc.unstored {
-				ex.recordBalanceEvent(asset.Spot, eventTime, currency.BTC)
+				ex.recordBalanceEvent(ex.GetDefaultCredentials(), asset.Spot, eventTime, currency.BTC)
 			} else {
 				require.NoError(t, ex.processAccountPosition(t.Context(), asset.Spot, event), "processAccountPosition must not error")
 				streamed = storedBalance(t, ex, asset.Spot, currency.BTC)
@@ -5087,11 +5230,13 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// asOf is the snapshot's account update time, and other polls with another account's credentials
-		asOf  time.Time
-		other bool
+		asOf    time.Time
+		other   bool
+		ordered bool
 	}{
 		{name: "snapshot without an account update time"},
-		{name: "another account's snapshot", asOf: eventTime, other: true},
+		{name: "another account's snapshot", asOf: eventTime, other: true, ordered: true},
+		{name: "another account's older snapshot", asOf: eventTime.Add(-time.Millisecond), other: true, ordered: true},
 	} {
 		t.Run("leaves "+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5111,7 +5256,7 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 				ordered = ex.keepStreamedSpotBalances(ctx, subAccount, tc.asOf, 0)
 				return nil
 			}), "withBalanceStore must not error")
-			assert.False(t, ordered, "the snapshot should not be ordered against the stream")
+			assert.Equal(t, tc.ordered, ordered, "only a snapshot with an account update time should be ordered")
 			assert.Equal(t, snapshotBTC, subAccount.Balances[currency.BTC], "the snapshot should keep its balance")
 		})
 	}
@@ -5121,34 +5266,44 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			asOf time.Time
-			// storedID is the sub-account the stored balances belong to, and earlierAccount records the stored snapshot's
-			// time for the account configured before the one whose balances are stored
+			// storedID is the sub-account the stored balances belong to, earlierAccount records the stored snapshot's time
+			// for the account configured before the one whose balances are stored, and secondAccount stores and polls the
+			// balances of an account other than the configured one, which has its own
 			storedID       string
 			earlierAccount bool
+			secondAccount  bool
 			kept           bool
 		}{
 			{name: "before the stored snapshot", asOf: eventTime.Add(-time.Millisecond), kept: true},
 			{name: "of the stored snapshot's time", asOf: eventTime},
 			{name: "before another sub-account's stored snapshot", asOf: eventTime.Add(-time.Millisecond), storedID: "other"},
 			{name: "before an earlier configured account's snapshot", asOf: eventTime.Add(-time.Millisecond), earlierAccount: true},
+			{name: "before a second account's stored snapshot", asOf: eventTime.Add(-time.Millisecond), secondAccount: true, kept: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
 					assert.Fail(t, "no REST request should be made")
 				})
+				ctx := t.Context()
 				if tc.earlierAccount {
-					ex.recordBalanceSnapshot(t.Context(), asset.Spot, eventTime, nil)
+					ex.recordBalanceSnapshot(ctx, asset.Spot, eventTime, nil)
 					ex.SetCredentials(&accounts.Credentials{Key: "new-key", Secret: "new-secret"})
+				}
+				if tc.secondAccount {
+					configured := accounts.NewSubAccount(asset.Spot, "")
+					configured.Balances.Set(currency.USDT, accounts.Balance{Total: 5, Free: 5})
+					require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{configured}, true), "Save must not error for the configured account")
+					ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
 				}
 				stored := accounts.NewSubAccount(asset.Spot, tc.storedID)
 				stored.Balances.Set(currency.USDT, accounts.Balance{Total: 3, Free: 3})
 				stored.Balances.Set(currency.ETH, accounts.Balance{Total: 1, Free: 1})
-				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{stored}, true), "Save must not error")
+				require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{stored}, true), "Save must not error")
 				if !tc.earlierAccount {
-					ex.recordBalanceSnapshot(t.Context(), asset.Spot, eventTime, nil)
+					ex.recordBalanceSnapshot(ctx, asset.Spot, eventTime, nil)
 				}
-				creds, err := ex.GetCredentials(t.Context())
+				creds, err := ex.GetCredentials(ctx)
 				require.NoError(t, err, "GetCredentials must not error")
 				storedBalances, err := ex.Accounts.CurrencyBalances(creds, asset.Spot)
 				require.NoError(t, err, "CurrencyBalances must not error")
@@ -5158,10 +5313,10 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 				snapshot := maps.Clone(subAccount.Balances)
 				var ordered bool
 				require.NoError(t, ex.withBalanceStore(func() error {
-					ordered = ex.keepStreamedSpotBalances(t.Context(), subAccount, tc.asOf, ex.balanceEventsRecorded())
+					ordered = ex.keepStreamedSpotBalances(ctx, subAccount, tc.asOf, ex.balanceEventsRecorded())
 					return nil
 				}), "withBalanceStore must not error")
-				assert.True(t, ordered, "a snapshot of the configured account with an update time should be ordered")
+				assert.True(t, ordered, "a snapshot with an update time should be ordered")
 				if tc.kept {
 					assert.Equal(t, storedBalances, subAccount.Balances, "a snapshot older than the one stored should keep every stored balance")
 				} else {
@@ -7077,7 +7232,7 @@ func TestProcessListStatus(t *testing.T) {
 				t.Run(a.String(), func(t *testing.T) {
 					t.Parallel()
 					ex := newTestExchange(t)
-					ex.userData.expect(a.String(), a)
+					ex.userData.expect(a.String(), &assetAccount{asset: a})
 					ex.userData.recordResponse(a.String(), []byte(`{"id":"`+a.String()+`","status":200,"result":{"subscriptionId":0}}`))
 					tracked := &order.Detail{Exchange: ex.Name, OrderID: "list-1930", ClientOrderID: "gct-oco", Type: order.OCO, Status: order.Active, AssetType: a, Pair: pair}
 					for _, frame := range tc.frames {
@@ -7597,18 +7752,20 @@ func TestUserDataStreamSubscriptionRetried(t *testing.T) {
 
 func TestRetrySpotUserDataStream(t *testing.T) {
 	t.Parallel()
-	// A retry sends no subscription request while the account is subscribed or a request for its subscription awaits
-	// its response, once the connection is retired or no longer kept for requests, or while spot is disabled or the
-	// credentials are unusable
+	// A retry ends without a subscription request while the account is subscribed or a request for its subscription
+	// awaits its response, once the connection is retired or no longer kept for requests, or while spot is disabled or
+	// the credentials are unusable
 	for _, tc := range []struct {
 		name string
 		seed func(*testing.T, *Exchange)
 	}{
 		{"subscribed", func(_ *testing.T, ex *Exchange) {
-			ex.userData.expect("seeded", asset.Spot)
+			ex.userData.expect("seeded", configuredAccount(ex, asset.Spot))
 			ex.userData.recordResponse("seeded", []byte(`{"id":"seeded","status":200,"result":{"subscriptionId":7}}`))
 		}},
-		{"subscription request awaiting its response", func(_ *testing.T, ex *Exchange) { ex.userData.expect("seeded", asset.Spot) }},
+		{"subscription request awaiting its response", func(_ *testing.T, ex *Exchange) {
+			ex.userData.expect("seeded", configuredAccount(ex, asset.Spot))
+		}},
 		{"connection no longer kept for requests", func(_ *testing.T, ex *Exchange) { ex.wsAPI.set(&keptConnection{}, time.Minute) }},
 		{"connection retired", func(_ *testing.T, ex *Exchange) { ex.wsAPI.retire(ex.wsAPI.get()) }},
 		{"spot disabled", func(t *testing.T, ex *Exchange) {
@@ -7633,7 +7790,8 @@ func TestRetrySpotUserDataStream(t *testing.T) {
 			require.NotNil(t, conn, "the WebSocket API connection must be kept")
 			tc.seed(t, ex)
 			ex.retrySpotUserDataStream(t.Context(), conn, true)
-			assert.Never(t, func() bool { return signatures.Load() > 0 }, 200*time.Millisecond, time.Millisecond, "the retry should send no subscription request")
+			require.Eventually(t, func() bool { return !userDataRetrying(ex, asset.Spot) }, 30*time.Second, time.Millisecond, "the retry must end")
+			assert.Zero(t, signatures.Load(), "the retry should send no subscription request")
 		})
 	}
 
@@ -7659,6 +7817,27 @@ func TestRetrySpotUserDataStream(t *testing.T) {
 			assert.Equal(t, int32(1), signatures.Load(), "the retry should send one subscription request")
 		})
 	}
+
+	t.Run("subscribes the account again beside another account's stream", func(t *testing.T) {
+		t.Parallel()
+		// Another account's subscription, and its request awaiting a response, bring none of this account's events
+		other := assetAccount{accounts.Credentials{Key: "other-key", Secret: "other-secret"}, asset.Spot}
+		var signatures atomic.Int32
+		ex := newRetriedUserDataTestExchange(t)
+		useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 0, nil))
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		for _, requestID := range []string{"subscribed", "awaited"} {
+			ex.userData.expect(requestID, &other)
+		}
+		ex.userData.recordResponse("subscribed", []byte(`{"id":"subscribed","status":200,"result":{"subscriptionId":7}}`))
+		conn := ex.wsAPI.get()
+		require.NotNil(t, conn, "the WebSocket API connection must be kept")
+		ex.retrySpotUserDataStream(t.Context(), conn, true)
+		require.Eventually(t, func() bool { return len(userDataAssets(ex)) > 1 }, 30*time.Second, time.Millisecond, "the retry must subscribe the account")
+		ex.userData.mu.Lock()
+		defer ex.userData.mu.Unlock()
+		assert.Equal(t, map[uint64]assetAccount{7: other, 1: *configuredAccount(ex, asset.Spot)}, ex.userData.subscriptions, "the retry should add the account's stream to the other account's")
+	})
 }
 
 // failingSendConnection is a connection whose requests fail without a response, as a request that times out does
@@ -7690,15 +7869,16 @@ func TestSendUserDataStreamSubscription(t *testing.T) {
 	// A subscription request whose sender gave up, as one that timed out does, no longer holds a retry back, while a
 	// late response to it is still recorded
 	ex := newTestExchange(t)
-	err := ex.sendUserDataStreamSubscription(t.Context(), failingSendConnection{}, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
+	account := marginAccount // Not the configured one
+	err := ex.sendUserDataStreamSubscription(t.Context(), failingSendConnection{}, &account, wsConnectionMessageRate, "userDataStream.subscribe.signature", websocketParams{}, nil)
 	require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "sendUserDataStreamSubscription must return the request's failure")
-	assert.False(t, ex.userData.has(asset.Spot), "a request given up should not hold a retry back")
+	assert.False(t, ex.userData.has(&account), "a request given up should not hold a retry back")
 	ex.userData.mu.Lock()
 	ids := slices.Collect(maps.Keys(ex.userData.pending))
 	ex.userData.mu.Unlock()
 	require.Len(t, ids, 1, "the request given up must stay pending for a late response")
 	ex.userData.recordResponse(ids[0], fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":9}}`, ids[0]))
-	assert.Equal(t, map[uint64]asset.Item{9: asset.Spot}, userDataAssets(ex), "a late response should still record its subscription")
+	assert.Equal(t, map[uint64]assetAccount{9: account}, ex.userData.subscriptions, "a late response should still record its subscription")
 }
 
 func TestUserDataStreamRetryStartsOnce(t *testing.T) {
@@ -7760,7 +7940,7 @@ func TestEventStreamTerminatedResubscribes(t *testing.T) {
 	ex.userDataRetry.delay = time.Hour
 	conn, err := ex.Websocket.GetConnection(spotWebsocketAPI)
 	require.NoError(t, err, "GetConnection must not error")
-	ex.userData.expect("spot", asset.Spot)
+	ex.userData.expect("spot", configuredAccount(ex, asset.Spot))
 	ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":5}}`))
 	frame := []byte(`{"subscriptionId":5,"event":{"e":"eventStreamTerminated","E":1728973001334}}`)
 	require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), conn, frame), "wsHandleSpotAPIData must not error ending the subscription")

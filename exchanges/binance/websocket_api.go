@@ -125,29 +125,36 @@ func (w *websocketAPIConnection) retire(conn websocket.Connection) (wait func())
 	}
 }
 
-// userDataStreams maps the WebSocket API connection's User Data Stream subscriptions to the asset of the account they
-// deliver events for, since events only carry their subscription's ID
+// assetAccount is the account that credentials sign for, on one of its assets
+type assetAccount struct {
+	creds accounts.Credentials
+	asset asset.Item
+}
+
+// userDataStreams maps the WebSocket API connection's User Data Stream subscriptions to the account they were signed
+// for, since events only carry their subscription's ID, and are that account's whichever one is configured when they
+// arrive
 type userDataStreams struct {
 	mu sync.Mutex
-	// pending maps the request IDs of subscription requests in flight to the asset of their account, so the response
-	// handler records each subscription before any of its events can be processed. A sent request stays pending until
-	// its response or the next connection, since Binance subscribes whatever became of the caller
-	pending map[string]asset.Item
+	// pending maps the request IDs of subscription requests in flight to their account, so the response handler records
+	// each subscription before any of its events can be processed. A sent request stays pending until its response or
+	// the next connection, since Binance subscribes whatever became of the caller
+	pending map[string]assetAccount
 	// awaiting holds the pending requests whose senders still wait for their responses. A request that timed out or was
 	// cancelled stays pending, for a late response to be recorded, but no longer holds back a retry
-	awaiting      map[string]asset.Item
-	subscriptions map[uint64]asset.Item
+	awaiting      map[string]assetAccount
+	subscriptions map[uint64]assetAccount
 }
 
 // expect registers a subscription request before it is sent
-func (u *userDataStreams) expect(requestID string, a asset.Item) {
+func (u *userDataStreams) expect(requestID string, account *assetAccount) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.pending == nil {
-		u.pending = make(map[string]asset.Item)
-		u.awaiting = make(map[string]asset.Item)
+		u.pending = make(map[string]assetAccount)
+		u.awaiting = make(map[string]assetAccount)
 	}
-	u.pending[requestID], u.awaiting[requestID] = a, a
+	u.pending[requestID], u.awaiting[requestID] = *account, *account
 }
 
 // returned records that a subscription request's sender stopped waiting for its response
@@ -161,7 +168,7 @@ func (u *userDataStreams) returned(requestID string) {
 func (u *userDataStreams) recordResponse(requestID string, respRaw []byte) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	a, ok := u.pending[requestID]
+	account, ok := u.pending[requestID]
 	if !ok {
 		return
 	}
@@ -172,9 +179,9 @@ func (u *userDataStreams) recordResponse(requestID string, respRaw []byte) {
 		return
 	}
 	if u.subscriptions == nil {
-		u.subscriptions = make(map[uint64]asset.Item)
+		u.subscriptions = make(map[uint64]assetAccount)
 	}
-	u.subscriptions[id] = a
+	u.subscriptions[id] = account
 }
 
 // parseSubscriptionID returns the subscription ID at path
@@ -186,28 +193,27 @@ func parseSubscriptionID(data []byte, path ...string) (uint64, error) {
 	return strconv.ParseUint(string(raw), 10, 64)
 }
 
-// asset returns the asset of a subscription's account
-func (u *userDataStreams) asset(subscriptionID uint64) (asset.Item, bool) {
+// account returns the account of a subscription
+func (u *userDataStreams) account(subscriptionID uint64) (assetAccount, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	a, ok := u.subscriptions[subscriptionID]
-	return a, ok
+	account, ok := u.subscriptions[subscriptionID]
+	return account, ok
 }
 
 // has reports whether an account's stream is subscribed, or has a subscription request whose sender awaits its
-// response. A request whose sender gave up is not counted, so that a retry subscribes the account instead: should the
-// given up request's response arrive after a retry found the account without a subscription, the account has two
-// subscriptions until the connection ends, and its events arrive twice
-func (u *userDataStreams) has(a asset.Item) bool {
+// response. A request whose sender gave up is not counted, so that a retry subscribes the account instead, for which
+// Binance allows one active subscription on a connection
+func (u *userDataStreams) has(account *assetAccount) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, subscribed := range u.subscriptions {
-		if subscribed == a {
+		if subscribed == *account {
 			return true
 		}
 	}
 	for _, requested := range u.awaiting {
-		if requested == a {
+		if requested == *account {
 			return true
 		}
 	}
@@ -380,8 +386,10 @@ func (e *Exchange) WebsocketConnectAPI(ctx context.Context, conn websocket.Conne
 
 // WebsocketAuthenticateAPI subscribes the WebSocket API connection to the spot account's User Data Stream when spot is
 // enabled. A failure is reported instead of returned, and tried again in the background: an authentication error would
-// close the connection, which still serves requests without user data
+// close the connection, which still serves requests without user data. The stream is that of configuredAccountContext's
+// account, while WebsocketSubscribeUserDataStream subscribes its caller's
 func (e *Exchange) WebsocketAuthenticateAPI(ctx context.Context, conn websocket.Connection) error {
+	ctx = e.configuredAccountContext(ctx)
 	if e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil {
 		if _, err := e.subscribeUserDataStream(ctx, conn); err != nil {
 			e.reportUserDataStreamError(ctx, asset.Spot, err)
@@ -393,14 +401,18 @@ func (e *Exchange) WebsocketAuthenticateAPI(ctx context.Context, conn websocket.
 
 // retrySpotUserDataStream subscribes the WebSocket API connection to the spot account's User Data Stream in the
 // background, and again after each failure, while the connection is kept for requests and spot is enabled with usable
-// credentials, and until a subscription, or a request for one awaiting its response, is recorded
+// credentials, and until a subscription, or a request for one awaiting its response, is recorded for that account
 func (e *Exchange) retrySpotUserDataStream(ctx context.Context, conn websocket.Connection, immediately bool) {
 	e.retryUserDataSubscription(ctx, conn, asset.Spot, asset.Spot, immediately, func(ctx context.Context) (bool, error) {
 		enabled := e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil
-		if e.wsAPI.get() != conn || !enabled || !e.AreCredentialsValid(ctx) || e.userData.has(asset.Spot) {
+		if e.wsAPI.get() != conn || !enabled || !e.AreCredentialsValid(ctx) {
 			return true, nil
 		}
-		_, err := e.subscribeUserDataStream(ctx, conn)
+		creds, err := e.GetCredentials(ctx)
+		if err != nil || e.userData.has(&assetAccount{creds: *creds, asset: asset.Spot}) {
+			return true, err
+		}
+		_, err = e.subscribeUserDataStream(ctx, conn)
 		return err == nil, err
 	})
 }
@@ -430,6 +442,7 @@ func (e *Exchange) IsAPIStreamConnected() bool {
 // wsHandleSpotAPIData routes WebSocket API responses to their requests, and User Data Stream and connection events to
 // their handlers
 func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	ctx = e.configuredAccountContext(ctx)
 	if id, err := jsonparser.GetString(respRaw, "id"); err == nil {
 		e.userData.recordResponse(id, respRaw)
 		return conn.RequireMatchWithData(id, respRaw)
@@ -455,13 +468,13 @@ func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Conne
 	if err != nil {
 		return fmt.Errorf("%w: %s", errUserDataEventWithoutSubscription, respRaw)
 	}
-	a, ok := e.userData.asset(subscriptionID)
+	account, ok := e.userData.account(subscriptionID)
 	if !ok {
 		return fmt.Errorf("%w %d: %s", errUnknownUserDataStreamSubscription, subscriptionID, respRaw)
 	}
 	switch eventType {
 	case "outboundAccountPosition":
-		return e.processAccountPosition(ctx, a, event)
+		return e.processAccountPosition(accounts.DeployCredentialsToContext(ctx, &account.creds), account.asset, event)
 	case "balanceUpdate":
 		var resp WebsocketBalanceUpdate
 		if err := json.Unmarshal(event, &resp); err != nil {
@@ -469,9 +482,9 @@ func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Conne
 		}
 		return e.Websocket.DataHandler.Send(ctx, &resp)
 	case "executionReport":
-		return e.processExecutionReport(ctx, a, event)
+		return e.processExecutionReport(ctx, account.asset, event)
 	case "listStatus":
-		return e.processListStatus(ctx, a, event)
+		return e.processListStatus(ctx, account.asset, event)
 	case "externalLockUpdate":
 		var resp WebsocketExternalLockUpdate
 		if err := json.Unmarshal(event, &resp); err != nil {
@@ -484,7 +497,7 @@ func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Conne
 			return err
 		}
 		e.userData.remove(subscriptionID)
-		log.Warnf(log.WebsocketMgr, "%s %s user data stream ended at %s, resubscribing", e.Name, a, resp.EventTime.Time())
+		log.Warnf(log.WebsocketMgr, "%s %s user data stream ended at %s, resubscribing", e.Name, account.asset, resp.EventTime.Time())
 		// A subscription request waits for its response, which this reader has to deliver, so it is made in the
 		// background, and made again should it fail
 		e.retrySpotUserDataStream(ctx, conn, true)
@@ -497,8 +510,8 @@ func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Conne
 // processAccountPosition stores the balances of a spot outboundAccountPosition event and relays them, and relays a
 // margin event as it is. A margin event carries no borrowing, so after a borrow its free balance would count the loan
 // as the account's own, and REST's margin snapshot gives no time to order the two by, so margin balances come from REST
-// alone. A spot event is ordered against REST snapshots by account update time: one predating the stored snapshot is
-// left out, as the snapshot holds its balances and maybe later ones
+// alone. A spot event is ordered against its account's REST snapshots by account update time: one predating the stored
+// snapshot is left out, as the snapshot holds its balances and maybe later ones
 func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, event []byte) error {
 	var resp WebsocketAccountPosition
 	if err := json.Unmarshal(event, &resp); err != nil {
@@ -507,31 +520,27 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 	if a != asset.Spot {
 		return e.Websocket.DataHandler.Send(ctx, &resp)
 	}
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return err
+	}
 	updated := resp.LastAccountUpdateTime.Time()
 	subAccount := accounts.NewSubAccount(a, "")
 	if err := e.withBalanceStore(func() error {
-		if updated.Before(e.balanceSnapshotTime(a)) {
+		if updated.Before(e.balanceSnapshotTime(creds, a)) {
 			return nil
 		}
 		codes := make([]currency.Code, len(resp.Balances))
 		for i := range resp.Balances {
 			codes[i] = resp.Balances[i].Asset
 		}
-		e.recordBalanceEvent(a, updated, codes...)
+		e.recordBalanceEvent(creds, a, updated, codes...)
 		for i := range resp.Balances {
 			free := resp.Balances[i].Free.Float64()
 			locked := resp.Balances[i].Locked.Float64()
-			balance, err := e.Accounts.UpdateBalance(ctx, "", a, resp.Balances[i].Asset, func(b *accounts.Balance) {
-				b.Total = free + locked
-				b.Free = free
-				b.Hold = locked
-			})
-			if err != nil {
-				return err
-			}
-			subAccount.Balances.Set(resp.Balances[i].Asset, balance)
+			subAccount.Balances.Set(resp.Balances[i].Asset, accounts.Balance{Total: free + locked, Free: free, Hold: locked})
 		}
-		return nil
+		return e.saveEventBalances(ctx, subAccount)
 	}); err != nil {
 		return err
 	}
@@ -548,9 +557,9 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 // is stored. Otherwise the snapshot, requested after the event, is taken to hold the event's balance or a later one of
 // its millisecond, as the stream misses the account's changes while it is down. A currency the snapshot leaves out
 // keeps its stored balance in the same cases rather than being removed. A snapshot older than the one stored keeps
-// every stored balance, as the stored snapshot holds its changes and maybe later ones. The user data stream is the
-// configured account's, so it reports whether the snapshot is that account's and carries a time to order it by,
-// leaving any other as it is. The caller holds the balance store lock until the snapshot is stored
+// every stored balance, as the stored snapshot holds its changes and maybe later ones. It reports whether the snapshot
+// carries a time to order it by, leaving any other as it is. The caller holds the balance store lock until the snapshot
+// is stored
 func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *accounts.SubAccount, asOf time.Time, eventsBefore uint64) bool {
 	if asOf.IsZero() {
 		return false
@@ -559,17 +568,14 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 	if err != nil {
 		return false
 	}
-	if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-		return false
-	}
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
 	for c := range subAccount.Balances {
 		reported[c.Item] = c
 	}
 	r := &e.balanceRefresh
 	r.mu.Lock()
-	eventNumbers := maps.Clone(r.eventNumbers[asset.Spot])
-	snapshotTime, _ := r.snapshotTimesOf(creds, asset.Spot)
+	state := r.stateOf(creds, asset.Spot)
+	eventTimes, eventNumbers, snapshotTime := maps.Clone(state.eventTimes), maps.Clone(state.eventNumbers), state.snapshotTime
 	r.mu.Unlock()
 	laterSnapshotStored := snapshotTime.After(asOf)
 	if laterSnapshotStored {
@@ -582,7 +588,7 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 			}
 		}
 	}
-	for item, eventTime := range e.balanceEventTimes(asset.Spot) {
+	for item, eventTime := range eventTimes {
 		if eventTime.Before(asOf) || eventTime.Equal(asOf) && eventNumbers[item] <= eventsBefore && !laterSnapshotStored {
 			continue
 		}
@@ -607,7 +613,7 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 	if err := json.Unmarshal(event, &resp); err != nil {
 		return err
 	}
-	pair, err := e.MatchSymbolWithAvailablePairs(resp.Symbol, a, false)
+	pair, err := e.userDataPair(resp.Symbol, a)
 	if err != nil {
 		return err
 	}
@@ -696,7 +702,7 @@ func (e *Exchange) processListStatus(ctx context.Context, a asset.Item, event []
 	if resp.ContingencyType != oneCancelsTheOtherContingencyType || resp.ListOrderStatus == "REJECT" {
 		return nil
 	}
-	pair, err := e.MatchSymbolWithAvailablePairs(resp.Symbol, a, false)
+	pair, err := e.userDataPair(resp.Symbol, a)
 	if err != nil {
 		return err
 	}
@@ -829,14 +835,14 @@ func (e *Exchange) sendWebsocketAPIRequestOn(ctx context.Context, conn websocket
 }
 
 // sendUserDataStreamSubscription sends a User Data Stream subscription request on the endpoint limit epl, recording the
-// subscription against the asset of its account
-func (e *Exchange) sendUserDataStreamSubscription(ctx context.Context, conn websocket.Connection, a asset.Item, epl request.EndpointLimit, method string, params websocketParams, result any) error {
+// subscription against the account params were signed for
+func (e *Exchange) sendUserDataStreamSubscription(ctx context.Context, conn websocket.Connection, account *assetAccount, epl request.EndpointLimit, method string, params websocketParams, result any) error {
 	// A request cancelled before it is sent creates no subscription to wait for
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	req := &WebsocketAPIRequest{ID: e.MessageID(), Method: method, Params: params}
-	e.userData.expect(req.ID, a)
+	e.userData.expect(req.ID, account)
 	defer e.userData.returned(req.ID)
 	return e.sendWebsocketAPIRequestOn(ctx, conn, epl, req, result)
 }
@@ -1585,10 +1591,14 @@ func (e *Exchange) WebsocketSubscribeUserDataStream(ctx context.Context) (*Webso
 }
 
 func (e *Exchange) subscribeUserDataStream(ctx context.Context, conn websocket.Connection) (*WebsocketUserDataStreamSubscriptionResponse, error) {
+	signingCtx, creds, err := e.pinCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	params := websocketParams{}
-	if err := e.rateLimitAndSignWebsocketAPIParams(ctx, userDataStreamSubscribeRate, params); err != nil {
+	if err := e.rateLimitAndSignWebsocketAPIParams(signingCtx, userDataStreamSubscribeRate, params); err != nil {
 		return nil, err
 	}
 	var resp *WebsocketUserDataStreamSubscriptionResponse
-	return resp, e.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", params, &resp)
+	return resp, e.sendUserDataStreamSubscription(ctx, conn, &assetAccount{creds: *creds, asset: asset.Spot}, wsConnectionMessageRate, "userDataStream.subscribe.signature", params, &resp)
 }

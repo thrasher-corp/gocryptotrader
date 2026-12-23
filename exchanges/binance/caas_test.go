@@ -672,6 +672,14 @@ func TestChangeSubAccountCommission(t *testing.T) {
 	_, err = e.ChangeSubAccountCommission(t.Context(), arg)
 	require.ErrorIs(t, err, errCommissionValueRequired, "ChangeSubAccountCommission must reject an empty taker commission")
 
+	t.Run("negative margin commissions", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/broker/subAccountApi/commission?makerCommission=0.001&marginMakerCommission=-0.0015&marginTakerCommission=-0.0018&subAccountId=1&takerCommission=0.002", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.ChangeSubAccountCommission(t.Context(), &BrokerCommissionRequest{SubAccountID: "1", MakerCommission: 0.001, TakerCommission: 0.002, MarginMakerCommission: -0.0015, MarginTakerCommission: -0.0018})
+		assert.ErrorIs(t, err, errAPIResponse, "ChangeSubAccountCommission should return the refusal")
+		assert.Equal(t, 1, sent(), "ChangeSubAccountCommission should send them for Binance to refuse")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.TakerCommission = 0.002
 	result, err := e.ChangeSubAccountCommission(t.Context(), arg)

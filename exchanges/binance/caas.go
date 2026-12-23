@@ -384,10 +384,10 @@ func (e *Exchange) ChangeSubAccountCommission(ctx context.Context, arg *BrokerCo
 	params.Set("subAccountId", arg.SubAccountID)
 	params.Set("makerCommission", strconv.FormatFloat(arg.MakerCommission, 'f', -1, 64))
 	params.Set("takerCommission", strconv.FormatFloat(arg.TakerCommission, 'f', -1, 64))
-	if arg.MarginMakerCommission > 0 {
+	if arg.MarginMakerCommission != 0 {
 		params.Set("marginMakerCommission", strconv.FormatFloat(arg.MarginMakerCommission, 'f', -1, 64))
 	}
-	if arg.MarginTakerCommission > 0 {
+	if arg.MarginTakerCommission != 0 {
 		params.Set("marginTakerCommission", strconv.FormatFloat(arg.MarginTakerCommission, 'f', -1, 64))
 	}
 	var resp *BrokerCommissionResponse

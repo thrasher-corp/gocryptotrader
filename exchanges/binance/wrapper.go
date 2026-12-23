@@ -744,8 +744,8 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	return orderbook.Get(e.Name, p, a)
 }
 
-// UpdateAccountBalances retrieves currency balances. For the configured account, a currency the snapshot reports as last
-// updated before the latest user data stream event to report it keeps its stored balance, as does one the snapshot
+// UpdateAccountBalances retrieves an account's currency balances. A currency the snapshot reports as last updated
+// before the account's latest user data stream event to report it keeps its stored balance, as does one the snapshot
 // leaves out while its latest event is newer than every update the snapshot shows and than the snapshot's own time,
 // where Binance gives one, or one whose latest event, at the time the snapshot shows, was stored since the request or
 // precedes a later snapshot already stored. While a USDⓈ-M, COIN-M or options snapshot is behind the stream, it asks
@@ -763,8 +763,7 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 			case <-time.After(interval):
 			}
 		}
-		// Without usable credentials attemptCtx is ctx, for accountBalances to refuse the asset or report the credentials
-		attemptCtx, _, _ := e.pinCredentials(ctx)
+		attemptCtx := e.signingContext(ctx)
 		// Each attempt counts the events recorded before its request, so an event recorded during an earlier attempt is not
 		// taken as recorded during this one
 		eventsBefore := e.balanceEventsRecorded()
@@ -901,6 +900,7 @@ func futuresBalance(walletBalance, availableBalance types.Number) accounts.Balan
 // GetAccountFundingHistory returns the deposits and withdrawals of the last 90 days, the window Binance returns by
 // default
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
+	ctx = e.signingContext(ctx)
 	deposits, err := e.allDeposits(ctx)
 	if err != nil {
 		return nil, err
@@ -947,6 +947,7 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 // GetWithdrawalsHistory returns the withdrawals of a currency, or of every currency when it is empty, from the last 90
 // days, the window Binance returns by default
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _ asset.Item) ([]exchange.WithdrawalHistory, error) {
+	ctx = e.signingContext(ctx)
 	withdrawals, err := e.allWithdrawals(ctx, c)
 	if err != nil {
 		return nil, err
@@ -1404,16 +1405,17 @@ func futuresOrderTypeString(t order.Type) (OrderType, error) {
 }
 
 // resolveTriggerOrderType returns the limit form of a bare stop or take profit order when it has a price and the market
-// form otherwise, since Stop and TakeProfit leave open which of Binance's two order types is meant
+// form otherwise, since Stop and TakeProfit leave open which of Binance's two order types is meant. A negative price
+// counts as one, so that a limit order's price check refuses the order rather than it being placed as a market order
 func resolveTriggerOrderType(t order.Type, price float64) order.Type {
 	switch t {
 	case order.Stop:
-		if price > 0 {
+		if price != 0 {
 			return order.StopLimit
 		}
 		return order.StopMarket
 	case order.TakeProfit:
-		if price > 0 {
+		if price != 0 {
 			return order.TakeProfitLimit
 		}
 		return order.TakeProfitMarket
@@ -1633,7 +1635,7 @@ func newSpotOneCancelsTheOtherLegs(s *order.Submit) (*spotOneCancelsTheOtherLegs
 		limitMaker: OneCancelsTheOtherOrderListLeg{Type: limitMakerOrderType, Price: s.Price},
 		stopLoss:   OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS", StopPrice: s.TriggerPrice},
 	}
-	if limitPrice := s.RiskManagementModes.StopLoss.LimitPrice; limitPrice > 0 {
+	if limitPrice := s.RiskManagementModes.StopLoss.LimitPrice; limitPrice != 0 {
 		legs.stopLoss.Type = "STOP_LOSS_LIMIT"
 		legs.stopLoss.Price = limitPrice
 		// The limit maker order is post only by type, so the time in force can only be the stop limit order's
@@ -1690,13 +1692,17 @@ func (e *Exchange) futuresPositionSide(ctx context.Context, s *order.Submit) (po
 // the callback rate. Futures Buy and Sell orders trade the one-way position, while Long and Short orders follow the
 // account's position mode: in Hedge Mode they trade the position of their direction, or with ReduceOnly the other
 // one. An OCO order list is a limit maker order at Price and a stop loss order triggered at TriggerPrice, a stop limit
-// order when RiskManagementModes.StopLoss has a limit price, and is identified by its order list ID
+// order when RiskManagementModes.StopLoss has a limit price, and is identified by its order list ID. The settings
+// checkSubmitSettings lists are refused, as the order would be placed without them
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
 	}
 	if s.Leverage != 0 && s.Leverage != 1 {
 		return nil, fmt.Errorf("%w received '%v'", order.ErrSubmitLeverageNotSupported, s.Leverage)
+	}
+	if err := checkSubmitSettings(s); err != nil {
+		return nil, err
 	}
 	if t := submittedOrderType(s); t != s.Type {
 		// The response reports the type placed, which the order store and type filters match exactly
@@ -1714,6 +1720,60 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		resp.TimeInForce = order.PostOnly
 	}
 	return resp, nil
+}
+
+// checkSubmitSettings returns an error for a setting the order would be placed without: a margin type its asset's
+// orders do not take, a take profit, stop loss or stop entry, though an OCO order list may enable its stop loss and
+// give its limit price, a slippage tolerance, a quote amount beside an amount, a trigger price for a type without one,
+// on spot and margin reduce only and a trigger on another price than the last, and a rising trigger for a stop loss or
+// take profit order that triggers as the price falls
+func checkSubmitSettings(s *order.Submit) error {
+	modes := s.RiskManagementModes
+	if s.Type == order.OCO {
+		modes.StopLoss.Enabled, modes.StopLoss.LimitPrice = false, 0
+	}
+	isSpotOrMargin := s.AssetType == asset.Spot || s.AssetType == asset.Margin
+	triggersOnFall := s.Side.IsShort() && (s.Type.Is(order.Stop) || s.Type == order.OCO) || s.Side.IsLong() && s.Type.Is(order.TakeProfit)
+	var setting string
+	switch {
+	case !takesMarginType(s.AssetType, s.MarginType):
+		return fmt.Errorf("%w: %s on %s orders", margin.ErrMarginTypeUnsupported, s.MarginType, s.AssetType)
+	case modes != (order.RiskManagementModes{}):
+		setting = "take profit, stop loss or stop entry"
+	case s.SlippageTolerance != 0:
+		setting = "slippage tolerance"
+	case s.Amount != 0 && s.QuoteAmount != 0:
+		setting = "both an amount and a quote amount"
+	case s.TriggerPrice != 0 && s.Type != order.OCO && !isConditionalOrderType(s.Type):
+		// The order would be live at once
+		setting = "trigger price for an order type without one"
+	case isSpotOrMargin && s.ReduceOnly:
+		setting = "reduce only"
+	case isSpotOrMargin && s.TriggerPrice != 0 && s.TriggerPriceType != order.LastPrice:
+		setting = "trigger price type " + s.TriggerPriceType.String()
+	case triggersOnFall && s.StopDirection == order.StopUp:
+		// StopDown is the zero value, so the opposite can't be told from a direction left unset
+		setting = "a rising trigger on a sell stop, sell OCO or buy take profit"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: %s on %s orders", common.ErrFunctionNotSupported, setting, s.AssetType)
+}
+
+// takesMarginType reports whether an asset's orders can be placed or cancelled by a margin type: margin orders by cross
+// or isolated margin, and spot orders by cash, as they always trade. The orders of a USDⓈ-M or COIN-M contract follow
+// the margin type SetMarginType sets for it
+func takesMarginType(a asset.Item, t margin.Type) bool {
+	switch t {
+	case margin.Unset:
+		return true
+	case margin.NoMargin:
+		return a == asset.Spot
+	case margin.Multi, margin.Isolated:
+		return a == asset.Margin
+	default:
+		return false
+	}
 }
 
 // placesPostOnly reports whether a submission resolved to the type it is placed as goes out as a post only order: a
@@ -1737,6 +1797,7 @@ func placesPostOnly(s *order.Submit) bool {
 
 // submitResolvedOrder places a submission resolved to the type it is placed as through its asset's route
 func (e *Exchange) submitResolvedOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
+	ctx = e.signingContext(ctx)
 	switch s.AssetType {
 	case asset.Spot:
 		if s.Type == order.OCO {
@@ -1877,10 +1938,13 @@ func (e *Exchange) spotSubmitResponse(s *order.Submit, placed *NewOrderResponse)
 	if resp.Status, err = stringToOrderStatus(placed.Status); err != nil {
 		e.logOrderIssue(s.AssetType, resp.OrderID, err)
 	}
-	if resp.Amount > 0 && placed.ExecutedQuantity > 0 && placed.ExecutedQuantity < placed.OriginalQuantity && resp.Status.IsInactive() {
+	if resp.Amount == 0 {
+		// Binance works out the quantity of a market order sized by its quote amount
+		resp.Amount = placed.OriginalQuantity.Float64()
+	}
+	if placed.ExecutedQuantity > 0 && placed.ExecutedQuantity < placed.OriginalQuantity && resp.Status.IsInactive() {
 		// A submit response carries no executed amount, so an order Binance finished after executing part of it is
-		// reported New for the order manager to settle from a later query. A quote sized market order keeps Binance's
-		// status, since the order manager cannot treat an order without an amount as active
+		// reported New for the order manager to settle from a later query
 		resp.Status = order.New
 	}
 	resp.RemainingAmount = spotRemainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity, placed.PreventedQuantity)
@@ -2260,7 +2324,9 @@ func (e *Exchange) submitOptionsOrder(ctx context.Context, s *order.Submit) (*or
 // ModifyOrder modifies a USDⓈ-M or COIN-M limit order's price and amount, which Binance modifies in place on its
 // futures alone; the order moves to the back of the matching queue. Binance modifies no algo order, so an algo order ID
 // or a stop, take profit or trailing stop type is refused, as is an untyped request's untagged ID of the pair's algo
-// order, which untaggedAlgoOrder looks up
+// order, which untaggedAlgoOrder looks up. A trigger price, a trigger on another price than the last, a new client order
+// ID, a slippage tolerance and risk management modes, which Binance does not modify, are refused too, but not a time in
+// force, as the order manager repeats its stored order's: the response reports the one Binance replies with
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -2275,10 +2341,15 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if isAlgo || isConditionalOrderType(action.Type) {
 		return nil, fmt.Errorf("%w: Binance modifies limit orders, not stop, take profit or trailing stop orders", order.ErrUnsupportedOrderType)
 	}
+	if action.TriggerPrice != 0 || action.TriggerPriceType != order.LastPrice || action.NewClientOrderID != "" || action.SlippageTolerance != 0 ||
+		action.RiskManagementModes != (order.RiskManagementModes{}) {
+		return nil, fmt.Errorf("%w: Binance modifies only an order's price and amount", common.ErrFunctionNotSupported)
+	}
 	side, err := orderSideString(action.Side)
 	if err != nil {
 		return nil, err
 	}
+	ctx = e.signingContext(ctx)
 	if isUntypedRequest(action.Type) {
 		algo, err := e.untaggedAlgoOrder(ctx, action.AssetType, action.Pair, orderID, action.ClientOrderID)
 		if err != nil {
@@ -2292,6 +2363,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		modifiedID                        uint64
 		clientOrderID, status             string
 		orderType                         OrderType
+		timeInForce                       TimeInForce
 		price, originalQuantity, executed types.Number
 		updated                           types.Time
 	)
@@ -2307,7 +2379,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		if err != nil {
 			return nil, err
 		}
-		modifiedID, clientOrderID, orderType, status = modified.OrderID, modified.ClientOrderID, modified.Type, modified.Status
+		modifiedID, clientOrderID, orderType, timeInForce, status = modified.OrderID, modified.ClientOrderID, modified.Type, modified.TimeInForce, modified.Status
 		price, originalQuantity, executed, updated = modified.Price, modified.OriginalQuantity, modified.ExecutedQuantity, modified.UpdateTime
 	} else {
 		modified, err := e.CoinMarginedFuturesModifyOrder(ctx, &CoinMarginedFuturesModifyOrderRequest{
@@ -2321,7 +2393,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		if err != nil {
 			return nil, err
 		}
-		modifiedID, clientOrderID, orderType, status = modified.OrderID, modified.ClientOrderID, modified.OrderType, modified.Status
+		modifiedID, clientOrderID, orderType, timeInForce, status = modified.OrderID, modified.ClientOrderID, modified.OrderType, modified.TimeInForce, modified.Status
 		price, originalQuantity, executed, updated = modified.Price, modified.OriginalQuantity, modified.ExecutedQuantity, modified.UpdateTime
 	}
 	resp, err := action.DeriveModifyResponse()
@@ -2337,6 +2409,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if resp.Type, err = derivativesOrderType(orderType); err != nil {
 		e.logOrderIssue(action.AssetType, resp.OrderID, err)
 	}
+	if resp.TimeInForce, err = derivativesTimeInForce(timeInForce); err != nil {
+		e.logOrderIssue(action.AssetType, resp.OrderID, err)
+	}
 	if resp.Status, err = derivativesOrderStatus(status); err != nil {
 		e.logOrderIssue(action.AssetType, resp.OrderID, err)
 	}
@@ -2349,9 +2424,10 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 // untagged ID is cancelled as the pair's order or OCO order list with it on spot and margin, as untaggedOrderList finds,
 // and as the pair's order or algo order with it on USDⓈ-M and COIN-M, as is the untagged ID of a COIN-M request with a
 // stop, take profit or trailing stop type: COIN-M also takes such orders through New Order until Binance's announced
-// cut-over. A margin request without a margin type is tried in the isolated margin account after the cross margin
-// account
+// cut-over. A margin request without a margin type is tried in the cross margin account, then in the isolated one when
+// it names an order ID, and one with a margin type other than cross or isolated is refused
 func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
+	ctx = e.signingContext(ctx)
 	if err := o.Validate(o.PairAssetRequired()); err != nil {
 		return err
 	}
@@ -2473,8 +2549,11 @@ func (e *Exchange) cancelSpotOrder(ctx context.Context, o *order.Cancel, orderID
 // in the isolated one when it names an order ID: a client order ID is unique only among an account's open orders, so
 // in the other account it may name an order the caller did not mean. An order list ID or the OCO type names an order
 // list, and an untyped request's untagged ID is cancelled as the pair's order or order list with it in those accounts,
-// as untaggedOrderList finds
+// as untaggedOrderList finds. A margin type naming neither account is refused
 func (e *Exchange) cancelMarginOrder(ctx context.Context, o *order.Cancel, orderID uint64, isList bool) error {
+	if !takesMarginType(asset.Margin, o.MarginType) {
+		return fmt.Errorf("%w: %s on %s orders", margin.ErrMarginTypeUnsupported, o.MarginType, asset.Margin)
+	}
 	isolated := []bool{o.MarginType == margin.Isolated}
 	if o.MarginType == margin.Unset && orderID != 0 {
 		isolated = []bool{false, true}
@@ -2706,7 +2785,9 @@ func (e *Exchange) untaggedAlgoOrder(ctx context.Context, a asset.Item, pair cur
 // refused, and so is one with a USDⓈ-M or COIN-M entry naming an algo order, which Cancel Multiple Orders does not take:
 // an algo order ID, a USDⓈ-M stop, take profit or trailing stop type, a TWAP type, or an untagged ID the lookup finds
 // naming the pair's algo order alone; CancelOrder cancels such a conditional order, and CancelFuturesAlgoOrder a TWAP
-// order. A refused batch cancels nothing. Errors of whole requests are returned with the response
+// order. A batch naming one entry by a client order ID alone that has the text of another's order ID is refused too, as
+// one status could not report both outcomes. A refused batch cancels nothing. Errors of whole requests are returned with
+// the response
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(o) == 0 {
 		return nil, order.ErrCancelOrderIsNil
@@ -2725,6 +2806,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
+	ctx = e.signingContext(ctx)
 	hasAlgoOrders := a != asset.Options
 	parsedIDs := make([]uint64, len(o))
 	// A COIN-M stop, take profit or trailing stop entry is looked up by a request of its own, so an ID that cannot be
@@ -2766,14 +2848,20 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	var unparsed, failed []untaggedEntry
 	// An untagged ID is looked up once however many entries name it
 	lookups := make(map[untaggedLookup]untaggedEntry)
+	// Whether each status key is an order ID rather than a client order ID
+	isOrderID := make(map[string]bool, len(o))
 	for i := range o {
-		if parseErrs[i] != nil {
-			unparsed = append(unparsed, untaggedEntry{statusKey: o[i].OrderID, err: parseErrs[i]})
-			continue
+		statusKey := cmp.Or(o[i].OrderID, o[i].ClientOrderID)
+		if o[i].OrderID != "" && parseErrs[i] == nil {
+			statusKey = strconv.FormatUint(parsedIDs[i], 10)
 		}
-		statusKey := strconv.FormatUint(parsedIDs[i], 10)
-		if o[i].OrderID == "" {
-			statusKey = o[i].ClientOrderID
+		if other, ok := isOrderID[statusKey]; ok && other != (o[i].OrderID != "") {
+			return nil, fmt.Errorf("%w: %s", errBatchCancelIDShared, statusKey)
+		}
+		isOrderID[statusKey] = o[i].OrderID != ""
+		if parseErrs[i] != nil {
+			unparsed = append(unparsed, untaggedEntry{statusKey: statusKey, err: parseErrs[i]})
+			continue
 		}
 		if hasAlgoOrders && namesOrderOrAlgoOrder(a, o[i].Type) {
 			// untaggedAlgoOrder goes by the order ID when there is one, so entries naming it share its lookup whatever
@@ -2803,9 +2891,9 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 		}
 	}
 	resp := &order.CancelBatchResponse{Status: make(map[string]string, len(o))}
-	// The keys of each kind of ID whose cancellation succeeded keep that status, as Binance rejects another entry
-	// naming the same order as unknown once the order is cancelled
-	succeededOrderKeys, succeededClientOrderKeys := make(map[string]bool), make(map[string]bool)
+	// The keys whose cancellation succeeded keep that status, as Binance rejects another entry naming the same order as
+	// unknown once the order is cancelled
+	succeeded := make(map[string]bool)
 	var errs error
 	if len(orderIDs) != 0 {
 		keys := make([]string, len(orderIDs))
@@ -2813,14 +2901,13 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 			keys[i] = strconv.FormatUint(orderIDs[i], 10)
 		}
 		outcomes, err := e.cancelOrderBatch(ctx, a, pair, orderIDs, nil)
-		errs = common.AppendError(errs, recordBatchStatuses(resp, succeededOrderKeys, keys, outcomes, err))
+		errs = common.AppendError(errs, recordBatchStatuses(resp, succeeded, keys, outcomes, err))
 	}
 	if len(clientOrderIDs) != 0 {
 		outcomes, err := e.cancelOrderBatch(ctx, a, pair, nil, clientOrderIDs)
-		errs = common.AppendError(errs, recordBatchStatuses(resp, succeededClientOrderKeys, clientOrderIDs, outcomes, err))
+		errs = common.AppendError(errs, recordBatchStatuses(resp, succeeded, clientOrderIDs, outcomes, err))
 	}
-	// A failed lookup is recorded last, so that a cancellation or a parse error another entry named by the same text
-	// does not hide it
+	// A failed lookup is recorded last, so that a cancellation another entry named by the same ID does not hide it
 	for _, entry := range slices.Concat(unparsed, failed) {
 		resp.Status[entry.statusKey] = entry.err.Error()
 		errs = common.AppendError(errs, fmt.Errorf("error cancelling order %s: %w", entry.statusKey, entry.err))
@@ -2927,11 +3014,19 @@ func recordBatchStatuses(resp *order.CancelBatchResponse, succeeded map[string]b
 // listing at once, so the cancellation does not wait behind market data, and otherwise on whichever of it and the IP
 // pool admits the listing sooner. The spot and margin replies report each cancelled order's status, while the futures
 // and options endpoints only confirm that a symbol's orders were cancelled; errors of individual symbols are returned
-// together after every symbol has been tried
+// together after every symbol has been tried. As Binance cancels a symbol's orders whatever their side, type and time
+// in force, a request naming one of these is refused, and so is one naming a margin type the asset's orders do not take
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
 	if err := req.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
 	}
+	if (req.Side != order.UnknownSide && req.Side != order.AnySide) || !isUntypedRequest(req.Type) || req.TimeInForce != order.UnknownTIF {
+		return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling only the open orders of a side, type or time in force", common.ErrFunctionNotSupported)
+	}
+	if !takesMarginType(req.AssetType, req.MarginType) {
+		return order.CancelAllResponse{}, fmt.Errorf("%w: %s on %s orders", margin.ErrMarginTypeUnsupported, req.MarginType, req.AssetType)
+	}
+	ctx = e.signingContext(ctx)
 	resp := order.CancelAllResponse{Status: make(map[string]string)}
 	var err error
 	switch req.AssetType {
@@ -3213,6 +3308,7 @@ func (e *Exchange) cancelAllOptionsOrders(ctx context.Context, pair currency.Pai
 // looked up as an OCO order list's, and an untagged ID as the pair's order or order list with it, as spotOrderInfo and
 // marginOrderInfo find
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair currency.Pair, a asset.Item) (*order.Detail, error) {
+	ctx = e.signingContext(ctx)
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
@@ -3575,29 +3671,44 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 	return e.GetFee(ctx, feeBuilder)
 }
 
-// orderPair returns an order's pair: the pair its orders were requested for, or the available pair matching its symbol
-// when every symbol's orders were requested
+// orderPair returns an order's pair: the pair its orders were requested for, or its symbol's when every symbol's orders
+// were requested
 func (e *Exchange) orderPair(requested currency.Pair, symbol string, a asset.Item) (currency.Pair, error) {
 	if !requested.IsEmpty() {
 		return requested, nil
 	}
-	return e.MatchSymbolWithAvailablePairs(symbol, a, a != asset.Spot && a != asset.Margin)
+	return e.userDataPair(symbol, a)
 }
 
-// appendListedOrder adds an order of a listing to orders. An order whose symbol is not an available pair is left out,
-// and an order with values that cannot be converted is kept without them, each with a logged warning, so one odd order
-// does not fail the listing
+// appendListedOrder adds an order of a listing to orders. An order whose symbol has no pair or whose values cannot be
+// converted is kept without them, with a logged warning, so that one odd order neither fails the listing nor goes
+// missing from it
 func (e *Exchange) appendListedOrder(orders []order.Detail, a asset.Item, orderID string, requested currency.Pair, symbol string, convert func(currency.Pair) (order.Detail, error)) []order.Detail {
 	pair, err := e.orderPair(requested, symbol, a)
 	if err != nil {
 		e.logOrderIssue(a, orderID, err)
-		return orders
 	}
 	d, err := convert(pair)
 	if err != nil {
 		e.logOrderIssue(a, orderID, err)
 	}
 	return append(orders, d)
+}
+
+// unavailablePairs returns the requested pairs that are not available pairs, by their symbols: in a listing of every
+// symbol, the orders on one take it as their pair
+func (e *Exchange) unavailablePairs(requested currency.Pairs, a asset.Item) map[string]currency.Pair {
+	unavailable := make(map[string]currency.Pair)
+	for _, pair := range requested {
+		symbol, err := e.FormatSymbol(pair, a)
+		if err != nil || pair.IsEmpty() {
+			continue
+		}
+		if _, err := e.MatchSymbolWithAvailablePairs(symbol, a, a != asset.Spot && a != asset.Margin); err != nil {
+			unavailable[symbol] = pair
+		}
+	}
+	return unavailable
 }
 
 // marginAccountType returns the margin type of a margin account order
@@ -3725,6 +3836,25 @@ func liquidationOrderType(clientOrderID string, t order.Type) order.Type {
 	return t
 }
 
+// futuresCostAsset returns the asset the orders of a USDⓈ-M or COIN-M contract cost: the coin of a COIN-M contract, and
+// the quote currency of a USDⓈ-M one. A delivery pair such as BTCUSDT_261225 has the delivery date as its quote and that
+// currency at the end of its base; one ending in neither USDT nor USDC returns no asset
+func futuresCostAsset(a asset.Item, pair currency.Pair) currency.Code {
+	base := pair.Base.Upper().String()
+	if a == asset.CoinMarginedFutures {
+		return currency.NewCode(strings.TrimSuffix(base, "USD"))
+	}
+	if _, err := strconv.ParseUint(pair.Quote.String(), 10, 64); err != nil {
+		return pair.Quote.Upper()
+	}
+	for _, quote := range []currency.Code{currency.USDT, currency.USDC} {
+		if strings.HasSuffix(base, quote.String()) {
+			return quote
+		}
+	}
+	return currency.EMPTYCODE
+}
+
 // usdtMarginedFuturesOrderDetail converts a USDⓈ-M order, whose cost is in its margin asset. Values that cannot be
 // converted are left unset and returned as the error
 func (e *Exchange) usdtMarginedFuturesOrderDetail(o *USDTMarginedFuturesOrderResponse, pair currency.Pair) (order.Detail, error) {
@@ -3739,6 +3869,7 @@ func (e *Exchange) usdtMarginedFuturesOrderDetail(o *USDTMarginedFuturesOrderRes
 		AverageExecutedPrice: o.AveragePrice.Float64(),
 		ExecutedAmount:       o.ExecutedQuantity.Float64(),
 		Cost:                 o.CumulativeQuote.Float64(),
+		CostAsset:            futuresCostAsset(asset.USDTMarginedFutures, pair),
 		Exchange:             e.Name,
 		OrderID:              strconv.FormatUint(o.OrderID, 10),
 		ClientOrderID:        o.ClientOrderID,
@@ -3811,6 +3942,7 @@ func (e *Exchange) coinMarginedFuturesOrderDetail(o *CoinMarginedFuturesOrderDet
 		AverageExecutedPrice: o.AveragePrice.Float64(),
 		ExecutedAmount:       o.ExecutedQuantity.Float64(),
 		Cost:                 o.CumulativeBase.Float64(),
+		CostAsset:            futuresCostAsset(asset.CoinMarginedFutures, pair),
 		Exchange:             e.Name,
 		OrderID:              strconv.FormatUint(o.OrderID, 10),
 		ClientOrderID:        o.ClientOrderID,
@@ -3957,6 +4089,7 @@ func (e *Exchange) cryptocurrencyWithdrawalFee(ctx context.Context, c currency.C
 // unless only limit or market orders are requested, and a margin listing is of the isolated account, which needs pairs,
 // when the isolated margin type is requested
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
+	ctx = e.signingContext(ctx)
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -3985,6 +4118,11 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 // filterOrders applies req's filters to orders. A bare Stop or TakeProfit type also covers the limit and market forms
 // Binance's stop and take profit orders read back as, since SubmitOrder places a bare type as one of them
 func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	if slices.ContainsFunc(req.Pairs, func(p currency.Pair) bool { return !p.IsEmpty() }) {
+		// Filter keeps an order without a pair, which is on none of those requested. An RPC request for every pair names
+		// an empty one
+		orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool { return d.Pair.IsEmpty() })
+	}
 	if req.Type != order.Stop && req.Type != order.TakeProfit {
 		return req.Filter(e.Name, orders)
 	}
@@ -3998,6 +4136,7 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Det
 // can be used for orders and REST otherwise
 func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	useWebsocket := e.canUseWebsocketAPIForOrders()
+	unavailable := e.unavailablePairs(req.Pairs, asset.Spot)
 	if req.Type == order.OCO {
 		var lists []OneCancelsTheOtherOrderResponse
 		var err error
@@ -4015,7 +4154,7 @@ func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRe
 			if l.ContingencyType != oneCancelsTheOtherContingencyType {
 				continue
 			}
-			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), currency.EMPTYPAIR, l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), unavailable[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.orderListDetail(asset.Spot, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			})
 		}
@@ -4035,7 +4174,7 @@ func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRe
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.Spot, strconv.FormatUint(o.OrderID, 10), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.spotOrderDetail(o, pair)
 			})
 		}
@@ -4056,14 +4195,15 @@ func marginOrderListPairs(pairs currency.Pairs, isIsolated bool) (currency.Pairs
 	return pairs, nil
 }
 
-// appendMarginOrderLists adds margin OCO order lists to orders as orders identified by their order list ID
-func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested currency.Pair, lists []MarginOrderListResponse) []order.Detail {
+// appendMarginOrderLists adds margin OCO order lists to orders as orders identified by their order list ID. The lists are
+// the requested pair's or, when it is empty, every symbol's, of which unavailable holds the pairs unavailablePairs found
+func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested currency.Pair, unavailable map[string]currency.Pair, lists []MarginOrderListResponse) []order.Detail {
 	for i := range lists {
 		l := &lists[i]
 		if l.ContingencyType != oneCancelsTheOtherContingencyType {
 			continue
 		}
-		orders = e.appendListedOrder(orders, asset.Margin, formatOrderListID(l.OrderListID), requested, l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+		orders = e.appendListedOrder(orders, asset.Margin, formatOrderListID(l.OrderListID), cmp.Or(requested, unavailable[l.Symbol]), l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 			d, err := e.orderListDetail(asset.Margin, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			d.MarginType = marginAccountType(l.IsIsolated)
 			return d, err
@@ -4081,12 +4221,13 @@ func (e *Exchange) marginActiveOrders(ctx context.Context, req *order.MultiOrder
 		if err != nil {
 			return nil, err
 		}
+		unavailable := e.unavailablePairs(req.Pairs, asset.Margin)
 		for _, p := range pairs {
 			var lists []MarginOrderListResponse
 			if lists, err = e.GetMarginAccountsOpenOneCancelsTheOtherOrder(ctx, p, isIsolated); err != nil {
 				return nil, err
 			}
-			orders = e.appendMarginOrderLists(orders, p, lists)
+			orders = e.appendMarginOrderLists(orders, p, unavailable, lists)
 		}
 		return orders, nil
 	}
@@ -4108,6 +4249,7 @@ func (e *Exchange) marginActiveOrders(ctx context.Context, req *order.MultiOrder
 // usdtMarginedFuturesActiveOrders returns open USDⓈ-M orders and algo orders
 func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
+	unavailable := e.unavailablePairs(req.Pairs, asset.USDTMarginedFutures)
 	for _, p := range openOrdersPairs(asset.USDTMarginedFutures, req.Pairs) {
 		if !isConditionalOrderType(req.Type) {
 			open, err := e.USDTMarginedFuturesAllAccountOpenOrders(ctx, p)
@@ -4116,7 +4258,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range open {
 				o := &open[i]
-				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, strconv.FormatUint(o.OrderID, 10), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.usdtMarginedFuturesOrderDetail(o, pair)
 				})
 			}
@@ -4128,7 +4270,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range openAlgo {
 				o := &openAlgo[i]
-				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.algoOrderDetail(asset.USDTMarginedFutures, o, pair)
 				})
 			}
@@ -4141,6 +4283,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 // requested, as COIN-M conditional orders placed before Binance's move to algo orders rest among them
 func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
+	unavailable := e.unavailablePairs(req.Pairs, asset.CoinMarginedFutures)
 	for _, p := range openOrdersPairs(asset.CoinMarginedFutures, req.Pairs) {
 		open, err := e.GetCoinMarginedFuturesAllOpenOrders(ctx, p, currency.EMPTYCODE)
 		if err != nil {
@@ -4148,7 +4291,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, strconv.FormatUint(o.OrderID, 10), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.coinMarginedFuturesOrderDetail(o, pair)
 			})
 		}
@@ -4159,7 +4302,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range openAlgo {
 				o := &openAlgo[i]
-				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.algoOrderDetail(asset.CoinMarginedFutures, o, pair)
 				})
 			}
@@ -4171,6 +4314,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 // optionsActiveOrders returns open options orders created within the request's time window, when it has one
 func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
+	unavailable := e.unavailablePairs(req.Pairs, asset.Options)
 	for _, p := range openOrdersPairs(asset.Options, req.Pairs) {
 		open, err := e.GetCurrentOpenOptionsOrders(ctx, &OptionsOpenOrdersRequest{Symbol: p, StartTime: req.StartTime, EndTime: req.EndTime})
 		if err != nil {
@@ -4178,7 +4322,7 @@ func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrde
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.Options, strconv.FormatUint(o.OrderID, 10), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Options, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.optionsOrderDetail(&o.OptionsOrder, o.CreateTime.Time(), o.PostOnly, pair)
 			})
 		}
@@ -4186,14 +4330,15 @@ func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrde
 	return orders, nil
 }
 
-// GetOrderHistory returns the requested pairs' orders of every status, one page of the most Binance returns per pair:
-// orders from FromOrderID on, algo orders from a USDⓈ-M or COIN-M algo order ID on, or OCO order lists from a spot or
-// margin order list ID on, which needs the OCO type, filtered to the request's time window, or within the request's
-// time window, which Binance limits per asset (24 hours on spot and margin, 7 days on USDⓈ-M and COIN-M) and defaults
-// when it is unset. OCO order lists are listed when the OCO type is requested, in one page for every symbol on spot and
+// GetOrderHistory returns the requested pairs' orders of every status: orders from FromOrderID on, algo orders from a
+// USDⓈ-M or COIN-M algo order ID on, or OCO order lists from a spot or margin order list ID on, which needs the OCO
+// type, filtered to the request's time window, or the orders Binance returns for the request's time window, a start
+// time alone up to now. Without an order ID or a start time, it returns the one page Binance answers each list's
+// request with. OCO order lists are listed when the OCO type is requested, for every symbol at once on spot and
 // cross margin, whose order list queries take no symbol, and USDⓈ-M and COIN-M algo orders unless only limit or market
 // orders are requested
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
+	ctx = e.signingContext(ctx)
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -4237,7 +4382,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if err != nil {
 		return nil, err
 	}
-	return e.filterOrders(req, orders), nil
+	// Binance, or pagedOrderHistory from an order ID, has applied the window. Binance may go by when an order was last
+	// updated rather than by its Date, so applying the window again could drop orders it returned
+	return e.filterOrders(&order.MultiOrderRequest{Pairs: req.Pairs, Side: req.Side, Type: req.Type}, orders), nil
 }
 
 // Order history spans Binance accepts: spot order and order list histories take at most 24 hours, margin ones less than
@@ -4255,16 +4402,17 @@ const (
 // before the span's others. Each page starts where the previous one ended, or when paging back ends where it started,
 // inclusive, so orders sharing that millisecond are kept, and orders already fetched are dropped by ID; only orders
 // beyond a full page within one millisecond, or within a span's first or last two, cannot be reached. Spans stop once
-// the next would start after now, which holds no orders yet and fails the requests' validation. Without a time window
-// one request returns Binance's default, its most recent orders. A request from an order ID is one request without a
-// window, which returns the orders from that ID on: Binance lets a window override the ID, or refuses the two together,
-// so the window is applied to the orders returned, either bound alone included
-func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.Duration, limit int, fetch func(start, end time.Time) ([]T, error), timeOf func(*T) time.Time, idOf func(*T) uint64) ([]T, error) {
+// the next would start after now, which holds no orders yet and fails the requests' validation. A start alone is paged
+// up to now, unless it is after now. Without a start one request returns Binance's default, its most recent orders, up
+// to any end given. The pages from an order ID are requested without a window, which Binance lets override the ID or
+// refuses beside it, so the window is applied to the orders returned, either bound alone included. fetch requests a page
+// from an ID or of a window, and must return a window's in time order
+func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.Duration, limit int, fetch func(fromID uint64, start, end time.Time) ([]T, error), timeOf func(*T) time.Time, idOf func(*T) uint64) ([]T, error) {
 	if fromID != 0 {
 		if !start.IsZero() && !end.IsZero() && start.After(end) {
 			return nil, common.ErrStartAfterEnd
 		}
-		orders, err := fetch(time.Time{}, time.Time{})
+		orders, err := ordersFromID(fromID, limit, func(id uint64) ([]T, error) { return fetch(id, time.Time{}, time.Time{}) }, idOf)
 		if err != nil {
 			return nil, err
 		}
@@ -4279,14 +4427,19 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 		}
 		return inWindow, nil
 	}
-	if start.IsZero() || end.IsZero() {
-		return fetch(start, end)
+	if start.IsZero() {
+		return fetch(0, start, end)
+	}
+	if end.IsZero() {
+		if end = time.Now(); start.After(end) {
+			return nil, common.ErrStartAfterTimeNow
+		}
 	}
 	// Binance takes times in milliseconds, so paging works in whole ones, as order times are; a window within one
 	// millisecond cannot be paged and is one request
 	startMilli, endMilli := start.Truncate(time.Millisecond), end.Truncate(time.Millisecond)
 	if !startMilli.Before(endMilli) {
-		return fetch(start, end)
+		return fetch(0, start, end)
 	}
 	start, end = startMilli, endMilli
 	var orders []T
@@ -4310,7 +4463,7 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 		// is not full ends the paging
 		var earliest time.Time
 		for pageStart := spanStart; ; {
-			page, err := fetch(pageStart, spanEnd)
+			page, err := fetch(0, pageStart, spanEnd)
 			if err != nil {
 				return nil, err
 			}
@@ -4347,7 +4500,7 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 					// A window must start before it ends, so the span's first millisecond gets a page with the one after it
 					pageEnd = spanStart.Add(time.Millisecond)
 				}
-				page, err := fetch(spanStart, pageEnd)
+				page, err := fetch(0, spanStart, pageEnd)
 				if err != nil {
 					return nil, err
 				}
@@ -4370,22 +4523,53 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 	}
 }
 
+// ordersFromID fetches the orders from fromID on, each page from the ID after the highest of the page before it, until
+// a page has fewer than limit orders or none from the ID it was requested from
+func ordersFromID[T any](fromID uint64, limit int, fetch func(fromID uint64) ([]T, error), idOf func(*T) uint64) ([]T, error) {
+	var orders []T
+	for {
+		page, err := fetch(fromID)
+		if err != nil {
+			return nil, err
+		}
+		next := fromID
+		for i := range page {
+			if id := idOf(&page[i]); id >= fromID {
+				orders = append(orders, page[i])
+				next = max(next, id+1)
+			}
+		}
+		if len(page) < limit || next == fromID {
+			return orders, nil
+		}
+		fromID = next
+	}
+}
+
 // spotOrderHistory returns spot orders, or every symbol's order lists for the OCO type, up to 1000 a request
 func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID uint64) ([]order.Detail, error) {
 	if req.Type == order.OCO {
-		lists, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, spotOrderHistorySpan, 1000, func(start, end time.Time) ([]OneCancelsTheOtherOrderResponse, error) {
-			return e.GetAllOneCancelsTheOtherOrders(ctx, &AllOrderListsRequest{FromID: fromID, StartTime: start, EndTime: end, Limit: 1000})
+		lists, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, spotOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]OneCancelsTheOtherOrderResponse, error) {
+			page, err := e.GetAllOneCancelsTheOtherOrders(ctx, &AllOrderListsRequest{FromID: id, StartTime: start, EndTime: end, Limit: 1000})
+			if !start.IsZero() {
+				// Paging a window needs a page in time order, while Binance's example lists the most recent order list first
+				slices.SortFunc(page, func(a, b OneCancelsTheOtherOrderResponse) int {
+					return a.TransactionTime.Time().Compare(b.TransactionTime.Time())
+				})
+			}
+			return page, err
 		}, func(l *OneCancelsTheOtherOrderResponse) time.Time { return l.TransactionTime.Time() }, func(l *OneCancelsTheOtherOrderResponse) uint64 { return l.OrderListID })
 		if err != nil {
 			return nil, err
 		}
 		orders := make([]order.Detail, 0, len(lists))
+		unavailable := e.unavailablePairs(req.Pairs, asset.Spot)
 		for i := range lists {
 			l := &lists[i]
 			if l.ContingencyType != oneCancelsTheOtherContingencyType {
 				continue
 			}
-			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), currency.EMPTYPAIR, l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), unavailable[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.orderListDetail(asset.Spot, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			})
 		}
@@ -4393,8 +4577,8 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRe
 	}
 	var orders []order.Detail
 	for _, p := range req.Pairs {
-		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, spotOrderHistorySpan, 1000, func(start, end time.Time) ([]TradeOrderResponse, error) {
-			return e.AllOrders(ctx, &AllOrdersRequest{Symbol: p, OrderID: fromID, StartTime: start, EndTime: end, Limit: 1000})
+		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, spotOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]TradeOrderResponse, error) {
+			return e.AllOrders(ctx, &AllOrdersRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: 1000})
 		}, func(o *TradeOrderResponse) time.Time { return o.Time.Time() }, func(o *TradeOrderResponse) uint64 { return o.OrderID })
 		if err != nil {
 			return nil, err
@@ -4418,20 +4602,28 @@ func (e *Exchange) marginOrderHistory(ctx context.Context, req *order.MultiOrder
 		if err != nil {
 			return nil, err
 		}
+		unavailable := e.unavailablePairs(req.Pairs, asset.Margin)
 		for _, p := range pairs {
 			var lists []MarginOrderListResponse
-			if lists, err = pagedOrderHistory(req.StartTime, req.EndTime, fromID, marginOrderHistorySpan, 1000, func(start, end time.Time) ([]MarginOrderListResponse, error) {
-				return e.GetMarginAccountAllOneCancelsTheOtherOrders(ctx, &MarginAccountAllOneCancelsTheOtherOrdersRequest{IsIsolated: isIsolated, Symbol: p, FromID: fromID, StartTime: start, EndTime: end, Limit: 1000})
+			if lists, err = pagedOrderHistory(req.StartTime, req.EndTime, fromID, marginOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]MarginOrderListResponse, error) {
+				page, err := e.GetMarginAccountAllOneCancelsTheOtherOrders(ctx, &MarginAccountAllOneCancelsTheOtherOrdersRequest{IsIsolated: isIsolated, Symbol: p, FromID: id, StartTime: start, EndTime: end, Limit: 1000})
+				if !start.IsZero() {
+					// Paging a window needs a page in time order, while Binance's example lists the most recent order list first
+					slices.SortFunc(page, func(a, b MarginOrderListResponse) int {
+						return a.TransactionTime.Time().Compare(b.TransactionTime.Time())
+					})
+				}
+				return page, err
 			}, func(l *MarginOrderListResponse) time.Time { return l.TransactionTime.Time() }, func(l *MarginOrderListResponse) uint64 { return l.OrderListID }); err != nil {
 				return nil, err
 			}
-			orders = e.appendMarginOrderLists(orders, p, lists)
+			orders = e.appendMarginOrderLists(orders, p, unavailable, lists)
 		}
 		return orders, nil
 	}
 	for _, p := range req.Pairs {
-		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, marginOrderHistorySpan, 500, func(start, end time.Time) ([]MarginTradeOrderResponse, error) {
-			return e.GetMarginAccountAllOrders(ctx, &MarginAccountAllOrdersRequest{Symbol: p, IsIsolated: isIsolated, OrderID: fromID, StartTime: start, EndTime: end, Limit: 500})
+		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, marginOrderHistorySpan, 500, func(id uint64, start, end time.Time) ([]MarginTradeOrderResponse, error) {
+			return e.GetMarginAccountAllOrders(ctx, &MarginAccountAllOrdersRequest{Symbol: p, IsIsolated: isIsolated, OrderID: id, StartTime: start, EndTime: end, Limit: 500})
 		}, func(o *MarginTradeOrderResponse) time.Time { return o.Time.Time() }, func(o *MarginTradeOrderResponse) uint64 { return o.OrderID })
 		if err != nil {
 			return nil, err
@@ -4452,8 +4644,8 @@ func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *ord
 	var orders []order.Detail
 	for _, p := range req.Pairs {
 		if !isConditionalOrderType(req.Type) {
-			history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, futuresOrderHistorySpan, 1000, func(start, end time.Time) ([]USDTMarginedFuturesAllOrdersResponse, error) {
-				return e.USDTMarginedFuturesAllAccountOrders(ctx, &USDTMarginedFuturesAllOrdersRequest{Symbol: p, OrderID: fromID, StartTime: start, EndTime: end, Limit: 1000})
+			history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, futuresOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]USDTMarginedFuturesAllOrdersResponse, error) {
+				return e.USDTMarginedFuturesAllAccountOrders(ctx, &USDTMarginedFuturesAllOrdersRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: 1000})
 			}, func(o *USDTMarginedFuturesAllOrdersResponse) time.Time { return o.Time.Time() }, func(o *USDTMarginedFuturesAllOrdersResponse) uint64 { return o.OrderID })
 			if err != nil {
 				return nil, err
@@ -4466,8 +4658,8 @@ func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *ord
 			}
 		}
 		if req.Type == order.AnyType || isConditionalOrderType(req.Type) {
-			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 1000, func(start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
-				return e.USDTMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: algoFromID, StartTime: start, EndTime: end, Limit: 1000})
+			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
+				return e.USDTMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: id, StartTime: start, EndTime: end, Limit: 1000})
 			}, func(o *USDTMarginedFuturesAlgoOrderResponse) time.Time { return o.CreateTime.Time() }, func(o *USDTMarginedFuturesAlgoOrderResponse) uint64 { return o.AlgoID })
 			if err != nil {
 				return nil, err
@@ -4490,8 +4682,8 @@ func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *ord
 func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID, algoFromID uint64) ([]order.Detail, error) {
 	var orders []order.Detail
 	for _, p := range req.Pairs {
-		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, futuresOrderHistorySpan, 100, func(start, end time.Time) ([]CoinMarginedFuturesAllOrdersResponse, error) {
-			return e.GetAllCoinMarginedFuturesOrders(ctx, &CoinMarginedFuturesAllOrdersRequest{Symbol: p, OrderID: fromID, StartTime: start, EndTime: end, Limit: 100})
+		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, futuresOrderHistorySpan, 100, func(id uint64, start, end time.Time) ([]CoinMarginedFuturesAllOrdersResponse, error) {
+			return e.GetAllCoinMarginedFuturesOrders(ctx, &CoinMarginedFuturesAllOrdersRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: 100})
 		}, func(o *CoinMarginedFuturesAllOrdersResponse) time.Time { return o.Time.Time() }, func(o *CoinMarginedFuturesAllOrdersResponse) uint64 { return o.OrderID })
 		if err != nil {
 			return nil, err
@@ -4503,8 +4695,8 @@ func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *ord
 			})
 		}
 		if req.Type == order.AnyType || isConditionalOrderType(req.Type) {
-			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 1000, func(start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
-				return e.CoinMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: algoFromID, StartTime: start, EndTime: end, Limit: 1000})
+			algoHistory, err := pagedOrderHistory(req.StartTime, req.EndTime, algoFromID, futuresOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
+				return e.CoinMarginedFuturesQueryAllAlgoOrders(ctx, &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: p, AlgoID: id, StartTime: start, EndTime: end, Limit: 1000})
 			}, func(o *USDTMarginedFuturesAlgoOrderResponse) time.Time { return o.CreateTime.Time() }, func(o *USDTMarginedFuturesAlgoOrderResponse) uint64 { return o.AlgoID })
 			if err != nil {
 				return nil, err
@@ -4524,8 +4716,8 @@ func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *ord
 func (e *Exchange) optionsOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID uint64) ([]order.Detail, error) {
 	var orders []order.Detail
 	for _, p := range req.Pairs {
-		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, 0, 1000, func(start, end time.Time) ([]OptionsOrderHistoryItemResponse, error) {
-			return e.GetOptionsOrdersHistory(ctx, &OptionsOrderHistoryRequest{Symbol: p, OrderID: fromID, StartTime: start, EndTime: end, Limit: 1000})
+		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, 0, 1000, func(id uint64, start, end time.Time) ([]OptionsOrderHistoryItemResponse, error) {
+			return e.GetOptionsOrdersHistory(ctx, &OptionsOrderHistoryRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: 1000})
 		}, func(o *OptionsOrderHistoryItemResponse) time.Time { return o.CreateTime.Time() }, func(o *OptionsOrderHistoryItemResponse) uint64 { return o.OrderID })
 		if err != nil {
 			return nil, err
@@ -5219,6 +5411,7 @@ func (e *Exchange) coinMarginedFuturesFundingIntervals(ctx context.Context) (map
 
 // GetHistoricalFundingRates returns funding rates for a given asset and currency for a time period
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
+	ctx = e.signingContext(ctx)
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
@@ -5298,6 +5491,7 @@ func (e *Exchange) usdtMarginedFuturesHistoricalFundingRates(ctx context.Context
 		return err
 	}
 	interval := cmp.Or(intervals[symbol], defaultFundingInterval)
+	var hasDividendRate bool
 	for start := r.StartDate; ; {
 		page, err := e.USDTMarginedFuturesGetFundingHistory(ctx, r.Pair, start, r.EndDate, fundingRatePageLimit)
 		if err != nil {
@@ -5305,6 +5499,7 @@ func (e *Exchange) usdtMarginedFuturesHistoricalFundingRates(ctx context.Context
 		}
 		for i := range page {
 			resp.FundingRates = append(resp.FundingRates, fundingrate.Rate{Time: page[i].FundingTime.Time(), Rate: page[i].FundingRate.Decimal()})
+			hasDividendRate = hasDividendRate || page[i].RateType == "Special"
 		}
 		if len(page) < fundingRatePageLimit {
 			break
@@ -5327,20 +5522,27 @@ func (e *Exchange) usdtMarginedFuturesHistoricalFundingRates(ctx context.Context
 	if !r.IncludePayments {
 		return nil
 	}
+	incomeTypes := []IncomeType{IncomeTypeFundingFee}
+	if hasDividendRate {
+		// The fees of the additional rates that stock dividends generate have an income type of their own
+		incomeTypes = append(incomeTypes, IncomeTypeSpecialFundingFee)
+	}
 	var payments []fundingPayment
-	for start, end := range fundingFeeWindows(r.StartDate, r.EndDate) {
-		income, err := e.USDTMarginedFuturesAccountIncomeHistory(ctx, &USDTMarginedFuturesIncomeHistoryRequest{
-			Symbol:     r.Pair,
-			IncomeType: "FUNDING_FEE",
-			StartTime:  start,
-			EndTime:    end,
-			Limit:      fundingRatePageLimit,
-		})
-		if err != nil {
-			return err
-		}
-		for i := range income {
-			payments = append(payments, fundingPayment{time: income[i].Time.Time(), asset: income[i].Asset, amount: income[i].Income})
+	for _, incomeType := range incomeTypes {
+		for start, end := range fundingFeeWindows(r.StartDate, r.EndDate) {
+			income, err := e.USDTMarginedFuturesAccountIncomeHistory(ctx, &USDTMarginedFuturesIncomeHistoryRequest{
+				Symbol:     r.Pair,
+				IncomeType: incomeType,
+				StartTime:  start,
+				EndTime:    end,
+				Limit:      fundingRatePageLimit,
+			})
+			if err != nil {
+				return err
+			}
+			for i := range income {
+				payments = append(payments, fundingPayment{time: income[i].Time.Time(), asset: income[i].Asset, amount: income[i].Income})
+			}
 		}
 	}
 	addFundingPayments(resp, payments, interval)
@@ -5634,6 +5836,7 @@ func summaryPositionSide(direction order.Side, symbol string, sides map[Position
 // collateral is its margin asset: the underlying pair's base when the request has one, and the symbol's margin asset
 // from exchange information otherwise
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
+	ctx = e.signingContext(ctx)
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
@@ -5844,9 +6047,12 @@ func (e *Exchange) coinMarginedFuturesPositionSummary(ctx context.Context, req *
 }
 
 // setCollateralFractions sets the collateral a position summary's account holds back and the share of it the
-// position's maintenance margin takes, in percent
+// position's maintenance margin takes, in percent. Unrealised profit can lift the free collateral above the total, and
+// nothing is held back then, as futuresBalance reports it
 func setCollateralFractions(summary *futures.PositionSummary) {
-	summary.FrozenBalance = summary.TotalCollateral.Sub(summary.FreeCollateral)
+	if summary.FreeCollateral.LessThan(summary.TotalCollateral) {
+		summary.FrozenBalance = summary.TotalCollateral.Sub(summary.FreeCollateral)
+	}
 	if !summary.TotalCollateral.IsZero() {
 		summary.MaintenanceMarginFraction = summary.MaintenanceMarginRequirement.Div(summary.TotalCollateral).Mul(decimal.NewFromInt(100))
 	}
@@ -5896,6 +6102,7 @@ func futuresOrdersInWindow[T any](start, end time.Time, limit int, fetch func(st
 // exchange's maximum order history ago, to its end, now when unset. Every order of the window is collected (see
 // futuresOrdersInWindow), each with the position's leverage and margin type
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
+	ctx = e.signingContext(ctx)
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}

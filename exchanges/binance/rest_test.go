@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1886,6 +1887,18 @@ func TestNewOrderParams(t *testing.T) {
 		{name: "eight-decimal iceberg quantity alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, IcebergQuantity: 0.87654321}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "icebergQty": {"0.87654321"}}},
 		{name: "ACK response type for a limit order alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, NewOrderResponseType: NewOrderResponseTypeAcknowledgement}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "newOrderRespType": {"ACK"}}},
 		{name: "NONE self-trade prevention mode alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, SelfTradePreventionMode: SelfTradePreventionModeNone}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "selfTradePreventionMode": {"NONE"}}},
+		{
+			name: "negative values",
+			ex:   e,
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeStopLossLimit, Quantity: -0.04, QuoteOrderQuantity: -100, Price: -84000, StopPrice: -85000, IcebergQuantity: -0.01},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"STOP_LOSS_LIMIT"}, "quantity": {"-0.04"}, "quoteOrderQty": {"-100"}, "price": {"-84000"}, "stopPrice": {"-85000"}, "icebergQty": {"-0.01"}},
+		},
+		{
+			name: "values that are not numbers",
+			ex:   e,
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeStopLossLimit, Quantity: math.NaN(), QuoteOrderQuantity: math.NaN(), Price: math.NaN(), StopPrice: math.NaN(), IcebergQuantity: math.NaN()},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"STOP_LOSS_LIMIT"}, "quantity": {"NaN"}, "quoteOrderQty": {"NaN"}, "price": {"NaN"}, "stopPrice": {"NaN"}, "icebergQty": {"NaN"}},
+		},
 		{name: "strategy ID above 32 bits alone", ex: e, req: &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, StrategyID: 4294967297}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "strategyId": {"4294967297"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2096,6 +2109,14 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 	req.CancelReplaceMode = "STOP_ON_FAILURE"
 	_, err = e.CancelExistingOrderAndSendNewOrder(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelExistingOrderAndSendNewOrder must reject a request without the order to cancel")
+
+	t.Run("negative values", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/api/v3/order/cancelReplace?cancelOrderId=9&cancelReplaceMode=STOP_ON_FAILURE&icebergQty=-0.01&price=-84000&quantity=-0.04&quoteOrderQty=-100&side=BUY&stopPrice=-85000&symbol=BTCUSDT&type=STOP_LOSS_LIMIT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
+		_, err := ex.CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeStopLossLimit, CancelReplaceMode: "STOP_ON_FAILURE", CancelOrderID: 9, Quantity: -0.04, QuoteOrderQuantity: -100, Price: -84000, StopPrice: -85000, IcebergQuantity: -0.01})
+		assert.ErrorIs(t, err, errAPIResponse, "CancelExistingOrderAndSendNewOrder should return the refusal")
+		assert.Equal(t, 1, sent(), "CancelExistingOrderAndSendNewOrder should send the values for Binance to refuse")
+	})
 
 	for _, tc := range []struct {
 		name string
@@ -2599,6 +2620,24 @@ func TestSetOneCancelsTheOtherLegParams(t *testing.T) {
 				assert.Equal(t, tc.exp != "", params.Has(leg+"IcebergQty"), "the iceberg quantity should be sent only when set")
 			})
 		}
+		for _, tc := range []struct {
+			name                      string
+			price, stopPrice, iceberg float64
+			exp                       url.Values
+		}{
+			{name: "negative values", price: -69000, stopPrice: -70000, iceberg: -0.5, exp: url.Values{leg + "Price": {"-69000"}, leg + "StopPrice": {"-70000"}, leg + "IcebergQty": {"-0.5"}}},
+			{name: "a price that is not a number", price: math.NaN(), exp: url.Values{leg + "Price": {"NaN"}}},
+			{name: "a stop price that is not a number", stopPrice: math.NaN(), exp: url.Values{leg + "StopPrice": {"NaN"}}},
+			{name: "an iceberg quantity that is not a number", iceberg: math.NaN(), exp: url.Values{leg + "IcebergQty": {"NaN"}}},
+		} {
+			t.Run(leg+" leg with "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.exp.Set(leg+"Type", "STOP_LOSS_LIMIT")
+				params := url.Values{}
+				setOneCancelsTheOtherLegParams(params, leg, &OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS_LIMIT", Price: tc.price, StopPrice: tc.stopPrice, IcebergQuantity: tc.iceberg})
+				assert.Equal(t, tc.exp, params, "each value set should be sent under the leg's name for Binance to refuse")
+			})
+		}
 	}
 }
 
@@ -2952,6 +2991,12 @@ func TestSOROrderParams(t *testing.T) {
 			ex:   e,
 			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Price: 86000, Quantity: 0.002},
 			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.002"}, "price": {"86000"}},
+		},
+		{
+			name: "negative price and iceberg quantity",
+			ex:   e,
+			req:  &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, Price: -86200, IcebergQuantity: -0.1},
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "price": {"-86200"}, "icebergQty": {"-0.1"}},
 		},
 		{name: "time in force alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, TimeInForce: TimeInForceGoodTillCancel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "timeInForce": {"GTC"}}},
 		{name: "IOC time in force alone", ex: e, req: &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, Quantity: 0.5, TimeInForce: TimeInForceImmediateOrCancel}, exp: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "timeInForce": {"IOC"}}},

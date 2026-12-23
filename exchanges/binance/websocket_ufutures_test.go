@@ -26,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/dispatch"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
@@ -2446,6 +2447,109 @@ func TestSendDerivativesStreamCommand(t *testing.T) {
 	})
 }
 
+// clientContexts are the contexts of clients that enable the websocket with an account of their own, or part of one
+var clientContexts = map[string]func(context.Context) context.Context{
+	"another account's credentials": func(ctx context.Context) context.Context {
+		return accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+	},
+	"another sub-account": func(ctx context.Context) context.Context {
+		return accounts.DeploySubAccountOverrideToContext(ctx, "other-sub-account")
+	},
+	"an API key without its secret": func(ctx context.Context) context.Context {
+		return accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other-key"})
+	},
+}
+
+func TestConfiguredAccountContext(t *testing.T) {
+	t.Parallel()
+	configured := &accounts.Credentials{Key: "test-key", Secret: "test-secret", SubAccount: "test-sub-account"}
+	for name, enabledWith := range clientContexts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
+				assert.Fail(t, "no REST request should be made")
+			})
+			ctx := enabledWith(t.Context())
+			for _, unusable := range []*accounts.Credentials{nil, {Key: "test-key"}} {
+				ex.SetCredentials(unusable)
+				assert.Equal(t, ctx, ex.configuredAccountContext(ctx), "the client's context should be kept without a usable configured account")
+			}
+			ex.SetCredentials(configured)
+			creds, err := ex.GetCredentials(ex.configuredAccountContext(ctx))
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, configured, creds, "the context should give the configured account's credentials")
+			assert.Equal(t, t.Context(), ex.configuredAccountContext(t.Context()), "a context without an account should be kept")
+			creds, err = ex.GetCredentials(ex.configuredAccountContext(accounts.DeploySubAccountOverrideToContext(ctx, "third-sub-account")))
+			require.NoError(t, err, "GetCredentials must not error for a client with a sub-account override as well")
+			assert.Equal(t, configured, creds, "the client's sub-account override should be dropped as well")
+			// The configured account signs nothing in an exchange loaded by config without authenticated support
+			ex.SkipAuthCheck, ex.LoadedByConfig = false, true
+			ex.API.AuthenticatedSupport, ex.API.AuthenticatedWebsocketSupport = false, false
+			assert.Equal(t, ctx, ex.configuredAccountContext(ctx), "the client's context should be kept without authenticated support")
+		})
+	}
+}
+
+// TestUserDataStreamsOfConfiguredAccount checks that a user data stream's listen key requests are the configured
+// account's, or without one the client's, and that its events store the configured account's balances, whichever client
+// enabled the websocket
+func TestUserDataStreamsOfConfiguredAccount(t *testing.T) {
+	t.Parallel()
+	margin := userDataRetryProduct{asset.Margin, marginPrivateFilter, "/sapi/v2/margin/listen-key", (*Exchange).generateMarginUserDataSubscriptions, (*Exchange).wsHandleMarginUserData}
+	for _, p := range append([]userDataRetryProduct{margin}, userDataRetryProducts...) {
+		for name, tc := range map[string]struct {
+			configured *accounts.Credentials
+			refused    bool // the first listen key request, so that the stream is its retry's
+			apiKey     string
+		}{
+			"kept alive":                           {&accounts.Credentials{Key: "test-key", Secret: "test-secret"}, false, "test-key"},
+			"retried without a configured account": {nil, true, "other-key"},
+		} {
+			t.Run(p.a.String()+" first subscription "+name, func(t *testing.T) {
+				t.Parallel()
+				v := &userDataRetryVenue{refuseKey: func(n int32) bool { return tc.refused && n == 1 }}
+				ex := newUserDataRetryExchange(t, p, v, time.Millisecond)
+				ex.userDataRetry.keepalive = 10 * time.Millisecond
+				ex.SetCredentials(tc.configured)
+				err := ex.Websocket.Connect(clientContexts["another account's credentials"](t.Context()))
+				require.Equal(t, tc.refused, errors.Is(err, websocket.ErrSubscriptionFailure), "Connect must report a subscription failure exactly when the first request is refused")
+				require.Eventually(t, func() bool { return v.streams.Load() == 1 && v.keepalives.Load() > 0 }, 30*time.Second, time.Millisecond, "the stream must be subscribed and kept alive")
+				require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+				assert.Equal(t, []string{tc.apiKey}, v.sentAPIKeys(), "every request should use the stream account's API key")
+			})
+		}
+
+		for name, enabledWith := range clientContexts {
+			t.Run(p.a.String()+" enabled with "+name, func(t *testing.T) {
+				t.Parallel()
+				// Listen key request 1 is the subscription's, 2 its retry's, 3 the renewal's and 4 the unsubscription's
+				v := &userDataRetryVenue{refuseKey: func(n int32) bool { return n == 1 }}
+				ex := newUserDataRetryExchange(t, p, v, time.Millisecond)
+				ex.userDataRetry.keepalive = 50 * time.Millisecond
+				ctx := enabledWith(t.Context())
+				require.ErrorIs(t, ex.Websocket.Connect(ctx), websocket.ErrSubscriptionFailure, "Connect must report the refused subscription")
+				conn, err := ex.Websocket.GetConnection(p.filter)
+				require.NoError(t, err, "GetConnection must not error")
+				require.Eventually(t, func() bool { return v.streams.Load() == 1 && v.keepalives.Load() > 0 }, 30*time.Second, time.Millisecond, "the stream must be subscribed again and kept alive")
+				require.NoError(t, p.handle(ex, ctx, conn, []byte(`{"stream":"ended","data":{"e":"listenKeyExpired","E":1791300000001}}`)), "the expiry must be handled")
+				require.Eventually(t, func() bool { return v.streams.Load() == 2 }, 30*time.Second, time.Millisecond, "the stream must be renewed")
+				s := ex.Websocket.GetSubscription(&subscription.Subscription{Channel: userDataStreamChannel, Asset: p.a})
+				require.NoError(t, ex.UnsubscribeUserData(ctx, conn, subscription.List{s}), "UnsubscribeUserData must not error")
+				assert.Equal(t, int32(4), v.listenKeys.Load(), "the subscription, its retry, the renewal and the unsubscription should each request the listen key")
+				// Shut down first, as an event starts a REST refresh of the balances while the websocket is connected
+				require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+				if i := slices.IndexFunc(balanceEvents, func(event balanceEvent) bool { return event.a == p.a }); i >= 0 {
+					event := balanceEvents[i]
+					update := fmt.Appendf(nil, `{"stream":%q,"data":%s}`, testListenKey, event.walletEvent(event.eventTotal))
+					require.NoError(t, p.handle(ex, ctx, conn, update), "the balance event must be handled")
+					assert.Equal(t, event.eventTotal, storedBalance(t, ex, event.a, event.code).Total, "the event should be stored for the configured account")
+				}
+				assert.Equal(t, []string{"test-key"}, v.sentAPIKeys(), "every listen key request should be the configured account's")
+			})
+		}
+	}
+}
+
 func TestGenerateUserDataSubscriptions(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
@@ -3095,7 +3199,10 @@ type userDataRetryVenue struct {
 	heldKeepalive   *heldRequest
 	refuseKeepalive bool
 	// listenKey returns the listen key that listen key request n is answered with, testListenKey when unset
-	listenKey              func(n int32) string
+	listenKey func(n int32) string
+	// apiKeys holds the API keys the requests were sent with, each once
+	mu                     sync.Mutex
+	apiKeys                []string
 	listenKeys, keepalives atomic.Int32
 	streams                atomic.Int32
 	recorder               streamRequestRecorder
@@ -3110,6 +3217,13 @@ func (h *heldRequest) hold() {
 	}
 }
 
+// sentAPIKeys returns the API keys the requests were sent with, each once
+func (v *userDataRetryVenue) sentAPIKeys() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.apiKeys)
+}
+
 // serveListenKeys returns a handler answering the listen key requests on path as v sets out
 func (v *userDataRetryVenue) serveListenKeys(t *testing.T, path string) func(http.ResponseWriter, *http.Request) {
 	t.Helper()
@@ -3117,6 +3231,11 @@ func (v *userDataRetryVenue) serveListenKeys(t *testing.T, path string) func(htt
 		if !assert.Equal(t, path, r.URL.Path, "only listen keys should be requested") {
 			return
 		}
+		v.mu.Lock()
+		if apiKey := r.Header.Get("X-MBX-APIKEY"); !slices.Contains(v.apiKeys, apiKey) {
+			v.apiKeys = append(v.apiKeys, apiKey)
+		}
+		v.mu.Unlock()
 		if r.Method == http.MethodPut {
 			if v.keepalives.Add(1) == 1 && v.heldKeepalive != nil {
 				v.heldKeepalive.hold()
@@ -5697,14 +5816,18 @@ func TestPinCredentials(t *testing.T) {
 		assert.Equal(t, "test-key", pinned.Key, "a request under the context should sign with the credentials pinned")
 	})
 
-	t.Run("keeps a context's credentials", func(t *testing.T) {
+	t.Run("pins a context's credentials", func(t *testing.T) {
 		t.Parallel()
 		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
-		parent := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-		ctx, creds, err := ex.pinCredentials(parent)
+		store := new(accounts.ContextCredentialsStore)
+		store.Load(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+		ctx, creds, err := ex.pinCredentials(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, store))
 		require.NoError(t, err, "pinCredentials must not error")
-		assert.Same(t, parent, ctx, "pinCredentials should keep a context carrying credentials")
 		assert.Equal(t, "other-key", creds.Key, "pinCredentials should return the context's credentials")
+		store.Load(&accounts.Credentials{Key: "third-key", Secret: "third-secret"})
+		pinned, err := ex.GetCredentials(ctx)
+		require.NoError(t, err, "GetCredentials must not error")
+		assert.Equal(t, "other-key", pinned.Key, "a request under the context should sign with the credentials pinned")
 	})
 
 	t.Run("refuses without credentials", func(t *testing.T) {
@@ -5712,9 +5835,25 @@ func TestPinCredentials(t *testing.T) {
 		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
 		ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
 		ex.SetCredentials(&accounts.Credentials{})
-		_, _, err := ex.pinCredentials(t.Context())
+		ctx, _, err := ex.pinCredentials(t.Context())
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "pinCredentials should refuse without credentials")
+		assert.Equal(t, t.Context(), ctx, "pinCredentials should return the context unchanged without credentials")
 	})
+}
+
+func TestSigningContext(t *testing.T) {
+	t.Parallel()
+	ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+	configured, other := ex.GetDefaultCredentials(), &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+	ctx := ex.signingContext(t.Context())
+	ex.SetCredentials(other)
+	creds, err := ex.GetCredentials(ctx)
+	require.NoError(t, err, "GetCredentials must not error")
+	assert.Equal(t, configured, creds, "every request under the context should sign for the account configured at the call")
+
+	ex.SkipAuthCheck = false
+	ex.SetCredentials(nil)
+	assert.Equal(t, t.Context(), ex.signingContext(t.Context()), "signingContext should return the context unchanged without credentials")
 }
 
 func TestRequestListenKey(t *testing.T) {
@@ -5731,6 +5870,7 @@ func TestRequestListenKey(t *testing.T) {
 		assert.Equal(t, testListenKey, listenKey, "requestListenKey should return the listen key Binance returned")
 		assert.Equal(t, listenKeyRequest{account: "test-key", number: 2}, req, "requestListenKey should return what was recorded before the request")
 		assert.Equal(t, []listenKeyEvent{{listenKey: "expired", number: 1}, {listenKey: testListenKey, number: 3}}, ex.listenKeyExpiries.keys[asset.USDTMarginedFutures], "the returned key should be recorded after the request")
+		assert.Equal(t, map[string]accounts.Credentials{testListenKey: {Key: "test-key", Secret: "test-secret"}}, ex.listenKeyAccounts.keys, "the returned key should be recorded for the account that requested it")
 	})
 
 	t.Run("a failed request records no key", func(t *testing.T) {
@@ -5760,6 +5900,7 @@ func TestRequestListenKey(t *testing.T) {
 		assert.Equal(t, listenKeyRequest{account: "other-key", number: 2}, req, "requestListenKey should make the request for the context's account")
 		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "another account's request should drop the previous account's expiries")
 		assert.Equal(t, []listenKeyEvent{{listenKey: testListenKey, number: 3}}, ex.listenKeyExpiries.keys[asset.USDTMarginedFutures], "another account's request should keep only its own key")
+		assert.Equal(t, map[string]accounts.Credentials{testListenKey: {Key: "other-key", Secret: "other-secret"}}, ex.listenKeyAccounts.keys, "the returned key should be recorded for the context's account")
 	})
 
 	t.Run("a request without credentials leaves the expiries", func(t *testing.T) {
@@ -5784,6 +5925,143 @@ func TestRequestListenKey(t *testing.T) {
 		require.ErrorIs(t, err, asset.ErrNotSupported, "requestListenKey must refuse an asset without user data streams")
 		assert.Empty(t, ex.listenKeyExpiries.keys, "a refused request should record no key")
 	})
+}
+
+func TestListenKeyAccounts(t *testing.T) {
+	t.Parallel()
+	first := accounts.Credentials{Key: "first-key", Secret: "first-secret"}
+	second := accounts.Credentials{Key: "second-key", Secret: "second-secret", SubAccount: "second-sub-account"}
+	recorded := func(t *testing.T) *listenKeyAccounts {
+		t.Helper()
+		var l listenKeyAccounts
+		l.record("first", &first)
+		l.record("second", &second)
+		return &l
+	}
+
+	t.Run("record", func(t *testing.T) {
+		t.Parallel()
+		l := recorded(t)
+		l.record("first again", &first)
+		assert.Equal(t, map[string]accounts.Credentials{"first": first, "first again": first, "second": second}, l.keys, "record should keep an account's earlier listen key beside its new one")
+		l.record("second", &first)
+		assert.Equal(t, first, l.keys["second"], "record should take the credentials a key was last requested with")
+		l.mu.Lock()
+		assertWaitsFor(t, l.mu.Unlock, func() { l.record("waiting", &first) })
+	})
+
+	t.Run("accountContext", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		l := recorded(t)
+		creds, err := ex.GetCredentials(l.accountContext(t.Context(), []byte(`{"stream":"second","data":{}}`)))
+		require.NoError(t, err, "GetCredentials must not error")
+		assert.Equal(t, &second, creds, "accountContext should carry the credentials recorded for the frame's listen key")
+		for _, frame := range []string{`{"stream":"third","data":{}}`, `{"data":{}}`} {
+			assert.Equalf(t, t.Context(), l.accountContext(t.Context(), []byte(frame)), "accountContext should return ctx as it is for %s", frame)
+		}
+		l.mu.Lock()
+		assertWaitsFor(t, l.mu.Unlock, func() { l.accountContext(t.Context(), []byte(`{"stream":"first"}`)) })
+	})
+}
+
+func TestUserDataStoredForSubscribedAccount(t *testing.T) {
+	t.Parallel()
+	// A user data stream's events are stored, and the refreshes they start signed, for the account its subscription or
+	// listen key was requested with, though SetCredentials has configured another since
+	subscribed := &accounts.Credentials{Key: "test-key", Secret: "test-secret", SubAccount: "test-sub-account"}
+	configured := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+	assertStoredForSubscribed := func(t *testing.T, ex *Exchange, a asset.Item, code currency.Code, total float64) {
+		t.Helper()
+		balance, err := ex.Accounts.GetBalance("", subscribed, a, code)
+		if assert.NoError(t, err, "GetBalance should not error for the subscribed account") {
+			assert.Equal(t, total, balance.Total, "the balance should be stored for the subscribed account")
+		}
+		_, err = ex.Accounts.GetBalance("", configured, a, code)
+		assert.ErrorIs(t, err, accounts.ErrNoBalances, "nothing should be stored for the account configured since")
+	}
+
+	t.Run(asset.Spot.String(), func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+			assert.Failf(t, "unexpected request", "%s should not be requested", r.URL.Path)
+		})
+		conn := &answeredConnection{answer: func(ctx context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+			req, ok := payload.(*WebsocketAPIRequest)
+			if !assert.True(t, ok, "a WebSocket API request should be sent") {
+				return nil, websocket.ErrSignatureTimeout
+			}
+			response := fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":7}}`, req.ID)
+			return response, ex.wsHandleSpotAPIData(ctx, new(matchRecordingConnection), response)
+		}}
+		ex.SetCredentials(subscribed)
+		_, err := ex.subscribeUserDataStream(t.Context(), conn)
+		require.NoError(t, err, "subscribeUserDataStream must not error")
+		ex.SetCredentials(configured)
+		event := []byte(`{"subscriptionId":7,"event":{"e":"outboundAccountPosition","E":1791300000001,"u":1791300000000,"B":[{"a":"BTC","f":"0.25","l":"0.01"}]}}`)
+		require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), nil, event), "wsHandleSpotAPIData must not error")
+		assertStoredForSubscribed(t, ex, asset.Spot, currency.BTC, 0.26)
+	})
+
+	orders := map[asset.Item]string{
+		asset.USDTMarginedFutures: "BTCUSDT",
+		asset.CoinMarginedFutures: "BTCUSD_PERP",
+		asset.Options:             "BTC-261030-85000-C",
+	}
+	for i, tc := range balanceEvents {
+		product := userDataRetryProducts[i]
+		for _, event := range []struct {
+			name, data string
+			refreshes  int  // an order event's refresh is confirmed by another
+			replaced   bool // another listen key is returned before the event is handled
+		}{
+			{"balance event", string(tc.walletEvent(tc.restTotal)), 1, false},
+			{"balance event of a replaced listen key", string(tc.walletEvent(tc.restTotal)), 1, true},
+			{"order event", `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"` + orders[tc.a] + `","S":"BUY","o":"LIMIT","f":"GTC","q":"1","p":"500","x":"NEW","X":"NEW","i":33,"T":1791300000000}}`, 2, false},
+		} {
+			t.Run(tc.a.String()+" "+event.name, func(t *testing.T) {
+				t.Parallel()
+				require.Equal(t, tc.a, product.a, "the balance event must be the product's")
+				var mu sync.Mutex
+				var signers []string
+				listenKeys := []string{testListenKey, "another-listen-key"}
+				serveBalances := serveBalanceRefreshReplies(t)
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == product.keyPath {
+						_, err := fmt.Fprintf(w, `{"listenKey":%q}`, listenKeys[0])
+						assert.NoError(t, err, "Write should not error")
+						listenKeys = listenKeys[1:]
+						return
+					}
+					mu.Lock()
+					signers = append(signers, r.Header.Get("X-MBX-APIKEY"))
+					mu.Unlock()
+					serveBalances(w, r)
+				})
+				connectBalanceRefreshes(t, ex)
+				ex.SetCredentials(subscribed)
+				_, _, err := ex.requestListenKey(t.Context(), tc.a)
+				require.NoError(t, err, "requestListenKey must not error")
+				if event.replaced {
+					_, _, err = ex.requestListenKey(t.Context(), tc.a)
+					require.NoError(t, err, "requestListenKey must not error for the listen key's replacement")
+				}
+				ex.SetCredentials(configured)
+				require.NoError(t, product.handle(ex, t.Context(), nil, []byte(`{"stream":"`+testListenKey+`","data":`+event.data+`}`)), "handling the event must not error")
+				require.Eventually(t, func() bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return len(signers) == event.refreshes
+				}, 30*time.Second, time.Millisecond, "the event must refresh the balances")
+				assertStoredForSubscribed(t, ex, tc.a, tc.code, tc.restTotal)
+				mu.Lock()
+				defer mu.Unlock()
+				for _, signer := range signers {
+					assert.Equal(t, subscribed.Key, signer, "each refresh should be signed for the subscribed account")
+				}
+			})
+		}
+	}
 }
 
 func TestListenKeyExpiriesRequesting(t *testing.T) {
@@ -7663,7 +7941,7 @@ func TestWebsocketHandleUSDTMarginedFuturesUserData(t *testing.T) {
 		},
 		&order.Detail{
 			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 86100.1, Amount: 0.5, TriggerPrice: 86476.89, AverageExecutedPrice: 86104.2,
-			ExecutedAmount: 0.25, Cost: 21526.05, RemainingAmount: 0.25, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886774", ClientOrderID: "TEST",
+			ExecutedAmount: 0.25, Cost: 21526.05, CostAsset: currency.USDT, RemainingAmount: 0.25, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886774", ClientOrderID: "TEST",
 			Type: order.TrailingStop, Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.USDTMarginedFutures,
 			Date: time.UnixMilli(1568879465650), LastUpdated: time.UnixMilli(1568879465650), Pair: testUSDTMarginedFuturesPair,
 			Trades: []order.TradeHistory{{
@@ -7735,6 +8013,8 @@ var (
 func TestUserDataPair(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
+	// USD ends FDUSD, so its pairs are either side of the FDUSD one
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSD(), currency.NewPair(currency.BTC, currency.NewCode("FDUSD")), currency.NewPair(currency.ETH, currency.USD), currency.NewPair(currency.BTC, currency.NewCode("U"))}, false), "StorePairs must not error")
 	// The cases share ex, whose options pairs are deleted after them, so they run in order
 	for _, tc := range []struct {
 		symbol  string
@@ -7747,7 +8027,13 @@ func TestUserDataPair(t *testing.T) { //nolint:tparallel // the cases share ex, 
 		{"BTC-261030-85000-C", asset.Options, testOptionsPair, nil},
 		{"BTCUSD_261225", asset.CoinMarginedFutures, testCoinMarginedFuturesUnlistedPair, nil},
 		{"BTC-261031-90000-C", asset.Options, testOptionsUnlistedPair, nil},
-		{"NEWCOINUSDT", asset.USDTMarginedFutures, currency.EMPTYPAIR, currency.ErrPairNotFound},
+		{"NEWCOINUSDT", asset.USDTMarginedFutures, currency.NewPairWithDelimiter("NEWCOIN", "USDT", currency.UnderscoreDelimiter), nil},
+		{"NEWCOINXYZ", asset.USDTMarginedFutures, currency.EMPTYPAIR, currency.ErrPairNotFound},
+		{"USDT", asset.USDTMarginedFutures, currency.EMPTYPAIR, currency.ErrPairNotFound},
+		{"NEWCOINFDUSD", asset.Spot, currency.NewPairWithDelimiter("NEWCOIN", "FDUSD", currency.DashDelimiter), nil},
+		{"NEWCOINUSD", asset.Spot, currency.NewPairWithDelimiter("NEWCOIN", "USD", currency.DashDelimiter), nil},
+		{"NEWCOINU", asset.Spot, currency.NewPairWithDelimiter("NEWCOIN", "U", currency.DashDelimiter), nil},
+		{"NEWMARGINCOINUSDT", asset.Margin, currency.NewPairWithDelimiter("NEWMARGINCOIN", "USDT", currency.DashDelimiter), nil},
 		{"BTCUSDT_261225", asset.USDTMarginedFutures, currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.UnderscoreDelimiter).Upper(), nil},
 		{"BTCUSD261225", asset.CoinMarginedFutures, currency.EMPTYPAIR, currency.ErrPairNotFound},
 		{"BTC261031C", asset.Options, currency.EMPTYPAIR, currency.ErrPairNotFound},
@@ -7759,9 +8045,51 @@ func TestUserDataPair(t *testing.T) { //nolint:tparallel // the cases share ex, 
 			assert.Equalf(t, tc.exp, pair, "userDataPair should return the pair of %s %q", tc.a, tc.symbol)
 		})
 	}
+	t.Run("before any pairs are loaded", func(t *testing.T) {
+		unloaded := new(Exchange)
+		unloaded.SetDefaults()
+		pair, err := unloaded.userDataPair("BTC-261031-90000-C", asset.Options)
+		require.NoError(t, err, "userDataPair must not error")
+		assert.Equal(t, testOptionsUnlistedPair, pair, "userDataPair should split the symbol at its delimiter")
+	})
+	t.Run("an asset GCT does not have", func(t *testing.T) {
+		unknown := new(Exchange)
+		unknown.CurrencyPairs.UseGlobalFormat, unknown.CurrencyPairs.ConfigFormat = true, &currency.PairFormat{Uppercase: true}
+		_, err := unknown.userDataPair("BTCUSDT", asset.Empty)
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "userDataPair should return the error of the asset's pairs")
+	})
 	ex.CurrencyPairs.Delete(asset.Options)
 	_, err := ex.userDataPair("BTC-261031-90000-C", asset.Options)
 	assert.ErrorIs(t, err, currency.ErrAssetNotFound, "userDataPair should return the error of a missing pair format")
+}
+
+func TestUserDataOfNewListings(t *testing.T) {
+	t.Parallel()
+	// Contracts are listed between updates of the available pairs, and what happens to the account on them must not wait
+	// for the next one
+	for name, event := range map[string]string{
+		"order":      `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"NEWCOINUSDT","S":"BUY","o":"LIMIT","f":"GTC","q":"5","p":"1.5","x":"NEW","X":"NEW","i":31,"T":1791300000000}}`,
+		"algo order": `{"e":"ALGO_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"NEWCOINUSDT","S":"SELL","o":"STOP_MARKET","f":"GTC","at":"CONDITIONAL","q":"5","X":"NEW","aid":31,"tp":"1.5"}}`,
+		"position":   `{"e":"ACCOUNT_UPDATE","E":1791300000001,"T":1791300000000,"a":{"m":"ORDER","B":[],"P":[{"s":"NEWCOINUSDT","pa":"5","ep":"1.5","ps":"BOTH"}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			data := fmt.Appendf(nil, `{"stream":%q,"data":%s}`, testListenKey, event)
+			require.NoError(t, ex.wsHandleUSDTMarginedFuturesUserData(t.Context(), nil, data), "wsHandleUSDTMarginedFuturesUserData must not error")
+			payloads := relayedPayloads(ex)
+			require.NotEmpty(t, payloads, "the event must be relayed")
+			var pair currency.Pair
+			switch relayed := payloads[len(payloads)-1].(type) {
+			case *order.Detail:
+				pair = relayed.Pair
+			case []futures.Position:
+				require.Len(t, relayed, 1, "the position must be relayed")
+				pair = relayed[0].Pair
+			}
+			assert.Equal(t, currency.NewPairWithDelimiter("NEWCOIN", "USDT", currency.UnderscoreDelimiter), pair, "the event should be relayed with the contract's pair")
+		})
+	}
 }
 
 func TestUserDataUnknownSymbols(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
@@ -7778,12 +8106,12 @@ func TestUserDataUnknownSymbols(t *testing.T) { //nolint:tparallel // the cases 
 		{
 			name:   "USDⓈ-M order of a symbol without a pair",
 			handle: ex.wsHandleUSDTMarginedFuturesUserData,
-			data:   `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"NEWCOINUSDT","c":"new-coin","S":"BUY","o":"LIMIT","f":"GTC","q":"5","p":"1.5","ap":"0","sp":"0","x":"NEW","X":"NEW","i":31,"l":"0","z":"0","L":"0","N":"USDT","n":"0","T":1791300000000,"t":0,"b":"7.5","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"0","pP":false,"V":"NONE","pm":"NONE"}}`,
+			data:   `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"NEWCOINXYZ","c":"new-coin","S":"BUY","o":"LIMIT","f":"GTC","q":"5","p":"1.5","ap":"0","sp":"0","x":"NEW","X":"NEW","i":31,"l":"0","z":"0","L":"0","N":"USDT","n":"0","T":1791300000000,"t":0,"b":"7.5","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"0","pP":false,"V":"NONE","pm":"NONE"}}`,
 		},
 		{
 			name:   "USDⓈ-M account update with a position of a symbol without a pair",
 			handle: ex.wsHandleUSDTMarginedFuturesUserData,
-			data:   `{"e":"ACCOUNT_UPDATE","E":1791300000001,"T":1791300000000,"a":{"m":"ORDER","B":[{"a":"USDT","wb":"1000","cw":"1000","bc":"0"}],"P":[{"s":"NEWCOINUSDT","pa":"5","ep":"1.5","bep":"1.5","cr":"0","up":"0","mt":"cross","iw":"0","ps":"BOTH"},{"s":"BTCUSDT","pa":"0.1","ep":"86000","bep":"86034.4","cr":"0","up":"1.5","mt":"cross","iw":"0","ps":"BOTH"}]}}`,
+			data:   `{"e":"ACCOUNT_UPDATE","E":1791300000001,"T":1791300000000,"a":{"m":"ORDER","B":[{"a":"USDT","wb":"1000","cw":"1000","bc":"0"}],"P":[{"s":"NEWCOINXYZ","pa":"5","ep":"1.5","bep":"1.5","cr":"0","up":"0","mt":"cross","iw":"0","ps":"BOTH"},{"s":"BTCUSDT","pa":"0.1","ep":"86000","bep":"86034.4","cr":"0","up":"1.5","mt":"cross","iw":"0","ps":"BOTH"}]}}`,
 			exp: []any{
 				accounts.SubAccounts{{AssetType: asset.USDTMarginedFutures, Balances: accounts.CurrencyBalances{
 					currency.USDT: {Currency: currency.USDT, Total: 1000, Free: 1000},
@@ -7799,7 +8127,7 @@ func TestUserDataUnknownSymbols(t *testing.T) { //nolint:tparallel // the cases 
 		{
 			name:   "USDⓈ-M account update whose only position has no pair",
 			handle: ex.wsHandleUSDTMarginedFuturesUserData,
-			data:   `{"e":"ACCOUNT_UPDATE","E":1791300000003,"T":1791300000002,"a":{"m":"ORDER","B":[{"a":"USDT","wb":"990","cw":"990","bc":"0"}],"P":[{"s":"NEWCOINUSDT","pa":"0","ep":"0","bep":"0","cr":"-10","up":"0","mt":"cross","iw":"0","ps":"BOTH"}]}}`,
+			data:   `{"e":"ACCOUNT_UPDATE","E":1791300000003,"T":1791300000002,"a":{"m":"ORDER","B":[{"a":"USDT","wb":"990","cw":"990","bc":"0"}],"P":[{"s":"NEWCOINXYZ","pa":"0","ep":"0","bep":"0","cr":"-10","up":"0","mt":"cross","iw":"0","ps":"BOTH"}]}}`,
 			exp: []any{accounts.SubAccounts{{AssetType: asset.USDTMarginedFutures, Balances: accounts.CurrencyBalances{
 				currency.USDT: {Currency: currency.USDT, Total: 990, Free: 990},
 			}}}},
@@ -7835,7 +8163,7 @@ func TestUserDataUnknownSymbols(t *testing.T) { //nolint:tparallel // the cases 
 			handle: ex.wsHandleOptionsUserData,
 			data:   `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTC-261031-90000-C","c":"new-option","S":"BUY","o":"LIMIT","f":"GTC","q":"1","p":"500","ap":"0","x":"NEW","X":"NEW","i":33,"l":"0","z":"0","L":"0","N":"USDT","n":"0","T":1791300000000,"t":0,"b":"1","a":"0","m":false,"R":false,"ot":"LIMIT","rp":"0","V":"NONE"}}`,
 			exp: []any{&order.Detail{
-				TimeInForce: order.GoodTillCancel, Price: 500, Amount: 1, RemainingAmount: 1, FeeAsset: currency.USDT, Exchange: ex.Name,
+				TimeInForce: order.GoodTillCancel, Price: 500, Amount: 1, RemainingAmount: 1, CostAsset: currency.USDT, FeeAsset: currency.USDT, Exchange: ex.Name,
 				OrderID: "33", ClientOrderID: "new-option", Type: order.Limit, Side: order.Buy, Status: order.New, AssetType: asset.Options,
 				Date: updated, LastUpdated: updated, Pair: testOptionsUnlistedPair,
 			}},
@@ -7971,11 +8299,14 @@ func assertStoredForSigner(t *testing.T, ex *Exchange, a asset.Item, code curren
 	if assert.NoError(t, err, "GetBalance should not error for the account that signed the request") {
 		assert.Equal(t, total, signer.Total, "the balance should be stored for the account that signed the request")
 	}
-	_, err = ex.Accounts.GetBalance("", &accounts.Credentials{Key: "other-key", Secret: "other-secret"}, a, code)
+	other := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+	_, err = ex.Accounts.GetBalance("", other, a, code)
 	assert.ErrorIs(t, err, accounts.ErrNoBalances, "nothing should be stored for the credentials set while the request was answered")
 	ex.balanceRefresh.mu.Lock()
 	defer ex.balanceRefresh.mu.Unlock()
-	assert.True(t, ex.balanceRefresh.snapshotAccount.IsEmpty(), "no snapshot times should be recorded for another account's reply")
+	state := ex.balanceRefresh.stateOf(other, a)
+	assert.Zero(t, state.snapshotTime, "no snapshot time should be recorded for another account's reply")
+	assert.Empty(t, state.currencySnapshotTimes, "no currency snapshot times should be recorded for another account's reply")
 }
 
 // storedBalance returns the exchange's stored balance of a currency
@@ -8072,8 +8403,8 @@ func TestRefreshAvailableBalances(t *testing.T) {
 	}
 	t.Run("other account", func(t *testing.T) {
 		t.Parallel()
-		// The event and snapshot times are the configured account's, so another account's refresh stores what REST reports
-		// for that account however recent the configured account's snapshot or event
+		// Each account's refresh is judged against its own events and snapshots, so another account's stores what REST
+		// reports for that account however recent the configured account's snapshot or event
 		for i := range balanceEvents {
 			tc := &balanceEvents[i]
 			t.Run(tc.a.String(), func(t *testing.T) {
@@ -8107,6 +8438,10 @@ func TestRefreshAvailableBalances(t *testing.T) {
 				require.NoError(t, err, "GetBalance must not error for the other account")
 				assert.Equal(t, 125.0, got.Free, "the other account's refresh should store its own available balance")
 				assert.Equal(t, 100.0, storedBalance(t, ex, tc.a, tc.code).Total, "the configured account's balance should be left as its event stored it")
+				require.NoError(t, tc.processedBy(ex)(ctx, []byte(newerEvent)), "the other account's event must be processed")
+				lagging, err = ex.refreshAvailableBalances(ctx, tc.a)
+				require.NoError(t, err, "the other account's refresh must not error")
+				assert.True(t, lagging, "the other account's refresh should be judged against its own event")
 			})
 		}
 	})
@@ -8377,10 +8712,10 @@ func TestRefreshBalances(t *testing.T) {
 				ex, requests := newBalanceRefreshExchange(t, tc, nil)
 				ex.refreshBalances(t.Context(), tc.a, true)
 				ex.balanceRefresh.mu.Lock()
-				running, confirming := ex.balanceRefresh.running[tc.a], ex.balanceRefresh.confirming[tc.a]
+				state := *ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a)
 				ex.balanceRefresh.mu.Unlock()
-				assert.False(t, running, "no refresh should start while the websocket is disconnected")
-				assert.False(t, confirming, "no confirmation should await a refresh while the websocket is disconnected")
+				assert.False(t, state.running, "no refresh should start while the websocket is disconnected")
+				assert.False(t, state.confirming, "no confirmation should await a refresh while the websocket is disconnected")
 				assert.Zero(t, requests.Load(), "no balances should be requested while the websocket is disconnected")
 			})
 			for _, c := range []struct {
@@ -8412,8 +8747,71 @@ func TestRefreshBalances(t *testing.T) {
 				require.Eventually(t, func() bool { return !running(tc.a) }, 30*time.Second, time.Millisecond, "the refreshes must finish")
 				assert.Equal(t, int32(3), requests.Load(), "a refresh asked for while one runs should be made once more, then confirmed")
 			})
+			t.Run("refreshes each account", func(t *testing.T) {
+				t.Parallel()
+				release := make(chan struct{})
+				resume := sync.OnceFunc(func() { close(release) })
+				signers := make(chan string, 3)
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					signers <- r.Header.Get("X-MBX-APIKEY")
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					serveBalanceRefreshReplies(t)(w, r)
+				})
+				// The server closes once its requests are answered, so a failed wait must let them go
+				defer resume()
+				running := connectBalanceRefreshes(t, ex)
+				other := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+				ex.refreshBalances(t.Context(), tc.a, true)
+				ex.refreshBalances(accounts.DeployCredentialsToContext(t.Context(), other), tc.a, false)
+				got := make([]string, 2)
+				for i := range got {
+					select {
+					case got[i] = <-signers:
+					case <-time.After(30 * time.Second):
+						require.FailNow(t, "each account's refresh must request its balances while the other's runs")
+					}
+				}
+				assert.ElementsMatch(t, []string{"test-key", "other-key"}, got, "each account's refresh should sign for that account")
+				ex.SetCredentials(other)
+				resume()
+				require.Eventually(t, func() bool { return !running(tc.a) }, 30*time.Second, time.Millisecond, "the refreshes must finish")
+				require.Len(t, signers, 1, "only the refresh asked to confirm must request its balances once more")
+				assert.Equal(t, "test-key", <-signers, "a refresh should confirm for its own account when the exchange's credentials have changed")
+			})
 		})
 	}
+	t.Run("an interval apart", func(t *testing.T) {
+		t.Parallel()
+		tc := &balanceEvents[0]
+		requested := make(chan time.Time, 2)
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			requested <- time.Now()
+			serveBalanceRefreshReplies(t)(w, r)
+		})
+		connectBalanceRefreshes(t, ex)
+		// The other cases shorten the interval an exchange has by default
+		ex.balanceRefresh.interval = 0
+		ex.refreshBalances(t.Context(), tc.a, true)
+		require.Eventually(t, func() bool { return len(requested) == 2 }, 30*time.Second, time.Millisecond, "the refresh must be confirmed")
+		first, second := <-requested, <-requested
+		assert.GreaterOrEqual(t, second.Sub(first), balanceRefreshInterval, "the refresh should be confirmed no sooner than an interval later")
+	})
+	t.Run("without usable credentials", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := newBalanceRefreshExchange(t, &balanceEvents[0], nil)
+		connectBalanceRefreshes(t, ex)
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		ex.refreshBalances(t.Context(), asset.USDTMarginedFutures, true)
+		ex.balanceRefresh.mu.Lock()
+		defer ex.balanceRefresh.mu.Unlock()
+		assert.Empty(t, ex.balanceRefresh.states, "no refresh should start without an account to refresh")
+		assert.Zero(t, requests.Load(), "no balances should be requested without an account to refresh")
+	})
 }
 
 func TestRunBalanceRefresh(t *testing.T) {
@@ -8497,21 +8895,20 @@ func TestRunBalanceRefresh(t *testing.T) {
 					}
 					r := &ex.balanceRefresh
 					r.mu.Lock()
-					r.running = map[asset.Item]bool{tc.a: !c.idle}
-					r.pending = map[asset.Item]bool{}
-					r.confirming = map[asset.Item]bool{tc.a: !c.balanceEvent}
+					state := r.stateOf(ex.GetDefaultCredentials(), tc.a)
+					state.running, state.pending, state.confirming = !c.idle, !c.connected, !c.balanceEvent
 					// The stream reported the balance at the current replies' update time, which the flat reply predates
-					r.eventTimes = map[asset.Item]map[*currency.Item]time.Time{tc.a: {tc.code.Item: time.UnixMilli(1791300000000)}}
+					state.eventTimes[tc.code.Item] = time.UnixMilli(1791300000000)
 					r.mu.Unlock()
 					if c.idle {
 						ex.refreshBalances(t.Context(), tc.a, false)
 						require.Eventually(t, func() bool {
 							r.mu.Lock()
 							defer r.mu.Unlock()
-							return !r.running[tc.a]
+							return !state.running
 						}, 30*time.Second, time.Millisecond, "the refresh must finish")
 					} else {
-						ex.runBalanceRefresh(t.Context(), tc.a, time.Millisecond)
+						ex.runBalanceRefresh(t.Context(), state, tc.a, time.Millisecond)
 					}
 					var wantFree []float64
 					for n := range int(c.refreshes) {
@@ -8539,8 +8936,9 @@ func TestRunBalanceRefresh(t *testing.T) {
 					}
 					r.mu.Lock()
 					defer r.mu.Unlock()
-					assert.False(t, r.running[tc.a], "the refresh should no longer run once it returns")
-					assert.Equal(t, c.owed, r.confirming[tc.a], "the refresh should leave a confirmation owed only when it stops without confirming one")
+					assert.False(t, state.running, "the refresh should no longer run once it returns")
+					assert.False(t, state.pending, "the refresh should leave none pending")
+					assert.Equal(t, c.owed, state.confirming, "the refresh should leave a confirmation owed only when it stops without confirming one")
 					assert.Equal(t, c.refreshes, requests.Load(), "the refresh should request the balances once more for a confirmation while connected")
 				})
 			}
@@ -8590,7 +8988,7 @@ func TestStreamBalanceRefreshOutlivesEventContext(t *testing.T) {
 	require.Eventually(t, func() bool {
 		ex.balanceRefresh.mu.Lock()
 		defer ex.balanceRefresh.mu.Unlock()
-		return !ex.balanceRefresh.running[tc.a]
+		return !ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).running
 	}, 30*time.Second, 5*time.Millisecond, "the owned refresh must finish before the test returns")
 }
 
@@ -8626,7 +9024,7 @@ func TestStreamBalanceRefresh(t *testing.T) {
 			running := func() bool {
 				ex.balanceRefresh.mu.Lock()
 				defer ex.balanceRefresh.mu.Unlock()
-				return ex.balanceRefresh.running[tc.a]
+				return ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).running
 			}
 			event := tc.walletEvent(tc.restTotal)
 			require.NoError(t, process(t.Context(), event), "processing the balance event must not error")
@@ -8691,7 +9089,7 @@ func TestStreamBalanceRefreshStopsOnDisconnect(t *testing.T) {
 			require.Eventually(t, func() bool {
 				ex.balanceRefresh.mu.Lock()
 				defer ex.balanceRefresh.mu.Unlock()
-				return !ex.balanceRefresh.running[tc.a]
+				return !ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).running
 			}, 30*time.Second, 5*time.Millisecond, "the refresh must finish")
 			assert.Equal(t, int32(1), requests.Load(), "no refresh should be requested once the websocket disconnects")
 		})
@@ -8699,7 +9097,7 @@ func TestStreamBalanceRefreshStopsOnDisconnect(t *testing.T) {
 }
 
 // connectBalanceRefreshes connects the exchange's websocket, which balance refreshes run while, and shortens the
-// interval between them
+// interval between them. running reports whether any account's refresh of an asset runs
 func connectBalanceRefreshes(t *testing.T, ex *Exchange) (running func(asset.Item) bool) {
 	t.Helper()
 	setup := ex.spotStreamConnectionSetup(ex.Config)
@@ -8710,7 +9108,12 @@ func connectBalanceRefreshes(t *testing.T, ex *Exchange) (running func(asset.Ite
 	return func(a asset.Item) bool {
 		ex.balanceRefresh.mu.Lock()
 		defer ex.balanceRefresh.mu.Unlock()
-		return ex.balanceRefresh.running[a]
+		for account, state := range ex.balanceRefresh.states {
+			if account.asset == a && state.running {
+				return true
+			}
+		}
+		return false
 	}
 }
 
@@ -8912,8 +9315,8 @@ func TestStreamBalanceRefreshRetriesFailedRequest(t *testing.T) {
 	}
 }
 
-// storeWatchingExchange is the exchange an accounts store asks for credentials before each balance it stores, which
-// lets a test see what has happened by the time of a store
+// storeWatchingExchange is the exchange an accounts store asks for credentials before each store, which lets a test see
+// what has happened by the time of one
 type storeWatchingExchange struct {
 	*Exchange
 	beforeStore func()
@@ -9130,19 +9533,35 @@ func TestChangesOpenOrderMargin(t *testing.T) {
 
 func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 	t.Parallel()
+	t.Run("cost in the quote currency of a pair not quoted in USDT", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		pair := currency.NewPair(currency.ETH, currency.BTC)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{pair}, false), "StorePairs must not error")
+		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"ETHBTC","S":"BUY","o":"LIMIT","f":"GTC","q":"2","p":"0.04","ap":"0.04","x":"TRADE","X":"FILLED","i":31,"l":"2","z":"2","L":"0.04","N":"BNB","n":"0.0001","T":1791300000000,"t":5001}}`)
+		require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, asset.USDTMarginedFutures), "processFuturesOrderTradeUpdate must not error")
+		payloads := relayedPayloads(ex)
+		require.Len(t, payloads, 1, "the order must be relayed")
+		d, ok := payloads[0].(*order.Detail)
+		require.True(t, ok, "the payload must be an order")
+		assert.Equal(t, 0.08, d.Cost, "Cost should be what the order traded for")
+		assert.Equal(t, currency.BTC, d.CostAsset, "CostAsset should be the pair's quote currency")
+		assert.Equal(t, currency.BNB, d.FeeAsset, "FeeAsset should be the commission's")
+	})
 	t.Run("fills", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			a        asset.Item
-			symbol   string
-			pair     currency.Pair
-			feeAsset currency.Code
-			fees     [2]string
-			expFees  [2]float64
-			expCosts [2]float64
+			a         asset.Item
+			symbol    string
+			pair      currency.Pair
+			feeAsset  currency.Code
+			fees      [2]string
+			expFees   [2]float64
+			expCosts  [2]float64
+			costAsset currency.Code
 		}{
-			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, [2]string{"34.4", "68.8"}, [2]float64{34.4, 68.8}, [2]float64{86000, 258000}},
-			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, [2]string{"0.00000047", "0.00000093"}, [2]float64{0.00000047, 0.00000093}, [2]float64{}},
+			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, [2]string{"34.4", "68.8"}, [2]float64{34.4, 68.8}, [2]float64{86000, 258000}, currency.USDT},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, [2]string{"0.00000047", "0.00000093"}, [2]float64{0.00000047, 0.00000093}, [2]float64{}, currency.EMPTYCODE},
 		} {
 			t.Run(tc.a.String(), func(t *testing.T) {
 				t.Parallel()
@@ -9173,18 +9592,18 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				}
 				exp := []any{
 					&order.Detail{
-						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, RemainingAmount: 3, FeeAsset: tc.feeAsset, Exchange: ex.Name,
+						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, RemainingAmount: 3, CostAsset: tc.costAsset, FeeAsset: tc.feeAsset, Exchange: ex.Name,
 						OrderID: "4242", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Buy, Status: order.New, AssetType: tc.a,
 						Date: time.UnixMilli(1791300000000), LastUpdated: time.UnixMilli(1791300000000), Pair: tc.pair,
 					},
 					&order.Detail{
-						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, AverageExecutedPrice: 86000, ExecutedAmount: 1, Cost: tc.expCosts[0],
+						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, AverageExecutedPrice: 86000, ExecutedAmount: 1, Cost: tc.expCosts[0], CostAsset: tc.costAsset,
 						RemainingAmount: 2, FeeAsset: tc.feeAsset, Exchange: ex.Name, OrderID: "4242", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Buy,
 						Status: order.PartiallyFilled, AssetType: tc.a, Date: time.UnixMilli(1791300000100), LastUpdated: time.UnixMilli(1791300000100),
 						Pair: tc.pair, Trades: trades[:1],
 					},
 					&order.Detail{
-						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, AverageExecutedPrice: 86000, ExecutedAmount: 3, Cost: tc.expCosts[1],
+						TimeInForce: order.GoodTillCancel, Price: 86000, Amount: 3, AverageExecutedPrice: 86000, ExecutedAmount: 3, Cost: tc.expCosts[1], CostAsset: tc.costAsset,
 						FeeAsset: tc.feeAsset, Exchange: ex.Name, OrderID: "4242", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Buy, Status: order.Filled,
 						AssetType: tc.a, Date: time.UnixMilli(1791300000200), LastUpdated: time.UnixMilli(1791300000200), CloseTime: time.UnixMilli(1791300000200),
 						Pair: tc.pair, Trades: trades[1:],
@@ -9226,7 +9645,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		data := `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTCUSDT","c":"autoclose-1791300000000","S":"SELL","o":"LIQUIDATION","f":"IOC","q":"0.1","p":"84000","ap":"84100","sp":"0","x":"CALCULATED","X":"FILLED","i":8886780,"l":"0.1","z":"0.1","L":"84100","N":"USDT","n":"42.05","T":1791300000000,"t":10200,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIQUIDATION","ps":"BOTH","cp":false,"rp":"-190","pP":false,"si":0,"ss":0,"V":"NONE","pm":"NONE","gtd":0,"er":"0"}}`
 		require.NoError(t, ex.wsHandleUSDTMarginedFuturesUserData(t.Context(), nil, []byte(`{"stream":"`+testListenKey+`","data":`+data+`}`)), "wsHandleUSDTMarginedFuturesUserData must not error")
 		exp := []any{&order.Detail{
-			TimeInForce: order.ImmediateOrCancel, Price: 84000, Amount: 0.1, AverageExecutedPrice: 84100, ExecutedAmount: 0.1, Cost: 8410,
+			TimeInForce: order.ImmediateOrCancel, Price: 84000, Amount: 0.1, AverageExecutedPrice: 84100, ExecutedAmount: 0.1, Cost: 8410, CostAsset: currency.USDT,
 			FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886780", ClientOrderID: "autoclose-1791300000000", Type: order.Liquidation, Side: order.Sell,
 			Status: order.Filled, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791300000000), LastUpdated: time.UnixMilli(1791300000000),
 			CloseTime: time.UnixMilli(1791300000000), Pair: testUSDTMarginedFuturesPair,
@@ -9259,7 +9678,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		}
 		exp := []any{
 			&order.Detail{
-				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84100, ExecutedAmount: 1, Cost: 84100, RemainingAmount: 3,
+				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84100, ExecutedAmount: 1, Cost: 84100, CostAsset: currency.USDT, RemainingAmount: 3,
 				FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886781", ClientOrderID: "autoclose-1791300000000", Type: order.Liquidation, Side: order.Buy,
 				Status: order.PartiallyFilled, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791300000000), LastUpdated: time.UnixMilli(1791300000000),
 				Pair: testUSDTMarginedFuturesPair,
@@ -9269,7 +9688,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				}},
 			},
 			&order.Detail{
-				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84200, ExecutedAmount: 3, Cost: 252600, RemainingAmount: 1,
+				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84200, ExecutedAmount: 3, Cost: 252600, CostAsset: currency.USDT, RemainingAmount: 1,
 				FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886781", ClientOrderID: "autoclose-1791300000000", Type: order.Liquidation, Side: order.Buy,
 				Status: order.PartiallyFilled, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791300000100), LastUpdated: time.UnixMilli(1791300000100),
 				Pair: testUSDTMarginedFuturesPair,
@@ -9279,7 +9698,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				}},
 			},
 			&order.Detail{
-				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84200, ExecutedAmount: 3, Cost: 252600, RemainingAmount: 1,
+				TimeInForce: order.ImmediateOrCancel, Price: 84300, Amount: 4, AverageExecutedPrice: 84200, ExecutedAmount: 3, Cost: 252600, CostAsset: currency.USDT, RemainingAmount: 1,
 				FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "8886781", ClientOrderID: "autoclose-1791300000000", Type: order.Liquidation, Side: order.Buy,
 				Status: order.Expired, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791300000200), LastUpdated: time.UnixMilli(1791300000200),
 				CloseTime: time.UnixMilli(1791300000200), Pair: testUSDTMarginedFuturesPair,
@@ -9841,7 +10260,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 						Pair:                 p.pair,
 					}
 					if p.a == asset.USDTMarginedFutures {
-						exp.Cost = tc.cost
+						exp.Cost, exp.CostAsset = tc.cost, currency.USDT
 					}
 					if tc.status.IsInactive() {
 						exp.CloseTime = updated
@@ -10265,8 +10684,9 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 								exp.CloseTime = exp.LastUpdated
 							}
 							exp.Pair = p.pair
+							exp.CostAsset = currency.USDT
 							if p.a == asset.CoinMarginedFutures {
-								exp.Cost = 0
+								exp.Cost, exp.CostAsset = 0, currency.EMPTYCODE
 							}
 							for i := range exp.Trades {
 								exp.Trades[i].Exchange = ex.Name
@@ -10346,7 +10766,7 @@ func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel 
 			data: `{"e":"ORDER_TRADE_UPDATE","E":1791300000501,"T":1791300000500,"o":{"s":"BTCUSDT","c":"trail","S":"SELL","o":"MARKET","f":"GTC","q":"0.3","p":"0","ap":"86400.5","sp":"86100.1","x":"TRADE","X":"PARTIALLY_FILLED","i":777,"l":"0.1","z":"0.1","L":"86400.5","N":"USDT","n":"3.45602","T":1791300000500,"t":9002,"b":"0","a":"0","m":false,"R":true,"wt":"CONTRACT_PRICE","ot":"TRAILING_STOP_MARKET","ps":"BOTH","cp":false,"AP":"86476.8","cr":"5.0","pP":false,"si":0,"ss":0,"rp":"0","V":"NONE","pm":"NONE","gtd":0,"er":"0"}}`,
 			exp: &order.Detail{
 				TimeInForce: order.GoodTillCancel, ReduceOnly: true, Amount: 0.3, TriggerPrice: 86476.8, AverageExecutedPrice: 86400.5,
-				ExecutedAmount: 0.1, Cost: 8640.05, RemainingAmount: 0.2, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "777", ClientOrderID: "trail",
+				ExecutedAmount: 0.1, Cost: 8640.05, CostAsset: currency.USDT, RemainingAmount: 0.2, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "777", ClientOrderID: "trail",
 				Type: order.Market, Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.USDTMarginedFutures,
 				Date: time.UnixMilli(1791300000500), LastUpdated: time.UnixMilli(1791300000500), Pair: testUSDTMarginedFuturesPair,
 				Trades: []order.TradeHistory{{
@@ -10463,7 +10883,7 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 		})
 	}
 
-	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("NEWCOINUSDT", "SELL", "STOP_MARKET", "GTC", "NEW", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a symbol without a pair")
+	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("NEWCOINXYZ", "SELL", "STOP_MARKET", "GTC", "NEW", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a symbol without a pair")
 	payloads = relayedPayloads(ex)
 	require.Len(t, payloads, 1, "processFuturesAlgoUpdate must relay only the event of a symbol without a pair")
 	assert.IsType(t, &FuturesAlgoUpdate{}, payloads[0], "processFuturesAlgoUpdate should relay the event of a symbol without a pair")
@@ -10711,6 +11131,72 @@ func TestProcessFuturesAccountUpdate(t *testing.T) {
 	}
 }
 
+// TestSaveEventBalances is not parallel, as while anything subscribes to the global dispatcher, every test's publishes
+// queue on it, and a full queue returns them an error
+func TestSaveEventBalances(t *testing.T) {
+	require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "EnsureRunning must not error")
+	for _, tc := range []struct {
+		name  string
+		event map[currency.Code]accounts.Balance
+		saved int
+		err   error
+	}{
+		{name: "both sides of a trade", event: map[currency.Code]accounts.Balance{currency.BTC: {Total: 1, Free: 1}, currency.USDT: {Total: 500, Hold: 500, UpdatedAt: time.Now().Add(-time.Hour)}}, saved: 2},
+		{name: "one balance that names no asset", event: map[currency.Code]accounts.Balance{currency.EMPTYCODE: {Total: 1}, currency.USDT: {Total: 500, Hold: 500}}, saved: 1, err: currency.ErrCurrencyCodeEmpty},
+		{name: "no balance that names an asset", event: map[currency.Code]accounts.Balance{currency.EMPTYCODE: {Total: 1}}, err: currency.ErrCurrencyCodeEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := newTradingTestExchange(t, serveBalanceRefreshReplies(t))
+			published, err := ex.SubscribeAccountBalances()
+			require.NoError(t, err, "SubscribeAccountBalances must not error")
+			t.Cleanup(func() { assert.NoError(t, published.Release(), "Release should not error") })
+			event := accounts.NewSubAccount(asset.Spot, "")
+			for c, balance := range tc.event {
+				event.Balances.Set(c, balance)
+			}
+			if err := ex.saveEventBalances(t.Context(), event); tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "saveEventBalances must return the error of a balance it leaves out")
+			} else {
+				require.NoError(t, err, "saveEventBalances must not error")
+			}
+			require.Len(t, event.Balances, tc.saved, "saveEventBalances must leave the event the balances it can save")
+			if tc.saved == 0 {
+				_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.Spot)
+				require.ErrorIs(t, err, accounts.ErrNoSubAccounts, "nothing must be stored for the account")
+				return
+			}
+			stored, err := ex.Accounts.CurrencyBalances(ex.GetDefaultCredentials(), asset.Spot)
+			require.NoError(t, err, "CurrencyBalances must not error")
+			assert.Equal(t, event.Balances, stored, "the event should hold the balances as they are stored")
+			for c, balance := range stored {
+				assert.WithinDurationf(t, time.Now(), balance.UpdatedAt, time.Minute, "%s should be stamped with its arrival time", c)
+				assert.Equalf(t, tc.event[c].Total, balance.Total, "%s should be stored at the event's total", c)
+			}
+			select {
+			case change := <-published.Channel():
+				changed, ok := change.(*accounts.SubAccount)
+				require.True(t, ok, "the change must be published as a sub-account")
+				assert.Equal(t, event.Balances, changed.Balances, "the first change published should hold every balance saved")
+				clear(changed.Balances)
+				assert.Len(t, event.Balances, tc.saved, "a subscriber's change to the balances it is given should leave the event's alone")
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "the event's balances must be published")
+			}
+		})
+	}
+
+	t.Run("no usable credentials to save for", func(t *testing.T) {
+		ex := newTradingTestExchange(t, serveBalanceRefreshReplies(t))
+		ex.SkipAuthCheck = false
+		event := accounts.NewSubAccount(asset.Spot, "")
+		event.Balances.Set(currency.BTC, accounts.Balance{Total: 1})
+		event.Balances.Set(currency.EMPTYCODE, accounts.Balance{Total: 1})
+		err := ex.saveEventBalances(t.Context(), event)
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "saveEventBalances should return the save's error")
+		assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "saveEventBalances should return the error of the balance it left out as well")
+	})
+}
+
 // testRESTBalanceSnapshotOrdering checks that an older REST reply cannot replace a newer accepted snapshot.
 func testRESTBalanceSnapshotOrdering(t *testing.T, refresh bool) {
 	t.Helper()
@@ -10763,8 +11249,10 @@ func TestStoreBalanceEvent(t *testing.T) {
 		event       time.Time
 		btcPrevious time.Time
 		ethPrevious time.Time
-		storeErr    error
-		expected    map[*currency.Item]bool
+		// anotherAccount is the time of another account's event of both currencies
+		anotherAccount time.Time
+		storeErr       error
+		expected       map[*currency.Item]bool
 	}{
 		{name: "no recorded time", event: base, expected: both},
 		{name: "account snapshot newer", snapshot: base.Add(time.Millisecond), event: base, expected: both},
@@ -10772,49 +11260,90 @@ func TestStoreBalanceEvent(t *testing.T) {
 		{name: "previous events newer", btcPrevious: base.Add(time.Millisecond), ethPrevious: base.Add(time.Millisecond), event: base},
 		{name: "previous event times differ", btcPrevious: base.Add(time.Millisecond), ethPrevious: base.Add(-time.Millisecond), event: base, expected: map[*currency.Item]bool{currency.ETH.Item: true}},
 		{name: "same previous millisecond", btcPrevious: base, ethPrevious: base, event: base, expected: both},
+		{name: "another account's event newer", anotherAccount: base.Add(time.Millisecond), event: base, expected: both},
 		{name: "store error", event: base, storeErr: accounts.ErrNoBalances, expected: both},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
-				assert.Fail(t, "no REST request should be needed while disconnected")
-			})
-			ex.balanceRefresh.snapshotTimes = map[asset.Item]time.Time{asset.USDTMarginedFutures: tc.snapshot}
-			ex.balanceRefresh.currencySnapshotTimes = map[asset.Item]map[*currency.Item]time.Time{
-				asset.USDTMarginedFutures: {currency.BTC.Item: tc.btc, currency.ETH.Item: tc.eth},
-			}
-			ex.balanceRefresh.eventTimes = map[asset.Item]map[*currency.Item]time.Time{
-				asset.USDTMarginedFutures: {currency.BTC.Item: tc.btcPrevious, currency.ETH.Item: tc.ethPrevious},
-			}
-			var got map[*currency.Item]bool
-			err := ex.storeBalanceEvent(t.Context(), asset.USDTMarginedFutures, tc.event, []currency.Code{currency.BTC, currency.ETH}, func(accepted map[*currency.Item]bool) error {
-				got = accepted
-				if ex.balanceRefresh.storeMu.TryLock() {
-					ex.balanceRefresh.storeMu.Unlock()
-					assert.Fail(t, "the store should hold the balance lock")
-				}
-				return tc.storeErr
-			})
-			if tc.storeErr != nil {
-				require.ErrorIs(t, err, tc.storeErr, "the store error must be returned")
-			} else {
-				require.NoError(t, err, "storing accepted balances must succeed")
-			}
-			assert.Equal(t, tc.expected, got, "only current currencies should reach the store")
-			times := ex.balanceEventTimes(asset.USDTMarginedFutures)
-			previous := map[*currency.Item]time.Time{currency.BTC.Item: tc.btcPrevious, currency.ETH.Item: tc.ethPrevious}
-			for _, c := range []currency.Code{currency.BTC, currency.ETH} {
-				t.Run(c.String(), func(t *testing.T) {
-					t.Parallel()
-					expected := previous[c.Item]
-					if tc.expected[c.Item] {
-						expected = tc.event
-					}
-					assert.Equal(t, expected, times[c.Item], "only accepted currencies should advance their event time")
+		for _, configured := range []bool{true, false} {
+			t.Run(tc.name+map[bool]string{true: ", configured account", false: ", context's account"}[configured], func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
+					assert.Fail(t, "no REST request should be needed while disconnected")
 				})
-			}
-		})
+				ctx, creds, other := t.Context(), &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+				if configured {
+					ex.SetCredentials(creds)
+				} else {
+					ex.SetCredentials(other)
+					ctx = accounts.DeployCredentialsToContext(ctx, creds)
+				}
+				state := ex.balanceRefresh.stateOf(creds, asset.USDTMarginedFutures)
+				state.snapshotTime = tc.snapshot
+				state.currencySnapshotTimes = map[*currency.Item]time.Time{currency.BTC.Item: tc.btc, currency.ETH.Item: tc.eth}
+				state.eventTimes = map[*currency.Item]time.Time{currency.BTC.Item: tc.btcPrevious, currency.ETH.Item: tc.ethPrevious}
+				ex.recordBalanceEvent(other, asset.USDTMarginedFutures, tc.anotherAccount, currency.BTC, currency.ETH)
+				var got map[*currency.Item]bool
+				err := ex.storeBalanceEvent(ctx, asset.USDTMarginedFutures, tc.event, []currency.Code{currency.BTC, currency.ETH}, func(ctx context.Context, account *accounts.Credentials, accepted map[*currency.Item]bool) error {
+					got = accepted
+					ex.SetCredentials(other)
+					assert.Equal(t, creds, account, "the store should be given the event's account")
+					signer, err := ex.GetCredentials(ctx)
+					assert.NoError(t, err, "GetCredentials should not error")
+					assert.Equal(t, creds, signer, "the store's context should carry the event's account, whichever one is configured since")
+					if ex.balanceRefresh.storeMu.TryLock() {
+						ex.balanceRefresh.storeMu.Unlock()
+						assert.Fail(t, "the store should hold the balance lock")
+					}
+					return tc.storeErr
+				})
+				if tc.storeErr != nil {
+					require.ErrorIs(t, err, tc.storeErr, "the store error must be returned")
+				} else {
+					require.NoError(t, err, "storing accepted balances must succeed")
+				}
+				assert.Equal(t, tc.expected, got, "only current currencies should reach the store")
+				times := ex.balanceEventTimes(creds, asset.USDTMarginedFutures)
+				previous := map[*currency.Item]time.Time{currency.BTC.Item: tc.btcPrevious, currency.ETH.Item: tc.ethPrevious}
+				for _, c := range []currency.Code{currency.BTC, currency.ETH} {
+					t.Run(c.String(), func(t *testing.T) {
+						t.Parallel()
+						expected := previous[c.Item]
+						if tc.expected[c.Item] {
+							expected = tc.event
+						}
+						assert.Equal(t, expected, times[c.Item], "only accepted currencies should advance their event time")
+					})
+				}
+			})
+		}
 	}
+
+	t.Run("no usable credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		ex.SkipAuthCheck = false
+		err := ex.storeBalanceEvent(t.Context(), asset.USDTMarginedFutures, base, []currency.Code{currency.BTC}, func(context.Context, *accounts.Credentials, map[*currency.Item]bool) error {
+			assert.Fail(t, "an event should not be stored without an account to store it for")
+			return nil
+		})
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "storeBalanceEvent should return the credentials' error")
+	})
+}
+
+func TestStateOf(t *testing.T) {
+	t.Parallel()
+	var r balanceRefresher
+	creds := accounts.Credentials{Key: "test-key", Secret: "test-secret"}
+	state := r.stateOf(&creds, asset.Options)
+	require.NotNil(t, state, "stateOf must add an account's state on first use")
+	same := creds
+	assert.Same(t, state, r.stateOf(&same, asset.Options), "stateOf should return the state it added")
+	other, subAccount := creds, creds
+	other.Key, subAccount.SubAccount = "other-key", "sub"
+	assert.NotSame(t, state, r.stateOf(&other, asset.Options), "another account should have a state of its own")
+	assert.NotSame(t, state, r.stateOf(&subAccount, asset.Options), "a sub-account should have a state of its own")
+	assert.NotSame(t, state, r.stateOf(&creds, asset.Spot), "another asset should have a state of its own")
+	assert.Same(t, state, r.stateOf(&creds, asset.Options), "stateOf should keep each state")
+	assert.Len(t, r.states, 4, "stateOf should add each state once")
 }
 
 func TestWithBalanceStore(t *testing.T) {
@@ -10883,6 +11412,7 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 	t.Parallel()
 	base := time.UnixMilli(1791300000000)
 	ex := new(Exchange)
+	creds := &accounts.Credentials{Key: "test-key", Secret: "test-secret"}
 	usdtMargined := map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Millisecond)}
 	usdtMarginedNumbers := map[*currency.Item]uint64{currency.BTC.Item: 2, currency.ETH.Item: 3}
 	for _, tc := range []struct {
@@ -10916,22 +11446,24 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ex.recordBalanceEvent(tc.a, tc.time, tc.codes...)
-			assert.Equal(t, tc.times, ex.balanceEventTimes(tc.a), "each currency should keep its latest event time")
-			assert.Equal(t, tc.numbers, ex.balanceRefresh.eventNumbers[tc.a], "each currency the event reports should take its number")
+			ex.recordBalanceEvent(creds, tc.a, tc.time, tc.codes...)
+			assert.Equal(t, tc.times, ex.balanceEventTimes(creds, tc.a), "each currency should keep its latest event time")
+			assert.Equal(t, tc.numbers, ex.balanceRefresh.stateOf(creds, tc.a).eventNumbers, "each currency the event reports should take its number")
 		})
 	}
-	assert.Equal(t, usdtMargined, ex.balanceEventTimes(asset.USDTMarginedFutures), "another asset's event should leave the first asset's times alone")
-	assert.Equal(t, usdtMarginedNumbers, ex.balanceRefresh.eventNumbers[asset.USDTMarginedFutures], "another asset's event should leave the first asset's numbers alone")
+	ex.recordBalanceEvent(&accounts.Credentials{Key: "other-key", Secret: "other-secret"}, asset.USDTMarginedFutures, base.Add(time.Second), currency.BTC)
+	assert.Equal(t, usdtMargined, ex.balanceEventTimes(creds, asset.USDTMarginedFutures), "another asset's or account's event should leave the first asset's times alone")
+	assert.Equal(t, usdtMarginedNumbers, ex.balanceRefresh.stateOf(creds, asset.USDTMarginedFutures).eventNumbers, "another asset's or account's event should leave the first asset's numbers alone")
 }
 
 func TestBalanceEventsRecorded(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
+	creds := &accounts.Credentials{Key: "test-key", Secret: "test-secret"}
 	assert.Zero(t, ex.balanceEventsRecorded(), "no event should be counted before one is recorded")
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, time.UnixMilli(1791300000000), currency.USDT, currency.BNB)
+	ex.recordBalanceEvent(creds, asset.USDTMarginedFutures, time.UnixMilli(1791300000000), currency.USDT, currency.BNB)
 	assert.Equal(t, uint64(1), ex.balanceEventsRecorded(), "an event reporting two currencies should count once")
-	ex.recordBalanceEvent(asset.CoinMarginedFutures, time.UnixMilli(1791300000000), currency.BTC)
+	ex.recordBalanceEvent(creds, asset.CoinMarginedFutures, time.UnixMilli(1791300000000), currency.BTC)
 	assert.Equal(t, uint64(2), ex.balanceEventsRecorded(), "each asset's events should count towards the one total")
 	// A poll reads the count while the user data streams record events
 	var wg sync.WaitGroup
@@ -10939,7 +11471,7 @@ func TestBalanceEventsRecorded(t *testing.T) {
 		wg.Go(func() {
 			var last uint64
 			for range 50 {
-				ex.recordBalanceEvent(asset.Options, time.UnixMilli(1791300000000), currency.USDT)
+				ex.recordBalanceEvent(creds, asset.Options, time.UnixMilli(1791300000000), currency.USDT)
 				count := ex.balanceEventsRecorded()
 				assert.Greater(t, count, last, "the count should rise with each event recorded")
 				last = count
@@ -10953,44 +11485,47 @@ func TestBalanceEventsRecorded(t *testing.T) {
 func TestBalanceEventTimes(t *testing.T) {
 	t.Parallel()
 	base := time.UnixMilli(1791300000000)
-	ex, other := new(Exchange), new(Exchange)
-	assert.Nil(t, ex.balanceEventTimes(asset.USDTMarginedFutures), "an asset without events should have no times")
+	ex, otherExchange := new(Exchange), new(Exchange)
+	creds, other := &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+	assert.Empty(t, ex.balanceEventTimes(creds, asset.USDTMarginedFutures), "an asset without events should have no times")
 	require.True(t, ex.balanceRefresh.mu.TryLock(), "reading the times must let go of the lock")
 	ex.balanceRefresh.mu.Unlock()
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, base, currency.BTC, currency.ETH)
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Second), currency.ETH)
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(-time.Second), currency.BTC, currency.USDT)
-	ex.recordBalanceEvent(asset.CoinMarginedFutures, base.Add(time.Minute), currency.BTC)
-	ex.recordBalanceEvent(asset.Options, time.Time{}, currency.USDT)
-	other.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC)
+	ex.recordBalanceEvent(creds, asset.USDTMarginedFutures, base, currency.BTC, currency.ETH)
+	ex.recordBalanceEvent(creds, asset.USDTMarginedFutures, base.Add(time.Second), currency.ETH)
+	ex.recordBalanceEvent(creds, asset.USDTMarginedFutures, base.Add(-time.Second), currency.BTC, currency.USDT)
+	ex.recordBalanceEvent(creds, asset.CoinMarginedFutures, base.Add(time.Minute), currency.BTC)
+	ex.recordBalanceEvent(creds, asset.Options, time.Time{}, currency.USDT)
+	ex.recordBalanceEvent(other, asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC)
+	otherExchange.recordBalanceEvent(creds, asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC)
 	usdtMargined := map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Second), currency.USDT.Item: base.Add(-time.Second)}
 	coinMargined := map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Minute)}
-	assert.Equal(t, usdtMargined, ex.balanceEventTimes(asset.USDTMarginedFutures), "each currency should have the time of its latest event, which an earlier one leaves as it is")
-	assert.Equal(t, coinMargined, ex.balanceEventTimes(asset.CoinMarginedFutures), "each asset should have times of its own")
-	assert.Empty(t, ex.balanceEventTimes(asset.Options), "an event without a time should leave its currency without one")
-	assert.Nil(t, ex.balanceEventTimes(asset.Margin), "an asset without events should have no times beside those that have")
-	assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Hour)}, other.balanceEventTimes(asset.USDTMarginedFutures), "another account's exchange should have times of its own")
+	assert.Equal(t, usdtMargined, ex.balanceEventTimes(creds, asset.USDTMarginedFutures), "each currency should have the time of its latest event, which an earlier one leaves as it is")
+	assert.Equal(t, coinMargined, ex.balanceEventTimes(creds, asset.CoinMarginedFutures), "each asset should have times of its own")
+	assert.Empty(t, ex.balanceEventTimes(creds, asset.Options), "an event without a time should leave its currency without one")
+	assert.Empty(t, ex.balanceEventTimes(creds, asset.Margin), "an asset without events should have no times beside those that have")
+	assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Hour)}, ex.balanceEventTimes(other, asset.USDTMarginedFutures), "another account should have times of its own")
+	assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base.Add(time.Hour)}, otherExchange.balanceEventTimes(creds, asset.USDTMarginedFutures), "another exchange should have times of its own")
 
-	times := ex.balanceEventTimes(asset.USDTMarginedFutures)
-	ex.recordBalanceEvent(asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC, currency.BNB)
+	times := ex.balanceEventTimes(creds, asset.USDTMarginedFutures)
+	ex.recordBalanceEvent(creds, asset.USDTMarginedFutures, base.Add(time.Hour), currency.BTC, currency.BNB)
 	assert.Equal(t, usdtMargined, times, "a later event should not change the times returned before it")
 	clear(times)
 	assert.Equal(t, map[*currency.Item]time.Time{
 		currency.BTC.Item: base.Add(time.Hour), currency.ETH.Item: base.Add(time.Second), currency.USDT.Item: base.Add(-time.Second), currency.BNB.Item: base.Add(time.Hour),
-	}, ex.balanceEventTimes(asset.USDTMarginedFutures), "changing the times returned should not change the recorded ones")
+	}, ex.balanceEventTimes(creds, asset.USDTMarginedFutures), "changing the times returned should not change the recorded ones")
 
 	t.Run("beside events being recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.balanceRefresh.mu.Lock()
 		read := make(chan map[*currency.Item]time.Time, 1)
-		go func() { read <- ex.balanceEventTimes(asset.USDTMarginedFutures) }()
+		go func() { read <- ex.balanceEventTimes(creds, asset.USDTMarginedFutures) }()
 		select {
 		case <-read:
 			require.FailNow(t, "the times must not be read while an event is recorded")
 		case <-time.After(50 * time.Millisecond):
 		}
-		ex.balanceRefresh.eventTimes = map[asset.Item]map[*currency.Item]time.Time{asset.USDTMarginedFutures: {currency.BTC.Item: base}}
+		ex.balanceRefresh.stateOf(creds, asset.USDTMarginedFutures).eventTimes[currency.BTC.Item] = base
 		ex.balanceRefresh.mu.Unlock()
 		select {
 		case times := <-read:
@@ -11027,6 +11562,7 @@ func TestRecordBalanceSnapshot(t *testing.T) {
 				ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
 			}
 			if tc.noCredentials {
+				ex.SkipAuthCheck = false
 				ex.SetCredentials(nil)
 				if tc.contextOnly {
 					ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "context-key", Secret: "context-secret"})
@@ -11038,26 +11574,30 @@ func TestRecordBalanceSnapshot(t *testing.T) {
 			ex.recordBalanceSnapshot(ctx, asset.Options, base, map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Millisecond)})
 			ex.recordBalanceSnapshot(ctx, asset.Options, base.Add(-time.Millisecond), map[*currency.Item]time.Time{currency.BTC.Item: base.Add(-time.Millisecond)})
 			ex.recordBalanceSnapshot(ctx, asset.Options, time.Time{}, nil)
-			if tc.otherAccount || tc.noCredentials || tc.invalidContext {
-				assert.Empty(t, ex.balanceRefresh.snapshotTimes, "another account should not set a stream watermark")
-				assert.Empty(t, ex.balanceRefresh.currencySnapshotTimes, "another account should not set currency watermarks")
+			if tc.noCredentials && !tc.contextOnly || tc.invalidContext {
+				assert.Empty(t, ex.balanceRefresh.states, "no times should be recorded without an account")
 				return
 			}
-			assert.Equal(t, base, ex.balanceSnapshotTime(asset.Options), "an older snapshot should not lower the account watermark")
-			assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Millisecond)}, ex.balanceRefresh.currencySnapshotTimes[asset.Options], "currency watermarks should retain the latest times independently")
+			creds, err := ex.GetCredentials(ctx)
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, base, ex.balanceSnapshotTime(creds, asset.Options), "an older snapshot should not lower the account watermark")
+			assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: base, currency.ETH.Item: base.Add(time.Millisecond)}, ex.balanceRefresh.stateOf(creds, asset.Options).currencySnapshotTimes, "currency watermarks should retain the latest times independently")
+			assert.Len(t, ex.balanceRefresh.states, 1, "the times should be recorded for one account")
 		})
 	}
-	t.Run("an account configured since replaces the times", func(t *testing.T) {
+	t.Run("an account configured since has times of its own", func(t *testing.T) {
 		t.Parallel()
 		ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
 			assert.Fail(t, "recording a snapshot should send no request")
 		})
 		ex.recordBalanceSnapshot(t.Context(), asset.Options, base, map[*currency.Item]time.Time{currency.BTC.Item: base})
-		ex.SetCredentials(&accounts.Credentials{Key: "new-key", Secret: "new-secret"})
+		configured, creds := ex.GetDefaultCredentials(), &accounts.Credentials{Key: "new-key", Secret: "new-secret"}
+		ex.SetCredentials(creds)
 		older := base.Add(-time.Second)
 		ex.recordBalanceSnapshot(t.Context(), asset.Options, older, map[*currency.Item]time.Time{currency.ETH.Item: older})
-		assert.Equal(t, older, ex.balanceSnapshotTime(asset.Options), "the new account's snapshot time should replace the earlier account's")
-		assert.Equal(t, map[*currency.Item]time.Time{currency.ETH.Item: older}, ex.balanceRefresh.currencySnapshotTimes[asset.Options], "the new account's currency times should replace the earlier account's")
+		assert.Equal(t, older, ex.balanceSnapshotTime(creds, asset.Options), "the new account should have a snapshot time of its own")
+		assert.Equal(t, map[*currency.Item]time.Time{currency.ETH.Item: older}, ex.balanceRefresh.stateOf(creds, asset.Options).currencySnapshotTimes, "the new account should have currency times of its own")
+		assert.Equal(t, base, ex.balanceSnapshotTime(configured, asset.Options), "the earlier account should keep its snapshot time")
 	})
 }
 
@@ -11066,14 +11606,12 @@ func TestBalanceSnapshotTime(t *testing.T) {
 	snapshotTime := time.UnixMilli(1791300000000)
 	for _, tc := range []struct {
 		name string
-		// configured is the account configured after the snapshot, and unset leaves no account configured
+		// configured is the account configured after the snapshot
 		configured *accounts.Credentials
-		unset      bool
 		exp        time.Time
 	}{
 		{name: "the configured account's snapshot", exp: snapshotTime},
 		{name: "an account configured since", configured: &accounts.Credentials{Key: "new-key", Secret: "new-secret"}},
-		{name: "no configured account", unset: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -11084,43 +11622,7 @@ func TestBalanceSnapshotTime(t *testing.T) {
 			if tc.configured != nil {
 				ex.SetCredentials(tc.configured)
 			}
-			if tc.unset {
-				ex.SetCredentials(nil)
-			}
-			assert.Equal(t, tc.exp, ex.balanceSnapshotTime(asset.Spot), "balanceSnapshotTime should return the configured account's snapshot time alone")
-		})
-	}
-}
-
-func TestSnapshotTimesOf(t *testing.T) {
-	t.Parallel()
-	recorded := accounts.Credentials{Key: "test-key", Secret: "test-secret"}
-	snapshotTime := time.UnixMilli(1791300000000)
-	currencyTimes := map[*currency.Item]time.Time{currency.BTC.Item: snapshotTime.Add(-time.Second)}
-	for _, tc := range []struct {
-		name     string
-		creds    *accounts.Credentials
-		recorded bool
-	}{
-		{name: "the recording account", creds: &recorded, recorded: true},
-		{name: "another account", creds: &accounts.Credentials{Key: "other-key", Secret: "other-secret"}},
-		{name: "no account"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := &balanceRefresher{
-				snapshotTimes:         map[asset.Item]time.Time{asset.Spot: snapshotTime},
-				currencySnapshotTimes: map[asset.Item]map[*currency.Item]time.Time{asset.Spot: currencyTimes},
-				snapshotAccount:       recorded,
-			}
-			gotTime, gotCurrencyTimes := r.snapshotTimesOf(tc.creds, asset.Spot)
-			if !tc.recorded {
-				assert.Zero(t, gotTime, "snapshotTimesOf should return no snapshot time for an account that recorded none")
-				assert.Nil(t, gotCurrencyTimes, "snapshotTimesOf should return no currency times for an account that recorded none")
-				return
-			}
-			assert.Equal(t, snapshotTime, gotTime, "snapshotTimesOf should return the recording account's snapshot time")
-			assert.Equal(t, currencyTimes, gotCurrencyTimes, "snapshotTimesOf should return the recording account's currency times")
+			assert.Equal(t, tc.exp, ex.balanceSnapshotTime(ex.GetDefaultCredentials(), asset.Spot), "balanceSnapshotTime should return the account's own snapshot time alone")
 		})
 	}
 }
@@ -11163,6 +11665,41 @@ func testBalanceEventOrdering(t *testing.T, event *balanceEvent) {
 			require.NoError(t, event.processedBy(ex)(t.Context(), []byte(payload)), "the event must be handled")
 			assert.Equal(t, event.eventTotal, storedBalance(t, ex, event.a, event.code).Total, "the event should store its balance")
 			assert.Len(t, ex.Websocket.DataHandler.C, 1, "the event's balances should be relayed")
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		unnamed string
+		err     error
+	}{
+		{name: "balances stored together"},
+		{name: "balances stored together beside one that names no asset", unnamed: `{"a":"","wb":"1","b":"1"},`, err: currency.ErrCurrencyCodeEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, serveBalanceRefreshReplies(t))
+			// The event is of the context's account, which holds less margin back than the configured one
+			other, store := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}, new(accounts.ContextCredentialsStore)
+			store.Load(other)
+			ctx := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, store)
+			for hold, ctx := range map[float64]context.Context{0.5: t.Context(), 0.125: ctx} {
+				held := accounts.NewSubAccount(event.a, "")
+				held.Balances.Set(event.restOnly, accounts.Balance{Total: 1, Hold: hold, Free: 1 - hold})
+				require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{held}, false), "Save must not error")
+			}
+			var stores int
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+				stores++
+				store.Load(ex.GetDefaultCredentials()) // The event's balances are still the first account's
+			}}
+			payload := strings.Replace(string(event.walletEvent(event.eventTotal)), `"B":[`, `"B":[`+tc.unnamed+fmt.Sprintf(`{"a":%q,"wb":"0.25","b":"0.25"},`, event.restOnly), 1)
+			require.ErrorIs(t, event.processedBy(ex)(ctx, []byte(payload)), tc.err, "the event must report an error only for the unnamed balance")
+			assert.Equal(t, 1, stores, "the event's balances should be stored together")
+			stored, err := ex.Accounts.CurrencyBalances(other, event.a)
+			require.NoError(t, err, "CurrencyBalances must not error")
+			assert.Equalf(t, event.eventTotal, stored[event.code].Total, "%s should be stored at the event's total", event.code)
+			assert.Equalf(t, 0.25, stored[event.restOnly].Total, "%s should be stored at the event's total", event.restOnly)
+			assert.Equalf(t, 0.125, stored[event.restOnly].Free, "%s should have the margin its account holds back kept from its free balance", event.restOnly)
 		})
 	}
 	t.Run("relays before a refresh waiting on the balance store", func(t *testing.T) {
@@ -11422,7 +11959,7 @@ func TestBalanceEventHeldBack(t *testing.T) {
 			running := func() bool {
 				ex.balanceRefresh.mu.Lock()
 				defer ex.balanceRefresh.mu.Unlock()
-				return ex.balanceRefresh.running[tc.a]
+				return ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).running
 			}
 			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "the first event must be processed")
 			require.Eventually(t, func() bool { return requests.Load() == 1 && !running() }, 30*time.Second, time.Millisecond, "the first event's refresh must finish")

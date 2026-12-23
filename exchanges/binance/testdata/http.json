@@ -17014,7 +17014,7 @@
       "toAmount": "381637",
       "fromAmount": "10"
      },
-     "queryString": "fromAmount=10\u0026fromAsset=BTC\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026toAsset=USDT\u0026validTime=1m\u0026walletType=FUNDING",
+     "queryString": "fromAmount=10\u0026fromAsset=BTC\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026toAsset=USDT\u0026validTime=30s\u0026walletType=FUNDING",
      "bodyParams": "",
      "headers": {}
     }

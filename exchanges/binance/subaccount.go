@@ -288,7 +288,7 @@ func subAccountDepositAddressParams(req *SubAccountDepositAddressRequest) (url.V
 	if req.Network != "" {
 		params.Set("network", req.Network)
 	}
-	if req.Amount > 0 {
+	if req.Amount != 0 {
 		params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	}
 	return params, nil
