@@ -115,8 +115,9 @@ func (e *Exchange) PlaceSpotBatchOrders(ctx context.Context, req *PlaceSpotBatch
 	return resp.Orders, nil
 }
 
-// CancelSpotOrder cancels a spot order by its order ID or client order ID. An order that does not exist returns
-// order.ErrOrderNotFound
+// CancelSpotOrder cancels a spot order by its order ID or client order ID. BingX's code 100404, for an order that does
+// not exist, returns order.ErrOrderNotFound, but BingX may refuse one that does not exist or has finished with code
+// 100400 instead
 func (e *Exchange) CancelSpotOrder(ctx context.Context, req *CancelSpotOrderRequest) (*SpotOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -150,8 +151,8 @@ func (e *Exchange) CancelSpotOrder(ctx context.Context, req *CancelSpotOrderRequ
 	return resp, nil
 }
 
-// CancelSpotBatchOrders cancels several of a spot symbol's orders by order ID or client order ID. An order that does
-// not exist returns order.ErrOrderNotFound unless Process reports it as a failure
+// CancelSpotBatchOrders cancels several of a spot symbol's orders by order ID or client order ID. BingX's code 100404,
+// for an order that does not exist, returns order.ErrOrderNotFound unless Process reports it as a failure
 func (e *Exchange) CancelSpotBatchOrders(ctx context.Context, req *CancelSpotBatchOrdersRequest) (*CancelSpotBatchOrdersResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -494,15 +495,23 @@ func (e *Exchange) GetSpotOCOOrderList(ctx context.Context, orderID uint64, clie
 	return resp, nil
 }
 
-// GetSpotOpenOCOOrders returns the orders of the account's open spot one-cancels-the-other (OCO) order lists, a page
-// at a time
+// GetSpotOpenOCOOrders returns the orders of the account's open spot one-cancels-the-other (OCO) order lists, a page at
+// a time. BingX answers a page without orders with an empty object in place of the list
 func (e *Exchange) GetSpotOpenOCOOrders(ctx context.Context, pageIndex, pageSize uint64) ([]SpotOCOOrderResponse, error) {
 	params, err := spotPageParams(pageIndex, pageSize)
 	if err != nil {
 		return nil, err
 	}
+	var data json.RawMessage
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/spot/v1/oco/openOrderList", params, spotOpenOCOOrdersRate, &data); err != nil {
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err == nil && len(members) == 0 {
+		return []SpotOCOOrderResponse{}, nil
+	}
 	var resp []SpotOCOOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/spot/v1/oco/openOrderList", params, spotOpenOCOOrdersRate, &resp)
+	return resp, json.Unmarshal(data, &resp)
 }
 
 // GetSpotOCOOrderHistory returns the orders of the account's past spot one-cancels-the-other (OCO) order lists, a page

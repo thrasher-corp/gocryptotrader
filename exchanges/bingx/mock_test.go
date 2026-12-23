@@ -13,7 +13,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
@@ -106,8 +105,6 @@ func setupMockExchange(ex *Exchange) error {
 	if err := testexch.Setup(ex); err != nil {
 		return err
 	}
-	// The tests share this exchange, in each of their repetitions too, so its limit has to cover them all
-	request.WithReporter(&testRequestLimit{test: "A test of the shared exchange", limit: 100_000})(ex.Requester)
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	if err := testexch.MockHTTPInstance(ex); err != nil {
 		return err

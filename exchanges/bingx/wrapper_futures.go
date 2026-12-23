@@ -301,7 +301,8 @@ func latestFundingRate(exchangeName string, r *fundingrate.LatestRateRequest, pa
 
 // GetHistoricalFundingRates returns a USDT-M or USDC-M perpetual's settled funding rates from StartDate to EndDate,
 // paging back from the latest, with its current rate as the latest rate and, when requested, the predicted rate and the
-// funding fees paid or received, which BingX keeps for 90 days. Coin-M serves no funding rate history
+// funding fees paid or received, which BingX keeps for 90 days, by the account of the credentials ctx names when it
+// starts. Coin-M serves no funding rate history
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -323,6 +324,12 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	if !r.PaymentCurrency.IsEmpty() && !r.PaymentCurrency.Equal(settlement) {
 		return nil, fmt.Errorf("%w: %s funding is paid in %s", common.ErrFunctionNotSupported, r.Pair, settlement)
 	}
+	var err error
+	if r.IncludePayments {
+		if ctx, err = e.credentialsContext(ctx); err != nil {
+			return nil, err
+		}
+	}
 	resp := &fundingrate.HistoricalRates{
 		Exchange:  e.Name,
 		Asset:     r.Asset,
@@ -330,7 +337,6 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		StartDate: r.StartDate,
 		EndDate:   r.EndDate,
 	}
-	var err error
 	if resp.FundingRates, err = e.swapFundingRates(ctx, r.Pair, r.StartDate, r.EndDate); err != nil {
 		return nil, err
 	}
@@ -364,9 +370,6 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		if recorded := earlierTime(resp.FundingRates[n-1].Time.Add(fundingPaymentDelay), time.Now()); recorded.After(paymentsEnd) {
 			paymentsEnd = recorded
 		}
-	}
-	if ctx, err = e.credentialsContext(ctx); err != nil {
-		return nil, err
 	}
 	for windowStart := paymentsStart; windowStart.Before(paymentsEnd); windowStart = windowStart.Add(fundingFlowWindow) {
 		flows, err := e.GetSwapFundFlow(ctx, &SwapFundFlowRequest{
@@ -749,7 +752,8 @@ func summaryPositionSide(direction order.Side, sides []PositionSide) (PositionSi
 // balance. A direction selects a hedge mode side, and without one, as the RPC server sends, the summary is of the
 // one-way position or of the one open hedge mode side; a direction is required while both sides are open. Several USDT-M
 // or USDC-M positions on one side, which separate isolated margin mode can hold, are reported as an error. A USDT-M or
-// USDC-M summary reports the account's collateral mode, and a coin-M summary's sizes count contracts
+// USDC-M summary reports the account's collateral mode, and a coin-M summary's sizes count contracts. Every request goes
+// to the account of the credentials ctx names when it starts
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -760,14 +764,17 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.P
 	if req.Pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	switch req.Asset {
-	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
-		return e.swapPositionSummary(ctx, req)
-	case asset.CoinMarginedFutures:
-		return e.coinMarginedPositionSummary(ctx, req)
-	default:
+	if !isSwapAsset(req.Asset) && req.Asset != asset.CoinMarginedFutures {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.Asset)
 	}
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if isSwapAsset(req.Asset) {
+		return e.swapPositionSummary(ctx, req)
+	}
+	return e.coinMarginedPositionSummary(ctx, req)
 }
 
 // swapPositionSummary returns a USDT-M or USDC-M position's summary. In separate isolated margin mode a side can hold
@@ -916,7 +923,7 @@ func isolatedMarginType(isolated bool) margin.Type {
 
 // GetFuturesPositionOrders returns the filled and cancelled orders of each pair's position from the request's start to
 // its end, now when unset, collected in the seven day windows the order history endpoints take, with the pair's
-// margin type
+// margin type. Every request goes to the account of the credentials ctx names when it starts
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -940,12 +947,15 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.Po
 	if err := common.StartEndTimeCheck(req.StartDate, end); err != nil {
 		return nil, err
 	}
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	history := &order.MultiOrderRequest{AssetType: req.Asset, StartTime: req.StartDate, EndTime: end}
 	resp := make([]futures.PositionResponse, len(req.Pairs))
 	for i, p := range req.Pairs {
 		var orders []order.Detail
 		var mt margin.Type
-		var err error
 		if isSwapAsset(req.Asset) {
 			if orders, err = e.swapOrderHistory(ctx, history, p, 0); err != nil {
 				return nil, err

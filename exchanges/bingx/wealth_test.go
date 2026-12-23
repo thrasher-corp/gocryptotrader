@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -98,6 +99,19 @@ func TestGetDualCurrencyProducts(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "GetDualCurrencyProducts should read each product's stock keeping unit")
 	})
+	t.Run("expiry time and sold out products", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"subVos":[{"expiryTime":"1767254400000","items":[{"soldOut":1},{"soldOut":0}]}]}}`)
+		})
+		result, err := ex.GetDualCurrencyProducts(t.Context(), &DualCurrencyProductsRequest{})
+		require.NoError(t, err, "GetDualCurrencyProducts must not error")
+		exp := &DualCurrencyProductsResponse{SubValueObjects: []DualCurrencyProductGroup{{
+			ExpiryTime: types.Time(time.UnixMilli(1767254400000)),
+			Items:      []DualCurrencyProduct{{SoldOut: true}, {}},
+		}}}
+		assert.Equal(t, exp, result, "GetDualCurrencyProducts should read the expiry time and which products are sold out")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -187,6 +201,21 @@ func TestGetDualCurrencyPreOrderQuote(t *testing.T) {
 		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
 		assert.Equal(t, &DualCurrencyPreOrderQuoteResponse{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}, result, "GetDualCurrencyPreOrderQuote should read the stock keeping unit")
 	})
+	t.Run("times", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"purchaseEndTime":"1767250800000","expiryTime":"1767254400000","settledTime":"1767258000000","startCloseTime":"1767168000000"}}`)
+		})
+		result, err := ex.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900, ProductID: 1234567890})
+		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
+		exp := &DualCurrencyPreOrderQuoteResponse{
+			PurchaseEndTime: types.Time(time.UnixMilli(1767250800000)),
+			ExpiryTime:      types.Time(time.UnixMilli(1767254400000)),
+			SettledTime:     types.Time(time.UnixMilli(1767258000000)),
+			StartCloseTime:  types.Time(time.UnixMilli(1767168000000)),
+		}
+		assert.Equal(t, exp, result, "GetDualCurrencyPreOrderQuote should read each time")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -242,38 +271,82 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		_, err := e.PlaceDualCurrencyOrder(t.Context(), nil)
 		assert.ErrorIs(t, err, common.ErrNilPointer, "PlaceDualCurrencyOrder should reject a nil request")
 	})
-	t.Run("accounts sent as a JSON array", func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		order        DualCurrencyOrderRequest
+		body, signed string
+	}{
+		{
+			name: "accounts sent as a JSON array",
+			order: DualCurrencyOrderRequest{
+				Amount:              0.01,
+				SelectAccounts:      []DualCurrencyAccount{DualCurrencyAccountFund, DualCurrencyAccountSpot},
+				StockKeepingUnit:    "DUAL-BTC-USDT-CALL-8H",
+				ProductID:           1234567890,
+				StrikePrice:         77900.5,
+				QuoteID:             "quote_id_from_pre_order",
+				SettleTargetAccount: DualCurrencyAccountSpot,
+			},
+			body:   `{"amount":"0.01","productId":1234567890,"quoteId":"quote_id_from_pre_order","selectAccounts":["FUND","SPOT"],"settleTargetAccount":"SPOT","sku":"DUAL-BTC-USDT-CALL-8H","strikePrice":"77900.5"}`,
+			signed: `amount=0.01&productId=1234567890&quoteId=quote_id_from_pre_order&recvWindow=5000&selectAccounts=["FUND","SPOT"]&settleTargetAccount=SPOT&sku=DUAL-BTC-USDT-CALL-8H&strikePrice=77900.5&timestamp=TIME`,
+		},
+		{
+			name: "accounts with the exercise asset",
+			order: DualCurrencyOrderRequest{
+				ExerciseAsset:    currency.USDT.Lower(),
+				Amount:           0.0123,
+				SelectAccounts:   []DualCurrencyAccount{DualCurrencyAccountFund, DualCurrencyAccountSpot},
+				StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H",
+				ProductID:        1800000000000000001,
+				StrikePrice:      77900.5,
+				QuoteID:          "q1",
+			},
+			body:   `{"amount":"0.0123","exerciseAsset":"USDT","productId":1800000000000000001,"quoteId":"q1","selectAccounts":["FUND","SPOT"],"sku":"DUAL-BTC-USDT-CALL-8H","strikePrice":"77900.5"}`,
+			signed: `amount=0.0123&exerciseAsset=USDT&productId=1800000000000000001&quoteId=q1&recvWindow=5000&selectAccounts=["FUND","SPOT"]&sku=DUAL-BTC-USDT-CALL-8H&strikePrice=77900.5&timestamp=TIME`,
+		},
+		{
+			name: "settlement account with the investment asset",
+			order: DualCurrencyOrderRequest{
+				InvestmentAsset:     currency.BTC.Lower(),
+				Amount:              0.0123,
+				StockKeepingUnit:    "DUAL-BTC-USDT-CALL-8H",
+				ProductID:           1800000000000000001,
+				StrikePrice:         77900.5,
+				QuoteID:             "q1",
+				SettleTargetAccount: DualCurrencyAccountSpot,
+			},
+			body:   `{"amount":"0.0123","investmentAsset":"BTC","productId":1800000000000000001,"quoteId":"q1","settleTargetAccount":"SPOT","sku":"DUAL-BTC-USDT-CALL-8H","strikePrice":"77900.5"}`,
+			signed: `amount=0.0123&investmentAsset=BTC&productId=1800000000000000001&quoteId=q1&recvWindow=5000&settleTargetAccount=SPOT&sku=DUAL-BTC-USDT-CALL-8H&strikePrice=77900.5&timestamp=TIME`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var query string
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method, "method should be POST")
+				assert.Equal(t, "/openApi/wealth/v1/product/dual-currency/order", r.URL.Path, "path should be the place order path")
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "reading the body should not error")
+				assert.JSONEq(t, tc.body, string(body), "the body should hold the order's fields, without the optional ones left empty")
+				assert.Contains(t, string(body), `"productId":`+strconv.FormatUint(tc.order.ProductID, 10), "the body should hold the product ID exactly")
+				query = r.URL.RawQuery
+				_, _ = io.WriteString(w, `{"code":0,"msg":"success","data":{"orderNo":"1","bizCode":0}}`)
+			})
+			result, err := ex.PlaceDualCurrencyOrder(t.Context(), &tc.order)
+			require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
+			assert.Equal(t, &DualCurrencyOrderResponse{OrderNumber: "1"}, result, "PlaceDualCurrencyOrder should decode the reply")
+			verifyBodyAndQuerySignature(t, query, tc.signed)
+		})
+	}
+	t.Run("refused order", func(t *testing.T) {
 		t.Parallel()
-		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, http.MethodPost, r.Method, "method should be POST")
-			assert.Equal(t, "/openApi/wealth/v1/product/dual-currency/order", r.URL.Path, "path should be the place order path")
-			body, err := io.ReadAll(r.Body)
-			assert.NoError(t, err, "reading the body should not error")
-			assert.Empty(t, body, "body should be empty")
-			verifyQuerySignature(t, r.URL.RawQuery)
-			q := r.URL.Query()
-			assert.Equal(t, `["FUND","SPOT"]`, q.Get("selectAccounts"), "selectAccounts should be a JSON array")
-			for k, v := range map[string]string{
-				"amount": "0.01", "sku": "DUAL-BTC-USDT-CALL-8H", "productId": "1234567890", "strikePrice": "77900.5",
-				"quoteId": "quote_id_from_pre_order", "settleTargetAccount": "SPOT",
-			} {
-				assert.Equalf(t, v, q.Get(k), "%s should be sent", k)
-			}
-			assert.False(t, q.Has("investmentAsset"), "an empty investment asset should not be sent")
-			assert.False(t, q.Has("exerciseAsset"), "an empty exercise asset should not be sent")
-			_, _ = io.WriteString(w, `{"code":0,"msg":"success","data":{"orderNo":"1","bizCode":0}}`)
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":100400,"msg":"Request body is required","timestamp":1797412080450}`)
 		})
-		result, err := ex.PlaceDualCurrencyOrder(t.Context(), &DualCurrencyOrderRequest{
-			Amount:              0.01,
-			SelectAccounts:      []DualCurrencyAccount{DualCurrencyAccountFund, DualCurrencyAccountSpot},
-			StockKeepingUnit:    "DUAL-BTC-USDT-CALL-8H",
-			ProductID:           1234567890,
-			StrikePrice:         77900.5,
-			QuoteID:             "quote_id_from_pre_order",
-			SettleTargetAccount: DualCurrencyAccountSpot,
-		})
-		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
-		assert.Equal(t, &DualCurrencyOrderResponse{OrderNumber: "1"}, result, "PlaceDualCurrencyOrder should decode the reply")
+		arg := valid
+		result, err := ex.PlaceDualCurrencyOrder(t.Context(), &arg)
+		require.ErrorIs(t, err, errAPIResponse, "PlaceDualCurrencyOrder must return BingX's refusal")
+		assert.Nil(t, result, "PlaceDualCurrencyOrder should return no order for a refusal")
 	})
 	t.Run("stock keeping unit", func(t *testing.T) {
 		t.Parallel()
@@ -285,6 +358,21 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
 		assert.Equal(t, &DualCurrencyOrderResponse{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}, result, "PlaceDualCurrencyOrder should read the stock keeping unit")
 	})
+	t.Run("times", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"expiryTime":"1767254400000","settledTime":"1767258000000","startCloseTime":"1767168000000"}}`)
+		})
+		arg := valid
+		result, err := ex.PlaceDualCurrencyOrder(t.Context(), &arg)
+		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")
+		exp := &DualCurrencyOrderResponse{
+			ExpiryTime:     types.Time(time.UnixMilli(1767254400000)),
+			SettledTime:    types.Time(time.UnixMilli(1767258000000)),
+			StartCloseTime: types.Time(time.UnixMilli(1767168000000)),
+		}
+		assert.Equal(t, exp, result, "PlaceDualCurrencyOrder should read each time")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -295,7 +383,7 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 		if !mockTests {
 			return
 		}
-		assert.Equal(t, &DualCurrencyOrderResponse{}, result, "PlaceDualCurrencyOrder should decode the documented example, whose values are all empty")
+		assert.Equal(t, &DualCurrencyOrderResponse{OrderNumber: "1800000000000000001"}, result, "PlaceDualCurrencyOrder should decode the documented example, which gives only an order number")
 	})
 }
 
@@ -311,6 +399,16 @@ func TestGetDualCurrencyPositions(t *testing.T) {
 		result, err := ex.GetDualCurrencyPositions(t.Context(), "1234")
 		require.NoError(t, err, "GetDualCurrencyPositions must not error")
 		assert.Equal(t, []DualCurrencyPositionResponse{{OrderNumber: "1234", Status: DualCurrencyOrderStatusSettled}}, result, "GetDualCurrencyPositions should decode the reply")
+	})
+	t.Run("times", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":[{"expiryTime":"1767254400000","createTime":"1767164400000"}]}`)
+		})
+		result, err := ex.GetDualCurrencyPositions(t.Context(), "")
+		require.NoError(t, err, "GetDualCurrencyPositions must not error")
+		exp := []DualCurrencyPositionResponse{{ExpiryTime: types.Time(time.UnixMilli(1767254400000)), CreateTime: types.Time(time.UnixMilli(1767164400000))}}
+		assert.Equal(t, exp, result, "GetDualCurrencyPositions should read each time")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
@@ -364,6 +462,20 @@ func TestGetDualCurrencyOrderRecords(t *testing.T) {
 		result, err := ex.GetDualCurrencyOrderRecords(t.Context(), &DualCurrencyOrderRecordsRequest{PageID: 1, PageSize: 10})
 		require.NoError(t, err, "GetDualCurrencyOrderRecords must not error")
 		assert.Equal(t, &DualCurrencyOrderRecordsResponse{Records: []DualCurrencyOrderRecord{{StockKeepingUnit: "DUAL-BTC-USDT-CALL-8H"}}}, result, "GetDualCurrencyOrderRecords should read the stock keeping unit")
+	})
+	t.Run("times", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"records":[{"expiryTime":"1767254400000","settledTime":"1767258000000","createTime":"1767164400000"}]}}`)
+		})
+		result, err := ex.GetDualCurrencyOrderRecords(t.Context(), &DualCurrencyOrderRecordsRequest{PageID: 1, PageSize: 10})
+		require.NoError(t, err, "GetDualCurrencyOrderRecords must not error")
+		exp := &DualCurrencyOrderRecordsResponse{Records: []DualCurrencyOrderRecord{{
+			ExpiryTime:  types.Time(time.UnixMilli(1767254400000)),
+			SettledTime: types.Time(time.UnixMilli(1767258000000)),
+			CreateTime:  types.Time(time.UnixMilli(1767164400000)),
+		}}}
+		assert.Equal(t, exp, result, "GetDualCurrencyOrderRecords should read each time")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()

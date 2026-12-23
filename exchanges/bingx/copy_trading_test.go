@@ -191,16 +191,39 @@ func TestSetCopyTradingPerpetualCommissionRate(t *testing.T) {
 		_, err := e.SetCopyTradingPerpetualCommissionRate(t.Context(), 0)
 		assert.ErrorIs(t, err, errCopyTradingCommissionRateRequired, "SetCopyTradingPerpetualCommissionRate should reject a missing rate")
 	})
+	t.Run("ratio sent as a string", func(t *testing.T) {
+		t.Parallel()
+		var query string
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "reading the body should not error")
+			assert.JSONEq(t, `{"newCommission":"0.165"}`, string(body), "SetCopyTradingPerpetualCommissionRate should send the ratio as a string")
+			query = r.URL.RawQuery
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","data":{"newCommission":"0.165"}}`)
+		})
+		_, err := ex.SetCopyTradingPerpetualCommissionRate(t.Context(), 0.165)
+		require.NoError(t, err, "SetCopyTradingPerpetualCommissionRate must not error")
+		verifyBodyAndQuerySignature(t, query, "newCommission=0.165&recvWindow=5000&timestamp=TIME")
+	})
+	t.Run("refused rate", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":100400,"msg":"Invalid parameters"}`)
+		})
+		result, err := ex.SetCopyTradingPerpetualCommissionRate(t.Context(), 0.165)
+		require.ErrorIs(t, err, errAPIResponse, "SetCopyTradingPerpetualCommissionRate must return BingX's refusal")
+		assert.Nil(t, result, "SetCopyTradingPerpetualCommissionRate should return no rate for a refusal")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.SetCopyTradingPerpetualCommissionRate(t.Context(), 16)
+		result, err := e.SetCopyTradingPerpetualCommissionRate(t.Context(), 0.16)
 		require.NoError(t, err, "SetCopyTradingPerpetualCommissionRate must not error")
 		require.NotNil(t, result, "SetCopyTradingPerpetualCommissionRate must return a result")
 		if !mockTests {
 			return
 		}
-		exp := &CopyTradingPerpetualCommissionRateResponse{NewCommission: "16%"}
+		exp := &CopyTradingPerpetualCommissionRateResponse{NewCommission: 0.16}
 		assert.Equal(t, exp, result, "SetCopyTradingPerpetualCommissionRate should decode the documented example")
 	})
 }

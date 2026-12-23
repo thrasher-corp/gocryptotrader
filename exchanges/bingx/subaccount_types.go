@@ -87,7 +87,7 @@ type APIKeyInformation struct {
 	Note        string             `json:"note"`
 	Permissions []APIKeyPermission `json:"permissions"`
 	IPAddresses []string           `json:"ipAddresses"`
-	Status      uint64             `json:"status"` // Undocumented
+	Status      uint64             `json:"status"` // 0 when active, 1 when disabled or expired
 	CreateTime  types.Time         `json:"createTime"`
 	UpdateTime  types.Time         `json:"updateTime"`
 }
@@ -229,7 +229,7 @@ type SubMotherAccountTransferableCoin struct {
 	Name            currency.Code `json:"name"`
 	ShowName        string        `json:"showName"`
 	Icon            CoinIcon      `json:"icon"`
-	Type            uint64        `json:"type"` // Undocumented
+	Type            uint64        `json:"type"` // 0 for a crypto asset, 1 for a fiat one
 	FiatSymbol      string        `json:"fiatSymbol"`
 	AvailableAmount types.Number  `json:"availableAmount"`
 	USDTRate        types.Number  `json:"usdtRate"`

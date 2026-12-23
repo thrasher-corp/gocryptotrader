@@ -336,14 +336,14 @@ func (e *Exchange) wsLookUpSpotOrderFee(ctx context.Context, conn websocket.Conn
 	})
 }
 
-// spotOrderFee returns the executed quantity, fee, fee currency and update time BingX reports for a spot order. The fee
-// is taken as paid whatever its sign, as spotOrderDetail takes it
+// spotOrderFee returns the executed quantity, fee, fee currency and update time BingX reports for a spot order. BingX
+// reports a fee paid as negative and a rebate as positive
 func (e *Exchange) spotOrderFee(ctx context.Context, pair currency.Pair, orderID uint64) (executed, fee decimal.Decimal, feeAsset currency.Code, updated time.Time, err error) {
 	o, err := e.GetSpotOrderDetails(ctx, &SpotOrderDetailsRequest{Symbol: pair, OrderID: orderID})
 	if err != nil {
 		return decimal.Zero, decimal.Zero, currency.EMPTYCODE, time.Time{}, err
 	}
-	return o.ExecutedQuantity.Decimal(), o.Fee.Decimal().Abs(), o.FeeAsset, o.UpdateTime.Time(), nil
+	return o.ExecutedQuantity.Decimal(), o.Fee.Decimal().Neg(), o.FeeAsset, o.UpdateTime.Time(), nil
 }
 
 // spotOrderFees keeps the fees of the spot orders an account connection streams. A spot order event reports the

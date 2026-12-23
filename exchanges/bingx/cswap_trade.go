@@ -186,8 +186,7 @@ func (e *Exchange) GetCoinMarginedAccountAssets(ctx context.Context, symbol curr
 }
 
 // GetCoinMarginedForceOrders returns the account's coin-M perpetual liquidation and auto-deleveraging orders through
-// Query force orders. BingX documents the reply as a list of orders without naming their fields, so each is read with
-// the fields the other coin-M order queries report
+// Query force orders
 func (e *Exchange) GetCoinMarginedForceOrders(ctx context.Context, req *CoinMarginedForceOrdersRequest) ([]CoinMarginedOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

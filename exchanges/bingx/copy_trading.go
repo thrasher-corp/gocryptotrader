@@ -78,17 +78,15 @@ func (e *Exchange) GetCopyTradingPerpetualProfitDetail(ctx context.Context, arg 
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/copyTrading/v1/PFutures/profitDetail", params, copyTradingPerpetualProfitDetailRate, &resp)
 }
 
-// SetCopyTradingPerpetualCommissionRate sets the trader's perpetual futures commission rate, a percentage such as 16
-// for 16%, from Set Commission Rate. BingX takes rates above 10% and below the trader's level's own: 16% for Silver,
-// 20% for Gold and 32% for Diamond
+// SetCopyTradingPerpetualCommissionRate sets the trader's perpetual futures commission rate, a ratio such as 0.16 for
+// 16%, with Set Commission Rate
 func (e *Exchange) SetCopyTradingPerpetualCommissionRate(ctx context.Context, commissionRate float64) (*CopyTradingPerpetualCommissionRateResponse, error) {
 	if commissionRate <= 0 {
 		return nil, errCopyTradingCommissionRateRequired
 	}
-	params := url.Values{}
-	params.Set("newCommission", strconv.FormatFloat(commissionRate, 'f', -1, 64)+"%")
+	body := map[string]string{"newCommission": strconv.FormatFloat(commissionRate, 'f', -1, 64)}
 	var resp *CopyTradingPerpetualCommissionRateResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/copyTrading/v1/PFutures/setCommission", params, copyTradingSetCommissionRate, &resp)
+	return resp, e.SendAuthJSONBodyAndQueryHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/copyTrading/v1/PFutures/setCommission", body, copyTradingSetCommissionRate, &resp)
 }
 
 // GetCopyTradingPerpetualTradingPairs returns the pairs a trader can lead copy trading in, from Trader Gets Copy

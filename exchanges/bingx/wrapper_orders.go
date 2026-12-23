@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	gctmath "github.com/thrasher-corp/gocryptotrader/common/math"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
@@ -46,6 +48,10 @@ var (
 	errModifyPartlyExecuted         = errors.New("partly executed orders cannot be replaced")
 	errModifyNoChange               = errors.New("modification changes nothing the order takes")
 	errSpotTriggerPriceType         = errors.New("spot orders trigger on the last price")
+	errGuaranteedStopPriceType      = errors.New("guaranteed stops trigger on the last price")
+	errInvalidClientOrderID         = errors.New("invalid client order ID")
+	errClientOrderIDReused          = errors.New("client order ID already used by the order to replace")
+	errReplacementAboveMaximum      = errors.New("replacement above the maximum value")
 	errRiskManagementUnsupported    = errors.New("risk management modes unsupported")
 	errCancelledOrderExecuted       = errors.New("order executed before its cancellation")
 	errCancelOutcomeUnknown         = errors.New("cancellation outcome unknown")
@@ -58,6 +64,11 @@ var (
 	errInvalidOrderLeverage         = errors.New("invalid order leverage")
 	errCoinMarginedReduceOnlyOneWay = errors.New("coin-M orders cannot be reduce only in one-way mode")
 	errSpotReduceOnly               = errors.New("spot orders cannot be reduce only")
+	errSlippageToleranceUnsupported = errors.New("slippage tolerance unsupported")
+	errEndTimeUnsupported           = errors.New("order end time unsupported")
+	errOrderTriggerPrice            = errors.New("limit and market orders take no trigger price")
+	errStopDirectionUnsupported     = errors.New("stop direction unsupported")
+	errCancelAllNarrowing           = errors.New("a cancel-all cannot be narrowed by time in force or margin type")
 )
 
 // positionModeCache holds the position mode of each perpetual account, which USDT-M and USDC-M share, or coin-M account
@@ -342,7 +353,9 @@ func (e *Exchange) logOrderIssue(a asset.Item, orderID string, err error) {
 // ctx names when it is submitted. Orders carry no margin type, so a MarginType is refused other than a spot order's
 // NoMargin, as is a reduce only spot order, and are placed without a take profit, stop loss or stop entry, so
 // RiskManagementModes setting any value is refused, as is a spot order's TriggerPriceType other than the last price,
-// which spot stop orders trigger on
+// which spot stop orders trigger on. None of these orders takes a SlippageTolerance or EndTime, limit and market ones
+// take no TriggerPrice, and perpetual sell stops and buy take profits trigger only as the price falls, so an order given
+// one of these settings, or StopUp for such a stop or take profit, is refused before anything is sent
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -366,6 +379,14 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if s.AssetType == asset.Spot && s.TriggerPriceType != order.LastPrice {
 		return nil, fmt.Errorf("%w, received %s", errSpotTriggerPriceType, s.TriggerPriceType)
 	}
+	switch {
+	case s.SlippageTolerance != 0:
+		return nil, errSlippageToleranceUnsupported
+	case !s.EndTime.IsZero():
+		return nil, errEndTimeUnsupported
+	case s.TriggerPrice != 0 && (s.Type == order.Limit || s.Type == order.Market):
+		return nil, fmt.Errorf("%w, received %v", errOrderTriggerPrice, s.TriggerPrice)
+	}
 	if t := resolveOrderType(s.Type, s.Price); t != s.Type {
 		// The response reports the type placed, which later reads of the order report
 		resolved := *s
@@ -376,6 +397,12 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	case asset.Spot:
 		return e.submitSpotOrder(ctx, s)
 	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
+		sellStop := s.Side.IsShort() && (s.Type == order.StopLimit || s.Type == order.StopMarket)
+		buyTakeProfit := s.Side.IsLong() && (s.Type == order.TakeProfit || s.Type == order.TakeProfitMarket)
+		// StopDown is the zero value, so only a rise can be told from a direction left unset
+		if s.StopDirection == order.StopUp && (sellStop || buyTakeProfit) {
+			return nil, fmt.Errorf("%w: a %s %s order triggers as the price falls", errStopDirectionUnsupported, s.Side, s.Type)
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, s.AssetType)
 	}
@@ -702,7 +729,7 @@ func (e *Exchange) submitCoinMarginedOrder(ctx context.Context, s *order.Submit)
 
 // ModifyOrder modifies an order's price, amount, trigger price or time in force. Amount is the order's desired total
 // quantity, which the order manager fills with the order's original total when a modification leaves it out. A USDT-M
-// LIMIT order whose amount alone changes is amended in place to that total. Other USDT-M orders and spot orders are
+// LIMIT order whose amount alone is reduced is amended in place to that total. Other USDT-M orders and spot orders are
 // cancelled, and once the order is closed a replacement is placed for the desired total, or the existing order's total
 // without one, taking every value the modification leaves unchanged from the existing order other than its client order
 // ID, which a replacement takes only from NewClientOrderID, and its sizing, as a replacement is sized in the base
@@ -714,28 +741,36 @@ func (e *Exchange) submitCoinMarginedOrder(ctx context.Context, s *order.Submit)
 // one that fails is checked by looking the order up again. A cancellation that was refused shows it cancelled nothing,
 // whether BingX refused it with an error code, an HTTP 4xx status without one turned it away, as a firewall or rate
 // limit page does, or it was never sent, as when the rate limiter refuses a wait past the context's deadline: a filled
-// order returns an error saying it executed, one closed otherwise an error saying it is no longer open, and one still
-// open the cancellation's error, each placing nothing. A cancellation without an answer showing its outcome, such as
-// one that timed out, one answered with an HTTP 5xx status such as a gateway timeout, or one BingX answered with a code
-// reporting a busy, internal or network failure (100500, 109500, 109701 or 110500), may have cancelled the order, so an
-// order closed without executing any of its quantity is replaced, one closed after executing any returns an error
-// saying it executed, and one still open an error saying the outcome is unknown, as the cancellation may still land. A
+// order returns an error saying it executed, one closed otherwise an error saying it is no longer open, and any other
+// the cancellation's error, each placing nothing. A cancellation without an answer showing its outcome, such as one
+// that timed out, one answered with an HTTP 5xx status without an error code, such as a gateway timeout, or one BingX
+// answered with an error reporting a busy, internal or network failure, such as 109500, may have cancelled the order,
+// so an order closed without executing any of its quantity is replaced, one closed after executing any returns an error
+// saying it executed, and any other an error saying the outcome is unknown, as the cancellation may still land. A
 // failed lookup returns both errors, the outcome being unknown. Modifications of one order run one at a time, whether
 // they name it by its order ID or by its client order ID, which is looked up first, and each looks the order up by its
 // order ID once its turn comes, so one waiting while another replaces the order finds it closed. An order the lookup
 // shows closed is refused before anything is cancelled, as is a modification changing nothing the order's type takes: a
 // price or trigger price its type does not take, or an amount for a USDT-M guaranteed stop, whose quantity BingX
 // ignores, is left out, and a time in force counts only for an order whose lookup shows one, as the order manager hands
-// every modification the time in force it stored. A replacement that fails after the cancellation is reported with the
-// outcome of both. A trailing stop's price is its trailing distance, which replaces the price rate of one trailing by a
-// rate, and its trigger price its activation price. A USDT-M order that closes a position keeps its position ID, and
-// one whose separate isolated position its lookup does not name is refused before anything is cancelled, as is a
-// NewClientOrderID for a USDT-M order other than a LIMIT or MARKET order. USDT-M lookups show the time in force of a
-// post-only order, and of an open LIMIT order, which is GTC, and spot lookups none, so a replacement takes the
-// modification's time in force, or else the one its lookup shows, or else BingX's default, GTC. RiskManagementModes
-// setting any value, and a spot modification's TriggerPriceType other than the last price, are refused before anything
-// is sent. Every request a modification sends goes to the account of the credentials ctx names when it starts. USDC-M
-// orders are modified as USDT-M orders are, and coin-M orders cannot be modified
+// every modification the time in force it stored. BingX truncates the amount and limit price an order is placed with to
+// the pair's steps, so a raise too small for the loaded steps to alter the order's own changes nothing. A replacement
+// that fails after the cancellation is reported with the outcome of both. A trailing stop's price is its trailing
+// distance, which replaces the price rate of one trailing by a rate, and its trigger price its activation price. A
+// USDT-M order that closes a position keeps its position ID, and one whose separate isolated position its lookup does
+// not name is refused before anything is cancelled, as are a trailing stop left with neither a distance nor a price
+// rate, a replacement's NewClientOrderID that is the order's own or in a format BingX does not take, any for a USDT-M
+// order other than a LIMIT or MARKET order, a trigger price type other than the last price for a guaranteed stop loss,
+// a replacement whose limit price or quantity the steps loaded for its pair truncate to zero, unless it is a guaranteed
+// stop's quantity, and one outside the quantity limits loaded for its pair or, at a limit price, the value limits,
+// unless it closes a position or is a guaranteed stop. After a cancellation, BingX may still refuse an ID another order
+// used. USDT-M lookups show whether an order is post-only, and any other open LIMIT order is GTC, while spot lookups
+// show neither, so a replacement takes the modification's time in force, or else the one its lookup shows, or else
+// BingX's default, GTC. RiskManagementModes setting any value, and a spot modification's TriggerPriceType other than
+// the last price, are refused before anything is sent. Every request a modification sends goes to the account of the
+// credentials ctx names when it starts. USDC-M orders are modified as USDT-M orders are, and coin-M orders cannot be
+// modified. Neither an amendment nor a replacement takes a slippage tolerance, so a modification setting one is refused
+// before anything is sent
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -748,6 +783,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	}
 	if action.RiskManagementModes != (order.RiskManagementModes{}) {
 		return nil, errRiskManagementUnsupported
+	}
+	if action.SlippageTolerance != 0 {
+		return nil, errSlippageToleranceUnsupported
 	}
 	if action.AssetType == asset.Spot && action.TriggerPriceType != order.LastPrice {
 		return nil, fmt.Errorf("%w, received %s", errSpotTriggerPriceType, action.TriggerPriceType)
@@ -848,7 +886,7 @@ func orderOpenToModify(orderID, status string) error {
 }
 
 // cancellationRefused reports whether a cancellation failed in a way showing it cancelled nothing: it was never sent, as
-// when the rate limiter refuses a wait past the context's deadline, BingX replied with an error code other than one
+// when the rate limiter refuses a wait past the context's deadline, BingX replied with an error other than one
 // reporting a failure that leaves the outcome unknown, or an HTTP 4xx status without a code turned it away, as a
 // firewall or rate limit page does. Any other failure, such as a timeout, a lost connection or a 5xx status like a
 // gateway timeout, leaves the outcome unknown
@@ -867,12 +905,13 @@ func cancellationRefused(err error) bool {
 // after its cancellation failed with cancelErr reports in status and executed, or failed with lookupErr. The
 // cancellation is sent once, so a refusal, as cancellationRefused reports, shows it cancelled nothing: an order the
 // lookup shows filled returns errCancelledOrderExecuted, one closed otherwise errOrderNotOpen, something else having
-// closed it, and one still open, or whose status does not show whether it is, errCancelReplaceFailed. A cancellation
-// without an answer showing its outcome, such as one that timed out, one answered with an HTTP 5xx status or one BingX
-// answered with a code reporting a busy, internal or network failure, may have cancelled the order: one closed without
-// filling returns its executed quantity, which cancelledReplacementQuantity replaces only when zero, one filled
-// errCancelledOrderExecuted, and one still open, or whose status does not show whether it is, errCancelOutcomeUnknown,
-// as the cancellation may still land. A failed lookup returns errCancelOutcomeUnknown with both errors
+// closed it, and any other errCancelReplaceFailed. A cancellation without an answer showing its outcome, such as one
+// that timed out, one answered with an HTTP 5xx status without an error code or one BingX answered with an error
+// reporting a busy, internal or network failure, may have cancelled the order: one closed without filling returns its
+// executed quantity, which cancelledReplacementQuantity replaces only when zero, one filled errCancelledOrderExecuted,
+// and any other errCancelOutcomeUnknown, as the cancellation may still land. A partly filled perpetual order is among
+// the others, as BingX can go on reporting that status once its remainder is cancelled. A failed lookup returns
+// errCancelOutcomeUnknown with both errors
 func failedCancellationExecuted(orderID, status string, executed types.Number, cancelErr, lookupErr error) (types.Number, error) {
 	if lookupErr != nil {
 		return 0, fmt.Errorf("%w: %w: cancelling order %s failed, and so did looking it up again, so no replacement was placed: %w; %w", errCancelReplaceFailed, errCancelOutcomeUnknown, orderID, cancelErr, lookupErr)
@@ -894,7 +933,7 @@ func failedCancellationExecuted(orderID, status string, executed types.Number, c
 	case refused:
 		return 0, fmt.Errorf("%w: cancelling order %s was refused, so no replacement was placed: %w", errCancelReplaceFailed, orderID, cancelErr)
 	default:
-		return 0, fmt.Errorf("%w: %w: cancelling order %s got no answer showing its outcome while the order is still open, so no replacement was placed, although the cancellation may still land: %w", errCancelReplaceFailed, errCancelOutcomeUnknown, orderID, cancelErr)
+		return 0, fmt.Errorf("%w: %w: cancelling order %s got no answer showing its outcome, and the order is %s, so no replacement was placed, although the cancellation may still land: %w", errCancelReplaceFailed, errCancelOutcomeUnknown, orderID, converted, cancelErr)
 	}
 }
 
@@ -914,6 +953,98 @@ func (e *Exchange) cancelSpotOrderForReplacement(ctx context.Context, pair curre
 	return failedCancellationExecuted(orderID.String(), string(lookedUp.Status), lookedUp.ExecutedQuantity, err, nil)
 }
 
+// spotClientOrderIDFormat and swapClientOrderIDFormat match the client order IDs BingX documents taking
+var (
+	spotClientOrderIDFormat = regexp.MustCompile(`^[A-Za-z0-9_]{1,40}$`)
+	swapClientOrderIDFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+)
+
+// checkReplacementClientOrderID returns an error for a client order ID BingX documents refusing on a replacement, which
+// is placed only once the order it replaces is cancelled: one in a format BingX does not take, or the replaced order's
+// own, as each order needs a new ID, and perpetual ones ignore case
+func checkReplacementClientOrderID(a asset.Item, clientOrderID, replaced string) error {
+	if clientOrderID == "" {
+		return nil
+	}
+	format, reused := swapClientOrderIDFormat, strings.EqualFold(clientOrderID, replaced)
+	if a == asset.Spot {
+		format, reused = spotClientOrderIDFormat, clientOrderID == replaced
+	}
+	if reused {
+		return fmt.Errorf("%w: %q", errClientOrderIDReused, clientOrderID)
+	}
+	if !format.MatchString(clientOrderID) {
+		return fmt.Errorf("%w: %q", errInvalidClientOrderID, clientOrderID)
+	}
+	return nil
+}
+
+// truncatedModification returns a modification with its amount, and its price if the order's type takes one, truncated to
+// the steps last loaded for the pair, as BingX truncates those of an order it places, to show whether it changes the
+// order. It is for comparison only and is never sent. A raise that truncates to no more than the order's own value
+// becomes that value, and a reduction that truncates to zero stays as given, being a change for checkReplacementSize or
+// BingX to judge. Nothing is truncated for a pair without loaded limits
+func (e *Exchange) truncatedModification(a asset.Item, action *order.Modify, orderType OrderType, amount, price types.Number) *order.Modify {
+	loaded, err := e.GetOrderExecutionLimits(a, action.Pair)
+	if err != nil {
+		return action
+	}
+	truncate := func(value, own float64, floor func(float64) float64) float64 {
+		if value >= own {
+			// A raise that truncates to the order's own value, or to less when that is between two steps, changes nothing
+			return max(own, floor(value))
+		}
+		return cmp.Or(floor(value), value)
+	}
+	truncated := *action
+	// replacementQuantity refuses an amount that is not a positive number
+	if action.Amount > 0 && !math.IsInf(action.Amount, 1) {
+		truncated.Amount = truncate(action.Amount, amount.Float64(), loaded.FloorAmountToStepIncrement)
+	}
+	if orderTypeTakesPrice(orderType) {
+		truncated.Price = truncate(action.Price, price.Float64(), loaded.FloorPriceToStepIncrement)
+	}
+	return &truncated
+}
+
+// checkReplacementSize returns an error for a replacement BingX would refuse for its size, as it is placed only once
+// the order it replaces is cancelled: one whose quantity or price truncates to zero, or, with limited set, whose
+// quantity or value at its price is outside the pair's limits. A zero price, for an order that takes none, is not
+// checked, nor is a zero quantity without limited set, for an order whose quantity BingX ignores. The steps and limits
+// are those last loaded for the pair, and a pair without any is left to BingX
+func (e *Exchange) checkReplacementSize(a asset.Item, pair currency.Pair, quantity, price float64, limited bool) error {
+	loaded, err := e.GetOrderExecutionLimits(a, pair)
+	if err != nil {
+		return nil //nolint:nilerr // No limits are loaded for the pair
+	}
+	// BingX truncates decimals past the pair's steps, so what is left has to be within the limits
+	truncatedQuantity := loaded.FloorAmountToStepIncrementDecimal(decimal.MustFromFloat(quantity))
+	if quantity > 0 && truncatedQuantity.IsZero() {
+		return fmt.Errorf("%w: %v truncates to zero", limits.ErrAmountBelowMin, quantity)
+	}
+	truncatedPrice := loaded.FloorPriceToStepIncrement(price)
+	if price > 0 && truncatedPrice == 0 {
+		return fmt.Errorf("%w: %v truncates to zero", limits.ErrPriceBelowMin, price)
+	}
+	if !limited {
+		return nil
+	}
+	if truncatedQuantity.LessThan(decimal.MustFromFloat(loaded.MinimumBaseAmount)) {
+		return fmt.Errorf("%w: %v is truncated to %s and the minimum is %v", limits.ErrAmountBelowMin, quantity, truncatedQuantity, loaded.MinimumBaseAmount)
+	}
+	if price == 0 {
+		return nil
+	}
+	value := truncatedQuantity.Mul(decimal.MustFromFloat(truncatedPrice))
+	if value.LessThan(decimal.MustFromFloat(loaded.MinNotional)) {
+		return fmt.Errorf("%w: %s, while the minimum is %v", limits.ErrNotionalValue, value, loaded.MinNotional)
+	}
+	if loaded.MaximumQuoteAmount > 0 && value.GreaterThan(decimal.MustFromFloat(loaded.MaximumQuoteAmount)) {
+		return fmt.Errorf("%w: %s, while the maximum is %v", errReplacementAboveMaximum, value, loaded.MaximumQuoteAmount)
+	}
+	return nil
+}
+
 // replaceSpotOrder cancels spot order orderID, the order a modification names, and then places its replacement
 func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, orderID uint64) (*order.ModifyResponse, error) {
 	timeInForce, err := formatTimeInForce(action.TimeInForce)
@@ -927,10 +1058,15 @@ func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, o
 	if err := orderOpenToModify(existing.OrderID.String(), string(existing.Status)); err != nil {
 		return nil, err
 	}
-	if !spotModificationChanges(existing, action) {
+	if !spotModificationChanges(existing, e.truncatedModification(asset.Spot, action, existing.Type, existing.OriginalQuantity, existing.Price)) {
 		return nil, fmt.Errorf("%w: order %s", errModifyNoChange, existing.OrderID)
 	}
-	if _, err := replacementQuantity(existing.OrderID.String(), action.Amount, existing.OriginalQuantity, existing.ExecutedQuantity); err != nil {
+	quantity, err := replacementQuantity(existing.OrderID.String(), action.Amount, existing.OriginalQuantity, existing.ExecutedQuantity)
+	if err != nil {
+		return nil, err
+	}
+	// Checked before the cancellation, after which the replacement would be refused
+	if err := checkReplacementClientOrderID(asset.Spot, action.NewClientOrderID, existing.ClientOrderID); err != nil {
 		return nil, err
 	}
 	resp, err := action.DeriveModifyResponse()
@@ -951,6 +1087,9 @@ func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, o
 	}
 	if !orderTypeTakesTrigger(req.Type) {
 		req.StopPrice = 0
+	}
+	if err := e.checkReplacementSize(asset.Spot, action.Pair, quantity, req.Price, true); err != nil {
+		return nil, err
 	}
 	cancelledExecuted, err := e.cancelSpotOrderForReplacement(ctx, action.Pair, existing.OrderID)
 	if err != nil {
@@ -993,16 +1132,14 @@ func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, o
 // USDT-M and USDC-M client order IDs to lower case, so a client order ID differing only in case changes nothing
 func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, timeInForce TimeInForce, workingType WorkingType) (amount, other bool) {
 	trails, triggers := orderTypeTrails(existing.Type), orderTypeTakesTrigger(existing.Type)
-	trigger, price := existing.StopPrice, existing.Price
+	trigger, price := existing.StopPrice, existing.Price.Float64()
 	if trails {
 		trigger = existing.ActivationPrice
-		if existing.PriceRate > 0 {
-			// An order trailing by a rate has no distance, so any distance changes it
-			price = 0
-		}
+		// An order trailing by a rate has no distance, so any distance changes it
+		price, _ = swapTrailingValues(existing)
 	}
 	amount = !swapGuaranteedStop(existing) && action.Amount > 0 && action.Amount != existing.OriginalQuantity.Float64()
-	other = (orderTypeTakesPrice(existing.Type) || trails) && action.Price > 0 && action.Price != price.Float64() ||
+	other = (orderTypeTakesPrice(existing.Type) || trails) && action.Price > 0 && action.Price != price ||
 		(triggers || trails) && (action.TriggerPrice > 0 && action.TriggerPrice != trigger.Float64() || workingType != existing.WorkingType) ||
 		action.NewClientOrderID != "" && !strings.EqualFold(action.NewClientOrderID, existing.ClientOrderID)
 	if timeInForce != "" {
@@ -1014,6 +1151,16 @@ func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, 
 		}
 	}
 	return amount, other
+}
+
+// swapTrailingValues returns the distance or the rate a USDT-M or USDC-M trailing order trails by, the other being zero.
+// The price rate comes first, as BingX documents reporting one only for an order placed with a rate, then the order's
+// price, which it documents as the distance, then the trailing stop distance. Without any of the three both are zero
+func swapTrailingValues(o *SwapOrderResponse) (distance, rate float64) {
+	if o.PriceRate > 0 {
+		return 0, o.PriceRate.Float64()
+	}
+	return cmp.Or(o.Price.Float64(), o.TrailingStopDistance), 0
 }
 
 // swapGuaranteedStop reports whether a USDT-M or USDC-M order is a conditional order with a guaranteed stop, whose
@@ -1094,7 +1241,7 @@ func (e *Exchange) cancelSwapOrderForReplacement(ctx context.Context, pair curre
 }
 
 // amendOrReplaceSwapOrder amends USDT-M or USDC-M order orderID, the order a modification names, when it is a LIMIT
-// order whose amount alone changes, and otherwise cancels and replaces it
+// order whose amount alone is reduced, the only amendment BingX takes, and otherwise cancels and replaces it
 func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Modify, orderID uint64) (*order.ModifyResponse, error) {
 	existing, err := e.GetSwapOrderDetails(ctx, action.Pair, orderID, "")
 	if err != nil {
@@ -1116,7 +1263,10 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 			return nil, err
 		}
 	}
-	changesAmount, changesOther := swapModificationChanges(existing, action, formattedTimeInForce, workingType)
+	// The limits are loaded for the asset the pair settles in, whichever of the two the modification names
+	settles := swapCurrencyAsset(action.Pair.Quote.String())
+	truncated := e.truncatedModification(settles, action, existing.Type, existing.OriginalQuantity, existing.Price)
+	changesAmount, changesOther := swapModificationChanges(existing, truncated, formattedTimeInForce, workingType)
 	if !changesAmount && !changesOther {
 		return nil, fmt.Errorf("%w: order %s", errModifyNoChange, existing.OrderID)
 	}
@@ -1124,7 +1274,7 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 	if err != nil {
 		return nil, err
 	}
-	if existing.Type == OrderTypeLimit && !changesOther {
+	if existing.Type == OrderTypeLimit && !changesOther && action.Amount < existing.OriginalQuantity.Float64() {
 		amended, err := e.ModifySwapOrder(ctx, &ModifySwapOrderRequest{Symbol: action.Pair, OrderID: uint64(existing.OrderID), Quantity: action.Amount})
 		if err != nil {
 			return nil, err
@@ -1140,20 +1290,26 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 		if resp.Side, err = convertOrderSide(existing.Side); err != nil {
 			e.logOrderIssue(action.AssetType, resp.OrderID, err)
 		}
-		if resp.Status, err = convertOrderStatus(existing.Status); err != nil {
-			e.logOrderIssue(action.AssetType, resp.OrderID, err)
-		}
+		// The status stays unset, as BingX's reply has none and the order may have filled or closed since the lookup, which
+		// the order manager may already know from the order's websocket events
 		return resp, nil
 	}
-	amount := action.Amount
-	if swapGuaranteedStop(existing) {
+	amount, guaranteed := action.Amount, swapGuaranteedStop(existing)
+	if guaranteed {
 		amount = 0
 	}
-	if _, err := replacementQuantity(existing.OrderID.String(), amount, existing.OriginalQuantity, existing.ExecutedQuantity); err != nil {
+	quantity, err := replacementQuantity(existing.OrderID.String(), amount, existing.OriginalQuantity, existing.ExecutedQuantity)
+	if err != nil {
 		return nil, err
 	}
 	// Checked before the cancellation, after which the replacement would be refused
+	if workingType != WorkingTypeContractPrice && guaranteed && (existing.Type == OrderTypeStop || existing.Type == OrderTypeStopMarket) {
+		return nil, fmt.Errorf("%w: order %s", errGuaranteedStopPriceType, existing.OrderID)
+	}
 	if err := swapTradeCheckClientOrderID(existing.Type, action.NewClientOrderID); err != nil {
+		return nil, err
+	}
+	if err := checkReplacementClientOrderID(action.AssetType, action.NewClientOrderID, existing.ClientOrderID); err != nil {
 		return nil, err
 	}
 	closes := swapOrderCloses(existing)
@@ -1176,7 +1332,6 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 		PositionSide: existing.PositionSide,
 		// Hedge mode orders and close position orders take no reduce only flag
 		ReduceOnly:      existing.ReduceOnly.Bool() && existing.PositionSide == PositionSideBoth && !closePosition,
-		PriceRate:       existing.PriceRate.Float64(),
 		WorkingType:     workingType,
 		StopLoss:        swapAttachedOrder(&existing.StopLoss),
 		TakeProfit:      swapAttachedOrder(&existing.TakeProfit),
@@ -1191,21 +1346,32 @@ func (e *Exchange) amendOrReplaceSwapOrder(ctx context.Context, action *order.Mo
 		// orders too
 		req.PositionID = uint64(existing.PositionID)
 	}
-	if orderTypeTakesPrice(req.Type) || trails {
+	if orderTypeTakesPrice(req.Type) {
 		req.Price = cmp.Or(action.Price, existing.Price.Float64())
 	}
 	switch {
 	case trails:
 		req.ActivationPrice = cmp.Or(action.TriggerPrice, existing.ActivationPrice.Float64())
-		// An order trails by a distance or by a rate: a distance given replaces the rate, and an order trailing by a
-		// rate otherwise keeps the rate alone
-		if action.Price > 0 {
-			req.PriceRate = 0
-		} else if existing.PriceRate > 0 {
-			req.Price = 0
+		// An order trails by a distance or by a rate, and a distance given replaces either
+		if req.Price, req.PriceRate = swapTrailingValues(existing); action.Price > 0 {
+			req.Price, req.PriceRate = action.Price, 0
+		}
+		if req.Price == 0 && req.PriceRate == 0 {
+			return nil, fmt.Errorf("%w: order %s is reported with neither a distance nor a rate, and the modification sets no distance", errTrailingValueRequired, existing.OrderID)
 		}
 	case orderTypeTakesTrigger(req.Type):
 		req.StopPrice = cmp.Or(action.TriggerPrice, existing.StopPrice.Float64())
+	}
+	checkedQuantity, checkedPrice := quantity, req.Price
+	if guaranteed {
+		checkedQuantity = 0 // BingX ignores it
+	}
+	if trails {
+		checkedPrice = 0 // The order's price is the distance it trails by
+	}
+	// BingX sets its minimums for orders that open a position
+	if err := e.checkReplacementSize(settles, action.Pair, checkedQuantity, checkedPrice, !closes && !guaranteed); err != nil {
+		return nil, err
 	}
 	cancelledExecuted, err := e.cancelSwapOrderForReplacement(ctx, action.Pair, existing.OrderID)
 	if err != nil {
@@ -1495,8 +1661,9 @@ func (e *Exchange) cancelCoinMarginedOpenOrder(ctx context.Context, c *order.Can
 // it to the open orders GetActiveOrders reports with that side and type, which are cancelled by order ID, as BingX's
 // cancel-all endpoints take no side, and so are the USDT-M or USDC-M open orders of every symbol, as BingX's USDT-M
 // Perp Futures cancel-all takes no settlement currency and would cancel the other asset's orders too; the listing and
-// its cancellations go to the account of the credentials ctx names when it starts. Each order's status is its cancelled
-// status or why its cancellation failed
+// its cancellations go to the account of the credentials ctx names when it starts. BingX cancels by neither TimeInForce
+// nor MarginType, so a TimeInForce is refused before anything is sent, as is a MarginType other than a spot order's
+// NoMargin. Each order's status is its cancelled status or why its cancellation failed
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
 	if err := req.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
@@ -1506,12 +1673,15 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	default:
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
 	}
+	if req.TimeInForce != order.UnknownTIF || (req.MarginType != margin.Unset && (req.AssetType != asset.Spot || req.MarginType != margin.NoMargin)) {
+		return order.CancelAllResponse{}, errCancelAllNarrowing
+	}
 	if (req.Side != order.UnknownSide && req.Side != order.AnySide) || (req.Type != order.UnknownType && req.Type != order.AnyType) || (isSwapAsset(req.AssetType) && req.Pair.IsEmpty()) {
 		var err error
 		if ctx, err = e.credentialsContext(ctx); err != nil {
 			return order.CancelAllResponse{}, err
 		}
-		listing := &order.MultiOrderRequest{AssetType: req.AssetType, Side: order.AnySide, Type: order.AnyType}
+		listing := &order.MultiOrderRequest{AssetType: req.AssetType, Side: cmp.Or(req.Side, order.AnySide), Type: cmp.Or(req.Type, order.AnyType)}
 		if !req.Pair.IsEmpty() {
 			listing.Pairs = currency.Pairs{req.Pair}
 		}
@@ -1519,13 +1689,13 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 		if err != nil {
 			return order.CancelAllResponse{}, err
 		}
-		// GetActiveOrders' own filters keep orders whose side or type is unknown, which a narrowed cancellation leaves open
-		filter := &order.Filter{Side: req.Side, Type: req.Type}
 		var cancels []order.Cancel
 		for i := range open {
-			if open[i].MatchFilter(filter) {
-				cancels = append(cancels, order.Cancel{Exchange: e.Name, OrderID: open[i].OrderID, Pair: open[i].Pair, AssetType: req.AssetType})
+			// GetActiveOrders keeps orders whose side or type is unknown, which a cancellation narrowed by it leaves open
+			if (listing.Side != order.AnySide && open[i].Side == order.UnknownSide) || (listing.Type != order.AnyType && open[i].Type == order.UnknownType) {
+				continue
 			}
+			cancels = append(cancels, order.Cancel{Exchange: e.Name, OrderID: open[i].OrderID, Pair: open[i].Pair, AssetType: req.AssetType})
 		}
 		resp := order.CancelAllResponse{Status: make(map[string]string, len(cancels))}
 		return resp, e.cancelMatchedOrders(ctx, req.AssetType, cancels, resp.Status)
@@ -1648,9 +1818,8 @@ func (e *Exchange) currentSwapOrder(ctx context.Context, pair currency.Pair, ord
 }
 
 // spotOrderDetail converts a spot order. Values that cannot be converted are left unset and returned as the error.
-// BingX reports a charged fee as negative on fills and in order events, but says only that one is typically negative in
-// the order queries, so the fee is taken as paid whatever its sign. An executed order whose reply gives no average
-// price takes its cumulative quote quantity over its executed quantity, as order events do, and an order with nothing
+// BingX reports a fee paid as negative and a rebate as positive. An executed order whose reply gives no average price
+// takes its cumulative quote quantity over its executed quantity, as order events do, and an order with nothing
 // executed has no average price
 func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pair) (order.Detail, error) {
 	status, statusErr := convertOrderStatus(string(o.Status))
@@ -1666,7 +1835,7 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pai
 		RemainingAmount:      remainingAmount(o.OriginalQuantity, o.ExecutedQuantity),
 		Cost:                 o.CumulativeQuoteQuantity.Float64(),
 		CostAsset:            pair.Quote,
-		Fee:                  math.Abs(o.Fee.Float64()),
+		Fee:                  o.Fee.Decimal().Neg().InexactFloat64(),
 		FeeAsset:             o.FeeAsset,
 		Exchange:             e.Name,
 		OrderID:              o.OrderID.String(),
@@ -1815,16 +1984,50 @@ func listingPairs(pairs currency.Pairs) currency.Pairs {
 	return currency.Pairs{currency.EMPTYPAIR}
 }
 
-// GetActiveOrders returns the open orders of the requested pairs, or of every symbol when none are requested
+// GetActiveOrders returns the open orders of the requested pairs, or of every symbol when none are requested. A long
+// side, such as Bid, takes the buys and a short one the sells, and a bare Stop or TakeProfit type takes its limit and
+// market forms. TWAP and OCO orders, which BingX lists on endpoints of their own, are refused
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkListedOrderType(req.Type); err != nil {
 		return nil, err
 	}
 	orders, err := e.activeOrders(ctx, req.AssetType, req.Pairs)
 	if err != nil {
 		return nil, err
 	}
-	return req.Filter(e.Name, orders), nil
+	return e.filterOrders(req, orders), nil
+}
+
+// checkListedOrderType returns an error for the TWAP and OCO orders BingX lists and cancels on endpoints of their own,
+// as a listing without them would read as none being open
+func checkListedOrderType(t order.Type) error {
+	if t == order.TWAP || t == order.OCO {
+		return fmt.Errorf("%w: BingX lists %s orders on endpoints of their own", common.ErrFunctionNotSupported, t)
+	}
+	return nil
+}
+
+// filterOrders applies req's filters to orders. BingX lists orders as buys and sells, so a long side, such as Bid,
+// takes the buys and a short one the sells. A bare Stop or TakeProfit type also covers the limit and market forms, as
+// SubmitOrder places a bare type as one or the other
+func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	filter := *req
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	if req.Type != order.Stop && req.Type != order.TakeProfit {
+		return filter.Filter(e.Name, orders)
+	}
+	filter.Type = order.AnyType
+	return slices.DeleteFunc(filter.Filter(e.Name, orders), func(d order.Detail) bool {
+		return d.Type != order.UnknownType && !d.Type.Is(req.Type)
+	})
 }
 
 // activeOrders returns the open orders of asset a's pairs, or of every symbol when none are given. BingX lists the open
@@ -1896,9 +2099,12 @@ func (e *Exchange) activeOrders(ctx context.Context, a asset.Item, pairs currenc
 // epoch, which common.StartEndTimeCheck counts as unset, is taken as unset. Orders dated outside the window are left
 // out, as a request paging from an order ID sends BingX no window, and one without a start sends no end. USDC-M orders
 // are collected as USDT-M orders are, and a USDT-M or USDC-M listing of every symbol covers the contracts settled in
-// the currencies swapHistorySettlements gives
+// the currencies swapHistorySettlements gives. It takes and refuses sides and types as GetActiveOrders does
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkListedOrderType(req.Type); err != nil {
 		return nil, err
 	}
 	if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil && !errors.Is(err, common.ErrDateUnset) {
@@ -1945,7 +2151,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	// BingX dates orders to the millisecond, so one dated in the start's own millisecond may be from after the start
 	start := req.StartTime.Truncate(time.Millisecond)
 	// The filter compares whole seconds, and applies a time range only with both bounds set
-	return slices.DeleteFunc(req.Filter(e.Name, orders), func(d order.Detail) bool {
+	return slices.DeleteFunc(e.filterOrders(req, orders), func(d order.Detail) bool {
 		return !d.Date.IsZero() && (d.Date.Before(start) || !req.EndTime.IsZero() && d.Date.After(req.EndTime))
 	}), nil
 }
@@ -2056,10 +2262,14 @@ func (e *Exchange) spotOrderPages(ctx context.Context, req *SpotOrderHistoryRequ
 	return orders, true, nil
 }
 
-// spotOrderHistory returns a pair's spot orders, or every symbol's for an empty pair
+// spotOrderHistory returns a pair's spot orders, or every symbol's for an empty pair. Every request goes to the account
+// of the credentials ctx names when it starts
 func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRequest, pair currency.Pair, fromID uint64) ([]order.Detail, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var history []SpotOrderDetailResponse
-	var err error
 	if fromID != 0 || req.StartTime.IsZero() || req.EndTime.IsZero() {
 		// An order ID or the most recent orders are paged without a window, which the request's filter applies
 		var truncated bool
@@ -2106,12 +2316,16 @@ func swapHistorySettlements(a asset.Item, pair currency.Pair, requested currency
 }
 
 // swapOrderHistory returns a pair's filled and cancelled USDT-M or USDC-M orders, or for an empty pair every symbol's
-// settled in the currencies swapHistorySettlements gives
+// settled in the currencies swapHistorySettlements gives. Every request goes to the account of the credentials ctx names
+// when it starts
 func (e *Exchange) swapOrderHistory(ctx context.Context, req *order.MultiOrderRequest, pair currency.Pair, fromID uint64) ([]order.Detail, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var history []SwapOrderResponse
 	for _, settlement := range swapHistorySettlements(req.AssetType, pair, req.Pairs) {
 		var listed []SwapOrderResponse
-		var err error
 		switch {
 		case fromID != 0:
 			listed, err = cursorOrders(fromID, perpetualOrderHistoryLimit, func(cursor uint64) ([]SwapOrderResponse, error) {

@@ -68,8 +68,8 @@ func (e *Exchange) GetSpotOrderBook(ctx context.Context, symbol currency.Pair, l
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/openApi/spot/v1/market/depth", params), spotOrderBookRate, &resp)
 }
 
-// GetSpotKlines returns a spot symbol's candles, newest first. Limit defaults to 500 and is at most 1440. Candle periods
-// start from UTC unless TimeZone asks for UTC+8
+// GetSpotKlines returns a spot symbol's candles, newest first. Limit defaults to 500 and is at most 1440 for one-minute
+// candles and 720 to 1200 for most others. Candle periods start from UTC unless TimeZone asks for UTC+8
 func (e *Exchange) GetSpotKlines(ctx context.Context, req *SpotKlinesRequest) ([]SpotKlineResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -162,9 +162,9 @@ func (e *Exchange) GetSpotBookTicker(ctx context.Context, symbol currency.Pair) 
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/openApi/spot/v2/quote/bookTicker", params), spotBookTickerRate, &resp)
 }
 
-// GetSpotHistoricalKlines returns a spot symbol's older candles: newest first without a time range and oldest first
-// with one. Limit defaults to 500 and is at most 1000. Daily candles start from UTC+8 midnight, and a recent range
-// returns code 100204, no data found: GetSpotKlines serves recent candles
+// GetSpotHistoricalKlines returns a spot symbol's older candles: oldest first with a start time and newest first without
+// one. Limit defaults to 500 and is at most 1000. Daily candles start from UTC+8 midnight, and a recent range returns
+// code 100204, no data found: GetSpotKlines serves recent candles
 func (e *Exchange) GetSpotHistoricalKlines(ctx context.Context, req *SpotHistoricalKlinesRequest) ([]SpotKlineResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

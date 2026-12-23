@@ -22,8 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
@@ -452,6 +454,19 @@ func TestLogOrderIssue(t *testing.T) {
 	assert.NotPanics(t, func() { e.logOrderIssue(asset.Spot, "1", errInvalidOrderID) }, "logOrderIssue should log the issue")
 }
 
+// setOtherSettings sets an order's other fields, beside which a setting SubmitOrder refuses still has to be refused
+func setOtherSettings(s *order.Submit) {
+	s.TimeInForce, s.Leverage, s.ClientOrderID, s.ClientID = order.GoodTillCancel, 1, "c1", "client"
+	s.Amount, s.QuoteAmount, s.StopDirection = 1, 10, order.StopUp
+	s.AutoBorrow, s.AutoRepay, s.RFQDisabled, s.RetrieveFees, s.RetrieveFeeDelay = true, true, true, true, time.Second
+	s.TrackingMode, s.TrackingValue, s.LimitTrackingMode, s.LimitTrackingValue = order.Distance, 1, order.Distance, 1
+	if s.AssetType == asset.Spot {
+		s.MarginType = margin.NoMargin
+	} else {
+		s.ReduceOnly, s.TriggerPriceType = true, order.MarkPrice
+	}
+}
+
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.SubmitOrder(t.Context(), nil)
@@ -600,12 +615,15 @@ func TestSubmitOrder(t *testing.T) {
 									maps.Copy(routes, replies[a])
 								}
 								ex, requests := wrapperTestServer(t, routes)
-								s := &order.Submit{Exchange: ex.Name, Pair: pairs[a], AssetType: a, Side: side, Type: orderType, Price: 10, TriggerPrice: 9, Amount: 1, MarginType: mt, ReduceOnly: reduceOnly}
-								if orderType == order.Market {
-									s.Price, s.TriggerPrice = 0, 0
+								s := &order.Submit{Exchange: ex.Name, Pair: pairs[a], AssetType: a, Side: side, Type: orderType, Price: 10, Amount: 1, MarginType: mt, ReduceOnly: reduceOnly}
+								switch orderType {
+								case order.Market:
+									s.Price = 0
 									if a == asset.Spot && side == order.Buy {
 										s.Amount, s.QuoteAmount = 0, 10
 									}
+								case order.StopLimit:
+									s.TriggerPrice = 9
 								}
 								_, err := ex.SubmitOrder(t.Context(), s)
 								if exp != nil {
@@ -664,7 +682,11 @@ func TestSubmitOrder(t *testing.T) {
 								maps.Copy(routes, replies[a])
 							}
 							ex, requests := wrapperTestServer(t, routes)
-							_, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: pairs[a], AssetType: a, Side: order.Buy, Type: orderType, Price: 10, TriggerPrice: 9, Amount: 1, TriggerPriceType: priceType, RiskManagementModes: modes})
+							s := &order.Submit{Exchange: ex.Name, Pair: pairs[a], AssetType: a, Side: order.Buy, Type: orderType, Price: 10, Amount: 1, TriggerPriceType: priceType, RiskManagementModes: modes}
+							if orderType == order.StopLimit {
+								s.TriggerPrice = 9
+							}
+							_, err := ex.SubmitOrder(t.Context(), s)
 							if exp != nil {
 								assert.ErrorIs(t, err, exp, "SubmitOrder should refuse what the order cannot carry")
 								if exp != order.ErrUnknownPriceType {
@@ -676,6 +698,126 @@ func TestSubmitOrder(t *testing.T) {
 							assert.NotEmpty(t, requests(), "SubmitOrder should place the order")
 						})
 					}
+				}
+			}
+		}
+	})
+
+	t.Run("slippage tolerances, end times and trigger prices", func(t *testing.T) {
+		t.Parallel()
+		pairs := map[asset.Item]currency.Pair{asset.Spot: currency.NewBTCUSDT(), asset.USDTMarginedFutures: currency.NewBTCUSDT(), asset.USDCMarginedFutures: testUSDCMarginedPair, asset.CoinMarginedFutures: currency.NewBTCUSD()}
+		for a, pair := range pairs {
+			for _, tc := range []struct {
+				name string
+				s    order.Submit
+				err  error
+			}{
+				{"limit order's slippage tolerance", order.Submit{Type: order.Limit, Price: 10, SlippageTolerance: 0.005}, errSlippageToleranceUnsupported},
+				{"market order's slippage tolerance", order.Submit{Type: order.Market, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+				{"slippage tolerance of a market order by quote amount", order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 10, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+				{"stop market order's slippage tolerance", order.Submit{Type: order.StopMarket, TriggerPrice: 9, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+				{"trailing stop's slippage tolerance", order.Submit{Type: order.TrailingStop, TrackingMode: order.Distance, TrackingValue: 1, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+				{"take profit's slippage tolerance", order.Submit{Type: order.TakeProfit, Price: 10, TriggerPrice: 9, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+				{"limit order's end time", order.Submit{Type: order.Limit, Price: 10, EndTime: time.UnixMilli(1700000000000)}, errEndTimeUnsupported},
+				{"stop limit order's end time", order.Submit{Type: order.StopLimit, Price: 10, TriggerPrice: 9, EndTime: time.UnixMilli(1700000000000)}, errEndTimeUnsupported},
+				{"take profit's end time", order.Submit{Type: order.TakeProfit, Price: 10, TriggerPrice: 9, EndTime: time.UnixMilli(1700000000000)}, errEndTimeUnsupported},
+				{"market order's end time an hour away", order.Submit{Type: order.Market, EndTime: time.Now().Add(time.Hour)}, errEndTimeUnsupported},
+				{"end time of a market order by quote amount", order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 10, EndTime: time.UnixMilli(1700000000000)}, errEndTimeUnsupported},
+				{"limit order's trigger price", order.Submit{Type: order.Limit, Price: 10, TriggerPrice: 9}, errOrderTriggerPrice},
+				{"market order's trigger price", order.Submit{Type: order.Market, TriggerPrice: 9}, errOrderTriggerPrice},
+				{"trigger price of a market order with a price", order.Submit{Type: order.Market, Price: 10, TriggerPrice: 9}, errOrderTriggerPrice},
+				{"trigger price of a market order by quote amount", order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 10, TriggerPrice: 9}, errOrderTriggerPrice},
+			} {
+				for _, others := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s %s, other settings %t", a, tc.name, others), func(t *testing.T) {
+						t.Parallel()
+						ex, requests := wrapperTestServer(t, map[string][]string{})
+						s := tc.s
+						s.Exchange, s.Pair, s.AssetType, s.Side = ex.Name, pair, a, cmp.Or(s.Side, order.Sell)
+						if s.QuoteAmount == 0 {
+							s.Amount = 1
+						}
+						if others {
+							setOtherSettings(&s)
+						}
+						_, err := ex.SubmitOrder(t.Context(), &s)
+						assert.ErrorIs(t, err, tc.err, "SubmitOrder should refuse a setting the order does not take")
+						assert.Empty(t, requests(), "SubmitOrder should send nothing for an order it refuses")
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("stop directions", func(t *testing.T) {
+		t.Parallel()
+		replies := map[asset.Item]map[string][]string{
+			asset.Spot: {"POST /openApi/spot/v1/trade/order": {wrapperSpotPlacedReply}},
+			asset.USDTMarginedFutures: {
+				"GET /openApi/swap/v1/positionSide/dual": {wrapperHedgeModeReply},
+				"POST /openApi/swap/v2/trade/order":      {wrapperSwapPlacedReply("STOP_MARKET", "")},
+			},
+			asset.CoinMarginedFutures: {"POST /openApi/cswap/v2/trade/order": {`{"code":0,"data":{"order":{"orderId":"3","symbol":"BTC-USD","side":"SELL","type":"STOP_MARKET","quantity":1}}}`}},
+		}
+		replies[asset.USDCMarginedFutures] = replies[asset.USDTMarginedFutures]
+		pairs := map[asset.Item]currency.Pair{asset.Spot: currency.NewBTCUSDT(), asset.USDTMarginedFutures: currency.NewBTCUSDT(), asset.USDCMarginedFutures: testUSDCMarginedPair, asset.CoinMarginedFutures: currency.NewBTCUSD()}
+		for a, pair := range pairs {
+			for _, tc := range []struct {
+				side      order.Side
+				orderType order.Type
+				price     float64
+				direction order.StopDirection
+				err       error // On a perpetual, as a spot stop takes either direction
+			}{
+				{order.Sell, order.Stop, 0, order.StopUp, errStopDirectionUnsupported},
+				{order.Ask, order.StopLimit, 10, order.StopUp, errStopDirectionUnsupported},
+				{order.Short, order.StopMarket, 0, order.StopUp, errStopDirectionUnsupported},
+				{order.Sell, order.StopMarket, 10, order.StopUp, errStopDirectionUnsupported},
+				{order.Buy, order.TakeProfit, 10, order.StopUp, errStopDirectionUnsupported},
+				{order.Long, order.TakeProfitMarket, 0, order.StopUp, errStopDirectionUnsupported},
+				{order.Buy, order.TakeProfitMarket, 10, order.StopUp, errStopDirectionUnsupported},
+				{order.Bid, order.TakeProfit, 0, order.StopUp, errStopDirectionUnsupported},
+				{order.Buy, order.TakeProfitLimit, 10, order.StopUp, order.ErrUnsupportedOrderType},
+				{order.Sell, order.Bracket, 10, order.StopUp, order.ErrUnsupportedOrderType},
+				{order.Buy, order.Stop, 0, order.StopUp, nil},
+				{order.Sell, order.TakeProfit, 10, order.StopUp, nil},
+				{order.Sell, order.TakeProfitMarket, 0, order.StopUp, nil},
+				{order.Sell, order.Stop, 0, order.StopDown, nil},
+				{order.Buy, order.TakeProfit, 10, order.StopDown, nil},
+				{order.Sell, order.Limit, 10, order.StopUp, nil},
+			} {
+				if a == asset.Spot && tc.orderType.Is(order.TakeProfit) {
+					continue // Refused for its type
+				}
+				for _, priceType := range []order.PriceType{order.UnknownPriceType, order.LastPrice, order.MarkPrice, order.IndexPrice} {
+					name := fmt.Sprintf("%s %s %s at %v, up %t", a, tc.side, tc.orderType, tc.price, tc.direction)
+					others := priceType != order.UnknownPriceType
+					if others {
+						if a == asset.Spot || tc.err == nil {
+							continue // Only refusals are repeated beside other settings
+						}
+						name += " beside other settings and " + priceType.String()
+					}
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						ex, requests := wrapperTestServer(t, maps.Clone(replies[a]))
+						s := &order.Submit{Exchange: ex.Name, Pair: pair, AssetType: a, Side: tc.side, Type: tc.orderType, Price: tc.price, Amount: 1, StopDirection: tc.direction}
+						if tc.orderType != order.Limit {
+							s.TriggerPrice = 9
+						}
+						if others {
+							setOtherSettings(s)
+							s.TriggerPriceType = priceType
+						}
+						_, err := ex.SubmitOrder(t.Context(), s)
+						if a != asset.Spot && tc.err != nil {
+							assert.ErrorIs(t, err, tc.err, "SubmitOrder should refuse a rise for an order triggered as the price falls, and an unsupported type for its type")
+							assert.Empty(t, requests(), "SubmitOrder should send nothing for an order it refuses")
+							return
+						}
+						require.NoError(t, err, "SubmitOrder must place the order")
+						assert.NotEmpty(t, requests(), "SubmitOrder should place the order")
+					})
 				}
 			}
 		}
@@ -1475,30 +1617,59 @@ func TestModifyOrder(t *testing.T) {
 		"POST /openApi/spot/v1/trade/cancel": {wrapperSpotCancelledReply(11, "0")},
 		"POST /openApi/spot/v1/trade/order":  {wrapperSpotPlacedReply},
 		"GET /openApi/swap/v2/trade/order":   {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":21,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"PENDING"}}}`},
-		"POST /openApi/swap/v1/trade/amend":  {`{"code":0,"data":{"orderId":21,"clientOrderId":"","symbol":"BTC-USDT","quantity":3}}`},
+		"POST /openApi/swap/v1/trade/amend":  {`{"code":0,"data":{"orderId":21,"clientOrderId":"","symbol":"BTC-USDT","quantity":1}}`},
 	})
 	resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, OrderID: "11", Price: 11})
 	require.NoError(t, err, "ModifyOrder must not error")
 	assert.Equal(t, "12", resp.OrderID, "ModifyOrder should return a spot replacement's order ID")
-	resp, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 3})
+	resp, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 1})
 	require.NoError(t, err, "ModifyOrder must not error")
-	assert.Equal(t, 3.0, resp.Amount, "ModifyOrder should amend a USDT-M order's amount")
+	assert.Equal(t, 1.0, resp.Amount, "ModifyOrder should amend a USDT-M order's amount")
 	assert.Len(t, requests(), 5, "ModifyOrder should fetch and then change each order")
 
 	t.Run("USDC-M amendment", func(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
 			"GET /openApi/swap/v2/trade/order":  {`{"code":0,"data":{"order":{"symbol":"BTC-USDC","orderId":31,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"PENDING"}}}`},
-			"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":31,"clientOrderId":"","symbol":"BTC-USDC","quantity":3}}`},
+			"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":31,"clientOrderId":"","symbol":"BTC-USDC","quantity":1}}`},
 		})
-		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Pair: testUSDCMarginedPair, AssetType: asset.USDCMarginedFutures, OrderID: "31", Amount: 3})
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Pair: testUSDCMarginedPair, AssetType: asset.USDCMarginedFutures, OrderID: "31", Amount: 1})
 		require.NoError(t, err, "ModifyOrder must not error")
-		assert.Equal(t, 3.0, resp.Amount, "ModifyOrder should amend a USDC-M order's amount")
+		assert.Equal(t, 1.0, resp.Amount, "ModifyOrder should amend a USDC-M order's amount")
+		assert.Equal(t, order.UnknownStatus, resp.Status, "ModifyOrder should leave the status of an amended USDC-M order unset")
 		got := requests()
 		require.Len(t, got, 2, "ModifyOrder must fetch and then amend the order")
 		assert.Equal(t, "/openApi/swap/v1/trade/amend", got[1].path, "ModifyOrder should amend a USDC-M order through the USDT-M Perp Futures API")
 		assert.Equal(t, "BTC-USDC", got[1].params.Get("symbol"), "ModifyOrder should amend the USDC-M order on its symbol")
 	})
+
+	for _, tc := range []struct {
+		symbol string
+		pair   currency.Pair
+	}{
+		{symbol: "BTC-USDT", pair: currency.NewBTCUSDT()},
+		{symbol: "BTC-USDC", pair: testUSDCMarginedPair},
+	} {
+		t.Run(tc.symbol+" raised amount", func(t *testing.T) {
+			t.Parallel()
+			symbol := strings.NewReplacer("BTC-USDT", tc.symbol)
+			ex, requests := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/swap/v2/trade/order":    {symbol.Replace(`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":31,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"PENDING"}}}`)},
+				"DELETE /openApi/swap/v2/trade/order": {symbol.Replace(wrapperSwapCancelledReply(31, "0"))},
+				"POST /openApi/swap/v2/trade/order":   {symbol.Replace(wrapperSwapPlacedReply("LIMIT", ""))},
+			})
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Pair: tc.pair, AssetType: swapCurrencyAsset(tc.pair.Quote.String()), OrderID: "31", Amount: 3})
+			require.NoError(t, err, "ModifyOrder must not error")
+			assert.Equal(t, "22", resp.OrderID, "ModifyOrder should return the replacement's order ID")
+			assert.Equal(t, 3.0, resp.Amount, "ModifyOrder should return the raised amount")
+			got := requests()
+			require.Len(t, got, 3, "ModifyOrder must fetch the order, cancel it and then place its replacement")
+			assert.Equal(t, http.MethodDelete, got[1].method, "ModifyOrder should cancel the order before placing its replacement")
+			assert.Equal(t, url.Values{"symbol": {tc.symbol}, "orderId": {"31"}}, got[1].params, "ModifyOrder should cancel the order")
+			assert.Equal(t, "/openApi/swap/v2/trade/order", got[2].path, "ModifyOrder should place the replacement through the USDT-M Perp Futures API")
+			assert.Equal(t, url.Values{"symbol": {tc.symbol}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "price": {"10"}, "quantity": {"3"}, "timeInForce": {"GTC"}}, got[2].params, "ModifyOrder should place the raised amount at the order's own price")
+		})
+	}
 
 	t.Run("invalid prices", func(t *testing.T) {
 		t.Parallel()
@@ -1546,6 +1717,12 @@ func TestModifyOrder(t *testing.T) {
 			{"spot mark price trigger", asset.Spot, order.Modify{TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, errSpotTriggerPriceType},
 			{"spot index price trigger", asset.Spot, order.Modify{Price: 11, TriggerPriceType: order.IndexPrice}, errSpotTriggerPriceType},
 			{"spot unknown price type", asset.Spot, order.Modify{Price: 11, TriggerPriceType: order.UnknownPriceType}, errSpotTriggerPriceType},
+			{"spot slippage tolerance", asset.Spot, order.Modify{Price: 11, SlippageTolerance: 0.005}, errSlippageToleranceUnsupported},
+			{"spot slippage tolerance with a new client order ID", asset.Spot, order.Modify{NewClientOrderID: "n12", SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+			{"USDT-M slippage tolerance for an order named by its client order ID", asset.USDTMarginedFutures, order.Modify{ClientOrderID: "c21", Price: 11, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+			{"USDT-M slippage tolerance", asset.USDTMarginedFutures, order.Modify{Amount: 2, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+			{"USDC-M slippage tolerance", asset.USDCMarginedFutures, order.Modify{TriggerPrice: 8, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
+			{"USDT-M slippage tolerance beside other settings", asset.USDTMarginedFutures, order.Modify{ClientOrderID: "c21", NewClientOrderID: "n22", Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 2, TriggerPrice: 8, TriggerPriceType: order.MarkPrice, SlippageTolerance: 0.01}, errSlippageToleranceUnsupported},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1555,7 +1732,10 @@ func TestModifyOrder(t *testing.T) {
 				if modify.ClientOrderID == "" && modify.OrderID == "" {
 					modify.OrderID = "11"
 				}
-				if tc.a == asset.CoinMarginedFutures {
+				switch tc.a {
+				case asset.USDCMarginedFutures:
+					modify.Pair = testUSDCMarginedPair
+				case asset.CoinMarginedFutures:
 					modify.Pair = currency.NewBTCUSD()
 				}
 				_, err := ex.ModifyOrder(t.Context(), &modify)
@@ -1654,10 +1834,10 @@ func TestModifyOrder(t *testing.T) {
 			},
 			{
 				name:   "USDT-M amount change",
-				action: order.Modify{AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 3},
+				action: order.Modify{AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 1},
 				routes: map[string][]string{
 					"GET /openApi/swap/v2/trade/order":  {wrapperSwapPartlyFilledOrderReply},
-					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":3}}`},
+					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":1}}`},
 				},
 			},
 		} {
@@ -2224,6 +2404,7 @@ func TestCancellationRefused(t *testing.T) {
 		{name: "internal server error", err: &APIError{Code: 109500, Message: "Internal server error"}},
 		{name: "network request exception", err: &APIError{Code: 109701, Message: "Network request exception"}},
 		{name: "order system busy", err: &APIError{Code: 110500, Message: "Order system busy"}},
+		{name: "service busy on the code of a parameter error", err: &APIError{Code: 109400, Message: "Internal service busy, please retry later"}},
 		{name: "internal server error on an error status", err: fmt.Errorf("%w: %w", &APIError{Code: 109500, Message: "Internal server error"}, request.ErrBadStatus)},
 		{name: "connection reset", err: errors.New("connection reset")},
 		{name: "timeout", err: fmt.Errorf("request timed out: %w", context.DeadlineExceeded)},
@@ -2305,9 +2486,11 @@ func TestFailedCancellationExecuted(t *testing.T) {
 		lookupErr    error
 		exp          string
 	}{
-		{name: "no answer, order still open", status: "NEW", cancelErr: noAnswer, exp: "cancelling order 16 got no answer showing its outcome while the order is still open, so no replacement was placed, although the cancellation may still land"},
+		{name: "no answer, order still open", status: "NEW", cancelErr: noAnswer, exp: "cancelling order 16 got no answer showing its outcome, and the order is NEW, so no replacement was placed, although the cancellation may still land"},
+		{name: "no answer, pending order", status: "PENDING", cancelErr: noAnswer, exp: "cancelling order 16 got no answer showing its outcome, and the order is PENDING, so no replacement was placed, although the cancellation may still land"},
+		{name: "no answer, partly filled order", status: "PARTIALLYFILLED", cancelErr: noAnswer, exp: "cancelling order 16 got no answer showing its outcome, and the order is PARTIALLY_FILLED, so no replacement was placed, although the cancellation may still land"},
 		{name: "no answer, unreadable status", status: "ODD", cancelErr: noAnswer, exp: `cancelling order 16 got no answer showing its outcome, and its status "ODD" does not show whether it was cancelled`},
-		{name: "busy code, order still open", status: "NEW", cancelErr: &APIError{Code: 109500, Message: "Internal server error"}, exp: "cancelling order 16 got no answer showing its outcome while the order is still open, so no replacement was placed, although the cancellation may still land: BingX API error: code 109500 msg Internal server error"},
+		{name: "busy code, order still open", status: "NEW", cancelErr: &APIError{Code: 109500, Message: "Internal server error"}, exp: "cancelling order 16 got no answer showing its outcome, and the order is NEW, so no replacement was placed, although the cancellation may still land: BingX API error: code 109500 msg Internal server error"},
 		{name: "refusal, order closed", status: "CANCELED", cancelErr: refusal, exp: "cancelling order 16 was refused, and the order is CANCELLED, so no replacement was placed"},
 		{name: "refusal, order still open", status: "NEW", cancelErr: refusal, exp: "cancelling order 16 was refused, so no replacement was placed"},
 		{name: "refusal, unreadable status", status: "ODD", cancelErr: refusal, exp: `cancelling order 16 was refused, and its status "ODD" does not show whether it is still open`},
@@ -2480,6 +2663,159 @@ func wrapperSendFailureCases(cases []wrapperFailedCancellationCase) []wrapperFai
 	return derived
 }
 
+func TestCheckReplacementClientOrderID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		a                       asset.Item
+		clientOrderID, replaced string
+		err                     error
+	}{
+		{name: "spot without one", a: asset.Spot},
+		{name: "spot letters, digits and an underscore", a: asset.Spot, clientOrderID: "Az_09"},
+		{name: "spot underscore alone", a: asset.Spot, clientOrderID: "_"},
+		{name: "spot 40 characters", a: asset.Spot, clientOrderID: strings.Repeat("a", 40)},
+		{name: "spot 41 characters", a: asset.Spot, clientOrderID: strings.Repeat("a", 41), err: errInvalidClientOrderID},
+		{name: "spot hyphen", a: asset.Spot, clientOrderID: "a-b", err: errInvalidClientOrderID},
+		{name: "spot bracket", a: asset.Spot, clientOrderID: "a[b", err: errInvalidClientOrderID},
+		{name: "spot replaced order's own", a: asset.Spot, clientOrderID: "c11", replaced: "c11", err: errClientOrderIDReused},
+		{name: "spot replaced order's own in upper case", a: asset.Spot, clientOrderID: "C11", replaced: "c11"},
+		{name: "USDT-M without one", a: asset.USDTMarginedFutures},
+		{name: "USDT-M letters, digits, an underscore and a hyphen", a: asset.USDTMarginedFutures, clientOrderID: "Az_0-9"},
+		{name: "USDT-M hyphen alone", a: asset.USDTMarginedFutures, clientOrderID: "-"},
+		{name: "USDT-M 40 characters", a: asset.USDTMarginedFutures, clientOrderID: strings.Repeat("a", 40)},
+		{name: "USDT-M 41 characters", a: asset.USDTMarginedFutures, clientOrderID: strings.Repeat("a", 41), err: errInvalidClientOrderID},
+		{name: "USDT-M comma", a: asset.USDTMarginedFutures, clientOrderID: "a,b", err: errInvalidClientOrderID},
+		{name: "USDT-M bracket", a: asset.USDTMarginedFutures, clientOrderID: "a[b", err: errInvalidClientOrderID},
+		{name: "USDT-M replaced order's own", a: asset.USDTMarginedFutures, clientOrderID: "c11", replaced: "c11", err: errClientOrderIDReused},
+		{name: "USDC-M replaced order's own in upper case", a: asset.USDCMarginedFutures, clientOrderID: "C11", replaced: "c11", err: errClientOrderIDReused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkReplacementClientOrderID(tc.a, tc.clientOrderID, tc.replaced), tc.err, "checkReplacementClientOrderID should refuse only the replaced order's ID and a format BingX does not take")
+		})
+	}
+}
+
+func TestCheckReplacementSize(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.Name = t.Name()
+	pair, other := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	require.NoError(t, limits.Load([]limits.MinMaxLevel{
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, pair), MinNotional: 0.1, MaximumQuoteAmount: 7, PriceStepIncrementSize: 0.01, AmountStepIncrementSize: 0.000001},
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, other), MinNotional: 6},
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.USDTMarginedFutures, pair), MinNotional: 2, MinimumBaseAmount: 0.0002, PriceStepIncrementSize: 0.1, AmountStepIncrementSize: 0.0001},
+	}), "Load must not error")
+	for _, tc := range []struct {
+		name            string
+		a               asset.Item
+		quantity, price float64
+		unlimited       bool
+		err             error
+		message         string
+	}{
+		{name: "spot at the minimum value", a: asset.Spot, quantity: 0.000001, price: 100000},
+		{name: "spot below the minimum value", a: asset.Spot, quantity: 0.000001, price: 99999.99, err: limits.ErrNotionalValue},
+		{name: "spot below the minimum value once its quantity is truncated", a: asset.Spot, quantity: 0.0000019, price: 60000, err: limits.ErrNotionalValue},
+		{name: "spot below the minimum value once its price is truncated", a: asset.Spot, quantity: 3, price: 0.0399, err: limits.ErrNotionalValue},
+		{name: "spot at the maximum value", a: asset.Spot, quantity: 100, price: 0.07},
+		{name: "spot above the maximum value", a: asset.Spot, quantity: 100.000001, price: 0.07, err: errReplacementAboveMaximum},
+		{name: "spot at the maximum value once its quantity is truncated", a: asset.Spot, quantity: 100.0000009, price: 0.07},
+		{name: "spot at the maximum value once its price is truncated", a: asset.Spot, quantity: 100, price: 0.079},
+		{name: "spot without a price", a: asset.Spot, quantity: 100},
+		{name: "spot without a price or a quantity once truncated", a: asset.Spot, quantity: 0.0000009, err: limits.ErrAmountBelowMin, message: "9e-07 truncates to zero"},
+		{name: "spot without a price once truncated", a: asset.Spot, quantity: 100, price: 0.0099, err: limits.ErrPriceBelowMin, message: "0.0099 truncates to zero"},
+		{name: "USDT-M at both minimums", a: asset.USDTMarginedFutures, quantity: 0.0002, price: 10000},
+		{name: "USDT-M without a maximum value", a: asset.USDTMarginedFutures, quantity: 100, price: 90000},
+		{name: "USDT-M below the minimum value", a: asset.USDTMarginedFutures, quantity: 0.0002, price: 9999.9, err: limits.ErrNotionalValue},
+		{name: "USDT-M below the minimum quantity", a: asset.USDTMarginedFutures, quantity: 0.0001, price: 90000, err: limits.ErrAmountBelowMin},
+		{name: "USDT-M below the minimum quantity once truncated", a: asset.USDTMarginedFutures, quantity: 0.00019, price: 90000, err: limits.ErrAmountBelowMin},
+		{name: "USDT-M without a price", a: asset.USDTMarginedFutures, quantity: 0.0002},
+		{name: "USDT-M without a price below the minimum quantity", a: asset.USDTMarginedFutures, quantity: 0.0001, err: limits.ErrAmountBelowMin},
+		{name: "USDT-M at both minimums once truncated", a: asset.USDTMarginedFutures, quantity: 0.00025, price: 10000.05},
+		{name: "USDT-M below the minimum value once its quantity is truncated", a: asset.USDTMarginedFutures, quantity: 0.00029, price: 9000, err: limits.ErrNotionalValue},
+		{name: "USDT-M below the minimum value once its price is truncated", a: asset.USDTMarginedFutures, quantity: 0.0003, price: 6666.67, err: limits.ErrNotionalValue},
+		{name: "asset without loaded limits", a: asset.USDCMarginedFutures, quantity: 0.00001, price: 1},
+		{name: "unlimited order of one step at a price of one step", a: asset.USDTMarginedFutures, quantity: 0.0001, price: 0.1, unlimited: true},
+		{name: "unlimited order without a quantity once truncated", a: asset.USDTMarginedFutures, quantity: 0.00009, price: 90000, unlimited: true, err: limits.ErrAmountBelowMin, message: "9e-05 truncates to zero"},
+		{name: "unlimited order without a price once truncated", a: asset.USDTMarginedFutures, quantity: 0.0001, price: 0.09, unlimited: true, err: limits.ErrPriceBelowMin, message: "0.09 truncates to zero"},
+		{name: "unlimited order without a price", a: asset.USDTMarginedFutures, quantity: 0.0001, unlimited: true},
+		{name: "unlimited order without a quantity", a: asset.USDTMarginedFutures, price: 0.1, unlimited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ex.checkReplacementSize(tc.a, pair, tc.quantity, tc.price, !tc.unlimited)
+			assert.ErrorIs(t, err, tc.err, "checkReplacementSize should refuse only a replacement outside the loaded limits or with a value that truncates to zero")
+			if tc.message != "" {
+				assert.ErrorContains(t, err, tc.message, "checkReplacementSize should name the value that truncates to zero")
+			}
+		})
+	}
+	t.Run("another pair's limits", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, ex.checkReplacementSize(asset.Spot, pair, 1, 5, true), "checkReplacementSize should not check a pair against another's limits")
+		assert.ErrorIs(t, ex.checkReplacementSize(asset.Spot, other, 1, 5, true), limits.ErrNotionalValue, "checkReplacementSize should check a pair against its own limits")
+	})
+}
+
+func TestTruncatedModification(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.Name = t.Name()
+	pair, other := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	require.NoError(t, limits.Load([]limits.MinMaxLevel{
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, pair), PriceStepIncrementSize: 0.01, AmountStepIncrementSize: 0.001},
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, other), PriceStepIncrementSize: 1, AmountStepIncrementSize: 0.1},
+		{Key: key.NewExchangeAssetPair(ex.Name, asset.USDTMarginedFutures, pair), PriceStepIncrementSize: 0.1, AmountStepIncrementSize: 0.0001},
+	}), "Load must not error")
+	for _, tc := range []struct {
+		name                string
+		a                   asset.Item
+		orderType           OrderType
+		ownAmount, ownPrice types.Number
+		amount, price       float64
+		expAmount, expPrice float64
+	}{
+		{name: "spot", a: asset.Spot, orderType: OrderTypeLimit, amount: 3.0019, price: 11.019, expAmount: 3.001, expPrice: 11.01},
+		{name: "USDT-M", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.1},
+		{name: "stop limit order", a: asset.USDTMarginedFutures, orderType: OrderTypeStop, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.1},
+		{name: "take profit limit order", a: asset.USDTMarginedFutures, orderType: OrderTypeTakeProfit, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.1},
+		{name: "conditional limit order", a: asset.USDTMarginedFutures, orderType: OrderTypeTriggerLimit, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.1},
+		{name: "spot stop limit order", a: asset.Spot, orderType: OrderTypeTakeStopLimit, amount: 3.0019, price: 11.019, expAmount: 3.001, expPrice: 11.01},
+		{name: "values on their steps", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: 3.0001, price: 11.1, expAmount: 3.0001, expPrice: 11.1},
+		{name: "values of one step", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: 0.0001, price: 0.1, expAmount: 0.0001, expPrice: 0.1},
+		{name: "rounding errors", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: 0.30000000000000004, price: 11.100000000000001, expAmount: 0.3, expPrice: 11.1},
+		{name: "values left out", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit},
+		{name: "order's own values past the steps", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3.00019, ownPrice: 11.19, amount: 3.00019, price: 11.19, expAmount: 3.00019, expPrice: 11.19},
+		{name: "raises by less than a step from between two steps", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3.00013, ownPrice: 11.13, amount: 3.00019, price: 11.19, expAmount: 3.00013, expPrice: 11.13},
+		{name: "raises to the next step from between two steps", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3.00013, ownPrice: 11.13, amount: 3.00021, price: 11.21, expAmount: 3.0002, expPrice: 11.2},
+		{name: "reductions by less than a step from between two steps", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3.00019, ownPrice: 11.19, amount: 3.00013, price: 11.13, expAmount: 3.0001, expPrice: 11.1},
+		{name: "reductions by less than a step from a step", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3.0001, ownPrice: 11.1, amount: 3.00009, price: 11.09, expAmount: 3, expPrice: 11},
+		{name: "values below a step", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, ownAmount: 3, ownPrice: 11, amount: 0.00009, price: 0.09, expAmount: 0.00009, expPrice: 0.09},
+		{name: "price a stop market order does not take", a: asset.USDTMarginedFutures, orderType: OrderTypeStopMarket, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.19},
+		{name: "trailing distance", a: asset.USDTMarginedFutures, orderType: OrderTypeTrailingStopMarket, amount: 3.00019, price: 11.19, expAmount: 3.0001, expPrice: 11.19},
+		{name: "infinite amount", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: math.Inf(1), expAmount: math.Inf(1)},
+		{name: "negative amount", a: asset.USDTMarginedFutures, orderType: OrderTypeLimit, amount: -1, expAmount: -1},
+		{name: "asset without loaded limits", a: asset.USDCMarginedFutures, orderType: OrderTypeLimit, amount: 0.00009, price: 0.09, expAmount: 0.00009, expPrice: 0.09},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			action := order.Modify{Exchange: ex.Name, Pair: pair, AssetType: tc.a, OrderID: "21", Amount: tc.amount, Price: tc.price, TriggerPrice: 0.09, NewClientOrderID: "n22", TimeInForce: order.PostOnly}
+			given := action
+			truncated := ex.truncatedModification(tc.a, &given, tc.orderType, tc.ownAmount, tc.ownPrice)
+			assert.Equal(t, action, given, "truncatedModification should leave the modification it is given as it is")
+			action.Amount, action.Price = tc.expAmount, tc.expPrice
+			assert.Equal(t, &action, truncated, "truncatedModification should truncate the amount and price the modification changes, and nothing else")
+		})
+	}
+	t.Run("another pair's steps", func(t *testing.T) {
+		t.Parallel()
+		truncated := ex.truncatedModification(asset.Spot, &order.Modify{Pair: other, Amount: 3.0019, Price: 11.019}, OrderTypeLimit, 2, 10)
+		assert.Equal(t, &order.Modify{Pair: other, Amount: 3, Price: 11}, truncated, "truncatedModification should truncate to the pair's own steps")
+	})
+}
+
 func TestReplaceSpotOrder(t *testing.T) {
 	t.Parallel()
 	pair := currency.NewBTCUSDT()
@@ -2494,6 +2830,8 @@ func TestReplaceSpotOrder(t *testing.T) {
 			`{"code":0,"data":{"symbol":"BTC-USDT","orderId":14,"transactTime":1700000000003,"stopPrice":"8","origQty":"1","executedQty":"0","status":"NEW","type":"TAKE_STOP_MARKET","side":"SELL"}}`,
 		},
 	})
+	// What the first replacement is worth, while the second has no price to value it at
+	require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, pair), MinNotional: 22, MaximumQuoteAmount: 22}}), "Load must not error")
 	resp, err := ex.replaceSpotOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.Spot, OrderID: "11", Price: 11, NewClientOrderID: "n12"}, 11)
 	require.NoError(t, err, "replaceSpotOrder must not error")
 	got := requests()
@@ -2525,15 +2863,64 @@ func TestReplaceSpotOrder(t *testing.T) {
 	assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "side": {"SELL"}, "type": {"TAKE_STOP_MARKET"}, "stopPrice": {"8"}, "quantity": {"1"}}, requests()[5].params, "replaceSpotOrder should replace a stop market order without a price")
 	assert.Equal(t, 8.0, resp.TriggerPrice, "replaceSpotOrder should return the replacement's trigger price")
 
+	for name, tc := range map[string]struct {
+		orderType, side, lookup string
+		action                  order.Modify
+		minimum, maximum, step  float64
+		err                     error
+	}{
+		"client order ID of the order to replace":                  {action: order.Modify{Price: 11, NewClientOrderID: "c11"}, err: errClientOrderIDReused},
+		"client order ID with a hyphen":                            {action: order.Modify{Price: 11, NewClientOrderID: "c-12"}, err: errInvalidClientOrderID},
+		"client order ID with a hyphen and no other change":        {action: order.Modify{NewClientOrderID: "c-12"}, err: errInvalidClientOrderID},
+		"price below the pair's minimum value":                     {action: order.Modify{Price: 11}, minimum: 23, err: limits.ErrNotionalValue},
+		"amount below the pair's minimum value":                    {action: order.Modify{Amount: 1}, minimum: 15, err: limits.ErrNotionalValue},
+		"price above the pair's maximum value":                     {action: order.Modify{Price: 12}, maximum: 23, err: errReplacementAboveMaximum},
+		"sell order's price above the maximum value":               {side: "SELL", action: order.Modify{Price: 12}, maximum: 23, err: errReplacementAboveMaximum},
+		"amount above the pair's maximum value":                    {action: order.Modify{Amount: 3}, maximum: 23, err: errReplacementAboveMaximum},
+		"stop limit order's price below the minimum value":         {orderType: "TAKE_STOP_LIMIT", action: order.Modify{Price: 11}, minimum: 23, err: limits.ErrNotionalValue},
+		"trigger order's amount above the maximum value":           {orderType: "TRIGGER_LIMIT", action: order.Modify{Amount: 3}, maximum: 23, err: errReplacementAboveMaximum},
+		"own client order ID beside other settings":                {action: order.Modify{ClientOrderID: "c11", NewClientOrderID: "c11", Type: order.Limit, Side: order.Buy, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 3, TriggerPrice: 9}, err: errClientOrderIDReused},
+		"value below the minimum beside other settings":            {action: order.Modify{ClientOrderID: "c11", NewClientOrderID: "n12", Type: order.Limit, Side: order.Buy, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 1, TriggerPrice: 9}, minimum: 15, err: limits.ErrNotionalValue},
+		"amount below a step":                                      {action: order.Modify{Price: 11, Amount: 0.4}, err: limits.ErrAmountBelowMin},
+		"price below a step":                                       {action: order.Modify{Price: 0.4}, err: limits.ErrPriceBelowMin},
+		"amount changed by less than a step":                       {action: order.Modify{Amount: 2.4}, err: errModifyNoChange},
+		"price changed by less than a step":                        {action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+		"stop limit order's price raised by less than a step":      {orderType: "TAKE_STOP_LIMIT", action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+		"trigger order's price raised by less than a step":         {orderType: "TRIGGER_LIMIT", action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+		"own amount and price between two steps":                   {action: order.Modify{Price: 10, Amount: 2}, step: 4, err: errModifyNoChange},
+		"own amount of a partly filled order between two steps":    {lookup: strings.Replace(wrapperSpotPartlyFilledOrderReply, `"origQty":"3"`, `"origQty":"3.5"`, 1), action: order.Modify{Amount: 3.5}, step: 1, err: errModifyNoChange},
+		"amount raised by less than a step from between two steps": {action: order.Modify{Amount: 3}, step: 4, err: errModifyNoChange},
+		"own amount below a step beside a new price":               {action: order.Modify{Price: 12}, step: 4, err: limits.ErrAmountBelowMin},
+		"own price below a step beside a new amount":               {action: order.Modify{Amount: 32}, step: 16, err: limits.ErrPriceBelowMin},
+		"NaN amount": {action: order.Modify{Price: 11, Amount: math.NaN()}, err: order.ErrAmountIsInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/spot/v1/trade/query": {strings.NewReplacer(`"orderId":11`, `"orderId":11,"clientOrderID":"c11"`, "LIMIT", cmp.Or(tc.orderType, "LIMIT"), "BUY", cmp.Or(tc.side, "BUY")).Replace(cmp.Or(tc.lookup, wrapperSpotOrderReply))},
+			})
+			require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, pair), MinNotional: tc.minimum, MaximumQuoteAmount: tc.maximum, PriceStepIncrementSize: cmp.Or(tc.step, 0.5), AmountStepIncrementSize: cmp.Or(tc.step, 0.5)}}), "Load must not error")
+			action := tc.action
+			action.Exchange, action.Pair, action.AssetType = ex.Name, pair, asset.Spot
+			if action.ClientOrderID == "" {
+				action.OrderID = "11"
+			}
+			_, err := ex.replaceSpotOrder(t.Context(), &action, 11)
+			assert.ErrorIs(t, err, tc.err, "replaceSpotOrder should refuse a replacement BingX would refuse")
+			assert.Len(t, requests(), 1, "replaceSpotOrder should refuse the modification before cancelling the order")
+		})
+	}
+
 	t.Run("carried values", func(t *testing.T) {
 		t.Parallel()
 		existing := `{"code":0,"data":{"symbol":"BTC-USDT","orderId":15,"price":"12","stopPrice":"11","origQty":"3","executedQty":"0","status":"NEW","type":"TRIGGER_LIMIT","side":"SELL"}}`
 		placed := `{"code":0,"data":{"symbol":"BTC-USDT","orderId":16,"price":"13","stopPrice":"12","origQty":"3","executedQty":"0","status":"NEW","type":"TRIGGER_LIMIT","side":"SELL"}}`
 		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/spot/v1/trade/query":   {existing, existing},
-			"POST /openApi/spot/v1/trade/cancel": {wrapperSpotCancelledReply(15, "0"), wrapperSpotCancelledReply(15, "0")},
-			"POST /openApi/spot/v1/trade/order":  {placed, placed},
+			"GET /openApi/spot/v1/trade/query":   slices.Repeat([]string{existing}, 5),
+			"POST /openApi/spot/v1/trade/cancel": slices.Repeat([]string{wrapperSpotCancelledReply(15, "0")}, 5),
+			"POST /openApi/spot/v1/trade/order":  slices.Repeat([]string{placed}, 5),
 		})
+		require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Spot, pair), PriceStepIncrementSize: 0.1, AmountStepIncrementSize: 0.5}}), "Load must not error")
 		for _, tc := range []struct {
 			name   string
 			action order.Modify
@@ -2548,6 +2935,21 @@ func TestReplaceSpotOrder(t *testing.T) {
 				name:   "values the modification leaves unchanged",
 				action: order.Modify{Amount: 4, TimeInForce: order.PostOnly},
 				exp:    url.Values{"symbol": {"BTC-USDT"}, "side": {"SELL"}, "type": {"TRIGGER_LIMIT"}, "price": {"12"}, "stopPrice": {"11"}, "quantity": {"4"}, "timeInForce": {"PostOnly"}},
+			},
+			{
+				name:   "values given past their steps",
+				action: order.Modify{Amount: 4.7, Price: 12.76, TriggerPrice: 11.87},
+				exp:    url.Values{"symbol": {"BTC-USDT"}, "side": {"SELL"}, "type": {"TRIGGER_LIMIT"}, "price": {"12.76"}, "stopPrice": {"11.87"}, "quantity": {"4.7"}},
+			},
+			{
+				name:   "price raised by less than a step beside a new amount",
+				action: order.Modify{Amount: 4, Price: 12.04},
+				exp:    url.Values{"symbol": {"BTC-USDT"}, "side": {"SELL"}, "type": {"TRIGGER_LIMIT"}, "price": {"12.04"}, "stopPrice": {"11"}, "quantity": {"4"}},
+			},
+			{
+				name:   "amount raised by less than a step beside a new price",
+				action: order.Modify{Amount: 3.4, Price: 13},
+				exp:    url.Values{"symbol": {"BTC-USDT"}, "side": {"SELL"}, "type": {"TRIGGER_LIMIT"}, "price": {"13"}, "stopPrice": {"11"}, "quantity": {"3.4"}},
 			},
 		} {
 			// The rows share the server's queued replies, so they run one at a time in order
@@ -2696,7 +3098,7 @@ func TestReplaceSpotOrder(t *testing.T) {
 		assert.ErrorIs(t, err, errAPIResponse, "replaceSpotOrder should return the cancellation's error")
 		assert.ErrorIs(t, err, errCancelReplaceFailed, "replaceSpotOrder should report a failed cancellation")
 		assert.ErrorIs(t, err, errCancelOutcomeUnknown, "replaceSpotOrder should report a cancellation BingX found busy as one whose outcome is unknown")
-		assert.ErrorContains(t, err, "cancelling order 11 got no answer showing its outcome while the order is still open, so no replacement was placed", "replaceSpotOrder should report that nothing was placed")
+		assert.ErrorContains(t, err, "cancelling order 11 got no answer showing its outcome, and the order is NEW, so no replacement was placed", "replaceSpotOrder should report that nothing was placed")
 		_, err = ex.replaceSpotOrder(t.Context(), action, 11)
 		assert.ErrorIs(t, err, errAPIResponse, "replaceSpotOrder should return the placement's error")
 		assert.ErrorIs(t, err, errCancelReplaceFailed, "replaceSpotOrder should report a failed replacement")
@@ -2863,6 +3265,10 @@ func TestSwapModificationChanges(t *testing.T) {
 	takeProfitOrStopLoss.Type = OrderTypeTrailingTakeProfitOrStopLoss
 	trailingWithoutActivation := trailing
 	trailingWithoutActivation.ActivationPrice = 0
+	trailingWithoutPrice := trailing
+	trailingWithoutPrice.Price, trailingWithoutPrice.TrailingStopDistance = 0, 5
+	takeProfitOrStopLossWithoutPrice := trailingWithoutPrice
+	takeProfitOrStopLossWithoutPrice.Type = OrderTypeTrailingTakeProfitOrStopLoss
 	pendingRateTrailing := rateTrailing
 	pendingRateTrailing.Status = "PENDING"
 	maximumRateTrailing := rateTrailing
@@ -2911,11 +3317,14 @@ func TestSwapModificationChanges(t *testing.T) {
 		{name: "trailing order's distance", existing: trailing, action: order.Modify{Price: 6}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order's shorter distance", existing: trailing, action: order.Modify{Price: 4}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order's own distance", existing: trailing, action: order.Modify{Price: 5}, workingType: WorkingTypeMarkPrice},
+		{name: "trailing order's distance reported without a price", existing: trailingWithoutPrice, action: order.Modify{Price: 6}, workingType: WorkingTypeMarkPrice, more: true},
+		{name: "trailing order's own distance reported without a price", existing: trailingWithoutPrice, action: order.Modify{Price: 5}, workingType: WorkingTypeMarkPrice},
 		{name: "trailing order with a price rate given the price its lookup reports", existing: rateTrailing, action: order.Modify{Price: 1.1}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order with a price rate given a distance equal to its rate", existing: rateTrailing, action: order.Modify{Price: 0.01}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order with a price rate given nothing", existing: rateTrailing, workingType: WorkingTypeMarkPrice},
 		{name: "take profit or stop loss trailing order with a price rate given the price its lookup reports", existing: rateTakeProfitOrStopLoss, action: order.Modify{Price: 1.1}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "take profit or stop loss trailing order's own distance", existing: takeProfitOrStopLoss, action: order.Modify{Price: 5}, workingType: WorkingTypeMarkPrice},
+		{name: "take profit or stop loss trailing order's own distance reported without a price", existing: takeProfitOrStopLossWithoutPrice, action: order.Modify{Price: 5}, workingType: WorkingTypeMarkPrice},
 		{name: "trailing order with a price rate given a distance equal to its activation price", existing: rateTrailing, action: order.Modify{Price: 100}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order with a price rate and no activation price given the price its lookup reports", existing: rateTrailingWithoutActivation, action: order.Modify{Price: 1.1}, workingType: WorkingTypeMarkPrice, more: true},
 		{name: "trailing order with a price rate given a distance equal to its rate times its activation price", existing: rateTrailing, action: order.Modify{Price: 1}, workingType: WorkingTypeMarkPrice, more: true},
@@ -2935,6 +3344,30 @@ func TestSwapModificationChanges(t *testing.T) {
 			amount, more := swapModificationChanges(&tc.existing, &tc.action, tc.timeInForce, workingType)
 			assert.Equal(t, tc.amount, amount, "swapModificationChanges should report whether the amount changes")
 			assert.Equal(t, tc.more, more, "swapModificationChanges should report whether anything else the order's type takes changes")
+		})
+	}
+}
+
+func TestSwapTrailingValues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		o              SwapOrderResponse
+		distance, rate float64
+	}{
+		{name: "price rate", o: SwapOrderResponse{PriceRate: 0.01}, rate: 0.01},
+		{name: "price rate beside a price and a distance", o: SwapOrderResponse{PriceRate: 0.01, Price: 1.1, TrailingStopDistance: 1.2, TrailingStopRate: 0.02}, rate: 0.01},
+		{name: "price", o: SwapOrderResponse{Price: 5.5}, distance: 5.5},
+		{name: "price beside a rounded distance", o: SwapOrderResponse{Price: 5.5, TrailingStopDistance: 5}, distance: 5.5},
+		{name: "distance alone", o: SwapOrderResponse{TrailingStopDistance: 5.5}, distance: 5.5},
+		{name: "trailing stop rate alone", o: SwapOrderResponse{TrailingStopRate: 0.02}},
+		{name: "neither", o: SwapOrderResponse{ActivationPrice: 100, StopPrice: 90}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			distance, rate := swapTrailingValues(&tc.o)
+			assert.Equal(t, tc.distance, distance, "swapTrailingValues should return the distance the order trails by")
+			assert.Equal(t, tc.rate, rate, "swapTrailingValues should return the rate the order trails by")
 		})
 	}
 }
@@ -3117,23 +3550,80 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		t.Parallel()
 		ex, requests := wrapperTestServer(t, map[string][]string{
 			"GET /openApi/swap/v2/trade/order":  {wrapperSwapPartlyFilledOrderReply},
-			"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":3}}`},
+			"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":1}}`},
 		})
-		resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 3}, 21)
+		resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 1}, 21)
 		require.NoError(t, err, "amendOrReplaceSwapOrder must not error")
 		got := requests()
 		require.Len(t, got, 2, "amendOrReplaceSwapOrder must fetch the order and then amend it")
 		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "orderId": {"21"}}, got[0].params, "amendOrReplaceSwapOrder should fetch the order")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "orderId": {"21"}, "quantity": {"3"}}, got[1].params, "amendOrReplaceSwapOrder should amend the order's amount")
+		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "orderId": {"21"}, "quantity": {"1"}}, got[1].params, "amendOrReplaceSwapOrder should amend the order's amount")
 		assert.Equal(t, "21", resp.OrderID, "amendOrReplaceSwapOrder should keep the order ID")
 		assert.Equal(t, "c21", resp.ClientOrderID, "amendOrReplaceSwapOrder should keep the client order ID")
-		assert.Equal(t, 3.0, resp.Amount, "amendOrReplaceSwapOrder should return the new amount")
+		assert.Equal(t, 1.0, resp.Amount, "amendOrReplaceSwapOrder should return the new amount")
 		assert.Equal(t, 10.0, resp.Price, "amendOrReplaceSwapOrder should keep the price")
-		assert.Equal(t, 2.5, resp.RemainingAmount, "amendOrReplaceSwapOrder should return the unfilled amount")
+		assert.Equal(t, 0.5, resp.RemainingAmount, "amendOrReplaceSwapOrder should return the unfilled amount")
 		assert.Equal(t, order.GoodTillCancel, resp.TimeInForce, "amendOrReplaceSwapOrder should keep the time in force")
 		assert.Equal(t, order.Limit, resp.Type, "amendOrReplaceSwapOrder should keep the type")
 		assert.Equal(t, order.Buy, resp.Side, "amendOrReplaceSwapOrder should keep the side")
-		assert.Equal(t, order.PartiallyFilled, resp.Status, "amendOrReplaceSwapOrder should keep the status")
+		assert.Equal(t, order.UnknownStatus, resp.Status, "amendOrReplaceSwapOrder should leave the status unset")
+	})
+
+	t.Run("reduced amount past the steps", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, lookup, quantity string
+			action                 order.Modify
+			amended                float64
+		}{
+			{"between two steps", wrapperSwapPartlyFilledOrderReply, "1.4", order.Modify{Amount: 1.4}, 1},
+			{"reduced by less than a step", wrapperSwapPartlyFilledOrderReply, "1.9", order.Modify{Amount: 1.9}, 1.5},
+			{"below a step, as BingX documents", wrapperSwapOrderReply(""), "0.00009", order.Modify{Amount: 0.00009}, 0.00009},
+			{"beside a price changed by less than a step", wrapperSwapPartlyFilledOrderReply, "1.4", order.Modify{Amount: 1.4, Price: 10.4}, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/trade/order":  {tc.lookup},
+					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":` + strconv.FormatFloat(tc.amended, 'f', -1, 64) + `}}`},
+				})
+				require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.USDTMarginedFutures, pair), PriceStepIncrementSize: 0.5, AmountStepIncrementSize: 0.5}}), "Load must not error")
+				action := tc.action
+				action.Exchange, action.Pair, action.AssetType, action.OrderID = ex.Name, pair, asset.USDTMarginedFutures, "21"
+				resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 21)
+				require.NoError(t, err, "amendOrReplaceSwapOrder must leave a reduction past the steps to BingX")
+				got := requests()
+				require.Len(t, got, 2, "amendOrReplaceSwapOrder must fetch the order and then amend it")
+				assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "orderId": {"21"}, "quantity": {tc.quantity}}, got[1].params, "amendOrReplaceSwapOrder should amend the order to the amount given")
+				assert.Equal(t, tc.amended, resp.Amount, "amendOrReplaceSwapOrder should return the amount BingX amended the order to")
+				assert.Equal(t, 10.0, resp.Price, "amendOrReplaceSwapOrder should keep the price")
+			})
+		}
+	})
+
+	t.Run("order changed while it is amended", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, lookup string
+			status       order.Status
+		}{
+			{"filled", wrapperSwapOrderReply(""), order.Filled},
+			{"cancelled after a part fill", wrapperSwapPartlyFilledOrderReply, order.Cancelled},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, _ := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/trade/order":  {tc.lookup},
+					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":21,"clientOrderId":"c21","symbol":"BTC-USDT","quantity":1}}`},
+				})
+				resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 1}, 21)
+				require.NoError(t, err, "amendOrReplaceSwapOrder must not error")
+				// The order as its websocket events left it in the order store before the amendment's reply arrived
+				stored := &order.Detail{Exchange: ex.Name, OrderID: "21", Amount: 1, Status: tc.status}
+				stored.UpdateOrderFromModifyResponse(resp)
+				assert.Equal(t, tc.status, stored.Status, "an amendment should leave the status the order's events gave it")
+			})
+		}
 	})
 
 	t.Run("trigger price type", func(t *testing.T) {
@@ -3242,11 +3732,11 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		}{
 			{
 				name:     "one-way reduce only stop limit order",
-				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"BOTH","type":"STOP","origQty":"1","price":"9","stopPrice":"9.5","executedQty":"0","status":"NEW","reduceOnly":true,"workingType":"MARK_PRICE","stopGuaranteed":"true","positionID":77,"takeProfit":{"type":"TAKE_PROFIT_MARKET","stopPrice":12,"price":0,"quantity":0,"workingType":"MARK_PRICE"},"stopLoss":{"type":"STOP_MARKET","stopPrice":8,"price":0,"quantity":0,"workingType":"CONTRACT_PRICE"}}`,
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"BOTH","type":"STOP","origQty":"1","price":"9","stopPrice":"9.5","executedQty":"0","status":"NEW","reduceOnly":true,"workingType":"CONTRACT_PRICE","stopGuaranteed":"true","positionID":77,"takeProfit":{"type":"TAKE_PROFIT_MARKET","stopPrice":12,"price":0,"quantity":0,"workingType":"MARK_PRICE"},"stopLoss":{"type":"STOP_MARKET","stopPrice":8,"price":0,"quantity":0,"workingType":"CONTRACT_PRICE"}}`,
 				action:   order.Modify{TriggerPrice: 9.6, TimeInForce: order.ImmediateOrCancel},
 				exp: url.Values{
 					"symbol": {"BTC-USDT"}, "type": {"STOP"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "reduceOnly": {"true"}, "price": {"9"}, "quantity": {"1"},
-					"stopPrice": {"9.6"}, "workingType": {"MARK_PRICE"}, "takeProfit": {`{"type":"TAKE_PROFIT_MARKET","stopPrice":12,"workingType":"MARK_PRICE"}`},
+					"stopPrice": {"9.6"}, "workingType": {"CONTRACT_PRICE"}, "takeProfit": {`{"type":"TAKE_PROFIT_MARKET","stopPrice":12,"workingType":"MARK_PRICE"}`},
 					"stopLoss": {`{"type":"STOP_MARKET","stopPrice":8,"workingType":"CONTRACT_PRICE"}`}, "timeInForce": {"IOC"}, "stopGuaranteed": {"true"}, "positionId": {"77"},
 				},
 			},
@@ -3377,6 +3867,54 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				action:   order.Modify{Amount: 3},
 				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"TRAILING_STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"3"}, "price": {"5"}, "workingType": {"MARK_PRICE"}, "activationPrice": {"100"}, "positionId": {"79"}},
 			},
+			{
+				name:     "trailing order whose lookup reports neither a distance nor a rate, given a trailing distance",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"LONG","type":"TRAILING_STOP_MARKET","origQty":"1","price":"0","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","priceRate":"","actPrice":"100","positionID":79}`,
+				action:   order.Modify{Price: 6},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"TRAILING_STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"1"}, "price": {"6"}, "workingType": {"MARK_PRICE"}, "activationPrice": {"100"}, "positionId": {"79"}},
+			},
+			{
+				name:     "trailing order whose lookup reports its distance without a price, given an activation price",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"LONG","type":"TRAILING_STOP_MARKET","origQty":"1","price":"0","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","priceRate":"","trailingStopDistance":5.5,"actPrice":"100","positionID":79}`,
+				action:   order.Modify{TriggerPrice: 110},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"TRAILING_STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"1"}, "price": {"5.5"}, "workingType": {"MARK_PRICE"}, "activationPrice": {"110"}, "positionId": {"79"}},
+			},
+			{
+				name:     "take profit or stop loss trailing order whose lookup reports its distance without a price, given an activation price past its step",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"LONG","type":"TRAILING_TP_SL","origQty":"1","price":"0","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","priceRate":"","trailingStopDistance":5.5,"actPrice":"100","positionID":79}`,
+				action:   order.Modify{TriggerPrice: 110.07},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"TRAILING_TP_SL"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"1"}, "price": {"5.5"}, "workingType": {"MARK_PRICE"}, "activationPrice": {"110.07"}, "positionId": {"79"}},
+			},
+			{
+				name:     "trailing order whose lookup reports its distance without a price, given another",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"LONG","type":"TRAILING_TP_SL","origQty":"1","price":"0","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","priceRate":"","trailingStopDistance":5.5,"actPrice":"100","positionID":79}`,
+				action:   order.Modify{Price: 6.25},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"TRAILING_TP_SL"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"1"}, "price": {"6.25"}, "workingType": {"MARK_PRICE"}, "activationPrice": {"100"}, "positionId": {"79"}},
+			},
+			{
+				name:     "stop limit order given an amount and prices past their steps",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"SELL","positionSide":"LONG","type":"STOP","origQty":"1","price":"9","stopPrice":"10","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","positionID":79}`,
+				action:   order.Modify{Price: 8.76, Amount: 2.7, TriggerPrice: 9.87},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP"}, "side": {"SELL"}, "positionSide": {"LONG"}, "quantity": {"2.7"}, "price": {"8.76"}, "stopPrice": {"9.87"}, "workingType": {"MARK_PRICE"}, "positionId": {"79"}},
+			},
+			{
+				name:     "limit order that opens a position given an amount and a price past their steps",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"NEW"}`,
+				action:   order.Modify{Amount: 3.4, Price: 11.07},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "quantity": {"3.4"}, "price": {"11.07"}, "timeInForce": {"GTC"}},
+			},
+			{
+				name:     "limit order given a new amount and a price raised by less than a step",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"NEW"}`,
+				action:   order.Modify{Amount: 3, Price: 10.04},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "quantity": {"3"}, "price": {"10.04"}, "timeInForce": {"GTC"}},
+			},
+			{
+				name:     "limit order given a new price and an amount raised by less than a step",
+				existing: `{"symbol":"BTC-USDT","orderId":23,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"NEW"}`,
+				action:   order.Modify{Amount: 2.4, Price: 11},
+				exp:      url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"LONG"}, "quantity": {"2.4"}, "price": {"11"}, "timeInForce": {"GTC"}},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3390,6 +3928,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				if !tc.pair.IsEmpty() {
 					action.Pair = tc.pair
 				}
+				require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, action.AssetType, action.Pair), PriceStepIncrementSize: 0.1, AmountStepIncrementSize: 0.5}}), "Load must not error")
 				_, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 23)
 				require.NoErrorf(t, err, "amendOrReplaceSwapOrder must not error for a %s", tc.name)
 				got := requests()
@@ -3442,7 +3981,8 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			{name: "documented status spelling", lookup: strings.Replace(strings.Replace(existing, `"executedQty":"4"`, `"executedQty":"0.0001"`, 1), "PARTIALLY_FILLED", "PARTIALLYFILLED", 1), price: 11, amount: 10, err: errModifyPartlyExecuted, message: "order 27 has executed 0.0001"},
 			{name: "part executed by the cancellation", lookup: unexecuted, cancel: wrapperSwapCancelledReply(27, "4"), price: 11, amount: 10, err: errCancelledOrderExecuted, message: "order 27 had executed 4 when cancelled, and no replacement was placed"},
 			{name: "desired total executed by the cancellation", lookup: unexecuted, cancel: wrapperSwapCancelledReply(27, "10"), price: 11, amount: 10, err: errCancelledOrderExecuted, message: "order 27 had executed 10 when cancelled, and no replacement was placed"},
-			{name: "amount alone amended in place", lookup: existing, amount: 12},
+			{name: "amount alone raised", lookup: existing, amount: 12, err: errModifyPartlyExecuted, message: "order 27 has executed 4"},
+			{name: "amount alone reduced in place", lookup: existing, amount: 9},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3453,7 +3993,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 					routes["DELETE /openApi/swap/v2/trade/order"] = []string{tc.cancel}
 					sent = 2
 				case tc.err == nil:
-					routes["POST /openApi/swap/v1/trade/amend"] = []string{`{"code":0,"data":{"orderId":27,"symbol":"BTC-USDT","quantity":12}}`}
+					routes["POST /openApi/swap/v1/trade/amend"] = []string{`{"code":0,"data":{"orderId":27,"symbol":"BTC-USDT","quantity":9}}`}
 					sent = 2
 				}
 				ex, requests := wrapperTestServer(t, routes)
@@ -3461,10 +4001,10 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				got := requests()
 				require.Len(t, got, sent, "amendOrReplaceSwapOrder must place nothing, cancelling an order only when its lookup shows nothing executed")
 				if tc.err == nil {
-					require.NoError(t, err, "amendOrReplaceSwapOrder must amend a partly executed LIMIT order whose amount alone changes")
+					require.NoError(t, err, "amendOrReplaceSwapOrder must amend a partly executed LIMIT order whose amount alone is reduced")
 					assert.Equal(t, "/openApi/swap/v1/trade/amend", got[1].path, "amendOrReplaceSwapOrder should amend the order in place")
 					assert.Equal(t, "27", resp.OrderID, "amendOrReplaceSwapOrder should keep the order ID of an order it amends")
-					assert.Equal(t, 8.0, resp.RemainingAmount, "amendOrReplaceSwapOrder should return the amended order's unfilled amount")
+					assert.Equal(t, 5.0, resp.RemainingAmount, "amendOrReplaceSwapOrder should return the amended order's unfilled amount")
 					return
 				}
 				require.ErrorIs(t, err, tc.err, "amendOrReplaceSwapOrder must refuse to replace an order that executed any of its quantity")
@@ -3563,12 +4103,12 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		}{
 			{
 				name:   "amended in place",
-				action: order.Modify{Amount: 0.4},
+				action: order.Modify{Amount: 0.3},
 				routes: map[string][]string{
-					"GET /openApi/swap/v2/trade/order":  {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":28,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"0.3","price":"10","executedQty":"0.1","status":"PARTIALLY_FILLED"}}}`},
-					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":28,"symbol":"BTC-USDT","quantity":0.4}}`},
+					"GET /openApi/swap/v2/trade/order":  {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":28,"side":"BUY","positionSide":"LONG","type":"LIMIT","origQty":"0.4","price":"10","executedQty":"0.1","status":"PARTIALLY_FILLED"}}}`},
+					"POST /openApi/swap/v1/trade/amend": {`{"code":0,"data":{"orderId":28,"symbol":"BTC-USDT","quantity":0.3}}`},
 				},
-				exp: 0.3,
+				exp: 0.2,
 			},
 			{
 				name:   "replaced",
@@ -3635,6 +4175,128 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should refuse the modification before cancelling the order or looking its margin type up")
 	})
 
+	t.Run("replacement BingX would refuse", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, orderType, workingType, guaranteed, sides, position, quantity, executed string
+			minimum, minimumQuantity, step                                                float64
+			action                                                                        order.Modify
+			err                                                                           error
+		}{
+			{name: "own client order ID", orderType: "LIMIT", action: order.Modify{Price: 11, NewClientOrderID: "c30"}, err: errClientOrderIDReused},
+			{name: "own client order ID in upper case", orderType: "LIMIT", action: order.Modify{Price: 11, NewClientOrderID: "C30"}, err: errClientOrderIDReused},
+			{name: "raised amount with its own client order ID in upper case", orderType: "LIMIT", action: order.Modify{Amount: 3, NewClientOrderID: "C30"}, err: errClientOrderIDReused},
+			{name: "client order ID with a comma", orderType: "LIMIT", action: order.Modify{Price: 11, NewClientOrderID: "c,30"}, err: errInvalidClientOrderID},
+			{name: "client order ID with a comma and no other change", orderType: "LIMIT", action: order.Modify{NewClientOrderID: "c,30"}, err: errInvalidClientOrderID},
+			{name: "mark price of a guaranteed stop market order", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{TriggerPriceType: order.MarkPrice}, err: errGuaranteedStopPriceType},
+			{name: "index price of a guaranteed stop limit order with the fee cut", orderType: "STOP", workingType: "CONTRACT_PRICE", guaranteed: "cutfee", action: order.Modify{TriggerPrice: 8, TriggerPriceType: order.IndexPrice}, err: errGuaranteedStopPriceType},
+			{name: "trigger price of a guaranteed stop market order on the mark price", orderType: "STOP_MARKET", workingType: "MARK_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8}, err: errGuaranteedStopPriceType},
+			{name: "price of a guaranteed stop limit order on the index price with the fee cut", orderType: "STOP", workingType: "INDEX_PRICE", guaranteed: "cutfee", action: order.Modify{Price: 9}, err: errGuaranteedStopPriceType},
+			{name: "own mark price and a new trigger price of a guaranteed stop market order", orderType: "STOP_MARKET", workingType: "MARK_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, err: errGuaranteedStopPriceType},
+			{name: "last price of a guaranteed stop market order", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8, TriggerPriceType: order.LastPrice}},
+			{name: "trigger price of a guaranteed stop market order", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8}},
+			{name: "mark price of a guaranteed take profit", orderType: "TAKE_PROFIT_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{TriggerPriceType: order.MarkPrice}},
+			{name: "mark price of an ordinary stop", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "false", action: order.Modify{TriggerPriceType: order.MarkPrice}},
+			{name: "trigger price of a guaranteed take profit on the mark price", orderType: "TAKE_PROFIT_MARKET", workingType: "MARK_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8}},
+			{name: "trigger price of an ordinary stop on the mark price", orderType: "STOP_MARKET", workingType: "MARK_PRICE", guaranteed: "false", action: order.Modify{TriggerPrice: 8}},
+			{name: "price at the minimum value", orderType: "LIMIT", minimum: 19, action: order.Modify{Price: 9.5}},
+			{name: "price below the minimum value", orderType: "LIMIT", minimum: 19, action: order.Modify{Price: 9}, err: limits.ErrNotionalValue},
+			{name: "price and amount below the minimum value", orderType: "LIMIT", minimum: 19, action: order.Modify{Price: 11, Amount: 1}, err: limits.ErrNotionalValue},
+			{name: "price below the minimum value of a long order with a position ID", orderType: "LIMIT", sides: "BUY/LONG", position: `,"positionID":5`, minimum: 19, action: order.Modify{Price: 9}, err: limits.ErrNotionalValue},
+			{name: "price below the minimum value of a short order", orderType: "LIMIT", sides: "SELL/SHORT", minimum: 19, action: order.Modify{Price: 9}, err: limits.ErrNotionalValue},
+			{name: "price below the minimum value of a stop limit order", orderType: "STOP", minimum: 19, action: order.Modify{Price: 9}, err: limits.ErrNotionalValue},
+			{name: "price below the minimum value of a take profit limit order", orderType: "TAKE_PROFIT", minimum: 19, action: order.Modify{Price: 9}, err: limits.ErrNotionalValue},
+			{name: "price below the minimum value of an order that closes a position", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, minimum: 19, action: order.Modify{Price: 9}},
+			{name: "price below the minimum value of an order that closes a long position", orderType: "LIMIT", sides: "SELL/LONG", position: `,"positionID":5`, minimum: 19, action: order.Modify{Price: 9}},
+			{name: "price below the minimum value of an order that closes a short position", orderType: "LIMIT", sides: "BUY/SHORT", position: `,"positionID":5`, minimum: 19, action: order.Modify{Price: 9}},
+			{name: "price below the minimum value of a guaranteed stop", orderType: "STOP", workingType: "CONTRACT_PRICE", guaranteed: "true", minimum: 19, action: order.Modify{Price: 9}},
+			{name: "conditional order's amount below the minimum value", orderType: "TRIGGER_LIMIT", minimum: 19, action: order.Modify{Amount: 1}, err: limits.ErrNotionalValue},
+			{name: "amount below the minimum quantity of a conditional market order", orderType: "TRIGGER_MARKET", minimumQuantity: 2, action: order.Modify{Amount: 1}, err: limits.ErrAmountBelowMin},
+			{name: "trigger price below the minimum value of a conditional market order", orderType: "TRIGGER_MARKET", minimum: 19, action: order.Modify{TriggerPrice: 8}},
+			{name: "amount below the minimum quantity of a trailing order", orderType: "TRAILING_STOP_MARKET", minimumQuantity: 2, action: order.Modify{Amount: 1}, err: limits.ErrAmountBelowMin},
+			{name: "trailing distance below the minimum value", orderType: "TRAILING_STOP_MARKET", minimum: 19, action: order.Modify{Price: 1}},
+			{name: "amount below a step", orderType: "LIMIT", action: order.Modify{Price: 11, Amount: 0.4}, err: limits.ErrAmountBelowMin},
+			{name: "amount below a step of an order that closes a position", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, action: order.Modify{Price: 11, Amount: 0.4}, err: limits.ErrAmountBelowMin},
+			{name: "amount below a step of a stop market order that closes a long position", orderType: "STOP_MARKET", sides: "SELL/LONG", position: `,"positionID":5`, action: order.Modify{Amount: 0.4}, err: limits.ErrAmountBelowMin},
+			{name: "price below a step of an order that closes a position", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, action: order.Modify{Price: 0.4}, err: limits.ErrPriceBelowMin},
+			{name: "price below a step of a guaranteed stop", orderType: "STOP", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{Price: 0.4}, err: limits.ErrPriceBelowMin},
+			{name: "amount raised by less than a step", orderType: "LIMIT", action: order.Modify{Amount: 2.4}, err: errModifyNoChange},
+			{name: "amount raised by a rounding error", orderType: "LIMIT", action: order.Modify{Amount: 2.0000000000000004}, err: errModifyNoChange},
+			{name: "amount of a conditional order raised by less than a step", orderType: "TRIGGER_MARKET", action: order.Modify{Amount: 2.4}, err: errModifyNoChange},
+			{name: "price changed by less than a step", orderType: "LIMIT", action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+			{name: "price of a conditional limit order raised by less than a step", orderType: "TRIGGER_LIMIT", action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+			{name: "amount and price of an order that closes a position raised by less than a step", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, action: order.Modify{Amount: 2.4, Price: 10.4}, err: errModifyNoChange},
+			{name: "price of a guaranteed stop raised by less than a step", orderType: "STOP", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{Price: 10.4}, err: errModifyNoChange},
+			{name: "own amount and price between two steps", orderType: "LIMIT", action: order.Modify{Price: 10, Amount: 2}, step: 4, err: errModifyNoChange},
+			{name: "own amount of a partly filled order between two steps", orderType: "LIMIT", quantity: "2.5", executed: "0.5", action: order.Modify{Amount: 2.5}, step: 1, err: errModifyNoChange},
+			{name: "amount and price raised by less than a step from between two steps", orderType: "LIMIT", quantity: "6", action: order.Modify{Amount: 7, Price: 11}, step: 4, err: errModifyNoChange},
+			{name: "own amount below a step beside a new price of an order that closes a position", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, action: order.Modify{Price: 12}, step: 4, err: limits.ErrAmountBelowMin},
+			{name: "own price below a step beside a new amount of an order that closes a position", orderType: "LIMIT", position: `,"reduceOnly":true,"positionID":5`, action: order.Modify{Amount: 32}, step: 16, err: limits.ErrPriceBelowMin},
+			{name: "own price below a step beside a new trigger price of a guaranteed stop", orderType: "STOP", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{TriggerPrice: 8}, step: 16, err: limits.ErrPriceBelowMin},
+			{name: "amount below a step beside a new trigger price of a guaranteed stop", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{Amount: 0.4, TriggerPrice: 8}},
+			{name: "own amount below a step beside a new trigger price of a guaranteed stop", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "cutfee", action: order.Modify{TriggerPrice: 8}, step: 4},
+			{name: "own amount below a step beside a new distance of a trailing order", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 12}, step: 4, err: limits.ErrAmountBelowMin},
+			{name: "NaN amount", orderType: "LIMIT", action: order.Modify{Price: 11, Amount: math.NaN()}, err: order.ErrAmountIsInvalid},
+			{name: "trailing distance below a price step", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 0.4}},
+			{name: "trailing distance changed by less than a price step", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 10.4}},
+			{name: "own client order ID beside other settings", orderType: "LIMIT", action: order.Modify{ClientOrderID: "c30", NewClientOrderID: "c30", Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 3, TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, err: errClientOrderIDReused},
+			{name: "mark price of a guaranteed stop beside other settings", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "true", action: order.Modify{ClientOrderID: "c30", Type: order.StopMarket, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 9, Amount: 1, TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, err: errGuaranteedStopPriceType},
+			{name: "amount below the minimum value beside other settings", orderType: "LIMIT", minimum: 19, action: order.Modify{ClientOrderID: "c30", NewClientOrderID: "n31", Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 1, TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, err: limits.ErrNotionalValue},
+		} {
+			for _, contract := range []struct {
+				name       string
+				a, settles asset.Item
+				pair       currency.Pair
+			}{
+				{"USDT-M", asset.USDTMarginedFutures, asset.USDTMarginedFutures, testSwapPair},
+				{"USDC-M", asset.USDCMarginedFutures, asset.USDCMarginedFutures, testUSDCMarginedPair},
+				{"USDC-M as USDT-M", asset.USDTMarginedFutures, asset.USDCMarginedFutures, testUSDCMarginedPair},
+			} {
+				t.Run(tc.name+" "+contract.name, func(t *testing.T) {
+					t.Parallel()
+					side, positionSide, _ := strings.Cut(cmp.Or(tc.sides, "SELL/BOTH"), "/")
+					status := "NEW"
+					if tc.executed != "" {
+						status = "PARTIALLYFILLED"
+					}
+					symbol := strings.NewReplacer("BTC-USDT", contract.pair.String())
+					ex, requests := wrapperTestServer(t, map[string][]string{
+						"GET /openApi/swap/v2/trade/order": {symbol.Replace(`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":30,"clientOrderId":"c30","side":"` + side + `","positionSide":"` + positionSide + `","type":"` + tc.orderType +
+							`","origQty":"` + cmp.Or(tc.quantity, "2") + `","price":"10","stopPrice":"9","executedQty":"` + cmp.Or(tc.executed, "0") + `","status":"` + status + `","workingType":"` + tc.workingType + `","stopGuaranteed":"` + tc.guaranteed + `"` + tc.position + `}}}`)},
+						"DELETE /openApi/swap/v2/trade/order": {symbol.Replace(wrapperSwapCancelledReply(30, "0"))},
+						"POST /openApi/swap/v2/trade/order":   {symbol.Replace(wrapperSwapPlacedReply(tc.orderType, ""))},
+					})
+					require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, contract.settles, contract.pair), MinNotional: tc.minimum, MinimumBaseAmount: tc.minimumQuantity, PriceStepIncrementSize: cmp.Or(tc.step, 0.5), AmountStepIncrementSize: cmp.Or(tc.step, 0.5)}}), "Load must not error")
+					action := tc.action
+					action.Exchange, action.Pair, action.AssetType = ex.Name, contract.pair, contract.a
+					if action.ClientOrderID == "" {
+						action.OrderID = "30"
+					}
+					_, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 30)
+					if tc.err != nil {
+						assert.ErrorIs(t, err, tc.err, "amendOrReplaceSwapOrder should refuse a replacement BingX would refuse")
+						assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should refuse the modification before cancelling the order")
+						return
+					}
+					require.NoError(t, err, "amendOrReplaceSwapOrder must not error")
+					got := requests()
+					require.Len(t, got, 3, "amendOrReplaceSwapOrder must replace the order")
+					workingType := tc.workingType
+					if tc.action.TriggerPriceType == order.MarkPrice {
+						workingType = "MARK_PRICE"
+					}
+					assert.Equal(t, workingType, got[2].params.Get("workingType"), "amendOrReplaceSwapOrder should place the replacement with the trigger price type requested, or else the order's own")
+					if tc.action.TriggerPrice != 0 {
+						assert.Equal(t, strconv.FormatFloat(tc.action.TriggerPrice, 'f', -1, 64), got[2].params.Get("stopPrice"), "amendOrReplaceSwapOrder should place the replacement with the trigger price requested")
+					}
+					if tc.action.Price != 0 {
+						assert.Equal(t, strconv.FormatFloat(tc.action.Price, 'f', -1, 64), got[2].params.Get("price"), "amendOrReplaceSwapOrder should place the replacement with the price or distance requested")
+					}
+				})
+			}
+		}
+	})
+
 	t.Run("trailing stop", func(t *testing.T) {
 		t.Parallel()
 		trailing := `{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":24,"side":"SELL","positionSide":"LONG","type":"TRAILING_STOP_MARKET","origQty":"1","price":"5","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","actPrice":"100"}}}`
@@ -3682,6 +4344,22 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("trailing stop without a distance or a rate", func(t *testing.T) {
+		t.Parallel()
+		for _, orderType := range []OrderType{OrderTypeTrailingStopMarket, OrderTypeTrailingTakeProfitOrStopLoss} {
+			t.Run(string(orderType), func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/trade/order": {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":24,"side":"BUY","positionSide":"LONG","type":"` + string(orderType) + `","origQty":"1","price":"0","executedQty":"0","status":"NEW","workingType":"MARK_PRICE","priceRate":"","actPrice":"100"}}}`},
+				})
+				_, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, ClientOrderID: "c24", TriggerPrice: 110}, 24)
+				require.ErrorIs(t, err, errTrailingValueRequired, "amendOrReplaceSwapOrder must refuse to replace a trailing stop with nothing to trail by")
+				assert.ErrorContains(t, err, "order 24 ", "amendOrReplaceSwapOrder should name the order")
+				assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should refuse the modification before cancelling the order")
+			})
+		}
+	})
+
 	t.Run("changes the order's type cannot take", func(t *testing.T) {
 		t.Parallel()
 		order29 := func(fields string) string {
@@ -3707,6 +4385,10 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "quantity": {"3"}, "stopPrice": {"90"}, "workingType": {"MARK_PRICE"}, "timeInForce": {"FOK"}},
 			},
 			{
+				name: "reduced amount of a stop market order", existing: stopMarket, action: order.Modify{Amount: 1}, path: "/openApi/swap/v2/trade/order",
+				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "quantity": {"1"}, "stopPrice": {"90"}, "workingType": {"MARK_PRICE"}},
+			},
+			{
 				name: "trigger price of a FOK stop limit order as the order manager hands it", existing: stopLimit, action: order.Modify{Price: 99, Amount: 2, TriggerPrice: 101, TimeInForce: order.FillOrKill}, path: "/openApi/swap/v2/trade/order",
 				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "price": {"99"}, "quantity": {"2"}, "stopPrice": {"101"}, "workingType": {"MARK_PRICE"}, "timeInForce": {"FOK"}},
 			},
@@ -3719,17 +4401,37 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"BOTH"}, "price": {"101"}, "quantity": {"2"}, "timeInForce": {"GTC"}},
 			},
 			{
-				name: "trigger price of a guaranteed stop with an amount BingX ignores", existing: order29(`"side":"SELL","type":"STOP_MARKET","stopPrice":"90","workingType":"MARK_PRICE","stopGuaranteed":"true"`), action: order.Modify{Amount: 3, TriggerPrice: 91}, path: "/openApi/swap/v2/trade/order",
-				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "quantity": {"2"}, "stopPrice": {"91"}, "workingType": {"MARK_PRICE"}, "stopGuaranteed": {"true"}},
+				name: "trigger price of a guaranteed stop with an amount BingX ignores", existing: order29(`"side":"SELL","type":"STOP_MARKET","stopPrice":"90","workingType":"CONTRACT_PRICE","stopGuaranteed":"true"`), action: order.Modify{Amount: 3, TriggerPrice: 91}, path: "/openApi/swap/v2/trade/order",
+				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "quantity": {"2"}, "stopPrice": {"91"}, "workingType": {"CONTRACT_PRICE"}, "stopGuaranteed": {"true"}},
 			},
 			{name: "client order ID a limit order already has in upper case", existing: limit, action: order.Modify{NewClientOrderID: "C29"}},
 			{
 				name: "amount of a partly executed limit order with its client order ID in upper case", existing: strings.Replace(strings.Replace(limit, `"executedQty":"0"`, `"executedQty":"0.5"`, 1), `"NEW"`, `"PARTIALLY_FILLED"`, 1),
-				action: order.Modify{Amount: 3, NewClientOrderID: "C29"}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"3"}},
+				action: order.Modify{Amount: 1, NewClientOrderID: "C29"}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
 			},
 			{
 				name: "client order ID alone of a limit order", existing: limit, action: order.Modify{NewClientOrderID: "n29"}, path: "/openApi/swap/v2/trade/order",
 				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"BOTH"}, "price": {"100"}, "quantity": {"2"}, "timeInForce": {"GTC"}, "clientOrderId": {"n29"}},
+			},
+			{
+				name: "reduced amount of a limit order as the order manager hands it", existing: limit, action: order.Modify{Price: 100, Amount: 1, TimeInForce: order.GoodTillCancel},
+				path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
+			},
+			{
+				name: "reduced amount of a post-only limit order as the order manager hands it", existing: order29(`"side":"BUY","type":"LIMIT","price":"100","postOnly":true`),
+				action: order.Modify{Price: 100, Amount: 1, TimeInForce: order.PostOnly | order.GoodTillCancel}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
+			},
+			{
+				name: "reduced amount of a limit order that closes a position", existing: order29(`"side":"SELL","type":"LIMIT","price":"100","reduceOnly":true`),
+				action: order.Modify{Amount: 1}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
+			},
+			{
+				name: "raised amount alone of a limit order", existing: limit, action: order.Modify{Amount: 3}, path: "/openApi/swap/v2/trade/order",
+				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"BOTH"}, "price": {"100"}, "quantity": {"3"}, "timeInForce": {"GTC"}},
+			},
+			{
+				name: "raised amount alone of a post-only limit order", existing: order29(`"side":"BUY","type":"LIMIT","price":"100","postOnly":true`), action: order.Modify{Amount: 3}, path: "/openApi/swap/v2/trade/order",
+				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"BUY"}, "positionSide": {"BOTH"}, "price": {"100"}, "quantity": {"3"}, "timeInForce": {"PostOnly"}},
 			},
 			{
 				name: "time in force alone of a limit order", existing: limit, action: order.Modify{TimeInForce: order.ImmediateOrCancel}, path: "/openApi/swap/v2/trade/order",
@@ -3737,12 +4439,12 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			},
 			{
 				name: "amount of a partly executed limit order with a trigger price it does not take", existing: strings.Replace(strings.Replace(limit, `"executedQty":"0"`, `"executedQty":"0.5"`, 1), `"NEW"`, `"PARTIALLY_FILLED"`, 1),
-				action: order.Modify{Amount: 3, TriggerPrice: 9}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"3"}},
+				action: order.Modify{Amount: 1, TriggerPrice: 9}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
 			},
 			{name: "post-only time in force of a post-only limit order", existing: order29(`"side":"BUY","type":"LIMIT","price":"100","postOnly":true`), action: order.Modify{TimeInForce: order.PostOnly | order.GoodTillCancel}},
 			{
 				name: "amount of a limit order with a trigger price it does not take", existing: limit,
-				action: order.Modify{Amount: 3, TriggerPrice: 9}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"3"}},
+				action: order.Modify{Amount: 1, TriggerPrice: 9}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"1"}},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -3753,7 +4455,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 					routes["DELETE /openApi/swap/v2/trade/order"] = []string{wrapperSwapCancelledReply(29, "0")}
 					routes["POST /openApi/swap/v2/trade/order"] = []string{wrapperSwapPlacedReply("LIMIT", "")}
 				case "/openApi/swap/v1/trade/amend":
-					routes["POST /openApi/swap/v1/trade/amend"] = []string{`{"code":0,"data":{"orderId":29,"symbol":"BTC-USDT","quantity":3}}`}
+					routes["POST /openApi/swap/v1/trade/amend"] = []string{`{"code":0,"data":{"orderId":29,"symbol":"BTC-USDT","quantity":1}}`}
 				}
 				ex, requests := wrapperTestServer(t, routes)
 				action := tc.action
@@ -3792,13 +4494,13 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			return err
 		}
 		assert.ErrorIs(t, modify(order.Modify{Amount: 3}), errAPIResponse, "amendOrReplaceSwapOrder should return the order request's error")
-		assert.ErrorIs(t, modify(order.Modify{Amount: 3}), errAPIResponse, "amendOrReplaceSwapOrder should return the amendment's error")
+		assert.ErrorIs(t, modify(order.Modify{Amount: 1}), errAPIResponse, "amendOrReplaceSwapOrder should return the amendment's error")
 		assert.ErrorIs(t, modify(order.Modify{Price: 11, TimeInForce: order.GoodTillDay}), order.ErrUnsupportedTimeInForce, "amendOrReplaceSwapOrder should reject a time in force BingX does not take")
 		err := modify(order.Modify{Price: 11})
 		assert.ErrorIs(t, err, errAPIResponse, "amendOrReplaceSwapOrder should return the cancellation's error")
 		assert.ErrorIs(t, err, errCancelReplaceFailed, "amendOrReplaceSwapOrder should report a failed cancellation")
 		assert.ErrorIs(t, err, errCancelOutcomeUnknown, "amendOrReplaceSwapOrder should report a cancellation BingX found busy as one whose outcome is unknown")
-		assert.ErrorContains(t, err, "cancelling order 21 got no answer showing its outcome while the order is still open, so no replacement was placed", "amendOrReplaceSwapOrder should report that nothing was placed")
+		assert.ErrorContains(t, err, "cancelling order 21 got no answer showing its outcome, and the order is NEW, so no replacement was placed", "amendOrReplaceSwapOrder should report that nothing was placed")
 		err = modify(order.Modify{Price: 11})
 		assert.ErrorIs(t, err, errAPIResponse, "amendOrReplaceSwapOrder should return the placement's error")
 		assert.ErrorIs(t, err, errCancelReplaceFailed, "amendOrReplaceSwapOrder should report a failed replacement")
@@ -3849,7 +4551,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			{name: "no answer, status that does not show whether the order is open", cancel: wrapperNoReply, lookup: lookedUp("ODD", "0.5"), errs: []error{errCancelReplaceFailed, errCancelOutcomeUnknown}},
 			{name: "no answer, failed lookup", cancel: wrapperNoReply, lookup: failedLookup, errs: []error{errCancelOutcomeUnknown, request.ErrAuthRequestFailed}},
 		}
-		codes := []string{"100500", "109500", "109701", "110500"}
+		codes := []string{"100500", "109400", "109500", "109701", "110500"}
 		busy := make([]wrapperFailedCancellationCase, 0, 3*len(codes))
 		for _, code := range codes {
 			failure := `{"code":` + code + `,"msg":"busy"}`
@@ -3907,11 +4609,11 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 				`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":21,"side":"ODD","positionSide":"LONG","type":"LIMIT","origQty":"2","price":"10","executedQty":"0","status":"ODD"}}}`,
 				wrapperSwapOrderReply(""),
 			},
-			"POST /openApi/swap/v1/trade/amend":   {`{"code":0,"data":{"orderId":21,"symbol":"BTC-USDT","quantity":3}}`},
+			"POST /openApi/swap/v1/trade/amend":   {`{"code":0,"data":{"orderId":21,"symbol":"BTC-USDT","quantity":1}}`},
 			"DELETE /openApi/swap/v2/trade/order": {wrapperSwapCancelledReply(21, "0")},
 			"POST /openApi/swap/v2/trade/order":   {`{"code":0,"data":{"order":{"symbol":"BTC-USDT","orderId":22,"side":"ODD","positionSide":"LONG","type":"ODD","status":"ODD"}}}`},
 		})
-		resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 3}, 21)
+		resp, err := ex.amendOrReplaceSwapOrder(t.Context(), &order.Modify{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, OrderID: "21", Amount: 1}, 21)
 		require.NoError(t, err, "amendOrReplaceSwapOrder must not error for an amendment BingX made")
 		assert.Equal(t, order.UnknownSide, resp.Side, "amendOrReplaceSwapOrder should leave a side it cannot convert unset")
 		assert.Equal(t, order.UnknownStatus, resp.Status, "amendOrReplaceSwapOrder should leave a status it cannot convert unset")
@@ -4594,6 +5296,54 @@ func TestCancelAllOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("time in force and margin type", func(t *testing.T) {
+		t.Parallel()
+		pairs := map[asset.Item]currency.Pair{asset.Spot: currency.NewBTCUSDT(), asset.USDTMarginedFutures: currency.NewBTCUSDT(), asset.USDCMarginedFutures: testUSDCMarginedPair, asset.CoinMarginedFutures: currency.NewBTCUSD()}
+		for a, pair := range pairs {
+			for _, tc := range []struct {
+				name   string
+				cancel order.Cancel
+			}{
+				{"time in force", order.Cancel{TimeInForce: order.PostOnly}},
+				{"time in force of a side", order.Cancel{Side: order.Buy, TimeInForce: order.GoodTillCancel}},
+				{"immediate or cancel", order.Cancel{TimeInForce: order.ImmediateOrCancel}},
+				{"fill or kill", order.Cancel{TimeInForce: order.FillOrKill}},
+				{"time in force and no margin", order.Cancel{TimeInForce: order.PostOnly, MarginType: margin.NoMargin}},
+				{"margin type", order.Cancel{MarginType: margin.Isolated}},
+				{"margin type of a side", order.Cancel{Side: order.Buy, MarginType: margin.Isolated}},
+				{"margin type of a type", order.Cancel{Type: order.Limit, MarginType: margin.Multi}},
+				{"time in force beside other settings", order.Cancel{Exchange: "BingX", OrderID: "1", ClientOrderID: "c1", AccountID: "a1", ClientID: "client", Type: order.Limit, Side: order.Buy, TimeInForce: order.PostOnly}},
+				{"margin type beside other settings", order.Cancel{Exchange: "BingX", OrderID: "1", ClientOrderID: "c1", AccountID: "a1", ClientID: "client", Type: order.Limit, Side: order.Buy, MarginType: margin.Isolated}},
+				{"no margin", order.Cancel{MarginType: margin.NoMargin}},
+			} {
+				for _, everyPair := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s %s, every pair %t", a, tc.name, everyPair), func(t *testing.T) {
+						t.Parallel()
+						routes := make(map[string][]string)
+						accepted := a == asset.Spot && tc.cancel == order.Cancel{MarginType: margin.NoMargin}
+						if accepted {
+							routes["POST /openApi/spot/v1/trade/cancelOpenOrders"] = []string{`{"code":0,"data":{"orders":[{"symbol":"BTC-USDT","orderId":1,"status":"CANCELED"}]}}`}
+						}
+						ex, requests := wrapperTestServer(t, routes)
+						cancel := tc.cancel
+						cancel.AssetType = a
+						if !everyPair {
+							cancel.Pair = pair
+						}
+						resp, err := ex.CancelAllOrders(t.Context(), &cancel)
+						if accepted {
+							require.NoError(t, err, "CancelAllOrders must take the margin type every spot order has")
+							assert.Equal(t, map[string]string{"1": "CANCELED"}, resp.Status, "CancelAllOrders should report the cancelled order")
+							return
+						}
+						assert.ErrorIs(t, err, errCancelAllNarrowing, "CancelAllOrders should refuse what it cannot narrow a cancellation by")
+						assert.Empty(t, requests(), "CancelAllOrders should send nothing for a cancellation it refuses")
+					})
+				}
+			}
+		}
+	})
+
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
@@ -4642,6 +5392,13 @@ func TestCancelAllOrders(t *testing.T) {
 				{name: "limit of any side", side: order.AnySide, orderType: order.Limit, exp: []string{"1", "2", "5"}},
 				{name: "buy", side: order.Buy, exp: []string{"1", "3", "4"}},
 				{name: "stop limit", orderType: order.StopLimit, exp: []string{"3"}},
+				{name: "bid", side: order.Bid, exp: []string{"1", "3", "4"}},
+				{name: "bid limit", side: order.Bid, orderType: order.Limit, exp: []string{"1"}},
+				{name: "short", side: order.Short, exp: []string{"2"}},
+				{name: "stop", orderType: order.Stop, exp: []string{"3"}},
+				{name: "stop on every symbol", orderType: order.Stop, everyPair: true, exp: []string{"3", "7"}},
+				{name: "bid stop on every symbol", side: order.Bid, orderType: order.Stop, everyPair: true, exp: []string{"3"}},
+				{name: "take profit on every symbol", orderType: order.TakeProfit, everyPair: true, exp: []string{"8", "9"}},
 				{name: "buy limit on every symbol", side: order.Buy, orderType: order.Limit, everyPair: true, exp: []string{"1", "6"}},
 				{name: "nothing matching", orderType: order.Market},
 				{name: "listing error", side: order.Buy, listFails: true},
@@ -4683,7 +5440,10 @@ func TestCancelAllOrders(t *testing.T) {
 								`{"symbol":"` + symbols[0] + `","orderId":5,"side":"NEW_SIDE","type":"LIMIT","status":"NEW"}`,
 							}
 							if !params.Has("symbol") {
-								orders = append(orders, `{"symbol":"`+symbols[1]+`","orderId":6,"side":"BUY","type":"LIMIT","status":"NEW"}`)
+								orders = append(orders, `{"symbol":"`+symbols[1]+`","orderId":6,"side":"BUY","type":"LIMIT","status":"NEW"}`,
+									`{"symbol":"`+symbols[1]+`","orderId":7,"side":"SELL","type":"TRIGGER_MARKET","status":"NEW"}`,
+									`{"symbol":"`+symbols[1]+`","orderId":8,"side":"SELL","type":"TAKE_PROFIT","status":"NEW"}`,
+									`{"symbol":"`+symbols[1]+`","orderId":9,"side":"SELL","type":"TAKE_PROFIT_MARKET","status":"NEW"}`)
 							}
 							_, _ = io.WriteString(w, `{"code":0,"data":{"orders":[`+strings.Join(orders, ",")+`]}}`)
 						case cancelRoute:
@@ -4700,7 +5460,7 @@ func TestCancelAllOrders(t *testing.T) {
 								cancelled[id] = params.Get("symbol")
 							}
 							var replies []string
-							for _, id := range []string{"1", "2", "3", "4", "5", "6"} {
+							for _, id := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"} {
 								if slices.Contains(ids, id) {
 									replies = append(replies, `{"orderId":`+id+`,"status":"CANCELED"}`)
 								}
@@ -4742,10 +5502,10 @@ func TestCancelAllOrders(t *testing.T) {
 					expStatus := make(map[string]string, len(tc.exp))
 					for _, id := range tc.exp {
 						expCancelled[id] = symbols[0]
+						if id > "5" {
+							expCancelled[id] = symbols[1]
+						}
 						expStatus[id] = "CANCELED"
-					}
-					if tc.everyPair {
-						expCancelled["6"] = symbols[1]
 					}
 					assert.Equal(t, expCancelled, cancelled, "CancelAllOrders should cancel the matching orders alone, each on its own symbol")
 					if tc.cancelFail != "" {
@@ -4759,6 +5519,16 @@ func TestCancelAllOrders(t *testing.T) {
 			}
 		}
 	})
+
+	for _, orderType := range []order.Type{order.TWAP, order.OCO} {
+		t.Run(orderType.String()+" orders", func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, nil)
+			_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), Type: orderType})
+			assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders should refuse a type it does not cancel rather than report nothing to cancel")
+			assert.Empty(t, requests(), "CancelAllOrders should send nothing for a type it refuses")
+		})
+	}
 
 	t.Run("credentials changing during a narrowed cancellation", func(t *testing.T) {
 		t.Parallel()
@@ -5216,13 +5986,31 @@ func TestSpotOrderDetail(t *testing.T) {
 		Price: 10, Amount: 3, TriggerPrice: 9, AverageExecutedPrice: 10.5, QuoteAmount: 30, ExecutedAmount: 1, RemainingAmount: 2, Cost: 10.5,
 		CostAsset: currency.USDT, Fee: 0.01, FeeAsset: currency.USDT, Exchange: e.Name, OrderID: "5", ClientOrderID: "c5", Type: order.StopLimit,
 		Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Spot, Date: time.UnixMilli(1), LastUpdated: time.UnixMilli(2), Pair: pair,
-	}, d, "spotOrderDetail should convert every value, the fee as paid")
+	}, d, "spotOrderDetail should convert every value")
 	o.Status, o.Type, o.Side = "ODD", "ODD", "ODD"
 	d, err = e.spotOrderDetail(o, pair)
 	assert.ErrorIs(t, err, order.ErrUnsupportedStatusType, "spotOrderDetail should report a status it cannot convert")
 	assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "spotOrderDetail should report a type it cannot convert")
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "spotOrderDetail should report a side it cannot convert")
 	assert.Equal(t, "5", d.OrderID, "spotOrderDetail should convert the other values")
+
+	for _, tc := range []struct {
+		name     string
+		fee      types.Number
+		expected float64
+	}{
+		{"fee paid", -0.01, 0.01},
+		{"rebate", 0.01, -0.01},
+		{"no fee", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, err := e.spotOrderDetail(&SpotOrderDetailResponse{OrderID: 5, Status: SpotOrderStatusFilled, Type: OrderTypeLimit, Side: SideBuy, Fee: tc.fee}, pair)
+			require.NoError(t, err, "spotOrderDetail must not error")
+			assert.Equal(t, tc.expected, d.Fee, "spotOrderDetail should report a fee paid as positive and a rebate as negative")
+			assert.Equal(t, tc.expected < 0, math.Signbit(d.Fee), "spotOrderDetail should not report a negative zero")
+		})
+	}
 
 	t.Run("average price", func(t *testing.T) {
 		t.Parallel()
@@ -5489,6 +6277,123 @@ func TestListingPairs(t *testing.T) {
 	assert.Equal(t, currency.Pairs{currency.EMPTYPAIR}, listingPairs(currency.Pairs{pair, currency.NewPair(currency.ETH, currency.USDT)}), "listingPairs should request every symbol in one request for several pairs")
 }
 
+func TestFilterOrders(t *testing.T) {
+	t.Parallel()
+	orders := []order.Detail{
+		{OrderID: "1", Side: order.Buy, Type: order.Limit},
+		{OrderID: "2", Side: order.Sell, Type: order.StopLimit},
+		{OrderID: "3", Side: order.Buy, Type: order.StopMarket},
+		{OrderID: "4", Side: order.Sell, Type: order.TakeProfit},
+		{OrderID: "5", Side: order.Buy, Type: order.TakeProfitMarket},
+		{OrderID: "6", Side: order.Sell, Type: order.TrailingStop},
+		{OrderID: "7"},
+	}
+	for _, tc := range []struct {
+		name      string
+		side      order.Side
+		orderType order.Type
+		exp       []string
+	}{
+		{"any", order.AnySide, order.AnyType, []string{"1", "2", "3", "4", "5", "6", "7"}},
+		{"buy", order.Buy, order.AnyType, []string{"1", "3", "5", "7"}},
+		{"bid", order.Bid, order.AnyType, []string{"1", "3", "5", "7"}},
+		{"long", order.Long, order.AnyType, []string{"1", "3", "5", "7"}},
+		{"sell", order.Sell, order.AnyType, []string{"2", "4", "6", "7"}},
+		{"ask", order.Ask, order.AnyType, []string{"2", "4", "6", "7"}},
+		{"short", order.Short, order.AnyType, []string{"2", "4", "6", "7"}},
+		{"close position", order.ClosePosition, order.AnyType, []string{"7"}},
+		{"limit", order.AnySide, order.Limit, []string{"1", "7"}},
+		{"market", order.AnySide, order.Market, []string{"7"}},
+		{"stop", order.AnySide, order.Stop, []string{"2", "3", "7"}},
+		{"stop limit", order.AnySide, order.StopLimit, []string{"2", "7"}},
+		{"stop market", order.AnySide, order.StopMarket, []string{"3", "7"}},
+		{"take profit", order.AnySide, order.TakeProfit, []string{"4", "5", "7"}},
+		{"take profit market", order.AnySide, order.TakeProfitMarket, []string{"5", "7"}},
+		{"ask stop", order.Ask, order.Stop, []string{"2", "7"}},
+		{"bid take profit", order.Bid, order.TakeProfit, []string{"5", "7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := []string{}
+			req := &order.MultiOrderRequest{Side: tc.side, Type: tc.orderType}
+			for _, d := range e.filterOrders(req, orders) {
+				got = append(got, d.OrderID)
+			}
+			assert.Equal(t, tc.exp, got, "filterOrders should match the direction and type requested, and keep orders whose own are unknown")
+			assert.Equal(t, &order.MultiOrderRequest{Side: tc.side, Type: tc.orderType}, req, "filterOrders should leave the request as it was")
+		})
+	}
+
+	t.Run("ask stops of a time range", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1794000000000)
+		inside := order.Detail{OrderID: "9", Side: order.Sell, Type: order.StopLimit, Date: start.Add(time.Minute)}
+		dated := []order.Detail{{OrderID: "8", Side: order.Sell, Type: order.StopMarket, Date: start.Add(-time.Minute)}, inside}
+		got := e.filterOrders(&order.MultiOrderRequest{Side: order.Ask, Type: order.Stop, StartTime: start, EndTime: start.Add(time.Hour)}, dated)
+		assert.Equal(t, order.FilteredOrders{inside}, got, "filterOrders should keep the range's orders with their own side and type")
+	})
+}
+
+func TestCheckListedOrderType(t *testing.T) {
+	t.Parallel()
+	for orderType, exp := range map[order.Type]error{
+		order.AnyType:      nil,
+		order.Limit:        nil,
+		order.Market:       nil,
+		order.Stop:         nil,
+		order.TakeProfit:   nil,
+		order.TrailingStop: nil,
+		order.TWAP:         common.ErrFunctionNotSupported,
+		order.OCO:          common.ErrFunctionNotSupported,
+	} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkListedOrderType(orderType), exp, "checkListedOrderType should refuse only the types BingX lists on endpoints of their own")
+		})
+	}
+}
+
+// testListedSidesAndTypes checks that list, which requests route, takes sides and types as SubmitOrder does for the
+// pairs requested, and refuses the types BingX lists on endpoints of their own
+func testListedSidesAndTypes(t *testing.T, route string, list func(*Exchange, context.Context, *order.MultiOrderRequest) (order.FilteredOrders, error)) {
+	t.Helper()
+	listing := `{"code":0,"data":{"orders":[` +
+		`{"symbol":"BTC-USDT","orderId":1,"status":"NEW","type":"TAKE_PROFIT","side":"BUY"},` +
+		`{"symbol":"ETH-USDT","orderId":2,"status":"NEW","type":"TAKE_PROFIT_MARKET","side":"BUY"},` +
+		`{"symbol":"SOL-USDT","orderId":3,"status":"NEW","type":"TAKE_PROFIT","side":"BUY"},` +
+		`{"symbol":"BTC-USDT","orderId":4,"status":"NEW","type":"STOP","side":"SELL"},` +
+		`{"symbol":"ETH-USDT","orderId":5,"status":"NEW","type":"STOP_MARKET","side":"SELL"},` +
+		`{"symbol":"SOL-USDT","orderId":6,"status":"NEW","type":"STOP","side":"SELL"}]}}`
+	for _, tc := range []struct {
+		side      order.Side
+		orderType order.Type
+		exp       []string
+		err       error
+	}{
+		{side: order.Long, orderType: order.TakeProfit, exp: []string{"1", "2"}},
+		{side: order.Ask, orderType: order.Stop, exp: []string{"4", "5"}},
+		{side: order.AnySide, orderType: order.TWAP, err: common.ErrFunctionNotSupported},
+		{side: order.AnySide, orderType: order.OCO, err: common.ErrFunctionNotSupported},
+	} {
+		t.Run(tc.side.String()+" "+tc.orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{route: {listing}})
+			pairs := currency.Pairs{currency.NewBTCUSDT(), currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}
+			orders, err := list(ex, t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Pairs: pairs, Side: tc.side, Type: tc.orderType})
+			require.ErrorIs(t, err, tc.err, "the listing must refuse only the types BingX lists on endpoints of their own")
+			if tc.err != nil {
+				assert.Empty(t, requests(), "the listing should send nothing for a type it refuses")
+				return
+			}
+			got := make([]string, len(orders))
+			for i := range orders {
+				got[i] = orders[i].OrderID
+			}
+			assert.Equal(t, tc.exp, got, "the listing should return the requested pairs' orders in the direction and of the type requested")
+		})
+	}
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetActiveOrders(t.Context(), nil)
@@ -5579,6 +6484,11 @@ func TestGetActiveOrders(t *testing.T) {
 		for _, r := range requests() {
 			assert.Empty(t, r.params, "GetActiveOrders should list the open orders of every symbol in one request for any settlement currency")
 		}
+	})
+
+	t.Run("sides and types", func(t *testing.T) {
+		t.Parallel()
+		testListedSidesAndTypes(t, "GET /openApi/swap/v2/trade/openOrders", (*Exchange).GetActiveOrders)
 	})
 
 	t.Run("request forms", func(t *testing.T) {
@@ -5850,6 +6760,11 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, url.Values{"orderId": {"3"}, "pageIndex": {"1"}, "pageSize": {"100"}}, requests()[1].params, "GetOrderHistory should page every symbol's orders from the order ID")
 		_, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType})
 		assert.ErrorIs(t, err, errAPIResponse, "GetOrderHistory should return a request's error")
+	})
+
+	t.Run("sides and types", func(t *testing.T) {
+		t.Parallel()
+		testListedSidesAndTypes(t, "GET /openApi/swap/v2/trade/allOrders", (*Exchange).GetOrderHistory)
 	})
 
 	t.Run("coin-M from an order ID", func(t *testing.T) {
@@ -6505,6 +7420,31 @@ func TestSpotOrderHistory(t *testing.T) {
 	_, err = ex.spotOrderHistory(t.Context(), &order.MultiOrderRequest{}, currency.NewBTCUSDT(), 0)
 	assert.ErrorIs(t, err, errAPIResponse, "spotOrderHistory should return the request's error")
 
+	t.Run("credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			req    order.MultiOrderRequest
+			pair   currency.Pair
+			fromID uint64
+		}{
+			{name: "most recent orders", pair: currency.NewBTCUSDT()},
+			{name: "most recent orders of every symbol"},
+			{name: "orders from an order ID", pair: currency.NewBTCUSDT(), fromID: 7},
+			{name: "time range", req: order.MultiOrderRequest{StartTime: start, EndTime: start.Add(time.Hour)}, pair: currency.NewBTCUSDT()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				testKeepsAccount(t, map[string][]string{
+					"GET /openApi/spot/v1/trade/historyOrders": {wrapperCredentialsChange + wrapperSpotHistoryPage(0, spotOrderHistoryPageSize), wrapperSpotHistoryPage(spotOrderHistoryPageSize, 1)},
+				}, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.spotOrderHistory(ctx, &tc.req, tc.pair, tc.fromID)
+					return err
+				})
+			})
+		}
+	})
+
 	t.Run("furthest page", func(t *testing.T) {
 		t.Parallel()
 		pages := make([]string, 0, 2*spotOrderHistoryPagesPerSpan)
@@ -6609,6 +7549,32 @@ func TestSwapOrderHistory(t *testing.T) {
 	assert.Equal(t, wrapperMilliseconds(end), got[3].params.Get("endTime"), "swapOrderHistory should end the last span at the range's end")
 	_, err = ex.swapOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures}, currency.NewBTCUSDT(), 0)
 	assert.ErrorIs(t, err, errAPIResponse, "swapOrderHistory should return the request's error")
+
+	t.Run("credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			req     order.MultiOrderRequest
+			pair    currency.Pair
+			fromID  uint64
+			replies []string
+		}{
+			{name: "USDT-M time range of two windows", req: order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, StartTime: start, EndTime: end}, pair: testSwapPair, replies: []string{wrapperPerpetualHistoryPage(0, 1, "BTC-USDT"), wrapperPerpetualHistoryPage(1, 1, "BTC-USDT")}},
+			{name: "USDC-M time range of two windows", req: order.MultiOrderRequest{AssetType: asset.USDCMarginedFutures, StartTime: start, EndTime: end}, pair: testUSDCMarginedPair, replies: []string{wrapperPerpetualHistoryPage(0, 1, "BTC-USDC"), wrapperPerpetualHistoryPage(1, 1, "BTC-USDC")}},
+			{name: "time range of two windows for every symbol", req: order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, StartTime: start, EndTime: end}, replies: []string{wrapperPerpetualHistoryPage(0, 1, "BTC-USDT"), wrapperPerpetualHistoryPage(1, 1, "BTC-USDT")}},
+			{name: "orders from an order ID", req: order.MultiOrderRequest{AssetType: asset.USDCMarginedFutures}, pair: testUSDCMarginedPair, fromID: 1, replies: []string{wrapperPerpetualHistoryPage(0, perpetualOrderHistoryLimit, "BTC-USDC"), wrapperPerpetualHistoryPage(perpetualOrderHistoryLimit, 1, "BTC-USDC")}},
+			{name: "every symbol of two settlements", req: order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Pairs: currency.Pairs{testSwapPair, testUSDCMarginedPair}}, replies: []string{wrapperPerpetualHistoryPage(0, 1, "BTC-USDT"), wrapperPerpetualHistoryPage(1, 1, "BTC-USDC")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.replies[0] = wrapperCredentialsChange + tc.replies[0]
+				testKeepsAccount(t, map[string][]string{"GET /openApi/swap/v2/trade/allOrders": tc.replies}, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.swapOrderHistory(ctx, &tc.req, tc.pair, tc.fromID)
+					return err
+				})
+			})
+		}
+	})
 
 	t.Run("every symbol from an order ID", func(t *testing.T) {
 		t.Parallel()

@@ -46,12 +46,11 @@ type DualCurrencyRecommendedProduct struct {
 
 // DualCurrencyProductGroup holds the dual-currency products of a duration
 type DualCurrencyProductGroup struct {
-	Duration        types.DurationDays `json:"duration"`
-	Description     string             `json:"desc"`
-	TimeDescription string             `json:"timeDesc"`
-	// ExpiryTime is in a format the docs leave undocumented
-	ExpiryTime string                `json:"expiryTime"`
-	Items      []DualCurrencyProduct `json:"items"`
+	Duration        types.DurationDays    `json:"duration"`
+	Description     string                `json:"desc"`
+	TimeDescription string                `json:"timeDesc"`
+	ExpiryTime      types.Time            `json:"expiryTime"`
+	Items           []DualCurrencyProduct `json:"items"`
 }
 
 // DualCurrencyProduct is a dual-currency product: a duration and strike price
@@ -61,10 +60,9 @@ type DualCurrencyProduct struct {
 	Duration         types.DurationDays `json:"duration"`
 	StrikePrice      types.Number       `json:"strikePrice"`
 	// TargetDeviationPercentage is the strike price's deviation from the target price, as a percentage
-	TargetDeviationPercentage types.Number `json:"targetDeviationPct"`
-	APY                       types.Number `json:"apy"`
-	// SoldOut is undocumented; the documented product reports 0
-	SoldOut uint64 `json:"soldOut"`
+	TargetDeviationPercentage types.Number  `json:"targetDeviationPct"`
+	APY                       types.Number  `json:"apy"`
+	SoldOut                   types.Boolean `json:"soldOut"`
 }
 
 // DualCurrencyDurationRange is a range of durations the dual-currency products are grouped by
@@ -96,21 +94,18 @@ type DualCurrencyPreOrderQuoteResponse struct {
 	ExerciseAsset     currency.Code         `json:"exerciseAsset"`
 	Direction         DualCurrencyDirection `json:"direction"`
 	Duration          types.DurationDays    `json:"duration"`
-	// PurchaseEndTime is in a format the docs leave undocumented
-	PurchaseEndTime string       `json:"purchaseEndTime"`
-	EarnRate        types.Number `json:"earnRate"`
-	APY             types.Number `json:"apy"`
-	StrikePrice     types.Number `json:"strikePrice"`
+	PurchaseEndTime   types.Time            `json:"purchaseEndTime"`
+	EarnRate          types.Number          `json:"earnRate"`
+	APY               types.Number          `json:"apy"`
+	StrikePrice       types.Number          `json:"strikePrice"`
 	// TargetDeviationPercentage is the strike price's deviation from the target price, as a percentage
 	TargetDeviationPercentage types.Number `json:"targetDeviationPct"`
 	MinAmount                 types.Number `json:"minAmount"`
 	MaxAmount                 types.Number `json:"maxAmount"`
-	// ExpiryTime is in a format the docs leave undocumented
-	ExpiryTime string `json:"expiryTime"`
-	// SettledTime is an hour after ExpiryTime, in a format the docs leave undocumented
-	SettledTime string `json:"settledTime"`
-	// StartCloseTime is in a format the docs leave undocumented
-	StartCloseTime  string       `json:"startCloseTime"`
+	ExpiryTime                types.Time   `json:"expiryTime"`
+	// SettledTime is an hour after ExpiryTime
+	SettledTime     types.Time   `json:"settledTime"`
+	StartCloseTime  types.Time   `json:"startCloseTime"`
 	WealthUserLimit types.Number `json:"wealthUserLimit"`
 	// UserLimitLeft is the user's remaining purchase quota, -1 when unlimited
 	UserLimitLeft    types.Number `json:"userLimitLeft"`
@@ -152,18 +147,16 @@ type DualCurrencyOrderResponse struct {
 	ProductID        uint64                `json:"productId"`
 	QuoteID          string                `json:"quoteId"`
 	Direction        DualCurrencyDirection `json:"direction"`
-	// ExpiryTime is in a format the docs leave undocumented
-	ExpiryTime string `json:"expiryTime"`
-	// SettledTime is an hour after ExpiryTime, in a format the docs leave undocumented
-	SettledTime  string                   `json:"settledTime"`
-	Message      string                   `json:"msg"`
-	BusinessCode DualCurrencyBusinessCode `json:"bizCode"`
-	OrderNumber  string                   `json:"orderNo"`
-	// StartCloseTime is in a format the docs leave undocumented
-	StartCloseTime string        `json:"startCloseTime"`
-	APY            types.Number  `json:"apy"`
-	StrikePrice    types.Number  `json:"strikePrice"`
-	QuotaAsset     currency.Code `json:"quotaAsset"`
+	ExpiryTime       types.Time            `json:"expiryTime"`
+	// SettledTime is an hour after ExpiryTime
+	SettledTime    types.Time               `json:"settledTime"`
+	Message        string                   `json:"msg"`
+	BusinessCode   DualCurrencyBusinessCode `json:"bizCode"`
+	OrderNumber    string                   `json:"orderNo"`
+	StartCloseTime types.Time               `json:"startCloseTime"`
+	APY            types.Number             `json:"apy"`
+	StrikePrice    types.Number             `json:"strikePrice"`
+	QuotaAsset     currency.Code            `json:"quotaAsset"`
 }
 
 // DualCurrencyPositionResponse is a dual-currency position
@@ -177,12 +170,10 @@ type DualCurrencyPositionResponse struct {
 	Amount          float64                 `json:"amount"`
 	APY             float64                 `json:"apy"`
 	Status          DualCurrencyOrderStatus `json:"status"`
-	// ExpiryTime is in a format the docs leave undocumented
-	ExpiryTime string `json:"expiryTime"`
-	// CreateTime is the purchase time, in a format the docs leave undocumented
-	CreateTime string        `json:"createTime"`
-	DualTitle  string        `json:"dualTitle"`
-	QuotaAsset currency.Code `json:"quotaAsset"`
+	ExpiryTime      types.Time              `json:"expiryTime"`
+	CreateTime      types.Time              `json:"createTime"`
+	DualTitle       string                  `json:"dualTitle"`
+	QuotaAsset      currency.Code           `json:"quotaAsset"`
 }
 
 // DualCurrencyOrderRecordsRequest holds the parameters of Dual-Currency Order Records
@@ -205,25 +196,22 @@ type DualCurrencyOrderRecordsResponse struct {
 
 // DualCurrencyOrderRecord is a dual-currency order and its settlement
 type DualCurrencyOrderRecord struct {
-	OrderNumber     string                  `json:"orderNo"`
-	UID             uint64                  `json:"uid"`
-	Status          DualCurrencyOrderStatus `json:"status"`
-	InvestmentAsset currency.Code           `json:"investmentAsset"`
-	ExerciseAsset   currency.Code           `json:"exerciseAsset"`
-	Direction       DualCurrencyDirection   `json:"direction"`
-	Amount          float64                 `json:"amount"`
-	APY             float64                 `json:"apy"`
-	StrikePrice     float64                 `json:"strikePrice"`
-	SettlePrice     float64                 `json:"settlePrice"`
-	SettleAmount    float64                 `json:"settleAmount"`
-	SettleAssetName currency.Code           `json:"settleAssetName"`
-	// ExpiryTime is in a format the docs leave undocumented
-	ExpiryTime string `json:"expiryTime"`
-	// SettledTime is in a format the docs leave undocumented
-	SettledTime string `json:"settledTime"`
-	// CreateTime is the purchase time, in a format the docs leave undocumented
-	CreateTime       string             `json:"createTime"`
-	Duration         types.DurationDays `json:"duration"`
-	StockKeepingUnit string             `json:"sku"`
-	ProductID        uint64             `json:"productId"`
+	OrderNumber      string                  `json:"orderNo"`
+	UID              uint64                  `json:"uid"`
+	Status           DualCurrencyOrderStatus `json:"status"`
+	InvestmentAsset  currency.Code           `json:"investmentAsset"`
+	ExerciseAsset    currency.Code           `json:"exerciseAsset"`
+	Direction        DualCurrencyDirection   `json:"direction"`
+	Amount           float64                 `json:"amount"`
+	APY              float64                 `json:"apy"`
+	StrikePrice      float64                 `json:"strikePrice"`
+	SettlePrice      float64                 `json:"settlePrice"`
+	SettleAmount     float64                 `json:"settleAmount"`
+	SettleAssetName  currency.Code           `json:"settleAssetName"`
+	ExpiryTime       types.Time              `json:"expiryTime"`
+	SettledTime      types.Time              `json:"settledTime"`
+	CreateTime       types.Time              `json:"createTime"`
+	Duration         types.DurationDays      `json:"duration"`
+	StockKeepingUnit string                  `json:"sku"`
+	ProductID        uint64                  `json:"productId"`
 }

@@ -106,9 +106,9 @@ func (e *Exchange) wsProcessCoinMarginedTicker(ctx context.Context, data []byte)
 }
 
 // wsProcessCoinMarginedKline relays a coin-M perpetual candle of an enabled pair, its volume in contracts. The stream
-// covers UTC+8 periods, unlike REST candles, which follow UTC periods whatever time zone is requested, and sends the
-// current minute as each candle's start, so a candle is dated by the start of the period it falls in. It is partial
-// while the frame's timestamp, or the receipt time without one, precedes the period's end
+// covers UTC+8 periods, as REST candles requested with TimeZone 8 do, and sends the current minute as each candle's
+// start, so a candle is dated by the start of the period it falls in. It is partial while the frame's timestamp, or the
+// receipt time without one, precedes the period's end
 func (e *Exchange) wsProcessCoinMarginedKline(ctx context.Context, intervalName string, respRaw, data []byte) error {
 	var resp WebsocketCoinMarginedKline
 	if err := json.Unmarshal(data, &resp); err != nil {

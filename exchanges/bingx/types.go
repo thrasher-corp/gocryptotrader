@@ -1,8 +1,10 @@
 package bingx
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -200,16 +202,16 @@ const (
 	CancelReplaceModeAllowFailure  CancelReplaceMode = "ALLOW_FAILURE"
 )
 
-// CancelRestrictions is the cancelRestrictions parameter of a cancel-replace request, which cancels the order only in
-// the given status
-type CancelRestrictions string
+// CancelRestriction is the cancelRestriction parameter of a cancel-replace request, which cancels the order only in the
+// given status
+type CancelRestriction string
 
 // Cancel restrictions of USDT-M perpetual cancel-replace requests, which cancel the order only while it is new,
 // pending or partially filled
 const (
-	CancelRestrictionsOnlyNew             CancelRestrictions = "ONLY_NEW"
-	CancelRestrictionsOnlyPending         CancelRestrictions = "ONLY_PENDING"
-	CancelRestrictionsOnlyPartiallyFilled CancelRestrictions = "ONLY_PARTIALLY_FILLED"
+	CancelRestrictionOnlyNew             CancelRestriction = "ONLY_NEW"
+	CancelRestrictionOnlyPending         CancelRestriction = "ONLY_PENDING"
+	CancelRestrictionOnlyPartiallyFilled CancelRestriction = "ONLY_PARTIALLY_FILLED"
 )
 
 // CancelAllAfterType is the type parameter of a cancel all after request
@@ -258,6 +260,21 @@ const (
 	VSTAdjustTypeIncrease VSTAdjustType = "0"
 	VSTAdjustTypeDecrease VSTAdjustType = "1"
 )
+
+// UnmarshalJSON decodes an adjustment type from a whole number or a string holding one, as BingX's documentation has
+// shown both; an empty string or null decodes to none
+func (v *VSTAdjustType) UnmarshalJSON(data []byte) error {
+	if s := string(data); s == json.Null || s == `""` {
+		*v = ""
+		return nil
+	}
+	var n NumericID
+	if err := n.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	*v = VSTAdjustType(n.String())
+	return nil
+}
 
 // TWAPPriceType is the priceType parameter of a TWAP order, how its price variance limits the prices of its child
 // orders
@@ -374,8 +391,7 @@ const (
 // fromAccountType and toAccountType parameter of the sub-mother account transfers
 type WalletType uint64
 
-// Wallet types. The English text of some pages gives 4 for the spot account, while their Chinese text, the other pages
-// and BingX's changelog give 15
+// Wallet types used for transfers and withdrawals
 const (
 	WalletTypeFund             WalletType = 1
 	WalletTypeStandardFutures  WalletType = 2
@@ -810,6 +826,25 @@ func (p *Percentage) UnmarshalJSON(data []byte) error {
 // Float64 returns the percentage as a float64
 func (p Percentage) Float64() float64 {
 	return float64(p)
+}
+
+// thousandsGrouped matches a JSON string holding a number with commas between its thousands
+var thousandsGrouped = regexp.MustCompile(`^"-?\d{1,3}(,\d{3})+(\.\d+)?"$`)
+
+// GroupedNumber is a number BingX can send with commas between its thousands, such as "4,103,269.16"
+type GroupedNumber float64
+
+// UnmarshalJSON decodes a number as types.Number does, after taking out the commas between its thousands
+func (g *GroupedNumber) UnmarshalJSON(data []byte) error {
+	if thousandsGrouped.Match(data) {
+		data = bytes.ReplaceAll(data, []byte(","), nil)
+	}
+	return (*types.Number)(g).UnmarshalJSON(data)
+}
+
+// Float64 returns the number as a float64
+func (g GroupedNumber) Float64() float64 {
+	return float64(g)
 }
 
 // SystemTimeResponse holds the server time

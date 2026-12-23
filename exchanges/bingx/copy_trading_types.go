@@ -113,8 +113,8 @@ type CopyTradingPerpetualProfitDetailResponse struct {
 
 // CopyTradingPerpetualCommissionRateResponse holds a trader's new perpetual futures commission rate
 type CopyTradingPerpetualCommissionRateResponse struct {
-	// NewCommission is a percentage with its sign, such as 16%
-	NewCommission string `json:"newCommission"`
+	// NewCommission is a ratio, such as 0.16 for 16%
+	NewCommission types.Number `json:"newCommission"`
 }
 
 // CopyTradingPerpetualTradingPairResponse is a perpetual futures pair a trader can lead copy trading in
@@ -136,7 +136,7 @@ type CopyTradingSpotSellOrderResponse struct {
 	OrderNumber       NumericID     `json:"orderNo"`
 	CoinName          currency.Code `json:"coinName"`
 	ValuationCoinName currency.Code `json:"valuationCoinName"`
-	// Side is undocumented; the documented sell order reports 2
+	// Side is 1 for a buy and 2 for a sell
 	Side uint64 `json:"side"`
 	// Price is the price the trader gave
 	Price types.Number `json:"price"`

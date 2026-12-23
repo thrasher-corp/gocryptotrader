@@ -53,8 +53,8 @@ type SwapRecentTradeResponse struct {
 	Price         types.Number `json:"price"`
 	Quantity      types.Number `json:"qty"`
 	QuoteQuantity types.Number `json:"quoteQty"`
-	FillID        string       `json:"fillId"` // not documented, but sent live
-	Timestamp     types.Time   `json:"ts"`     // not documented, but sent live
+	FillID        string       `json:"fillId"`
+	Timestamp     types.Time   `json:"ts"`
 }
 
 // SwapMarkPriceAndFundingRateResponse holds a perpetual contract's mark price and funding rate from Mark Price and
@@ -84,7 +84,7 @@ type SwapFundingRateHistoryResponse struct {
 	Symbol      string       `json:"symbol"`
 	FundingRate types.Number `json:"fundingRate"`
 	FundingTime types.Time   `json:"fundingTime"`
-	MarkPrice   types.Number `json:"markPrice"` // not documented, but sent live
+	MarkPrice   types.Number `json:"markPrice"`
 }
 
 // SwapKlinesRequest holds the parameters of Kline/Candlestick Data
@@ -93,9 +93,9 @@ type SwapKlinesRequest struct {
 	Interval  kline.Interval
 	StartTime time.Time
 	EndTime   time.Time
-	// TimeZone is the UTC offset in hours that candles of a day or longer open at: 0, the default, or 8
+	// TimeZone is the UTC offset in hours that candles of six hours or longer open at: 0, the default, or 8
 	TimeZone uint64
-	Limit    uint64 // 500 when zero, at most 1440
+	Limit    uint64 // 500 when zero, at most 1440 for one-minute candles and 1000 for the rest
 }
 
 // SwapKlineResponse holds a candle from Kline/Candlestick Data
@@ -175,7 +175,7 @@ type SwapMarkPriceKlinesRequest struct {
 	Interval  kline.Interval
 	StartTime time.Time
 	EndTime   time.Time
-	Limit     uint64 // 500 when zero, at most 1440
+	Limit     uint64 // 500 when zero, at most 1440 for one-minute candles and 1000 for the rest
 }
 
 // SwapMarkPriceKlineResponse holds a mark price candle from Mark Price Kline/Candlestick Data

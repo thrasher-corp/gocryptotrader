@@ -116,7 +116,7 @@ func newTestServerExchange(tb testing.TB, handler http.HandlerFunc) *Exchange {
 	ex.Name = tb.Name()
 	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
 	var err error
-	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()), request.WithReporter(&testRequestLimit{test: tb.Name(), limit: 10_000}))
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
 	require.NoError(tb, err, "request.New must not error")
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
@@ -326,6 +326,110 @@ func TestSendAuthJSONBodyHTTPRequest(t *testing.T) {
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAuthJSONBodyHTTPRequest should error without credentials")
 }
 
+// verifyBodyAndQuerySignature checks that a query holds recvWindow, timestamp and signature alone, the signature
+// covering signed: the body's members and the query's parameters, sorted together, with TIME for the timestamp
+func verifyBodyAndQuerySignature(tb testing.TB, rawQuery, signed string) {
+	tb.Helper()
+	keys, values := orderedQuery(tb, rawQuery)
+	require.Equal(tb, []string{"recvWindow", "timestamp", "signature"}, keys, "the query must hold recvWindow, timestamp and signature")
+	assert.Equal(tb, "5000", values[0], "recvWindow should be 5000")
+	mac := hmac.New(sha256.New, []byte(testAPISecret))
+	mac.Write([]byte(strings.Replace(signed, "TIME", values[1], 1)))
+	assert.Equal(tb, hex.EncodeToString(mac.Sum(nil)), values[2], "signature should cover the body's members and the query's parameters, sorted together")
+}
+
+// unencodableBody fails with an error of its own, which shows that the sender returns the encoder's error
+type unencodableBody struct{}
+
+var errUnencodable = errors.New("unencodable body")
+
+func (unencodableBody) MarshalJSON() ([]byte, error) { return nil, errUnencodable }
+
+func TestSendAuthJSONBodyAndQueryHTTPRequest(t *testing.T) {
+	t.Parallel()
+	type body struct {
+		Ratio    string   `json:"ratio"`
+		Accounts []string `json:"accounts"`
+		ID       uint64   `json:"id"`
+		Settle   string   `json:"settle"`
+		Type     string   `json:"type"`
+	}
+	req := &body{Ratio: "0.16", Accounts: []string{"a b"}, ID: 1800000000000000001, Settle: "SPOT", Type: "x"}
+
+	t.Run("retried request", func(t *testing.T) {
+		t.Parallel()
+		type sentRequest struct{ query, body string }
+		var sent []sentRequest
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method, "method should be the requested method")
+			assert.Equal(t, testAPIKey, r.Header.Get(keyHeader), "API key header should be sent")
+			assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "content type should be JSON")
+			raw, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "reading the body should not error")
+			sent = append(sent, sentRequest{r.URL.RawQuery, string(raw)})
+			if len(sent) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"serverTime":1794406598194}}`)
+		})
+		var resp *SystemTimeResponse
+		start := time.Now().UnixMilli()
+		require.NoError(t, ex.SendAuthJSONBodyAndQueryHTTPRequest(t.Context(), exchange.RestSpot, http.MethodPost, "/openApi/test", req, copyTradingSetCommissionRate, &resp), "SendAuthJSONBodyAndQueryHTTPRequest must not error")
+		assert.Equal(t, &SystemTimeResponse{ServerTime: types.Time(time.UnixMilli(1794406598194))}, resp, "SendAuthJSONBodyAndQueryHTTPRequest should decode the reply")
+		require.Len(t, sent, 2, "the request must be retried after HTTP 429")
+		for _, s := range sent {
+			assert.JSONEq(t, `{"ratio":"0.16","accounts":["a b"],"id":1800000000000000001,"settle":"SPOT","type":"x"}`, s.body, "every attempt's body should hold the request's own members alone")
+			assert.Contains(t, s.body, `"id":1800000000000000001`, "every attempt's body should hold the ID exactly")
+			verifyBodyAndQuerySignature(t, s.query, `accounts=["a b"]&id=1800000000000000001&ratio=0.16&recvWindow=5000&settle=SPOT&timestamp=TIME&type=x`)
+			_, values := orderedQuery(t, s.query)
+			timestamp, err := strconv.ParseInt(values[1], 10, 64)
+			require.NoError(t, err, "the timestamp must be a number")
+			assert.GreaterOrEqual(t, timestamp, start, "the timestamp should be in milliseconds")
+			assert.LessOrEqual(t, timestamp, time.Now().UnixMilli(), "the timestamp should be in milliseconds")
+		}
+		assert.NotEqual(t, sent[0].query, sent[1].query, "every attempt should have a timestamp of its own")
+	})
+
+	t.Run("refused request", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":100400,"msg":"Request body is required","timestamp":1797412080450}`)
+		})
+		var resp *SystemTimeResponse
+		err := ex.SendAuthJSONBodyAndQueryHTTPRequest(t.Context(), exchange.RestSpot, http.MethodPost, "/openApi/test", req, copyTradingSetCommissionRate, &resp)
+		require.ErrorIs(t, err, errAPIResponse, "SendAuthJSONBodyAndQueryHTTPRequest must return BingX's refusal")
+		assert.Nil(t, resp, "SendAuthJSONBodyAndQueryHTTPRequest should decode nothing from a refusal")
+	})
+
+	for _, tc := range []struct {
+		name          string
+		ePath         exchange.URL
+		body          any
+		noCredentials bool
+		err           error
+	}{
+		{name: "array body", ePath: exchange.RestSpot, body: []string{"a"}, err: errSigningPayloadObject},
+		{name: "nil body", ePath: exchange.RestSpot, err: errSigningPayloadObject},
+		{name: "typed nil body", ePath: exchange.RestSpot, body: (*body)(nil), err: errSigningPayloadObject},
+		{name: "body that fails to encode", ePath: exchange.RestSpot, body: unencodableBody{}, err: errUnencodable},
+		{name: "unset endpoint", ePath: exchange.RestFutures, body: req, err: exchange.ErrEndpointPathNotFound},
+		{name: "no credentials", ePath: exchange.RestSpot, body: req, noCredentials: true, err: exchange.ErrCredentialsAreEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Fail(t, "unexpected request", "SendAuthJSONBodyAndQueryHTTPRequest should send nothing")
+			})
+			if tc.noCredentials {
+				ex.SetCredentials(&accounts.Credentials{})
+			}
+			err := ex.SendAuthJSONBodyAndQueryHTTPRequest(t.Context(), tc.ePath, http.MethodPost, "/openApi/test", tc.body, copyTradingSetCommissionRate, nil)
+			assert.ErrorIs(t, err, tc.err, "SendAuthJSONBodyAndQueryHTTPRequest should return the expected error")
+		})
+	}
+}
+
 func TestSendRequest(t *testing.T) {
 	t.Parallel()
 	emptyBodyErr := json.Unmarshal(nil, new(json.RawMessage))
@@ -512,7 +616,6 @@ func TestSendRequest(t *testing.T) {
 	const tooManyRequests = `{"code":100410,"msg":"Too many requests, please retry later","data":{}}`
 	t.Run("reply without a body after a refusal", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var received atomic.Int32
 			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -589,7 +692,6 @@ func TestSendRequest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				testLimitRealTime(t)
 				synctest.Test(t, func(t *testing.T) {
 					var mu sync.Mutex
 					var start time.Time
@@ -665,11 +767,14 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("deadline during a backoff", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
+				if requests.Add(1) > 1 {
+					// Requests sent again without a wait would otherwise hold simulated time still, short of the deadline
+					_, _ = io.WriteString(w, `{}`)
+					return
+				}
 				_, _ = io.WriteString(w, tooManyRequests)
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), b1/2)
@@ -687,7 +792,6 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("context ended before a refused public request is sent again", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -715,7 +819,6 @@ func TestSendRequest(t *testing.T) {
 
 	t.Run("rate limiter refusing a resend", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -864,7 +967,7 @@ func TestTimedOutRequestRetries(t *testing.T) {
 			return err
 		}},
 		{name: "ReverseSwapPosition", route: "POST /openApi/swap/v1/trade/reverse", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.ReverseSwapPosition(ctx, &ReverseSwapPositionRequest{Type: ReverseTypeReverse, Symbol: currency.NewBTCUSDT()})
+			_, err := ex.ReverseSwapPosition(ctx, &ReverseSwapPositionRequest{Type: ReverseTypeReverse, Symbol: currency.NewBTCUSDT(), PositionID: 1})
 			return err
 		}},
 		{name: "ModifySwapIsolatedPositionMargin", route: "POST /openApi/swap/v2/trade/positionMargin", call: func(ctx context.Context, ex *Exchange) error {
@@ -1118,6 +1221,23 @@ func TestSigningValue(t *testing.T) {
 	}
 	_, err := signingValue(json.RawMessage(`"bad`))
 	assert.Error(t, err, "signingValue should error for an unterminated string")
+}
+
+func TestSigningTextUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	t.Run("object's members", func(t *testing.T) {
+		t.Parallel()
+		var members map[string]signingText
+		require.NoError(t, json.Unmarshal([]byte(`{"text":"a \"b\"","id":1800000000000000001,"list":["a b"],"none":null}`), &members), "Unmarshal must not error")
+		assert.Equal(t, map[string]signingText{"text": `a "b"`, "id": "1800000000000000001", "list": `["a b"]`, "none": "null"}, members, "each member should be as BingX signs it")
+	})
+
+	t.Run("unterminated string", func(t *testing.T) {
+		t.Parallel()
+		text := signingText("kept")
+		require.Error(t, text.UnmarshalJSON([]byte(`"bad`)), "UnmarshalJSON must error for an unterminated string")
+		assert.Equal(t, signingText("kept"), text, "UnmarshalJSON should leave the text as it was on an error")
+	})
 }
 
 func TestCheckErrorResponse(t *testing.T) {
@@ -1460,23 +1580,39 @@ func TestAPIErrorOutcomeUnknown(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		code    int64
+		message string
 		unknown bool
 	}{
 		{code: 100500, unknown: true},
+		{code: 100501, unknown: true},
+		{code: 101500, unknown: true},
+		{code: 101505, unknown: true},
+		{code: 103200, unknown: true},
+		{code: 104500, unknown: true},
+		{code: 106500, unknown: true},
+		{code: 106551, unknown: true},
+		{code: 109400, message: "internal service busy, please retry later", unknown: true},
 		{code: 109500, unknown: true},
+		{code: 109501, unknown: true},
 		{code: 109701, unknown: true},
+		{code: 109702, unknown: true},
+		{code: 110200, unknown: true},
 		{code: 110500, unknown: true},
+		{code: 118500, unknown: true},
 		{code: 100400},
 		{code: 100404},
 		{code: 100410},
 		{code: 100421},
 		{code: 109400},
+		{code: 109400, message: "order not exist"},
+		{code: 109420},
 		{code: 109421},
+		{code: 109429},
 		{code: 110400},
 	} {
-		t.Run(strconv.FormatInt(tc.code, 10), func(t *testing.T) {
+		t.Run(strings.TrimSpace(strconv.FormatInt(tc.code, 10)+" "+tc.message), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.unknown, (&APIError{Code: tc.code}).outcomeUnknown(), "outcomeUnknown should report only the busy, internal and network failure codes")
+			assert.Equal(t, tc.unknown, (&APIError{Code: tc.code, Message: tc.message}).outcomeUnknown(), "outcomeUnknown should report only the busy, unavailable, internal and network failures")
 		})
 	}
 }
@@ -1726,4 +1862,82 @@ func TestPercentageUnmarshalJSON(t *testing.T) {
 func TestPercentageFloat64(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, -1.05, Percentage(-1.05).Float64(), "Float64 should return the percentage")
+}
+
+func TestGroupedNumberUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw string
+		exp GroupedNumber
+	}{
+		{`"4,103,269.16"`, 4103269.16},
+		{`"1,234,567,890.5"`, 1234567890.5},
+		{`"-1,648.97741863"`, -1648.97741863},
+		{`"12,000"`, 12000},
+		{`"-12,000"`, -12000},
+		{`"123,456.78"`, 123456.78},
+		{`"-824.48845881"`, -824.48845881},
+		{`"24534.446799999998"`, 24534.446799999998},
+		{`"0.00012345"`, 0.00012345},
+		{`"1.5e-7"`, 1.5e-7},
+		{`1648.5`, 1648.5},
+		{`"0"`, 0},
+		{`""`, 0},
+		{`null`, 0},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			g := GroupedNumber(99)
+			require.NoError(t, g.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, g, "UnmarshalJSON should decode the number without its commas")
+		})
+	}
+	for _, raw := range []string{`"1,5"`, `"12,34"`, `"1234,567"`, `"1,2345"`, `"1,234,56"`, `"1,,234"`, `",123"`, `"1.234,567"`, `"1,234.5,6"`, `"4,103x"`, `","`, `1,234`, `true`} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			g := GroupedNumber(99)
+			assert.Error(t, g.UnmarshalJSON([]byte(raw)), "UnmarshalJSON should reject a value that is not a number")
+			assert.Equal(t, GroupedNumber(99), g, "UnmarshalJSON should leave the number alone on an error")
+		})
+	}
+	t.Run("not a finite number", func(t *testing.T) {
+		t.Parallel()
+		g := GroupedNumber(99)
+		assert.ErrorIs(t, g.UnmarshalJSON([]byte(`"NaN"`)), types.ErrNonFiniteNumber, "UnmarshalJSON should reject a value that is not finite")
+		assert.Equal(t, GroupedNumber(99), g, "UnmarshalJSON should leave the number alone on an error")
+	})
+}
+
+func TestGroupedNumberFloat64(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, 4103269.16, GroupedNumber(4103269.16).Float64(), "Float64 should return the number")
+}
+
+func TestVSTAdjustTypeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw string
+		exp VSTAdjustType
+	}{
+		{`0`, VSTAdjustTypeIncrease},
+		{`"0"`, VSTAdjustTypeIncrease},
+		{`1`, VSTAdjustTypeDecrease},
+		{`"1"`, VSTAdjustTypeDecrease},
+		{`""`, ""},
+		{`null`, ""},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			v := VSTAdjustType("2")
+			require.NoError(t, v.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, v, "UnmarshalJSON should decode the adjustment type")
+		})
+	}
+	for _, raw := range []string{`"up"`, `true`, `{}`} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			var v VSTAdjustType
+			assert.ErrorIs(t, v.UnmarshalJSON([]byte(raw)), errInvalidNumericID, "UnmarshalJSON should reject a value that is not a number")
+		})
+	}
 }

@@ -190,7 +190,6 @@ func TestWebsocketProcessSwapKlines(t *testing.T) {
 
 	t.Run("candle received before its end", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		// The hour cannot turn on a bubble's clock between the candle's making and its receipt
 		synctest.Test(t, func(t *testing.T) {
 			opened := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)

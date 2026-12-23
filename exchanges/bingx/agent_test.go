@@ -566,6 +566,26 @@ func TestGetAgentReferralCodeCommission(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "GetAgentReferralCodeCommission should decode the documented example")
 	})
+	t.Run("amounts over a thousand", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/agent/v1/commissionDataList/referralCode": {`{"code":0,"timestamp":1797411730986,"data":{"list":[{"referralCode":"KPYVLGD2","commissionRatio":"50.00000000000000000000","friendEarn":"0.0000","swapFeeDiscount":"0.0000","referralNum":"3","deposited":"0","traded":"0","tradingVolume":"4,103,269.16","fee":"3,648.97741863","offsetTradingFees":"1,000","payableTradingFees":"2,648.97741863","commission":"1,324.48870931"}]}}`},
+		})
+		result, err := ex.GetAgentReferralCodeCommission(t.Context(), &AgentReferralCodeCommissionRequest{ReferralCode: "KPYVLGD2", DirectInvitation: true})
+		require.NoError(t, err, "GetAgentReferralCodeCommission must not error")
+		assert.Equal(t, &AgentReferralCodeCommissionResponse{
+			List: []AgentReferralCodeCommission{{
+				ReferralCode:       "KPYVLGD2",
+				CommissionRatio:    50,
+				ReferralNumber:     3,
+				TradingVolume:      4103269.16,
+				Fee:                3648.97741863,
+				OffsetTradingFees:  1000,
+				PayableTradingFees: 2648.97741863,
+				Commission:         1324.48870931,
+			}},
+		}, result, "GetAgentReferralCodeCommission should decode amounts with commas between their thousands")
+	})
 }
 
 func TestGetAgentSuperiorVerification(t *testing.T) {

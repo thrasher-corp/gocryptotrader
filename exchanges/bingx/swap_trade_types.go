@@ -136,7 +136,7 @@ type SwapNewOrdersDataResponse struct {
 	Orders []SwapNewOrderResponse `json:"orders"`
 }
 
-// ModifySwapOrderRequest holds the parameters of Modify Order, which changes the quantity of a LIMIT order
+// ModifySwapOrderRequest holds the parameters of Modify Order, which reduces the quantity of a LIMIT order
 type ModifySwapOrderRequest struct {
 	Symbol currency.Pair
 	// OrderID or ClientOrderID identifies the order
@@ -325,8 +325,9 @@ type SwapHistoricalTransactionOrdersRequest struct {
 	Currency    currency.Code
 	OrderID     uint64
 	TradingUnit TradingUnit
-	StartTime   time.Time
-	EndTime     time.Time
+	// StartTime is exclusive and EndTime inclusive. BingX returns the last 30 days' orders at most
+	StartTime time.Time
+	EndTime   time.Time
 }
 
 // SwapHistoricalTransactionOrderResponse holds a filled order from Query Historical Transaction Orders
@@ -371,16 +372,16 @@ type CancelReplaceSwapOrderRequest struct {
 	// CancelOrderID or CancelClientOrderID identifies the order to cancel; CancelOrderID takes precedence
 	CancelOrderID       uint64
 	CancelClientOrderID string
-	CancelRestrictions  CancelRestrictions
+	CancelRestriction   CancelRestriction
 }
 
 // SwapBatchCancelReplaceOrderRequest is one element of a batch cancel-replace list, in the JSON form BingX takes;
 // CancelReplaceSwapBatchOrders builds it from a CancelReplaceSwapOrderRequest
 type SwapBatchCancelReplaceOrderRequest struct {
-	CancelReplaceMode   CancelReplaceMode  `json:"cancelReplaceMode"`
-	CancelOrderID       uint64             `json:"cancelOrderId,omitempty"`
-	CancelClientOrderID string             `json:"cancelClientOrderId,omitempty"`
-	CancelRestrictions  CancelRestrictions `json:"cancelRestrictions,omitempty"`
+	CancelReplaceMode   CancelReplaceMode `json:"cancelReplaceMode"`
+	CancelOrderID       uint64            `json:"cancelOrderId,omitempty"`
+	CancelClientOrderID string            `json:"cancelClientOrderId,omitempty"`
+	CancelRestriction   CancelRestriction `json:"cancelRestriction,omitempty"`
 	SwapBatchOrderRequest
 }
 
@@ -473,10 +474,10 @@ type SwapHistoricalTransactionDetailsRequest struct {
 	OrderID  uint64
 	// PageIndex starts at 1, the default
 	PageIndex uint64
-	// PageSize defaults to 50, at most 1000
+	// PageSize defaults to 100, at most 1000
 	PageSize uint64
-	// StartTime is exclusive and EndTime inclusive; without StartTime, the window starts seven days ago, and
-	// StartTime alone returns nothing
+	// StartTime is exclusive and EndTime inclusive. Without EndTime the window ends now, and without StartTime, or with
+	// one more than seven days ago, it starts seven days ago
 	StartTime time.Time
 	EndTime   time.Time
 }
@@ -521,7 +522,6 @@ type SwapPositionHistoryRequest struct {
 
 // SwapPositionHistoryResponse holds a closed USDT-M perpetual position
 type SwapPositionHistoryResponse struct {
-	// PositionID is a string: the documented example masks some of its digits
 	PositionID          string       `json:"positionId"`
 	Symbol              string       `json:"symbol"`
 	Isolated            bool         `json:"isolated"`
@@ -673,8 +673,7 @@ type ReverseSwapPositionRequest struct {
 	// TriggerPrice and WorkingType are required for ReverseTypeTriggerReverse
 	TriggerPrice float64
 	WorkingType  WorkingType
-	// PositionID is the position to reverse, which the documented example sends although the parameter list leaves it
-	// out
+	// PositionID is the position to reverse, which either type requires
 	PositionID uint64
 }
 
@@ -690,7 +689,7 @@ type ReverseSwapPositionResponse struct {
 	PositionAmount   types.Number `json:"positionAmt"`
 	AvailableAmount  types.Number `json:"availableAmt"`
 	UnrealisedProfit types.Number `json:"unrealizedProfit"`
-	// RealisedProfit is the documented field, which the documented example sends as RealizedProfit
+	// RealisedProfit is the spelling BingX documented before RealizedProfit
 	RealisedProfit   types.Number `json:"realisedProfit"`
 	RealizedProfit   types.Number `json:"realizedProfit"`
 	InitialMargin    types.Number `json:"initialMargin"`

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,7 +72,6 @@ func newWrapperTestExchange(t *testing.T) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
-	request.WithReporter(&testRequestLimit{test: t.Name(), limit: 10_000})(ex.Requester)
 	if mockTests {
 		require.NoError(t, testexch.MockHTTPInstance(ex), "MockHTTPInstance must not error")
 		ex.API.AuthenticatedSupport = true
@@ -177,6 +177,51 @@ func wrapperTestServer(t *testing.T, routes map[string][]string) (ex *Exchange, 
 	}
 }
 
+// testKeepsAccount runs call against a server that gives the exchange other credentials with its first reply, and checks
+// that each reply is requested for the account the call started with, whether its credentials are the exchange's or the
+// context's, which come first. Without credentials, call has to return their error and request nothing
+func testKeepsAccount(t *testing.T, routes map[string][]string, call func(ctx context.Context, ex *Exchange) error) {
+	t.Helper()
+	for _, tc := range []struct {
+		name              string
+		inContext, inBoth bool
+	}{
+		{name: "the exchange's credentials"},
+		{name: "the context's credentials", inContext: true},
+		{name: "the context's credentials over the exchange's", inContext: true, inBoth: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, apiKey := t.Context(), testAPIKey
+			var replies int
+			for _, r := range routes {
+				replies += len(r)
+			}
+			ex, requests := wrapperTestServer(t, maps.Clone(routes))
+			if tc.inContext {
+				apiKey = "context-api-key"
+				ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: apiKey, Secret: testAPISecret})
+				if !tc.inBoth {
+					ex.SetCredentials(&accounts.Credentials{})
+				}
+			}
+			require.NoError(t, call(ctx, ex), "the call must not error")
+			got := requests()
+			assert.Len(t, got, replies, "the call should request every reply")
+			for _, r := range got {
+				assert.Equalf(t, apiKey, r.apiKey, "%s should be requested for the account the call started with", r.path)
+			}
+		})
+	}
+	t.Run("no credentials", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{})
+		ex.SetCredentials(&accounts.Credentials{})
+		assert.ErrorIs(t, call(t.Context(), ex), exchange.ErrCredentialsAreEmpty, "the call should return the credentials error")
+		assert.Empty(t, requests(), "the call should request nothing without credentials")
+	})
+}
+
 // wrapperRecordsPage returns a JSON array of n records made by record from their index, starting at first
 func wrapperRecordsPage(first, n int, record func(i int) string) string {
 	records := make([]string, n)
@@ -185,6 +230,12 @@ func wrapperRecordsPage(first, n int, record func(i int) string) string {
 	}
 	return "[" + strings.Join(records, ",") + "]"
 }
+
+// wrapperTwoWithdrawals holds two withdrawals that share no value, so that one given the other's shows
+const wrapperTwoWithdrawals = `[
+	{"id":"w3","status":6,"info":"sent","applyTime":"2026-11-07T03:00:00Z","coin":"BTC","network":"BTC","amount":"3","transactionFee":"0.5","transferType":1,"address":"to3","sourceAddress":"from3","txId":"tx3"},
+	{"id":"w4","status":5,"info":"refused","applyTime":"2026-11-07T04:00:00Z","coin":"ETH","network":"ERC20","amount":"4","transactionFee":"0.75","transferType":2,"address":"to4","sourceAddress":"from4","txId":"tx4"}
+]`
 
 // wrapperMilliseconds returns a time's Unix milliseconds as a request parameter
 func wrapperMilliseconds(t time.Time) string {
@@ -212,11 +263,13 @@ func TestSetDefaults(t *testing.T) {
 	assert.True(t, ex.Features.Supports.WebsocketCapabilities.Subscribe, "SetDefaults should keep the websocket capabilities")
 	assert.Equal(t, map[kline.Interval]bool{kline.OneHour: true, kline.FourHour: true, kline.EightHour: true}, ex.Features.Supports.FuturesCapabilities.SupportedFundingRateFrequencies, "SetDefaults should list every funding interval")
 	assert.Equal(t, map[asset.Item]bool{asset.USDTMarginedFutures: true, asset.USDCMarginedFutures: true, asset.CoinMarginedFutures: true}, ex.Features.Supports.FuturesCapabilities.FundingRateBatching, "SetDefaults should batch funding rates of every perpetual asset")
-	assert.Equal(t, uint64(coinMarginedCandleLimit), ex.Features.Enabled.Kline.GlobalResultLimit, "SetDefaults should limit a candle request to the smallest product limit")
-	for _, interval := range []kline.Interval{kline.OneMin, kline.SixHour, kline.OneDay, kline.OneWeek, kline.OneMonth} {
+	assert.Equal(t, uint64(1000), ex.Features.Enabled.Kline.GlobalResultLimit, "SetDefaults should limit a candle request to what BingX returns for most intervals")
+	for _, interval := range []kline.Interval{kline.OneMin, kline.ThreeMin, kline.FiveMin, kline.FifteenMin, kline.ThirtyMin, kline.OneHour, kline.TwoHour, kline.FourHour, kline.SixHour, kline.EightHour, kline.TwelveHour, kline.OneDay, kline.OneWeek, kline.OneMonth} {
 		t.Run(interval.Word()+" candles", func(t *testing.T) {
 			t.Parallel()
-			assert.Truef(t, ex.Features.Enabled.Kline.Intervals.ExchangeSupported(interval), "SetDefaults should enable %s candles", interval)
+			limit, err := ex.Features.Enabled.Kline.GetIntervalResultLimit(interval)
+			require.NoErrorf(t, err, "SetDefaults must enable %s candles", interval)
+			assert.Equalf(t, uint64(1000), limit, "SetDefaults should give %s candles a limit of 1000", interval)
 		})
 	}
 	assert.False(t, ex.Features.Enabled.Kline.Intervals.ExchangeSupported(kline.ThreeDay), "SetDefaults should build three day candles from daily ones")
@@ -2270,6 +2323,55 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		}, result, "GetAccountFundingHistory should convert every deposit and withdrawal")
 	})
 
+	t.Run("several records", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/api/v3/capital/deposit/hisrec": {`[
+				{"amount":"1","coin":"USDT","network":"TRC20","status":1,"address":"to1","txId":"tx1","insertTime":1794013200000,"sourceAddress":"from1"},
+				{"amount":"2","coin":"SOL","network":"SOL","status":6,"address":"to2","txId":"tx2","insertTime":1794016800000,"sourceAddress":"from2"}
+			]`},
+			"GET /openApi/api/v3/capital/withdraw/history": {wrapperTwoWithdrawals},
+		})
+		result, err := ex.GetAccountFundingHistory(t.Context())
+		require.NoError(t, err, "GetAccountFundingHistory must not error")
+		assert.Equal(t, []exchange.FundingHistory{
+			{ExchangeName: ex.Name, Status: "Completed", TransferID: "tx1", Timestamp: time.UnixMilli(1794013200000), Currency: "USDT", Amount: 1, TransferType: "deposit", CryptoToAddress: "to1", CryptoFromAddress: "from1", CryptoTxID: "tx1", CryptoChain: "TRC20"},
+			{ExchangeName: ex.Name, Status: "Chain uploaded", TransferID: "tx2", Timestamp: time.UnixMilli(1794016800000), Currency: "SOL", Amount: 2, TransferType: "deposit", CryptoToAddress: "to2", CryptoFromAddress: "from2", CryptoTxID: "tx2", CryptoChain: "SOL"},
+			{ExchangeName: ex.Name, Status: "Completed", TransferID: "w3", Description: "sent", Timestamp: time.Date(2026, 11, 7, 3, 0, 0, 0, time.UTC), Currency: "BTC", Amount: 3, Fee: 0.5, TransferType: "withdrawal", CryptoToAddress: "to3", CryptoFromAddress: "from3", CryptoTxID: "tx3", CryptoChain: "BTC"},
+			{ExchangeName: ex.Name, Status: "Failed", TransferID: "w4", Description: "refused", Timestamp: time.Date(2026, 11, 7, 4, 0, 0, 0, time.UTC), Currency: "ETH", Amount: 4, Fee: 0.75, TransferType: "internal transfer", CryptoToAddress: "to4", CryptoFromAddress: "from4", CryptoTxID: "tx4", CryptoChain: "ERC20"},
+		}, result, "GetAccountFundingHistory should give each record its own values")
+		got := requests()
+		require.Len(t, got, 2, "GetAccountFundingHistory must request the deposits and the withdrawals once")
+		for i := range got {
+			assert.Equalf(t, url.Values{"limit": {"1000"}}, got[i].params, "GetAccountFundingHistory should name no coin in request %d", i)
+		}
+	})
+
+	t.Run("several pages", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/api/v3/capital/deposit/hisrec":   {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperDepositRecord), wrapperRecordsPage(fundingRecordsPageLimit, 1, wrapperDepositRecord)},
+			"GET /openApi/api/v3/capital/withdraw/history": {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperWithdrawalRecord), wrapperRecordsPage(fundingRecordsPageLimit, 1, wrapperWithdrawalRecord)},
+		})
+		result, err := ex.GetAccountFundingHistory(t.Context())
+		require.NoError(t, err, "GetAccountFundingHistory must not error")
+		require.Len(t, result, 2*(fundingRecordsPageLimit+1), "GetAccountFundingHistory must return every page's deposits and withdrawals")
+		for i, r := range result {
+			exp := exchange.FundingHistory{ExchangeName: ex.Name, Status: "Completed", TransferType: "deposit"}
+			n := i
+			if i > fundingRecordsPageLimit {
+				n -= fundingRecordsPageLimit + 1
+				exp.TransferType, exp.Fee = "withdrawal", float64(n)+0.25
+			}
+			id := strconv.Itoa(n)
+			exp.TransferID, exp.Amount, exp.CryptoToAddress = id, float64(n)+0.5, "to"+id
+			if i <= fundingRecordsPageLimit {
+				exp.CryptoTxID = id
+			}
+			require.Equalf(t, exp, r, "GetAccountFundingHistory must convert record %d", i)
+		}
+	})
+
 	t.Run("request errors", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
@@ -2280,6 +2382,17 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		assert.ErrorIs(t, err, errAPIResponse, "GetAccountFundingHistory should return the deposit request's error")
 		_, err = ex.GetAccountFundingHistory(t.Context())
 		assert.ErrorIs(t, err, errAPIResponse, "GetAccountFundingHistory should return the withdrawal request's error")
+	})
+
+	t.Run("credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		testKeepsAccount(t, map[string][]string{
+			"GET /openApi/api/v3/capital/deposit/hisrec":   {wrapperCredentialsChange + "[]"},
+			"GET /openApi/api/v3/capital/withdraw/history": {"[]"},
+		}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAccountFundingHistory(ctx)
+			return err
+		})
 	})
 }
 
@@ -2310,51 +2423,133 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		}}, result, "GetWithdrawalsHistory should convert every withdrawal")
 	})
 
+	t.Run("several records", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": {wrapperTwoWithdrawals}})
+		result, err := ex.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Spot)
+		require.NoError(t, err, "GetWithdrawalsHistory must not error")
+		assert.Equal(t, []exchange.WithdrawalHistory{
+			{Status: "Completed", TransferID: "w3", Description: "sent", Timestamp: time.Date(2026, 11, 7, 3, 0, 0, 0, time.UTC), Currency: "BTC", Amount: 3, Fee: 0.5, TransferType: "withdrawal", CryptoToAddress: "to3", CryptoTxID: "tx3", CryptoChain: "BTC"},
+			{Status: "Failed", TransferID: "w4", Description: "refused", Timestamp: time.Date(2026, 11, 7, 4, 0, 0, 0, time.UTC), Currency: "ETH", Amount: 4, Fee: 0.75, TransferType: "internal transfer", CryptoToAddress: "to4", CryptoTxID: "tx4", CryptoChain: "ERC20"},
+		}, result, "GetWithdrawalsHistory should give each withdrawal its own values")
+	})
+
+	t.Run("several pages", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/api/v3/capital/withdraw/history": {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperWithdrawalRecord), wrapperRecordsPage(fundingRecordsPageLimit, 1, wrapperWithdrawalRecord)},
+		})
+		result, err := ex.GetWithdrawalsHistory(t.Context(), currency.USDT, asset.Spot)
+		require.NoError(t, err, "GetWithdrawalsHistory must not error")
+		require.Len(t, result, fundingRecordsPageLimit+1, "GetWithdrawalsHistory must return every page's withdrawals")
+		for i, r := range result {
+			id := strconv.Itoa(i)
+			require.Equalf(t, exchange.WithdrawalHistory{Status: "Completed", TransferID: id, Amount: float64(i) + 0.5, Fee: float64(i) + 0.25, TransferType: "withdrawal", CryptoToAddress: "to" + id}, r, "GetWithdrawalsHistory must convert withdrawal %d", i)
+		}
+	})
+
 	t.Run("request error", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": {`{"code":100001,"msg":"signature"}`}})
 		_, err := ex.GetWithdrawalsHistory(t.Context(), currency.USDT, asset.Spot)
 		assert.ErrorIs(t, err, errAPIResponse, "GetWithdrawalsHistory should return the request's error")
 	})
+
+	t.Run("credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		record := func(i int) string { return `{"id":"` + strconv.Itoa(i) + `"}` }
+		for name, c := range map[string]currency.Code{"one currency": currency.USDT, "every currency": currency.EMPTYCODE} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				testKeepsAccount(t, map[string][]string{
+					"GET /openApi/api/v3/capital/withdraw/history": {wrapperCredentialsChange + wrapperRecordsPage(0, fundingRecordsPageLimit, record), wrapperRecordsPage(fundingRecordsPageLimit, 1, record)},
+				}, func(ctx context.Context, ex *Exchange) error {
+					_, err := ex.GetWithdrawalsHistory(ctx, c, asset.Spot)
+					return err
+				})
+			})
+		}
+	})
+}
+
+// wrapperDepositRecord returns completed deposit i, whose amount no other deposit has, so that a mix-up shows
+func wrapperDepositRecord(i int) string {
+	n := strconv.Itoa(i)
+	return `{"txId":"` + n + `","amount":"` + n + `.5","address":"to` + n + `","status":1}`
+}
+
+// wrapperWithdrawalRecord returns completed withdrawal i, whose amount and fee differ from each other and from every
+// other withdrawal's, so that a mix-up shows
+func wrapperWithdrawalRecord(i int) string {
+	n := strconv.Itoa(i)
+	return `{"id":"` + n + `","amount":"` + n + `.5","transactionFee":"` + n + `.25","address":"to` + n + `","status":6}`
 }
 
 func TestAllDeposits(t *testing.T) {
 	t.Parallel()
-	record := func(i int) string { return `{"txId":"` + strconv.Itoa(i) + `","status":1}` }
-	ex, requests := wrapperTestServer(t, map[string][]string{
-		"GET /openApi/api/v3/capital/deposit/hisrec": {wrapperRecordsPage(0, fundingRecordsPageLimit, record), wrapperRecordsPage(fundingRecordsPageLimit, 1, record)},
-	})
-	deposits, err := ex.allDeposits(t.Context())
-	require.NoError(t, err, "allDeposits must not error")
-	require.Len(t, deposits, fundingRecordsPageLimit+1, "allDeposits must return every page's records")
-	assert.Equal(t, strconv.Itoa(fundingRecordsPageLimit), deposits[fundingRecordsPageLimit].TransactionID, "allDeposits should end with the last page's record")
-	got := requests()
-	require.Len(t, got, 2, "allDeposits must request pages until one is not full")
-	assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allDeposits should start at the first record")
-	assert.Equal(t, url.Values{"limit": {"1000"}, "offset": {"1000"}}, got[1].params, "allDeposits should continue after the records fetched")
+	for _, sizes := range [][]int{{fundingRecordsPageLimit, 1}, {fundingRecordsPageLimit, fundingRecordsPageLimit, 1}} {
+		t.Run(fmt.Sprintf("pages of %v records", sizes), func(t *testing.T) {
+			t.Parallel()
+			pages, total := make([]string, len(sizes)), 0
+			for i, size := range sizes {
+				pages[i] = wrapperRecordsPage(total, size, wrapperDepositRecord)
+				total += size
+			}
+			ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/deposit/hisrec": pages})
+			deposits, err := ex.allDeposits(t.Context())
+			require.NoError(t, err, "allDeposits must not error")
+			require.Len(t, deposits, total, "allDeposits must return every page's records")
+			for i := range deposits {
+				n := strconv.Itoa(i)
+				require.Equalf(t, DepositRecordResponse{TransactionID: n, Amount: types.Number(i) + 0.5, Address: "to" + n, Status: DepositStatusCompleted}, deposits[i], "allDeposits must return record %d whole and in its place", i)
+			}
+			got := requests()
+			require.Len(t, got, len(sizes), "allDeposits must request pages until one is not full")
+			assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allDeposits should start at the first record")
+			for i := 1; i < len(got); i++ {
+				assert.Equalf(t, url.Values{"limit": {"1000"}, "offset": {strconv.Itoa(1000 * i)}}, got[i].params, "allDeposits should continue after the records fetched in request %d", i)
+			}
+		})
+	}
 
-	ex, _ = wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/deposit/hisrec": {wrapperRecordsPage(0, fundingRecordsPageLimit, record), `{"code":100500,"msg":"busy"}`}})
-	_, err = ex.allDeposits(t.Context())
+	ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/deposit/hisrec": {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperDepositRecord), `{"code":100500,"msg":"busy"}`}})
+	_, err := ex.allDeposits(t.Context())
 	assert.ErrorIs(t, err, errAPIResponse, "allDeposits should return a page's error")
 }
 
 func TestAllWithdrawals(t *testing.T) {
 	t.Parallel()
-	record := func(i int) string { return `{"id":"` + strconv.Itoa(i) + `"}` }
-	ex, requests := wrapperTestServer(t, map[string][]string{
-		"GET /openApi/api/v3/capital/withdraw/history": {wrapperRecordsPage(0, fundingRecordsPageLimit, record), "[]"},
-	})
-	withdrawals, err := ex.allWithdrawals(t.Context(), currency.BTC)
-	require.NoError(t, err, "allWithdrawals must not error")
-	assert.Len(t, withdrawals, fundingRecordsPageLimit, "allWithdrawals should return every page's records")
-	got := requests()
-	require.Len(t, got, 2, "allWithdrawals must request pages until one is not full")
-	assert.Equal(t, url.Values{"coin": {"BTC"}, "limit": {"1000"}}, got[0].params, "allWithdrawals should request the coin's withdrawals")
-	assert.Equal(t, url.Values{"coin": {"BTC"}, "limit": {"1000"}, "offset": {"1000"}}, got[1].params, "allWithdrawals should continue after the records fetched")
+	for _, sizes := range [][]int{{fundingRecordsPageLimit, 0}, {fundingRecordsPageLimit, fundingRecordsPageLimit, 1}} {
+		t.Run(fmt.Sprintf("pages of %v records", sizes), func(t *testing.T) {
+			t.Parallel()
+			pages, total := make([]string, len(sizes)), 0
+			for i, size := range sizes {
+				pages[i] = wrapperRecordsPage(total, size, wrapperWithdrawalRecord)
+				total += size
+			}
+			ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": pages})
+			withdrawals, err := ex.allWithdrawals(t.Context(), currency.BTC)
+			require.NoError(t, err, "allWithdrawals must not error")
+			require.Len(t, withdrawals, total, "allWithdrawals must return every page's records")
+			for i := range withdrawals {
+				n := strconv.Itoa(i)
+				require.Equalf(t, WithdrawRecordResponse{ID: n, Amount: types.Number(i) + 0.5, TransactionFee: types.Number(i) + 0.25, Address: "to" + n, Status: WithdrawStatusCompleted}, withdrawals[i], "allWithdrawals must return record %d whole and in its place", i)
+			}
+			got := requests()
+			require.Len(t, got, len(sizes), "allWithdrawals must request pages until one is not full")
+			assert.Equal(t, url.Values{"coin": {"BTC"}, "limit": {"1000"}}, got[0].params, "allWithdrawals should request the coin's withdrawals")
+			for i := 1; i < len(got); i++ {
+				assert.Equalf(t, url.Values{"coin": {"BTC"}, "limit": {"1000"}, "offset": {strconv.Itoa(1000 * i)}}, got[i].params, "allWithdrawals should continue after the records fetched in request %d", i)
+			}
+		})
+	}
 
-	ex, _ = wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": {`{"code":100500,"msg":"busy"}`}})
-	_, err = ex.allWithdrawals(t.Context(), currency.EMPTYCODE)
+	ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": {`{"code":100500,"msg":"busy"}`}})
+	_, err := ex.allWithdrawals(t.Context(), currency.EMPTYCODE)
 	assert.ErrorIs(t, err, errAPIResponse, "allWithdrawals should return a page's error")
+	got := requests()
+	require.Len(t, got, 1, "allWithdrawals must stop at a page's error")
+	assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allWithdrawals should name no coin to request every coin's withdrawals")
 }
 
 func TestDepositStatusString(t *testing.T) {
@@ -2517,6 +2712,31 @@ func TestGetHistoricTrades(t *testing.T) {
 		assert.Equal(t, url.Values{"fromId": {"t4"}, "limit": {"1000"}, "symbol": {"BTC-USDT"}}, got[1].params, "GetHistoricTrades should page back from the oldest trade fetched")
 	})
 
+	t.Run("full page before the last trade", func(t *testing.T) {
+		t.Parallel()
+		// Trade n is n milliseconds into the range, and a page holds its newest trades first
+		record := func(i int) string {
+			n := spotHistoricalTradesLimit + 1 - i
+			return historicalTrade("t"+strconv.Itoa(n), int64(n), SpotTradeSideBuy)
+		}
+		ex, requests := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/spot/v2/quote/historicalTrades": {
+				wrapperRecordsPage(0, spotHistoricalTradesLimit, record),
+				"[" + historicalTrade("t1", 1, SpotTradeSideBuy) + "," + historicalTrade("t0", -1, SpotTradeSideBuy) + "]",
+			},
+		})
+		result, err := ex.GetHistoricTrades(t.Context(), pair, asset.Spot, start, end)
+		require.NoError(t, err, "GetHistoricTrades must not error")
+		exp := make([]trade.Data, spotHistoricalTradesLimit+1)
+		for i := range exp {
+			exp[i] = trade.Data{TID: "t" + strconv.Itoa(i+1), Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Buy, Price: 1, Amount: 2, Timestamp: start.Add(time.Duration(i+1) * time.Millisecond)}
+		}
+		assert.Equal(t, exp, result, "GetHistoricTrades should return each trade of a full page and of the page after it")
+		got := requests()
+		require.Len(t, got, 2, "GetHistoricTrades must request the page after a full one")
+		assert.Equal(t, "t2", got[1].params.Get("fromId"), "GetHistoricTrades should page back from the oldest trade of a full page")
+	})
+
 	t.Run("trades of the same millisecond", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := wrapperTestServer(t, map[string][]string{
@@ -2531,6 +2751,30 @@ func TestGetHistoricTrades(t *testing.T) {
 			ids[i] = result[i].TID
 		}
 		assert.ElementsMatch(t, []string{"t3", "t4"}, ids, "GetHistoricTrades should return each trade of a millisecond")
+	})
+
+	t.Run("trades of the range's first and last milliseconds", func(t *testing.T) {
+		t.Parallel()
+		// Trade n has a price of n and an amount of 2n, so that one given another's shows
+		numberedTrade := func(n, offset int64, side SpotTradeSide) string {
+			return fmt.Sprintf(`{"tid":"t%[1]d","t":%[2]d,"ms":%[3]d,"s":"BTC-USDT","p":%[1]d,"v":%[4]d}`, n, start.UnixMilli()+offset, side, 2*n)
+		}
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/spot/v2/quote/historicalTrades": {
+				"[" + numberedTrade(7, 60001, SpotTradeSideSell) + "," + numberedTrade(6, 60000, SpotTradeSideSell) + "," + numberedTrade(5, 60000, SpotTradeSideBuy) + "," + numberedTrade(4, 1000, SpotTradeSideBuy) + "," + numberedTrade(3, 0, SpotTradeSideSell) + "]",
+				"[" + numberedTrade(2, 0, SpotTradeSideBuy) + "," + numberedTrade(1, -1, SpotTradeSideSell) + "]",
+			},
+		})
+		result, err := ex.GetHistoricTrades(t.Context(), pair, asset.Spot, start, end)
+		require.NoError(t, err, "GetHistoricTrades must not error")
+		assert.True(t, slices.IsSortedFunc(result, func(a, b trade.Data) int { return a.Timestamp.Compare(b.Timestamp) }), "GetHistoricTrades should return trades oldest first")
+		assert.ElementsMatch(t, []trade.Data{
+			{TID: "t2", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Buy, Price: 2, Amount: 4, Timestamp: start},
+			{TID: "t3", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Sell, Price: 3, Amount: 6, Timestamp: start},
+			{TID: "t4", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Buy, Price: 4, Amount: 8, Timestamp: start.Add(time.Second)},
+			{TID: "t5", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Buy, Price: 5, Amount: 10, Timestamp: end},
+			{TID: "t6", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.Spot, Side: order.Sell, Price: 6, Amount: 12, Timestamp: end},
+		}, result, "GetHistoricTrades should return every trade in the range with its own values")
 	})
 
 	t.Run("range starts before the trades held", func(t *testing.T) {
@@ -2784,23 +3028,86 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		})
 	}
 
-	t.Run("pages by each product's limit", func(t *testing.T) {
-		t.Parallel()
-		// A range in the past, as candle requests end at the current time
-		first := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-		second := first.Add(swapCandleLimit * time.Hour)
-		ex, requests := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v3/quote/klines": {wrapperHourCandles(first, swapCandleLimit), wrapperHourCandles(second, 1)},
+	const (
+		returned        = 1000 // the most hourly candles BingX returns a request
+		perpetualCandle = `{"open":"%[2]d","close":"%[2]d","high":"%[2]d","low":"%[2]d","volume":"1","time":%[1]d}`
+	)
+	for _, tc := range []struct {
+		name                   string
+		a                      asset.Item
+		pair                   currency.Pair
+		interval               kline.Interval
+		rangeHours             int
+		candle                 string
+		missingFrom, missingTo int // the first and last of the hours, counted from 1, without a candle
+	}{
+		{name: "spot", a: asset.Spot, pair: testSpotPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: `[%[1]d,%[2]d,%[2]d,%[2]d,%[2]d,1,0,0]`},
+		{name: "USDT-M", a: asset.USDTMarginedFutures, pair: testSwapPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: perpetualCandle},
+		{name: "USDT-M with a last page of several candles", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), interval: kline.OneHour, rangeHours: 1441, candle: perpetualCandle},
+		{name: "USDT-M candles built from hourly ones", a: asset.USDTMarginedFutures, pair: testSwapPair, interval: kline.ThreeHour, rangeHours: 2*returned + 1, candle: perpetualCandle},
+		{name: "USDT-M without its second hour", a: asset.USDTMarginedFutures, pair: testSwapPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: perpetualCandle, missingFrom: 2, missingTo: 2},
+		{name: "USDT-M without its second page", a: asset.USDTMarginedFutures, pair: testSwapPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: perpetualCandle, missingFrom: returned + 1, missingTo: 2 * returned},
+		{name: "USDC-M", a: asset.USDCMarginedFutures, pair: testUSDCMarginedPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: perpetualCandle},
+		{name: "coin-M", a: asset.CoinMarginedFutures, pair: testCoinMarginedPair, interval: kline.OneHour, rangeHours: 2*returned + 1, candle: perpetualCandle},
+	} {
+		t.Run("pages of "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			// A range in the past, as candle requests end at the current time
+			start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+			end := start.Add(time.Duration(tc.rangeHours) * time.Hour)
+			pages := (tc.rangeHours + returned - 1) / returned
+			requests := make(chan url.Values, pages)
+			// Returns the newest candles of the range requested, as BingX does
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				params := r.URL.Query()
+				select {
+				case requests <- params:
+				default: // Ends paging that asks for more
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				first, firstErr := strconv.ParseInt(params.Get("startTime"), 10, 64)
+				last, lastErr := strconv.ParseInt(params.Get("endTime"), 10, 64)
+				limit, limitErr := strconv.Atoi(params.Get("limit"))
+				assert.NoError(t, errors.Join(firstErr, lastErr, limitErr), "GetHistoricCandlesExtended should send a range and a limit")
+				var candles []string
+				for open := time.UnixMilli(first); open.UnixMilli() < last; open = open.Add(time.Hour) {
+					if hour := int(open.Sub(start)/time.Hour) + 1; hour < tc.missingFrom || hour > tc.missingTo {
+						candles = append(candles, fmt.Sprintf(tc.candle, open.UnixMilli(), hour))
+					}
+				}
+				candles = candles[max(len(candles)-min(limit, returned), 0):]
+				slices.Reverse(candles)
+				_, _ = io.WriteString(w, `{"code":0,"data":[`+strings.Join(candles, ",")+`]}`)
+			})
+			result, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.a, tc.interval, start, end)
+			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+			hours := int(tc.interval / kline.OneHour)
+			require.Len(t, result.Candles, tc.rangeHours/hours, "GetHistoricCandlesExtended must return a candle for each period")
+			for i := range result.Candles {
+				first, last := i*hours+1, (i+1)*hours
+				exp := kline.Candle{Time: start.Add(time.Duration(i) * tc.interval.Duration())}
+				if first < tc.missingFrom || first > tc.missingTo {
+					exp.Open, exp.High, exp.Low, exp.Close, exp.Volume = float64(first), float64(last), float64(first), float64(last), float64(hours)
+				}
+				require.Equalf(t, exp, result.Candles[i], "GetHistoricCandlesExtended must return candle %d in its place", i)
+			}
+			require.Len(t, requests, pages, "GetHistoricCandlesExtended must request each page once")
+			for from := start; from.Before(end); from = from.Add(returned * time.Hour) {
+				to := from.Add(returned * time.Hour)
+				if to.After(end) {
+					to = end
+				}
+				exp := url.Values{"symbol": {tc.pair.Base.String() + "-" + tc.pair.Quote.String()}, "interval": {"1h"}, "startTime": {wrapperMilliseconds(from)}, "endTime": {wrapperMilliseconds(to)}, "limit": {"1000"}}
+				if tc.a == asset.Spot {
+					// Spot returns a candle opening at the end of a range too
+					exp.Set("endTime", wrapperMilliseconds(to.Add(-time.Millisecond)))
+					exp.Set("timeZone", "0")
+				}
+				assert.Equal(t, exp, <-requests, "GetHistoricCandlesExtended should request each page's range")
+			}
 		})
-		result, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.USDTMarginedFutures, kline.OneHour, first, second.Add(time.Hour))
-		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-		require.Len(t, result.Candles, swapCandleLimit+1, "GetHistoricCandlesExtended must return every page's candles")
-		assert.Equal(t, second, result.Candles[swapCandleLimit].Time, "GetHistoricCandlesExtended should end with the last page's candle")
-		got := requests()
-		require.Len(t, got, 2, "GetHistoricCandlesExtended must page by the USDT-M limit")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "interval": {"1h"}, "startTime": {wrapperMilliseconds(first)}, "endTime": {wrapperMilliseconds(second)}, "limit": {"1440"}}, got[0].params, "GetHistoricCandlesExtended should request a full page first")
-		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "interval": {"1h"}, "startTime": {wrapperMilliseconds(second)}, "endTime": {wrapperMilliseconds(second.Add(time.Hour))}, "limit": {"1440"}}, got[1].params, "GetHistoricCandlesExtended should request the rest after it")
-	})
+	}
 
 	t.Run("range starts before the candles held", func(t *testing.T) {
 		t.Parallel()
@@ -2847,22 +3154,14 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		_, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneHour, wrapperFixtureStart, wrapperFixtureStart.Add(3*time.Hour))
 		assert.ErrorIs(t, err, errAPIResponse, "GetHistoricCandlesExtended should return the request's error")
 	})
-}
 
-func TestCandleLimit(t *testing.T) {
-	t.Parallel()
-	for a, exp := range map[asset.Item]uint64{asset.Spot: 1440, asset.USDTMarginedFutures: 1440, asset.USDCMarginedFutures: 1440, asset.CoinMarginedFutures: 1000} {
-		t.Run(a.String(), func(t *testing.T) {
-			t.Parallel()
-			limit, err := candleLimit(a)
-			require.NoErrorf(t, err, "candleLimit must not error for %s", a)
-			assert.Equalf(t, exp, limit, "candleLimit should return the %s candle endpoint's limit", a)
-		})
-	}
-	t.Run("unsupported asset", func(t *testing.T) {
+	t.Run("a later page's request error", func(t *testing.T) {
 		t.Parallel()
-		_, err := candleLimit(asset.Futures)
-		assert.ErrorIs(t, err, asset.ErrNotSupported, "candleLimit should reject an unsupported asset")
+		start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/swap/v3/quote/klines": {wrapperHourCandles(start, returned), `{"code":100500,"msg":"busy"}`}})
+		result, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.USDTMarginedFutures, kline.OneHour, start, start.Add((returned+1)*time.Hour))
+		assert.ErrorIs(t, err, errAPIResponse, "GetHistoricCandlesExtended should return a later page's error")
+		assert.Nil(t, result, "GetHistoricCandlesExtended should not return the pages before an error")
 	})
 }
 
@@ -3142,6 +3441,17 @@ func TestGetDepositAddress(t *testing.T) {
 		require.NoError(t, err, "GetDepositAddress must not error")
 		assert.Equal(t, &deposit.Address{Address: "trc", Tag: "memo", Chain: "TRC20"}, address, "GetDepositAddress should return the default network's address")
 		assert.Equal(t, url.Values{"coin": {"USDT"}, "limit": {"1000"}}, requests()[0].params, "GetDepositAddress should request every address of the coin")
+	})
+
+	t.Run("credentials changed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		testKeepsAccount(t, map[string][]string{
+			"GET /openApi/wallets/v1/capital/deposit/address": {wrapperCredentialsChange + addresses},
+			"GET /openApi/wallets/v1/capital/config/getall":   {wrapperCoinConfig},
+		}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetDepositAddress(ctx, currency.USDT, "", "")
+			return err
+		})
 	})
 
 	t.Run("only network", func(t *testing.T) {

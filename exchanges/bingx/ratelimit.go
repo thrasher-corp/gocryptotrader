@@ -6,11 +6,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
-// Rate limit of each endpoint. BingX budgets every signed endpoint per account (UID) at the rate its documentation
-// gives, and its IP group 1, the market data endpoints and the signed deposit address endpoint, shares 500 requests
-// each 10 seconds per IP. BingX removed the IP limits of the account groups 2 and 3 on 2025-12-16. The deposit address
-// endpoint's own limit, one request a second or 10 each 10 seconds, is reserved out of group 1's budget, and the market
-// data endpoints share the other 490
+// Rate limit of each endpoint. BingX budgets most signed endpoints per account (UID), each at the rate its documentation
+// gives, and removed the IP limits of the account groups 2 and 3 on 2025-12-16. The market data endpoints without a
+// limit of their own share 490 requests each 10 seconds, under the 500 BingX allows an IP, although it counts some of
+// them apart, such as USDT-M candles and order books. The deposit address endpoint's own limit is one request a second,
+// or 10 each 10 seconds
 const (
 	systemTimeRate request.EndpointLimit = iota
 	swapContractsRate

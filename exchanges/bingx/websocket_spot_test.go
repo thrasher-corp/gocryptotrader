@@ -424,6 +424,15 @@ func TestWebsocketProcessSpotOrderUpdate(t *testing.T) {
 				queries: 1,
 			},
 			{
+				// An update of a stored order takes only a positive fee, so the rebate doesn't reach it and exp stays zero
+				name:    "the last fills of an order paid a rebate",
+				stored:  order.Detail{ExecutedAmount: 1, Status: order.PartiallyFilled},
+				lookups: []string{testSpotOrderReply("FILLED", "3", "0.3")},
+				events:  [][]byte{testSpotOrderEvent("TRADE", "FILLED", "2", "3", "0.2", 102)},
+				fees:    []float64{0, -0.3},
+				queries: 1,
+			},
+			{
 				name:   "a first fill and the order's cancellation",
 				events: [][]byte{testSpotOrderEvent("TRADE", "PARTIALLY_FILLED", "1", "1", "-0.1", 101), testSpotOrderEvent("CANCELED", "CANCELED", "0", "1", "0", 0)},
 				fees:   []float64{0.1, 0.1},
@@ -682,7 +691,6 @@ func TestWebsocketLookUpSpotOrderFee(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				testLimitRealTime(t)
 				synctest.Test(t, func(t *testing.T) {
 					ex, server, conn, _ := spotFeeSetup(t)
 					if tc.override != 0 {
@@ -1057,8 +1065,8 @@ func TestSpotOrderFee(t *testing.T) {
 		executed, fee string
 		err           error
 	}{
-		{name: "charged fee reported negative", reply: testSpotOrderReply("FILLED", "3", "-0.3"), executed: "3", fee: "0.3"},
-		{name: "charged fee reported positive", reply: testSpotOrderReply("FILLED", "3", "0.3"), executed: "3", fee: "0.3"},
+		{name: "fee paid", reply: testSpotOrderReply("FILLED", "3", "-0.3"), executed: "3", fee: "0.3"},
+		{name: "rebate", reply: testSpotOrderReply("PARTIALLY_FILLED", "3", "0.3"), executed: "3", fee: "-0.3"},
 		{name: "executed quantity not a number", reply: testSpotOrderReply("FILLED", "NaN", "-0.3"), err: types.ErrNonFiniteNumber},
 		{name: "infinite fee", reply: testSpotOrderReply("FILLED", "3", "Infinity"), err: types.ErrNonFiniteNumber},
 		{name: "refused", reply: `{"code":100400,"msg":"refused"}`, err: errAPIResponse},
@@ -1074,7 +1082,7 @@ func TestSpotOrderFee(t *testing.T) {
 			}
 			require.NoError(t, err, "spotOrderFee must not error")
 			assert.Equal(t, tc.executed, executed.String(), "spotOrderFee should return the executed quantity")
-			assert.Equal(t, tc.fee, fee.String(), "spotOrderFee should return the fee as paid")
+			assert.Equal(t, tc.fee, fee.String(), "spotOrderFee should return a fee paid as positive and a rebate as negative")
 			assert.Equal(t, currency.USDT, feeAsset, "spotOrderFee should return the fee's currency")
 			assert.Equal(t, time.UnixMilli(1700000002000), updated, "spotOrderFee should return the order's update time")
 		})
@@ -1456,7 +1464,6 @@ func TestWebsocketSpotIntegration(t *testing.T) {
 		}{{50, 1}, {51, 2}} {
 			t.Run(strconv.Itoa(tc.pairs)+" pairs", func(t *testing.T) {
 				t.Parallel()
-				testLimitRealTime(t)
 				// In a bubble, as each subscription's response limit would otherwise run on the real clock
 				synctest.Test(t, func(t *testing.T) {
 					pairs := make(currency.Pairs, tc.pairs)

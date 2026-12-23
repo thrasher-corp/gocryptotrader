@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1097,37 +1098,82 @@ func TestGetSpotOpenOCOOrders(t *testing.T) {
 	_, err = e.GetSpotOpenOCOOrders(t.Context(), 1, 0)
 	require.ErrorIs(t, err, errSpotPageSizeRequired, "GetSpotOpenOCOOrders must reject a request without a page size")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err := e.GetSpotOpenOCOOrders(t.Context(), 1, 100)
-	require.NoError(t, err, "GetSpotOpenOCOOrders must not error")
-	if mockTests {
-		exp := []SpotOCOOrderResponse{
-			{
-				TransactionTime: types.Time(time.UnixMilli(1724656554890)),
-				OrderID:         1827968197060460545,
-				Symbol:          "BTC-USDT",
-				OrderType:       OCOOrderTypeStopLimit,
-				Side:            SideBuy,
-				TriggerPrice:    87000,
-				Price:           88000,
-				Quantity:        0.001,
-				OrderListID:     "1827968196914479104",
-				Status:          SpotOrderStatusNew,
-			},
-			{
-				TransactionTime: types.Time(time.UnixMilli(1724656554890)),
-				OrderID:         1827968197060460544,
-				Symbol:          "BTC-USDT",
-				OrderType:       OCOOrderTypeLimit,
-				Side:            SideBuy,
-				Price:           48000,
-				Quantity:        0.001,
-				OrderListID:     "1827968196914479104",
-				Status:          SpotOrderStatusPending,
-			},
+	t.Run("pages", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			page, size uint64
+			data       string
+			exp        []SpotOCOOrderResponse
+		}{
+			{name: "no open order", page: 1, size: 100, data: `{}`, exp: []SpotOCOOrderResponse{}},
+			{name: "page past the last", page: 2, size: 100, data: `{}`, exp: []SpotOCOOrderResponse{}},
+			{name: "empty object over two lines", page: 1, size: 100, data: "{\n}", exp: []SpotOCOOrderResponse{}},
+			{name: "empty list", page: 1, size: 100, data: `[]`, exp: []SpotOCOOrderResponse{}},
+			{name: "second page", page: 2, size: 3, data: `[{"orderId":"4"},{"orderId":"5"},{"orderId":"6"}]`, exp: []SpotOCOOrderResponse{{OrderID: 4}, {OrderID: 5}, {OrderID: 6}}},
+			{name: "page of one order", page: 3, size: 1, data: `[{"orderId":"7"}]`, exp: []SpotOCOOrderResponse{{OrderID: 7}}},
+			{name: "last page with one order", page: 3, size: 3, data: `[{"orderId":"7","orderListId":"71"}]`, exp: []SpotOCOOrderResponse{{OrderID: 7, OrderListID: "71"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := spotTestServer(t, `{"code":0,"msg":"","data":`+tc.data+`}`)
+				result, err := ex.GetSpotOpenOCOOrders(t.Context(), tc.page, tc.size)
+				require.NoError(t, err, "GetSpotOpenOCOOrders must not error")
+				assert.Equal(t, tc.exp, result, "GetSpotOpenOCOOrders should return every order of the page")
+				exp := url.Values{"pageIndex": {strconv.FormatUint(tc.page, 10)}, "pageSize": {strconv.FormatUint(tc.size, 10)}, "recvWindow": {"5000"}}
+				assert.Equal(t, exp, spotReceiveRequest(t, requests).params, "GetSpotOpenOCOOrders should request the page given")
+			})
 		}
-		assert.Equal(t, exp, result, "GetSpotOpenOCOOrders should decode every field")
-	}
+	})
+
+	t.Run("unexpected object", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := spotTestServer(t, `{"code":0,"msg":"","data":{"orders":[]}}`)
+		_, err := ex.GetSpotOpenOCOOrders(t.Context(), 1, 100)
+		assert.Error(t, err, "GetSpotOpenOCOOrders should not read another object as a page without orders")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := spotTestServer(t, `{"code":100001,"msg":"signature verification failed","data":{}}`)
+		_, err := ex.GetSpotOpenOCOOrders(t.Context(), 1, 100)
+		assert.ErrorIs(t, err, errAPIResponse, "GetSpotOpenOCOOrders should not read a refusal as a page without orders")
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetSpotOpenOCOOrders(t.Context(), 1, 100)
+		require.NoError(t, err, "GetSpotOpenOCOOrders must not error")
+		if mockTests {
+			exp := []SpotOCOOrderResponse{
+				{
+					TransactionTime: types.Time(time.UnixMilli(1724656554890)),
+					OrderID:         1827968197060460545,
+					Symbol:          "BTC-USDT",
+					OrderType:       OCOOrderTypeStopLimit,
+					Side:            SideBuy,
+					TriggerPrice:    87000,
+					Price:           88000,
+					Quantity:        0.001,
+					OrderListID:     "1827968196914479104",
+					Status:          SpotOrderStatusNew,
+				},
+				{
+					TransactionTime: types.Time(time.UnixMilli(1724656554890)),
+					OrderID:         1827968197060460544,
+					Symbol:          "BTC-USDT",
+					OrderType:       OCOOrderTypeLimit,
+					Side:            SideBuy,
+					Price:           48000,
+					Quantity:        0.001,
+					OrderListID:     "1827968196914479104",
+					Status:          SpotOrderStatusPending,
+				},
+			}
+			assert.Equal(t, exp, result, "GetSpotOpenOCOOrders should decode every field")
+		}
+	})
 }
 
 func TestGetSpotOCOOrderHistory(t *testing.T) {

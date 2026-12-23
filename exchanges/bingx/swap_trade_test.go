@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -419,11 +421,11 @@ func TestSwapBatchCancelReplaceOrderRequestParams(t *testing.T) {
 		{
 			name: "every cancellation field",
 			item: &SwapBatchCancelReplaceOrderRequest{
-				CancelReplaceMode: CancelReplaceModeAllowFailure, CancelOrderID: 1, CancelClientOrderID: "old", CancelRestrictions: CancelRestrictionsOnlyPartiallyFilled,
+				CancelReplaceMode: CancelReplaceModeAllowFailure, CancelOrderID: 1, CancelClientOrderID: "old", CancelRestriction: CancelRestrictionOnlyPartiallyFilled,
 				SwapBatchOrderRequest: replacement,
 			},
 			exp: url.Values{
-				"cancelReplaceMode": {"ALLOW_FAILURE"}, "cancelOrderId": {"1"}, "cancelClientOrderId": {"old"}, "cancelRestrictions": {"ONLY_PARTIALLY_FILLED"},
+				"cancelReplaceMode": {"ALLOW_FAILURE"}, "cancelOrderId": {"1"}, "cancelClientOrderId": {"old"}, "cancelRestriction": {"ONLY_PARTIALLY_FILLED"},
 				"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"SELL"}, "price": {"81000"}, "quantity": {"0.01"}, "clientOrderId": {"new"},
 			},
 		},
@@ -1216,7 +1218,7 @@ func TestCancelReplaceSwapOrder(t *testing.T) {
 		CancelReplaceMode:   CancelReplaceModeStopOnFailure,
 		CancelClientOrderID: "abc123test",
 		CancelOrderID:       123456789,
-		CancelRestrictions:  CancelRestrictionsOnlyNew,
+		CancelRestriction:   CancelRestrictionOnlyNew,
 	})
 	require.NoError(t, err, "CancelReplaceSwapOrder must not error")
 	if mockTests {
@@ -1278,14 +1280,14 @@ func TestSwapTradeCancelReplaceOrder(t *testing.T) {
 	arg.Type = OrderTypeLimit
 	arg.Side = SideBuy
 	arg.CancelClientOrderID = "abc"
-	arg.CancelRestrictions = CancelRestrictionsOnlyPartiallyFilled
+	arg.CancelRestriction = CancelRestrictionOnlyPartiallyFilled
 	item, err := e.swapTradeCancelReplaceOrder(arg)
 	require.NoError(t, err, "swapTradeCancelReplaceOrder must not error")
 	exp := &SwapBatchCancelReplaceOrderRequest{
 		CancelReplaceMode:   CancelReplaceModeStopOnFailure,
 		CancelOrderID:       1753337028434464768,
 		CancelClientOrderID: "abc",
-		CancelRestrictions:  CancelRestrictionsOnlyPartiallyFilled,
+		CancelRestriction:   CancelRestrictionOnlyPartiallyFilled,
 		Symbol:              "BTC-USDT",
 		Type:                OrderTypeLimit,
 		Side:                SideBuy,
@@ -1307,66 +1309,91 @@ func TestCancelReplaceSwapBatchOrders(t *testing.T) {
 	}})
 	require.ErrorContains(t, err, "error encoding batch orders", "CancelReplaceSwapBatchOrders must report a batch it cannot encode")
 
-	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		exp := `[{"cancelReplaceMode":"STOP_ON_FAILURE","cancelOrderId":1,"cancelClientOrderId":"old","cancelRestrictions":"ONLY_PENDING",` +
-			`"symbol":"BTC-USDT","type":"LIMIT","side":"SELL","positionSide":"SHORT","price":81000,"quantity":0.01}]`
-		assert.Equal(t, url.Values{"batchOrders": {exp}}, swapTradeBusinessParams(r), "each cancel-replace should be sent as one JSON object")
-		verifyQuerySignature(t, r.URL.RawQuery)
-		_, _ = io.WriteString(w, `{"code":0,"msg":"","data":[]}`)
-	})
-	result, err := ex.CancelReplaceSwapBatchOrders(t.Context(), []CancelReplaceSwapOrderRequest{{
+	pending := CancelReplaceSwapOrderRequest{
 		Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit, Side: SideSell, PositionSide: PositionSideShort, Price: 81000, Quantity: 0.01,
-		CancelReplaceMode: CancelReplaceModeStopOnFailure, CancelOrderID: 1, CancelClientOrderID: "old", CancelRestrictions: CancelRestrictionsOnlyPending,
-	}})
-	require.NoError(t, err, "CancelReplaceSwapBatchOrders must not error")
-	assert.Empty(t, result, "CancelReplaceSwapBatchOrders should decode an empty reply")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err = e.CancelReplaceSwapBatchOrders(t.Context(), []CancelReplaceSwapOrderRequest{{
-		Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit, Side: SideBuy, PositionSide: PositionSideLong, Price: 38000, Quantity: 1,
-		TakeProfit:        &SwapTakeProfitStopLossRequest{Type: OrderTypeTakeProfit, Quantity: 1, StopPrice: 45000, Price: 45000},
-		StopLoss:          &SwapTakeProfitStopLossRequest{Type: OrderTypeStop, Quantity: 1, StopPrice: 37000, Price: 37000},
-		CancelReplaceMode: CancelReplaceModeAllowFailure,
-		CancelOrderID:     1753337028434464768,
-	}})
-	require.NoError(t, err, "CancelReplaceSwapBatchOrders must not error")
-	if mockTests {
-		exp := []SwapCancelReplaceOrderResponse{{
-			CancelResult: true,
-			CancelResponse: SwapCancelReplaceCancelResponse{
-				CancelOrderID: 1753337028434464800,
-				SwapOrderResponse: SwapOrderResponse{
-					Symbol:           "BTC-USDT",
-					OrderID:          1753337028434464800,
-					Side:             SideBuy,
-					PositionSide:     PositionSideLong,
-					Type:             OrderTypeLimit,
-					OriginalQuantity: 10,
-					Price:            38000,
-					Status:           "PENDING",
-					Time:             types.Time(time.UnixMilli(1706863098000)),
-					UpdateTime:       types.Time(time.UnixMilli(1706863097000)),
-					Leverage:         "15X",
-					WorkingType:      WorkingTypeMarkPrice,
-				},
-			},
-			ReplaceResult: true,
-			NewOrderResponse: SwapCancelReplaceNewOrderResponse{
-				OrderID:      1753337098747777000,
-				Symbol:       "BTC-USDT",
-				PositionSide: PositionSideLong,
-				Side:         SideBuy,
-				Type:         OrderTypeLimit,
-				Price:        38000,
-				Quantity:     1,
-				WorkingType:  WorkingTypeMarkPrice,
-				TimeInForce:  TimeInForceGoodTillCancel,
-				StopLoss:     `{"type": "STOP", "quantity": 1, "stopPrice": 37000, "price": 37000}`,
-				TakeProfit:   `{"type": "TAKE_PROFIT", "quantity": 1, "stopPrice": 45000, "price": 45000}`,
-			},
-		}}
-		assert.Equal(t, exp, result, "CancelReplaceSwapBatchOrders should decode the documented example")
+		CancelReplaceMode: CancelReplaceModeStopOnFailure, CancelOrderID: 1, CancelClientOrderID: "old", CancelRestriction: CancelRestrictionOnlyPending,
 	}
+	newOnly := CancelReplaceSwapOrderRequest{
+		Symbol: testUSDCMarginedPair, Type: OrderTypeLimit, Side: SideBuy, PositionSide: PositionSideLong, Price: 79000, Quantity: 0.02,
+		CancelReplaceMode: CancelReplaceModeAllowFailure, CancelOrderID: 2, CancelRestriction: CancelRestrictionOnlyNew,
+	}
+	pendingSent := `{"cancelReplaceMode":"STOP_ON_FAILURE","cancelOrderId":1,"cancelClientOrderId":"old","cancelRestriction":"ONLY_PENDING",` +
+		`"symbol":"BTC-USDT","type":"LIMIT","side":"SELL","positionSide":"SHORT","price":81000,"quantity":0.01}`
+	newOnlySent := `{"cancelReplaceMode":"ALLOW_FAILURE","cancelOrderId":2,"cancelRestriction":"ONLY_NEW",` +
+		`"symbol":"BTC-USDC","type":"LIMIT","side":"BUY","positionSide":"LONG","price":79000,"quantity":0.02}`
+	for _, tc := range []struct {
+		name   string
+		orders []CancelReplaceSwapOrderRequest
+		sent   string
+	}{
+		{"one cancel-replace", []CancelReplaceSwapOrderRequest{pending}, "[" + pendingSent + "]"},
+		{"cancel-replaces with restrictions of their own", []CancelReplaceSwapOrderRequest{pending, newOnly}, "[" + pendingSent + "," + newOnlySent + "]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, url.Values{"batchOrders": {tc.sent}}, swapTradeBusinessParams(r), "each cancel-replace should be sent as one JSON object")
+				verifyQuerySignature(t, r.URL.RawQuery)
+				_, _ = io.WriteString(w, `{"code":0,"msg":"","data":[]}`)
+			})
+			result, err := ex.CancelReplaceSwapBatchOrders(t.Context(), tc.orders)
+			require.NoError(t, err, "CancelReplaceSwapBatchOrders must not error")
+			assert.Empty(t, result, "CancelReplaceSwapBatchOrders should decode an empty reply")
+			assert.Equal(t, int32(1), requests.Load(), "CancelReplaceSwapBatchOrders should send the batch once")
+		})
+	}
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		result, err := e.CancelReplaceSwapBatchOrders(t.Context(), []CancelReplaceSwapOrderRequest{{
+			Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit, Side: SideBuy, PositionSide: PositionSideLong, Price: 38000, Quantity: 1,
+			TakeProfit:        &SwapTakeProfitStopLossRequest{Type: OrderTypeTakeProfit, Quantity: 1, StopPrice: 45000, Price: 45000},
+			StopLoss:          &SwapTakeProfitStopLossRequest{Type: OrderTypeStop, Quantity: 1, StopPrice: 37000, Price: 37000},
+			CancelReplaceMode: CancelReplaceModeAllowFailure,
+			CancelOrderID:     1753337028434464768,
+		}})
+		require.NoError(t, err, "CancelReplaceSwapBatchOrders must not error")
+		if mockTests {
+			exp := []SwapCancelReplaceOrderResponse{{
+				CancelResult: true,
+				CancelResponse: SwapCancelReplaceCancelResponse{
+					CancelOrderID: 1753337028434464800,
+					SwapOrderResponse: SwapOrderResponse{
+						Symbol:           "BTC-USDT",
+						OrderID:          1753337028434464800,
+						Side:             SideBuy,
+						PositionSide:     PositionSideLong,
+						Type:             OrderTypeLimit,
+						OriginalQuantity: 10,
+						Price:            38000,
+						Status:           "PENDING",
+						Time:             types.Time(time.UnixMilli(1706863098000)),
+						UpdateTime:       types.Time(time.UnixMilli(1706863097000)),
+						Leverage:         "15X",
+						WorkingType:      WorkingTypeMarkPrice,
+					},
+				},
+				ReplaceResult: true,
+				NewOrderResponse: SwapCancelReplaceNewOrderResponse{
+					OrderID:      1753337098747777000,
+					Symbol:       "BTC-USDT",
+					PositionSide: PositionSideLong,
+					Side:         SideBuy,
+					Type:         OrderTypeLimit,
+					Price:        38000,
+					Quantity:     1,
+					WorkingType:  WorkingTypeMarkPrice,
+					TimeInForce:  TimeInForceGoodTillCancel,
+					StopLoss:     `{"type": "STOP", "quantity": 1, "stopPrice": 37000, "price": 37000}`,
+					TakeProfit:   `{"type": "TAKE_PROFIT", "quantity": 1, "stopPrice": 45000, "price": 45000}`,
+				},
+			}}
+			assert.Equal(t, exp, result, "CancelReplaceSwapBatchOrders should decode the documented example")
+		}
+	})
 }
 
 func TestCancelAllSwapOrdersAfter(t *testing.T) {
@@ -1656,9 +1683,12 @@ func TestApplySwapVST(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			adjustType VSTAdjustType
+			reported   string
 		}{
-			{"increase", VSTAdjustTypeIncrease},
-			{"decrease", VSTAdjustTypeDecrease},
+			{"increase", VSTAdjustTypeIncrease, `"0"`},
+			{"increase reported as a number", VSTAdjustTypeIncrease, `0`},
+			{"decrease", VSTAdjustTypeDecrease, `"1"`},
+			{"decrease reported as a number", VSTAdjustTypeDecrease, `1`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1666,7 +1696,7 @@ func TestApplySwapVST(t *testing.T) {
 					assert.Equal(t, http.MethodPost, r.Method, "method should be POST")
 					assert.Equal(t, "/openApi/swap/v2/trade/getVst", r.URL.Path, "path should be the Apply VST path")
 					assert.Equalf(t, url.Values{"adjustType": {string(tc.adjustType)}, "amount": {"1000"}}, swapTradeBusinessParams(r), "adjustment %s and its amount should be sent", tc.adjustType)
-					_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"adjustType":"`+string(tc.adjustType)+`","amount":"1000"}}`)
+					_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"adjustType":`+tc.reported+`,"amount":"1000"}}`)
 				})
 				got, err := ex.ApplySwapVST(t.Context(), tc.adjustType, 1000)
 				require.NoErrorf(t, err, "ApplySwapVST must not error for adjustment %s", tc.adjustType)
@@ -1893,21 +1923,47 @@ func TestGetSwapMultiAssetsMode(t *testing.T) {
 
 func TestGetSwapMultiAssetsRules(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	for _, tc := range []struct {
+		name, reply string
+		credentials *accounts.Credentials
+		exp         []SwapMultiAssetsRuleResponse
+		err         error
+	}{
+		{name: "without credentials", credentials: &accounts.Credentials{}, reply: `{"code":0,"msg":"","data":[{"marginAssets":"USDT","ltv":"99.99%","collateralValueRatio":"99.99%","maxTransfer":"","indexPrice":"1.0006981800"}]}`, exp: []SwapMultiAssetsRuleResponse{{MarginAssets: currency.USDT, LTV: "99.99%", CollateralValueRatio: "99.99%", IndexPrice: 1.00069818}}},
+		{name: "with credentials", credentials: &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}, reply: `{"code":0,"msg":"","data":[{"marginAssets":"USDT","ltv":"99.99%"}]}`, exp: []SwapMultiAssetsRuleResponse{{MarginAssets: currency.USDT, LTV: "99.99%"}}},
+		{name: "refused", credentials: &accounts.Credentials{}, reply: `{"code":109400,"msg":"Invalid input: parameter 'timestamp' is required. Please check and retry.","data":{}}`, err: errAPIResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/openApi/swap/v1/trade/multiAssetsRules", r.URL.Path, "path should be the rules path")
+				assert.Empty(t, r.Header.Get(keyHeader), "no API key should be sent")
+				params := r.URL.Query()
+				assert.Len(t, params.Get("timestamp"), 13, "a timestamp in milliseconds should be sent")
+				assert.Len(t, params, 1, "nothing but the timestamp should be sent")
+				_, _ = io.WriteString(w, tc.reply)
+			})
+			ex.SetCredentials(tc.credentials)
+			result, err := ex.GetSwapMultiAssetsRules(t.Context())
+			require.ErrorIs(t, err, tc.err, "GetSwapMultiAssetsRules must return only BingX's refusal")
+			assert.Equal(t, tc.exp, result, "GetSwapMultiAssetsRules should return the margin assets")
+		})
+	}
+
 	result, err := e.GetSwapMultiAssetsRules(t.Context())
 	require.NoError(t, err, "GetSwapMultiAssetsRules must not error")
 	if mockTests {
 		exp := []SwapMultiAssetsRuleResponse{
-			{MarginAssets: currency.USDT, LTV: "99.99%", CollateralValueRatio: "99.99%", IndexPrice: 1.00069818},
-			{MarginAssets: currency.USDC, LTV: "99.99%", CollateralValueRatio: "99.99%", IndexPrice: 0.9998772499},
-			{MarginAssets: currency.TRX, LTV: "85.00%", CollateralValueRatio: "95.00%", MaxTransfer: 300000, IndexPrice: 0.1778813333},
-			{MarginAssets: currency.DOGE, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 300000, IndexPrice: 0.3891840533},
-			{MarginAssets: currency.BNB, LTV: "90.00%", CollateralValueRatio: "95.00%", MaxTransfer: 160, IndexPrice: 622.95847921},
-			{MarginAssets: currency.DOT, LTV: "90.00%", CollateralValueRatio: "95.00%", MaxTransfer: 12000, IndexPrice: 5.0431331628},
-			{MarginAssets: currency.BTC, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 10, IndexPrice: 90230.3058075903},
-			{MarginAssets: currency.ETH, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 100, IndexPrice: 3214.427968282},
+			{MarginAssets: currency.DOT, LTV: "90.00%", CollateralValueRatio: "95.00%", MaxTransfer: 12000, IndexPrice: 0.541826495},
+			{MarginAssets: currency.BTC, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 40, IndexPrice: 46483.219901735},
+			{MarginAssets: currency.ETH, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 1000, IndexPrice: 1493.510095055},
+			{MarginAssets: currency.TRX, LTV: "85.00%", CollateralValueRatio: "95.00%", MaxTransfer: 300000, IndexPrice: 0.2824061381},
+			{MarginAssets: currency.USDT, LTV: "99.99%", CollateralValueRatio: "99.99%", IndexPrice: 0.99878953},
+			{MarginAssets: currency.USDC, LTV: "99.99%", CollateralValueRatio: "99.99%", IndexPrice: 0.99991904},
+			{MarginAssets: currency.BNB, LTV: "90.00%", CollateralValueRatio: "95.00%", MaxTransfer: 160, IndexPrice: 446.7605162},
+			{MarginAssets: currency.DOGE, LTV: "95.00%", CollateralValueRatio: "95.00%", MaxTransfer: 300000, IndexPrice: 0.04847901},
 		}
-		assert.Equal(t, exp, result, "GetSwapMultiAssetsRules should decode the documented example")
+		assert.Equal(t, exp, result, "GetSwapMultiAssetsRules should decode the recorded reply")
 	} else {
 		assert.NotEmpty(t, result, "GetSwapMultiAssetsRules should return the margin assets")
 	}
@@ -1941,43 +1997,71 @@ func TestReverseSwapPosition(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "ReverseSwapPosition must reject an empty symbol")
 	arg.Symbol = currency.NewBTCUSDT()
 	arg.PositionID = 1858503955839975424
+	for _, tc := range []struct {
+		name string
+		req  ReverseSwapPositionRequest
+		exp  url.Values
+	}{
+		{"immediate USDT-M", ReverseSwapPositionRequest{Type: ReverseTypeReverse, Symbol: testSwapPair}, url.Values{"type": {"Reverse"}, "symbol": {"BTC-USDT"}}},
+		{"immediate USDC-M", ReverseSwapPositionRequest{Type: ReverseTypeReverse, Symbol: testUSDCMarginedPair}, url.Values{"type": {"Reverse"}, "symbol": {"BTC-USDC"}}},
+		{"planned USDT-M", ReverseSwapPositionRequest{Type: ReverseTypeTriggerReverse, Symbol: testSwapPair, TriggerPrice: 95000.5, WorkingType: WorkingTypeIndexPrice}, url.Values{"type": {"TriggerReverse"}, "symbol": {"BTC-USDT"}, "triggerPrice": {"95000.5"}, "workingType": {"INDEX_PRICE"}}},
+		{"planned USDC-M", ReverseSwapPositionRequest{Type: ReverseTypeTriggerReverse, Symbol: testUSDCMarginedPair, TriggerPrice: 95000.5, WorkingType: WorkingTypeMarkPrice}, url.Values{"type": {"TriggerReverse"}, "symbol": {"BTC-USDC"}, "triggerPrice": {"95000.5"}, "workingType": {"MARK_PRICE"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/swap/v1/trade/reverse": {swapTradeEmptyDataReply}})
+			_, err := ex.ReverseSwapPosition(t.Context(), &tc.req)
+			require.ErrorIs(t, err, errSwapPositionIDRequired, "ReverseSwapPosition must reject an empty position ID")
+			require.Empty(t, requests(), "ReverseSwapPosition must send nothing without a position ID")
+			tc.req.PositionID = 1800000000000000101
+			tc.exp.Set("positionId", "1800000000000000101")
+			_, err = ex.ReverseSwapPosition(t.Context(), &tc.req)
+			require.NoError(t, err, "ReverseSwapPosition must not error")
+			got := requests()
+			require.Len(t, got, 1, "ReverseSwapPosition must send one request")
+			assert.Equal(t, tc.exp, got[0].params, "ReverseSwapPosition should name the position to reverse")
+		})
+	}
 
 	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		exp := url.Values{"type": {"TriggerReverse"}, "symbol": {"BTC-USDT"}, "triggerPrice": {"95000.5"}, "workingType": {"MARK_PRICE"}}
+		exp := url.Values{"type": {"TriggerReverse"}, "symbol": {"BTC-USDT"}, "positionId": {"1800000000000000101"}, "triggerPrice": {"95000.5"}, "workingType": {"MARK_PRICE"}}
 		assert.Equal(t, exp, swapTradeBusinessParams(r), "a planned reversal should send its trigger")
 		_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"type":"TriggerReverse","symbol":"BTC-USDT","realisedProfit":"1.5","liquidationPrice":95000.5}}`)
 	})
-	result, err := ex.ReverseSwapPosition(t.Context(), &ReverseSwapPositionRequest{Type: ReverseTypeTriggerReverse, Symbol: currency.NewBTCUSDT(), TriggerPrice: 95000.5, WorkingType: WorkingTypeMarkPrice})
+	result, err := ex.ReverseSwapPosition(t.Context(), &ReverseSwapPositionRequest{Type: ReverseTypeTriggerReverse, Symbol: currency.NewBTCUSDT(), PositionID: 1800000000000000101, TriggerPrice: 95000.5, WorkingType: WorkingTypeMarkPrice})
 	require.NoError(t, err, "ReverseSwapPosition must not error")
-	assert.Equal(t, &ReverseSwapPositionResponse{Type: ReverseTypeTriggerReverse, Symbol: "BTC-USDT", RealisedProfit: 1.5, LiquidationPrice: 95000.5}, result, "ReverseSwapPosition should decode the documented spelling and a bare liquidation price")
+	assert.Equal(t, &ReverseSwapPositionResponse{Type: ReverseTypeTriggerReverse, Symbol: "BTC-USDT", RealisedProfit: 1.5, LiquidationPrice: 95000.5}, result, "ReverseSwapPosition should decode the earlier spelling and a bare liquidation price")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err = e.ReverseSwapPosition(t.Context(), arg)
-	require.NoError(t, err, "ReverseSwapPosition must not error")
-	if mockTests {
-		exp := &ReverseSwapPositionResponse{
-			Type:             ReverseTypeReverse,
-			PositionID:       1858503955839975424,
-			NewPositionID:    1858504148832485376,
-			Symbol:           "BTC-USDT",
-			PositionSide:     "Long",
-			PositionAmount:   10000,
-			AvailableAmount:  10000,
-			UnrealisedProfit: 4.8768,
-			RealizedProfit:   -26.9683,
-			InitialMargin:    8989.4302,
-			Margin:           8994.307,
-			LiquidationPrice: 98138.33,
-			AveragePrice:     89894.3,
-			Leverage:         "10X",
-			PositionValue:    89899.18,
-			MarkPrice:        89899.1784855,
-			RiskRate:         100,
-			PNLRatio:         0.05,
-			UpdateTime:       types.Time(time.UnixMilli(1731936893082)),
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		result, err := e.ReverseSwapPosition(t.Context(), arg)
+		require.NoError(t, err, "ReverseSwapPosition must not error")
+		if mockTests {
+			exp := &ReverseSwapPositionResponse{
+				Type:             ReverseTypeReverse,
+				PositionID:       1858503955839975424,
+				NewPositionID:    1858504148832485376,
+				Symbol:           "BTC-USDT",
+				PositionSide:     "Long",
+				PositionAmount:   10000,
+				AvailableAmount:  10000,
+				UnrealisedProfit: 4.8768,
+				RealizedProfit:   -26.9683,
+				InitialMargin:    8989.4302,
+				Margin:           8994.307,
+				LiquidationPrice: 98138.33,
+				AveragePrice:     89894.3,
+				Leverage:         "10X",
+				PositionValue:    89899.18,
+				MarkPrice:        89899.1784855,
+				RiskRate:         100,
+				PNLRatio:         0.05,
+				UpdateTime:       types.Time(time.UnixMilli(1731936893082)),
+			}
+			assert.Equal(t, exp, result, "ReverseSwapPosition should decode the documented example")
 		}
-		assert.Equal(t, exp, result, "ReverseSwapPosition should decode the documented example")
-	}
+	})
 }
 
 func TestSetSwapAutoAddMargin(t *testing.T) {

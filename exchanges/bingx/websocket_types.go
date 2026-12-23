@@ -123,12 +123,12 @@ type WebsocketSpotBookTicker struct {
 
 // WebsocketSwapTrade is a trade of a USDT-M perpetual trade stream payload, which holds an array of them
 type WebsocketSwapTrade struct {
-	TradeID   NumericID    `json:"t"`
-	TradeTime types.Time   `json:"T"`
-	Symbol    string       `json:"s"`
-	Price     types.Number `json:"p"`
-	Quantity  types.Number `json:"q"`
-	// IsBuyerMaker is documented as a string and sent as a boolean
+	TradeID NumericID `json:"t"`
+	// TradeTime is when BingX pushed the trade, which can differ from when it was made; the stream has no other time
+	TradeTime    types.Time    `json:"T"`
+	Symbol       string        `json:"s"`
+	Price        types.Number  `json:"p"`
+	Quantity     types.Number  `json:"q"`
 	IsBuyerMaker types.Boolean `json:"m"`
 }
 
@@ -139,7 +139,7 @@ type WebsocketSwapKline struct {
 	High   types.Number `json:"h"`
 	Low    types.Number `json:"l"`
 	Volume types.Number `json:"v"`
-	// Time is undocumented; the candle's start time
+	// Time is the candle's start time
 	Time types.Time `json:"T"`
 }
 
@@ -182,11 +182,10 @@ type WebsocketSwapLastPrice struct {
 
 // WebsocketMarkPrice is a USDT-M or coin-M perpetual mark price stream payload
 type WebsocketMarkPrice struct {
-	EventType string     `json:"e"`
-	EventTime types.Time `json:"E"`
-	Symbol    string     `json:"s"`
-	// Price is the mark price, which the docs call the last price
-	Price types.Number `json:"p"`
+	EventType string       `json:"e"`
+	EventTime types.Time   `json:"E"`
+	Symbol    string       `json:"s"`
+	Price     types.Number `json:"p"`
 }
 
 // WebsocketSwapBookTicker is a USDT-M perpetual best bid and ask stream payload
@@ -235,9 +234,9 @@ type WebsocketCoinMarginedOrderbook struct {
 // WebsocketCoinMarginedOrderbookLevel is a price level of a coin-M perpetual limited depth stream payload
 type WebsocketCoinMarginedOrderbookLevel struct {
 	Price types.Number `json:"p"`
-	// Amount is undocumented; the level's size in the base coin
+	// Amount is the level's size in the base coin and Volume its size in contracts, which BingX documents the other way
+	// round
 	Amount types.Number `json:"a"`
-	// Volume is undocumented; the level's size in contracts
 	Volume types.Number `json:"v"`
 }
 

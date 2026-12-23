@@ -744,11 +744,11 @@
       "msg": "success",
       "timestamp": 1711619555065,
       "data": {
-       "newCommission": "16%"
+       "newCommission": "0.16"
       }
      },
-     "queryString": "newCommission=16%25&recvWindow=5000&signature=x&timestamp=1",
-     "bodyParams": "",
+     "queryString": "recvWindow=5000&signature=x&timestamp=1",
+     "bodyParams": "newCommission=0.16",
      "headers": {}
     }
    ]
@@ -3236,47 +3236,6 @@
      "queryString": "endTime=1794355199999&interval=1d&limit=1000&startTime=1794096000000&symbol=BTC-USDT&timeZone=0",
      "bodyParams": "",
      "headers": {}
-    },
-    {
-     "data": {
-      "code": 0,
-      "timestamp": 1794478500894,
-      "data": [
-       [
-        1794268800000,
-        75362.07,
-        75430.94,
-        72735.17,
-        73796.05,
-        1980.566582,
-        1794355199999,
-        146537856.26
-       ],
-       [
-        1794182400000,
-        74851.44,
-        75592.79,
-        73748.91,
-        75372.41,
-        2024.512451,
-        1794268799999,
-        151241359.06
-       ],
-       [
-        1794096000000,
-        75867.60,
-        76198.59,
-        73650.61,
-        74851.42,
-        928.381643,
-        1794182399999,
-        69983685.91
-       ]
-      ]
-     },
-     "queryString": "endTime=1794355199999&interval=1d&limit=1440&startTime=1794096000000&symbol=BTC-USDT&timeZone=0",
-     "bodyParams": "",
-     "headers": {}
     }
    ]
   },
@@ -4101,7 +4060,7 @@
        }
       }
      },
-     "queryString": "cancelClientOrderId=abc123test&cancelOrderId=123456789&cancelReplaceMode=STOP_ON_FAILURE&cancelRestrictions=ONLY_NEW&positionSide=LONG&quantity=5&recvWindow=5000&side=BUY&signature=x&symbol=BTC-USDT&takeProfit=%7B%22type%22%3A%22TAKE_PROFIT_MARKET%22%2C%22stopPrice%22%3A31968%2C%22price%22%3A31968%2C%22workingType%22%3A%22MARK_PRICE%22%7D&timestamp=1&type=MARKET",
+     "queryString": "cancelClientOrderId=abc123test&cancelOrderId=123456789&cancelReplaceMode=STOP_ON_FAILURE&cancelRestriction=ONLY_NEW&positionSide=LONG&quantity=5&recvWindow=5000&side=BUY&signature=x&symbol=BTC-USDT&takeProfit=%7B%22type%22%3A%22TAKE_PROFIT_MARKET%22%2C%22stopPrice%22%3A31968%2C%22price%22%3A31968%2C%22workingType%22%3A%22MARK_PRICE%22%7D&timestamp=1&type=MARKET",
      "bodyParams": "",
      "headers": {}
     }
@@ -4199,64 +4158,64 @@
       "msg": "",
       "data": [
        {
-        "marginAssets": "USDT",
-        "ltv": "99.99%",
-        "collateralValueRatio": "99.99%",
-        "maxTransfer": "",
-        "indexPrice": "1.0006981800"
+        "marginAssets": "DOT",
+        "ltv": "90.00%",
+        "collateralValueRatio": "95.00%",
+        "maxTransfer": "12000",
+        "indexPrice": "0.5418264950"
        },
        {
-        "marginAssets": "USDC",
-        "ltv": "99.99%",
-        "collateralValueRatio": "99.99%",
-        "maxTransfer": "",
-        "indexPrice": "0.9998772499"
+        "marginAssets": "BTC",
+        "ltv": "95.00%",
+        "collateralValueRatio": "95.00%",
+        "maxTransfer": "40",
+        "indexPrice": "46483.2199017350"
+       },
+       {
+        "marginAssets": "ETH",
+        "ltv": "95.00%",
+        "collateralValueRatio": "95.00%",
+        "maxTransfer": "1000",
+        "indexPrice": "1493.5100950550"
        },
        {
         "marginAssets": "TRX",
         "ltv": "85.00%",
         "collateralValueRatio": "95.00%",
         "maxTransfer": "300000",
-        "indexPrice": "0.1778813333"
+        "indexPrice": "0.2824061381"
        },
        {
-        "marginAssets": "DOGE",
-        "ltv": "95.00%",
-        "collateralValueRatio": "95.00%",
-        "maxTransfer": "300000",
-        "indexPrice": "0.3891840533"
+        "marginAssets": "USDT",
+        "ltv": "99.99%",
+        "collateralValueRatio": "99.99%",
+        "maxTransfer": "",
+        "indexPrice": "0.9987895300"
+       },
+       {
+        "marginAssets": "USDC",
+        "ltv": "99.99%",
+        "collateralValueRatio": "99.99%",
+        "maxTransfer": "",
+        "indexPrice": "0.9999190400"
        },
        {
         "marginAssets": "BNB",
         "ltv": "90.00%",
         "collateralValueRatio": "95.00%",
         "maxTransfer": "160",
-        "indexPrice": "622.9584792100"
+        "indexPrice": "446.7605162000"
        },
        {
-        "marginAssets": "DOT",
-        "ltv": "90.00%",
-        "collateralValueRatio": "95.00%",
-        "maxTransfer": "12000",
-        "indexPrice": "5.0431331628"
-       },
-       {
-        "marginAssets": "BTC",
+        "marginAssets": "DOGE",
         "ltv": "95.00%",
         "collateralValueRatio": "95.00%",
-        "maxTransfer": "10",
-        "indexPrice": "90230.3058075903"
-       },
-       {
-        "marginAssets": "ETH",
-        "ltv": "95.00%",
-        "collateralValueRatio": "95.00%",
-        "maxTransfer": "100",
-        "indexPrice": "3214.4279682820"
+        "maxTransfer": "300000",
+        "indexPrice": "0.0484790100"
        }
       ]
      },
-     "queryString": "recvWindow=5000&signature=x&timestamp=1",
+     "queryString": "timestamp=1",
      "bodyParams": "",
      "headers": {}
     }
@@ -6772,41 +6731,6 @@
       "msg": "",
       "data": [
        {
-        "open": "75322.2",
-        "close": "73763.5",
-        "high": "75400.7",
-        "low": "72705.9",
-        "volume": "16904.9886",
-        "time": 1794268800000
-       },
-       {
-        "open": "74817.6",
-        "close": "75322.2",
-        "high": "75570.2",
-        "low": "73715.0",
-        "volume": "17808.1481",
-        "time": 1794182400000
-       },
-       {
-        "open": "75836.2",
-        "close": "74817.6",
-        "high": "76166.5",
-        "low": "73400.0",
-        "volume": "8960.1759",
-        "time": 1794096000000
-       }
-      ]
-     },
-     "queryString": "endTime=1794355200000&interval=1d&limit=1440&startTime=1794096000000&symbol=BTC-USDT",
-     "bodyParams": "",
-     "headers": {}
-    },
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
         "open": "75255.6",
         "close": "73691.8",
         "high": "75320.4",
@@ -6833,41 +6757,6 @@
       ]
      },
      "queryString": "endTime=1794355200000&interval=1d&limit=1000&startTime=1794096000000&symbol=BTC-USDC",
-     "bodyParams": "",
-     "headers": {}
-    },
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
-        "open": "75255.6",
-        "close": "73691.8",
-        "high": "75320.4",
-        "low": "72669.0",
-        "volume": "42.9840",
-        "time": 1794268800000
-       },
-       {
-        "open": "74691.6",
-        "close": "75255.6",
-        "high": "75489.6",
-        "low": "73629.0",
-        "volume": "34.4930",
-        "time": 1794182400000
-       },
-       {
-        "open": "75749.6",
-        "close": "74691.6",
-        "high": "76088.0",
-        "low": "73405.3",
-        "volume": "26.4934",
-        "time": 1794096000000
-       }
-      ]
-     },
-     "queryString": "endTime=1794355200000&interval=1d&limit=1440&startTime=1794096000000&symbol=BTC-USDC",
      "bodyParams": "",
      "headers": {}
     }
@@ -7469,15 +7358,15 @@
        "settledTime": "",
        "msg": "",
        "bizCode": 0,
-       "orderNo": "",
+       "orderNo": "1800000000000000001",
        "startCloseTime": "",
        "apy": "",
        "strikePrice": "",
        "quotaAsset": ""
       }
      },
-     "queryString": "amount=0.01&exerciseAsset=USDT&investmentAsset=BTC&productId=1234567890&quoteId=quote_id_from_pre_order&recvWindow=5000&selectAccounts=%5B%22FUND%22%5D&settleTargetAccount=FUND&signature=x&sku=DUAL-BTC-USDT-CALL-8H&strikePrice=77900&timestamp=1",
-     "bodyParams": "",
+     "queryString": "recvWindow=5000&signature=x&timestamp=1",
+     "bodyParams": "{\"amount\":\"0.01\",\"exerciseAsset\":\"USDT\",\"investmentAsset\":\"BTC\",\"productId\":1234567890,\"quoteId\":\"quote_id_from_pre_order\",\"selectAccounts\":[\"FUND\"],\"settleTargetAccount\":\"FUND\",\"sku\":\"DUAL-BTC-USDT-CALL-8H\",\"strikePrice\":\"77900\"}",
      "headers": {}
     }
    ]

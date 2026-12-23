@@ -295,15 +295,15 @@ type AgentReferralCodeCommission struct {
 	// FriendEarn is the invitees' cashback percentage
 	FriendEarn types.Number `json:"friendEarn"`
 	// SwapFeeDiscount is the invitees' perpetual futures fee discount percentage
-	SwapFeeDiscount    types.Number `json:"swapFeeDiscount"`
-	ReferralNumber     types.Number `json:"referralNum"`
-	Deposited          types.Number `json:"deposited"`
-	Traded             types.Number `json:"traded"`
-	TradingVolume      types.Number `json:"tradingVolume"`
-	Fee                types.Number `json:"fee"`
-	OffsetTradingFees  types.Number `json:"offsetTradingFees"`
-	PayableTradingFees types.Number `json:"payableTradingFees"`
-	Commission         types.Number `json:"commission"`
+	SwapFeeDiscount    types.Number  `json:"swapFeeDiscount"`
+	ReferralNumber     types.Number  `json:"referralNum"`
+	Deposited          types.Number  `json:"deposited"`
+	Traded             types.Number  `json:"traded"`
+	TradingVolume      GroupedNumber `json:"tradingVolume"`
+	Fee                GroupedNumber `json:"fee"`
+	OffsetTradingFees  GroupedNumber `json:"offsetTradingFees"`
+	PayableTradingFees GroupedNumber `json:"payableTradingFees"`
+	Commission         GroupedNumber `json:"commission"`
 }
 
 // AgentSuperiorVerificationResponse holds whether the account and a superior are in an invitation relationship

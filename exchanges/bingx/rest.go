@@ -206,6 +206,55 @@ func (e *Exchange) SendAuthJSONBodyHTTPRequest(ctx context.Context, ePath exchan
 	})
 }
 
+// SendAuthJSONBodyAndQueryHTTPRequest sends body as JSON with recvWindow and timestamp in the query string, as Set
+// Commission Rate and the Chinese version of Dual-Currency Place Order specify. It signs the body's members and both
+// timing fields together, sorted by key, and adds the signature to the query. body must encode as a JSON object without
+// recvWindow, timestamp or signature
+func (e *Exchange) SendAuthJSONBodyAndQueryHTTPRequest(ctx context.Context, ePath exchange.URL, method, path string, body any, f request.EndpointLimit, result any) error {
+	endpoint, err := e.API.Endpoints.GetURL(ePath)
+	if err != nil {
+		return err
+	}
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	var members map[string]signingText
+	if err := json.Unmarshal(payload, &members); err != nil {
+		return fmt.Errorf("%w: %w", errSigningPayloadObject, err)
+	}
+	if members == nil {
+		return errSigningPayloadObject
+	}
+	query := url.Values{"recvWindow": {strconv.FormatInt(defaultRecvWindow.Milliseconds(), 10)}}
+	signed := cloneParams(query)
+	for k, v := range members {
+		signed.Set(k, string(v))
+	}
+	return e.sendRequest(ctx, f, request.AuthenticatedRequest, result, func() (*request.Item, error) {
+		timestamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		query.Set("timestamp", timestamp)
+		signed.Set("timestamp", timestamp)
+		return &request.Item{
+			Method: method,
+			Path:   endpoint + path + "?" + encodedQuery(query) + "&signature=" + sign(signingString(signed), creds.Secret),
+			Headers: map[string]string{
+				keyHeader:      creds.Key,
+				"Content-Type": "application/json",
+			},
+			Body:                   bytes.NewReader(payload),
+			Verbose:                e.Verbose,
+			HTTPDebugging:          e.HTTPDebugging,
+			HTTPRecording:          e.HTTPRecording,
+			HTTPMockDataSliceLimit: e.HTTPMockDataSliceLimit,
+		}, nil
+	})
+}
+
 // sendRequest sends a request and decodes its response into result. BingX reports errors as a non-zero code beside msg,
 // on an HTTP 200 or an error status, so a body the requester decodes is checked whichever status it came with. A
 // failure before the request was built while ctx is live, such as the rate limiter refusing a wait past ctx's deadline,
@@ -382,6 +431,19 @@ func signingValue(raw json.RawMessage) (string, error) {
 	return string(trimmed), nil
 }
 
+// signingText is a JSON value as BingX writes it into a signing string
+type signingText string
+
+// UnmarshalJSON sets the text a JSON value has in a signing string
+func (s *signingText) UnmarshalJSON(data []byte) error {
+	value, err := signingValue(data)
+	if err != nil {
+		return err
+	}
+	*s = signingText(value)
+	return nil
+}
+
 // checkErrorResponse returns an error when a response body is a BingX error: an object with a non-zero code
 func checkErrorResponse(raw json.RawMessage) error {
 	code, ok := responseCode(raw)
@@ -498,13 +560,15 @@ func (a *APIError) Unwrap() []error {
 	return []error{errAPIResponse}
 }
 
-// outcomeUnknown reports whether the error's code is one BingX documents as a busy, internal or network failure, which
-// leaves unknown whether the request was carried out: 100500 system busy, 109500 internal server error, 109701 network
-// request exception and 110500 order system busy
+// outcomeUnknown reports whether the error is one BingX documents as a busy, internal or network failure, or as a
+// service temporarily unavailable, which leaves unknown whether the request was carried out
 func (a *APIError) outcomeUnknown() bool {
 	switch a.Code {
-	case 100500, 109500, 109701, 110500:
+	case 100500, 100501, 101500, 101505, 103200, 104500, 106500, 106551, 109500, 109501, 109701, 109702, 110200, 110500, 118500:
 		return true
+	case 109400:
+		// The code for invalid parameters, which BingX's perpetual cancel-replace page also shows for a busy service
+		return strings.Contains(a.Message, "busy")
 	default:
 		return false
 	}

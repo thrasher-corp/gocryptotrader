@@ -77,7 +77,7 @@ func newWebsocketTestExchange(tb testing.TB, configure ...func(*config.Exchange)
 	ex := new(Exchange)
 	ex.SetDefaults()
 	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
-	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()), request.WithReporter(&testRequestLimit{test: tb.Name(), limit: 10_000}))
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
 	require.NoError(tb, err, "request.New must not error")
 	exchConf, err := cfg.GetExchangeConfig(ex.Name)
 	require.NoError(tb, err, "GetExchangeConfig must not error")
@@ -427,6 +427,9 @@ type testListenKeyServer struct {
 	extendReply string
 	// extendStatus is the HTTP status extensions are answered with, 200 when zero
 	extendStatus int
+	// maxExtensions is how many extensions to answer, unless zero, before replying that the key does not exist, which
+	// stops a keeper that would otherwise go on trying
+	maxExtensions int
 	// failExtensions is how many extensions to refuse before replying with extendReply
 	failExtensions  int
 	balanceRequests map[string]int
@@ -510,7 +513,11 @@ func (s *testListenKeyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			s.failExtensions--
 			reply = `{"code":100400,"msg":"try again"}`
 		}
-		w.WriteHeader(cmp.Or(s.extendStatus, http.StatusOK))
+		status := cmp.Or(s.extendStatus, http.StatusOK)
+		if s.maxExtensions != 0 && s.extended > s.maxExtensions {
+			status = http.StatusNotFound
+		}
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(reply))
 	default:
 		http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
@@ -2305,7 +2312,6 @@ func TestWebsocketUnsubscribeOne(t *testing.T) {
 
 	t.Run("unanswered through the manager", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newMemoryTestWebsocketServers(t, asset.Spot)
 			tickers := &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}
@@ -2433,7 +2439,6 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("requests on a coin-M connection", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			ex := newWebsocketTestExchange(t, func(cfg *config.Exchange) { cfg.WebsocketResponseMaxLimit = 100 * time.Millisecond })
 			var writes sync.Mutex
@@ -2517,7 +2522,6 @@ func TestWebsocketSendSerialRequest(t *testing.T) {
 
 	t.Run("sent request ending at its context's deadline", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		// On a bubble's clock the deadline passes only once the request waits for its reply
 		synctest.Test(t, func(t *testing.T) {
 			ex := newWebsocketTestExchange(t)
@@ -3085,7 +3089,6 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 
 	t.Run("public streams connect while listen key requests wait", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newMemoryTestWebsocketServers(t, asset.Spot)
 			servers.rest.setReplies(`{"code":100500,"msg":"internal error"}`, "")
@@ -3123,7 +3126,6 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), tc.refused)
 				server := servers.ws[tc.refused]
@@ -3187,7 +3189,6 @@ func TestWebsocketScheduleAccountReconnect(t *testing.T) {
 
 	t.Run("wait over before a flush with a refused subscription ends", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			servers := newTestWebsocketServersOn(t, new(testMemoryNetwork), asset.USDTMarginedFutures, "BTC-USDT@ticker")
 			spotREST := servers.network.serve(t, "localhost", servers.rest)
@@ -3384,12 +3385,12 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 
 	t.Run("failure", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			rest := new(testListenKeyServer)
 			rest.Server = network.serve(t, "127.0.0.10", rest)
 			rest.setReplies("", `{"code":100400,"msg":"listen key `+testListenKey+` does not exist"}`)
+			rest.maxExtensions = 6
 			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 			network.connect(t, ex)
 			testRESTEndpoints(t, ex, rest.URL)
@@ -3426,7 +3427,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				network := new(testMemoryNetwork)
 				var extensions atomic.Int32
@@ -3467,7 +3467,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 
 	t.Run("replies without a body", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			var extensions atomic.Int32
@@ -3496,7 +3495,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 
 	t.Run("failure then success", func(t *testing.T) {
 		t.Parallel()
-		testLimitRealTime(t)
 		synctest.Test(t, func(t *testing.T) {
 			network := new(testMemoryNetwork)
 			rest := new(testListenKeyServer)
@@ -3529,7 +3527,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testLimitRealTime(t)
 			synctest.Test(t, func(t *testing.T) {
 				servers := newMemoryTestWebsocketServers(t, asset.Spot)
 				ex := newWebsocketIntegrationExchange(t, servers, asset.Spot, true, func(cfg *config.Exchange) {
@@ -3541,6 +3538,9 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 				require.Equal(t, []string{testListenKey + "-1"}, servers.ws[asset.Spot].accountKeys(), "the account connection must be dialled with the first key")
 				servers.rest.setReplies("", `{"code":100400,"msg":"listen key does not exist"}`)
 				servers.rest.setExtensionStatus(tc.status)
+				servers.rest.mu.Lock()
+				servers.rest.maxExtensions = tc.extensions
+				servers.rest.mu.Unlock()
 				// A validity short enough for the failed extension's retries to give up soon after the keeper first extends its key
 				ex.wsState.mu.Lock()
 				ex.wsState.keepaliveInterval = 200 * time.Millisecond

@@ -181,8 +181,8 @@ func (e *Exchange) DeleteSubAccountAPIKey(ctx context.Context, req *DeleteSubAcc
 }
 
 // UpdateSubAccountStatus calls Freeze/Unfreeze Sub-Account; a frozen sub-account cannot log in or trade. Only the main
-// account can change it, and the API key needs the sub-account management permission. BingX documents the reply as the
-// sub-account and status requested, without an example, so only the outcome is returned
+// account can change it, and the API key needs the sub-account management permission. BingX's reply repeats the
+// sub-account and its new state, so only the outcome is returned
 func (e *Exchange) UpdateSubAccountStatus(ctx context.Context, req *UpdateSubAccountStatusRequest) error {
 	if err := common.NilGuard(req); err != nil {
 		return err

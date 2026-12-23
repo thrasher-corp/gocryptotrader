@@ -259,11 +259,24 @@ func TestGetMainAccountDepositAddress(t *testing.T) {
 
 func TestGetDepositRiskControlRecords(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err := e.GetDepositRiskControlRecords(t.Context())
-	require.NoError(t, err, "GetDepositRiskControlRecords must not error")
-	if mockTests {
-		// The documented example holds one record with every field empty
-		assert.Equal(t, []DepositRiskControlRecordResponse{{}}, result, "GetDepositRiskControlRecords should decode the documented example")
-	}
+	t.Run("creation time", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"data":[{"insetTime":"1767164400123"}]}`)
+		})
+		result, err := ex.GetDepositRiskControlRecords(t.Context())
+		require.NoError(t, err, "GetDepositRiskControlRecords must not error")
+		assert.Equal(t, []DepositRiskControlRecordResponse{{InsertTime: types.Time(time.UnixMilli(1767164400123))}}, result, "GetDepositRiskControlRecords should read the creation time")
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetDepositRiskControlRecords(t.Context())
+		require.NoError(t, err, "GetDepositRiskControlRecords must not error")
+		if mockTests {
+			// The recorded example holds one record with every field empty
+			assert.Equal(t, []DepositRiskControlRecordResponse{{}}, result, "GetDepositRiskControlRecords should decode the documented example")
+		}
+	})
 }

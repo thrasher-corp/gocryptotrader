@@ -44,7 +44,8 @@ func (e *Exchange) GetCoinMarginedOpenInterest(ctx context.Context, symbol curre
 	return resp, e.SendHTTPRequest(ctx, exchange.RestCoinMargined, common.EncodeURLValues("/openApi/cswap/v1/market/openInterest", params), coinMarginedOpenInterestRate, &resp)
 }
 
-// GetCoinMarginedKlineData returns a coin-M perpetual's candles, newest first. BingX serves the last 30 days of candles
+// GetCoinMarginedKlineData returns a coin-M perpetual's candles, newest first. How far back BingX serves them depends
+// on the interval
 func (e *Exchange) GetCoinMarginedKlineData(ctx context.Context, req *CoinMarginedKlineDataRequest) ([]CoinMarginedKlineResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -65,7 +66,7 @@ func (e *Exchange) GetCoinMarginedKlineData(ctx context.Context, req *CoinMargin
 		return nil, err
 	}
 	if req.TimeZone != 0 {
-		params.Set("timeZone", strconv.FormatUint(req.TimeZone, 10))
+		params.Set("timezone", strconv.FormatUint(req.TimeZone, 10))
 	}
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))

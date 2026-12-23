@@ -231,8 +231,8 @@ func (r *SwapBatchCancelReplaceOrderRequest) Params() url.Values {
 	if r.CancelClientOrderID != "" {
 		params.Set("cancelClientOrderId", r.CancelClientOrderID)
 	}
-	if r.CancelRestrictions != "" {
-		params.Set("cancelRestrictions", string(r.CancelRestrictions))
+	if r.CancelRestriction != "" {
+		params.Set("cancelRestriction", string(r.CancelRestriction))
 	}
 	return params
 }
@@ -276,7 +276,7 @@ func swapTradeCheckListLength(items string, length, maximum int) error {
 	return nil
 }
 
-// ModifySwapOrder changes the quantity of a LIMIT order with Modify Order, the only change it supports
+// ModifySwapOrder reduces the quantity of a LIMIT order with Modify Order, the only change it supports
 func (e *Exchange) ModifySwapOrder(ctx context.Context, arg *ModifySwapOrderRequest) (*ModifySwapOrderResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -419,8 +419,7 @@ func (e *Exchange) CancelSwapBatchOrders(ctx context.Context, symbol currency.Pa
 }
 
 // CancelAllSwapOpenOrders cancels the open orders of a symbol, or of every symbol when symbol is empty, with Cancel All
-// Open Orders. orderType limits the cancellation to one order type; BingX lists it as required, and it is left out
-// when empty
+// Open Orders. orderType limits the cancellation to one order type, and is left out when empty
 func (e *Exchange) CancelAllSwapOpenOrders(ctx context.Context, symbol currency.Pair, orderType OrderType) (*SwapCancelOrdersResponse, error) {
 	params := url.Values{}
 	if err := e.swapTradeSetSymbol(params, symbol); err != nil {
@@ -710,7 +709,7 @@ func (e *Exchange) swapTradeCancelReplaceOrder(arg *CancelReplaceSwapOrderReques
 		CancelReplaceMode:     arg.CancelReplaceMode,
 		CancelOrderID:         arg.CancelOrderID,
 		CancelClientOrderID:   arg.CancelClientOrderID,
-		CancelRestrictions:    arg.CancelRestrictions,
+		CancelRestriction:     arg.CancelRestriction,
 		SwapBatchOrderRequest: *item,
 	}, nil
 }
@@ -1048,7 +1047,7 @@ func (e *Exchange) GetSwapMultiAssetsMode(ctx context.Context) (*SwapMultiAssets
 // valued, with Query Multi-Assets Rules
 func (e *Exchange) GetSwapMultiAssetsRules(ctx context.Context) ([]SwapMultiAssetsRuleResponse, error) {
 	var resp []SwapMultiAssetsRuleResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/openApi/swap/v1/trade/multiAssetsRules", nil, swapMultiAssetsRulesRate, &resp)
+	return resp, e.SendTimestampedHTTPRequest(ctx, exchange.RestUSDTMargined, "/openApi/swap/v1/trade/multiAssetsRules", nil, swapMultiAssetsRulesRate, &resp)
 }
 
 // GetSwapMultiAssetsMargin returns the assets margining the account in multi-assets mode with Query Multi-Assets
@@ -1078,9 +1077,10 @@ func (e *Exchange) ReverseSwapPosition(ctx context.Context, arg *ReverseSwapPosi
 	if arg.WorkingType != "" {
 		params.Set("workingType", string(arg.WorkingType))
 	}
-	if arg.PositionID != 0 {
-		params.Set("positionId", strconv.FormatUint(arg.PositionID, 10))
+	if arg.PositionID == 0 {
+		return nil, errSwapPositionIDRequired
 	}
+	params.Set("positionId", strconv.FormatUint(arg.PositionID, 10))
 	var resp *ReverseSwapPositionResponse
 	// Sent once: a timed-out request may have reversed the position, and a resend could reverse it back
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/reverse", params, swapReversePositionRate, &resp)

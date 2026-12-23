@@ -151,7 +151,7 @@ func TestGetCoinMarginedKlineData(t *testing.T) {
 				"interval":  {"1h"},
 				"startTime": {"1794416400000"},
 				"endTime":   {"1794427200000"},
-				"timeZone":  {"8"},
+				"timezone":  {"8"},
 				"limit":     {"2"},
 			}
 			assert.Equal(t, exp, r.URL.Query(), "query should hold every parameter")

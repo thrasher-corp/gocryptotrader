@@ -48,7 +48,7 @@ type CoinMarginedKlineDataRequest struct {
 	// StartTime includes the candle opening at it; EndTime excludes the candle opening at it
 	StartTime time.Time
 	EndTime   time.Time
-	// TimeZone is the documented UTC offset in hours, 0 or 8; live coin-M candles follow UTC periods whichever is sent
+	// TimeZone is the UTC offset in hours that candles of six hours or longer open at: 0, the default, or 8
 	TimeZone uint64
 	// Limit is at most 1000 and 500 by default
 	Limit uint64

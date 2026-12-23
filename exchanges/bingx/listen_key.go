@@ -21,7 +21,8 @@ func (e *Exchange) GenerateListenKey(ctx context.Context) (string, error) {
 // demo host's streams take keys from that host
 func (e *Exchange) generateListenKey(ctx context.Context, ePath exchange.URL) (string, error) {
 	var resp *ListenKeyResponse
-	// Sent once: a timed-out request may have created a key, and a resend could create another
+	// Sent once, leaving retries to the websocket; BingX returns and extends the account's valid key instead of creating
+	// another
 	if err := e.SendAPIKeyHTTPRequest(request.WithRetryNotAllowed(ctx), ePath, http.MethodPost, "/openApi/user/auth/userDataStream", nil, generateListenKeyRate, &resp); err != nil {
 		return "", err
 	}

@@ -35,13 +35,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// Request limits the wrapper pages by: the most candles each product's candle endpoint returns a request, the deepest
-// REST order book each product documents, the most trades each trade endpoint returns, and the most deposit,
-// withdrawal or deposit address records a request returns
+// Request limits the wrapper pages by: the deepest REST order book each product documents, the most trades each trade
+// endpoint returns, and the most deposit, withdrawal or deposit address records a request returns
 const (
-	spotCandleLimit           = 1440
-	swapCandleLimit           = 1440
-	coinMarginedCandleLimit   = 1000
 	orderbookDepth            = 1000
 	spotRecentTradesLimit     = 500
 	swapRecentTradesLimit     = 1000
@@ -168,8 +164,8 @@ func (e *Exchange) SetDefaults() {
 					kline.IntervalCapacity{Interval: kline.OneWeek},
 					kline.IntervalCapacity{Interval: kline.OneMonth},
 				),
-				// The smallest of the products' candle limits, so a single request suits every product
-				GlobalResultLimit: coinMarginedCandleLimit,
+				// The most candles BingX returns a request for most intervals, though its docs give up to 1440
+				GlobalResultLimit: 1000,
 			},
 		},
 		Subscriptions: defaultSubscriptions.Clone(),
@@ -884,8 +880,13 @@ func (e *Exchange) ValidateAPICredentials(ctx context.Context, a asset.Item) err
 	return e.CheckTransientError(err)
 }
 
-// GetAccountFundingHistory returns the account's deposits and withdrawals, every page of the records BingX returns
+// GetAccountFundingHistory returns the account's deposits and withdrawals, every page of the records BingX returns, for
+// the credentials ctx names when it starts
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	deposits, err := e.allDeposits(ctx)
 	if err != nil {
 		return nil, err
@@ -934,8 +935,12 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 }
 
 // GetWithdrawalsHistory returns the withdrawals of a currency, or of every currency when it is empty; withdrawals
-// leave the account whatever asset is asked for
+// leave the account whatever asset is asked for. Every page is requested for the credentials ctx names when it starts
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _ asset.Item) ([]exchange.WithdrawalHistory, error) {
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	withdrawals, err := e.allWithdrawals(ctx, c)
 	if err != nil {
 		return nil, err
@@ -1205,27 +1210,20 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 	return req.ProcessResponse(candles)
 }
 
-// GetHistoricCandlesExtended returns candles between a time period for a set time interval, in UTC periods, paging by
-// the most candles each product's endpoint returns a request. A range starting before the candles BingX holds is
+// GetHistoricCandlesExtended returns candles between a time period for a set time interval, in UTC periods, requesting
+// 1000 at a time, the most BingX returns for most intervals. A range starting before the candles BingX holds is
 // reported, rather than padded. A USDT-M or USDC-M contract with a trading schedule has no candles while its market is
 // closed, so a range whose first candle opens after its start, aligned to the interval, is padded only when BingX lists
 // the contract's launch time at or before that start and returns a BTC-USDT candle opening less than one interval of
 // the fetched candles after it, a month counting as 30 days
 func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
-	limit, err := candleLimit(a)
-	if err != nil {
-		return nil, err
-	}
 	req, err := e.GetKlineExtendedRequest(pair, a, interval, start, end)
 	if err != nil {
 		return nil, err
 	}
-	if req.RangeHolder, err = req.GetRanges(limit); err != nil {
-		return nil, err
-	}
 	timeSeries := make([]kline.Candle, 0, req.Size())
 	for x := range req.RangeHolder.Ranges {
-		candles, err := e.candles(ctx, a, req.RequestFormatted, req.ExchangeInterval, req.RangeHolder.Ranges[x].Start.Time, req.RangeHolder.Ranges[x].End.Time, limit)
+		candles, err := e.candles(ctx, a, req.RequestFormatted, req.ExchangeInterval, req.RangeHolder.Ranges[x].Start.Time, req.RangeHolder.Ranges[x].End.Time, req.RequestLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -1235,20 +1233,6 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 		return nil, err
 	}
 	return req.ProcessResponse(timeSeries)
-}
-
-// candleLimit returns the most candles a product's candle endpoint returns a request
-func candleLimit(a asset.Item) (uint64, error) {
-	switch a {
-	case asset.Spot:
-		return spotCandleLimit, nil
-	case asset.USDTMarginedFutures, asset.USDCMarginedFutures:
-		return swapCandleLimit, nil
-	case asset.CoinMarginedFutures:
-		return coinMarginedCandleLimit, nil
-	default:
-		return 0, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
-	}
 }
 
 // candles returns up to limit of an asset's candles opening from start until end, exclusive, in UTC periods. Spot
@@ -1456,10 +1440,14 @@ func (e *Exchange) GetAvailableTransferChains(ctx context.Context, cryptocurrenc
 // GetDepositAddress returns the main account's activated deposit address of a coin on chain. Without a chain it returns
 // the one on the coin's default network, or the first when that has none or BingX marks no network as the default, as
 // the engine's address sync skips a coin whose lookup without a chain fails. An address sent without a status, as in
-// BingX's example, counts as activated
+// BingX's example, counts as activated. Both requests go to the account of the credentials ctx names when it starts
 func (e *Exchange) GetDepositAddress(ctx context.Context, cryptocurrency currency.Code, _, chain string) (*deposit.Address, error) {
 	if cryptocurrency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
+	}
+	ctx, err := e.credentialsContext(ctx)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := e.GetMainAccountDepositAddress(ctx, &MainAccountDepositAddressRequest{Coin: cryptocurrency, Limit: depositAddressPageLimit})
 	if err != nil {

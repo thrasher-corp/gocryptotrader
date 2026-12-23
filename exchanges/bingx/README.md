@@ -66,22 +66,26 @@ subscriptions, as one does while authenticated websocket use is possible with va
 wait, asks for a refresh of the enabled assets' balances on each perpetual account connection streaming them, which
 covers assets enabled again.
 
-The spot and coin-M candle streams follow UTC+8 periods for intervals of six hours and longer, while candles fetched
-over REST follow UTC periods.
+The spot and coin-M candle streams follow UTC+8 periods for intervals of six hours and longer, while the candles
+`GetHistoricCandles` and `GetHistoricCandlesExtended` fetch follow UTC periods.
 
 ### Orders
 
 + Spot market buys spend `QuoteAmount`, and other spot orders trade `Amount`, or `QuoteAmount` for a limit order
   without one.
 + Coin-M orders trade contracts: `Amount` is a contract count, and order books and tickers count contracts too.
-+ BingX takes a perpetual order without a position side as one on the long side, so every perpetual order carries one.
-  USDT-M orders follow the account's position mode: one-way mode trades the single position, with `ReduceOnly` as
-  given, and hedge mode trades the position the order opens, or with `ReduceOnly` the one it closes. BingX has no
-  coin-M position mode query, so coin-M orders use hedge mode sides until BingX refuses one for its position side; the
-  order is then placed once more for the other mode, which later orders follow. Coin-M orders have no reduce only flag,
-  so a `ReduceOnly` coin-M order is refused in one-way mode.
++ BingX takes a USDT-M order without a position side as one on the long side and asks each coin-M order for one, so
+  every perpetual order `SubmitOrder` places carries one. USDT-M orders follow the account's position mode: one-way mode
+  trades the single position, with `ReduceOnly` as given, and hedge mode trades the position the order opens, or with
+  `ReduceOnly` the one it closes. BingX has no coin-M position mode query, so coin-M orders use hedge mode sides until
+  BingX refuses one for its position side; the order is then placed once more for the other mode, which later orders
+  follow. Coin-M orders have no reduce only flag, so a `ReduceOnly` coin-M order is refused in one-way mode.
 + USDT-M orders take a `ClientOrderID` only as limit or market orders, as BingX documents, so a USDT-M order of another
   type carrying one is refused before anything is sent.
++ The orders `SubmitOrder` places take no slippage tolerance or end time, limit and market ones take no trigger price,
+  and perpetual sell stops and buy take profits trigger only as the price falls. It refuses an order given one of these
+  settings, or a `StopUp` direction for such a stop or take profit, and `ModifyOrder` a `SlippageTolerance`, before
+  anything is sent.
 + Orders carry no margin type: a perpetual order takes its symbol's, which `SetMarginType` sets. `SubmitOrder` refuses a
   `MarginType` other than unset, or `NoMargin` on spot, and a `ReduceOnly` spot order, before anything is sent. Neither
   `SubmitOrder` nor `ModifyOrder` places a take profit, stop loss or stop entry from `RiskManagementModes`, so both
@@ -89,7 +93,7 @@ over REST follow UTC periods.
   stop orders trigger on, before anything is sent; a USDT-M replacement keeps the take profit and stop loss attached to
   the order it replaces.
 + `ModifyOrder` takes `Amount` as the order's desired total quantity, as the order manager fills it in. A USDT-M limit
-  order whose amount alone changes is amended in place. Other USDT-M orders and spot orders are cancelled, and a
+  order whose amount alone is reduced is amended in place. Other USDT-M orders and spot orders are cancelled, and a
   replacement for the desired total is placed only once the order is closed; its order ID is returned. A replacement
   takes its client order ID only from `NewClientOrderID` and is sized in the base currency, so a spot order placed by
   quote amount is replaced for a base quantity, the desired total or else the quantity its lookup reports. Only an order
@@ -100,26 +104,33 @@ over REST follow UTC periods.
   refused shows it cancelled nothing, whether BingX refused it with an error code, an HTTP 4xx status without one turned
   it away, as a firewall or rate limit page does, or it was never sent, as when the rate limiter refuses a wait past the
   context's deadline: a filled order returns an error saying it executed, one closed otherwise an error saying it is no
-  longer open, and one still open the cancellation's error, each placing nothing. A cancellation without an answer
-  showing its outcome, such as one that timed out, one answered with an HTTP 5xx status such as a gateway timeout, or
-  one BingX answered with a code reporting a busy, internal or network failure (100500, 109500, 109701 or 110500), may
-  have cancelled the order, so an order closed without executing any of its quantity is replaced, one closed after
-  executing any returns an error saying it executed, and one still open an error saying the outcome is unknown, as the
-  cancellation may still land. A failed lookup returns both errors. Modifications of one order run one at a time,
-  whether they name it by its order ID or its client order ID, so one made while another replaces the order finds it
-  closed. A negative, NaN or infinite price or trigger price, an order its lookup shows closed, and a `NewClientOrderID`
-  for a USDT-M order other than a limit or market order are refused before anything is cancelled, as is a modification
-  changing nothing the order's type takes: a price or trigger price its type does not take, or an amount for a USDT-M
-  guaranteed stop, whose quantity BingX ignores, is left out, and a time in force counts only for an order whose lookup
-  shows one, as the order manager hands every modification the time in force it stored. USDT-M lookups show the time in
-  force of a post-only order, and of an open limit order, which is GTC, and spot lookups none, so a replacement takes
-  the modification's time in force, or else the one its lookup shows, or else BingX's default. A USDT-M replacement of
-  an order that triggers or trails triggers on the modification's `TriggerPriceType` when it names one other than the
-  last price, and on the order's otherwise. Coin-M orders cannot be modified.
+  longer open, and any other the cancellation's error, each placing nothing. A cancellation without an answer showing
+  its outcome, such as one that timed out, one answered with an HTTP 5xx status without an error code, such as a gateway
+  timeout, or one BingX answered with an error reporting a busy, internal or network failure, such as 109500, may have
+  cancelled the order, so an order closed without executing any of its quantity is replaced, one closed after executing
+  any returns an error saying it executed, and any other an error saying the outcome is unknown, as the cancellation may
+  still land. A failed lookup returns both errors. Modifications of one order run one at a time, whether they name it by
+  its order ID or its client order ID, so one made while another replaces the order finds it closed. A
+  `NewClientOrderID` another order used may still be refused after the cancellation. A negative, NaN or infinite price
+  or trigger price, an order its lookup shows closed, a replacement's `NewClientOrderID` that is the order's own or not
+  in BingX's format, any for a USDT-M order other than a limit or market order, a guaranteed stop loss triggered by any
+  price but the last, a trailing stop left with neither a distance nor a `priceRate`, a replacement whose limit price or
+  quantity the steps loaded for its pair truncate to zero, unless it is a guaranteed stop's quantity, and one outside
+  the quantity limits loaded for its pair or, at a limit price, the value limits, unless it closes a position or is a
+  guaranteed stop, are refused before anything is cancelled, as is a modification changing nothing the order's type
+  takes: a price or trigger price its type does not take, or an amount for a USDT-M guaranteed stop, whose quantity
+  BingX ignores, is left out, and a time in force counts only for an order whose lookup shows one, as the order manager
+  hands every modification the time in force it stored. BingX truncates the amount and limit price an order is placed
+  with to the pair's steps, so a raise too small for the loaded steps to alter the order's own changes nothing. USDT-M
+  lookups show whether an order is post-only, and any other open limit order is GTC, while spot lookups show neither, so
+  a replacement takes the modification's time in force, or else the one its lookup shows, or else BingX's default. A
+  USDT-M replacement of an order that triggers or trails triggers on the modification's `TriggerPriceType` when it names
+  one other than the last price, and on the order's otherwise. Coin-M orders cannot be modified.
 + `CancelAllOrders` cancels every open order of the pair, or of every symbol without one. BingX's perpetual cancel-all
   takes no settlement currency, so without a pair USDT-M and USDC-M cancel their own orders by order ID, as
   `GetActiveOrders` reports them. With a `Side` or `Type` it cancels, by order ID, the open orders `GetActiveOrders`
-  reports with that side and type.
+  reports with that side and type. BingX cancels by neither time in force nor margin type, so a `TimeInForce`, or a
+  `MarginType` other than `NoMargin` on spot, is refused before anything is sent.
 + `GetHistoricTrades` is supported for spot only: BingX's USDT-M trade endpoints, which serve USDC-M too, return at
   most their latest 1000 trades, and coin-M has no trade endpoints.
 + `GetFeeByType` uses the account's commission rates when credentials are set, and BingX's standard spot rate otherwise.

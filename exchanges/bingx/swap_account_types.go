@@ -95,7 +95,7 @@ type SwapFundFlowResponse struct {
 	Info       string        `json:"info"`
 	Time       types.Time    `json:"time"`
 	TransferID string        `json:"tranId"`
-	TradeID    string        `json:"tradeId"` // the trade that caused the flow
+	TradeID    string        `json:"tradeId"` // the flow's business transaction ID, which is no fill's trade ID
 }
 
 // SwapTradingCommissionRateResponse holds the reply of Query Trading Commission Rate

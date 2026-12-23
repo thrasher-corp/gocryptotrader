@@ -147,5 +147,5 @@ type DepositRiskControlRecordResponse struct {
 	Amount        types.Number  `json:"amount"`
 	SourceAddress string        `json:"sourceAddress"`
 	Address       string        `json:"address"`
-	InsertTime    string        `json:"insetTime"` // Creation time, whose format the documentation does not show
+	InsertTime    types.Time    `json:"insetTime"`
 }
