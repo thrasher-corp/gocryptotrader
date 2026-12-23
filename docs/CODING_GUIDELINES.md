@@ -381,6 +381,13 @@ Use `require` and `assert` appropriately:
 - Verify replacements for deprecated API fields against current authoritative
     documentation. Preserve information the generic type cannot hold, or document
     what is omitted and how to retrieve it; never add fees in different currencies.
+- For ID-based lookups, derive related identity fields together from the
+    authoritative response rather than mixing returned market metadata with
+    caller-supplied defaults. Test mismatched request identities and verify the
+    metadata required by downstream consumers, including creation timestamps.
+- Use fixtures that reflect the documented endpoint version's wire format.
+    Test decoding and wrapper conversion together; fabricated response shapes
+    can conceal failures before the conversion is reached.
 - Full test coverage is preferable; mock external calls as needed.
 - Per-fill mapping tests must include a later fill with distinct price, quantity
     and fee. Preserve fills in `Trades`; leave unavailable cumulative quantities,
@@ -396,6 +403,8 @@ Use `require` and `assert` appropriately:
     combining and zero-width characters.
 - Give asynchronous test waits deadlines. Run tests sequentially when
     dependencies mutate package-level state.
+- When testing timestamp precision with a simulated clock, advance it off the
+    truncation boundaries being tested so precision loss cannot pass unnoticed.
 - Test stream consumers with success, error-only and subsequent valid
     responses. Allow missing success fields on errors and preserve error reporting.
 - Use each endpoint's documented timestamp units. Shared renderers must omit
@@ -413,6 +422,13 @@ Use `require` and `assert` appropriately:
     arbitrary sleeps. Synchronous tests do not need a bubble merely to inspect
     completed work: for a test-owned buffered channel, assert the event count
     after the handler returns and before receiving.
+- Keep mock-backed tests independent of production rate limits and the local
+    time zone: disable request throttling and serialise fixed test windows in
+    UTC, unless the test specifically targets those behaviours.
+- Bound mock responses for pagination or retry loops. Permit expected calls,
+    then report a clear test failure and return a non-retryable error rather
+    than serve repeated responses until the overall test timeout. Keep request
+    counters concurrency-safe when used by HTTP handlers or transports.
 - When changing a deduplication helper or its callers, test the caller's output
     as well as the helper. Include duplicates and distinct identities to pin the
     intended key, retained entry and any associated metadata. Do not substitute

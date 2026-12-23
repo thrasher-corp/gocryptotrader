@@ -731,7 +731,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 func orderDataToDetail(data *OrderData, delimiter, exchangeName string) order.Detail {
 	detail := order.Detail{
-		Amount: data.Units, ExecutedAmount: data.Units - data.UnitsRemaining, RemainingAmount: data.UnitsRemaining,
+		// GetOrders always queries the spot API.
+		AssetType: asset.Spot,
+		Amount:    data.Units, ExecutedAmount: data.Units - data.UnitsRemaining, RemainingAmount: data.UnitsRemaining,
 		Exchange: exchangeName, OrderID: data.OrderID, Date: data.OrderDate.Time(), Price: data.Price,
 		Pair: currency.NewPairWithDelimiter(data.OrderCurrency, data.PaymentCurrency, delimiter),
 	}

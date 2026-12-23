@@ -478,6 +478,7 @@ func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 
 	orderTime := time.UnixMilli(1576661434072)
 	exp := order.Detail{
+		AssetType:       asset.Spot,
 		Price:           60,
 		Amount:          7,
 		ExecutedAmount:  2,
@@ -510,7 +511,7 @@ func TestOrderDataToDetail(t *testing.T) {
 				Type: tc.orderType, Units: 7.5, UnitsRemaining: 5.25, Price: 60, Fee: 0.1, Total: 134.5,
 			}, "_", "venue")
 			assert.Equal(t, order.Detail{
-				Exchange: "venue", OrderID: "order-123", Pair: currency.NewPairWithDelimiter("BTC", "KRW", "_"), Side: tc.side,
+				Exchange: "venue", AssetType: asset.Spot, OrderID: "order-123", Pair: currency.NewPairWithDelimiter("BTC", "KRW", "_"), Side: tc.side,
 				Price: 60, Amount: 7.5, ExecutedAmount: 2.25, RemainingAmount: 5.25, Date: placed, LastUpdated: placed,
 			}, got, "orderDataToDetail should split the order's units into filled and remaining")
 		})

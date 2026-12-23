@@ -592,8 +592,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		LastUpdated:          resp.UpdatedAt,
 		Side:                 side,
 		Pair:                 pair,
-		AssetType:            assetType,
-		Status:               status,
+		// Both active and historical order lookups use the spot API.
+		AssetType: asset.Spot,
+		Status:    status,
 	}, nil
 }
 
