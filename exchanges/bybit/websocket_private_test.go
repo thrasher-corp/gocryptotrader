@@ -1865,10 +1865,10 @@ func TestGenerateAuthSubscriptions(t *testing.T) {
 	subs, err = ex.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	exp := subscription.List{
-		{Channel: chanPositions, Asset: asset.All},
-		{Channel: chanExecution, Asset: asset.All},
-		{Channel: chanOrder, Asset: asset.All},
-		{Channel: chanWallet, Asset: asset.All},
+		{Channel: chanPositions, Asset: asset.All, QualifiedChannel: "position"},
+		{Channel: chanExecution, Asset: asset.All, QualifiedChannel: "execution"},
+		{Channel: chanOrder, Asset: asset.All, QualifiedChannel: "order"},
+		{Channel: chanWallet, Asset: asset.All, QualifiedChannel: "wallet"},
 	}
 	assert.Equal(t, exp, subs, "generateAuthSubscriptions should leave dcp, fast execution, greeks and strategy to callers")
 

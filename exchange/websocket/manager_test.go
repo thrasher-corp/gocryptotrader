@@ -1861,8 +1861,10 @@ func TestConnect(t *testing.T) {
 	}{
 		{name: "single connection subscription generation error", generate: func(context.Context) (subscription.List, error) { return nil, errDastardlyReason }},
 		{
-			name:       "single connection subscriber error",
-			generate:   func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "A"}}, nil },
+			name: "single connection subscriber error",
+			generate: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "A", QualifiedChannel: "A"}}, nil
+			},
 			subscriber: func(subscription.List) error { return errDastardlyReason },
 		},
 	} {
@@ -1905,7 +1907,7 @@ func TestConnect(t *testing.T) {
 			return func(context.Context) (subscription.List, error) {
 				subs := make(subscription.List, len(channels))
 				for i, c := range channels {
-					subs[i] = &subscription.Subscription{Channel: c}
+					subs[i] = &subscription.Subscription{Channel: c, QualifiedChannel: c}
 				}
 				return subs, nil
 			}
@@ -1960,11 +1962,13 @@ func TestConnect(t *testing.T) {
 		// reads below, so it is kept from starting
 		m.connectionMonitorRunning.Store(true)
 		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
-			URL:                   "wss://rollback.invalid",
-			Connector:             func(context.Context, Connection) error { return errDastardlyReason },
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "A"}}, nil },
-			Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
-			Handler:               func(context.Context, Connection, []byte) error { return nil },
+			URL:       "wss://rollback.invalid",
+			Connector: func(context.Context, Connection) error { return errDastardlyReason },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "A", QualifiedChannel: "A"}}, nil
+			},
+			Subscriber: func(context.Context, Connection, subscription.List) error { return nil },
+			Handler:    func(context.Context, Connection, []byte) error { return nil },
 		}), "SetupNewConnection must not error")
 		stale := &fakeConnection{subscriptions: subscription.NewStore(), shutdownErr: errSubscriptionRejected}
 		require.NoError(t, stale.subscriptions.Add(&subscription.Subscription{Channel: "held"}), "Add must not error")

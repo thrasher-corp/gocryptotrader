@@ -55,7 +55,9 @@ func (e *Exchange) generateAdvancedEarnSubscriptions(_ context.Context) (subscri
 	var subs subscription.List
 	for _, s := range e.Features.Subscriptions {
 		if s.Enabled && isAdvancedEarnChannel(s.Channel) {
-			subs = append(subs, s.Clone())
+			c := s.Clone()
+			c.QualifiedChannel = c.Channel
+			subs = append(subs, c)
 		}
 	}
 	return subs, nil

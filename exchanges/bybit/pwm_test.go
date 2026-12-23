@@ -556,6 +556,7 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 		{name: "an amount of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Amount: 0.25, OrderLinkID: "pwm-redeem-016"}, exp: `{"planId":"10001","category":"flexibleSavings","productId":"430","amount":"0.25","orderLinkId":"pwm-redeem-016"}`},
 		{name: "an amount of an On-chain Earn product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 10, PositionID: "77", OrderLinkID: "pwm-redeem-017"}, exp: `{"planId":"10001","category":"onchainEarn","productId":"25","amount":"10","positionId":"77","orderLinkId":"pwm-redeem-017"}`},
 		{name: "part of an equity fund share", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 0.5, OrderLinkID: "pwm-redeem-008"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"0.5","orderLinkId":"pwm-redeem-008"}`},
+		{name: "shares of an equity fund position", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 3000, PositionID: "77", OrderLinkID: "pwm-redeem-020"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"3000","positionId":"77","orderLinkId":"pwm-redeem-020"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

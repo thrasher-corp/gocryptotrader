@@ -904,6 +904,24 @@ func TestWebsocketModifyOrder(t *testing.T) {
 	require.Len(t, requests, 1, "WebsocketModifyOrder must send one request over the trade connection")
 	assert.Equal(t, "order.amend", requests[0].Operation, "WebsocketModifyOrder should amend the order over the trade connection")
 
+	for name, tc := range unpricedChanges() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			accepting := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
+				return orderReply(req, `{"orderId":"c1956690-b731-4191-97c0-94b00422231b","orderLinkId":""}`), ""
+			}}
+			amending := newTradeStreamExchange(t, accepting)
+			for _, change := range []*order.Modify{tc.change, mod, tc.change} {
+				_, err := amending.WebsocketModifyOrder(t.Context(), change)
+				require.NoError(t, err, "WebsocketModifyOrder must not error")
+			}
+			requests := accepting.received()
+			require.Len(t, requests, 3, "WebsocketModifyOrder must send one request for each change")
+			assert.Equal(t, tc.sent, requestArgument(t, requests[0]), "WebsocketModifyOrder should send the mode and trigger types without their prices")
+			assert.Equal(t, tc.sent, requestArgument(t, requests[2]), "WebsocketModifyOrder should send nothing of the order's previous change")
+		})
+	}
+
 	// An amendment by client order ID alone takes the order ID from Bybit's acceptance
 	got, err = ex.WebsocketModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Amount: 0.5, ClientOrderID: "linear-tp-001"})
 	require.NoError(t, err, "WebsocketModifyOrder must not error for an amendment by client order ID")

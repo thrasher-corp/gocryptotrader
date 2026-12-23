@@ -402,7 +402,7 @@ func (e *Exchange) generateAuthSubscriptions(_ context.Context) (subscription.Li
 	// dcp subscription changes when Bybit cancels the account's orders on disconnection
 	var subscriptions subscription.List
 	for _, channel := range []string{chanPositions, chanExecution, chanOrder, chanWallet} {
-		subscriptions = append(subscriptions, &subscription.Subscription{Channel: channel, Asset: asset.All})
+		subscriptions = append(subscriptions, &subscription.Subscription{Channel: channel, Asset: asset.All, QualifiedChannel: channel})
 	}
 	return subscriptions, nil
 }

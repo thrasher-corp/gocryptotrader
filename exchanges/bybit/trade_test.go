@@ -1220,8 +1220,11 @@ func TestBatchPlaceOrderRequestPayload(t *testing.T) {
 	require.ErrorIs(t, err, errNoOrderPassed, "Payload must reject a request without orders")
 	_, err = (&BatchPlaceOrderRequest{Category: cLinear, Request: []BatchPlaceOrderItem{{}}}).Payload()
 	require.ErrorIs(t, err, errSymbolMissing, "Payload must validate each order")
-	_, err = (&BatchPlaceOrderRequest{Category: cOption, Request: []BatchPlaceOrderItem{{}}}).Payload()
-	require.ErrorIs(t, err, errSymbolMissing, "Payload must validate an option order before its order link ID")
+	t.Run("option order without a symbol or an order link ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := (&BatchPlaceOrderRequest{Category: cOption, Request: []BatchPlaceOrderItem{{}}}).Payload()
+		require.ErrorIs(t, err, errSymbolMissing, "Payload must validate an option order before its order link ID")
+	})
 
 	r := &BatchPlaceOrderRequest{Category: cLinear, Request: []BatchPlaceOrderItem{
 		{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01},

@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,10 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 	if s.Leverage != 0 && s.Leverage != 1 {
 		return nil, fmt.Errorf("%w received '%v'", order.ErrSubmitLeverageNotSupported, s.Leverage)
 	}
+	// An order's trigger price comes from TriggerPrice, so a stop entry would be left out
+	if s.RiskManagementModes.StopEntry != (order.RiskManagement{}) {
+		return nil, errStopEntryUnsupported
+	}
 	symbol, err := e.orderSymbol(s.Pair, s.AssetType)
 	if err != nil {
 		return nil, err
@@ -68,6 +73,10 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 		return nil, err
 	}
 	market := orderType == orderTypeMarket
+	// A limit order's price already bounds what it fills at, but a market order would go in without the bound asked for
+	if market && s.SlippageTolerance != 0 {
+		return nil, fmt.Errorf("%w for %s orders: %v", errSlippageToleranceUnsupported, s.Type, s.SlippageTolerance)
+	}
 	timeInForce, err := bybitTimeInForce(s.TimeInForce, market)
 	if err != nil {
 		return nil, err
@@ -117,6 +126,12 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 			return nil, fmt.Errorf("take profit: %w", err)
 		}
 		arg.TPLimitPrice = tp.LimitPrice
+		// Bybit uses the limit price of a futures take profit or stop loss only when it is a limit order
+		if s.AssetType.IsFutures() && tp.LimitPrice != 0 && arg.TPOrderType != orderTypeLimit {
+			return nil, fmt.Errorf("take profit: %w", errLimitTypeRequired)
+		}
+	} else if tp.Enabled || tp.LimitPrice != 0 {
+		return nil, fmt.Errorf("take profit: %w", errTriggerPriceRequired)
 	}
 	if sl := &s.RiskManagementModes.StopLoss; sl.Price != 0 {
 		arg.StopLoss = sl.Price
@@ -125,6 +140,11 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 			return nil, fmt.Errorf("stop loss: %w", err)
 		}
 		arg.SLLimitPrice = sl.LimitPrice
+		if s.AssetType.IsFutures() && sl.LimitPrice != 0 && arg.SLOrderType != orderTypeLimit {
+			return nil, fmt.Errorf("stop loss: %w", errLimitTypeRequired)
+		}
+	} else if sl.Enabled || sl.LimitPrice != 0 {
+		return nil, fmt.Errorf("stop loss: %w", errTriggerPriceRequired)
 	}
 	// Bybit requires a client order ID on every options order
 	if s.AssetType == asset.Options && arg.OrderLinkID == "" {
@@ -134,6 +154,13 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 	// calls partial mode
 	if s.AssetType != asset.Spot && (arg.TPOrderType == orderTypeLimit || arg.SLOrderType == orderTypeLimit) {
 		arg.TakeProfitStopLossMode = "Partial"
+	}
+	if s.RiskManagementModes.Mode != "" {
+		// Bybit takes a TP/SL mode for futures orders only
+		if !s.AssetType.IsFutures() {
+			return nil, fmt.Errorf("%w for %s orders", errTakeProfitStopLossModeUnsupported, s.AssetType)
+		}
+		arg.TakeProfitStopLossMode = s.RiskManagementModes.Mode
 	}
 	return arg, nil
 }
@@ -192,12 +219,24 @@ func (e *Exchange) deriveAmendOrderArguments(action *order.Modify) (*AmendOrderR
 	if err := action.Validate(); err != nil {
 		return nil, err
 	}
+	if action.NewClientOrderID != "" {
+		return nil, fmt.Errorf("%w: %q", errClientOrderIDNotAmendable, action.NewClientOrderID)
+	}
+	if action.RiskManagementModes.StopEntry != (order.RiskManagement{}) {
+		return nil, errStopEntryUnsupported
+	}
+	if action.SlippageTolerance != 0 && !action.Type.Is(order.Limit) {
+		return nil, fmt.Errorf("%w for %s orders: %v", errSlippageToleranceUnsupported, action.Type, action.SlippageTolerance)
+	}
+	if action.RiskManagementModes.Mode != "" && !action.AssetType.IsFutures() {
+		return nil, fmt.Errorf("%w for %s orders", errTakeProfitStopLossModeUnsupported, action.AssetType)
+	}
 	symbol, err := e.orderSymbol(action.Pair, action.AssetType)
 	if err != nil {
 		return nil, err
 	}
-	// Trigger types are sent only with the price they apply to, since sending one alone would change it, while a TP/SL
-	// limit price can be amended without its trigger price
+	// LastPrice is also the trigger type of a change that names none, so it is sent only with the price it applies to, as
+	// alone it could replace the order's own. A TP/SL limit price can be amended without its trigger price
 	arg := &AmendOrderRequest{
 		Category:     getCategoryName(action.AssetType),
 		Symbol:       symbol,
@@ -208,7 +247,8 @@ func (e *Exchange) deriveAmendOrderArguments(action *order.Modify) (*AmendOrderR
 		TPLimitPrice: action.RiskManagementModes.TakeProfit.LimitPrice,
 		SLLimitPrice: action.RiskManagementModes.StopLoss.LimitPrice,
 	}
-	if action.TriggerPrice != 0 {
+	arg.TakeProfitStopLossMode = action.RiskManagementModes.Mode
+	if action.TriggerPrice != 0 || action.TriggerPriceType != order.LastPrice {
 		arg.TriggerPrice = action.TriggerPrice
 		arg.TriggerBy = action.TriggerPriceType.String()
 	}
@@ -216,10 +256,14 @@ func (e *Exchange) deriveAmendOrderArguments(action *order.Modify) (*AmendOrderR
 		takeProfit := tp.Price
 		arg.TakeProfit = &takeProfit
 		arg.TPTriggerBy = tp.TriggerPriceType.String()
+	} else if tp.TriggerPriceType != order.LastPrice {
+		arg.TPTriggerBy = tp.TriggerPriceType.String()
 	}
 	if sl := &action.RiskManagementModes.StopLoss; sl.Price != 0 {
 		stopLoss := sl.Price
 		arg.StopLoss = &stopLoss
+		arg.SLTriggerBy = sl.TriggerPriceType.String()
+	} else if sl.TriggerPriceType != order.LastPrice {
 		arg.SLTriggerBy = sl.TriggerPriceType.String()
 	}
 	return arg, nil
@@ -810,6 +854,8 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				// openInterest counts both sides of each contract, where GCT counts one
 				OpenInterest:      ticks.List[x].SingleOpenInterest.Float64(),
 				OpenInterestValue: ticks.List[x].SingleOpenInterestValue.Float64(),
+				MarkPrice:         ticks.List[x].MarkPrice.Float64(),
+				IndexPrice:        ticks.List[x].IndexPrice.Float64(),
 				Pair:              pair,
 				ExchangeName:      e.Name,
 				AssetType:         assetType,
@@ -855,6 +901,8 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 					QuoteVolume: quoteVolume,
 					// An option ticker's openInterest, its only figure, counts one side
 					OpenInterest: ticks.List[x].OpenInterest.Float64(),
+					MarkPrice:    ticks.List[x].MarkPrice.Float64(),
+					IndexPrice:   ticks.List[x].IndexPrice.Float64(),
 					Pair:         pair,
 					ExchangeName: e.Name,
 					AssetType:    assetType,
@@ -909,7 +957,7 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, assetTy
 		Exchange:          e.Name,
 		Pair:              p,
 		Asset:             assetType,
-		LastUpdated:       orderbookNew.Timestamp.Time(),
+		LastUpdated:       cmp.Or(orderbookNew.CreationTimestamp, orderbookNew.Timestamp).Time(),
 		LastUpdateID:      orderbookNew.UpdateID,
 		ValidateOrderbook: e.ValidateOrderbook,
 		Bids:              make([]orderbook.Level, len(orderbookNew.Bids)),
@@ -1387,11 +1435,12 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 	if err := orderCancellation.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
 	}
-	// Bybit's Cancel All Orders takes no side and no limit or market type, so it would cancel orders a cancellation naming
-	// one did not ask for
+	// Bybit's Cancel All Orders takes no side, no limit or market type, no time in force and no margin type, so it would
+	// cancel orders a cancellation naming one did not ask for
 	if (orderCancellation.Side != order.UnknownSide && orderCancellation.Side != order.AnySide) ||
-		(orderCancellation.Type != order.UnknownType && orderCancellation.Type != order.AnyType) {
-		return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling the orders of one side or type (side %s, type %s)", common.ErrFunctionNotSupported, orderCancellation.Side, orderCancellation.Type)
+		(orderCancellation.Type != order.UnknownType && orderCancellation.Type != order.AnyType) ||
+		orderCancellation.TimeInForce != order.UnknownTIF || orderCancellation.MarginType != margin.Unset {
+		return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling the orders of one side, type, time in force or margin type (side %s, type %s, time in force %q, margin type %q)", common.ErrFunctionNotSupported, orderCancellation.Side, orderCancellation.Type, orderCancellation.TimeInForce, orderCancellation.MarginType)
 	}
 	category := getCategoryName(orderCancellation.AssetType)
 	if category == "" {
@@ -1753,6 +1802,7 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequ
 			Tag:       withdrawRequest.Crypto.AddressTag,
 			Amount:    withdrawRequest.Amount,
 			Timestamp: time.Now(),
+			RequestID: withdrawRequest.IdempotencyToken,
 			// Bybit requires the wallet to withdraw from; deposits arrive in the funding wallet
 			AccountType: "FUND",
 		})
@@ -1792,7 +1842,8 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		if err != nil {
 			return nil, err
 		}
-		details, err := e.ConstructOrderDetails(resp.List, req.AssetType, currency.EMPTYPAIR, req.Pairs)
+		// The pairs are left to req.Filter, which reads a lone empty pair as every pair
+		details, err := e.ConstructOrderDetails(resp.List, req.AssetType, currency.EMPTYPAIR, nil)
 		if err != nil {
 			return nil, err
 		}

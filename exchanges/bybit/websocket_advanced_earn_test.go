@@ -90,12 +90,39 @@ func TestGenerateAdvancedEarnSubscriptions(t *testing.T) {
 	subs, err = ex.generateAdvancedEarnSubscriptions(t.Context())
 	require.NoError(t, err, "generateAdvancedEarnSubscriptions must not error")
 	exp := subscription.List{
-		{Enabled: true, Channel: AdvancedEarnDualAssetsOffersChannel},
-		{Enabled: true, Channel: AdvancedEarnDoubleWinOffersChannel},
+		{Enabled: true, Channel: AdvancedEarnDualAssetsOffersChannel, QualifiedChannel: "earn.dualassets.offers"},
+		{Enabled: true, Channel: AdvancedEarnDoubleWinOffersChannel, QualifiedChannel: "earn.doublewin.offers"},
 	}
 	assert.Equal(t, exp, subs, "generateAdvancedEarnSubscriptions should generate the enabled Advanced Earn channels")
 	require.Len(t, subs, 2, "generateAdvancedEarnSubscriptions must generate two subscriptions")
 	assert.NotSame(t, ex.Features.Subscriptions[0], subs[0], "generateAdvancedEarnSubscriptions should clone the configured subscriptions")
+	for _, s := range ex.Features.Subscriptions {
+		assert.Emptyf(t, s.QualifiedChannel, "generateAdvancedEarnSubscriptions should leave the configured %s subscription as it is", s.Channel)
+	}
+
+	every := subscription.List{
+		{Enabled: true, Channel: AdvancedEarnDualAssetsOffersChannel, QualifiedChannel: "earn.dualassets.offers"},
+		{Enabled: true, Channel: AdvancedEarnSmartLeverageOffersChannel, QualifiedChannel: "earn.smartleverage.offers"},
+		{Enabled: true, Channel: AdvancedEarnDiscountBuyOffersChannel, QualifiedChannel: "earn.discountbuy.offers"},
+		{Enabled: true, Channel: AdvancedEarnDoubleWinOffersChannel, QualifiedChannel: "earn.doublewin.offers"},
+	}
+	cases := map[string]subscription.List{"every channel": every}
+	for _, s := range every {
+		cases[s.Channel+" alone"] = subscription.List{s}
+	}
+	for name, exp := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAdvancedEarnTestExchange(t)
+			ex.Features.Subscriptions = make(subscription.List, len(exp))
+			for i, s := range exp {
+				ex.Features.Subscriptions[i] = &subscription.Subscription{Enabled: true, Channel: s.Channel}
+			}
+			subs, err := ex.generateAdvancedEarnSubscriptions(t.Context())
+			require.NoError(t, err, "generateAdvancedEarnSubscriptions must not error")
+			assert.Equal(t, exp, subs, "generateAdvancedEarnSubscriptions should qualify each channel by its topic")
+		})
+	}
 }
 
 func TestIsAdvancedEarnChannel(t *testing.T) {

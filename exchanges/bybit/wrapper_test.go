@@ -467,6 +467,22 @@ func TestDeriveSubmitOrderArguments(t *testing.T) {
 			},
 		},
 		{
+			// A market take profit or stop loss can cover the filled quantity or the entire position
+			name:   "USDT margined limit buy with a market take profit in partial mode",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 80000, RiskManagementModes: order.RiskManagementModes{Mode: "Partial", TakeProfit: order.RiskManagement{Price: 90000, OrderType: order.Market}}},
+			exp:    &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: sideBuy, OrderType: "Limit", Quantity: 1, Price: 80000, TimeInForce: "GTC", TakeProfit: 90000, TPTriggerBy: "LastPrice", TPOrderType: "Market", TakeProfitStopLossMode: "Partial"},
+		},
+		{
+			name:   "coin margined limit buy with a market stop loss in full mode",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSD(), AssetType: asset.CoinMarginedFutures, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 80000, RiskManagementModes: order.RiskManagementModes{Mode: "Full", StopLoss: order.RiskManagement{Price: 75000, OrderType: order.Market}}},
+			exp:    &PlaceOrderRequest{Category: cInverse, Symbol: "BTCUSD", Side: sideBuy, OrderType: "Limit", Quantity: 1, Price: 80000, TimeInForce: "GTC", StopLoss: 75000, SLTriggerBy: "LastPrice", SLOrderType: "Market", TakeProfitStopLossMode: "Full"},
+		},
+		{
+			name:   "USDT margined limit buy in full mode without a take profit or stop loss",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 80000, RiskManagementModes: order.RiskManagementModes{Mode: "Full"}},
+			exp:    &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: sideBuy, OrderType: "Limit", Quantity: 1, Price: 80000, TimeInForce: "GTC", TakeProfitStopLossMode: "Full"},
+		},
+		{
 			// Spot limit orders take limit take profits and stop losses without a TP/SL mode, which only futures have
 			name: "spot limit buy with a limit take profit and stop loss",
 			submit: &order.Submit{
@@ -784,6 +800,12 @@ func TestDeriveAmendOrderArguments(t *testing.T) {
 			},
 			err: asset.ErrNotSupported,
 		},
+		{name: "new client order ID of an order named by its old one", action: &order.Modify{ClientOrderID: "linear-tp-001", NewClientOrderID: "linear-tp-002", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures}, err: errClientOrderIDNotAmendable},
+		{name: "quantity, mode and all three trigger types without their prices", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Amount: 2, TriggerPriceType: order.IndexPrice, RiskManagementModes: order.RiskManagementModes{Mode: "Partial", TakeProfit: order.RiskManagement{TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{TriggerPriceType: order.IndexPrice}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", Quantity: 2, TriggerBy: "IndexPrice", TPTriggerBy: "MarkPrice", SLTriggerBy: "IndexPrice", TakeProfitStopLossMode: "Partial"}},
+		{name: "take profit price alone", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 90000}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", TakeProfit: new(90000.0), TPTriggerBy: "LastPrice"}},
+		{name: "stop loss price alone", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Price: 75000}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", StopLoss: new(75000.0), SLTriggerBy: "LastPrice"}},
+		{name: "take profit price and stop loss trigger type", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 90000}, StopLoss: order.RiskManagement{TriggerPriceType: order.MarkPrice}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", TakeProfit: new(90000.0), TPTriggerBy: "LastPrice", SLTriggerBy: "MarkPrice"}},
+		{name: "stop loss price and take profit trigger type", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{Price: 75000}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", StopLoss: new(75000.0), TPTriggerBy: "MarkPrice", SLTriggerBy: "LastPrice"}},
 		{
 			name: "order without trigger, take profit or stop loss",
 			action: &order.Modify{
@@ -862,6 +884,61 @@ func TestDeriveAmendOrderArguments(t *testing.T) {
 			require.NoError(t, err, "deriveAmendOrderArguments must not error")
 			assert.Equal(t, tc.exp, got, "deriveAmendOrderArguments should derive the expected request")
 		})
+	}
+
+	for _, a := range []struct {
+		asset    asset.Item
+		pair     currency.Pair
+		category string
+		symbol   string
+		modeErr  error
+	}{
+		{asset: asset.Spot, pair: currency.NewBTCUSDT(), category: cSpot, symbol: "BTCUSDT", modeErr: errTakeProfitStopLossModeUnsupported},
+		{asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), category: cLinear, symbol: "BTCUSDT"},
+		{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), category: cLinear, symbol: "BTCPERP"},
+		{asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), category: cInverse, symbol: "BTCUSD"},
+		{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), category: cOption, symbol: "BTC-26NOV24-92000-C", modeErr: errTakeProfitStopLossModeUnsupported},
+	} {
+		for _, tc := range []struct {
+			name string
+			set  func(*order.Modify)
+			exp  func(*AmendOrderRequest)
+			err  error
+		}{
+			{name: "new client order ID", set: func(m *order.Modify) { m.NewClientOrderID = "linear-tp-002" }, err: errClientOrderIDNotAmendable},
+			{name: "stop entry enabled", set: func(m *order.Modify) { m.RiskManagementModes.StopEntry.Enabled = true }, err: errStopEntryUnsupported},
+			{name: "stop entry trigger type", set: func(m *order.Modify) { m.RiskManagementModes.StopEntry.TriggerPriceType = order.MarkPrice }, err: errStopEntryUnsupported},
+			{name: "stop entry price", set: func(m *order.Modify) { m.RiskManagementModes.StopEntry.Price = 90000 }, err: errStopEntryUnsupported},
+			{name: "stop entry limit price", set: func(m *order.Modify) { m.RiskManagementModes.StopEntry.LimitPrice = 90000 }, err: errStopEntryUnsupported},
+			{name: "stop entry order type", set: func(m *order.Modify) { m.RiskManagementModes.StopEntry.OrderType = order.Market }, err: errStopEntryUnsupported},
+			{name: "slippage tolerance without an order type", set: func(m *order.Modify) { m.SlippageTolerance = 0.001 }, err: errSlippageToleranceUnsupported},
+			{name: "slippage tolerance of a market order", set: func(m *order.Modify) { m.Type, m.SlippageTolerance = order.Market, 0.001 }, err: errSlippageToleranceUnsupported},
+			{name: "slippage tolerance of a stop order", set: func(m *order.Modify) { m.Type, m.SlippageTolerance = order.Stop, 0.001 }, err: errSlippageToleranceUnsupported},
+			{name: "slippage tolerance of a stop market order", set: func(m *order.Modify) { m.Type, m.SlippageTolerance = order.StopMarket, 0.001 }, err: errSlippageToleranceUnsupported},
+			{name: "slippage tolerance of a limit order", set: func(m *order.Modify) { m.Type, m.SlippageTolerance = order.Limit, 0.001 }, exp: func(*AmendOrderRequest) {}},
+			{name: "slippage tolerance of a stop limit order", set: func(m *order.Modify) { m.Type, m.SlippageTolerance = order.StopLimit, 0.001 }, exp: func(*AmendOrderRequest) {}},
+			{name: "full mode", set: func(m *order.Modify) { m.RiskManagementModes.Mode = "Full" }, exp: func(r *AmendOrderRequest) { r.TakeProfitStopLossMode = "Full" }, err: a.modeErr},
+			{name: "partial mode", set: func(m *order.Modify) { m.RiskManagementModes.Mode = "Partial" }, exp: func(r *AmendOrderRequest) { r.TakeProfitStopLossMode = "Partial" }, err: a.modeErr},
+			{name: "mark price trigger type without its price", set: func(m *order.Modify) { m.TriggerPriceType = order.MarkPrice }, exp: func(r *AmendOrderRequest) { r.TriggerBy = "MarkPrice" }},
+			{name: "index price trigger type without its price", set: func(m *order.Modify) { m.TriggerPriceType = order.IndexPrice }, exp: func(r *AmendOrderRequest) { r.TriggerBy = "IndexPrice" }},
+			{name: "take profit trigger type without its price", set: func(m *order.Modify) { m.RiskManagementModes.TakeProfit.TriggerPriceType = order.IndexPrice }, exp: func(r *AmendOrderRequest) { r.TPTriggerBy = "IndexPrice" }},
+			{name: "stop loss trigger type without its price", set: func(m *order.Modify) { m.RiskManagementModes.StopLoss.TriggerPriceType = order.MarkPrice }, exp: func(r *AmendOrderRequest) { r.SLTriggerBy = "MarkPrice" }},
+		} {
+			t.Run(a.asset.String()+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				action := &order.Modify{OrderID: "69420", AssetType: a.asset, Pair: a.pair}
+				tc.set(action)
+				got, err := e.deriveAmendOrderArguments(action)
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err, "deriveAmendOrderArguments must return the expected error")
+					return
+				}
+				require.NoError(t, err, "deriveAmendOrderArguments must not error")
+				exp := &AmendOrderRequest{OrderID: "69420", Category: a.category, Symbol: a.symbol}
+				tc.exp(exp)
+				assert.Equal(t, exp, got, "deriveAmendOrderArguments should derive the expected request")
+			})
+		}
 	}
 }
 
@@ -1921,24 +1998,24 @@ func tickerTestCases() []tickerTestCase {
 		{
 			asset: asset.USDTMarginedFutures,
 			pair:  usdtMarginedTradablePair,
-			exp:   &ticker.Price{Last: 0.0007338, High: 0.0007971, Low: 0.0006665, Bid: 0.0007338, BidSize: 42500, Ask: 0.0007342, AskSize: 325700, BaseVolume: 24211728200, QuoteVolume: 17938033.6173, Pair: currency.NewPairWithDelimiter("10000LADYS", "USDT", "_"), AssetType: asset.USDTMarginedFutures},
+			exp:   &ticker.Price{Last: 0.0007338, High: 0.0007971, Low: 0.0006665, Bid: 0.0007338, BidSize: 42500, Ask: 0.0007342, AskSize: 325700, BaseVolume: 24211728200, QuoteVolume: 17938033.6173, MarkPrice: 0.0007334, IndexPrice: 0.0007318, Pair: currency.NewPairWithDelimiter("10000LADYS", "USDT", "_"), AssetType: asset.USDTMarginedFutures},
 		},
 		{
 			asset: asset.USDCMarginedFutures,
 			pair:  usdcMarginedTradablePair,
-			exp:   &ticker.Price{Last: 2508.57, High: 2541.73, Low: 2404.47, Bid: 2507.69, BidSize: 0.25, Ask: 2507.7, AskSize: 0.09, BaseVolume: 9443.02, QuoteVolume: 23600073.7027, OpenInterest: 6910.6, OpenInterestValue: 17335723.84, Pair: currency.NewPairWithDelimiter("ETH", "PERP", "-"), AssetType: asset.USDCMarginedFutures},
+			exp:   &ticker.Price{Last: 2508.57, High: 2541.73, Low: 2404.47, Bid: 2507.69, BidSize: 0.25, Ask: 2507.7, AskSize: 0.09, BaseVolume: 9443.02, QuoteVolume: 23600073.7027, OpenInterest: 6910.6, OpenInterestValue: 17335723.84, MarkPrice: 2508.57, IndexPrice: 2509.1, Pair: currency.NewPairWithDelimiter("ETH", "PERP", "-"), AssetType: asset.USDCMarginedFutures},
 		},
 		{
 			// An inverse contract is worth one unit of the quote currency, so turnover24h is the base volume
 			asset: asset.CoinMarginedFutures,
 			pair:  inverseTradablePair,
-			exp:   &ticker.Price{Last: 0.2353, High: 0.2482, Low: 0.2237, Bid: 0.2351, BidSize: 304, Ask: 0.2352, AskSize: 301, BaseVolume: 18168059.7354, QuoteVolume: 4313313, OpenInterest: 1742253, OpenInterestValue: 7401244.69, Pair: currency.NewPairWithDelimiter("ADA", "USD", "_"), AssetType: asset.CoinMarginedFutures},
+			exp:   &ticker.Price{Last: 0.2353, High: 0.2482, Low: 0.2237, Bid: 0.2351, BidSize: 304, Ask: 0.2352, AskSize: 301, BaseVolume: 18168059.7354, QuoteVolume: 4313313, OpenInterest: 1742253, OpenInterestValue: 7401244.69, MarkPrice: 0.2354, IndexPrice: 0.2355, Pair: currency.NewPairWithDelimiter("ADA", "USD", "_"), AssetType: asset.CoinMarginedFutures},
 		},
 		{
 			// Option tickers are requested by the base coins of the enabled pairs
 			asset: asset.Options,
 			pair:  optionsTradablePair,
-			exp:   &ticker.Price{Last: 10, High: 10, Low: 5, Ask: 30, AskSize: 0.1, BaseVolume: 0.09, QuoteVolume: 3383.89479203, OpenInterest: 250.98, Pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), AssetType: asset.Options},
+			exp:   &ticker.Price{Last: 10, High: 10, Low: 5, Ask: 30, AskSize: 0.1, BaseVolume: 0.09, QuoteVolume: 3383.89479203, OpenInterest: 250.98, MarkPrice: 24.25743516, IndexPrice: 37577.65, Pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), AssetType: asset.Options},
 		},
 	}
 }
@@ -2002,7 +2079,7 @@ func TestUpdateTickers(t *testing.T) {
 	tick, err := ticker.GetTicker(ex.Name, fixtureOptionPair, asset.Options)
 	require.NoError(t, err, "GetTicker must find the enabled option's ticker")
 	tick.LastUpdated = time.Time{}
-	exp := &ticker.Price{Bid: 82440, BidSize: 18.55, Ask: 84715, AskSize: 18.55, Pair: fixtureOptionPair, ExchangeName: ex.Name, AssetType: asset.Options}
+	exp := &ticker.Price{Bid: 82440, BidSize: 18.55, Ask: 84715, AskSize: 18.55, MarkPrice: 83644.07618805, IndexPrice: 83360.7469723, Pair: fixtureOptionPair, ExchangeName: ex.Name, AssetType: asset.Options}
 	assert.Equal(t, exp, tick, "UpdateTickers should store the enabled option's ticker")
 	_, err = ticker.GetTicker(ex.Name, call, asset.Options)
 	assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "UpdateTickers should not store the ticker of an option that is not enabled")
@@ -2096,6 +2173,29 @@ func TestUpdateOrderbook(t *testing.T) {
 		}
 	})
 
+	for _, a := range e.GetAssetTypes(false) {
+		for name, levels := range map[string]string{
+			"book time":                `"b":[["1","1"]],"a":[["2","1"]]`,
+			"book time without bids":   `"b":[],"a":[["2","1"]]`,
+			"book time without asks":   `"b":[["1","1"]],"a":[]`,
+			"book time without orders": `"b":[],"a":[]`,
+		} {
+			t.Run(a.String()+" "+name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTransportTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{`+levels+`,"u":1,"ts":1793406613771,"seq":1,"cts":1793406613768},"retExtInfo":{},"time":1793406613780}`)
+					assert.NoError(t, err, "writing the reply should not error")
+				})
+				pairs, err := ex.GetEnabledPairs(a)
+				require.NoError(t, err, "GetEnabledPairs must not error")
+				require.NotEmpty(t, pairs, "GetEnabledPairs must return a pair")
+				book, err := ex.UpdateOrderbook(t.Context(), pairs[0], a)
+				require.NoError(t, err, "UpdateOrderbook must not error")
+				assert.Equal(t, time.UnixMilli(1793406613768), book.LastUpdated, "UpdateOrderbook should take the time the matching engine produced the book, not the reply's")
+			})
+		}
+	}
+
 	_, err := e.UpdateOrderbook(t.Context(), currency.EMPTYPAIR, asset.Spot)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateOrderbook must reject an empty pair")
 	_, err = e.UpdateOrderbook(t.Context(), currency.NewBTCUSDT(), asset.Futures)
@@ -2116,7 +2216,7 @@ func TestUpdateOrderbook(t *testing.T) {
 				Asks:         orderbook.Levels{{Price: 83465.6, Amount: 0.824568}},
 				Pair:         currency.NewBTCUSDT(),
 				Asset:        asset.Spot,
-				LastUpdated:  time.UnixMilli(1791898229153),
+				LastUpdated:  time.UnixMilli(1791898229150),
 				LastUpdateID: 60122406,
 			},
 		},
@@ -2140,7 +2240,7 @@ func TestUpdateOrderbook(t *testing.T) {
 				Asks:         orderbook.Levels{{Price: 2507.6, Amount: 0.82}, {Price: 2507.61, Amount: 0.25}, {Price: 2507.68, Amount: 0.04}},
 				Pair:         currency.NewPairWithDelimiter("ETH", "PERP", ""),
 				Asset:        asset.USDCMarginedFutures,
-				LastUpdated:  time.UnixMilli(1791898230472),
+				LastUpdated:  time.UnixMilli(1791898230470),
 				LastUpdateID: 91531,
 			},
 		},
@@ -2152,7 +2252,7 @@ func TestUpdateOrderbook(t *testing.T) {
 				Asks:         orderbook.Levels{{Price: 0.2352, Amount: 3892}, {Price: 0.2353, Amount: 10061}, {Price: 0.2354, Amount: 13363}},
 				Pair:         currency.NewPairWithDelimiter("ADA", "USD", ""),
 				Asset:        asset.CoinMarginedFutures,
-				LastUpdated:  time.UnixMilli(1791898231671),
+				LastUpdated:  time.UnixMilli(1791898231669),
 				LastUpdateID: 61581,
 			},
 		},
@@ -2227,7 +2327,7 @@ func TestUpdateOrderbook(t *testing.T) {
 	ex = marketReplyInstance(t, map[string]string{"/v5/market/orderbook?category=spot&limit=1000&symbol=BTCUSDT": `{"retCode":0,"retMsg":"OK","result":{"s":"BTCUSDT","a":[["83465.6","0.824568"]],"b":[["0","0.462911"]],"ts":1791898229153,"u":60122406,"seq":115367826202,"cts":1791898229150},"retExtInfo":{},"time":1791898229225}`})
 	book, err = ex.UpdateOrderbook(t.Context(), currency.NewBTCUSDT(), asset.Spot)
 	require.ErrorIs(t, err, orderbook.ErrPriceZero, "UpdateOrderbook must return the store's refusal")
-	exp := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Amount: 0.462911}}, Asks: orderbook.Levels{{Price: 83465.6, Amount: 0.824568}}, LastUpdated: time.UnixMilli(1791898229153), LastUpdateID: 60122406, ValidateOrderbook: true}
+	exp := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Amount: 0.462911}}, Asks: orderbook.Levels{{Price: 83465.6, Amount: 0.824568}}, LastUpdated: time.UnixMilli(1791898229150), LastUpdateID: 60122406, ValidateOrderbook: true}
 	assert.Equal(t, exp, book, "UpdateOrderbook should return the book the store refused")
 }
 
@@ -3002,7 +3102,7 @@ func TestSubmitOrder(t *testing.T) {
 	}
 }
 
-// unappliedSubmission is an order naming a margin type or a leverage Bybit cannot apply, with the error SubmitOrder and
+// unappliedSubmission is an order with a setting that would not take effect, with the error SubmitOrder and
 // WebsocketSubmitOrder refuse it with
 type unappliedSubmission struct {
 	submit *order.Submit
@@ -3158,14 +3258,26 @@ func submissionFields(a asset.Item) map[string]func(*order.Submit) {
 	}
 	if a == asset.Spot {
 		fields["a pair quoted in USDC"] = func(s *order.Submit) { s.Pair = currency.NewPair(currency.BTC, currency.USDC) }
+		fields["a take profit limit price but no order type"] = func(s *order.Submit) {
+			s.RiskManagementModes.TakeProfit = order.RiskManagement{Price: 2, LimitPrice: 2}
+		}
+		fields["a stop loss limit price but no order type"] = func(s *order.Submit) {
+			s.RiskManagementModes.StopLoss = order.RiskManagement{Price: 0.5, LimitPrice: 0.5}
+		}
+		fields["take profit and stop loss limit prices but no order types"] = func(s *order.Submit) {
+			s.RiskManagementModes.TakeProfit = order.RiskManagement{Price: 2, LimitPrice: 2}
+			s.RiskManagementModes.StopLoss = order.RiskManagement{Price: 0.5, LimitPrice: 0.5}
+		}
 	}
 	return fields
 }
 
-// unappliedSubmissions returns, by name, an asset's orders that name a margin type or a leverage Bybit cannot apply:
-// buy and sell limit orders with every margin type but cash for a spot order that does not borrow, and with a leverage
-// other than 1; an order of each side and order type, and buy and sell limit orders with each of submissionFields, with
-// a margin type and with a leverage of 2; and orders Bybit also refuses for another reason, which get the same refusal
+// unappliedSubmissions returns, by name, an asset's orders with a setting Bybit would not apply. Those naming a margin
+// type or a leverage are buy and sell limit orders with every margin type but cash for a spot order that does not borrow,
+// and with a leverage other than 1; an order of each side and order type, and buy and sell limit orders with each of
+// submissionFields, with a margin type and with a leverage of 2; and orders Bybit also refuses for another reason, which
+// get the same refusal. The rest are an order of each side and order type with risk settings that would not take effect
+// on it, and one of each type that fills at market with a slippage tolerance
 func unappliedSubmissions(exchangeName string, a asset.Item, pair currency.Pair) map[string]unappliedSubmission {
 	orders := make(map[string]unappliedSubmission)
 	add := func(name string, edit func(*order.Submit), err error) {
@@ -3198,6 +3310,49 @@ func unappliedSubmissions(exchangeName string, a asset.Item, pair currency.Pair)
 		isolated.MarginType, leveraged.Leverage = margin.Isolated, 2
 		orders[a.String()+" "+shape+" order with margin type isolated"] = unappliedSubmission{submit: &isolated, err: margin.ErrMarginTypeUnsupported}
 		orders[a.String()+" "+shape+" order with leverage 2"] = unappliedSubmission{submit: &leveraged, err: order.ErrSubmitLeverageNotSupported}
+		refuse := func(name string, modes order.RiskManagementModes, err error) {
+			refused := *placeable
+			refused.RiskManagementModes = modes
+			orders[a.String()+" "+shape+" order with "+name] = unappliedSubmission{submit: &refused, err: err}
+		}
+		for name, stopEntry := range map[string]order.RiskManagement{
+			"a stop entry enabled": {Enabled: true}, "a stop entry trigger type": {TriggerPriceType: order.MarkPrice}, "a stop entry price": {Price: 1},
+			"a stop entry limit price": {LimitPrice: 1}, "a stop entry order type": {OrderType: order.Market},
+		} {
+			refuse(name, order.RiskManagementModes{StopEntry: stopEntry}, errStopEntryUnsupported)
+		}
+		for name, exit := range map[string]order.RiskManagement{
+			"is enabled":                 {Enabled: true},
+			"is enabled at market":       {Enabled: true, OrderType: order.Market},
+			"has a limit price":          {LimitPrice: 1},
+			"has a limit type and price": {OrderType: order.Limit, LimitPrice: 1},
+		} {
+			refuse("a take profit that "+name+" but has no trigger price", order.RiskManagementModes{TakeProfit: exit}, errTriggerPriceRequired)
+			refuse("a stop loss that "+name+" but has no trigger price", order.RiskManagementModes{StopLoss: exit}, errTriggerPriceRequired)
+		}
+		takeProfit, stopLoss := order.RiskManagement{Price: 2, OrderType: order.Limit, LimitPrice: 2}, order.RiskManagement{Price: 0.5, OrderType: order.Limit, LimitPrice: 0.5}
+		if a.IsFutures() {
+			refuse("a limit take profit in Full mode", order.RiskManagementModes{Mode: "Full", TakeProfit: takeProfit}, errPartialModeRequired)
+			refuse("a limit stop loss in Full mode", order.RiskManagementModes{Mode: "Full", StopLoss: stopLoss}, errPartialModeRequired)
+			for _, exitType := range []order.Type{order.UnknownType, order.Market} {
+				otherTakeProfit, otherStopLoss := takeProfit, stopLoss
+				otherTakeProfit.OrderType, otherStopLoss.OrderType = exitType, exitType
+				refuse(fmt.Sprintf("a limit price on a take profit of type %s", exitType), order.RiskManagementModes{TakeProfit: otherTakeProfit}, errLimitTypeRequired)
+				refuse(fmt.Sprintf("a limit price on a stop loss of type %s", exitType), order.RiskManagementModes{StopLoss: otherStopLoss}, errLimitTypeRequired)
+				refuse(fmt.Sprintf("a limit stop loss and a limit price on a take profit of type %s", exitType), order.RiskManagementModes{TakeProfit: otherTakeProfit, StopLoss: stopLoss}, errLimitTypeRequired)
+				refuse(fmt.Sprintf("a limit take profit and a limit price on a stop loss of type %s", exitType), order.RiskManagementModes{TakeProfit: takeProfit, StopLoss: otherStopLoss}, errLimitTypeRequired)
+			}
+		} else {
+			for _, mode := range []string{"Full", "Partial"} {
+				refuse(mode+" mode", order.RiskManagementModes{Mode: mode}, errTakeProfitStopLossModeUnsupported)
+				refuse("a limit take profit in "+mode+" mode", order.RiskManagementModes{Mode: mode, TakeProfit: takeProfit}, errTakeProfitStopLossModeUnsupported)
+			}
+		}
+		if placeable.Type != order.Limit && placeable.Type != order.StopLimit {
+			tolerant := *placeable
+			tolerant.SlippageTolerance = 0.001
+			orders[a.String()+" "+shape+" order with a slippage tolerance"] = unappliedSubmission{submit: &tolerant, err: errSlippageToleranceUnsupported}
+		}
 	}
 	addEach := func(name string, edit func(*order.Submit)) {
 		for _, side := range []order.Side{order.Buy, order.Sell} {
@@ -3286,6 +3441,31 @@ func TestWebsocketOrderEntrySupported(t *testing.T) {
 	}
 }
 
+// unpricedChange is a change of an order's take profit and stop loss mode and of its three trigger types, without the
+// prices they apply to, and what an amendment sends for it
+type unpricedChange struct {
+	change *order.Modify
+	sent   map[string]any
+}
+
+// unpricedChanges returns, by name, a change for each of two trigger types of the stop loss, so that each of the three
+// types differs from each other one in at least one change
+func unpricedChanges() map[string]unpricedChange {
+	changes := make(map[string]unpricedChange)
+	for stopLossType, name := range map[order.PriceType]string{order.IndexPrice: "IndexPrice", order.MarkPrice: "MarkPrice"} {
+		changes["mode and trigger types alone, the stop loss's "+name] = unpricedChange{
+			change: &order.Modify{
+				OrderID: "c1956690-b731-4191-97c0-94b00422231b", AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), TriggerPriceType: order.IndexPrice,
+				RiskManagementModes: order.RiskManagementModes{Mode: "Partial", TakeProfit: order.RiskManagement{TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{TriggerPriceType: stopLossType}},
+			},
+			sent: map[string]any{
+				"category": "linear", "symbol": "BTCUSDT", "orderId": "c1956690-b731-4191-97c0-94b00422231b", "triggerBy": "IndexPrice", "tpTriggerBy": "MarkPrice", "slTriggerBy": name, "tpslMode": "Partial",
+			},
+		}
+	}
+	return changes
+}
+
 func TestModifyOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifyOrder(t.Context(), nil)
@@ -3299,6 +3479,21 @@ func TestModifyOrder(t *testing.T) {
 		_, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: "1234", Type: order.Limit, Side: order.Buy, AssetType: asset.Spot, Pair: spotTradablePair, Price: 1234, Amount: 0.15})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder must report an unknown order as not found")
 		return
+	}
+
+	for name, tc := range unpricedChanges() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var sent map[string]any
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the amendment should not error")
+				_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"c1956690-b731-4191-97c0-94b00422231b","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			_, err := ex.ModifyOrder(t.Context(), tc.change)
+			require.NoError(t, err, "ModifyOrder must not error")
+			assert.Equal(t, tc.sent, sent, "ModifyOrder should send the mode and trigger types without their prices")
+		})
 	}
 
 	// A filled order can no longer be amended
@@ -3852,8 +4047,8 @@ func TestCancelAllOrders(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).CancelAllOrders(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures})
 	require.ErrorIs(t, err, errAPIResponse, "CancelAllOrders must return Bybit's refusal")
 	assert.Empty(t, refused.Status, "CancelAllOrders should report no order cancelled when Bybit refuses")
-	// Bybit's Cancel All Orders takes no side and no limit or market type, so a cancellation naming one is refused before
-	// anything is sent, while one naming any side and type is sent
+	// Bybit's Cancel All Orders takes no side, no limit or market type, no time in force and no margin type, so a
+	// cancellation naming one is refused before anything is sent. AnySide and AnyType name none
 	refusing := newTransportTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
 		assert.Failf(t, "nothing should be sent", "%s %s was sent for a cancellation CancelAllOrders refuses", r.Method, r.URL.Path)
 	})
@@ -3896,6 +4091,35 @@ func TestCancelAllOrders(t *testing.T) {
 				t.Parallel()
 				_, err := refusing.CancelAllOrders(t.Context(), &order.Cancel{Exchange: refusing.Name, AssetType: a.asset, Pair: a.pair, Type: orderType})
 				assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders should refuse a type Bybit cannot narrow by")
+			})
+		}
+		for timeInForce := order.TimeInForce(1); timeInForce != 0; timeInForce <<= 1 {
+			t.Run(fmt.Sprintf("%s orders of time in force %s (%d)", a.name, timeInForce, timeInForce), func(t *testing.T) {
+				t.Parallel()
+				_, err := refusing.CancelAllOrders(t.Context(), &order.Cancel{Exchange: refusing.Name, AssetType: a.asset, Pair: a.pair, TimeInForce: timeInForce})
+				assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders should refuse a time in force Bybit cannot narrow by")
+			})
+		}
+		for marginType := margin.Type(1); marginType != 0; marginType <<= 1 {
+			t.Run(fmt.Sprintf("%s orders of margin type %s (%d)", a.name, marginType, marginType), func(t *testing.T) {
+				t.Parallel()
+				_, err := refusing.CancelAllOrders(t.Context(), &order.Cancel{Exchange: refusing.Name, AssetType: a.asset, Pair: a.pair, MarginType: marginType})
+				assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders should refuse a margin type Bybit cannot narrow by")
+			})
+		}
+		for _, cancel := range []*order.Cancel{
+			{Side: order.AnySide, TimeInForce: order.PostOnly},
+			{Type: order.AnyType, TimeInForce: order.PostOnly},
+			{Side: order.AnySide, Type: order.AnyType, TimeInForce: order.PostOnly},
+			{Side: order.AnySide, MarginType: margin.Isolated},
+			{Type: order.AnyType, MarginType: margin.Isolated},
+			{Side: order.AnySide, Type: order.AnyType, MarginType: margin.Isolated},
+		} {
+			cancel.Exchange, cancel.AssetType, cancel.Pair = refusing.Name, a.asset, a.pair
+			t.Run(fmt.Sprintf("%s orders of side %s, type %s, time in force %q and margin type %q", a.name, cancel.Side, cancel.Type, cancel.TimeInForce, cancel.MarginType), func(t *testing.T) {
+				t.Parallel()
+				_, err := refusing.CancelAllOrders(t.Context(), cancel)
+				assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders should refuse a filter Bybit cannot narrow by whatever the side and type")
 			})
 		}
 		for _, filter := range []struct {
@@ -5147,22 +5371,48 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	require.ErrorIs(t, err, errMissingChainInformation, "WithdrawCryptocurrencyFunds must require a chain")
 	req.Crypto.Chain = currency.LTC.String()
 
-	// A withdrawal to an address with a memo sends its tag, which Bybit needs to match the address book entry
-	var sent map[string]any
-	tagged := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the withdrawal should not error")
-		_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
-	taggedReq := &withdraw.Request{Exchange: tagged.Name, Amount: 25, Currency: currency.XRP, Crypto: withdraw.CryptoRequest{Chain: currency.XRP.String(), Address: "XXXXXX", AddressTag: "100000123"}}
-	before := time.Now().Truncate(time.Millisecond)
-	_, err = tagged.WithdrawCryptocurrencyFunds(t.Context(), taggedReq)
-	require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error for an address with a tag")
-	assert.Equal(t, "100000123", sent["tag"], "WithdrawCryptocurrencyFunds should send the address's tag")
-	// It also sends the current time in milliseconds, which Bybit uses against withdrawal replays
-	sentAt, ok := sent["timestamp"].(float64)
-	require.True(t, ok, "WithdrawCryptocurrencyFunds must send a numeric timestamp")
-	assert.WithinRange(t, time.UnixMilli(int64(sentAt)), before, time.Now(), "WithdrawCryptocurrencyFunds should send the current time")
+	for _, tc := range []struct {
+		name, tag, token string
+		exp              map[string]any
+	}{
+		{
+			// Bybit needs the tag to match the address book entry of an address with a memo
+			name: "address tag", tag: "100000123",
+			exp: map[string]any{"coin": "XRP", "chain": "XRP", "address": "XXXXXX", "tag": "100000123", "amount": "25", "accountType": "FUND"},
+		},
+		{
+			name: "idempotency token", token: "Withdrawal1",
+			exp: map[string]any{"coin": "XRP", "chain": "XRP", "address": "XXXXXX", "amount": "25", "accountType": "FUND", "requestId": "Withdrawal1"},
+		},
+		{
+			name: "address tag and idempotency token", tag: "100000123", token: "Withdrawal1",
+			exp: map[string]any{"coin": "XRP", "chain": "XRP", "address": "XXXXXX", "tag": "100000123", "amount": "25", "accountType": "FUND", "requestId": "Withdrawal1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent map[string]any
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the withdrawal should not error")
+				_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			withdrawal := &withdraw.Request{Exchange: ex.Name, Amount: 25, Currency: currency.XRP, IdempotencyToken: tc.token, Crypto: withdraw.CryptoRequest{Chain: currency.XRP.String(), Address: "XXXXXX", AddressTag: tc.tag}}
+			// Sent twice, as a retry has to repeat the token for Bybit to see that it is the same withdrawal
+			for range 2 {
+				sent = nil
+				before := time.Now().Truncate(time.Millisecond)
+				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
+				require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
+				// The current time in milliseconds, which Bybit uses against withdrawal replays
+				sentAt, ok := sent["timestamp"].(float64)
+				require.True(t, ok, "WithdrawCryptocurrencyFunds must send a numeric timestamp")
+				assert.WithinRange(t, time.UnixMilli(int64(sentAt)), before, time.Now(), "WithdrawCryptocurrencyFunds should send the current time")
+				delete(sent, "timestamp")
+				assert.Equal(t, tc.exp, sent, "WithdrawCryptocurrencyFunds should send only the optional fields it is given")
+			}
+		})
+	}
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -5285,6 +5535,46 @@ func TestGetActiveOrders(t *testing.T) {
 			name: "options",
 			req:  &order.MultiOrderRequest{AssetType: asset.Options, Side: order.AnySide, Type: order.AnyType},
 			exp:  order.FilteredOrders{orders.optionPartial},
+		},
+		{
+			name: "spot with an empty pair",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}, AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.spotPartial, orders.spotNew, orders.spotTakeProfitStopLoss},
+		},
+		{
+			name: "USDT margined futures with an empty pair",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}, AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.linearTakeProfit, orders.linearDatedPartial},
+		},
+		{
+			name: "USDC margined futures with an empty pair",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}, AssetType: asset.USDCMarginedFutures, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.usdcNew},
+		},
+		{
+			name: "coin margined futures with an empty pair",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}, AssetType: asset.CoinMarginedFutures, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.inversePartial},
+		},
+		{
+			name: "options with an empty pair",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}, AssetType: asset.Options, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.optionPartial},
+		},
+		{
+			name: "spot sell orders of a pair given the other way round",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.NewPair(currency.USDT, currency.BTC)}, AssetType: asset.Spot, Side: order.Sell, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.spotTakeProfitStopLoss},
+		},
+		{
+			name: "spot pairs, one of them given the other way round",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.USDT, currency.ETH)}, AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.spotPartial, orders.spotNew, orders.spotTakeProfitStopLoss},
+		},
+		{
+			name: "spot pairs, one without orders and one given the other way round",
+			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.USDT, currency.ETH)}, AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.spotNew},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

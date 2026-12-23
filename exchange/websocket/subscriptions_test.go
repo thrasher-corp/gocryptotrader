@@ -1168,7 +1168,7 @@ func TestFlushChannels(t *testing.T) {
 				URL:       "wss://" + setup.name + ".invalid",
 				Connector: func(context.Context, Connection) error { return nil },
 				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					return subscription.List{{Channel: setup.name}}, setup.generateErr
+					return subscription.List{{Channel: setup.name, QualifiedChannel: setup.name}}, setup.generateErr
 				},
 				Subscriber:   func(context.Context, Connection, subscription.List) error { return setup.subscribeErr },
 				Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
@@ -4061,22 +4061,26 @@ func TestUnsubscribeChannels(t *testing.T) {
 		}
 	})
 
-	t.Run("unsubscribeChannelsNeedsAManagedConnection", func(t *testing.T) {
+	t.Run("unsubscribeChannels", func(t *testing.T) {
 		t.Parallel()
-		m, _ := newManagedSubscriptionTestManager(t)
-		subs := subscription.List{{Channel: "a"}}
-		require.ErrorIs(t, m.unsubscribeChannels(t.Context(), nil, subs), common.ErrNilPointer, "unsubscribeChannels must refuse a nil connection")
-		require.ErrorIs(t, m.unsubscribeChannels(t.Context(), &connection{URL: "wss://unknown.test/ws"}, subs), errConnectionNotFound, "unsubscribeChannels must refuse a connection the manager does not manage")
-	})
 
-	t.Run("unsubscribeChannelsLeavesConnectionStore", func(t *testing.T) {
-		t.Parallel()
-		m, conn := newManagedSubscriptionTestManager(t)
-		sub := &subscription.Subscription{Channel: "a"}
-		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{sub}), "SubscribeToChannels must not error")
-		require.NoError(t, m.unsubscribeChannels(t.Context(), conn, subscription.List{sub}), "unsubscribeChannels must not error")
-		assert.Empty(t, m.GetSubscriptions(), "unsubscribeChannels should unsubscribe through the connection's unsubscriber")
-		assert.Equal(t, subscription.List{sub}, conn.Subscriptions().List(), "unsubscribeChannels should leave the connection's store to its caller")
+		t.Run("NeedsAManagedConnection", func(t *testing.T) {
+			t.Parallel()
+			m, _ := newManagedSubscriptionTestManager(t)
+			subs := subscription.List{{Channel: "a"}}
+			require.ErrorIs(t, m.unsubscribeChannels(t.Context(), nil, subs), common.ErrNilPointer, "unsubscribeChannels must refuse a nil connection")
+			require.ErrorIs(t, m.unsubscribeChannels(t.Context(), &connection{URL: "wss://unknown.test/ws"}, subs), errConnectionNotFound, "unsubscribeChannels must refuse a connection the manager does not manage")
+		})
+
+		t.Run("LeavesConnectionStore", func(t *testing.T) {
+			t.Parallel()
+			m, conn := newManagedSubscriptionTestManager(t)
+			sub := &subscription.Subscription{Channel: "a"}
+			require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{sub}), "SubscribeToChannels must not error")
+			require.NoError(t, m.unsubscribeChannels(t.Context(), conn, subscription.List{sub}), "unsubscribeChannels must not error")
+			assert.Empty(t, m.GetSubscriptions(), "unsubscribeChannels should unsubscribe through the connection's unsubscriber")
+			assert.Equal(t, subscription.List{sub}, conn.Subscriptions().List(), "unsubscribeChannels should leave the connection's store to its caller")
+		})
 	})
 }
 
@@ -4098,9 +4102,9 @@ func TestFlushChannelsFlushesEveryConnection(t *testing.T) {
 
 	var mu sync.Mutex
 	generated := map[string]subscription.List{
-		"failing":   {{Channel: "failing-1"}},
-		"working":   {{Channel: "working-1"}},
-		"rejecting": {{Channel: "rejecting-1"}},
+		"failing":   {{Channel: "failing-1", QualifiedChannel: "failing-1"}},
+		"working":   {{Channel: "working-1", QualifiedChannel: "working-1"}},
+		"rejecting": {{Channel: "rejecting-1", QualifiedChannel: "rejecting-1"}},
 	}
 	refusals := map[string]error{"failing": errDastardlyReason, "rejecting": errSubscriptionRejected}
 	refuse := false
@@ -4132,9 +4136,9 @@ func TestFlushChannelsFlushesEveryConnection(t *testing.T) {
 
 	mu.Lock()
 	refuse = true
-	generated["failing"] = subscription.List{{Channel: "failing-2"}}
-	generated["working"] = subscription.List{{Channel: "working-2"}}
-	generated["rejecting"] = subscription.List{{Channel: "rejecting-2"}}
+	generated["failing"] = subscription.List{{Channel: "failing-2", QualifiedChannel: "failing-2"}}
+	generated["working"] = subscription.List{{Channel: "working-2", QualifiedChannel: "working-2"}}
+	generated["rejecting"] = subscription.List{{Channel: "rejecting-2", QualifiedChannel: "rejecting-2"}}
 	mu.Unlock()
 	err := m.flushChannels(t.Context())
 	require.ErrorIs(t, err, errDastardlyReason, "flushChannels must report the first connection that failed")
