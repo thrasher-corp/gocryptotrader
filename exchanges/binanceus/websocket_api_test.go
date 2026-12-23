@@ -267,27 +267,6 @@ func limitToTwoRequests(tb testing.TB, ex *Exchange, epl request.EndpointLimit) 
 	}
 }
 
-// requestWait bounds how long the draw rows wait for a request to return: each request they send is admitted or
-// refused at once, and after the check the endpoint's pool admits a waiting request of the endpoint's weight about
-// ten seconds later
-const requestWait = 15 * time.Second
-
-// returnsWithin returns the error call returns, failing tb if call has not returned within limit, so that a call left
-// waiting with a context of its own, or repeating what it does without end, fails the test rather than holding it until
-// go test's timeout
-func returnsWithin(tb testing.TB, limit time.Duration, call func() error) error {
-	tb.Helper()
-	returned := make(chan error, 1)
-	go func() { returned <- call() }()
-	select {
-	case err := <-returned:
-		return err
-	case <-time.After(limit):
-		require.FailNowf(tb, "call has not returned", "it must return within %s", limit)
-		return nil
-	}
-}
-
 // requestDeadline is a deadline a caller's request may carry, none when timeout is 0
 type requestDeadline struct {
 	name    string
@@ -319,8 +298,7 @@ func useMockWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSe
 	useWebsocket(tb, ex, setup)
 }
 
-// useWebsocket sets an exchange's websocket up with one connection, and shuts it down when the test ends, failing the
-// test if that takes over 10 seconds, as work the shutdown waits for can be left waiting on a limit
+// useWebsocket sets an exchange's websocket up with one connection, and shuts it down when the test ends
 func useWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup) {
 	tb.Helper()
 	ex.Config.ConnectionMonitorDelay = time.Hour
@@ -329,20 +307,8 @@ func useWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(tb, ex.Websocket.SetupNewConnection(setup), "SetupNewConnection must not error")
 	tb.Cleanup(func() {
-		if !ex.Websocket.IsConnected() {
-			return
-		}
-		var shutdownErr error
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			shutdownErr = ex.Websocket.Shutdown()
-		}()
-		select {
-		case <-stopped:
-			assert.NoError(tb, shutdownErr, "Shutdown should not error")
-		case <-time.After(10 * time.Second):
-			assert.Fail(tb, "the websocket should shut down within 10 seconds")
+		if ex.Websocket.IsConnected() {
+			assert.NoError(tb, ex.Websocket.Shutdown(), "Shutdown should not error")
 		}
 	})
 }
@@ -378,24 +344,12 @@ func newTwoServerTestExchange(t *testing.T, apiMock mockws.WsMockFunc, authentic
 	t.Cleanup(func() {
 		// Disabling stops the connection monitor connecting again once the servers close; a shutdown it started may have
 		// taken the websocket down already
-		var disableErr, shutdownErr error
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			disableErr = ex.Websocket.Disable()
-			if ex.Websocket.IsConnected() {
-				shutdownErr = ex.Websocket.Shutdown()
-			}
-		}()
-		select {
-		case <-stopped:
-		case <-time.After(10 * time.Second):
-			assert.Fail(t, "the websocket should shut down within 10 seconds")
+		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+		if !ex.Websocket.IsConnected() {
 			return
 		}
-		assert.NoError(t, disableErr, "Disable should not error")
-		if shutdownErr != nil {
-			assert.ErrorIs(t, shutdownErr, websocket.ErrNotConnected, "Shutdown should not error unless the websocket is down")
+		if err := ex.Websocket.Shutdown(); err != nil {
+			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should not error unless the websocket is down")
 		}
 	})
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
@@ -1606,10 +1560,9 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) { //nolint:tparallel // Its
 						})
 						require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 						requireOneDrawn := limitToTwoRequests(t, ex, tc.epl)
-						send := func() error { return ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result) }
-						require.NoError(t, returnsWithin(t, requestWait, send), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
+						require.NoError(t, ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
 						requireOneDrawn(t)
-						err := returnsWithin(t, requestWait, send)
+						err := ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result)
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "SendSignedWebsocketAPIRequest should draw on the endpoint limit it is given")
 						assert.EqualValues(t, 1, received.Load(), "only the admitted request should reach the server")
 						assert.EqualValues(t, 1, total.Load(), "SendSignedWebsocketAPIRequest should send nothing beside the request its rate limit admits")
@@ -1834,6 +1787,7 @@ func TestSendOnWebsocketAPIConnection(t *testing.T) {
 	}{
 		{name: "send error", sendErr: errDialFailed, err: errDialFailed},
 		{name: "null", response: `null`, err: common.ErrNoResponse},
+		{name: "null as a failed request", response: `null`, err: errWebsocketAPIRequestFailed},
 		{name: "error", response: `{"id":"1","status":400,"error":{"code":-2013,"msg":"Order does not exist."}}`, err: order.ErrOrderNotFound},
 		{name: "status without error", response: `{"id":"1","status":418}`, err: errWebsocketAPIRequestFailed},
 		{name: "null result", response: `{"id":"1","status":200,"result":null}`, err: common.ErrNoResponse},

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buger/jsonparser"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -436,7 +437,7 @@ func (e *Exchange) handleUserDataEvent(ctx context.Context, conn websocket.Conne
 }
 
 // balanceOrdering orders the spot balances User Data Stream events store against those REST polls store, by the account
-// update time both carry, for the events and polls of the configured account, as each begins or is stored
+// update time both carry
 type balanceOrdering struct {
 	// storeMu keeps a balance event from being stored while a REST snapshot is accepted, so a snapshot is judged against
 	// every event stored before it and no event is stored between its checks and its store
@@ -551,30 +552,26 @@ func (e *Exchange) keepStreamedSpotBalances(account *accounts.Credentials, subAc
 	}
 }
 
-// processAccountPosition stores the balances of an outboundAccountPosition event of creds' account and relays them. An
-// event of the configured account, as it arrives or is stored, is ordered against that account's REST snapshots by
-// account update time: one predating the stored snapshot is left out, as the snapshot holds its balances and maybe later
-// ones
+// processAccountPosition stores the balances of an outboundAccountPosition event of creds' account and relays those
+// stored without an error. The event is ordered against that account's REST snapshots by account update time: one
+// predating the stored snapshot is left out, as the snapshot holds its balances and maybe later ones
 func (e *Exchange) processAccountPosition(ctx context.Context, creds *accounts.Credentials, event []byte) error {
 	var resp WebsocketAccountPosition
 	if err := json.Unmarshal(event, &resp); err != nil {
 		return err
 	}
 	updated := resp.LastAccountUpdateTime.Time()
-	ordered := e.isConfiguredAccount(creds)
 	subAccount := accounts.NewSubAccount(asset.Spot, "")
-	if err := e.withBalanceStore(func() error {
-		ordered = ordered || e.isConfiguredAccount(creds)
-		if ordered {
-			if updated.Before(e.balanceSnapshotTime(creds)) {
-				return nil
-			}
-			codes := make([]currency.Code, len(resp.Balances))
-			for i := range resp.Balances {
-				codes[i] = resp.Balances[i].Asset
-			}
-			e.recordBalanceEvent(creds, updated, codes...)
+	err := e.withBalanceStore(func() error {
+		if updated.Before(e.balanceSnapshotTime(creds)) {
+			return nil
 		}
+		codes := make([]currency.Code, len(resp.Balances))
+		for i := range resp.Balances {
+			codes[i] = resp.Balances[i].Asset
+		}
+		e.recordBalanceEvent(creds, updated, codes...)
+		var errs error
 		for i := range resp.Balances {
 			free := resp.Balances[i].Free.Float64()
 			locked := resp.Balances[i].Locked.Float64()
@@ -584,18 +581,19 @@ func (e *Exchange) processAccountPosition(ctx context.Context, creds *accounts.C
 				b.Hold = locked
 			})
 			if err != nil {
-				return err
+				// The others are still stored, as a poll no newer than the event keeps the stored balance of every currency
+				// the event reports
+				errs = common.AppendError(errs, err)
+				continue
 			}
 			subAccount.Balances.Set(resp.Balances[i].Asset, balance)
 		}
-		return nil
-	}); err != nil {
+		return errs
+	})
+	if len(subAccount.Balances) == 0 {
 		return err
 	}
-	if len(subAccount.Balances) == 0 {
-		return nil
-	}
-	return e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
+	return common.AppendError(err, e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount}))
 }
 
 // processExecutionReport relays an executionReport event as an order update

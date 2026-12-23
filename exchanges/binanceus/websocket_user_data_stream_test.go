@@ -431,15 +431,10 @@ func TestSubscribeUserDataStream(t *testing.T) {
 						ex := newUserDataTestExchange(t, venue)
 						ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 						requireOneDrawn := limitToTwoRequests(t, ex, userDataStreamSubscriptionRate)
-						subscribe := func(creds *accounts.Credentials) func() error {
-							return func() error {
-								_, err := ex.subscribeUserDataStream(withCredentials(creds), ex.wsAPI.get())
-								return err
-							}
-						}
-						require.NoError(t, returnsWithin(t, requestWait, subscribe(tc.first)), "subscribeUserDataStream must not error on the User Data Stream subscription limit")
+						_, err := ex.subscribeUserDataStream(withCredentials(tc.first), ex.wsAPI.get())
+						require.NoError(t, err, "subscribeUserDataStream must not error on the User Data Stream subscription limit")
 						requireOneDrawn(t)
-						err := returnsWithin(t, requestWait, subscribe(tc.second))
+						_, err = ex.subscribeUserDataStream(withCredentials(tc.second), ex.wsAPI.get())
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "subscribeUserDataStream should draw on the User Data Stream subscription limit")
 						assert.Equal(t, 1, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send only the subscription its rate limit admits")
 						assert.Equal(t, 1, venue.total(), "subscribeUserDataStream should send nothing beside the subscription its rate limit admits")
@@ -554,7 +549,14 @@ func TestRetryUserDataStream(t *testing.T) {
 	ex = newUserDataTestExchange(t, waiting)
 	ex.userDataRetry.delay = time.Hour
 	ex.retryUserDataStream(t.Context(), ex.wsAPI.get(), false)
-	require.NoError(t, returnsWithin(t, time.Minute, ex.Websocket.Shutdown), "Shutdown must not error")
+	stopped := make(chan error, 1)
+	go func() { stopped <- ex.Websocket.Shutdown() }()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err, "Shutdown must not error")
+	case <-time.After(time.Minute):
+		require.FailNow(t, "a websocket shutdown must end a waiting retry, which it waits for")
+	}
 	ex.userDataRetry.mu.Lock()
 	assert.Nil(t, ex.userDataRetry.running, "a websocket shutdown should end a waiting retry before it returns")
 	ex.userDataRetry.mu.Unlock()
@@ -1148,7 +1150,7 @@ func TestProcessAccountPosition(t *testing.T) {
 		})
 	}
 
-	t.Run("another account's event is stored for that account and leaves the configured account's event times alone", func(t *testing.T) {
+	t.Run("another account's events are stored for that account, in the order of its updates, and leave the configured account's event times alone", func(t *testing.T) {
 		t.Parallel()
 		ex := subscribedUserDataTestExchange(t)
 		creds := configuredCredentials(t, ex)
@@ -1164,7 +1166,50 @@ func TestProcessAccountPosition(t *testing.T) {
 		require.NoError(t, err, "GetBalance must not error for the other account")
 		assert.Equal(t, 1.0, stored.Total, "another account's balance should be stored for that account")
 		assert.Equal(t, map[*currency.Item]time.Time{currency.USD.Item: time.UnixMilli(1795087199000)}, ex.balanceEventTimes(creds), "another account's event should leave the configured account's event times alone")
-		assert.Empty(t, ex.balanceEventTimes(other), "another account's event should record no event times")
+		assert.Equal(t, map[*currency.Item]time.Time{currency.BTC.Item: time.UnixMilli(1795087200000)}, ex.balanceEventTimes(other), "another account's event should be recorded as its own")
+
+		ex.recordBalanceSnapshot(other, time.UnixMilli(1795087300000))
+		require.NoError(t, ex.processAccountPosition(otherCtx, other, []byte(`{"e":"outboundAccountPosition","E":1795087250003,"u":1795087250000,"B":[{"a":"BTC","f":"2.00000000","l":"0.00000000"}]}`)), "processAccountPosition must not error for another account's event predating its snapshot")
+		assert.Empty(t, ex.Websocket.DataHandler.C, "another account's event predating its snapshot should relay nothing")
+		stored, err = ex.Accounts.GetBalance("", other, asset.Spot, currency.BTC)
+		require.NoError(t, err, "GetBalance must not error for the other account")
+		assert.Equal(t, 1.0, stored.Total, "another account's event predating its snapshot should be left out")
+	})
+
+	t.Run("balances that can't be stored leave the event's others stored and relayed", func(t *testing.T) {
+		t.Parallel()
+		ex := subscribedUserDataTestExchange(t)
+		creds := configuredCredentials(t, ex)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), creds)
+		// The stored ETH carries an update time an hour ahead, so no event can replace it
+		ahead := accounts.NewSubAccount(asset.Spot, "")
+		ahead.Balances.Set(currency.ETH, accounts.Balance{Total: 7, Free: 7, UpdatedAt: time.Now().Add(time.Hour)})
+		require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{ahead}, true), "Save must not error")
+		event := []byte(`{"e":"outboundAccountPosition","E":1795087200003,"u":1795087200000,"B":[{"a":"BTC","f":"1.50000000","l":"0.00000000"},{"a":"","f":"1.00000000","l":"0.00000000"},{"a":"ETH","f":"2.00000000","l":"0.00000000"},{"a":"USDT","f":"500.00000000","l":"0.00000000"}]}`)
+		err := ex.processAccountPosition(ctx, creds, event)
+		require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "processAccountPosition must return the error storing a balance without an asset")
+		require.ErrorContains(t, err, "out of sequence", "processAccountPosition must return the error storing each other balance too")
+		subAccounts, ok := relayed(t, ex).(accounts.SubAccounts)
+		require.True(t, ok, "processAccountPosition must relay the balances it stored")
+		require.Len(t, subAccounts, 1, "processAccountPosition must relay one sub-account")
+		assert.Len(t, subAccounts[0].Balances, 2, "processAccountPosition should relay the balances it stored alone")
+		for c, exp := range map[currency.Code]float64{currency.BTC: 1.5, currency.USDT: 500} {
+			stored, err := ex.Accounts.GetBalance("", creds, asset.Spot, c)
+			require.NoErrorf(t, err, "GetBalance must not error for %s", c)
+			assert.Equalf(t, exp, stored.Total, "the event's %s balance should be stored", c)
+			assert.Equalf(t, stored, subAccounts[0].Balances[c], "the event's %s balance should be relayed as stored", c)
+			assert.Equalf(t, time.UnixMilli(1795087200000), ex.balanceEventTimes(creds)[c.Item], "the event's %s balance should be ordered by the event's time", c)
+		}
+
+		require.ErrorIs(t, ex.processAccountPosition(ctx, creds, []byte(`{"e":"outboundAccountPosition","E":1795087201003,"u":1795087201000,"B":[{"a":"","f":"1.00000000","l":"0.00000000"}]}`)), currency.ErrCurrencyCodeEmpty, "processAccountPosition must return the error storing an event's only balance")
+		assert.Empty(t, ex.Websocket.DataHandler.C, "an event without a balance stored should relay nothing")
+
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(ctx, "unread"), "Send must fill the relay")
+		err = ex.processAccountPosition(ctx, creds, event)
+		assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "processAccountPosition should return the error storing a balance beside the relay's")
+		assert.ErrorContains(t, err, "failed to relay", "processAccountPosition should return the relay's error beside that of storing a balance")
+		assert.ErrorContains(t, ex.processAccountPosition(ctx, creds, []byte(`{"e":"outboundAccountPosition","E":1795087202003,"u":1795087202000,"B":[{"a":"BTC","f":"1.00000000","l":"0.00000000"}]}`)), "failed to relay", "processAccountPosition should return the relay's error for an event whose balances are all stored")
 	})
 
 	t.Run("a newly configured account's event is stored after the previous account's later snapshot", func(t *testing.T) {

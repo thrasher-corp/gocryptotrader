@@ -82,6 +82,50 @@ func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 	}
 }
 
+// assertOneAccount checks that call makes every request, which replies answers in turn, for the account it began with
+// when the configured account or the one its context carries changes before the first reply arrives, and that it returns
+// the error resolving its account
+func assertOneAccount(t *testing.T, replies []string, call func(context.Context, *Exchange) error) {
+	t.Helper()
+	first := &accounts.Credentials{Key: "account-a-key", Secret: "account-a-secret"}
+	second := &accounts.Credentials{Key: "account-b-key", Secret: "account-b-secret"}
+	t.Run("no account", func(t *testing.T) {
+		t.Parallel()
+		ex := newLocalTestExchange(t)
+		ex.SetCredentials(nil)
+		ex.SkipAuthCheck = false
+		assert.ErrorIs(t, call(t.Context(), ex), exchange.ErrCredentialsAreEmpty, "the call should return the error resolving its account")
+	})
+	for _, tc := range []struct {
+		name    string
+		carried bool
+	}{
+		{name: "the configured account changes"},
+		{name: "the account its context carries changes", carried: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, configured := t.Context(), first
+			store := new(accounts.ContextCredentialsStore)
+			store.Load(first)
+			if tc.carried {
+				ctx, configured = context.WithValue(ctx, accounts.ContextCredentialsFlag, store), second
+			}
+			var ex *Exchange
+			var keys []string
+			ex = newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				keys = append(keys, r.Header.Get("X-MBX-APIKEY"))
+				ex.SetCredentials(second)
+				store.Load(second)
+				writeResponse(t, w, replies[min(len(keys), len(replies))-1])
+			})
+			ex.SetCredentials(configured)
+			require.NoError(t, call(ctx, ex), "the call must not error")
+			assert.Equal(t, slices.Repeat([]string{first.Key}, len(replies)), keys, "every request should be made for the account the call began with")
+		})
+	}
+}
+
 // replyInTurn, given at least one body, returns a handler answering its requests with bodies in turn, and any later
 // ones with the last, after checking each query as reply does when exp is not nil
 func replyInTurn(t *testing.T, exp url.Values, bodies ...string) http.HandlerFunc {
@@ -1659,7 +1703,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		}
 		poll("B", map[currency.Code]float64{currency.BTC: 0.5})
 		poll("A", map[currency.Code]float64{currency.BTC: 1})
-		// A poll carrying D's credentials stores D's balances without ordering them, before D is configured
+		// A poll carrying D's credentials stores D's balances before D is configured
 		subAccounts, err := ex.UpdateAccountBalances(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "account-D-key", Secret: "account-D-secret"}), asset.Spot)
 		require.NoError(t, err, "UpdateAccountBalances must not error for a poll carrying account D's credentials")
 		require.Len(t, subAccounts, 1, "UpdateAccountBalances must return one sub-account for a poll carrying account D's credentials")
@@ -1903,6 +1947,70 @@ func TestUpdateAccountBalances(t *testing.T) {
 		release(1)
 		assert.Equal(t, 3.0, awaitPoll(t, older)[0].Balances[currency.BTC].Total, "the older poll should return account B's latest balances in place of its reply")
 		assert.Equal(t, 3.0, storedTotal(t, ex, accountB, currency.BTC), "the older reply should not replace account B's latest balances")
+	})
+
+	t.Run("another account's polls and events are ordered by that account's updates", func(t *testing.T) {
+		t.Parallel()
+		ex, _, _ := balanceVenue(t, "", 0, map[string][]string{
+			accountB.Key: {
+				`{"updateTime":1794466000000,"balances":[{"asset":"BTC","free":"2","locked":"0"}]}`,
+				`{"updateTime":1794466000000,"balances":[]}`,
+				`{"updateTime":1794466200000,"balances":[{"asset":"BTC","free":"5","locked":"0"}]}`,
+				`{"updateTime":1794466200000,"balances":[{"asset":"BTC","free":"4","locked":"0"}]}`,
+				`{"updateTime":1794466150000,"balances":[{"asset":"BTC","free":"3","locked":"0"}]}`,
+			},
+		})
+		ex.SetCredentials(accountA)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), accountB)
+		require.NoError(t, ex.processAccountPosition(ctx, accountB, []byte(`{"e":"outboundAccountPosition","E":1794466100003,"u":1794466100000,"B":[{"a":"BTC","f":"3","l":"0"}]}`)), "processAccountPosition must not error")
+		assert.Equal(t, 3.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "a poll older than account B's event should return the event's balance")
+		assert.Equal(t, 3.0, storedTotal(t, ex, accountB, currency.BTC), "a poll older than account B's event should leave the event's balance stored")
+		assert.Equal(t, 3.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "a poll older than account B's event that lists no balances should return the event's")
+		assert.Equal(t, 5.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "a poll newer than account B's event should return its reply")
+		assert.Equal(t, 4.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "a poll as of the same time as account B's latest should return its reply")
+		require.NoError(t, ex.processAccountPosition(ctx, accountB, []byte(`{"e":"outboundAccountPosition","E":1794466100003,"u":1794466100000,"B":[{"a":"BTC","f":"3","l":"0"}]}`)), "processAccountPosition must not error for an event older than the latest poll")
+		assert.Equal(t, 4.0, storedTotal(t, ex, accountB, currency.BTC), "an event older than account B's latest poll should not replace its balance")
+		assert.Equal(t, 4.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "a poll older than account B's latest should return the latest balance")
+		assert.Equal(t, 4.0, storedTotal(t, ex, accountB, currency.BTC), "a poll older than account B's latest should not replace its balance")
+		assert.Empty(t, ex.balanceEventTimes(accountA), "account B's events should record nothing for the configured account")
+		assert.Zero(t, ex.balanceSnapshotTime(accountA), "account B's polls should record nothing for the configured account")
+	})
+
+	t.Run("a snapshot with a balance that can't be stored still leaves out older events and polls", func(t *testing.T) {
+		t.Parallel()
+		ex, _, _ := balanceVenue(t, "", 0, map[string][]string{
+			accountB.Key: {
+				`{"updateTime":1794466100000,"balances":[{"asset":"BTC","free":"3","locked":"0"},{"asset":"USDT","free":"500","locked":"0"}]}`,
+				`{"updateTime":1794466000000,"balances":[{"asset":"BTC","free":"2","locked":"0"},{"asset":"USDT","free":"1000","locked":"0"}]}`,
+			},
+		})
+		ex.SetCredentials(accountA)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), accountB)
+		// The stored USDT carries an update time an hour ahead, so no poll can replace it
+		ahead := accounts.NewSubAccount(asset.Spot, "")
+		ahead.Balances.Set(currency.USDT, accounts.Balance{Total: 7, Free: 7, UpdatedAt: time.Now().Add(time.Hour)})
+		require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{ahead}, true), "Save must not error")
+		_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+		require.ErrorContains(t, err, "out of sequence", "UpdateAccountBalances must return the error storing a balance")
+		require.NoError(t, ex.processAccountPosition(ctx, accountB, []byte(`{"e":"outboundAccountPosition","E":1794466050003,"u":1794466050000,"B":[{"a":"BTC","f":"2.5","l":"0"}]}`)), "processAccountPosition must not error for an event older than the snapshot")
+		assert.Equal(t, 3.0, storedTotal(t, ex, accountB, currency.BTC), "an older event should not replace a balance the snapshot stored")
+		assert.Equal(t, 3.0, pollSpot(t, ctx, ex)[currency.BTC].Total, "UpdateAccountBalances should return the stored balances in place of an older snapshot's")
+		assert.Equal(t, 3.0, storedTotal(t, ex, accountB, currency.BTC), "an older snapshot should not replace a balance the latest one stored")
+	})
+
+	t.Run("a poll before Setup, with no store to save it, leaves the next one to be stored", func(t *testing.T) {
+		t.Parallel()
+		ex, _, _ := balanceVenue(t, "", 0, map[string][]string{
+			accountA.Key: {`{"updateTime":1794466100000,"balances":[{"asset":"BTC","free":"3","locked":"0"}]}`, `{"updateTime":1794466000000,"balances":[{"asset":"BTC","free":"2","locked":"0"}]}`},
+		})
+		ex.SetCredentials(accountA)
+		store := ex.Accounts
+		ex.Accounts = nil
+		_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+		require.ErrorIs(t, err, common.ErrNilPointer, "UpdateAccountBalances must return the error of an exchange without a store")
+		ex.Accounts = store
+		assert.Equal(t, 2.0, pollSpot(t, t.Context(), ex)[currency.BTC].Total, "a poll that stored nothing should not leave out an older one")
+		assert.Equal(t, 2.0, storedTotal(t, ex, accountA, currency.BTC), "a poll after one that stored nothing should be stored")
 	})
 
 	t.Run("a poll older than its account's latest is left out when the credentials are cleared before its reply arrives", func(t *testing.T) {
@@ -2263,10 +2371,40 @@ func TestRESTWithWebsocketAuthentication(t *testing.T) {
 			t.Parallel()
 			ex := newTestServerExchange(t, replyError(t, -1000, "An unknown error occurred while processing the request."))
 			ex.API.AuthenticatedWebsocketSupport = true
-			err := returnsWithin(t, time.Minute, func() error { return tc.call(t.Context(), ex) })
-			assert.ErrorIsf(t, err, errAPIResponse, "%s should return the refusal of its REST request", tc.name)
+			assert.ErrorIsf(t, tc.call(t.Context(), ex), errAPIResponse, "%s should return the refusal of its REST request", tc.name)
 		})
 	}
+}
+
+func TestContextWithCredentials(t *testing.T) {
+	t.Parallel()
+	ex := newLocalTestExchange(t)
+	ex.SetCredentials(nil)
+	ex.SkipAuthCheck = false
+	_, err := ex.contextWithCredentials(t.Context())
+	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "contextWithCredentials should return the error resolving the credentials")
+
+	configured := &accounts.Credentials{Key: "account-a-key", Secret: "account-a-secret", SubAccount: "account-a-sub"}
+	other := &accounts.Credentials{Key: "account-b-key", Secret: "account-b-secret"}
+	ex.SetCredentials(configured)
+	caller, cancel := context.WithCancel(t.Context())
+	ctx, err := ex.contextWithCredentials(caller)
+	require.NoError(t, err, "contextWithCredentials must not error with credentials")
+	ex.SetCredentials(other)
+	creds, err := ex.GetCredentials(ctx)
+	require.NoError(t, err, "GetCredentials must not error")
+	assert.Equal(t, configured, creds, "contextWithCredentials should keep the configured account it resolved once another is configured")
+	cancel()
+	assert.ErrorIs(t, ctx.Err(), context.Canceled, "contextWithCredentials should keep the caller's cancellation")
+
+	store := new(accounts.ContextCredentialsStore)
+	store.Load(configured)
+	ctx, err = ex.contextWithCredentials(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, store))
+	require.NoError(t, err, "contextWithCredentials must not error with a context's credentials")
+	store.Load(other)
+	creds, err = ex.GetCredentials(ctx)
+	require.NoError(t, err, "GetCredentials must not error")
+	assert.Equal(t, configured, creds, "contextWithCredentials should keep the account its context carried once the context carries another")
 }
 
 func TestLogOrderIssue(t *testing.T) {
@@ -2411,6 +2549,7 @@ func TestCheckSpotSubmitOptions(t *testing.T) {
 		{name: "limit order", modify: func(*order.Submit) {}},
 		{name: "cash", modify: func(s *order.Submit) { s.MarginType = margin.NoMargin }},
 		{name: "market order with a quote amount alone", modify: func(s *order.Submit) { s.Type, s.Price, s.Amount, s.QuoteAmount = order.Market, 0, 0, 100 }},
+		{name: "NaN base amount alone", modify: func(s *order.Submit) { s.Amount = math.NaN() }},
 		{name: "stop limit on the last price", modify: func(s *order.Submit) {
 			s.Type, s.TriggerPrice, s.TriggerPriceType = order.StopLimit, 69000, order.LastPrice
 		}},
@@ -2420,6 +2559,9 @@ func TestCheckSpotSubmitOptions(t *testing.T) {
 		}},
 		{name: "isolated margin", modify: func(s *order.Submit) { s.MarginType = margin.Isolated }, err: margin.ErrMarginTypeUnsupported, option: "isolated"},
 		{name: "base and quote amount", modify: func(s *order.Submit) { s.QuoteAmount = 100 }, err: errQuoteAmountWithAmount},
+		{name: "market order with a base and quote amount", modify: func(s *order.Submit) { s.Type, s.Price, s.QuoteAmount = order.Market, 0, 100 }, err: errQuoteAmountWithAmount},
+		{name: "base amount and a NaN quote amount", modify: func(s *order.Submit) { s.QuoteAmount = math.NaN() }, err: errQuoteAmountWithAmount},
+		{name: "NaN base amount and a quote amount", modify: func(s *order.Submit) { s.Amount, s.QuoteAmount = math.NaN(), 100 }, err: errQuoteAmountWithAmount},
 		{name: "reduce only", modify: func(s *order.Submit) { s.ReduceOnly = true }, err: errOrderOptionUnsupported, option: "reduce only"},
 		{name: "auto borrow", modify: func(s *order.Submit) { s.AutoBorrow = true }, err: errOrderOptionUnsupported, option: "borrowing"},
 		{name: "auto repay", modify: func(s *order.Submit) { s.AutoRepay = true }, err: errOrderOptionUnsupported, option: "borrowing"},
@@ -2746,12 +2888,14 @@ func TestSubmitSpotOrder(t *testing.T) {
 	resp, err := ex.submitSpotOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, QuoteAmount: 25})
 	require.NoError(t, err, "submitSpotOrder must not error")
 	assert.Equal(t, order.Filled, resp.Status, "a quote sized market order should keep Binance.US's status")
-	t.Run("a quote sized market order expired after a partial fill keeps its status", func(t *testing.T) {
+	t.Run("a quote sized market order expired after a partial fill is left to a later query", func(t *testing.T) {
 		t.Parallel()
 		expiring := routedTestExchange(t, map[string]http.HandlerFunc{"POST /api/v3/order": reply(t, nil, `{"orderId":32,"transactTime":1794466395184,"origQty":"0.0005","executedQty":"0.0003","cummulativeQuoteQty":"25","status":"EXPIRED"}`)})
 		resp, err := expiring.submitSpotOrder(t.Context(), &order.Submit{Exchange: expiring.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, QuoteAmount: 40})
 		require.NoError(t, err, "submitSpotOrder must not error")
-		assert.Equal(t, order.Expired, resp.Status, "a quote sized market order should keep Binance.US's status, as the order manager cannot settle an order without an amount")
+		assert.Equal(t, order.New, resp.Status, "a quote sized market order finished after a partial execution should be reported New for the order manager to settle")
+		assert.Equal(t, 0.0005, resp.Amount, "a quote sized market order should report the quantity Binance.US worked out, not what it filled")
+		assert.Equal(t, 40.0, resp.QuoteAmount, "a quote sized market order should report the quote amount it was placed for, not what it spent")
 		assert.Equal(t, 0.0002, resp.RemainingAmount, "a quote sized market order should report the quantity Binance.US left unfilled")
 	})
 	_, err = ex.submitSpotOrder(t.Context(), &order.Submit{Side: order.Sell, Type: order.Market})
@@ -2790,6 +2934,7 @@ func TestSpotSubmitResponse(t *testing.T) {
 	resp, err = ex.spotSubmitResponse(s, &NewOrderResponse{OrderID: 31, Status: "UNKNOWN"})
 	require.NoError(t, err, "spotSubmitResponse must not error for an unknown status")
 	assert.Equal(t, order.UnknownStatus, resp.Status, "an unknown status should be left unset")
+	assert.Equal(t, 1.0, resp.Amount, "spotSubmitResponse should keep the amount an order was placed for when the reply has no quantity")
 
 	t.Run("a market order's fills report their own prices, fee assets and the order's totals", func(t *testing.T) {
 		t.Parallel()
@@ -2971,6 +3116,32 @@ func TestSpotSubmitResponse(t *testing.T) {
 		}
 	})
 
+	t.Run("a market order sized by its quote amount reports the quantity Binance.US gives it", func(t *testing.T) {
+		t.Parallel()
+		sell := &order.Submit{Exchange: "test", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, QuoteAmount: 40}
+		for _, tc := range []struct {
+			name              string
+			placed            *NewOrderResponse
+			status            order.Status
+			amount, remaining float64
+		}{
+			{name: "filled", placed: &NewOrderResponse{OrderID: 46, OriginalQuantity: 0.0005, ExecutedQuantity: 0.0005, CumulativeQuoteQuantity: 40, Status: "FILLED"}, status: order.Filled, amount: 0.0005},
+			{name: "expired after a partial fill", placed: &NewOrderResponse{OrderID: 47, OriginalQuantity: 0.0005, ExecutedQuantity: 0.0003, CumulativeQuoteQuantity: 24, Status: "EXPIRED"}, status: order.New, amount: 0.0005, remaining: 0.0002},
+			{name: "expired unfilled", placed: &NewOrderResponse{OrderID: 48, OriginalQuantity: 0.0005, Status: "EXPIRED"}, status: order.Expired, amount: 0.0005, remaining: 0.0005},
+			{name: "expired without a quantity", placed: &NewOrderResponse{OrderID: 49, Status: "EXPIRED"}, status: order.Expired},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				resp, err := ex.spotSubmitResponse(sell, tc.placed)
+				require.NoError(t, err, "spotSubmitResponse must not error")
+				assert.Equal(t, tc.amount, resp.Amount, "spotSubmitResponse should report the order's quantity rather than what it filled")
+				assert.Equal(t, tc.remaining, resp.RemainingAmount, "spotSubmitResponse should report the quantity left unfilled")
+				assert.Equal(t, 40.0, resp.QuoteAmount, "spotSubmitResponse should report the quote amount the order was placed for")
+				assert.Equal(t, tc.status, resp.Status, "spotSubmitResponse should report the order's status, or New for an order finished after a partial execution")
+			})
+		}
+	})
+
 	t.Run("a limit buy self-trade prevention expired after a partial fill", func(t *testing.T) {
 		t.Parallel()
 		buy := &order.Submit{Exchange: "test", Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 66000.01, Amount: 0.003}
@@ -3022,18 +3193,25 @@ func TestNewOneCancelsTheOtherOrderRequest(t *testing.T) {
 	assert.Equal(t, 69900.0, req.StopLimitPrice, "a stop limit price should make the stop order a stop limit order")
 	assert.Equal(t, TimeInForceImmediateOrCancel, req.StopLimitTimeInForce, "the time in force should be the stop limit order's")
 
-	for name, modify := range map[string]func(*order.Submit){
-		"no side":          func(s *order.Submit) { s.Side = order.UnknownSide },
-		"no price":         func(s *order.Submit) { s.Price = 0 },
-		"no trigger price": func(s *order.Submit) { s.TriggerPrice = 0 },
-		"time in force":    func(s *order.Submit) { s.TimeInForce = order.FillOrKill },
+	for _, tc := range []struct {
+		name   string
+		modify func(*order.Submit)
+		err    error
+	}{
+		{name: "no side", modify: func(s *order.Submit) { s.Side = order.UnknownSide }, err: order.ErrSideIsInvalid},
+		{name: "no price", modify: func(s *order.Submit) { s.Price = 0 }, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "no trigger price", modify: func(s *order.Submit) { s.TriggerPrice = 0 }, err: errTriggerPriceRequired},
+		{name: "time in force", modify: func(s *order.Submit) { s.TimeInForce = order.FillOrKill }, err: order.ErrUnsupportedTimeInForce},
+		{name: "stop limit time in force", modify: func(s *order.Submit) {
+			s.RiskManagementModes.StopLoss.LimitPrice, s.TimeInForce = 69900, order.GoodTillDay
+		}, err: order.ErrUnsupportedTimeInForce},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			invalid := s
-			modify(&invalid)
+			tc.modify(&invalid)
 			_, err := newOneCancelsTheOtherOrderRequest(&invalid)
-			assert.Errorf(t, err, "newOneCancelsTheOtherOrderRequest should reject a list with %s", name)
+			assert.ErrorIsf(t, err, tc.err, "newOneCancelsTheOtherOrderRequest should reject a list with %s", tc.name)
 		})
 	}
 
@@ -3046,6 +3224,16 @@ func TestNewOneCancelsTheOtherOrderRequest(t *testing.T) {
 			assert.ErrorIs(t, err, errNegativeStopLimitPrice, "newOneCancelsTheOtherOrderRequest should refuse a negative stop limit price")
 		})
 	}
+
+	t.Run("NaN stop limit price", func(t *testing.T) {
+		t.Parallel()
+		withNaN := s
+		withNaN.RiskManagementModes.StopLoss.LimitPrice = math.NaN()
+		req, err := newOneCancelsTheOtherOrderRequest(&withNaN)
+		require.NoError(t, err, "newOneCancelsTheOtherOrderRequest must leave a NaN stop limit price for Binance.US to refuse")
+		assert.True(t, math.IsNaN(req.StopLimitPrice), "a NaN stop limit price should be sent on rather than left out of the list")
+		assert.Equal(t, TimeInForceGoodTillCancel, req.StopLimitTimeInForce, "the stop limit order should keep its time in force")
+	})
 }
 
 func TestSubmitOneCancelsTheOtherOrder(t *testing.T) {
@@ -3160,6 +3348,13 @@ func TestCancelOrder(t *testing.T) {
 
 	lookupFails := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request.")})
 	assert.ErrorIs(t, lookupFails.CancelOrder(t.Context(), &untypedList), errAPIResponse, "CancelOrder should return the order list lookup's error")
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{`{"symbol":"ETHUSDT"}`, `{}`}, func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1"})
+		})
+	})
 }
 
 func TestIsUntypedRequest(t *testing.T) {
@@ -3336,6 +3531,14 @@ func TestCancelAllOrders(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{`[{"symbol":"BTCUSDT","orderId":1},{"symbol":"ETHUSDT","orderId":2}]`, `[]`, `[]`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Spot})
+			return err
+		})
+	})
 }
 
 func TestSymbolPairs(t *testing.T) {
@@ -3439,6 +3642,14 @@ func TestGetOrderInfo(t *testing.T) {
 	})
 	_, err = unconvertible.GetOrderInfo(t.Context(), "5", currency.NewBTCUSDT(), asset.Spot)
 	assert.ErrorIs(t, err, errUnknownOrderStatus, "GetOrderInfo should return an order it cannot convert as an error")
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{`{"symbol":"BTCUSDT","orderId":1}`, `{"symbol":"ETHUSDT"}`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "1", currency.NewBTCUSDT(), asset.Spot)
+			return err
+		})
+	})
 }
 
 func TestSpotOrder(t *testing.T) {
@@ -3973,6 +4184,14 @@ func TestGetActiveOrders(t *testing.T) {
 		_, err := new(Exchange).GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}})
 		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "GetActiveOrders should return the error formatting a requested pair")
 	})
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{`[]`, `[]`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}})
+			return err
+		})
+	})
 }
 
 func TestAppendOrderLists(t *testing.T) {
@@ -4220,6 +4439,63 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.Equal(t, fromID, orders[0].OrderID, "GetOrderHistory should return the order at the end")
 		})
 
+		t.Run("more than a page of orders from an order ID for "+typ.String(), func(t *testing.T) {
+			t.Parallel()
+			const count = 1001
+			tag, idParam := "", "orderId"
+			if typ == order.OCO {
+				tag, idParam = "list-", "fromId"
+			}
+			exp := make([]string, count)
+			for i := range exp {
+				exp[i] = tag + strconv.Itoa(i+1)
+			}
+			page := func(w http.ResponseWriter, r *http.Request) {
+				from, err := strconv.Atoi(r.URL.Query().Get(idParam))
+				assert.NoError(t, err, "each request should carry an ID")
+				var listed []string
+				for i := from; i <= count && len(listed) < 1000; i++ {
+					id, at := strconv.Itoa(i), strconv.FormatInt(1794400000000+int64(i), 10)
+					listed = append(listed, `{"symbol":"BTCUSDT","orderId":`+id+`,"orderListId":`+id+`,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","time":`+at+`,"transactionTime":`+at+`}`)
+				}
+				writeResponse(t, w, "["+strings.Join(listed, ",")+"]")
+			}
+			paging := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/allOrders": page, "GET /api/v3/allOrderList": page})
+			orders, err := paging.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Side: order.AnySide, Type: typ, FromOrderID: exp[0]})
+			require.NoError(t, err, "GetOrderHistory must not error from an order ID")
+			got := make([]string, len(orders))
+			for i := range orders {
+				got[i] = orders[i].OrderID
+			}
+			assert.Equal(t, exp, got, "GetOrderHistory should return every order from the ID on")
+		})
+
+		t.Run("every request is made for one account for "+typ.String(), func(t *testing.T) {
+			t.Parallel()
+			// Two days of two pairs' orders take four requests, and of every symbol's order lists two
+			replies := []string{`[]`, `[]`, `[]`, `[]`}
+			if typ == order.OCO {
+				replies = replies[:2]
+			}
+			assertOneAccount(t, replies, func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, Side: order.AnySide, Type: typ, StartTime: start, EndTime: start.Add(48 * time.Hour)})
+				return err
+			})
+		})
+
+		t.Run("every page from an order ID is requested for one account for "+typ.String(), func(t *testing.T) {
+			t.Parallel()
+			fromID := "8"
+			if typ == order.OCO {
+				fromID = "list-8"
+			}
+			listed := `{"symbol":"BTCUSDT","orderId":8,"orderListId":8,"status":"FILLED","type":"MARKET","side":"SELL","contingencyType":"OCO","listOrderStatus":"ALL_DONE"}`
+			assertOneAccount(t, []string{"[" + listed + strings.Repeat(","+listed, 999) + "]", `[]`}, func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Side: order.AnySide, Type: typ, FromOrderID: fromID})
+				return err
+			})
+		})
+
 		t.Run("a start alone returns more than a page of orders within a day for "+typ.String(), func(t *testing.T) {
 			t.Parallel()
 			since := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
@@ -4363,7 +4639,8 @@ func TestGetOrderHistory(t *testing.T) {
 
 	t.Run("order lists of requested pairs the exchange cannot format", func(t *testing.T) {
 		t.Parallel()
-		_, err := new(Exchange).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.OCO, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartTime: start, EndTime: end})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "account-key", Secret: "account-secret"})
+		_, err := new(Exchange).GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.OCO, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartTime: start, EndTime: end})
 		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "GetOrderHistory should return the error formatting a requested pair")
 	})
 }
@@ -4424,7 +4701,7 @@ func TestPagedOrderHistory(t *testing.T) {
 			var requests int
 			kept, err := pagedOrderHistory(tc.start, tc.end, 1, 24*time.Hour, len(records), func(start, end time.Time) ([]record, error) {
 				requests++
-				require.Equal(t, 1, requests, "a request from an order ID must not be paged")
+				require.Equal(t, 1, requests, "pagedOrderHistory must ask for the orders from an order ID once")
 				assert.True(t, start.IsZero() && end.IsZero(), "a request from an order ID should send no window")
 				return slices.Clone(records), nil
 			}, timeOf, idOf)
@@ -4637,6 +4914,74 @@ func TestPagedOrderHistory(t *testing.T) {
 		}, timeOf, idOf)
 		require.NoError(t, err, "pagedOrderHistory must not error")
 		assert.Equal(t, wide, got, "pagedOrderHistory should keep each order whose ID differs from another's only above 32 bits")
+	})
+}
+
+func TestOrdersFromID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		fromID   uint64
+		held     []uint64
+		newest   bool
+		requests []uint64
+		exp      []uint64
+	}{
+		{name: "one page", fromID: 5, held: []uint64{3, 5}, requests: []uint64{5}, exp: []uint64{5}},
+		{name: "a last page with one order", fromID: 3, held: []uint64{3, 5, 9}, requests: []uint64{3, 6}, exp: []uint64{3, 5, 9}},
+		{name: "a last page that is full", fromID: 3, held: []uint64{3, 5, 9, 12}, requests: []uint64{3, 6, 13}, exp: []uint64{3, 5, 9, 12}},
+		{name: "pages listing their most recent first", fromID: 3, held: []uint64{3, 5, 9}, newest: true, requests: []uint64{3, 6}, exp: []uint64{5, 3, 9}},
+		{name: "no ID", held: []uint64{3, 5, 9}, requests: []uint64{0}, exp: []uint64{3, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests []uint64
+			orders, err := ordersFromID(tc.fromID, 2, func(fromID uint64) ([]uint64, error) {
+				requests = append(requests, fromID)
+				require.LessOrEqual(t, len(requests), len(tc.requests), "ordersFromID must not request more pages than the case needs")
+				var page []uint64
+				for _, id := range tc.held {
+					if id >= fromID && len(page) < 2 {
+						page = append(page, id)
+					}
+				}
+				if tc.newest {
+					slices.Reverse(page)
+				}
+				return page, nil
+			}, func(id *uint64) uint64 { return *id })
+			require.NoError(t, err, "ordersFromID must not error")
+			assert.Equal(t, tc.exp, orders, "ordersFromID should return every order from the ID on once")
+			assert.Equal(t, tc.requests, requests, "ordersFromID should request each page from the ID after the last page's highest")
+		})
+	}
+
+	t.Run("a venue repeating orders", func(t *testing.T) {
+		t.Parallel()
+		pages := [][]uint64{{3, 5}, {5, 6}, {6, 7}, {6, 7}}
+		var requests int
+		orders, err := ordersFromID(3, 2, func(uint64) ([]uint64, error) {
+			require.Less(t, requests, len(pages), "ordersFromID must stop once a page has no order from the ID it was requested from")
+			requests++
+			return pages[requests-1], nil
+		}, func(id *uint64) uint64 { return *id })
+		require.NoError(t, err, "ordersFromID must not error")
+		assert.Equal(t, []uint64{3, 5, 6, 7}, orders, "ordersFromID should return a repeated order once")
+	})
+
+	t.Run("a failed page", func(t *testing.T) {
+		t.Parallel()
+		var requests int
+		orders, err := ordersFromID(3, 2, func(fromID uint64) ([]uint64, error) {
+			requests++
+			require.LessOrEqual(t, requests, 2, "ordersFromID must request nothing after a page fails")
+			if requests == 2 {
+				return nil, errAPIResponse
+			}
+			return []uint64{fromID, fromID + 1}, nil
+		}, func(id *uint64) uint64 { return *id })
+		assert.ErrorIs(t, err, errAPIResponse, "ordersFromID should return a page's error")
+		assert.Nil(t, orders, "ordersFromID should return no orders when a page fails, as they would look complete")
 	})
 }
 
@@ -4954,6 +5299,14 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetWithdrawalsHistory should require a coin")
 	_, err = ex.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Futures)
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "GetWithdrawalsHistory should reject an asset other than spot")
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{"[{}" + strings.Repeat(",{}", fundingHistoryPageLimit-1) + "]", `[]`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Spot)
+			return err
+		})
+	})
 }
 
 func TestWithdrawalStatusString(t *testing.T) {
@@ -5010,6 +5363,14 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	assert.Equal(t, int32(1), withdrawals.Load(), "WithdrawCryptocurrencyFunds should withdraw once")
 	_, err = ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{})
 	assert.Error(t, err, "WithdrawCryptocurrencyFunds should reject an invalid request")
+
+	t.Run("every request is made for one account", func(t *testing.T) {
+		t.Parallel()
+		assertOneAccount(t, []string{testCoinInfo, `{"id":"withdrawal-1"}`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress}})
+			return err
+		})
+	})
 }
 
 func TestWithdrawFiatFunds(t *testing.T) {

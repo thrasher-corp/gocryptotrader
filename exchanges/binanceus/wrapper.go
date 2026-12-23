@@ -497,24 +497,19 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 }
 
 // UpdateAccountBalances retrieves currency balances. A poll requests, stores and returns the balances of the account
-// whose credentials it resolves when it begins, whichever account is configured by the time its reply arrives. A poll of
-// the configured account, whose User Data Stream the WebSocket API connection subscribes, as the poll begins or as its
-// reply is stored, is ordered by that account's updates: a currency the stream reported at or after the account update
-// time the snapshot shows keeps its stored balance, as keepStreamedSpotBalances explains, and a snapshot older than the
-// latest one stored is not stored, with the stored balances returned in its place. Any other poll is stored as it is
+// whose credentials it resolves when it begins, whichever account is configured by the time its reply arrives, and is
+// ordered by that account's updates: a currency its User Data Stream reported at or after the account update time the
+// snapshot shows keeps its stored balance, as keepStreamedSpotBalances explains, and a snapshot older than the latest
+// one stored is not stored, with the stored balances returned in its place
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
 	if assetType != asset.Spot {
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, assetType)
 	}
-	// The configured account is read before the poll's credentials, so an account configured in between is the poll's
-	// own and orders it once its reply is stored
-	configured := e.GetDefaultCredentials()
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
 	ctx = accounts.DeployCredentialsToContext(ctx, creds)
-	ordered := configured != nil && *creds == *configured
 	resp, err := e.GetAccount(ctx)
 	if err != nil {
 		return nil, err
@@ -533,20 +528,16 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 	asOf := resp.UpdateTime.Time()
 	var stale bool
 	if err := e.withBalanceStore(func() error {
-		ordered = ordered || e.isConfiguredAccount(creds)
-		if ordered {
-			if stale = e.isStaleSpotSnapshot(creds, asOf); stale {
-				return nil
-			}
-			e.keepStreamedSpotBalances(creds, subAccount, asOf)
+		if stale = e.isStaleSpotSnapshot(creds, asOf); stale {
+			return nil
 		}
-		if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
-			return err
-		}
-		if ordered {
+		e.keepStreamedSpotBalances(creds, subAccount, asOf)
+		err := e.Accounts.Save(ctx, subAccts, true)
+		// Save stores every balance it can before it returns an error, but none before Setup provides the store
+		if e.Accounts != nil {
 			e.recordBalanceSnapshot(creds, asOf)
 		}
-		return nil
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -656,6 +647,16 @@ func (e *Exchange) canUseWebsocketAPIForOrders(ctx context.Context) bool {
 // while REST checks that they name the same order, so such a request goes over REST
 func (e *Exchange) overWebsocketAPI(ctx context.Context, byID, byClientID bool) bool {
 	return (!byID || !byClientID) && e.canUseWebsocketAPIForOrders(ctx)
+}
+
+// contextWithCredentials returns ctx carrying the credentials it resolves now, so a call making several requests makes
+// them all for one account, whichever account is configured or loaded into ctx's credentials store meanwhile
+func (e *Exchange) contextWithCredentials(ctx context.Context) (context.Context, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds), nil
 }
 
 // logOrderIssue logs a value of an order that could not be converted, which leaves that value unset: a listing still
@@ -803,7 +804,7 @@ func checkSpotSubmitOptions(s *order.Submit) error {
 	if s.MarginType != margin.Unset && s.MarginType != margin.NoMargin {
 		return fmt.Errorf("%w: %s for a %s order", margin.ErrMarginTypeUnsupported, s.MarginType, s.AssetType)
 	}
-	if s.Amount > 0 && s.QuoteAmount > 0 {
+	if s.Amount != 0 && s.QuoteAmount != 0 {
 		return errQuoteAmountWithAmount
 	}
 	risk := s.RiskManagementModes
@@ -928,10 +929,13 @@ func (e *Exchange) spotSubmitResponse(s *order.Submit, placed *NewOrderResponse)
 		e.logOrderIssue(resp.OrderID, err)
 	}
 	resp.RemainingAmount = remainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity, placed.PreventedQuantity, resp.Status)
-	if resp.Amount > 0 && placed.ExecutedQuantity > 0 && placed.ExecutedQuantity < placed.OriginalQuantity && resp.Status.IsInactive() {
+	if resp.Amount == 0 {
+		// Binance.US works out the quantity of a market order sized by its quote amount
+		resp.Amount = placed.OriginalQuantity.Float64()
+	}
+	if placed.ExecutedQuantity > 0 && placed.ExecutedQuantity < placed.OriginalQuantity && resp.Status.IsInactive() {
 		// A submit response carries no executed amount, so an order Binance.US finished after executing part of it is
-		// reported New for the order manager to settle from a later query. A quote sized market order keeps Binance.US's
-		// status, since the order manager cannot treat an order without an amount as active
+		// reported New for the order manager to settle from a later query
 		resp.Status = order.New
 	}
 	if placed.ExecutedQuantity > 0 {
@@ -991,7 +995,7 @@ func newOneCancelsTheOtherOrderRequest(s *order.Submit) (*OneCancelsTheOtherOrde
 	if limitPrice < 0 {
 		return nil, errNegativeStopLimitPrice
 	}
-	if limitPrice > 0 {
+	if limitPrice != 0 {
 		req.StopLimitPrice = limitPrice
 		// The limit maker order is post only by type, so the time in force can only be the stop limit order's
 		if req.StopLimitTimeInForce, err = timeInForceString(s.TimeInForce &^ order.PostOnly); err != nil {
@@ -1049,6 +1053,9 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	}
 	orderID, isList, err := parseSpotOrderID(o.OrderID)
 	if err != nil {
+		return err
+	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
 		return err
 	}
 	cancelList := func(orderListID *uint64, listClientOrderID string) error {
@@ -1176,6 +1183,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	if req.AssetType != asset.Spot {
 		return resp, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return resp, err
+	}
 	useWebsocket := e.canUseWebsocketAPIForOrders(ctx)
 	pairs := currency.Pairs{req.Pair}
 	if req.Pair.IsEmpty() {
@@ -1252,6 +1263,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	}
 	id, isList, err := parseSpotOrderID(orderID)
 	if err != nil {
+		return nil, err
+	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
 		return nil, err
 	}
 	if isList {
@@ -1446,6 +1460,9 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if err != nil {
 		return nil, err
 	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
+		return nil, err
+	}
 	useWebsocket := e.canUseWebsocketAPIForOrders(ctx)
 	var orders []order.Detail
 	if req.Type == order.OCO {
@@ -1520,6 +1537,9 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Det
 // one, so Binance's 24 hours for the same endpoints is kept
 const orderHistorySpan = 24 * time.Hour
 
+// orderHistoryPageLimit is the most orders or order lists one history request returns
+const orderHistoryPageLimit = 1000
+
 // GetOrderHistory returns the requested pairs' orders of every status: orders from FromOrderID on, or OCO order lists
 // from an order list ID on, which needs the OCO type, filtered to the request's time window, or the orders Binance.US
 // returns for the request's time window, requested a day at a time, a start time alone up to now. An end time alone needs
@@ -1542,6 +1562,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if isList && req.Type != order.OCO {
 		return nil, fmt.Errorf("%w: %q", errOrderListIDRequiresOCOType, req.FromOrderID)
 	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
+		return nil, err
+	}
 	// Binance.US, or pagedOrderHistory from an order ID, has applied the window by the time the orders are filtered.
 	// Binance.US may go by when an order was last updated rather than by its Date, so applying the window again could
 	// drop orders it returned
@@ -1552,18 +1575,24 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		if err != nil {
 			return nil, err
 		}
-		lists, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, orderHistorySpan, 1000, func(start, end time.Time) ([]OneCancelsTheOtherOrderResponse, error) {
-			return e.GetAllOneCancelsTheOtherOrders(ctx, &AllOrderListsRequest{FromID: fromID, StartTime: start, EndTime: end, Limit: 1000})
-		}, func(l *OneCancelsTheOtherOrderResponse) time.Time { return l.TransactionTime.Time() }, func(l *OneCancelsTheOtherOrderResponse) uint64 { return l.OrderListID })
+		idOf := func(l *OneCancelsTheOtherOrderResponse) uint64 { return l.OrderListID }
+		lists, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, orderHistorySpan, orderHistoryPageLimit, func(start, end time.Time) ([]OneCancelsTheOtherOrderResponse, error) {
+			return ordersFromID(fromID, orderHistoryPageLimit, func(id uint64) ([]OneCancelsTheOtherOrderResponse, error) {
+				return e.GetAllOneCancelsTheOtherOrders(ctx, &AllOrderListsRequest{FromID: id, StartTime: start, EndTime: end, Limit: orderHistoryPageLimit})
+			}, idOf)
+		}, func(l *OneCancelsTheOtherOrderResponse) time.Time { return l.TransactionTime.Time() }, idOf)
 		if err != nil {
 			return nil, err
 		}
 		return e.filterOrders(filter, e.appendOrderLists(orders, lists, requested)), nil
 	}
+	idOf := func(o *TradeOrderResponse) uint64 { return o.OrderID }
 	for _, p := range req.Pairs {
-		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, orderHistorySpan, 1000, func(start, end time.Time) ([]TradeOrderResponse, error) {
-			return e.AllOrders(ctx, &AllOrdersRequest{Symbol: p, OrderID: fromID, StartTime: start, EndTime: end, Limit: 1000})
-		}, func(o *TradeOrderResponse) time.Time { return o.Time.Time() }, func(o *TradeOrderResponse) uint64 { return o.OrderID })
+		history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, orderHistorySpan, orderHistoryPageLimit, func(start, end time.Time) ([]TradeOrderResponse, error) {
+			return ordersFromID(fromID, orderHistoryPageLimit, func(id uint64) ([]TradeOrderResponse, error) {
+				return e.AllOrders(ctx, &AllOrdersRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: orderHistoryPageLimit})
+			}, idOf)
+		}, func(o *TradeOrderResponse) time.Time { return o.Time.Time() }, idOf)
 		if err != nil {
 			return nil, err
 		}
@@ -1584,11 +1613,11 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 // or when paging back ends where it started, inclusive, so orders sharing that millisecond are kept, and orders already
 // fetched are dropped by ID; only orders beyond a full page within one millisecond, or within a span's first or last
 // two, cannot be reached. No further span is requested if it would start after now. Without a window or an order ID,
-// one request leaves the time range to Binance.US. A request from an order ID is one request without a window, which
-// returns the orders from that ID on: the endpoints let a window override the ID, or refuse the two together, so the
-// window is applied to the orders returned, either bound alone included. Each page is put in time order first, as the
-// order list history lists its most recent order lists first. Without an order ID, a lone start is paged up to now,
-// unless it is after now, and a lone end is refused, as it gives no start to page from
+// one request leaves the time range to Binance.US. From an order ID, fetchPage is called once without a window for the
+// orders from that ID on: the endpoints let a window override the ID, or refuse the two together, so the window is
+// applied to the orders returned, either bound alone included. Each page is put in time order first, as the order list
+// history lists its most recent order lists first. Without an order ID, a lone start is paged up to now, unless it is
+// after now, and a lone end is refused, as it gives no start to page from
 func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.Duration, limit int, fetchPage func(start, end time.Time) ([]T, error), timeOf func(*T) time.Time, idOf func(*T) uint64) ([]T, error) {
 	fetch := func(start, end time.Time) ([]T, error) {
 		page, err := fetchPage(start, end)
@@ -1710,6 +1739,32 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 			return orders, nil
 		}
 		spanStart = spanEnd
+	}
+}
+
+// ordersFromID fetches the orders from fromID on, each page from the ID after the highest of the page before it, until a
+// page has fewer than limit orders or none from the ID it was requested from. Without an ID it fetches one page
+func ordersFromID[T any](fromID uint64, limit int, fetchPage func(fromID uint64) ([]T, error), idOf func(*T) uint64) ([]T, error) {
+	if fromID == 0 {
+		return fetchPage(fromID)
+	}
+	var orders []T
+	for {
+		page, err := fetchPage(fromID)
+		if err != nil {
+			return nil, err
+		}
+		next := fromID
+		for i := range page {
+			if id := idOf(&page[i]); id >= fromID {
+				orders = append(orders, page[i])
+				next = max(next, id+1)
+			}
+		}
+		if len(page) < limit || next == fromID {
+			return orders, nil
+		}
+		fromID = next
 	}
 }
 
@@ -1982,6 +2037,10 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, a
 	if c.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var withdrawals []WithdrawalRecordResponse
 	for {
 		page, err := e.WithdrawalHistory(ctx, &WithdrawalHistoryRequest{Coin: c, Offset: uint64(len(withdrawals)), Limit: fundingHistoryPageLimit})
@@ -2050,6 +2109,10 @@ func (e *Exchange) GetDepositAddress(ctx context.Context, cryptocurrency currenc
 // so a request without a chain is sent on the coin's default network
 func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequest *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := withdrawRequest.Validate(); err != nil {
+		return nil, err
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
 		return nil, err
 	}
 	network := withdrawRequest.Crypto.Chain

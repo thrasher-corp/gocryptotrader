@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -1385,6 +1386,7 @@ func TestManageSubs(t *testing.T) {
 	failing := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "fail@ticker", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}}
 	err := ex.manageSubs(t.Context(), conn, wsSubscribeMethod, subscription.List{failing})
 	assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "manageSubs should report a subscription the server refused")
+	assert.ErrorIs(t, err, common.ErrUnknownError, "manageSubs should report a reply other than null as an unknown error")
 	assert.Nil(t, ex.Websocket.GetSubscription(failing), "manageSubs should remove a refused subscription")
 	unanswered := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "noresult@ticker", Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}}
 	err = ex.manageSubs(t.Context(), conn, wsSubscribeMethod, subscription.List{unanswered})
