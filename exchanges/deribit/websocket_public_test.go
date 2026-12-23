@@ -24,6 +24,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -779,6 +780,7 @@ func resubscribed(t *testing.T, ex *Exchange, done <-chan error) error {
 
 func TestSubscribeAgain(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	newSub := func() *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
 		sub.SetKey(subscription.QualifiedKey{Subscription: sub})

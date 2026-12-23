@@ -114,6 +114,10 @@ and `GetWithdrawalsHistory` the latest 1000 withdrawals of a currency, or of eac
 `GetDepositAddress` and withdrawals; a currency without networks has none. `GetDepositAddress` refuses an address
 Deribit reports on a network other than the one requested.
 
+`WithdrawCryptocurrencyFunds` sends the request's `IdempotencyToken`, of 8 to 128 characters, as Deribit's nonce, so
+that a withdrawal sent again, after a timeout for example, is not made twice. Coinbase wallet type accounts ignore the
+nonce, so there a withdrawal sent again is made again.
+
 ### Fees
 
 `GetFeeByType` estimates a trade's fee at its instrument's standard maker or taker commission of what Deribit charges it

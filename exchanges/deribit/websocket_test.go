@@ -35,6 +35,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -296,7 +297,9 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 		t.Run("rate limit failure", func(t *testing.T) {
 			// An aborted rate limit barrier fails a request's rate limit, which the limiters every Exchange shares cannot be
 			// made to do for one test
-			contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Bounds the wait if the abort is lost
+			defer cancel()
+			contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
 			require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
 			request.AbortRateLimitBarrier(contexts[0])
 			requests := len(venue.received("public/get_time"))
@@ -1659,6 +1662,7 @@ func TestIsRoutedSpotSensitive(t *testing.T) {
 
 func TestExpandSubscriptions(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, time.Minute)
 	ex := newTestExchange(t)
 	subs, err := ex.expandSubscriptions(subscription.List{
 		{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}},
@@ -2237,6 +2241,7 @@ func TestSubscribe(t *testing.T) {
 
 	t.Run("book channels requested at once", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		ex, venue := newWebsocketTestExchange(t)
 		conn := subscriptionConnection(t, ex)
 		venue.delayNext("public/subscribe", 200*time.Millisecond)
@@ -2264,6 +2269,7 @@ func TestSubscribe(t *testing.T) {
 		} {
 			t.Run(tc.access, func(t *testing.T) {
 				t.Parallel()
+				testutils.EndWithin(t, time.Minute)
 				ex, venue := newWebsocketTestExchange(t)
 				conn := subscriptionConnection(t, ex)
 				method := tc.access + "/subscribe"

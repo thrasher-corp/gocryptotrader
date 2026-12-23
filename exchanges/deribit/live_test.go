@@ -141,7 +141,7 @@ func (*websocketVenue) refuse(string, int) {}
 
 func (*websocketVenue) retryNext(string, int) {}
 
-func (*websocketVenue) answerNext(string, string) {}
+func (*websocketVenue) answerNext(string, ...string) {}
 
 func (*websocketVenue) push(*testing.T, int, []byte) {}
 

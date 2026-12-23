@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 func TestWebsocketHandleOrders(t *testing.T) {
@@ -144,6 +145,7 @@ func TestRelayOrders(t *testing.T) {
 // fullRelay returns a relay whose buffer is full, so every send to it fails, and the error such a send wraps
 func fullRelay(t *testing.T) (*stream.Relay, error) {
 	t.Helper()
+	testutils.EndWithin(t, time.Minute)
 	full := stream.NewRelay(1)
 	require.NoError(t, full.Send(t.Context(), "filler"), "Send must fill the relay")
 	refused := errors.Unwrap(full.Send(t.Context(), "refused"))
@@ -446,6 +448,7 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 	})
 
 	t.Run("save whose publication failed", func(t *testing.T) {
+		limitMockedTest(t) // The limit startUpdate sets comes too late to cover the dispatcher's cleanups
 		// Serial and on one processor: the process-wide dispatcher it starts has one job slot, which other tests'
 		// publications would share, and its one worker must not take a job off the filled slot before the notification's
 		// balance is published

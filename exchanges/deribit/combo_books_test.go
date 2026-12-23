@@ -245,6 +245,7 @@ func testFutureComboDetails() *ComboResponse {
 
 func TestGetComboDetails(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	_, err := e.GetComboDetails(t.Context(), "")
 	require.ErrorIs(t, err, errComboIDRequired, "GetComboDetails must reject an empty combo ID")
 

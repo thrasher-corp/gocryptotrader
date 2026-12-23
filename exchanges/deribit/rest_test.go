@@ -107,10 +107,21 @@ func captureLogs(t *testing.T) func() []logEntry {
 	}
 }
 
+// limitMockedTest ends the run if a test of mocked replies takes over five minutes, as a mock that answers every request
+// alike can keep the code under test retrying until go test's own limit. A test's parallel subtests, which queue behind
+// other tests, count towards the five minutes. A run without go test's limit, such as a debugger's, gets none here either
+func limitMockedTest(t *testing.T) {
+	t.Helper()
+	if _, limited := t.Deadline(); limited {
+		testutils.EndWithin(t, 5*time.Minute)
+	}
+}
+
 // newTestServerExchange returns an exchange, with placeholder credentials, whose REST requests the handler serves, for
 // responses the mock recording cannot express, such as malformed payloads and errors
 func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	t.Helper()
+	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -163,6 +174,7 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // so time out after a short HTTP client timeout, and the transport counting the requests its client sends
 func newTimeoutServerExchange(t *testing.T) (*Exchange, *countingTransport) {
 	t.Helper()
+	testutils.EndWithin(t, time.Minute)
 	unanswered := make(chan struct{})
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -1305,6 +1317,13 @@ func TestIsPrivateMethod(t *testing.T) {
 
 func TestRetryRequest(t *testing.T) {
 	t.Parallel()
+	// reply returns err until the attempts pass their limit, so a retry that has lost it ends and the assertions report it
+	reply := func(attempts int, err error) error {
+		if attempts > maximumRequestAttempts {
+			return nil
+		}
+		return err
+	}
 	synctest.Test(t, func(t *testing.T) {
 		retry := &APIError{Code: errorCodeRetry, Message: "retry"}
 		start := time.Now()
@@ -1322,7 +1341,7 @@ func TestRetryRequest(t *testing.T) {
 		var attempts int
 		err = retryRequest(t.Context(), func() error {
 			attempts++
-			return retry
+			return reply(attempts, retry)
 		})
 		assert.ErrorIs(t, err, retry, "retryRequest should return the last retry error")
 		assert.Equal(t, 5, attempts, "retryRequest should stop at the maximum number of attempts")
@@ -1331,7 +1350,7 @@ func TestRetryRequest(t *testing.T) {
 		other := &APIError{Code: 10028, Message: "too_many_requests"}
 		err = retryRequest(t.Context(), func() error {
 			attempts++
-			return other
+			return reply(attempts, other)
 		})
 		assert.ErrorIs(t, err, other, "retryRequest should return an error Deribit does not ask to retry")
 		assert.Equal(t, 1, attempts, "retryRequest should not retry an error Deribit does not ask to retry")
@@ -1339,15 +1358,17 @@ func TestRetryRequest(t *testing.T) {
 		attempts = 0
 		err = retryRequest(request.WithRetryNotAllowed(t.Context()), func() error {
 			attempts++
-			return retry
+			return reply(attempts, retry)
 		})
 		assert.ErrorIs(t, err, retry, "retryRequest should return Deribit's retry error when the context allows no retries")
 		assert.Equal(t, 1, attempts, "retryRequest should send the request once when the context allows no retries")
 
+		attempts = 0
 		ctx, cancel := context.WithCancel(t.Context())
 		err = retryRequest(ctx, func() error {
 			cancel()
-			return retry
+			attempts++
+			return reply(attempts, retry)
 		})
 		assert.ErrorIs(t, err, context.Canceled, "retryRequest should stop waiting once the context is done")
 	})
@@ -1361,7 +1382,7 @@ func TestRetryRequest(t *testing.T) {
 			var attempts int
 			err := retryRequest(ctx, func() error {
 				attempts++
-				return &APIError{Code: errorCodeRetry, Message: "retry"}
+				return reply(attempts, &APIError{Code: errorCodeRetry, Message: "retry"})
 			})
 			assert.ErrorIs(t, err, context.DeadlineExceeded, "retryRequest should return the context's error")
 			assert.Equal(t, 1, attempts, "retryRequest should not send the request again once the context is done")
@@ -1390,7 +1411,7 @@ func TestRetryRequest(t *testing.T) {
 			var attempts int
 			err := retryRequest(t.Context(), func() error {
 				attempts++
-				return &APIError{Code: errorCodeRetry, Message: "retry " + strconv.Itoa(attempts)}
+				return reply(attempts, &APIError{Code: errorCodeRetry, Message: "retry " + strconv.Itoa(attempts)})
 			})
 			assert.EqualError(t, err, "code 10040: retry 5", "retryRequest should return the last attempt's error")
 		})

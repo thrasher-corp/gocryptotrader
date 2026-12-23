@@ -36,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"golang.org/x/time/rate"
 )
@@ -111,6 +112,7 @@ func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 // records the replay's dry run. TestRecordingSkipsMockOnlySubtests runs serially, as it changes e, which other tests
 // use, and the working directory
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
+	limitMockedTest(t)
 	notRecorded := map[string]func(*testing.T){
 		"TestAuthenticate":                  TestAuthenticate,
 		"TestCancelByLabel":                 TestCancelByLabel,
@@ -432,8 +434,9 @@ type websocketVenue struct {
 	notices map[string][]byte
 	// retries counts the requests of each method still to be answered with Deribit's code 10040, which asks for a retry
 	retries map[string]int
-	// answers holds the response body the mock answers the next request of a method with in place of its usual answer
-	answers map[string]json.RawMessage
+	// answers holds the response bodies the mock answers the next requests of a method with, in turn, in place of its
+	// usual answer
+	answers map[string][]string
 	// conns holds each connection by its number, once it has sent a request
 	conns map[int]*gws.Conn
 	// writeMu serialises the mock's writes, which a delayed answer makes from its own goroutine
@@ -545,14 +548,15 @@ func (v *websocketVenue) write(conn *gws.Conn, msg []byte) {
 	_ = conn.WriteMessage(gws.TextMessage, msg)
 }
 
-// answerNext has the mock answer the next request of a method with a response body, holding its result or error
-func (v *websocketVenue) answerNext(method, body string) {
+// answerNext has the mock answer the next requests of a method with response bodies in turn, each holding its result or
+// error; an empty one leaves its request the usual answer
+func (v *websocketVenue) answerNext(method string, bodies ...string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.answers == nil {
-		v.answers = make(map[string]json.RawMessage)
+		v.answers = make(map[string][]string)
 	}
-	v.answers[method] = json.RawMessage(body)
+	v.answers[method] = bodies
 }
 
 // delayNext has the mock answer the next request of a method only after a delay, answering any request it receives
@@ -570,6 +574,7 @@ func (v *websocketVenue) delayNext(method string, delay time.Duration) {
 // requests meanwhile as usual; the test's cleanup calls it too, so an answer held is never left waiting
 func (v *websocketVenue) holdNext(t *testing.T, method string) func() {
 	t.Helper()
+	testutils.EndWithin(t, time.Minute)
 	gate := make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(release)
@@ -663,6 +668,7 @@ func (v *websocketVenue) connectionCount() int {
 // on loopback, as the exchange dials with a plain dialer that cannot reach the in-memory network
 func startWebsocketVenue(t *testing.T) (string, *websocketVenue) {
 	t.Helper()
+	limitMockedTest(t)
 	venue := new(websocketVenue)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Numbered before the upgrade is answered, so the number follows the order the connections are dialled in
@@ -692,8 +698,9 @@ func (v *websocketVenue) record(req *websocketVenueRequest, conn *gws.Conn) venu
 		v.retries[req.Method]--
 		answering.retry = true
 	}
-	answering.body = v.answers[req.Method]
-	delete(v.answers, req.Method)
+	if bodies := v.answers[req.Method]; len(bodies) != 0 {
+		answering.body, v.answers[req.Method] = json.RawMessage(bodies[0]), bodies[1:]
+	}
 	answering.delay = v.delays[req.Method]
 	delete(v.delays, req.Method)
 	if gate, ok := v.gates[req.Method]; ok {
@@ -728,7 +735,7 @@ func (v *websocketVenue) answer(connection int, msg []byte, conn *gws.Conn) erro
 	}
 	result, answerErr := websocketVenueResult(&req)
 	switch {
-	case answering.body != nil:
+	case len(answering.body) != 0:
 		result, answerErr = answering.body, nil
 	case answerErr != nil:
 		result = json.RawMessage(`{"error":{"code":-32601,"message":"no mock response"}}`)

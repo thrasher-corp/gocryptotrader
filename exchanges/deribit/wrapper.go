@@ -1428,7 +1428,8 @@ func (e *Exchange) GetAvailableTransferChains(ctx context.Context, c currency.Co
 // key, as on an account with two-factor authentication, the request's one-time password confirms the withdrawal once,
 // zero padded to six digits; a zero password means none was set, so a code of 000000 cannot be sent this way. Without
 // one, Deribit's SecurityKeyChallengeError is returned, which the withdrawal must be confirmed through with Withdraw
-// and WithSecurityKeyAuthorisation
+// and WithSecurityKeyAuthorisation. The request's idempotency token, of 8 to 128 characters when set, is sent as the
+// nonce that keeps a repeated request from withdrawing again, which Coinbase wallet type accounts ignore
 func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, r *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
@@ -1439,6 +1440,7 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, r *withdraw.
 		Address:  r.Crypto.Address,
 		Tag:      r.Crypto.AddressTag,
 		Network:  r.Crypto.Chain,
+		Nonce:    r.IdempotencyToken,
 	}
 	overWebsocket := e.websocketForWrapper(true)
 	resp, err := e.withdraw(ctx, arg, overWebsocket)

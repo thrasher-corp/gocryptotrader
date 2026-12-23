@@ -68,6 +68,7 @@ func TestGetStatus(t *testing.T) {
 
 func TestTestConnection(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	for _, expectedResult := range []string{"bogus", "Exception"} {
 		t.Run("expected result "+expectedResult, func(t *testing.T) {
 			t.Parallel()

@@ -1146,6 +1146,7 @@ func testInstrumentNotFound() *APIError {
 
 func TestGetInstrument(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	_, err := e.GetInstrument(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetInstrument must reject an empty instrument name")
 

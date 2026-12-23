@@ -2,6 +2,7 @@ package deribit
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -662,8 +663,8 @@ func mockWrapperSellSubmit() *order.Submit {
 	}
 }
 
-// mockWrapperWithdrawRequest returns the withdrawal of Deribit's documented withdraw example, without the priority and
-// nonce the wrapper does not send
+// mockWrapperWithdrawRequest returns the withdrawal of Deribit's documented withdraw example, without the priority the
+// wrapper does not send
 func mockWrapperWithdrawRequest() *withdraw.Request {
 	return &withdraw.Request{
 		Exchange: "Deribit",
@@ -2015,6 +2016,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply requested before a notification", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			// Notifications handled while the request is answered are newer than its reply
@@ -2039,6 +2041,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply for credentials no notification saved", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			// The websocket's notifications carry the exchange's own credentials' balances, not those the request is sent
@@ -2059,6 +2062,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply requested before another update", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		var requests atomic.Int32
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -2171,7 +2175,12 @@ func TestUpdateAccountBalances(t *testing.T) {
 		pending := make(chan pendingReply, 2)
 		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reply := pendingReply{body: make(chan string, 1)}
-			pending <- reply
+			select {
+			case pending <- reply:
+			default:
+				assert.Fail(t, "each update should send one request")
+				return
+			}
 			select {
 			case body := <-reply.body:
 				_, err := w.Write([]byte(`{"jsonrpc":"2.0","result":{"summaries":[` + body + `]}}`))
@@ -2236,6 +2245,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply requested before a notification for one currency", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			assert.NoError(t, ex.wsHandlePortfolio(t.Context(), notification("user.portfolio.any", `{"currency":"ETH","balance":3,"available_withdrawal_funds":3}`)), "wsHandlePortfolio should not error")
@@ -2255,6 +2265,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply requested before a notification repeating the saved balance", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		saved := accounts.Balance{Currency: currency.ETH, Total: 3, Hold: 1, Free: 2}
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -2284,6 +2295,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("notified balance missing", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			// A notification recorded while the request is answered whose balance the store no longer holds
@@ -2301,6 +2313,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	t.Run("reply requested before a notification that saved nothing", func(t *testing.T) {
 		t.Parallel()
+		testutils.EndWithin(t, time.Minute)
 		var ex *Exchange
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			assert.ErrorIs(t, ex.wsHandlePortfolio(t.Context(), notification("user.portfolio.any", `{"balance":3}`)), currency.ErrCurrencyCodeEmpty, "wsHandlePortfolio should refuse a notification without a currency")
@@ -2794,9 +2807,12 @@ func TestGetRecentTrades(t *testing.T) {
 
 func TestGetHistoricTrades(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	pair := wrapperTestPair(t, asset.Futures)
 	start, end := wrapperHistoricTradesWindow()
-	trades, err := e.GetHistoricTrades(t.Context(), pair, asset.Futures, start, end)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Ends a pager that never stops
+	t.Cleanup(cancel)
+	trades, err := e.GetHistoricTrades(ctx, pair, asset.Futures, start, end)
 	require.NoError(t, err, "GetHistoricTrades must not error")
 	require.NotEmpty(t, trades, "GetHistoricTrades must return trades")
 	for i := range trades {
@@ -5900,41 +5916,38 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		confirmation = `{"currency":"BTC","amount":0.4,"address":"2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz","challenge":"` + testSecurityKeyChallenge + `","authorization_data":`
 	)
 	for _, tc := range []struct {
-		name            string
-		oneTimePassword int64
+		name             string
+		oneTimePassword  int64
+		idempotencyToken string
 		// unconfirmedResult and confirmedResult answer the withdrawal and its confirmation
 		unconfirmedResult string
 		confirmedResult   string
 		// sent holds the params of each withdrawal request expected
 		sent []string
 		exp  *withdraw.ExchangeResponse
-		// challenged expects the challenge to be returned, and code Deribit's error
+		// challenged expects the challenge to be returned, code Deribit's error, and err a refusal to send the withdrawal
 		challenged bool
 		code       int64
+		err        error
 	}{
 		{name: "a withdrawal confirmed with its one-time password", oneTimePassword: 602051, unconfirmedResult: challenged, confirmedResult: withdrawal, sent: []string{unconfirmed, confirmation + `"602051"}`}, exp: &withdraw.ExchangeResponse{ID: "1", Status: "unconfirmed"}},
 		{name: "a one-time password with leading zeros", oneTimePassword: 51, unconfirmedResult: challenged, confirmedResult: withdrawal, sent: []string{unconfirmed, confirmation + `"000051"}`}, exp: &withdraw.ExchangeResponse{ID: "1", Status: "unconfirmed"}},
+		{name: "an idempotency token, repeated by the confirmation", oneTimePassword: 602051, idempotencyToken: "bF1_gfgcsd", unconfirmedResult: challenged, confirmedResult: withdrawal, sent: []string{`{"currency":"BTC","amount":0.4,"address":"2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz","nonce":"bF1_gfgcsd"}`, confirmation + `"602051","nonce":"bF1_gfgcsd"}`}, exp: &withdraw.ExchangeResponse{ID: "1", Status: "unconfirmed"}},
 		{name: "a withdrawal without a one-time password", unconfirmedResult: challenged, sent: []string{unconfirmed}, challenged: true},
 		{name: "a confirmation Deribit refuses", oneTimePassword: 602051, unconfirmedResult: challenged, confirmedResult: `{"jsonrpc":"2.0","error":{"code":13006,"message":"security_error"}}`, sent: []string{unconfirmed, confirmation + `"602051"}`}, code: 13006},
 		{name: "a withdrawal Deribit does not challenge", oneTimePassword: 602051, unconfirmedResult: withdrawal, sent: []string{unconfirmed}, exp: &withdraw.ExchangeResponse{ID: "1", Status: "unconfirmed"}},
 		{name: "a withdrawal Deribit refuses", oneTimePassword: 602051, unconfirmedResult: `{"jsonrpc":"2.0","error":{"code":10009,"message":"not_enough_funds"}}`, sent: []string{unconfirmed}, code: 10009},
+		{name: "an idempotency token under 8 characters", idempotencyToken: "bF1_gfg", unconfirmedResult: withdrawal, err: errInvalidIdempotencyNonce},
+		{name: "an idempotency token over 128 characters", idempotencyToken: strings.Repeat("n", 129), unconfirmedResult: withdrawal, err: errInvalidIdempotencyNonce},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var sentMtx sync.Mutex
-			var sent []string
-			ex := newWrapperServerExchange(t, func(_ string, params json.RawMessage) string {
-				sentMtx.Lock()
-				sent = append(sent, string(params))
-				sentMtx.Unlock()
-				if strings.Contains(string(params), `"authorization_data"`) {
-					return tc.confirmedResult
-				}
-				return tc.unconfirmedResult
-			})
+		check := func(t *testing.T, ex *Exchange, sent func() []string) {
+			t.Helper()
 			req := mockWrapperWithdrawRequest()
 			req.OneTimePassword = tc.oneTimePassword
+			req.IdempotencyToken = tc.idempotencyToken
+			given := *req
 			resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
+			assert.Equalf(t, given, *req, "WithdrawCryptocurrencyFunds should leave the request as it was, so it can be sent again, for %s", tc.name)
 			switch {
 			case tc.exp != nil:
 				require.NoErrorf(t, err, "WithdrawCryptocurrencyFunds must not error for %s", tc.name)
@@ -5945,18 +5958,40 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 				var challenge *SecurityKeyChallengeError
 				require.ErrorAsf(t, err, &challenge, "WithdrawCryptocurrencyFunds must return the security key challenge for %s", tc.name)
 				assert.Equalf(t, testSecurityKeyChallengeError(), challenge, "WithdrawCryptocurrencyFunds should return the challenge for %s", tc.name)
+			case tc.err != nil:
+				assert.ErrorIsf(t, err, tc.err, "WithdrawCryptocurrencyFunds should refuse %s", tc.name)
 			default:
 				var apiErr *APIError
 				require.ErrorAsf(t, err, &apiErr, "WithdrawCryptocurrencyFunds must return Deribit's error for %s", tc.name)
 				assert.Equalf(t, tc.code, apiErr.Code, "WithdrawCryptocurrencyFunds should return Deribit's error for %s", tc.name)
 			}
-			sentMtx.Lock()
-			if assert.Lenf(t, sent, len(tc.sent), "WithdrawCryptocurrencyFunds should send the expected withdrawal requests for %s", tc.name) {
-				for i := range sent {
-					assert.JSONEqf(t, tc.sent[i], sent[i], "WithdrawCryptocurrencyFunds should send withdrawal request %d's params for %s", i, tc.name)
-				}
+			requests := sent()
+			require.Lenf(t, requests, len(tc.sent), "WithdrawCryptocurrencyFunds must send the expected withdrawal requests for %s", tc.name)
+			for i := range requests {
+				params, ok := strings.CutPrefix(requests[i], "private/withdraw ")
+				assert.Truef(t, ok, "WithdrawCryptocurrencyFunds should send request %d to private/withdraw for %s", i, tc.name)
+				assert.JSONEqf(t, tc.sent[i], params, "WithdrawCryptocurrencyFunds should send withdrawal request %d's params for %s", i, tc.name)
 			}
-			sentMtx.Unlock()
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+				if strings.Contains(string(params), `"authorization_data"`) {
+					return tc.confirmedResult
+				}
+				return tc.unconfirmedResult
+			})
+			check(t, ex, sent)
+		})
+		t.Run(tc.name+" over the websocket", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket venue's answers are checked in mock mode")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.answerNext("private/withdraw", tc.unconfirmedResult, tc.confirmedResult)
+			before := venue.requestCount()
+			check(t, ex, func() []string { return venue.sentSince(before) })
 		})
 	}
 
@@ -5964,8 +5999,10 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		t.Parallel()
 		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return withdrawal })
 		req := &withdraw.Request{Exchange: "Deribit", Currency: currency.XRP, Amount: 1.5, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: "address", AddressTag: "1234", Chain: "networks/xrp-mainnet"}}
+		given := *req
 		resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 		require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
+		assert.Equal(t, given, *req, "WithdrawCryptocurrencyFunds should leave the request as it was, so it can be sent again")
 		assert.Equal(t, &withdraw.ExchangeResponse{Name: ex.Name, ID: "1", Status: "unconfirmed"}, resp, "WithdrawCryptocurrencyFunds should return the withdrawal")
 		assert.Equal(t, []string{`private/withdraw {"currency":"XRP","amount":1.5,"address":"address","network":"networks/xrp-mainnet","tag":"1234"}`}, sent(), "WithdrawCryptocurrencyFunds should send the address's network and tag")
 	})
@@ -7356,6 +7393,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 
 func TestGetHistoricalFundingRates(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	pair := wrapperTestPair(t, asset.Futures)
 	start, end := time.UnixMilli(marketDataRangeStart), time.UnixMilli(marketDataRangeEnd)
 	_, err := e.GetHistoricalFundingRates(t.Context(), nil)
@@ -7369,7 +7407,9 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		end = time.Now()
 		start = end.Add(-48 * time.Hour)
 	}
-	rates, err := e.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: pair, StartDate: start, EndDate: end})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Ends a pager that never stops
+	t.Cleanup(cancel)
+	rates, err := e.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: pair, StartDate: start, EndDate: end})
 	require.NoError(t, err, "GetHistoricalFundingRates must not error")
 	require.NotEmpty(t, rates.FundingRates, "GetHistoricalFundingRates must return rates")
 	assert.True(t, slices.IsSortedFunc(rates.FundingRates, func(a, b fundingrate.Rate) int { return a.Time.Compare(b.Time) }), "GetHistoricalFundingRates should return the rates oldest first")
