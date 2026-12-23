@@ -299,18 +299,16 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		return err
 	}
 
-	var errs error
+	prices := make([]ticker.Price, 0, len(t))
 	for key, val := range t {
-		pair, enabled, err := e.MatchSymbolCheckEnabled(key[1:], a, true)
-		if err != nil && !errors.Is(err, currency.ErrPairNotFound) {
-			errs = common.AppendError(errs, err)
-			continue
+		pair, err := e.MatchSymbolWithAvailablePairs(key[1:], a, true)
+		if err != nil {
+			if errors.Is(err, currency.ErrPairNotFound) {
+				continue
+			}
+			return err
 		}
-		if !enabled {
-			continue
-		}
-
-		err = ticker.ProcessTicker(&ticker.Price{
+		prices = append(prices, ticker.Price{
 			Last:         val.Last,
 			High:         val.High,
 			Low:          val.Low,
@@ -322,11 +320,8 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			AssetType:    a,
 			ExchangeName: e.Name,
 		})
-		if err != nil {
-			errs = common.AppendError(errs, err)
-		}
 	}
-	return errs
+	return e.ProcessRESTTickers(a, prices)
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair

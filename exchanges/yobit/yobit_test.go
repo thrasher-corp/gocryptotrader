@@ -219,6 +219,8 @@ func TestUpdateTickersResponseHandling(t *testing.T) {
 			ex.Name = t.Name()
 			bitcoin := currency.NewBTCUSD()
 			ethereum := currency.NewPair(currency.ETH, currency.BTC)
+			available := currency.Pairs{bitcoin, ethereum, currency.NewBTCUSDT()}
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, available, false), "the available pairs must include a disabled pair")
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{bitcoin, ethereum}, true), "test pairs must be enabled")
 			var response atomic.Pointer[string]
 			initialResponse := `{"btc_usd":{"last":80001},"eth_btc":{"last":0.031}}`

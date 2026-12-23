@@ -4444,7 +4444,8 @@ func TestUpdateTickersFuturesVolumes(t *testing.T) {
 		// Trimmed from GET /api/v1/contracts/active
 		_, err := fmt.Fprint(w, `{"code":"200000","data":[
 			{"symbol":"XBTUSDM","baseCurrency":"XBT","isInverse":true,"lastTradePrice":79118,"volumeOf24h":2564398,"turnoverOf24h":32.7393},
-			{"symbol":"SOLUSDTM","baseCurrency":"SOL","isInverse":false,"lastTradePrice":78.5,"volumeOf24h":4837.85,"turnoverOf24h":379665862.5284}
+			{"symbol":"SOLUSDTM","baseCurrency":"SOL","isInverse":false,"lastTradePrice":78.5,"volumeOf24h":4837.85,"turnoverOf24h":379665862.5284},
+			{"symbol":"ETHUSDTM","baseCurrency":"ETH","lastTradePrice":2345}
 		]}`)
 		assert.NoError(t, err, "writing the contract response should not error")
 	}))
@@ -4459,7 +4460,7 @@ func TestUpdateTickersFuturesVolumes(t *testing.T) {
 	linear := currency.NewPairWithDelimiter("SOL", "USDTM", "_")
 	pairs := currency.Pairs{inverse, linear}
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, pairs, false), "StorePairs must not error for available pairs")
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, pairs, true), "StorePairs must not error for enabled pairs")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{inverse}, true), "StorePairs must not error for enabled pairs")
 
 	require.NoError(t, ex.UpdateTickers(t.Context(), asset.Futures), "UpdateTickers must not error")
 
@@ -4472,6 +4473,9 @@ func TestUpdateTickersFuturesVolumes(t *testing.T) {
 	require.NoError(t, err, "GetTicker must not error for the linear contract")
 	assert.Equal(t, 4837.85, got.BaseVolume, "the linear contract's volumeOf24h should reach the store as base volume")
 	assert.Equal(t, 379665862.5284, got.QuoteVolume, "the linear contract's turnoverOf24h should reach the store as quote volume")
+
+	_, err = ticker.GetTicker(ex.Name, currency.NewPairWithDelimiter("ETH", "USDTM", "_"), asset.Futures)
+	assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "an unavailable contract should stay out of the store")
 }
 
 func TestUpdateTickersSpotMocked(t *testing.T) {

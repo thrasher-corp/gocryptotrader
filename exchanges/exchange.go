@@ -1891,6 +1891,15 @@ func (b *Base) GetTradingRequirements() protocol.TradingRequirements {
 	return b.Features.TradingRequirements
 }
 
+// ProcessRESTTickers caches a REST ticker snapshot and publishes updates for enabled pairs.
+func (b *Base) ProcessRESTTickers(a asset.Item, prices []ticker.Price) error {
+	enabled, err := b.CurrencyPairs.GetPairs(a, true)
+	if err != nil {
+		return err
+	}
+	return ticker.ProcessRESTBatch(prices, enabled)
+}
+
 // GetCachedTicker returns the ticker for a currency pair and asset type
 // NOTE: UpdateTicker (or if supported UpdateTickers) method must be called first to update the ticker map
 func (b *Base) GetCachedTicker(p currency.Pair, assetType asset.Item) (*ticker.Price, error) {
