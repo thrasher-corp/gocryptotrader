@@ -128,7 +128,7 @@ func TestReportConnectionsLost(t *testing.T) {
 		m := NewManager()
 		m.defaultURL = "wss://default"
 		m.runningURL = "wss://running"
-		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades", QualifiedChannel: "trades"}), "Add must not error")
 		exp := []any{ConnectionLost{URL: "wss://default", Subscriptions: m.subscriptions.List(), Err: errDastardlyReason}}
 		m.reportConnectionsLost(t.Context(), errDastardlyReason)
 		m.reportConnectionsLost(t.Context(), errDastardlyReason)
@@ -321,10 +321,10 @@ func newDefaultSetup() *ManagerSetup {
 		Unsubscriber: func(subscription.List) error { return nil },
 		GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 			return subscription.List{
-				{Channel: "TestSub"},
-				{Channel: "TestSub2", Key: "purple"},
-				{Channel: "TestSub3", Key: testSubKey{"mauve"}},
-				{Channel: "TestSub4", Key: 42},
+				{Channel: "TestSub", QualifiedChannel: "TestSub"},
+				{Channel: "TestSub2", Key: "purple", QualifiedChannel: "TestSub2"},
+				{Channel: "TestSub3", Key: testSubKey{"mauve"}, QualifiedChannel: "TestSub3"},
+				{Channel: "TestSub4", Key: 42, QualifiedChannel: "TestSub4"},
 			}, nil
 		},
 		Features: &protocol.Features{Subscribe: true, Unsubscribe: true},
@@ -616,7 +616,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			return conn.Dial(ctx, dialer, nil, nil)
 		}
 		noopHandler := func(context.Context, Connection, []byte) error { return nil }
-		testSubs := subscription.List{{Channel: "test"}}
+		testSubs := subscription.List{{Channel: "test", QualifiedChannel: "test"}}
 
 		t.Run("no pending connections", func(t *testing.T) {
 			ws := newConfiguredMultiManager(t, nil)
@@ -647,9 +647,9 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 
 		t.Run("partial generate subscriptions error", func(t *testing.T) {
 			partialSubs := make(subscription.List, 1, 2)
-			partialSubs[0] = &subscription.Subscription{Channel: "partial-connect"}
+			partialSubs[0] = &subscription.Subscription{Channel: "partial-connect", QualifiedChannel: "partial-connect"}
 			healthySubs := make(subscription.List, 1, 2)
-			healthySubs[0] = &subscription.Subscription{Channel: "healthy-connect"}
+			healthySubs[0] = &subscription.Subscription{Channel: "healthy-connect", QualifiedChannel: "healthy-connect"}
 			var partialCalls, healthyCalls int
 			ws := newConfiguredMultiManager(t, nil)
 			partialSetup := &ConnectionSetup{
@@ -685,8 +685,8 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			require.NotNil(t, ws.connectionManager[1].subscriptions.Get(healthySubs[0]),
 				"Connect must continue through healthy generators after a partial generation error")
 
-			partialRefresh := &subscription.Subscription{Channel: "partial-refresh"}
-			healthyRefresh := &subscription.Subscription{Channel: "healthy-refresh"}
+			partialRefresh := &subscription.Subscription{Channel: "partial-refresh", QualifiedChannel: "partial-refresh"}
+			healthyRefresh := &subscription.Subscription{Channel: "healthy-refresh", QualifiedChannel: "healthy-refresh"}
 			partialSubs = append(partialSubs, partialRefresh)
 			healthySubs = append(healthySubs, healthyRefresh)
 			err = ws.FlushChannels(t.Context())
@@ -825,7 +825,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			})
 			ws.connectionManager[0].subscriptions = subscription.NewStore()
 			ws.connectionManager[0].setup.Subscriber = func(context.Context, Connection, subscription.List) error {
-				return ws.connectionManager[0].subscriptions.Add(&subscription.Subscription{Channel: "test"})
+				return ws.connectionManager[0].subscriptions.Add(&subscription.Subscription{Channel: "test", QualifiedChannel: "test"})
 			}
 
 			err := ws.Connect(t.Context())
@@ -903,14 +903,14 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			ws.SetCanUseAuthenticatedEndpoints(false)
 			ws.trafficTimeout = time.Minute
 			// Subscriptions of its own, as subscribing changes their state
-			publicSubs := subscription.List{{Channel: "public"}}
+			publicSubs := subscription.List{{Channel: "public", QualifiedChannel: "public"}}
 			ws.connectionManager = []*websocket{
 				{setup: &ConnectionSetup{
 					URL:               mockURL,
 					MessageFilter:     "authenticated",
 					AuthenticatedOnly: true,
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+						return subscription.List{{Channel: "authenticated", QualifiedChannel: "authenticated", Authenticated: true}}, nil
 					},
 					Connector: func(ctx context.Context, conn Connection) error {
 						authenticatedDials.Add(1)
@@ -934,7 +934,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			}
 			require.NoError(t, ws.Connect(t.Context()), "Connect must skip an authenticated only connection without authentication")
 			assert.Equal(t, int32(1), publicSubscribes.Load(), "Connect should subscribe the public connection registered after an authenticated only one")
-			publicSubs = subscription.List{publicSubs[0], {Channel: "another"}}
+			publicSubs = subscription.List{publicSubs[0], {Channel: "another", QualifiedChannel: "another"}}
 			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error without authentication")
 			assert.Equal(t, int32(2), publicSubscribes.Load(), "FlushChannels should subscribe the public connection registered after an authenticated only one")
 			assert.Zero(t, authenticatedDials.Load(), "the authenticated only connection should not be dialled")
@@ -962,7 +962,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 					MessageFilter:     "authenticated",
 					AuthenticatedOnly: true,
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: "authenticated", Authenticated: true}}, nil
+						return subscription.List{{Channel: "authenticated", QualifiedChannel: "authenticated", Authenticated: true}}, nil
 					},
 					Connector: func(ctx context.Context, conn Connection) error {
 						authenticatedDials.Add(1)
@@ -1038,7 +1038,7 @@ func TestConnectTrackOnExistingConnectionManagerRecordsTrackedSubscriptions(t *t
 	setup := newDefaultSetup()
 	setup.UseMultiConnectionManagement = true
 	require.NoError(t, mgr.Setup(setup))
-	trackedSub := &subscription.Subscription{Channel: "tracked-only"}
+	trackedSub := &subscription.Subscription{Channel: "tracked-only", QualifiedChannel: "tracked-only"}
 
 	require.NoError(t, mgr.SetupNewConnection(&ConnectionSetup{
 		URL: "wss://tracked-only.example/ws",
@@ -1073,7 +1073,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	mgr.MaxSubscriptionsPerConnection = 1
 
 	ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{}}
-	subs := subscription.List{{Channel: "one"}, {Channel: "two"}}
+	subs := subscription.List{{Channel: "one", QualifiedChannel: "one"}, {Channel: "two", QualifiedChannel: "two"}}
 	err := mgr.createConnectAndSubscribe(t.Context(), ws, subs)
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding max subscriptions")
 	assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should return the subscriptions exceeds limit error")
@@ -1193,12 +1193,12 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			MaxSubscriptions: 2,
 			Connector:        func(context.Context, Connection) error { return errConnectionFault },
 		}}
-		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one", QualifiedChannel: "one"}, {Channel: "two", QualifiedChannel: "two"}})
 		assert.ErrorIs(t, err, errConnectionFault, "should allow a larger connection limit and reach the connector")
 
 		m.MaxSubscriptionsPerConnection = 0
 		ws.setup.MaxSubscriptions = 1
-		err = m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err = m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one", QualifiedChannel: "one"}, {Channel: "two", QualifiedChannel: "two"}})
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding the connection limit")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce the connection limit when the manager has none")
 	})
@@ -1212,7 +1212,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			MaxSubscriptions: 1,
 			Connector:        func(context.Context, Connection) error { return errConnectionFault },
 		}}
-		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one", QualifiedChannel: "one"}, {Channel: "two", QualifiedChannel: "two"}})
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
@@ -1296,7 +1296,7 @@ func TestConnect(t *testing.T) {
 						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 							subs := make(subscription.List, tc.subscriptions)
 							for i := range subs {
-								subs[i] = &subscription.Subscription{Channel: tc.filter + strconv.Itoa(i)}
+								subs[i] = &subscription.Subscription{Channel: tc.filter + strconv.Itoa(i), QualifiedChannel: tc.filter + strconv.Itoa(i)}
 							}
 							return subs, nil
 						},
@@ -1399,9 +1399,11 @@ func TestConnectReleasesConnectionWhenConnectorFails(t *testing.T) {
 		loaded := make(chan struct{})
 		markLoaded := sync.OnceFunc(func() { close(loaded) })
 		require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
-			URL:                   wsURL,
-			Connector:             func(ctx context.Context, c Connection) error { return c.Dial(ctx, dialer, nil, nil) },
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "book"}}, nil },
+			URL:       wsURL,
+			Connector: func(ctx context.Context, c Connection) error { return c.Dial(ctx, dialer, nil, nil) },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "book", QualifiedChannel: "book"}}, nil
+			},
 			Subscriber: func(ctx context.Context, c Connection, subs subscription.List) error {
 				// The echo reaches the reader, whose handler loads a book before the next connection fails
 				if err := c.SendJSONMessage(ctx, request.Unset, map[string]string{"load": "book"}); err != nil {
@@ -1615,7 +1617,7 @@ func TestConnectStartsTrafficMonitorOnceConnected(t *testing.T) {
 				return conn.Dial(ctx, dialer, nil, nil)
 			},
 			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-				return subscription.List{{Channel: "test"}}, nil
+				return subscription.List{{Channel: "test", QualifiedChannel: "test"}}, nil
 			},
 			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 				return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -1708,7 +1710,7 @@ func newRetryTestManager(t *testing.T, multiConnection bool, wsURL string, diale
 				return conn.Dial(ctx, dialer, nil, nil)
 			},
 			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-				return subscription.List{{Channel: "test"}}, nil
+				return subscription.List{{Channel: "test", QualifiedChannel: "test"}}, nil
 			},
 			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 				return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -1902,7 +1904,7 @@ func TestSetSubscriptionsNotRequired(t *testing.T) {
 
 	singleConn := NewManager()
 	singleConn.GenerateSubs = func(context.Context) (subscription.List, error) {
-		return subscription.List{{Channel: "single"}}, nil
+		return subscription.List{{Channel: "single", QualifiedChannel: "single"}}, nil
 	}
 
 	singleConn.SetSubscriptionsNotRequired()
@@ -2690,8 +2692,9 @@ func (g *GenSubs) generateSubs(context.Context) (subscription.List, error) {
 	superduperchannelsubs := make(subscription.List, len(g.EnabledPairs))
 	for i := range g.EnabledPairs {
 		superduperchannelsubs[i] = &subscription.Subscription{
-			Channel: "TEST:" + strconv.FormatInt(int64(i), 10),
-			Pairs:   currency.Pairs{g.EnabledPairs[i]},
+			Channel:          "TEST:" + strconv.FormatInt(int64(i), 10),
+			QualifiedChannel: "TEST:" + strconv.FormatInt(int64(i), 10),
+			Pairs:            currency.Pairs{g.EnabledPairs[i]},
 		}
 	}
 	return superduperchannelsubs, nil
@@ -3291,7 +3294,7 @@ func TestMonitorConnection(t *testing.T) {
 			t.Parallel()
 			m := NewManager()
 			m.defaultURL = "wss://default"
-			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades", QualifiedChannel: "trades"}), "Add must not error")
 			m.setState(connectedState)
 			fault := fmt.Errorf("%w: %w", errDastardlyReason, errConnectionFault)
 			var exp []any
@@ -3347,7 +3350,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 						return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3424,7 +3427,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 						return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3476,7 +3479,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber:   subscribe,
 					Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
@@ -3539,7 +3542,7 @@ func TestConnectionReports(t *testing.T) {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
 				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					return subscription.List{{Channel: "deliberate"}}, nil
+					return subscription.List{{Channel: "deliberate", QualifiedChannel: "deliberate"}}, nil
 				},
 				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 					return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3758,7 +3761,7 @@ func TestMonitorTraffic(t *testing.T) { //nolint:tparallel // top-level parallel
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewManager()
 			m.defaultURL = "wss://default"
-			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades", QualifiedChannel: "trades"}), "Add must not error")
 			m.setState(connectedState)
 			var exp []any
 			if tc.lost {
@@ -3939,7 +3942,7 @@ func TestShutdownLost(t *testing.T) {
 		t.Helper()
 		m := NewManager()
 		m.defaultURL = "wss://default"
-		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades", QualifiedChannel: "trades"}), "Add must not error")
 		m.setState(connectedState)
 		return m
 	}
@@ -4026,8 +4029,8 @@ func TestCreateConnectAndSubscribeRecordsPartialSubscriptions(t *testing.T) {
 	}}
 	t.Cleanup(func() { cleanupManagedConnectionReaders(t, mgr, ws) })
 
-	accepted := &subscription.Subscription{Channel: "accepted"}
-	rejected := &subscription.Subscription{Channel: "rejected"}
+	accepted := &subscription.Subscription{Channel: "accepted", QualifiedChannel: "accepted"}
+	rejected := &subscription.Subscription{Channel: "rejected", QualifiedChannel: "rejected"}
 	err := mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriber error must bubble as subscription failure")
 	require.ErrorIs(t, err, errSubscriptionRejected, "must include wrapped subscriber error")
@@ -4042,8 +4045,8 @@ func TestCreateConnectAndSubscribeRecordsPartialSubscriptions(t *testing.T) {
 	ws.connections = nil
 	mgr.Wg.Wait()
 
-	accepted = &subscription.Subscription{Channel: "accepted-again"}
-	rejected = &subscription.Subscription{Channel: "missing"}
+	accepted = &subscription.Subscription{Channel: "accepted-again", QualifiedChannel: "accepted-again"}
+	rejected = &subscription.Subscription{Channel: "missing", QualifiedChannel: "missing"}
 	ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
 		return mgr.AddSuccessfulSubscriptions(c, subs[0])
 	}

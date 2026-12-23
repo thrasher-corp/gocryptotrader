@@ -27,7 +27,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -1498,6 +1500,30 @@ func TestGetSubscriptions(t *testing.T) {
 	if _, err := e.GetSubscriptions(); err != nil {
 		t.Error("Binanceus GetSubscriptions() error", err)
 	}
+}
+
+func TestGenerateSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	pairs := currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.BTC)}
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, false), "StorePairs must not error for available pairs")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, true), "StorePairs must not error for enabled pairs")
+
+	subs, err := ex.GenerateSubscriptions(t.Context())
+	require.NoError(t, err, "GenerateSubscriptions must not error")
+	_, err = subscription.NewExpandedList(subs)
+	require.NoError(t, err, "GenerateSubscriptions must return subscriptions the websocket manager accepts")
+
+	exp := make(subscription.List, 0, 8)
+	for i, symbol := range []string{"btcusdt", "ethbtc"} {
+		for _, stream := range []string{"@ticker", "@trade", "@kline_1m", "@depth@100ms"} {
+			exp = append(exp, &subscription.Subscription{Channel: symbol + stream, QualifiedChannel: symbol + stream, Asset: asset.Spot, Pairs: pairs[i : i+1]})
+		}
+	}
+	assert.Len(t, subs, len(exp), "GenerateSubscriptions should return each subscription once")
+	testsubs.EqualLists(t, exp, subs)
 }
 
 var ticker24hourChangeStream = `{

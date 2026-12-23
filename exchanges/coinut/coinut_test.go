@@ -29,7 +29,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
@@ -1666,4 +1668,28 @@ func TestNewOrder(t *testing.T) {
 	response, err := h.NewOrder(t.Context(), 1, 1, 100, true, 4242)
 	require.NoError(t, err, "successful order must decode")
 	require.NotNil(t, response, "decoded response must be returned after the request finishes")
+}
+
+func TestGenerateDefaultSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	pairs := currency.Pairs{currency.NewPair(currency.LTC, currency.USDT), currency.NewPair(currency.ETH, currency.BTC)}
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, false), "StorePairs must not error for available pairs")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, true), "StorePairs must not error for enabled pairs")
+
+	subs, err := ex.GenerateDefaultSubscriptions(t.Context())
+	require.NoError(t, err, "GenerateDefaultSubscriptions must not error")
+	_, err = subscription.NewExpandedList(subs)
+	require.NoError(t, err, "GenerateDefaultSubscriptions must return subscriptions the websocket manager accepts")
+
+	exp := make(subscription.List, 0, 6)
+	for i, symbol := range []string{"LTC-USDT", "ETH-BTC"} {
+		for _, channel := range []string{"inst_tick", "inst_order_book", "inst_trade"} {
+			exp = append(exp, &subscription.Subscription{Channel: channel, QualifiedChannel: channel + ":" + symbol, Asset: asset.Spot, Pairs: pairs[i : i+1]})
+		}
+	}
+	assert.Len(t, subs, len(exp), "GenerateDefaultSubscriptions should return each subscription once")
+	testsubs.EqualLists(t, exp, subs)
 }

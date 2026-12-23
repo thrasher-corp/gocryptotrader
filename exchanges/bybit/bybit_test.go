@@ -4080,6 +4080,8 @@ func TestAuthSubscribe(t *testing.T) {
 	authsubs, err = e.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	require.NotEmpty(t, authsubs, "generateAuthSubscriptions must return subs")
+	_, err = subscription.NewExpandedList(authsubs)
+	assert.NoError(t, err, "generateAuthSubscriptions should return subscriptions the websocket manager accepts")
 	var positionSubscriptions subscription.List
 	for _, sub := range authsubs {
 		if sub.Channel == chanPositions {
