@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -23,6 +24,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // Please supply your own keys here for due diligence testing
@@ -231,6 +233,40 @@ func TestGetOrderDetails(t *testing.T) {
 
 	_, err := e.GetOrderDetails(t.Context(), "1337", testPair.Base, testPair.Quote)
 	require.NoError(t, err, "GetOrderDetails must not error")
+}
+
+func TestOrderDetailListUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const (
+		bid = `{"order_date":"1572497603668315","type":"bid","order_status":"Completed","order_qty":"0.007","contract":[{"units":"0.005","total":"43005"},{"units":"0.002","total":"17200"}]}`
+		ask = `{"order_date":"1576661434072000","type":"ask","order_status":"Pending","order_qty":"2","contract":[]}`
+	)
+	var bidDetail, askDetail OrderDetail
+	require.NoError(t, json.Unmarshal([]byte(bid), &bidDetail), "bid fixture must decode")
+	require.NoError(t, json.Unmarshal([]byte(ask), &askDetail), "ask fixture must decode")
+	for _, tc := range []struct {
+		name, data string
+		exp        OrderDetailList
+	}{
+		{"single order", bid, OrderDetailList{bidDetail}},
+		{"single order after whitespace", " \n" + bid, OrderDetailList{bidDetail}},
+		{"list", "[" + bid + "," + ask + "]", OrderDetailList{bidDetail, askDetail}},
+		{"empty list", "[]", OrderDetailList{}},
+		{"null", "null", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := OrderDetailList{askDetail, askDetail, askDetail}
+			require.NoError(t, got.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, got, "UnmarshalJSON should replace the list with the orders in the reply")
+		})
+	}
+	for _, data := range []string{`{"contract":{}}`, `[{"contract":{}}]`, `"order"`} {
+		t.Run("invalid "+data, func(t *testing.T) {
+			t.Parallel()
+			assert.Error(t, new(OrderDetailList).UnmarshalJSON([]byte(data)), "UnmarshalJSON should reject a reply of neither shape")
+		})
+	}
 }
 
 func TestCancelTrade(t *testing.T) {
@@ -454,6 +490,31 @@ func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 		Pair:            currency.NewPairWithDelimiter("BTC", "KRW", "-"),
 	}
 	assert.Equal(t, exp, got[0], "GetOrderHistory should map all order fields")
+}
+
+func TestOrderDataToDetail(t *testing.T) {
+	t.Parallel()
+	placed := time.UnixMilli(1576661434072)
+	for _, tc := range []struct {
+		name, orderType string
+		side            order.Side
+	}{
+		{"bid", "bid", order.Buy},
+		{"ask", "ask", order.Sell},
+		{"no type", "", order.UnknownSide},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := orderDataToDetail(&OrderData{
+				OrderID: "order-123", OrderCurrency: "BTC", PaymentCurrency: "KRW", OrderDate: types.Time(placed),
+				Type: tc.orderType, Units: 7.5, UnitsRemaining: 5.25, Price: 60, Fee: 0.1, Total: 134.5,
+			}, "_", "venue")
+			assert.Equal(t, order.Detail{
+				Exchange: "venue", OrderID: "order-123", Pair: currency.NewPairWithDelimiter("BTC", "KRW", "_"), Side: tc.side,
+				Price: 60, Amount: 7.5, ExecutedAmount: 2.25, RemainingAmount: 5.25, Date: placed, LastUpdated: placed,
+			}, got, "orderDataToDetail should split the order's units into filled and remaining")
+		})
+	}
 }
 
 // Any tests below this line have the ability to impact your orders on the exchange. Enable canManipulateRealOrders to run them

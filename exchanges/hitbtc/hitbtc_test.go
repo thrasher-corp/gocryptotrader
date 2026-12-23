@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -285,6 +286,7 @@ func TestGetOrderHistory(t *testing.T) {
 
 func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 	t.Parallel()
+	pair := currency.NewPairWithDelimiter("ETH", "BTC", "-")
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/2/history/order", r.URL.Path, "request path should be the order history endpoint")
 		_, err := w.Write([]byte(`[{"id":"order-123","clientOrderId":"client-123","symbol":"ETH-BTC","side":"sell","status":"filled","type":"limit","timeInForce":"GTC","price":"61","avgPrice":"60","quantity":"2","cumQuantity":"1.5","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:14:20Z"}]`))
@@ -293,6 +295,7 @@ func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair)
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedSupport = true
@@ -319,9 +322,114 @@ func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 		Status:               order.Filled,
 		Date:                 time.Unix(1700000000, 0).UTC(),
 		LastUpdated:          time.Unix(1700000060, 0).UTC(),
-		Pair:                 currency.NewPairWithDelimiter("ETH", "BTC", "-"),
+		Pair:                 pair,
 	}
 	assert.Equal(t, exp, got[0], "GetOrderHistory should map all order fields")
+}
+
+func TestOrderListSymbols(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+	}{
+		{"active", "/api/2/order"},
+		{"history", "/api/2/history/order"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path, "request should reach the expected order endpoint")
+				_, err := w.Write([]byte(`[{"id":123,"symbol":"ETHBTC","side":"sell","status":"partiallyFilled","quantity":"2","cumQuantity":"1"}]`))
+				assert.NoError(t, err, "writing the orders should succeed")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			pair := currency.NewPair(currency.ETH, currency.BTC)
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair)
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+			ex.API.AuthenticatedSupport = true
+			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			getOrders := ex.GetActiveOrders
+			if tc.name == "history" {
+				getOrders = ex.GetOrderHistory
+			}
+			got, err := getOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Pairs: currency.Pairs{pair}, Side: order.AnySide})
+			require.NoError(t, err, "orders must decode")
+			require.Len(t, got, 1, "one order must match")
+			assert.Equal(t, "123", got[0].OrderID, "numeric order ID should be preserved")
+			assert.True(t, pair.Equal(got[0].Pair), "ETHBTC should match the available pair")
+		})
+	}
+}
+
+func TestGetOrderHistoryByFilter(t *testing.T) {
+	t.Parallel()
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderHistoryByFilter(t.Context(), url.Values{"symbol": {"ETHBTC"}, "limit": {"10"}})
+		require.NoError(t, err, "GetOrderHistoryByFilter must not error")
+	})
+
+	const twoOrders = `[{"id":2,"clientOrderId":"second"},{"id":1,"clientOrderId":"first"}]`
+	history := []OrderHistoryResponse{{ID: "2", ClientOrderID: "second"}, {ID: "1", ClientOrderID: "first"}}
+	for _, tc := range []struct {
+		name, uri, response string
+		filter              url.Values
+		exp                 []OrderHistoryResponse
+	}{
+		{"no filter", "/api/2/history/order", twoOrders, nil, history},
+		{
+			"symbol, time bounds and page", "/api/2/history/order?from=2023-11-14T22%3A13%3A20Z&limit=1000&offset=2000&symbol=ETHBTC&till=2023-11-15T00%3A00%3A00Z", twoOrders,
+			url.Values{"symbol": {"ETHBTC"}, "from": {"2023-11-14T22:13:20Z"}, "till": {"2023-11-15T00:00:00Z"}, "limit": {"1000"}, "offset": {"2000"}},
+			history,
+		},
+		{"client order ID", "/api/2/history/order?clientOrderId=a%26b", `[{"id":1,"clientOrderId":"a&b"}]`, url.Values{"clientOrderId": {"a&b"}}, []OrderHistoryResponse{{ID: "1", ClientOrderID: "a&b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method, "order history should be read with GET")
+				assert.Equal(t, tc.uri, r.RequestURI, "every filter should be sent in the order history endpoint's query")
+				_, err := w.Write([]byte(tc.response))
+				assert.NoError(t, err, "writing the order history response should not error")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+			ex.API.AuthenticatedSupport = true
+			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			got, err := ex.GetOrderHistoryByFilter(t.Context(), tc.filter)
+			require.NoError(t, err, "GetOrderHistoryByFilter must not error")
+			assert.Equal(t, tc.exp, got, "GetOrderHistoryByFilter should return the venue's orders in the order sent")
+		})
+	}
+}
+
+func TestOrderHistoryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, id, exp string }{
+		{"number float64 can't hold", `"id":9007199254740993,`, "9007199254740993"},
+		{"string", `"id":"9007199254740993",`, "9007199254740993"},
+		{"escaped string", `"id":"order\u002d123",`, "order-123"},
+		{"null", `"id":null,`, ""},
+		{"missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got OrderHistoryResponse
+			require.NoError(t, got.UnmarshalJSON([]byte(`{`+tc.id+`"clientOrderId":"client-123","price":"61","cumQuantity":"1.5","createdAt":"2023-11-14T22:13:20Z"}`)), "UnmarshalJSON must not error")
+			assert.Equal(t, OrderHistoryResponse{
+				ID: tc.exp, ClientOrderID: "client-123", Price: 61, CumQuantity: 1.5, CreatedAt: time.Unix(1700000000, 0).UTC(),
+			}, got, "UnmarshalJSON should keep the ID's digits and every other field")
+		})
+	}
+	t.Run("invalid price", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, new(OrderHistoryResponse).UnmarshalJSON([]byte(`{"id":1,"price":"sixty"}`)), "UnmarshalJSON should return a field's decoding error")
+	})
 }
 
 // TestSubmitOrder and below can impact your orders on the exchange. Enable canManipulateRealOrders to run them

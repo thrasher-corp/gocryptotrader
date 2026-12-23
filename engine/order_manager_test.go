@@ -876,6 +876,20 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 }
 
 func TestOrderManagerModifyReplacementExecution(t *testing.T) {
+	t.Run("replacement arrives before the amend reply", func(t *testing.T) {
+		t.Parallel()
+		original := order.Detail{Exchange: "Test", OrderID: "old", AssetType: asset.Spot, ExecutedAmount: 6}
+		replacement := order.Detail{Exchange: "Test", OrderID: "new", AssetType: asset.Spot, ExecutedAmount: 1}
+		s := store{Orders: map[string][]*order.Detail{"test": {&original, &replacement}}}
+		err := s.modifyExisting("old", &order.ModifyResponse{Exchange: "Test", OrderID: "new"})
+		require.NoError(t, err, "an amend reply for a tracked replacement must succeed")
+		for id, amount := range map[string]float64{"old": 6, "new": 1} {
+			got, err := s.getByExchangeAndID("Test", id)
+			require.NoErrorf(t, err, "order %s must remain reachable", id)
+			assert.Equalf(t, amount, got.ExecutedAmount, "order %s should retain its own fills", id)
+		}
+	})
+
 	m := OrdersSetup(t)
 	require.NoError(t, m.orderStore.add(&order.Detail{
 		Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "original", Price: 100,

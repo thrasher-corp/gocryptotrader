@@ -540,7 +540,7 @@ func TestGetOrderHistory(t *testing.T) {
 	}
 }
 
-func TestTradeHistoryToOrderDetailExecutionMappings(t *testing.T) {
+func TestTradeHistoryToOrderDetail(t *testing.T) {
 	t.Parallel()
 	got, err := tradeHistoryToOrderDetail(&TradeHistory{
 		OrderID: 42, Amount: 2, Rate: 60, Pair: "btc_usd", Type: "buy",

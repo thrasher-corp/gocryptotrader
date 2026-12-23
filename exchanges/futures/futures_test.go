@@ -3,6 +3,7 @@ package futures
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -840,6 +841,29 @@ func TestTrackPNLByTime(t *testing.T) {
 	p = nil
 	err = p.TrackPNLByTime(time.Now(), 2)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+}
+
+func TestPositionTrackerUnrealisedAtPrice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		direction  order.Side
+		price, exp float64
+	}{
+		{order.Long, 61, 2.5},
+		{order.Long, 58, -5},
+		{order.Buy, 61, 2.5},
+		{order.Short, 61, -2.5},
+		{order.Short, 58, 5},
+		{order.Sell, 61, -2.5},
+		{order.ClosePosition, 61, 0},
+		{order.UnknownSide, 61, 0},
+	} {
+		t.Run(fmt.Sprintf("%s at %v", tc.direction, tc.price), func(t *testing.T) {
+			t.Parallel()
+			p := &PositionTracker{latestDirection: tc.direction, exposure: decimal.MustFromFloat(2.5), openingPrice: decimal.MustFromFloat(60)}
+			assert.Equal(t, tc.exp, p.unrealisedAtPrice(decimal.MustFromFloat(tc.price)).InexactFloat64(), "unrealisedAtPrice should mark the exposure from the opening price")
+		})
+	}
 }
 
 func TestUpdateOpenPositionUnrealisedPNL(t *testing.T) {

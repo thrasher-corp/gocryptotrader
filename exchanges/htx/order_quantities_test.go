@@ -14,6 +14,43 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
+func TestSetSpotOrderQuantities(t *testing.T) {
+	t.Parallel()
+	updated := time.UnixMilli(1700000000000)
+	for _, tc := range []struct {
+		name    string
+		in, exp order.Detail
+	}{
+		{
+			"market buy keeps its budget as the quote amount",
+			order.Detail{Type: order.Market, Side: order.Buy, Status: order.PartiallyFilled, Amount: 100, ExecutedAmount: 0.5, ExecutedQuoteAmount: 60},
+			order.Detail{Type: order.Market, Side: order.Buy, Status: order.PartiallyFilled, QuoteAmount: 100, ExecutedAmount: 0.5, ExecutedQuoteAmount: 60, AverageExecutedPrice: 120},
+		},
+		{
+			"market sell",
+			order.Detail{Type: order.Market, Side: order.Sell, Status: order.PartiallyFilled, Amount: 2, ExecutedAmount: 1.5, ExecutedQuoteAmount: 90},
+			order.Detail{Type: order.Market, Side: order.Sell, Status: order.PartiallyFilled, Amount: 2, ExecutedAmount: 1.5, RemainingAmount: 0.5, ExecutedQuoteAmount: 90, AverageExecutedPrice: 60},
+		},
+		{
+			"limit buy",
+			order.Detail{Type: order.Limit, Side: order.Buy, Status: order.New, Amount: 2},
+			order.Detail{Type: order.Limit, Side: order.Buy, Status: order.New, Amount: 2, RemainingAmount: 2},
+		},
+		{
+			"filled order has nothing remaining",
+			order.Detail{Type: order.Limit, Side: order.Buy, Status: order.Filled, Amount: 2, ExecutedAmount: 1.5},
+			order.Detail{Type: order.Limit, Side: order.Buy, Status: order.Filled, Amount: 2, ExecutedAmount: 1.5},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.in.Date, tc.exp.Date, tc.exp.LastUpdated = updated, updated, updated
+			setSpotOrderQuantities(&tc.in)
+			assert.Equal(t, tc.exp, tc.in, "setSpotOrderQuantities should separate quote budgets from base quantities")
+		})
+	}
+}
+
 func TestSpotOrderQuantities(t *testing.T) {
 	t.Parallel()
 	for _, endpoint := range []string{"detail", "active", "history"} {

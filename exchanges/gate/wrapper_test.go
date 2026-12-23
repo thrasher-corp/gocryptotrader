@@ -5774,6 +5774,35 @@ func TestSpotOrderDetail(t *testing.T) {
 	})
 }
 
+func TestSpotOrderQuantities(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                             string
+		a                                asset.Item
+		side                             order.Side
+		typ                              order.Type
+		amount, left, filled             types.Number
+		base, quote, executed, remaining float64
+	}{
+		{"spot market buy", asset.Spot, order.Buy, order.Market, 100, 0.25, 0.0015, 0, 100, 0.0015, 0},
+		{"margin market buy", asset.Margin, order.Buy, order.Market, 100, 0.25, 0.0015, 0, 100, 0.0015, 0},
+		{"cross margin market buy", asset.CrossMargin, order.Buy, order.Market, 100, 0.25, 0.0015, 0, 100, 0.0015, 0},
+		{"spot market sell", asset.Spot, order.Sell, order.Market, 2, 0.5, 1.5, 2, 0, 1.5, 0.5},
+		{"margin market sell", asset.Margin, order.Sell, order.Market, 2, 0.5, 1.5, 2, 0, 1.5, 0.5},
+		{"spot limit buy", asset.Spot, order.Buy, order.Limit, 2, 0.5, 1.5, 2, 0, 1.5, 0.5},
+		{"futures market buy", asset.USDTMarginedFutures, order.Buy, order.Market, 2, 0.5, 1.5, 2, 0, 1.5, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base, quote, executed, remaining := spotOrderQuantities(tc.a, tc.side, tc.typ, tc.amount, tc.left, tc.filled)
+			assert.Equal(t, tc.base, base, "base amount should be set for a base-sized order only")
+			assert.Equal(t, tc.quote, quote, "quote amount should be set for a quote-sized order only")
+			assert.Equal(t, tc.executed, executed, "executed amount should be the base quantity filled")
+			assert.Equal(t, tc.remaining, remaining, "remaining amount should be the base quantity left")
+		})
+	}
+}
+
 func TestFuturesOrderDetail(t *testing.T) {
 	t.Parallel()
 	created, updated, finished := time.Unix(1744103854, 0), time.Unix(1744103855, 0), time.Unix(1744103856, 0)

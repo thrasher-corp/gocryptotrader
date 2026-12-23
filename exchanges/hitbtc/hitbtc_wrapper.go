@@ -673,16 +673,10 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		allOrders = append(allOrders, resp...)
 	}
 
-	format, err := e.GetPairFormat(asset.Spot, false)
-	if err != nil {
-		return nil, err
-	}
-
 	orders := make([]order.Detail, len(allOrders))
 	for i := range allOrders {
 		var symbol currency.Pair
-		symbol, err = currency.NewPairDelimiter(allOrders[i].Symbol,
-			format.Delimiter)
+		symbol, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
 		if err != nil {
 			return nil, err
 		}
@@ -726,16 +720,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		allOrders = append(allOrders, resp...)
 	}
 
-	format, err := e.GetPairFormat(asset.Spot, false)
-	if err != nil {
-		return nil, err
-	}
-
 	orders := make([]order.Detail, len(allOrders))
 	for i := range allOrders {
 		var pair currency.Pair
-		pair, err = currency.NewPairDelimiter(allOrders[i].Symbol,
-			format.Delimiter)
+		pair, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
 		if err != nil {
 			return nil, err
 		}

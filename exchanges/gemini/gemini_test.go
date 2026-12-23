@@ -23,6 +23,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // Please enter sandbox API keys & assigned roles for better testing procedures
@@ -387,7 +388,7 @@ func TestGetOrderHistory(t *testing.T) {
 	}
 }
 
-func TestTradeHistoryToOrderDetailExecutionMappings(t *testing.T) {
+func TestTradeHistoryToOrderDetail(t *testing.T) {
 	t.Parallel()
 	got, err := tradeHistoryToOrderDetail(&TradeHistory{
 		Price: 60, Amount: 2, Type: "buy", OrderID: 42, BaseCurrency: "BTC", QuoteCurrency: "USD", FeeAmount: 0.3, FeeCurrency: currency.USD,
@@ -412,6 +413,23 @@ func TestTradeHistoryToOrderDetailExecutionMappings(t *testing.T) {
 			}},
 		}, got, "each fill should remain separate from unknown order totals")
 	}
+	t.Run("dated buy", func(t *testing.T) {
+		t.Parallel()
+		filledAt := time.Unix(1700000000, 0)
+		got, err := tradeHistoryToOrderDetail(&TradeHistory{
+			Timestamp: types.Time(filledAt), TID: 100, OrderID: 42, Type: "buy", Price: 60, Amount: 2, FeeAmount: 0.01, FeeCurrency: currency.BTC, BaseCurrency: "BTC", QuoteCurrency: "USD",
+		}, currency.PairFormat{Delimiter: "-"}, "Gemini")
+		require.NoError(t, err, "tradeHistoryToOrderDetail must not error")
+		assert.Equal(t, order.Detail{
+			OrderID: "42", Exchange: "Gemini", Date: filledAt, LastUpdated: filledAt, Side: order.Buy, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"),
+			Trades: []order.TradeHistory{{TID: "100", Price: 60, Amount: 2, Fee: 0.01, FeeAsset: "BTC", Side: order.Buy, Timestamp: filledAt, Exchange: "Gemini"}},
+		}, got, "conversion should date the order and its fill")
+	})
+	t.Run("unknown side", func(t *testing.T) {
+		t.Parallel()
+		_, err := tradeHistoryToOrderDetail(&TradeHistory{Type: "borrow"}, currency.PairFormat{}, "Gemini")
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "conversion should reject a fill without a known side")
+	})
 }
 
 // TestSubmitOrder and below can impact your orders on the exchange. Enable canManipulateRealOrders to run them

@@ -1037,6 +1037,13 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
+		// A websocket update can create the replacement before the amend reply
+		// arrives. Keep the original ID so each order retains its own fills.
+		if mod.OrderID != "" && mod.OrderID != id && slices.ContainsFunc(r, func(o *order.Detail) bool {
+			return o.OrderID == mod.OrderID
+		}) {
+			return nil
+		}
 		r[x].UpdateOrderFromModifyResponse(mod)
 		if !r[x].AssetType.IsFutures() {
 			return nil

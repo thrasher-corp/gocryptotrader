@@ -932,6 +932,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 			Amount:              resp[x].Amount,
 			OpenVolume:          resp[x].Amount - resp[x].ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
 			Fee:                 resp[x].Fee,
+			ExecutedAmount:      resp[x].ExecutedAmount,
 			ExecutedQuoteAmount: resp[x].ExecutedQuoteAmount,
 			Trades:              trades,
 			FeeCurrency:         resp[x].FeeAsset.String(),
@@ -1023,6 +1024,7 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 			Amount:              resp[x].Amount,
 			OpenVolume:          resp[x].Amount - resp[x].ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
 			Fee:                 resp[x].Fee,
+			ExecutedAmount:      resp[x].ExecutedAmount,
 			ExecutedQuoteAmount: resp[x].ExecutedQuoteAmount,
 			Trades:              trades,
 			FeeCurrency:         resp[x].FeeAsset.String(),
@@ -1100,6 +1102,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 		OpenVolume:          result.RemainingAmount,
 		Fee:                 result.Fee,
 		Trades:              trades,
+		ExecutedAmount:      result.ExecutedAmount,
 		ExecutedQuoteAmount: result.ExecutedQuoteAmount,
 		UpdateTime:          updateTime,
 		FeeCurrency:         result.FeeAsset.String(),
@@ -3734,6 +3737,7 @@ func (s *RPCServer) buildFuturePosition(position *futures.Position, getFundingPa
 				Amount:              position.Orders[i].Amount,
 				OpenVolume:          position.Orders[i].RemainingAmount,
 				Fee:                 position.Orders[i].Fee,
+				ExecutedAmount:      position.Orders[i].ExecutedAmount,
 				ExecutedQuoteAmount: position.Orders[i].ExecutedQuoteAmount,
 				FeeCurrency:         position.Orders[i].FeeAsset.String(),
 			}
@@ -4078,6 +4082,7 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 				Amount:              positionDetails[i].Orders[j].Amount,
 				OpenVolume:          positionDetails[i].Orders[j].RemainingAmount,
 				Fee:                 positionDetails[i].Orders[j].Fee,
+				ExecutedAmount:      positionDetails[i].Orders[j].ExecutedAmount,
 				ExecutedQuoteAmount: positionDetails[i].Orders[j].ExecutedQuoteAmount,
 				ContractAmount:      positionDetails[i].Orders[j].ContractAmount,
 				FeeCurrency:         positionDetails[i].Orders[j].FeeAsset.String(),

@@ -2240,6 +2240,24 @@ func TestGetOrders(t *testing.T) {
 		})
 	}
 
+	t.Run("order sized in the quote currency", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		exch.order = order.Detail{
+			Exchange: exch.GetName(), OrderID: "1", Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Type: order.Market, Side: order.Buy,
+			Status: order.PartiallyFilled, Date: time.Now(), QuoteAmount: 100, ExecutedAmount: 0.4, ExecutedQuoteAmount: 99.5,
+		}
+		resp, err := s.GetOrders(t.Context(), &gctrpc.GetOrdersRequest{
+			Exchange:  exch.GetName(),
+			AssetType: asset.Spot.String(),
+			Pair:      &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+		})
+		require.NoError(t, err, "GetOrders must not error")
+		require.Len(t, resp.Orders, 1, "GetOrders must return the open order")
+		assert.Equal(t, 0.4, resp.Orders[0].ExecutedAmount, "GetOrders should return the executed base quantity")
+		assert.Equal(t, 99.5, resp.Orders[0].ExecutedQuoteAmount, "GetOrders should return the executed quote total")
+	})
+
 	t.Run("every request error from the exchange", func(t *testing.T) {
 		t.Parallel()
 		for _, target := range requestErrors(t) {
@@ -2430,6 +2448,24 @@ func TestGetOrder(t *testing.T) {
 			assert.Equal(t, tc.wantCode, rpcStatusCode(err), "GetOrder should report a request problem only for its own checks")
 		})
 	}
+
+	t.Run("order sized in the quote currency", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		exch.order = order.Detail{
+			Exchange: exch.GetName(), OrderID: "1", Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Type: order.Market, Side: order.Buy,
+			Status: order.Filled, Date: time.Now(), QuoteAmount: 100, ExecutedAmount: 0.4, ExecutedQuoteAmount: 99.5,
+		}
+		resp, err := s.GetOrder(t.Context(), &gctrpc.GetOrderRequest{
+			Exchange: exch.GetName(),
+			OrderId:  "1",
+			Pair:     &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+			Asset:    asset.Spot.String(),
+		})
+		require.NoError(t, err, "GetOrder must not error")
+		assert.Equal(t, 0.4, resp.ExecutedAmount, "GetOrder should return the executed base quantity")
+		assert.Equal(t, 99.5, resp.ExecutedQuoteAmount, "GetOrder should return the executed quote total")
+	})
 
 	t.Run("order lookup error names the order", func(t *testing.T) {
 		t.Parallel()
@@ -2959,6 +2995,7 @@ func TestGetManagedOrders(t *testing.T) {
 		Amount:              7,
 		OpenVolume:          5,
 		Fee:                 3,
+		ExecutedAmount:      2,
 		ExecutedQuoteAmount: 120.25,
 		FeeCurrency:         currency.BNB.String(),
 		Trades: []*gctrpc.TradeHistory{
@@ -3370,6 +3407,7 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 	assert.Equal(t, 2674.5, resp.GetPositions()[0].GetOrders()[0].GetExecutedQuoteAmount(), "the position order should carry its executed quote amount")
 	require.Len(t, resp.GetPositions()[0].GetOrders(), 2, "both position orders must be returned")
 	assert.Zero(t, resp.GetPositions()[0].GetOrders()[1].GetExecutedQuoteAmount(), "a position order without a quote total should return none")
+	assert.Equal(t, 1.0, resp.GetPositions()[0].GetOrders()[1].GetExecutedAmount(), "a position order without a quote total should still carry its executed quantity")
 	assert.Empty(t, resp.GetPositions()[0].GetOrders()[1].GetFeeCurrency(), "a fee without its currency should return none")
 
 	_, err = s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{
@@ -4479,6 +4517,7 @@ func TestGetManagedPosition(t *testing.T) {
 		Amount:              7,
 		OpenVolume:          5,
 		Fee:                 3,
+		ExecutedAmount:      2,
 		ExecutedQuoteAmount: 120.25,
 		Trades: []*gctrpc.TradeHistory{
 			{
@@ -4637,6 +4676,7 @@ func TestGetAllManagedPositions(t *testing.T) {
 		Amount:              7,
 		OpenVolume:          5,
 		Fee:                 3,
+		ExecutedAmount:      2,
 		ExecutedQuoteAmount: 120.25,
 		FeeCurrency:         currency.BNB.String(),
 	}
@@ -7096,23 +7136,30 @@ func TestUpstreamErrorUnwrap(t *testing.T) {
 }
 
 // upstreamErrorExchange answers order lookups, open order requests, balance updates and position order requests with the
-// error given, as an exchange does when it cannot parse the venue's reply. Without one, it reports a position order of
-// the side given for each pair requested, and answers the ticker lookup that tracking the position leads to with
-// tickerErr
+// error given, as an exchange does when it cannot parse the venue's reply. Without one, it answers order lookups and open
+// order requests with the order given, reports a position order of the side given for each pair requested, and answers the
+// ticker lookup that tracking the position leads to with tickerErr
 type upstreamErrorExchange struct {
 	exchange.IBotExchange
 	err           error
+	order         order.Detail
 	positionSide  order.Side
 	tickerErr     error
 	tickerLookups int
 }
 
 func (e *upstreamErrorExchange) GetOrderInfo(context.Context, string, currency.Pair, asset.Item) (*order.Detail, error) {
-	return nil, e.err
+	if e.err != nil {
+		return nil, e.err
+	}
+	return &e.order, nil
 }
 
 func (e *upstreamErrorExchange) GetActiveOrders(context.Context, *order.MultiOrderRequest) (order.FilteredOrders, error) {
-	return nil, e.err
+	if e.err != nil {
+		return nil, e.err
+	}
+	return order.FilteredOrders{e.order}, nil
 }
 
 func (e *upstreamErrorExchange) UpdateAccountBalances(context.Context, asset.Item) (accounts.SubAccounts, error) {

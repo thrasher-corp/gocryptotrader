@@ -693,6 +693,9 @@ func (e *Exchange) processOrderChangeEvent(ctx context.Context, respData []byte,
 		oStatus = order.Filled
 	case "match":
 		oStatus = order.PartiallyFilled
+		if response.Size > 0 && response.FilledSize >= response.Size && response.RemainSize == 0 {
+			oStatus = order.Filled
+		}
 	case "update":
 		if response.Status == "done" {
 			oStatus = order.Cancelled

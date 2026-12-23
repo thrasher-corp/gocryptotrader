@@ -340,7 +340,7 @@ func TestGetActiveOrders(t *testing.T) {
 	}
 }
 
-func TestTradeHistoryDetailDecimalQuantities(t *testing.T) {
+func TestTradeHistoryDetail(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	ex.Name = "COINUT"
@@ -383,6 +383,26 @@ func TestTradeHistoryDetailDecimalQuantities(t *testing.T) {
 				var fill OrderFilledResponse
 				assert.Error(t, json.Unmarshal([]byte(payload), &fill), "non-finite wire quantities should be rejected without a panic")
 			}
+		})
+	}
+}
+
+func TestTradeOrderStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		open string
+		exp  order.Status
+	}{
+		{"0", order.Filled},
+		{"0.00000000", order.Filled},
+		{"0.00000001", order.PartiallyFilled},
+		{"2.5", order.PartiallyFilled},
+	} {
+		t.Run("open quantity "+tc.open, func(t *testing.T) {
+			t.Parallel()
+			var fill OrderFilledResponse
+			require.NoError(t, json.Unmarshal([]byte(`{"fill_qty":"0.5","order":{"qty":"3","open_qty":"`+tc.open+`"}}`), &fill), "fill fixture decoding must not error")
+			assert.Equal(t, tc.exp, tradeOrderStatus(&fill), "tradeOrderStatus should follow the order's open quantity")
 		})
 	}
 }

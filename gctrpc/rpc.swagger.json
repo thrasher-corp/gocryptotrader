@@ -6520,6 +6520,10 @@
         },
         "feeCurrency": {
           "type": "string"
+        },
+        "executedAmount": {
+          "type": "number",
+          "format": "double"
         }
       }
     },
