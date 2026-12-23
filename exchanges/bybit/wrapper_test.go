@@ -1823,6 +1823,10 @@ func TestFetchTradablePairs(t *testing.T) {
 			name: "instrument without a symbol", asset: asset.Spot, err: currency.ErrCreatingPair,
 			replies: map[string]string{"/v5/market/instruments-info?category=spot&limit=1000&status=Trading": `{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[{"symbol":"","baseCoin":"","quoteCoin":"USDT","status":"Trading"}]},"retExtInfo":{},"time":1791897731347}`},
 		},
+		{
+			name: "instrument whose symbol is shorter than its base coin", asset: asset.Spot, err: currency.ErrCreatingPair,
+			replies: map[string]string{"/v5/market/instruments-info?category=spot&limit=1000&status=Trading": `{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[{"symbol":"BT","baseCoin":"BTC","quoteCoin":"USDT","status":"Trading"}]},"retExtInfo":{},"time":1791897731347}`},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5568,13 +5572,15 @@ var orderListingEnds = []struct {
 // unlistedSpotReply is a listing of Bybit's spot pairs holding two that are not available pairs, ZZNEWUSDT and ZZNEWBTC
 const unlistedSpotReply = `{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[{"symbol":"BTCUSDT","baseCoin":"BTC","quoteCoin":"USDT","status":"Trading"},{"symbol":"ZZNEWUSDT","baseCoin":"ZZNEW","quoteCoin":"USDT","status":"Trading"},{"symbol":"ZZNEWBTC","baseCoin":"ZZNEW","quoteCoin":"BTC","status":"Trading"}]},"retExtInfo":{},"time":1760000000000}`
 
-// unlistedSymbols holds, for each asset, the symbol of an available pair, one that is not, and the latter's pair
+// unlistedSymbols holds, for each asset, the symbol of an available pair, one that is not, and the latter's pair. Of the
+// two for spot, unlistedSpotReply lists the first, and no pair with the second's quote coin
 var unlistedSymbols = []struct {
 	asset               asset.Item
 	available, unlisted string
 	pair                currency.Pair
 }{
 	{asset: asset.Spot, available: "BTCUSDT", unlisted: "ZZNEWUSDT", pair: currency.NewPairWithDelimiter("ZZNEW", "USDT", "_")},
+	{asset: asset.Spot, available: "BTCUSDT", unlisted: "ZZOLDBRL", pair: currency.NewPairWithDelimiter("ZZOLD", "BRL", "_")},
 	{asset: asset.USDTMarginedFutures, available: "BTCUSDT", unlisted: "BTCUSDT-16OCT26", pair: currency.NewPairWithDelimiter("BTC", "USDT-16OCT26", "_")},
 	{asset: asset.USDCMarginedFutures, available: "BTCPERP", unlisted: "BTC-16OCT26", pair: currency.NewPairWithDelimiter("BTC", "16OCT26", "-")},
 	{asset: asset.CoinMarginedFutures, available: "BTCUSD", unlisted: "BTCUSDU26", pair: currency.NewPairWithDelimiter("BTC", "USDU26", "_")},
@@ -5657,6 +5663,13 @@ func TestGetActiveOrders(t *testing.T) {
 		require.Len(t, got, 1, "GetActiveOrders must return the order")
 		assert.Equal(t, "201", got[0].OrderID, "GetActiveOrders should return the order asked for")
 	})
+	t.Run("orders on a spot symbol that names no pair, for every pair", func(t *testing.T) {
+		t.Parallel()
+		got, err := unlistedOrderTestInstance(t, "/v5/order/realtime", "BTCUSDT", "ZZOLDZZZ", true).GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.ErrorIs(t, err, currency.ErrPairNotFound, "GetActiveOrders must return an error rather than leave orders out")
+		assert.ErrorContains(t, err, "order 2:", "GetActiveOrders should name the first order whose pair cannot be found")
+		assert.Empty(t, got, "GetActiveOrders should return no orders beside an error")
+	})
 	for _, tc := range unlistedSymbols {
 		for _, req := range []struct {
 			name   string
@@ -5665,6 +5678,7 @@ func TestGetActiveOrders(t *testing.T) {
 			exp    []string
 		}{
 			{name: "every pair", lookUp: true, exp: []string{"1", "2", "3"}},
+			{name: "an empty list of pairs", pairs: currency.Pairs{}, lookUp: true, exp: []string{"1", "2", "3"}},
 			{name: "the empty pair", pairs: currency.Pairs{currency.EMPTYPAIR}, lookUp: true, exp: []string{"1", "2", "3"}},
 			{name: "its pair", pairs: currency.Pairs{tc.pair}, exp: []string{"2", "3"}},
 			{name: "its pair and another", pairs: currency.Pairs{currency.NewPair(currency.NewCode("ZZOTHER"), currency.USDT), tc.pair}, exp: []string{"2", "3"}},
@@ -5811,9 +5825,10 @@ func TestConstructOrderDetails(t *testing.T) {
 		LeavesQuantity: 0.5, TimeInForce: "PostOnly", OrderType: "Limit", CreatedTime: types.Time(time.UnixMilli(1684738600000)),
 		UpdatedTime: types.Time(time.UnixMilli(1684738600000)), CumulativeFeeDetail: map[currency.Code]types.Number{},
 	}
-	// Bybit lists neither symbol, and the second ends in none of its quote coins
+	// Bybit lists none of these symbols, and the last two end in none of the quote coins its spot pairs have had
 	delistedOrder := OpenOrder{OrderID: "1321003749386327554", Symbol: "ZZZQUSDT", Side: "Buy", OrderStatus: "Cancelled", OrderType: "Limit", TimeInForce: "GTC"}
 	unknownOrder := OpenOrder{OrderID: "1321003749386327555", Symbol: "ZZZQZZZ", Side: "Buy", OrderStatus: "Cancelled", OrderType: "Limit", TimeInForce: "GTC"}
+	laterUnknownOrder := OpenOrder{OrderID: "1321003749386327556", Symbol: "ZZZQYYY", Side: "Buy", OrderStatus: "Cancelled", OrderType: "Limit", TimeInForce: "GTC"}
 	btc := order.Detail{
 		Exchange: ex.Name, OrderID: "1321003749386327552", ClientOrderID: "spot-test-01", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 		Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 15600, Amount: 0.1, AverageExecutedPrice: 15600,
@@ -5838,13 +5853,36 @@ func TestConstructOrderDetails(t *testing.T) {
 		{name: "pair", pairs: currency.Pairs{currency.NewBTCUSDT()}, exp: order.FilteredOrders{btc}},
 		{name: "pair in another format", pairs: currency.Pairs{currency.NewPairWithDelimiter("ETH", "USDT", "_")}, exp: order.FilteredOrders{eth}},
 		{name: "several pairs", pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.USDC), currency.NewPairWithDelimiter("ETH", "USDT", "_")}, exp: order.FilteredOrders{eth}},
-		{name: "every pair", exp: order.FilteredOrders{btc, eth, delisted}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := ex.ConstructOrderDetails(t.Context(), []OpenOrder{btcOrder, unknownOrder, ethOrder, delistedOrder}, asset.Spot, tc.pairs)
 			require.NoErrorf(t, err, "ConstructOrderDetails must not error for %s", tc.name)
 			assert.Equalf(t, tc.exp, got, "ConstructOrderDetails should keep the orders of the %s", tc.name)
+		})
+	}
+	t.Run("every pair", func(t *testing.T) {
+		t.Parallel()
+		got, err := ex.ConstructOrderDetails(t.Context(), []OpenOrder{btcOrder, ethOrder, delistedOrder}, asset.Spot, nil)
+		require.NoError(t, err, "ConstructOrderDetails must not error")
+		assert.Equal(t, order.FilteredOrders{btc, eth, delisted}, got, "ConstructOrderDetails should keep the orders of every pair")
+	})
+	for _, tc := range []struct {
+		name   string
+		orders []OpenOrder
+		pairs  currency.Pairs
+	}{
+		{name: "every pair, with an order on an unknown symbol", orders: []OpenOrder{btcOrder, unknownOrder, ethOrder, delistedOrder}},
+		{name: "an empty list of pairs, with an order on an unknown symbol", orders: []OpenOrder{btcOrder, unknownOrder, ethOrder, delistedOrder}, pairs: currency.Pairs{}},
+		{name: "the empty pair, with an order on an unknown symbol", orders: []OpenOrder{btcOrder, unknownOrder, ethOrder, delistedOrder}, pairs: currency.Pairs{currency.EMPTYPAIR}},
+		{name: "every pair, with two orders on unknown symbols", orders: []OpenOrder{btcOrder, unknownOrder, laterUnknownOrder}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ex.ConstructOrderDetails(t.Context(), tc.orders, asset.Spot, tc.pairs)
+			require.ErrorIs(t, err, currency.ErrPairNotFound, "ConstructOrderDetails must report an order whose pair it cannot find rather than leave it out")
+			assert.ErrorContains(t, err, unknownOrder.OrderID, "ConstructOrderDetails should name the first order whose pair it cannot find")
+			assert.Empty(t, got, "ConstructOrderDetails should return no orders beside an error")
 		})
 	}
 	for _, tc := range []struct {
@@ -5857,6 +5895,7 @@ func TestConstructOrderDetails(t *testing.T) {
 		{field: "side", asset: asset.Spot, order: OpenOrder{Symbol: "BTCUSDT", Side: "Hold", OrderType: "Limit", TimeInForce: "GTC"}, err: order.ErrSideIsInvalid},
 		{field: "order type", asset: asset.Spot, order: OpenOrder{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Iceberg", TimeInForce: "GTC"}, err: order.ErrUnrecognisedOrderType},
 		{field: "time in force", asset: asset.Spot, order: OpenOrder{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", TimeInForce: "Forever"}, err: order.ErrInvalidTimeInForce},
+		{field: "spot symbol", asset: asset.Spot, order: OpenOrder{Symbol: "ZZOLDZZZ", Side: "Buy", OrderType: "Limit", TimeInForce: "GTC"}, err: currency.ErrPairNotFound},
 		{field: "side, on an expired option", asset: asset.Options, order: OpenOrder{Symbol: "BTC-16OCT26-70000-C", Side: "Hold", OrderType: "Limit", TimeInForce: "GTC"}, err: order.ErrSideIsInvalid},
 		{field: "side, on an expired option asked for by pair", asset: asset.Options, pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", "-")}, order: OpenOrder{Symbol: "BTC-16OCT26-70000-C", Side: "Hold", OrderType: "Limit", TimeInForce: "GTC"}, err: order.ErrSideIsInvalid},
 	} {
@@ -5890,7 +5929,8 @@ func TestConstructOrderDetails(t *testing.T) {
 		{name: "a contract asked for the other way round, in lower case, and by another split of its symbol", asset: asset.USDTMarginedFutures, pairs: currency.Pairs{currency.NewPairWithDelimiter("usdt", "zznew", "/"), currency.NewPair(currency.NewCode("ZZN"), currency.NewCode("EWUSDT"))}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}},
 		{name: "USDT margined contracts, left out of USDC margined ones", asset: asset.USDCMarginedFutures, symbols: []string{"BTCUSDT-16OCT26", "ZZNEWUSDT"}, exp: currency.Pairs{currency.EMPTYPAIR, currency.EMPTYPAIR}},
 		{name: "available spot pairs, not looked up", asset: asset.Spot, symbols: []string{"BTCUSDT", "BTCUSDT"}, exp: currency.Pairs{bitcoin, bitcoin}},
-		{name: "spot pairs, looked up once", asset: asset.Spot, symbols: []string{"ZZOLDZZZ", "ZZNEWUSDT", "ZZOLDUSDT", "BTCUSDT", "ZZNEWBTC", "ZZNEWBTC"}, exp: currency.Pairs{currency.EMPTYPAIR, unlisted, currency.NewPairWithDelimiter("ZZOLD", "USDT", "_"), bitcoin, unlistedBitcoin, unlistedBitcoin}, lookUps: 1},
+		{name: "spot pairs, looked up once", asset: asset.Spot, symbols: []string{"ZZOLDBRL", "ZZNEWUSDT", "ZZOLDUSDT", "BTCUSDT", "ZZNEWBTC", "ZZNEWBTC"}, exp: currency.Pairs{currency.NewPairWithDelimiter("ZZOLD", "BRL", "_"), unlisted, currency.NewPairWithDelimiter("ZZOLD", "USDT", "_"), bitcoin, unlistedBitcoin, unlistedBitcoin}, lookUps: 1},
+		{name: "spot pairs for an empty list of pairs, which asks for every pair", asset: asset.Spot, pairs: currency.Pairs{}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}, lookUps: 1},
 		{name: "spot pairs for the empty pair, which asks for every pair", asset: asset.Spot, pairs: currency.Pairs{currency.EMPTYPAIR}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}, lookUps: 1},
 		{name: "spot pairs asked for by pair, not looked up", asset: asset.Spot, pairs: currency.Pairs{bitcoin, unlisted}, symbols: []string{"ZZNEWUSDT", "ZZNEWBTC", "BTCUSDT"}, exp: currency.Pairs{unlisted, currency.EMPTYPAIR, bitcoin}},
 		{name: "a spot pair beside the empty pair, not looked up", asset: asset.Spot, pairs: currency.Pairs{currency.EMPTYPAIR, unlisted}, symbols: []string{"ZZNEWBTC", "ZZNEWUSDT"}, exp: currency.Pairs{currency.EMPTYPAIR, unlisted}},
@@ -5931,7 +5971,7 @@ func TestConstructOrderDetails(t *testing.T) {
 		err         error
 	}{
 		{name: "refused for permission", reply: `{"retCode":10005,"retMsg":"Permission denied","result":{},"retExtInfo":{},"time":1760000000000}`, err: errAPIResponse},
-		// This code maps to the error of an order whose pair is not found, which is left out
+		// This code maps to currency.ErrPairNotFound, which skips an order of no requested pair but must not hide a refusal
 		{name: "refused for an invalid symbol", reply: `{"retCode":170121,"retMsg":"Invalid symbol.","result":{},"retExtInfo":{},"time":1760000000000}`, err: errAPIResponse},
 		{name: "empty", reply: `{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[]},"retExtInfo":{},"time":1760000000000}`, err: currency.ErrCurrencyPairsEmpty},
 	} {
@@ -5981,12 +6021,17 @@ func TestSpotPair(t *testing.T) {
 		{name: "a listed pair whose symbol ends in a longer quote coin than its own", symbol: "BTCXUSD", listed: dollars, exp: dollars[1]},
 		{name: "a delisted pair", symbol: "ZZOLDUSDT", listed: currency.Pairs{bitcoin}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.USDT)},
 		{name: "a delisted pair with a listing in lower case", symbol: "ZZOLDUSDT", listed: currency.Pairs{currency.NewPairWithDelimiter("btc", "usdt", "-")}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.USDT)},
+		{name: "a delisted pair with a quote coin only the listing has, in lower case", symbol: "ZZOLDZZQ", listed: currency.Pairs{currency.NewPairWithDelimiter("btc", "zzq", "-")}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.NewCode("ZZQ"))},
+		{name: "a delisted pair with a quote coin of one letter only the listing has, in lower case", symbol: "ZZOLDQ", listed: currency.Pairs{currency.NewPairWithDelimiter("btc", "q", "-")}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.NewCode("Q"))},
+		{name: "a delisted pair with a quote coin only the listing has, which ends in another", symbol: "ZZOLDZUSD", listed: currency.Pairs{bitcoin, currency.NewPairWithDelimiter("btc", "zusd", "-"), dollars[0]}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.ZUSD)},
+		{name: "a delisted pair whose quote coin is no longer listed and ends in one that is", symbol: "ZZOLDXUSD", listed: currency.Pairs{dollars[1]}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.XUSD)},
 		{name: "a delisted pair whose quote coin ends in another, the longer listed first", symbol: "ZZOLDXUSD", listed: dollars, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.NewCode("XUSD"))},
 		{name: "a delisted pair whose quote coin ends in another, the shorter listed first", symbol: "ZZOLDXUSD", listed: currency.Pairs{dollars[1], dollars[0]}, exp: currency.NewPair(currency.NewCode("ZZOLD"), currency.NewCode("XUSD"))},
 		{name: "a delisted pair whose base coin is a longer quote coin", symbol: "USDTEUR", listed: currency.Pairs{bitcoin, currency.NewPairWithDelimiter("BTC", "EUR", "_")}, exp: currency.NewPair(currency.USDT, currency.EUR)},
 		{name: "a delisted pair whose base coin ends in its quote coin", symbol: "WBTCBTC", listed: currency.Pairs{currency.NewPairWithDelimiter("ETH", "BTC", "_")}, exp: currency.NewPair(currency.NewCode("WBTC"), currency.BTC)},
 		{name: "a delisted pair with a quote coin of five letters", symbol: "BTCRLUSD", listed: currency.Pairs{currency.NewPairWithDelimiter("ETH", "RLUSD", "_"), dollars[1]}, exp: currency.NewPair(currency.BTC, currency.NewCode("RLUSD"))},
 		{name: "a symbol that ends in no quote coin", symbol: "ZZOLDZZZ", listed: currency.Pairs{bitcoin}, err: currency.ErrPairNotFound},
+		{name: "a symbol that ends in a listed base coin", symbol: "ZZOLDBTCX", listed: dollars, err: currency.ErrPairNotFound},
 		{name: "a quote coin alone", symbol: "USDT", listed: currency.Pairs{bitcoin}, err: currency.ErrPairNotFound},
 		{name: "no listing", symbol: "BTCUSDT", err: currency.ErrCurrencyPairsEmpty},
 	} {
@@ -5995,6 +6040,22 @@ func TestSpotPair(t *testing.T) {
 			pair, err := spotPair(tc.symbol, tc.listed)
 			require.ErrorIs(t, err, tc.err, "spotPair must return the expected error")
 			assert.Equal(t, tc.exp, pair, "spotPair should return the pair the symbol names")
+		})
+	}
+	// A pair Bybit has traded for each coin of spotQuotes. In December 2026 it no longer listed a spot pair quoted in BRL,
+	// BRZ, DAI, GBP, MNT, TRY, USDQ or USDR
+	traded := []string{
+		"BTC-AED", "USDT-BRL", "BTC-BRZ", "WBTC-BTC", "ETH-DAI", "METH-ETH", "USDT-EUR", "USDC-GBP", "H-MNT", "BTC-PLN", "XRP-RLUSD",
+		"BBSOL-SOL", "BTC-TRY", "BTC-USD", "USDC-USD1", "SOL-USDC", "SOL-USDE", "HYPE-USDG", "BTC-USDQ", "BTC-USDR", "BTC-USDT", "BTC-XUSD",
+	}
+	assert.Len(t, spotQuotes, len(traded), "spotQuotes should hold no coin but the quote coins of these pairs")
+	for _, s := range traded {
+		t.Run(s+", delisted with the last pair in its quote coin", func(t *testing.T) {
+			t.Parallel()
+			base, quote, _ := strings.Cut(s, "-")
+			pair, err := spotPair(base+quote, currency.Pairs{currency.NewPair(currency.BTC, currency.NewCode("ZZQ"))})
+			require.NoError(t, err, "spotPair must not error")
+			assert.Equal(t, currency.NewPair(currency.NewCode(base), currency.NewCode(quote)), pair, "spotPair should split a symbol before its quote coin when no listed pair has that coin")
 		})
 	}
 	t.Run("every pair FetchTradablePairs returns, as if delisted", func(t *testing.T) {
@@ -6758,6 +6819,13 @@ func TestGetOrderHistory(t *testing.T) {
 			}
 		})
 	}
+	t.Run("orders on a spot symbol that names no pair, for every pair", func(t *testing.T) {
+		t.Parallel()
+		got, err := unlistedOrderTestInstance(t, "/v5/order/history", "BTCUSDT", "ZZOLDZZZ", true).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.ErrorIs(t, err, currency.ErrPairNotFound, "GetOrderHistory must return an error rather than leave orders out")
+		assert.ErrorContains(t, err, "order 2:", "GetOrderHistory should name the first order whose pair cannot be found")
+		assert.Empty(t, got, "GetOrderHistory should return no orders beside an error")
+	})
 	for _, tc := range unlistedSymbols {
 		for _, req := range []struct {
 			name   string
@@ -6766,6 +6834,7 @@ func TestGetOrderHistory(t *testing.T) {
 			exp    []string
 		}{
 			{name: "every pair", lookUp: true, exp: []string{"1", "2", "3", "4"}},
+			{name: "an empty list of pairs", pairs: currency.Pairs{}, lookUp: true, exp: []string{"1", "2", "3", "4"}},
 			{name: "the empty pair", pairs: currency.Pairs{currency.EMPTYPAIR}, lookUp: true, exp: []string{"1", "2", "3", "4"}},
 			{name: "its pair", pairs: currency.Pairs{tc.pair}, exp: []string{"2", "3", "4"}},
 			{name: "its pair and another", pairs: currency.Pairs{currency.NewPair(currency.NewCode("ZZOTHER"), currency.USDT), tc.pair}, exp: []string{"2", "3", "4"}},

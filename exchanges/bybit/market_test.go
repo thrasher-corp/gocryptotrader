@@ -2536,6 +2536,11 @@ func TestTransformSymbol(t *testing.T) {
 			item:           asset.CrossMargin,
 			expectedSymbol: "nothingHappens",
 		},
+		{symbol: "BTC", baseCoin: "BTC", item: asset.Spot, expectedSymbol: "BTC_"},
+		{symbol: "BTC", baseCoin: "BTC", item: asset.USDTMarginedFutures, expectedSymbol: "BTC-"},
+		{symbol: "BTC", baseCoin: "BTC", item: asset.USDCMarginedFutures, expectedSymbol: "BTC-"},
+		{symbol: "BTC", baseCoin: "BTC", item: asset.CoinMarginedFutures, expectedSymbol: "BTC_"},
+		{symbol: "BTC", baseCoin: "BTC", item: asset.Options, expectedSymbol: "BTC-"},
 	}
 	for i := range tests {
 		t.Run(tests[i].symbol+" "+tests[i].item.String(), func(t *testing.T) {
@@ -2547,6 +2552,20 @@ func TestTransformSymbol(t *testing.T) {
 			}
 			assert.Equal(t, tests[i].expectedSymbol, ii.transformSymbol(tests[i].item), "transformSymbol should return the expected symbol")
 		})
+	}
+	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+		for _, tc := range []struct{ symbol, baseCoin string }{
+			{symbol: "", baseCoin: "1000000BABYDOGE"},
+			{symbol: "BT", baseCoin: "1000000BABYDOGE"},
+			{symbol: "BABYDOGE", baseCoin: "1000000BABYDOGE"},
+			{symbol: "BT", baseCoin: "BTC"},
+		} {
+			t.Run(fmt.Sprintf("%s symbol %q, shorter than its base coin %s", a, tc.symbol, tc.baseCoin), func(t *testing.T) {
+				t.Parallel()
+				ii := InstrumentInfo{Symbol: tc.symbol, BaseCoin: currency.NewCode(tc.baseCoin)}
+				assert.Equal(t, tc.symbol, ii.transformSymbol(a), "transformSymbol should leave a symbol too short to hold its base coin as it is")
+			})
+		}
 	}
 }
 

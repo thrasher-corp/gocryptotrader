@@ -1874,8 +1874,8 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 // all have orders. Such an order's pair is the one its contract's symbol names. For a spot symbol, which does not show
 // where its base ends, and for a contract asked for by other pairs alone, it is the last of pairs that spells the
 // symbol, or else the last that spells it the other way round, swapped. When every pair is asked for, such a spot
-// order's pair is the one spotPair works out from Bybit's listing. An order whose pair is not found is left out, and a
-// listing that is refused or empty is an error
+// order's pair is the one spotPair works out, and it is an error when Bybit's listing is refused or empty or the symbol
+// names no pair. Any other order whose pair is not found is left out
 func (e *Exchange) ConstructOrderDetails(ctx context.Context, tradeOrders []OpenOrder, assetType asset.Item, pairs currency.Pairs) (order.FilteredOrders, error) {
 	format, err := e.GetPairFormat(assetType, false)
 	if err != nil {
@@ -1909,9 +1909,10 @@ func (e *Exchange) ConstructOrderDetails(ctx context.Context, tradeOrders []Open
 					return nil, fmt.Errorf("error fetching the pair of order %s: %w", o.OrderID, err)
 				}
 			}
-			if pair, err = spotPair(o.Symbol, spotPairs); err == nil {
-				d, err = e.orderDetail(o, assetType, pair.Format(format))
+			if pair, err = spotPair(o.Symbol, spotPairs); err != nil {
+				return nil, fmt.Errorf("error finding the pair of order %s: %w", o.OrderID, err)
 			}
+			d, err = e.orderDetail(o, assetType, pair.Format(format))
 		}
 		if errors.Is(err, currency.ErrPairNotFound) {
 			continue
@@ -1925,18 +1926,30 @@ func (e *Exchange) ConstructOrderDetails(ctx context.Context, tradeOrders []Open
 	return orders, nil
 }
 
+// spotQuotes holds the quote coins of the spot pairs, test pairs aside, in Bybit's listing and trade archive as of
+// December 2026 (https://public.bybit.com/spot/). The listing alone lacks a coin whose last pair is gone, such as BRL
+var spotQuotes = []currency.Code{
+	currency.AED, currency.BRL, currency.BRZ, currency.BTC, currency.DAI, currency.ETH, currency.EUR, currency.GBP,
+	currency.MNT, currency.PLN, currency.NewCode("RLUSD"), currency.SOL, currency.TRY, currency.USD, currency.NewCode("USD1"),
+	currency.USDC, currency.USDE, currency.USDG, currency.USDQ, currency.NewCode("USDR"), currency.USDT, currency.XUSD,
+}
+
 // spotPair returns the pair of a spot symbol: the one of listed that spells it or, for a pair Bybit has delisted, the
-// symbol split before the longest quote coin of listed that ends it and leaves a base, as in BTC/XUSD rather than
-// BTCX/USD. That split can be wrong once no pair of listed has the delisted pair's quote coin. A symbol that cannot be
-// split that way is an error
+// symbol split before the longest quote coin, of listed or spotQuotes, that ends it and leaves a base, as in BTC/XUSD
+// rather than BTCX/USD. That split can be wrong when the pair's own quote coin is in neither. An empty listing is an
+// error, as is a symbol that cannot be split that way
 func spotPair(symbol string, listed currency.Pairs) (currency.Pair, error) {
 	pair, err := listed.DeriveFrom(symbol)
-	if err == nil {
-		return pair, nil
+	if !errors.Is(err, currency.ErrPairNotFound) {
+		return pair, err
+	}
+	quotes := slices.Clone(spotQuotes)
+	for _, p := range listed {
+		quotes = append(quotes, p.Quote)
 	}
 	var quote string
-	for _, p := range listed {
-		if q := p.Quote.Upper().String(); len(q) > len(quote) && len(q) < len(symbol) && strings.HasSuffix(symbol, q) {
+	for _, c := range quotes {
+		if q := c.Upper().String(); len(q) > len(quote) && len(q) < len(symbol) && strings.HasSuffix(symbol, q) {
 			quote = q
 		}
 	}
@@ -2298,7 +2311,11 @@ func (e *Exchange) GetServerTime(ctx context.Context, _ asset.Item) (time.Time, 
 // * Spot and Coin-M add "_"
 // * Options, USDC-M USDT-M add "-"
 // * CrossMargin is left without a delimiter
+// * A symbol shorter than its base coin is left as it is
 func (i *InstrumentInfo) transformSymbol(a asset.Item) string {
+	if len(i.Symbol) < len(i.BaseCoin.String()) {
+		return i.Symbol
+	}
 	switch a {
 	case asset.Spot, asset.CoinMarginedFutures:
 		quote := i.Symbol[len(i.BaseCoin.String()):]
