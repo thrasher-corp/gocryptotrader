@@ -1,10 +1,13 @@
 package websocket
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,5 +116,23 @@ func TestDialHandshakeTimeout(t *testing.T) {
 		assert.Equal(t, time.Second, time.Since(start), "Dial should use the handshake timeout set on the dialer")
 		assert.Nil(t, dialer.Proxy, "Dial should not set a proxy on the caller's dialer")
 		assert.Equal(t, []string{"proxy.invalid:80"}, dialled, "Dial should connect through the configured proxy")
+	})
+}
+
+func BenchmarkParseBinaryResponse(b *testing.B) {
+	b.Run("gzip", func(b *testing.B) {
+		payload := []byte(`{"ch":"market.btcusdt.depth.step0","ts":1700000000000,"tick":{"bids":[` + strings.Repeat(`[50000.12,1.2345],`, 64) + `[49900.0,0.5]]}}`)
+		var compressed bytes.Buffer
+		gw := gzip.NewWriter(&compressed)
+		_, err := gw.Write(payload)
+		require.NoError(b, err, "gzip Write must not error")
+		require.NoError(b, gw.Close(), "gzip Close must not error")
+		frame := compressed.Bytes()
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := parseBinaryResponse(frame); err != nil {
+				b.Fatal(err)
+			}
+		}
 	})
 }

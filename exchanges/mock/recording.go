@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
@@ -27,6 +26,7 @@ var (
 	errMismatchedJSONBodyShape  = errors.New("mismatched JSON body shape")
 	errUnsupportedJSONBodyShape = errors.New("unsupported JSON body shape")
 	errUnexpectedTrailingJSON   = errors.New("unexpected trailing JSON content")
+	errInvalidJSONDocument      = errors.New("invalid JSON document")
 )
 
 // HTTPResponse defines expected response from the end point including request
@@ -39,7 +39,7 @@ type HTTPResponse struct {
 }
 
 // HTTPRecord will record the request and response to a default JSON file for
-// mocking purposes
+// mocking purposes, with credentials and session secrets filtered
 // mockDataSliceLimit defaults to 5
 func HTTPRecord(res *http.Response, service string, respContents []byte, mockDataSliceLimit int) error {
 	if res == nil {
@@ -94,8 +94,11 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 		return err
 	}
 
+	responseItems := items
+	responseItems.sessionSecrets = sessionSecretFields[res.Request.URL.Path]
+
 	var httpResponse HTTPResponse
-	cleanedContents, err := CheckResponsePayload(respContents, items, mockDataSliceLimit)
+	cleanedContents, err := CheckResponsePayload(respContents, responseItems, mockDataSliceLimit)
 	if err != nil {
 		return err
 	}
@@ -124,22 +127,25 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 			return urlErr
 		}
 
-		httpResponse.BodyParams = GetFilteredURLVals(vals, items)
+		httpResponse.BodyParams = getFilteredURLVals(vals, items)
 	case textPlain:
-		payload := res.Request.Header.Get("X-Gemini-Payload")
-		j, dErr := base64.StdEncoding.DecodeString(payload)
+		payload, dErr := base64.StdEncoding.DecodeString(res.Request.Header.Get(geminiPayloadHeader))
 		if dErr != nil {
 			return dErr
 		}
-
-		httpResponse.BodyParams = string(j)
-
+		// The header carries the request's body, which is stored and compared as a JSON body is
+		body = string(payload)
+		fallthrough
 	default:
-		httpResponse.BodyParams = body
+		// Replay compares the exclusion list's names exactly, so only credential names are filtered
+		httpResponse.BodyParams, err = filterJSONDocument(body, new(Exclusion), false)
+		if err != nil {
+			return fmt.Errorf("error filtering request body: %w", err)
+		}
 	}
 
 	httpResponse.Headers = GetFilteredHeader(res, items)
-	httpResponse.QueryString = GetFilteredURLVals(res.Request.URL.Query(), items)
+	httpResponse.QueryString = getFilteredURLVals(res.Request.URL.Query(), items)
 
 	_, ok := m.Routes[res.Request.URL.Path]
 	if !ok {
@@ -287,25 +293,52 @@ func getJSONBodyShape(body string) jsonBodyShape {
 	}
 }
 
-// GetFilteredHeader filters excluded http headers for insertion into a mock
-// test file
+// GetFilteredHeader returns a copy of the request's http headers with excluded
+// and credential headers blanked, and credentials filtered from the JSON a
+// payload header carries, for insertion into a mock test file
 func GetFilteredHeader(res *http.Response, items Exclusion) http.Header {
-	for i := range items.Headers {
-		if res.Request.Header.Get(items.Headers[i]) != "" {
-			res.Request.Header.Set(items.Headers[i], "")
+	headers := res.Request.Header.Clone()
+	for name, values := range headers {
+		if len(values) == 0 {
+			continue
+		}
+		switch {
+		case isCredentialName(name) || isExcluded(name, items.Headers):
+			headers[name] = []string{""}
+		case isExcluded(name, payloadHeaders):
+			for i := range values {
+				values[i] = filterPayloadHeader(values[i])
+			}
 		}
 	}
-	return res.Request.Header
+	return headers
 }
 
-// GetFilteredURLVals filters excluded url value variables for insertion into a
-// mock test file
-func GetFilteredURLVals(vals url.Values, items Exclusion) string {
+// filterPayloadHeader returns a payload header with credentials filtered from the JSON it carries as they are from a
+// JSON request body, re-encoded only when filtering rewrites that JSON, or blank when it is not base64 or its JSON cannot
+// be filtered
+func filterPayloadHeader(encoded string) string {
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return ""
+	}
+	filtered, err := filterJSONDocument(string(payload), new(Exclusion), false)
+	switch {
+	case err != nil:
+		return ""
+	case filtered == string(payload):
+		return encoded
+	default:
+		return base64.StdEncoding.EncodeToString([]byte(filtered))
+	}
+}
+
+// getFilteredURLVals filters excluded and credential url value variables for
+// insertion into a mock test file
+func getFilteredURLVals(vals url.Values, items Exclusion) string {
 	for key := range vals {
-		for i := range items.Variables {
-			if strings.EqualFold(items.Variables[i], key) {
-				vals.Set(key, "")
-			}
+		if isCredentialName(key) || isExcluded(key, items.Variables) {
+			vals.Set(key, "")
 		}
 	}
 	return vals.Encode()
@@ -314,27 +347,23 @@ func GetFilteredURLVals(vals url.Values, items Exclusion) string {
 // CheckResponsePayload checks to see if there are any response body variables
 // that should not be there.
 func CheckResponsePayload(data []byte, items Exclusion, mockDataSliceLimit int) ([]byte, error) {
-	var intermediary any
-	if err := decodeLeadingJSONValue(data, &intermediary); err != nil {
+	var leading json.RawMessage
+	if err := decodeLeadingJSONValue(data, &leading); err != nil {
+		return nil, err
+	}
+	intermediary, _, err := decodeJSON(leading)
+	if err != nil {
 		return nil, err
 	}
 
-	payload, err := CheckJSON(intermediary, &items, mockDataSliceLimit)
+	// Replies are not matched on replay, so JSON held in their strings stays as sent unless filtering rewrites it
+	payload, err := filterJSONValue(intermediary, &items, mockDataSliceLimit, false)
 	if err != nil {
 		return nil, err
 	}
 
 	return json.MarshalIndent(payload, "", " ")
 }
-
-// Reflection consts
-const (
-	Float64 = "float64"
-	Slice   = "slice"
-	String  = "string"
-	Bool    = "bool"
-	Invalid = "invalid"
-)
 
 func decodeLeadingJSONValue(data []byte, target any) error {
 	reader := bytes.NewReader(data)
@@ -361,14 +390,18 @@ func decodeLeadingJSONValue(data []byte, target any) error {
 	return fmt.Errorf("%w: %q", errUnexpectedTrailingJSON, remainder)
 }
 
-// CheckJSON recursively parses json data to retract keywords, quite intensive.
-func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
+// filterJSONValue recursively parses JSON data to retract the values of excluded and credential names, including in JSON
+// objects and arrays held in strings. Credential strings read redactedValue and other excluded strings are blanked,
+// numbers under those names read 0 and non-empty lists and objects null. Numbers within objects are returned as
+// jsonNumber, and a jsonNumber given keeps its digits. For matching, it also re-encodes JSON held in its strings that
+// carries a credential, as filterJSONDocument does
+func filterJSONValue(data any, excluded *Exclusion, limit int, matching bool) (any, error) {
 	if value, ok := data.([]any); ok {
 		sData := []any{}
 		for i := range value {
 			switch subvalue := value[i].(type) {
 			case []any, map[string]any:
-				checkedData, err := CheckJSON(subvalue, excluded, limit)
+				checkedData, err := filterJSONValue(subvalue, excluded, limit, matching)
 				if err != nil {
 					return nil, err
 				}
@@ -376,8 +409,10 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 				if limit > 0 && len(sData) >= limit {
 					return sData, nil
 				}
+			case string:
+				sData = append(sData, filterJSONText(subvalue, excluded, matching))
 			default:
-				// Primitive value doesn't need exclusions applied, e.g. float64 or string
+				// Numbers, bools and nulls don't need exclusions applied
 				sData = append(sData, subvalue)
 			}
 		}
@@ -389,8 +424,8 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 		return nil, err
 	}
 
-	var contextValue map[string]any
-	if err := json.Unmarshal(conv, &contextValue); err != nil {
+	contextValue, _, err := decodeJSONObject(conv)
+	if err != nil {
 		return nil, err
 	}
 
@@ -400,53 +435,236 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 	}
 
 	for key, val := range contextValue {
-		switch reflect.ValueOf(val).Kind().String() {
-		case String:
-			if IsExcluded(key, excluded.Variables) {
-				contextValue[key] = "" // Zero val string
-			}
-		case Float64:
-			if IsExcluded(key, excluded.Variables) {
-				contextValue[key] = 0.0 // Zero val float
-			}
-		case Slice:
-			slice, ok := val.([]any)
-			if !ok {
-				return nil, common.GetTypeAssertError("[]any", val)
-			}
+		switch value := val.(type) {
+		case string:
 			switch {
-			case len(slice) == 0:
+			case excluded.redactsField(key):
+				contextValue[key] = redactedValue
+			case isExcluded(key, excluded.Variables):
+				contextValue[key] = "" // Zero val string
+			default:
+				contextValue[key] = filterJSONText(value, excluded, matching)
+			}
+		case jsonNumber:
+			if excluded.excludesField(key) {
+				contextValue[key] = jsonNumber("0") // Zero val number
+			}
+		case []any:
+			switch {
+			case len(value) == 0:
 				// Empty slice found
-				contextValue[key] = slice
-			case IsExcluded(key, excluded.Variables):
+			case excluded.excludesField(key):
 				contextValue[key] = nil // Zero val slice
 			default:
-				contextValue[key], err = CheckJSON(slice, excluded, limit)
+				contextValue[key], err = filterJSONValue(value, excluded, limit, matching)
 				if err != nil {
 					return nil, err
 				}
 			}
-		case Bool, Invalid: // Skip these bad boys for now
-		default:
-			// Recursively check map data
-			contextValue[key], err = CheckJSON(val, excluded, limit)
+		case map[string]any:
+			if len(value) > 0 && excluded.excludesField(key) {
+				contextValue[key] = nil
+				continue
+			}
+			contextValue[key], err = filterJSONValue(value, excluded, limit, matching)
 			if err != nil {
 				return nil, err
 			}
+		default:
+			// Bools and nulls are kept
 		}
 	}
 
 	return contextValue, nil
 }
 
-// IsExcluded cross references the key with the excluded variables
-func IsExcluded(key string, excludedVars []string) bool {
+func isExcluded(key string, excludedVars []string) bool {
 	for i := range excludedVars {
 		if strings.EqualFold(key, excludedVars[i]) {
 			return true
 		}
 	}
 	return false
+}
+
+// filterJSONDocument returns a JSON object or array with the values of excluded and credential names filtered as
+// filterJSONValue filters them, and any other document as it is. The document is re-encoded with its numbers as sent
+// only when a value changed, when one of its objects repeats a member name, keeping the last member of that name as
+// decoding does, or, for matching, when it carries a credential, so requests compare in one form whatever their
+// key order
+func filterJSONDocument(document string, excluded *Exclusion, matching bool) (string, error) {
+	if getJSONBodyShape(strings.TrimSpace(document)) == jsonBodyUnknown {
+		return document, nil
+	}
+	decoded, repeated, err := decodeJSON([]byte(document))
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errInvalidJSONDocument, err)
+	}
+	if !repeated && !excluded.carriesCredential(decoded) {
+		return document, nil
+	}
+	filtered, err := filterJSONValue(decoded, excluded, 0, matching)
+	if err != nil {
+		return "", err
+	}
+	if !matching && !repeated && reflect.DeepEqual(decoded, filtered) {
+		return document, nil
+	}
+	encoded, err := json.Marshal(filtered)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// filterJSONText returns JSON held in a string as filterJSONDocument filters it, and a string that only starts like
+// JSON as it is
+func filterJSONText(text string, excluded *Exclusion, matching bool) string {
+	if filtered, err := filterJSONDocument(text, excluded, matching); err == nil {
+		return filtered
+	}
+	return text
+}
+
+// jsonNumber holds a JSON number as it was sent, so filtering keeps its digits, such as those of an integer above 2^53
+type jsonNumber string
+
+// MarshalJSON returns the number as it was sent
+func (n jsonNumber) MarshalJSON() ([]byte, error) {
+	return []byte(n), nil
+}
+
+// decodeJSON decodes a JSON value as Unmarshal into any does, refusing what it refuses, even in a member that a later
+// one of the same name replaces, and holds each number as the jsonNumber it was sent as. It also reports whether an
+// object at any depth of the value repeats a member name
+func decodeJSON(data []byte) (value any, repeated bool, err error) {
+	if err := json.Unmarshal(data, new(any)); err != nil {
+		return nil, false, err
+	}
+	return decodeJSONValue(data)
+}
+
+// decodeJSONValue decodes a JSON value as decodeJSON does, apart from leaving unchecked a member that a later one of the
+// same name replaces
+func decodeJSONValue(data []byte) (value any, repeated bool, err error) {
+	// Only JSON's own whitespace, as Unmarshal refuses other spaces such as U+00A0
+	data = bytes.Trim(data, " \t\r\n")
+	switch getJSONBodyShape(string(data)) {
+	case jsonBodyObject:
+		return decodeJSONObject(data)
+	case jsonBodyArray:
+		var elements []json.RawMessage
+		if err := json.Unmarshal(data, &elements); err != nil {
+			return nil, false, err
+		}
+		decoded := make([]any, len(elements))
+		for i := range elements {
+			element, elementRepeated, err := decodeJSONValue(elements[i])
+			if err != nil {
+				return nil, false, err
+			}
+			decoded[i] = element
+			repeated = repeated || elementRepeated
+		}
+		return decoded, repeated, nil
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, false, err
+	}
+	if _, ok := value.(float64); ok {
+		return jsonNumber(data), false, nil
+	}
+	return value, false, nil
+}
+
+// decodeJSONObject decodes a JSON object as decodeJSONValue does, and JSON null as an empty object
+func decodeJSONObject(data []byte) (decoded map[string]any, repeated bool, err error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, false, err
+	}
+	repeated = countMembers(data) > len(fields)
+	decoded = make(map[string]any, len(fields))
+	for name, field := range fields {
+		value, fieldRepeated, err := decodeJSONValue(field)
+		if err != nil {
+			return nil, false, err
+		}
+		decoded[name] = value
+		repeated = repeated || fieldRepeated
+	}
+	return decoded, repeated, nil
+}
+
+// countMembers returns how many members a JSON object holds, those that a later member of the same name replaces
+// included, by counting the name separators outside its strings and nested objects
+func countMembers(object []byte) int {
+	var count, depth int
+	var inString, escaped bool
+	for _, c := range object {
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+		case c == ':' && depth == 1:
+			count++
+		}
+	}
+	return count
+}
+
+// credentialNameSuffixes are matched against the end of a name in lower case without hyphens or underscores, so
+// X-BAPI-API-KEY, OK-ACCESS-PASSPHRASE, apiSecret, AccessKeyId and refresh_token all match. Token alone is left out, as
+// venues also name currencies and page cursors with it
+var credentialNameSuffixes = []string{"key", "keyid", "secret", "passphrase", "password", "sign", "sig", "signature", "credential", "accesstoken", "refreshtoken", "authorization"}
+
+// credentialNames are matched as written apart from case, as client_id without its underscore would also match the
+// clientId venues send for an order
+var credentialNames = []string{"Authent", "btse-api", "client_id", "proof_id", "tfa", "X-Auth", "X-User"}
+
+var nameSeparators = strings.NewReplacer("-", "", "_", "")
+
+// isCredentialName reports whether a header, parameter or JSON field name carries a credential, a signature or a
+// session secret
+func isCredentialName(name string) bool {
+	if isExcluded(name, credentialNames) {
+		return true
+	}
+	normalised := strings.ToLower(nameSeparators.Replace(name))
+	return slices.ContainsFunc(credentialNameSuffixes, func(suffix string) bool {
+		return strings.HasSuffix(normalised, suffix)
+	})
+}
+
+// redactedValue replaces the strings of JSON credential fields, so code reading a recorded key or token back still gets
+// one
+const redactedValue = "redacted"
+
+// geminiPayloadHeader carries a text/plain request's JSON body, base64 encoded, in place of the body
+const geminiPayloadHeader = "X-Gemini-Payload"
+
+// payloadHeaders name the headers carrying a request's JSON, base64 encoded: Gemini's, and Bitfinex's for its v1 API
+var payloadHeaders = []string{geminiPayloadHeader, "X-Bfx-Payload"}
+
+// sessionSecretFields names, by request path, the response fields holding a session secret under a name other responses
+// use for public data, such as a currency named token
+var sessionSecretFields = map[string][]string{
+	"/api/v2/websockets_token/":     {"token"}, // Bitstamp
+	"/v2/subscribe/get_key.do":      {"data"},  // LBank
+	"/api/v1/bullet-private":        {"token"}, // KuCoin
+	"/0/private/GetWebSocketsToken": {"token"}, // Kraken
 }
 
 var (
@@ -483,6 +701,42 @@ var defaultExcludedVariables = []string{
 type Exclusion struct {
 	Headers   []string `json:"headers"`
 	Variables []string `json:"variables"`
+
+	// sessionSecrets names the fields of one endpoint's responses which are redacted like credentials
+	sessionSecrets []string
+}
+
+// redactsField reports whether a JSON field's value is replaced with redactedValue: a credential, apart from key alone,
+// which JSON also uses for currencies and stored files, or one of the exclusion's session secrets
+func (e *Exclusion) redactsField(name string) bool {
+	return (isCredentialName(name) && !strings.EqualFold(name, "key")) || isExcluded(name, e.sessionSecrets)
+}
+
+// excludesField reports whether a JSON field's value is redacted or blanked
+func (e *Exclusion) excludesField(name string) bool {
+	return e.redactsField(name) || isExcluded(name, e.Variables)
+}
+
+// carriesCredential reports whether a decoded JSON value holds a field whose value excludesField reports, at any depth,
+// including in JSON held in strings. JSON held in a string that repeats a member name counts as carrying one, as its
+// decoded value keeps only the last member of each name
+func (e *Exclusion) carriesCredential(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for name, field := range value {
+			if e.excludesField(name) || e.carriesCredential(field) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(value, e.carriesCredential)
+	case string:
+		if getJSONBodyShape(strings.TrimSpace(value)) != jsonBodyUnknown {
+			decoded, repeated, err := decodeJSON([]byte(value))
+			return err == nil && (repeated || e.carriesCredential(decoded))
+		}
+	}
+	return false
 }
 
 // getExcludedItems checks to see if the variable is in the exclusion list as to
