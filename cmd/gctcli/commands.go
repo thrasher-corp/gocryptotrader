@@ -812,8 +812,8 @@ func getOrders(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		StartDate: formatDate(s),
-		EndDate:   formatDate(e),
+		StartDate: formatTimeUTC(s),
+		EndDate:   formatTimeUTC(e),
 	})
 	if err != nil {
 		return err
@@ -1806,8 +1806,8 @@ func withdrawalRequestByDate(c *cli.Context) error {
 	result, err := client.WithdrawalEventsByDate(c.Context,
 		&gctrpc.WithdrawalEventsByDateRequest{
 			Exchange: c.String(exchangeFlagName),
-			Start:    formatDate(s),
-			End:      formatDate(e),
+			Start:    formatTimeUTC(s),
+			End:      formatTimeUTC(e),
 			Limit:    int32(limit),
 		},
 	)
@@ -2064,8 +2064,8 @@ func getAuditEvent(c *cli.Context) error {
 
 	result, err := client.GetAuditEvent(c.Context,
 		&gctrpc.GetAuditEventRequest{
-			StartDate: formatDate(s),
-			EndDate:   formatDate(e),
+			StartDate: formatTimeUTC(s),
+			EndDate:   formatTimeUTC(e),
 			Limit:     int32(c.Int(limitFlagName)), //nolint:gosec // TODO: SQL boiler's QueryMode limit only accepts the int type
 			OrderBy:   c.String("order"),
 		})
@@ -2145,8 +2145,8 @@ func getHistoricCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 formatDate(s),
-			End:                   formatDate(e),
+			Start:                 formatTimeUTC(s),
+			End:                   formatTimeUTC(e),
 			TimeInterval:          int64(candleInterval),
 			FillMissingWithTrades: c.Bool(fillMissingDataWithTradesFlagName),
 		})
@@ -2256,8 +2256,8 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 formatDate(s),
-			End:                   formatDate(e),
+			Start:                 formatTimeUTC(s),
+			End:                   formatTimeUTC(e),
 			TimeInterval:          int64(candleInterval),
 			ExRequest:             true,
 			Sync:                  sync,
@@ -2347,8 +2347,8 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     formatDate(s),
-			End:       formatDate(e),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 			Interval:  int64(candleInterval),
 		})
 	if err != nil {
@@ -2468,8 +2468,8 @@ func getMarginRatesHistory(c *cli.Context) error {
 			Exchange:           c.String(exchangeFlagName),
 			Asset:              assetType,
 			Currency:           c.String(currencyFlagName),
-			StartDate:          formatDate(s),
-			EndDate:            formatDate(e),
+			StartDate:          formatTimeUTC(s),
+			EndDate:            formatTimeUTC(e),
 			GetPredictedRate:   c.Bool("getpredictedrate"),
 			GetLendingPayments: c.Bool("getlendingpayments"),
 			GetBorrowRates:     c.Bool("getborrowrates"),

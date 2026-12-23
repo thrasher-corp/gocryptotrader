@@ -181,8 +181,8 @@ func findMissingSavedTradeIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     formatDate(s),
-			End:       formatDate(e),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
@@ -258,8 +258,8 @@ func getSavedTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     formatDate(s),
-			End:       formatDate(e),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
@@ -357,16 +357,16 @@ func getHistoricTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     formatDate(s),
-			End:       formatDate(e),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
 	}
 	fmt.Printf("%v\t| Beginning stream retrieving trades in 1 hour batches from %v to %v\n",
 		time.Now().Format(time.Kitchen),
-		formatDate(s),
-		formatDate(e))
+		formatTimeUTC(s),
+		formatTimeUTC(e))
 	fmt.Printf("%v\t| If you have provided a large time range, please be patient\n\n",
 		time.Now().Format(time.Kitchen))
 	for {
@@ -446,8 +446,8 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:    assetType,
-			Start:        formatDate(s),
-			End:          formatDate(e),
+			Start:        formatTimeUTC(s),
+			End:          formatTimeUTC(e),
 			TimeInterval: int64(candleInterval),
 			Sync:         sync,
 			Force:        force,

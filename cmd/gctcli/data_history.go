@@ -252,7 +252,7 @@ var (
 	tradeHandlingJobSubCommands = []cli.Flag{
 		&cli.Uint64Flag{
 			Name:     intervalFlagName,
-			Usage:    "the interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min)",
+			Usage:    "the interval in seconds to split the job into, from 60(1min) to 14400(4h). The server refuses any other",
 			Required: true,
 		},
 		requestSize10Flag,
@@ -427,8 +427,8 @@ func upsertDataHistoryJob(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		StartDate:                formatDate(s),
-		EndDate:                  formatDate(e),
+		StartDate:                formatTimeUTC(s),
+		EndDate:                  formatTimeUTC(e),
 		Interval:                 int64(candleInterval),
 		RequestSizeLimit:         c.Uint64(requestSizeLimitFlagName),
 		DataType:                 dataType,
@@ -474,8 +474,8 @@ func getDataHistoryJobsBetween(c *cli.Context) error {
 	client := gctrpc.NewGoCryptoTraderServiceClient(conn)
 	result, err := client.GetDataHistoryJobsBetween(c.Context,
 		&gctrpc.GetDataHistoryJobsBetweenRequest{
-			StartDate: formatDate(s),
-			EndDate:   formatDate(e),
+			StartDate: formatTimeUTC(s),
+			EndDate:   formatTimeUTC(e),
 		})
 	if err != nil {
 		return err

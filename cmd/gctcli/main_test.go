@@ -29,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -284,6 +285,8 @@ func runCommand(t *testing.T, address, certFile, command string, flags []string)
 
 func runCommandTo(t *testing.T, output *os.File, address, certFile, command string, flags []string) error {
 	t.Helper()
+	// A stream command which ignores its stream's end never returns
+	testutils.EndWithin(t, time.Minute)
 	stdout := os.Stdout
 	os.Stdout = output
 	defer func() { os.Stdout = stdout }()

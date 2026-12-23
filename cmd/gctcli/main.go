@@ -60,11 +60,7 @@ func rejectPositionalArguments(commands []*cli.Command) {
 }
 
 func jsonOutput(in any) error {
-	j, err := json.MarshalIndent(in, "", " ")
-	if err != nil {
-		return fmt.Errorf("%w: %w", errPrintResponse, err)
-	}
-	if _, err := fmt.Print(string(j)); err != nil {
+	if err := json.WriteIndent(os.Stdout, in); err != nil {
 		return fmt.Errorf("%w: %w", errPrintResponse, err)
 	}
 	return nil

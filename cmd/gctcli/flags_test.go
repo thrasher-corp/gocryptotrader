@@ -290,7 +290,7 @@ func TestCommandFlagUsage(t *testing.T) {
 	for _, tc := range []struct{ command, flagName, want string }{
 		{
 			command: "datahistory addjob savetrades", flagName: intervalFlagName,
-			want: "--interval value\tthe interval in seconds to split the job into, from 60(1min) to 14400(4h). The server replaces any other with 900(15min) (default: 0)",
+			want: "--interval value\tthe interval in seconds to split the job into, from 60(1min) to 14400(4h). The server refuses any other (default: 0)",
 		},
 		{
 			command: "findmissingsavedcandleintervals", flagName: intervalFlagName,

@@ -34,8 +34,8 @@ func clearScreen() error {
 	}
 }
 
-// formatDate formats t for a request, in UTC because the server can't tell another zone's offset from its abbreviation
-func formatDate(t time.Time) string {
+// formatTimeUTC formats t for a request, in UTC because the server can't tell another zone's offset from its abbreviation
+func formatTimeUTC(t time.Time) string {
 	return t.UTC().Format(common.SimpleTimeFormatWithTimezone)
 }
 

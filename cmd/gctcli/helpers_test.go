@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestFormatDate(t *testing.T) {
+func TestFormatTimeUTC(t *testing.T) {
 	t.Parallel()
 	date := time.Date(2026, 1, 15, 1, 0, 0, 0, time.UTC)
 	for _, zone := range []*time.Location{
@@ -18,7 +18,7 @@ func TestFormatDate(t *testing.T) {
 	} {
 		t.Run(zone.String(), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, "2026-01-15 01:00:00 UTC", formatDate(date.In(zone)), "formatDate should give the date in UTC")
+			assert.Equal(t, "2026-01-15 01:00:00 UTC", formatTimeUTC(date.In(zone)), "formatTimeUTC should give the date in UTC")
 		})
 	}
 }

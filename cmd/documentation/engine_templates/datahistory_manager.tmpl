@@ -76,7 +76,7 @@ A breakdown of each type is in the `addjob commands` table below
 
 ### Candle intervals and trade fetching
 
-+ A candle interval is required for a job, even when fetching trade data. This is to appropriately break down requests into time interval chunks. However, it is restricted to only a small range of times. This is to prevent fetching issues as fetching trades over a period of days or weeks will take a significant amount of time. When setting a job to fetch trades, the interval can be from 1 minute to 4 hours, and any other is replaced with 15 minutes.
++ A candle interval is required for a job, even when fetching trade data. This is to appropriately break down requests into time interval chunks. However, it is restricted to only a small range of times. This is to prevent fetching issues as fetching trades over a period of days or weeks will take a significant amount of time. When setting a job to fetch trades, the interval can be from 1 minute to 4 hours, and a job with any other is refused.
 
 ## Job queuing and prerequisite jobs
 
