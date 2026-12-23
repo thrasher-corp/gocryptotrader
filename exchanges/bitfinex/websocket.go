@@ -281,12 +281,13 @@ func (e *Exchange) ValidateSubscriptions(l subscription.List) error {
 }
 
 // generateAccountSubscriptions returns the account channel, which authenticating subscribes the account connection
-// to, when authenticated websocket use is available; without it there is no account connection
+// to, when authenticated websocket use is available, and nothing otherwise, so that no account connection is opened.
+// The channel needs no subscribe request, so it is qualified by its name
 func (e *Exchange) generateAccountSubscriptions(_ context.Context) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil
 	}
-	return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}, nil
+	return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}, nil
 }
 
 // wsSubscribeAccount records the account channel, which Bitfinex subscribes an authenticated connection to

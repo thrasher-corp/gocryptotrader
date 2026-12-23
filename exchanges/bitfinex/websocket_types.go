@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	// wsAuthSignature matches the auth request with its reply, which carries no ID; a connection sends it once, before
-	// any other request awaiting a reply
+	// wsAuthSignature matches an auth request with its reply, which echoes no request ID; wsSendAuth awaits each reply
+	// before it retries
 	wsAuthSignature = "auth"
 
-	// wsErrorUnsubscribeInvalid and wsErrorNotSubscribed are the errors Bitfinex replies to unsubscribing from a
-	// channel it does not have: the first for a channel ID it never gave, the second for one no longer subscribed
+	// wsErrorUnsubscribeInvalid is the error Bitfinex's public websocket returned, when tried, for unsubscribing from a
+	// channel no longer subscribed and from an ID it never gave the connection. The docs list 10400 as a generic
+	// failure, and 10401, wsErrorNotSubscribed, as not subscribed
 	wsErrorUnsubscribeInvalid = 10400
 	wsErrorNotSubscribed      = 10401
 	// wsErrorDuplicate is the error Bitfinex replies to a connection's second subscription to a channel, naming it

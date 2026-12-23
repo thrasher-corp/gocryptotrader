@@ -1175,13 +1175,30 @@ func TestGenerateAccountSubscriptions(t *testing.T) {
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	subs, err = ex.generateAccountSubscriptions(t.Context())
 	require.NoError(t, err, "generateAccountSubscriptions must not error")
-	assert.Equal(t, subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}, subs, "generateAccountSubscriptions should generate the account channel")
+	exp := subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}
+	assert.Equal(t, exp, subs, "generateAccountSubscriptions should generate the account channel, qualified by its name")
+
+	t.Run("a channel already subscribed", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		subs, err := ex.generateAccountSubscriptions(t.Context())
+		require.NoError(t, err, "generateAccountSubscriptions must not error")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		subs, err = ex.generateAccountSubscriptions(t.Context())
+		require.NoError(t, err, "generateAccountSubscriptions must not error")
+		assert.Equal(t, exp, subs, "generateAccountSubscriptions should generate the account channel afresh, as a flush drops a channel that is not generated")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		subs, err = ex.generateAccountSubscriptions(t.Context())
+		require.NoError(t, err, "generateAccountSubscriptions must not error")
+		assert.Empty(t, subs, "generateAccountSubscriptions should generate nothing once authentication is turned off, so that a flush closes the account connection")
+	})
 }
 
 func TestWebsocketSubscribeAccount(t *testing.T) {
 	t.Parallel()
 	newAccount := func() subscription.List {
-		return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}
+		return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}
 	}
 	account := newAccount()
 	ex, conn := newAccountTestExchange(t)
@@ -1215,7 +1232,7 @@ func TestWebsocketSubscribeAccount(t *testing.T) {
 
 func TestWebsocketUnsubscribeAccount(t *testing.T) {
 	t.Parallel()
-	account := subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}
+	account := subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}
 	ex, conn := newAccountTestExchange(t)
 	assert.ErrorIs(t, ex.wsUnsubscribeAccount(t.Context(), conn, account), subscription.ErrNotFound, "wsUnsubscribeAccount should report a channel that is not recorded")
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, account...), "AddSuccessfulSubscriptions must not error")
@@ -3448,6 +3465,9 @@ func TestResubscribeBook(t *testing.T) {
 			var refused int
 			refuse := func(any) ([]byte, error) {
 				refused++
+				if refused > 3 {
+					return nil, errWebsocketChannelDropped // Ends a renewal that retries too often, so the count fails
+				}
 				return []byte(`{"event":"error","msg":"unsubscribe: failed","code":10000,"chanId":7}`), nil
 			}
 			conn := &stateConnection{Connection: &scriptedConnection{Connection: test, script: slices.Repeat([]func(any) ([]byte, error){refuse}, 10)}, connected: true}
@@ -3457,12 +3477,44 @@ func TestResubscribeBook(t *testing.T) {
 			defer cancel()
 			started := time.Now()
 			ex.resubscribeBook(ctx, conn, s, testBitcoinBookKey, startBookResync(t, ex.wsBookResync, testBitcoinBookKey))
-			ex.Websocket.Wg.Wait()
+			waitForRenewals(t, ex)
 			assert.Equal(t, 5*time.Second, time.Since(started), "resubscribeBook should stop waiting once its context ends")
 			assert.Equal(t, 3, refused, "resubscribeBook should retry until its context ends")
 			assert.False(t, ex.wsBookResync.pending(testBitcoinBookKey), "resubscribeBook should abandon the resync of a book it stops renewing")
 		})
 	})
+
+	for _, tc := range []struct {
+		name      string
+		cancelled bool
+	}{
+		{name: "gives up once its context is cancelled during a request", cancelled: true},
+		{name: "gives up once its context's deadline passes during a request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex, scripted, conn, s := newChannel(t)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				scripted.script = []func(any) ([]byte, error){
+					func(any) ([]byte, error) {
+						if tc.cancelled {
+							cancel()
+						}
+						<-ctx.Done()
+						return nil, ctx.Err()
+					},
+					func(any) ([]byte, error) { return nil, errWebsocketChannelDropped }, // Ends a renewal that sends another
+				}
+				ex.resubscribeBook(ctx, conn, s, testBitcoinBookKey, startBookResync(t, ex.wsBookResync, testBitcoinBookKey))
+				waitForRenewals(t, ex)
+				assert.Len(t, scripted.script, 1, "resubscribeBook should send one request, and no other once its context ends")
+				assert.Empty(t, scripted.sent, "resubscribeBook should send nothing without awaiting its reply")
+				assert.False(t, ex.wsBookResync.pending(testBitcoinBookKey), "resubscribeBook should abandon the resync of a book it stops renewing")
+			})
+		})
+	}
 
 	t.Run("retries further and further apart", func(t *testing.T) {
 		t.Parallel()

@@ -6621,6 +6621,7 @@ func TestGetCandles(t *testing.T) {
 		})
 	}
 	t.Run("an end after now", func(t *testing.T) {
+		t.Parallel()
 		var query url.Values
 		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			query = r.URL.Query()

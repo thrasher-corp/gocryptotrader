@@ -1018,9 +1018,11 @@ func TestWebsocketHandleBook(t *testing.T) {
 			tc.bids[0].Amount = tc.updated
 			assert.Equal(t, tc.bids, book.Bids, "wsHandleBook should apply the update")
 			t.Run("an entry that is not an array", func(t *testing.T) {
+				t.Parallel()
 				assert.ErrorIs(t, handle(`{}`), json.ErrTupleNotArray, "wsHandleBook should refuse an entry that is not an array")
 			})
 			t.Run("an update its book cannot take", func(t *testing.T) {
+				t.Parallel()
 				require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(tc.pair, tc.a), "InvalidateOrderbook must not error")
 				assert.ErrorIs(t, handle(tc.update), orderbook.ErrOrderbookInvalid, "wsHandleBook should report an update its book cannot take")
 				waitForRenewals(t, ex)
