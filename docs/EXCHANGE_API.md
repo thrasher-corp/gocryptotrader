@@ -109,8 +109,8 @@ Neither eligibility check indicates that authenticated requests are ready to sen
 
 During recovery, once all required sockets have logged in, the monitor keeps
 retrying refused channels without blocking authenticated requests. On private
-setups that sign each subscription instead, a refused signature keeps
-authentication pending.
+setups without an `Authenticate` callback, any error the subscriber returns, not
+only a refused signature, keeps an existing authentication retry pending.
 
 A private subscription generator can return `ErrSubscriptionDeferred` with an empty
 list while a subscription prerequisite is unavailable. The monitor retries generation
