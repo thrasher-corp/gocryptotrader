@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,20 +19,29 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-var testTask = &btrpc.TaskSummary{Id: "task-1", StrategyName: "dollarcostaverage"}
+var (
+	testTask    = &btrpc.TaskSummary{Id: "task-1", StrategyName: "dollarcostaverage"}
+	errRejected = status.Error(codes.InvalidArgument, "rejected by the server")
+)
 
-// testCommand checks that command sends want to a fake server, which answers with reply, and that it prints reply or
-// returns an error if it can't
+// testCommand checks that command sends want to a fake server and prints reply, the server's answer. It also checks that
+// command returns an error if it can't print reply, the server rejects want or the server's certificate is missing.
 func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, flags ...string) {
 	t.Helper()
+	var reject atomic.Bool
 	rpc := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, request any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
 		got, ok := request.(proto.Message)
 		assert.Truef(t, ok && proto.Equal(want, got), "command should send %v, not %v", want, request)
+		if reject.Load() {
+			return nil, errRejected
+		}
 		return reply, nil
 	}))
 	btrpc.RegisterBacktesterServiceServer(rpc, btrpc.UnimplementedBacktesterServiceServer{})
@@ -47,9 +58,9 @@ func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, 
 	previousHost, previousCert, previousTimeout, stdout := host, certPath, timeout, os.Stdout
 	defer func() { host, certPath, timeout, os.Stdout = previousHost, previousCert, previousTimeout, stdout }()
 	host, certPath, timeout, os.Stdout = server.Listener.Addr().String(), certFile, 10*time.Second, output
-	app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{
-		{Name: command.Name, HideHelp: true, Flags: command.Flags, Action: command.Action},
-	}}
+	run := *command // cli changes the command it runs
+	run.HideHelp = true
+	app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&run}}
 	args := append([]string{"btcli", command.Name}, flags...)
 
 	t.Run("prints the reply", func(t *testing.T) {
@@ -63,6 +74,14 @@ func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, 
 	require.NoError(t, output.Close(), "Close must not error")
 	t.Run("returns an error if it can't print the reply", func(t *testing.T) {
 		assert.ErrorIs(t, app.RunContext(t.Context(), args), errPrintResponse, "command should return the printing error")
+	})
+	t.Run("returns a rejection from the server", func(t *testing.T) {
+		reject.Store(true)
+		assert.ErrorIs(t, app.RunContext(t.Context(), args), errRejected, "command should return the server's error")
+	})
+	t.Run("needs the server's certificate", func(t *testing.T) {
+		certPath = filepath.Join(t.TempDir(), "cert.pem")
+		assert.ErrorIs(t, app.RunContext(t.Context(), args), fs.ErrNotExist, "command should return the certificate error")
 	})
 }
 
@@ -108,9 +127,9 @@ func TestExecuteStrategyFromFile(t *testing.T) { //nolint:tparallel // testComma
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			flags := strategyFlags(t)
-			command := &cli.Command{Name: executeStrategyFromFileCommand.Name, HideHelp: true, Flags: flags, Action: executeStrategyFromFile}
-			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{command}}
+			command := *executeStrategyFromFileCommand
+			command.HideHelp, command.Flags = true, strategyFlags(t)
+			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&command}}
 			args := append([]string{"btcli", command.Name, "--path=strategy.json"}, tc.args...)
 			err := app.Run(args)
 			if tc.parseValue != "" {
@@ -325,39 +344,54 @@ func TestClearAllTasks(t *testing.T) {
 func TestExecuteStrategyFromConfig(t *testing.T) {
 	leverage := &btrpc.Leverage{MaximumOrdersWithLeverageRatio: "0", MaximumLeverageRate: "0", MaximumCollateralLeverageRate: "0"}
 	side := &btrpc.PurchaseSide{MinimumSize: "0.005", MaximumSize: "2", MaximumTotal: "40000"}
-	testCommand(t, executeStrategyFromConfigCommand,
-		&btrpc.ExecuteStrategyFromConfigRequest{
-			DoNotStore: true,
-			Config: &btrpc.Config{
-				Nickname:         "ExampleStrategyDCAAPICandles",
-				Goal:             "To demonstrate DCA strategy using API candles",
-				StrategySettings: &btrpc.StrategySettings{Name: "dollarcostaverage"},
-				FundingSettings:  &btrpc.FundingSettings{},
-				CurrencySettings: []*btrpc.CurrencySettings{{
-					ExchangeName:         "okx",
-					Asset:                "spot",
-					Base:                 "BTC",
-					Quote:                "USDT",
-					SpotDetails:          &btrpc.SpotDetails{InitialQuoteFunds: "100000"},
-					BuySide:              side,
-					SellSide:             side,
-					MinSlippagePercent:   "0",
-					MaxSlippagePercent:   "0",
-					MakerFeeOverride:     "0.0002",
-					TakerFeeOverride:     "0.0007",
-					MaximumHoldingsRatio: "0",
-				}},
-				DataSettings: &btrpc.DataSettings{
-					Interval: durationpb.New(24 * time.Hour),
-					Datatype: "candle",
-					ApiData: &btrpc.ApiData{
-						StartDate: timestamppb.New(time.Date(2022, 7, 31, 14, 0, 0, 0, time.UTC)),
-						EndDate:   timestamppb.New(time.Date(2022, 11, 30, 13, 0, 0, 0, time.UTC)),
-					},
-				},
-				PortfolioSettings: &btrpc.PortfolioSettings{Leverage: leverage, BuySide: side, SellSide: side},
-				StatisticSettings: &btrpc.StatisticSettings{RiskFreeRate: "0.03"},
+	config := &btrpc.Config{
+		Nickname:         "ExampleStrategyDCAAPICandles",
+		Goal:             "To demonstrate DCA strategy using API candles",
+		StrategySettings: &btrpc.StrategySettings{Name: "dollarcostaverage"},
+		FundingSettings:  &btrpc.FundingSettings{},
+		CurrencySettings: []*btrpc.CurrencySettings{{
+			ExchangeName:         "okx",
+			Asset:                "spot",
+			Base:                 "BTC",
+			Quote:                "USDT",
+			SpotDetails:          &btrpc.SpotDetails{InitialQuoteFunds: "100000"},
+			BuySide:              side,
+			SellSide:             side,
+			MinSlippagePercent:   "0",
+			MaxSlippagePercent:   "0",
+			MakerFeeOverride:     "0.0002",
+			TakerFeeOverride:     "0.0007",
+			MaximumHoldingsRatio: "0",
+		}},
+		DataSettings: &btrpc.DataSettings{
+			Interval: durationpb.New(24 * time.Hour),
+			Datatype: "candle",
+			ApiData: &btrpc.ApiData{
+				StartDate: timestamppb.New(time.Date(2022, 7, 31, 14, 0, 0, 0, time.UTC)),
+				EndDate:   timestamppb.New(time.Date(2022, 11, 30, 13, 0, 0, 0, time.UTC)),
 			},
 		},
-		&btrpc.ExecuteStrategyResponse{Task: testTask}, "--donotstore")
+		PortfolioSettings: &btrpc.PortfolioSettings{Leverage: leverage, BuySide: side, SellSide: side},
+		StatisticSettings: &btrpc.StatisticSettings{RiskFreeRate: "0.03"},
+	}
+
+	// testCommand changes package-level settings, so these cases run in order
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		doNotRun   bool
+		doNotStore bool
+	}{
+		{name: "neither"},
+		{name: "do not run immediately", args: []string{"--donotrunimmediately"}, doNotRun: true},
+		{name: "do not store", args: []string{"--donotstore"}, doNotStore: true},
+		{name: "both, for the server to refuse", args: []string{"--donotrunimmediately", "--donotstore"}, doNotRun: true, doNotStore: true},
+		{name: "do not run alias, with the other false", args: []string{"--dnr", "--dns=false"}, doNotRun: true},
+		{name: "do not store alias, with the other false", args: []string{"--dnr=false", "--dns"}, doNotStore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := &btrpc.ExecuteStrategyFromConfigRequest{Config: config, DoNotRunImmediately: tc.doNotRun, DoNotStore: tc.doNotStore}
+			testCommand(t, executeStrategyFromConfigCommand, want, &btrpc.ExecuteStrategyResponse{Task: testTask}, tc.args...)
+		})
+	}
 }
