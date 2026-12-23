@@ -61,7 +61,7 @@ func newTestExchange(tb testing.TB) *Exchange {
 // error for a default subscription to an enabled contract that has expired
 var websocketTestExchange = sync.OnceValues(func() (*Exchange, error) {
 	e.Features.Subscriptions = subscription.List{}
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	if err := e.Websocket.Connect(context.Background()); err != nil {
 		// Disabling stops the connection monitor, which would otherwise keep redialling Crypto.com while disconnected;
 		// Disable fails only for a websocket already disabled, whose monitor, if any, stops by itself
@@ -142,7 +142,7 @@ func newMarketDataTestExchange(t *testing.T, _ *websocketVenue, subs subscriptio
 		p(ex)
 	}
 	ex.Features.Subscriptions = subs
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 	err := ex.Websocket.Connect(t.Context())
 	t.Cleanup(func() {
 		// Disabling stops the connection monitor, which would otherwise redial Crypto.com after the test

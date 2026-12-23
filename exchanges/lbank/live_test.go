@@ -85,7 +85,7 @@ func dialWebsocketTestExchange(t *testing.T, ex *Exchange, subs subscription.Lis
 	if len(subs) == 0 {
 		ex.Websocket.SetSubscriptionsNotRequired()
 	}
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(ex.API.AuthenticatedWebsocketSupport)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(ex.API.AuthenticatedWebsocketSupport)
 	startRelayRecorder(t, ex)
 	err := ex.Websocket.Connect(t.Context())
 	t.Cleanup(func() { stopWebsocketTestExchange(t, ex) })

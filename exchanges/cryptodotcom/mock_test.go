@@ -306,7 +306,7 @@ func connectWebsocketVenue(t *testing.T, ex *Exchange, venue *websocketVenue) {
 	t.Helper()
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs(venue.url), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{}
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.NoError(t, connectVenue(t, ex, venue), "Connect must connect to the mock websocket")
 	require.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the mock websocket must authenticate the trade connection")
 }
@@ -692,7 +692,7 @@ func newMarketDataTestExchange(t *testing.T, venue *websocketVenue, subs subscri
 		p(ex)
 	}
 	ex.Features.Subscriptions = subs
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 	return ex, connectVenue(t, ex, venue)
 }
 
@@ -707,7 +707,7 @@ func newUserDataTestExchange(t *testing.T, venue *websocketVenue, subs subscript
 		p(ex)
 	}
 	ex.Features.Subscriptions = subs
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	return ex, connectVenue(t, ex, venue)
 }
 

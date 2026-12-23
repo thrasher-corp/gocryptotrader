@@ -1101,7 +1101,7 @@ func TestKeepListenKeyAliveStopsWithItsConnection(t *testing.T) {
 		renewed.Add(1)
 		_, _ = w.Write([]byte(`{}`))
 	}))
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	conn := &listenKeyTestConn{url: "wss://one"}
 	require.NoError(t, ex.wsConnectPrivate(t.Context(), conn), "wsConnectPrivate must not error")
 	assert.Equal(t, "wss://one?listenKey=key-1", conn.url, "the connection should dial with its listen key")
@@ -1587,7 +1587,7 @@ func TestWsConnectPrivateReleasesListenKeyOnFailedDial(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 		}
 	}))
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	for range 3 {
 		assert.Error(t, ex.wsConnectPrivate(t.Context(), &failingDialConn{url: spotWebsocketURL}), "wsConnectPrivate should report the failed dial")
 	}
@@ -1609,19 +1609,20 @@ func TestWsConnectPublicConnectionsTakeNoListenKey(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"listenKey":"key-1"}`))
 	}))
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	conn := &listenKeyTestConn{url: "wss://one"}
 	require.NoError(t, ex.WsConnect(t.Context(), conn), "WsConnect must not error")
 	assert.Equal(t, "wss://one", conn.url, "a public connection should dial without a listen key")
 	assert.Zero(t, minted.Load(), "a public connection should not mint a listen key")
 }
 
-// TestGenerateSubscriptionsSplitsPrivateChannels puts the private channels on the connection that takes
-// the listen key and the public ones on the connections that take none.
-func TestGenerateSubscriptionsSplitsPrivateChannels(t *testing.T) {
+func TestGeneratePrivateSubscriptions(t *testing.T) {
 	t.Parallel()
-	ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "test exchange setup must succeed")
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "subscription planning should not require authenticated runtime readiness")
 	all, err := ex.generateSubscriptions()
 	require.NoError(t, err, "generateSubscriptions must not error")
 	public, err := ex.generatePublicSubscriptions(t.Context())
@@ -1640,30 +1641,41 @@ func TestGenerateSubscriptionsSplitsPrivateChannels(t *testing.T) {
 
 	// A private channel is only served with the key, however it is configured: by its generic name or the venue's,
 	// already expanded, and without the Authenticated flag
-	for _, s := range []*subscription.Subscription{
-		{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel},
-		{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel},
-		{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel},
-		{Enabled: true, Asset: asset.Spot, Channel: channelPrivateOrdersAPI},
-		{Enabled: true, Asset: asset.Spot, Channel: channelPrivateDealsV3},
-		{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3},
-		{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelPrivateOrdersAPI},
-		{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelPrivateDealsV3},
-		{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelAccountV3},
+	for _, tc := range []struct {
+		channel, venue string
+	}{
+		{subscription.MyOrdersChannel, channelPrivateOrdersAPI},
+		{subscription.MyTradesChannel, channelPrivateDealsV3},
+		{subscription.MyAccountChannel, channelAccountV3},
 	} {
-		ex.Features.Subscriptions = subscription.List{s}
-		private, err = ex.generatePrivateSubscriptions(t.Context())
-		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		public, err = ex.generatePublicSubscriptions(t.Context())
-		require.NoError(t, err, "generatePublicSubscriptions must not error")
-		assert.Lenf(t, private, 1, "%s%s should be on the private connection", s.Channel, s.QualifiedChannel)
-		assert.Emptyf(t, public, "%s%s should not be on a public connection", s.Channel, s.QualifiedChannel)
-	}
+		topic := "spot@" + tc.venue
+		for _, s := range []*subscription.Subscription{
+			{Enabled: true, Asset: asset.Spot, Channel: tc.channel},
+			{Enabled: true, Asset: asset.Spot, Channel: tc.venue},
+			{Enabled: true, Asset: asset.Spot, QualifiedChannel: topic},
+		} {
+			t.Run(s.Channel+s.QualifiedChannel, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "test exchange setup must succeed")
+				ex.Features.Subscriptions = subscription.List{s}
+				ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+				private, err := ex.generatePrivateSubscriptions(t.Context())
+				require.NoError(t, err, "private subscriptions must generate while login is pending")
+				require.Len(t, private, 1, "the private connection must own the channel")
+				assert.Equal(t, topic, private[0].QualifiedChannel, "the channel should resolve to the expected private topic")
+				public, err := ex.generatePublicSubscriptions(t.Context())
+				require.NoError(t, err, "public subscriptions must generate")
+				assert.Empty(t, public, "the private topic should stay off the public connection")
 
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
-	private, err = ex.generatePrivateSubscriptions(t.Context())
-	require.NoError(t, err, "generatePrivateSubscriptions must not error")
-	assert.Empty(t, private, "no private channel should be subscribed without the authenticated websocket")
+				ex.Websocket.SetAuthenticatedWebsocketSupport(false)
+				private, err = ex.generatePrivateSubscriptions(t.Context())
+				require.NoError(t, err, "disabling authentication must not cause a generation error")
+				assert.Empty(t, private, "a disabled private connection should have no subscriptions")
+			})
+		}
+	}
 }
 
 // TestWebsocketTakesOneListenKeyForThePrivateChannels connects through the websocket manager to a local
@@ -1722,7 +1734,7 @@ func TestWebsocketTakesOneListenKeyForThePrivateChannels(t *testing.T) {
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{
 		{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
@@ -1796,7 +1808,7 @@ func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{
 		{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
@@ -2421,7 +2433,7 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{
 		{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
@@ -2434,13 +2446,13 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 		}
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 	})
-	assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the private channels should be reported as not subscribed")
-	assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "the failed private connection should be reported")
+	assert.ErrorContains(t, err, "listen key limit reached", "the exchange rejection should remain visible")
 	require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
 	public, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
-	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the private channels should be left out of later connects")
+	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "failed authentication should not advertise private readiness")
 }
 
 // TestGetAnnouncementsReportsRejectedParameters reports the error MEXC answers a rejected parameter with. A language it
@@ -2538,6 +2550,40 @@ func TestHandleSubscription(t *testing.T) {
 			require.Len(t, got, 1)
 			assert.Equal(t, refused.QualifiedChannel, got[0].QualifiedChannel)
 			assert.Equal(t, subscription.SubscribedState, got[0].State())
+		})
+	}
+}
+
+func TestWsDial(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		status    int
+		body      string
+		wantError string
+	}{
+		{name: "authentication disabled", status: http.StatusOK, body: `{"listenKey":"key"}`},
+		{name: "listen key rejected", enabled: true, status: http.StatusBadRequest, body: `{"code":700003,"msg":"listen key limit reached"}`, wantError: "listen key limit reached"},
+		{name: "empty listen key", enabled: true, status: http.StatusOK, body: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requested atomic.Bool
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requested.Store(true)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			ex.Websocket.SetAuthenticatedWebsocketSupport(tc.enabled)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			err := ex.wsDial(t.Context(), &failingDialConn{url: spotWebsocketURL}, true)
+			if tc.wantError != "" {
+				assert.ErrorContains(t, err, tc.wantError, "key acquisition should preserve the exchange rejection before dialling")
+			} else {
+				assert.ErrorIs(t, err, errNoListenKey, "private connection should reject a missing key before dialling")
+			}
+			assert.Equal(t, tc.enabled, requested.Load(), "only configured authentication should attempt key acquisition")
 		})
 	}
 }

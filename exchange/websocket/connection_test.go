@@ -17,6 +17,34 @@ import (
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
+func TestPrivateOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup ConnectionSetup
+		want  bool
+	}{
+		{"mixed", ConnectionSetup{Authenticate: func(context.Context, Connection) error { return nil }}, false},
+		{"authenticated", ConnectionSetup{Authenticated: true}, true},
+		{"authenticated only", ConnectionSetup{AuthenticatedOnly: true}, true},
+		{"both", ConnectionSetup{Authenticated: true, AuthenticatedOnly: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.setup.privateOnly(), "the setup should identify a private connection independently of its login callback")
+		})
+	}
+}
+
+func TestConnectionReadErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	reason := common.AppendError(errDastardlyReason, errConnectionFault)
+	err := &connectionReadError{error: reason}
+	require.Same(t, reason, err.Unwrap(), "Unwrap must return the read error")
+	assert.ErrorIs(t, err, errDastardlyReason, "the original read failure should be identifiable")
+	assert.ErrorIs(t, err, errConnectionFault, "the monitor should recognise a connection fault inside the read error")
+}
+
 func TestMatchReturnResponses(t *testing.T) {
 	t.Parallel()
 

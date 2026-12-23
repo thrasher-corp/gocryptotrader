@@ -191,7 +191,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	require.NoError(t, err, "generateSubscriptions must not error")
 	testsubs.EqualLists(t, exp, publicSubs)
 
-	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 	exp = append(subscription.List{}, expectedPerPairSubscriptions(subscription.TickerChannel, asset.Spot, pairs["both"], marketTickerChannel, 0, nil)...)
 	exp = append(exp, expectedPerPairSubscriptions(subscription.TickerChannel, asset.Futures, pairs["futures"], futuresTickerChannel, 0, nil)...)
 	exp = append(exp, expectedPerPairSubscriptions(marketOrderbookChannel, asset.Spot, pairs["both"], marketOrderbookChannel, 0, nil)...)
@@ -216,6 +216,39 @@ func TestGenerateSubscriptions(t *testing.T) {
 	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions with Auth must not error")
 	testsubs.EqualLists(t, exp, subs)
+
+	t.Run("a pending login preserves the configured owner of each shared orderbook", func(t *testing.T) {
+		t.Parallel()
+		ku := testInstance(t)
+		ku.Websocket.SetAuthenticatedWebsocketSupport(true)
+		ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		ethBTC := currency.NewPair(currency.ETH, currency.BTC)
+		ku.Features.Subscriptions = subscription.List{
+			{Channel: subscription.OrderbookChannel, Asset: asset.Margin, Pairs: currency.Pairs{ethBTC, currency.NewPair(currency.LTC, currency.USDT)}},
+			{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{ethBTC}, Authenticated: true, Interval: kline.OneMin},
+			{Channel: subscription.OrderbookChannel, Asset: asset.Futures},
+			{Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDCM)}, Authenticated: true},
+		}
+		subs, err := ku.generateSubscriptions(t.Context())
+		require.NoError(t, err, "shared orderbooks must generate while login is pending")
+		type owner struct {
+			asset         asset.Item
+			authenticated bool
+		}
+		want := map[string]owner{
+			"/market/level2:ETH-BTC":          {asset.Spot, true},
+			"/market/level2:LTC-USDT":         {asset.Margin, false},
+			"/contractMarket/level2:ETHUSDCM": {asset.Futures, true},
+			"/contractMarket/level2:SOLUSDTM": {asset.Futures, false},
+			"/contractMarket/level2:XBTUSDCM": {asset.Futures, false},
+		}
+		require.Len(t, subs, len(want), "each symbol must have a single realtime topic")
+		owners := make(map[string]owner)
+		for _, sub := range subs {
+			owners[sub.QualifiedChannel] = owner{sub.Asset, sub.Authenticated}
+		}
+		assert.Equal(t, want, owners, "configured authenticated feeds should retain their topics without displacing unrelated pairs")
+	})
 }
 
 func TestGenerateRealtimeOrderbookIntervals(t *testing.T) {
@@ -229,7 +262,7 @@ func TestGenerateRealtimeOrderbookIntervals(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s", assetType, interval), func(t *testing.T) {
 				t.Parallel()
 				ku := testInstance(t)
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 				ku.Features.Subscriptions = subscription.List{{Channel: subscription.OrderbookChannel, Asset: assetType, Interval: interval, Levels: 50}}
 				subs, err := ku.generateSubscriptions(t.Context())
 				require.NoError(t, err, "realtime subscriptions must generate")
@@ -264,7 +297,7 @@ func TestGenerateRealtimeOrderbooksPreservesConfiguredSubscriptions(t *testing.T
 			if mixed {
 				ku.Features.Subscriptions = append(ku.Features.Subscriptions, &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot})
 			}
-			ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "mixed and qualified subscriptions must generate")
 			require.NotEmpty(t, subs, "generated subscriptions must contain the orderbook")
@@ -272,7 +305,7 @@ func TestGenerateRealtimeOrderbooksPreservesConfiguredSubscriptions(t *testing.T
 			assert.Equal(t, original, configured, "generation should preserve the configured subscription")
 			assert.Equal(t, "/market/level2:ETH-BTC", subs[0].QualifiedChannel, "realtime topic should omit the candle suffix")
 			assert.Zero(t, subs[0].Levels, "realtime subscriptions should not retain the configured depth limit")
-			ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			ku.Websocket.SetAuthenticatedWebsocketSupport(false)
 			public, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "public subscriptions must generate after authentication is disabled")
 			require.NotEmpty(t, public, "public subscriptions must contain the orderbook")
@@ -288,7 +321,9 @@ func TestGenerateRealtimeOrderbooksFormatsPreExpandedPairs(t *testing.T) {
 		Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()},
 		QualifiedChannel: marketOrderbookDepth5Channel + ":BTC-USDT",
 	}}
-	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
+	ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	assert.False(t, ku.Websocket.CanUseAuthenticatedEndpoints(), "subscription planning should not require authenticated runtime readiness")
 	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "pre-expanded realtime orderbook must generate")
 	require.Len(t, subs, 1, "pre-expanded realtime orderbook must remain singular")
@@ -300,7 +335,7 @@ func TestGenerateOrderbooksSkipsEmptyAsset(t *testing.T) {
 	for _, authenticated := range []bool{false, true} {
 		ku := testInstance(t)
 		ku.Features.Subscriptions = subscription.List{{Channel: subscription.OrderbookChannel}}
-		ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+		ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoErrorf(t, err, "assetless orderbook must not fail with authentication=%t", authenticated)
 		assert.Empty(t, subs, "assetless orderbook should not generate subscriptions")
@@ -334,7 +369,7 @@ func TestGenerateRealtimeOrderbooksCoalescesNormalisedKeys(t *testing.T) {
 			restarted.SetDefaults()
 			require.NoError(t, restarted.Setup(restored), "configured subscriptions must survive setup")
 			for _, authenticated := range []bool{false, true} {
-				restarted.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				restarted.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				subs, genErr := restarted.generateSubscriptions(t.Context())
 				require.NoError(t, genErr, "distinct configured subscriptions must generate")
 				_, err = subscription.NewStoreFromList(subs)
@@ -368,7 +403,7 @@ func TestGenerateRealtimeOrderbooksCoalescesSameAssetSettings(t *testing.T) {
 		{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.HundredMilliseconds},
 		{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.HundredMilliseconds, Levels: 50},
 	}
-	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "same-asset orderbooks that differ only in depth must coalesce")
 	assert.Len(t, subs, 4, "each spot pair should be subscribed once after normalisation")
@@ -384,7 +419,7 @@ func TestGenerateOrderbooksRejectsConfiguredDuplicates(t *testing.T) {
 				{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}},
 				{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}},
 			}
-			ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+			ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 			subs, err := ku.generateSubscriptions(t.Context())
 			if err == nil {
 				_, err = subscription.NewStoreFromList(subs)
@@ -521,6 +556,56 @@ func TestGenerateMarginSubscriptions(t *testing.T) {
 	require.NotEmpty(t, subs, "generateSubscriptions must return some subs")
 }
 
+func TestFilterAssetFeedPairs(t *testing.T) {
+	t.Parallel()
+	ku := testInstance(t)
+	eth := currency.NewPair(currency.ETH, currency.USDCM)
+	sol := currency.NewPair(currency.SOL, currency.USDTM)
+	all := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.All}
+	ku.Features.Subscriptions = subscription.List{
+		{Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{eth}, Authenticated: true},
+		all,
+	}
+	pairs := currency.Pairs{sol, eth}
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
+	ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	assert.Equal(t, currency.Pairs{sol}, ku.filterAssetFeedPairs(all, asset.Futures, pairs), "the configured futures feed should still claim ETH during login recovery")
+	ku.Websocket.SetAuthenticatedWebsocketSupport(false)
+	assert.Equal(t, currency.Pairs{eth, sol}, ku.filterAssetFeedPairs(all, asset.Futures, pairs), "the wildcard should cover both contracts when authentication is disabled")
+	assert.Equal(t, currency.Pairs{sol, eth}, pairs, "filtering should preserve the original pairs")
+}
+
+func TestSharedFeedCandidate(t *testing.T) {
+	t.Parallel()
+	for _, a := range []asset.Item{asset.All, asset.Spot, asset.Margin} {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			ku := testInstance(t)
+			ref := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot}
+			candidate := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: a, Authenticated: true}
+			ku.Websocket.SetAuthenticatedWebsocketSupport(true)
+			ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			assert.True(t, ku.sharedFeedCandidate(candidate, ref), "a configured feed should participate before login succeeds")
+			ku.Websocket.SetAuthenticatedWebsocketSupport(false)
+			assert.False(t, ku.sharedFeedCandidate(candidate, ref), "a disabled private feed should not claim shared pairs")
+			candidate.Authenticated = false
+			assert.True(t, ku.sharedFeedCandidate(candidate, ref), "public feeds should remain eligible")
+		})
+	}
+}
+
+func TestSharedFeedPriority(t *testing.T) {
+	t.Parallel()
+	ku := testInstance(t)
+	wildcard := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.All}
+	specific := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Interval: kline.OneMin}
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
+	ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	assert.Greater(t, ku.sharedFeedPriority(specific), ku.sharedFeedPriority(wildcard), "the realtime topic drops the candle suffix so the explicit pair should win during recovery")
+	ku.Websocket.SetAuthenticatedWebsocketSupport(false)
+	assert.Less(t, ku.sharedFeedPriority(specific), ku.sharedFeedPriority(wildcard), "the public topic with a candle suffix should yield to the usable wildcard")
+}
+
 func TestGenerateSharedSpotMarginFeeds(t *testing.T) {
 	t.Parallel()
 	ethUSDT := currency.NewPair(currency.ETH, currency.USDT)
@@ -608,7 +693,7 @@ func TestGenerateSharedSpotMarginFeeds(t *testing.T) {
 				ku.Features.Subscriptions[0].Pairs = available[:10]
 			}
 			for _, authenticated := range []bool{false, true} {
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				got, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "shared feeds must generate with authentication=%t", authenticated)
 				wantCount := test.publicCount
@@ -638,7 +723,7 @@ func TestGenerateFuturesOrderbookOverlap(t *testing.T) {
 		{Channel: subscription.OrderbookChannel, Asset: asset.Futures},
 	}
 	for _, authenticated := range []bool{false, true} {
-		ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+		ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoErrorf(t, err, "overlapping futures orderbooks must generate with authentication=%t", authenticated)
 		var symbols []string
@@ -665,7 +750,7 @@ func TestGenerateRealtimeOrderbooksLeavesDepthFedPairs(t *testing.T) {
 			QualifiedChannel: marketOrderbookDepth5Channel + ":BTC-USDT,DOGE-USDT",
 		},
 	}
-	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	feeds := make(map[string][]string)
@@ -709,7 +794,7 @@ func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
 				{Channel: subscription.OrderbookChannel, Asset: asset.All, Interval: kline.HundredMilliseconds},
 				test.sub,
 			}
-			ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ku.Websocket.SetAuthenticatedWebsocketSupport(true)
 			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "generateSubscriptions must not error")
 			assert.True(t, slices.ContainsFunc(subs, func(sub *subscription.Subscription) bool {
@@ -752,12 +837,12 @@ func TestGenerateOrderbooksAuthFlipKeepsSharedTopics(t *testing.T) {
 			ku := testInstance(t)
 			ku.Features.Subscriptions = test.subs.Clone()
 			for _, authenticated := range []bool{false, true} {
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				before, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "subscriptions must generate with authentication=%t", authenticated)
 				store, err := subscription.NewStoreFromList(before)
 				require.NoErrorf(t, err, "subscriptions must fit the store with authentication=%t", authenticated)
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(!authenticated)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(!authenticated)
 				after, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "subscriptions must generate with authentication=%t", !authenticated)
 				added, removed := store.Diff(after)
@@ -862,7 +947,7 @@ func TestMergeMarginPairsWithSpotDisabled(t *testing.T) {
 			ku.Features.Subscriptions = ku.Config.Features.Subscriptions.Enabled()
 			require.NoError(t, ku.checkSubscriptions(), "margin subscription migration must succeed")
 			for _, authenticated := range []bool{false, true} {
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				subs, err := ku.generateSubscriptions(t.Context())
 				require.NoError(t, err, "margin-only feeds must generate")
 				symbols := make([]string, 0, len(subs))
@@ -986,7 +1071,7 @@ func TestCheckSubscriptionsPreservesRealtimeOrderbooks(t *testing.T) {
 			require.NoError(t, restarted.Setup(restored), "fresh setup must accept migrated config")
 			for _, instance := range []*Exchange{ku, restarted} {
 				for _, authenticated := range []bool{false, true} {
-					instance.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+					instance.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 					subs, err := instance.generateSubscriptions(t.Context())
 					require.NoError(t, err, "migrated subscriptions must generate before and after restart")
 					generatedAssets := make(map[asset.Item]bool)
@@ -1052,7 +1137,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 		ku.Features.Subscriptions = ku.Config.Features.Subscriptions.Enabled()
 		require.NoError(t, ku.checkSubscriptions(), "restricted all-assets migration must succeed")
 		for _, authenticated := range []bool{false, true} {
-			ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+			ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoErrorf(t, err, "migrated subscriptions must generate with authentication=%t", authenticated)
 			_, err = subscription.NewStoreFromList(subs)
@@ -1100,7 +1185,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 					ku.Config.Features.Subscriptions = subscription.List{test.generic.Clone(), test.legacy.Clone()}
 					ku.Features.Subscriptions = ku.Config.Features.Subscriptions.Enabled()
 					require.NoErrorf(t, ku.checkSubscriptions(), "migration must succeed with websocket authentication=%t", auth.migrated)
-					ku.Websocket.SetCanUseAuthenticatedEndpoints(auth.running)
+					ku.Websocket.SetAuthenticatedWebsocketSupport(auth.running)
 					subs, err := ku.generateSubscriptions(t.Context())
 					require.NoErrorf(t, err, "migrated subscriptions must generate with authentication=%t", auth.running)
 					channel := test.depth
@@ -1199,7 +1284,7 @@ func TestCheckSubscriptionsOverlappingCoverage(t *testing.T) {
 			ku.Features.Subscriptions = ku.Config.Features.Subscriptions.Enabled()
 			require.NoError(t, ku.checkSubscriptions(), "overlapping migration must succeed")
 			for _, authenticated := range []bool{false, true} {
-				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ku.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				got, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "migrated coverage must generate with authentication=%t", authenticated)
 				wantCount := test.publicCount

@@ -196,6 +196,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		},
 		{
 			URL:                   userURL,
+			AuthenticatedOnly:     true,
 			Connector:             e.wsConnect,
 			Authenticate:          e.wsAuthenticate,
 			GenerateSubscriptions: e.generateUserSubscriptions,

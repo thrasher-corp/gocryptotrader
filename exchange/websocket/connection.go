@@ -74,15 +74,15 @@ type ConnectionSetup struct {
 	RateLimit            *request.RateLimiterWithWeight
 	// ConnectionRateLimiter returns a new rate limiter for each connection instance
 	ConnectionRateLimiter    func() *request.RateLimiterWithWeight
-	Authenticated            bool // unused for multi-connection websocket
+	Authenticated            bool // Selects the legacy authentication socket or marks a managed connection as private.
 	SubscriptionsNotRequired bool
 	ConnectionLevelReporter  Reporter
 	// MaxSubscriptions is the most subscriptions each connection made from this setup can hold, for endpoints whose
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
-	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
-	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
+	// AuthenticatedOnly marks a managed connection that carries only private requests or subscriptions.
+	// The manager skips it when authentication is disabled and retries failures independently of public feeds.
 	AuthenticatedOnly bool
 
 	// URL defines the websocket server URL to connect to
@@ -115,6 +115,11 @@ type ConnectionSetup struct {
 	// MessageFilter defines the criteria used to match messages to a specific connection.
 	// The filter enables precise routing and handling of messages for distinct connection contexts.
 	MessageFilter any
+}
+
+// privateOnly recognises both ways exchanges designate a private managed connection.
+func (c *ConnectionSetup) privateOnly() bool {
+	return c.AuthenticatedOnly || c.Authenticated
 }
 
 // Inspector is used to verify messages via SendMessageReturnResponsesWithInspection
@@ -288,6 +293,15 @@ func (c *connection) IsConnected() bool {
 	return c.connected.Load()
 }
 
+// connectionReadError identifies the owning socket even when an exchange wraps Connection.
+// Subscription stores are unique to a physical managed connection.
+type connectionReadError struct {
+	error
+	subscriptions *subscription.Store
+}
+
+func (e *connectionReadError) Unwrap() error { return e.error }
+
 // ReadMessage reads messages, can handle text, gzip and binary
 func (c *connection) ReadMessage() Response {
 	mType, resp, err := c.Connection.ReadMessage()
@@ -305,7 +319,7 @@ func (c *connection) ReadMessage() Response {
 			// method on WebsocketConnection type has been called and can
 			// be skipped.
 			select {
-			case c.readMessageErrors <- fmt.Errorf("%w: %w (%q)", err, errConnectionFault, c.URL):
+			case c.readMessageErrors <- &connectionReadError{error: fmt.Errorf("%w: %w (%q)", err, errConnectionFault, c.URL), subscriptions: c.Subscriptions()}:
 			default:
 				// bypass if there is no receiver, as this stops it returning
 				// when shutdown is called.

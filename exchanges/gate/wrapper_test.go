@@ -702,7 +702,7 @@ func TestSetDefaultsMarginWebsocketSupport(t *testing.T) {
 	}
 	assert.True(t, ex.IsAssetWebsocketSupported(asset.Spot), "SetDefaults should keep spot websocket support")
 
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := ex.generateSubscriptionsSpot(t.Context())
 	require.NoError(t, err, "generateSubscriptionsSpot must not error")
 	require.NotEmpty(t, subs, "generateSubscriptionsSpot must generate subscriptions")

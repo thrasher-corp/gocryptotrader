@@ -129,7 +129,7 @@ func TestSendV5TradeRequest(t *testing.T) {
 				t.Helper()
 				h := new(Exchange)
 				require.NoError(t, testexch.Setup(h), "HTX setup must not error")
-				h.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				h.Websocket.SetAuthenticatedWebsocketSupport(true)
 				return h
 			},
 			expectedErr: true,

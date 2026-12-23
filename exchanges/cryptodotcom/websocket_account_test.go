@@ -306,7 +306,7 @@ func TestGenerateUserSubscriptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 			ex.Features.Subscriptions = tc.subs.Clone()
 			got, err := ex.generateUserSubscriptions(t.Context())
 			require.NoError(t, err, "generateUserSubscriptions must not error")
@@ -326,7 +326,7 @@ func TestGenerateUserSubscriptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 			ex.Features.Subscriptions = subscription.List{tc.sub}
 			_, err := ex.generateUserSubscriptions(t.Context())
 			assert.ErrorIs(t, err, tc.err, "generateUserSubscriptions should refuse the subscription")
@@ -336,7 +336,7 @@ func TestGenerateUserSubscriptions(t *testing.T) {
 	t.Run("without authentication", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 		ex.Features.Subscriptions = defaultSubscriptions.Clone()
 		got, err := ex.generateUserSubscriptions(t.Context())
 		require.NoError(t, err, "generateUserSubscriptions must not error without authentication")

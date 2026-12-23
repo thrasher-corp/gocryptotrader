@@ -586,7 +586,8 @@ func TestNormaliseSubscriptions(t *testing.T) {
 	assert.Same(t, expanded, normalised[3], "expanded subscriptions should not change")
 
 	ex := newWebsocketTestInstance(t)
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	ex.Features.Subscriptions = subscription.List{settlements}
 	subs, err := ex.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
@@ -800,7 +801,7 @@ func TestValidateSubscriptions(t *testing.T) {
 func TestGenerateSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestInstance(t)
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	ex.Features.Subscriptions = append(ex.Features.Subscriptions,
 		&subscription.Subscription{Enabled: true, Channel: channelAnnouncements},
 		&subscription.Subscription{Enabled: true, Channel: channelMySettlements, Authenticated: true},
@@ -833,7 +834,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	}
 	testsubs.EqualLists(t, exp, subs)
 
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 	subs, err = ex.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error without authentication")
 	assert.Empty(t, subs.Private(), "generateSubscriptions should not return authenticated subscriptions without authentication")
@@ -900,7 +901,7 @@ func newMockWsInstance(t *testing.T, tokenAvailable bool) (*Exchange, *mockWsSub
 	})
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	return ex, m
 }
 
@@ -1079,7 +1080,7 @@ func testSubscribeLive(t *testing.T) {
 		ex.API.AuthenticatedSupport = true
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(creds)
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		templates = append(templates,
 			&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.MyOrdersChannel, Authenticated: true},
 			&subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.MyTradesChannel, Authenticated: true},

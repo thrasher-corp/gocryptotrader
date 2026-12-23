@@ -370,7 +370,7 @@ func TestLoadPreviousVersionConfig(t *testing.T) {
 			ex.SetDefaults()
 			ex.Websocket = sharedtestvalues.NewTestWebsocket()
 			require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 			subs, err := ex.generateSubscriptions(t.Context())
 			require.NoError(t, err, "generateSubscriptions must not error")
 			channels := make([]string, len(subs))
