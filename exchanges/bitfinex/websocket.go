@@ -21,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -169,11 +170,13 @@ func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) err
 	return conn.SendJSONMessage(ctx, request.Unset, &wsConfRequest{Event: "conf", Flags: wsConfFlags})
 }
 
-// wsAuthenticate authenticates the account connection, which then receives the account's events on channel 0. A
-// failure leaves the public connections up and turns authenticated websocket use off, as GCT did before connections
-// were managed separately
+// wsAuthenticate authenticates the account connection as the configured account, whose events it then receives on channel
+// 0. A failure leaves the public connections up and turns authenticated websocket use off
 func (e *Exchange) wsAuthenticate(ctx context.Context, conn websocket.Connection) error {
 	e.wsWalletCalcs.reset()
+	// An RPC client can enable the websocket with credentials or a sub account of its own, which stay in the context the
+	// websocket manager reconnects with
+	ctx = context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
 	if err := e.wsSendAuth(ctx, conn); err != nil {
 		log.Errorf(log.ExchangeSys, "%s websocket authentication failed, authenticated websocket use is off: %v", e.Name, err)
 		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
@@ -189,11 +192,18 @@ func (e *Exchange) wsSendAuth(ctx context.Context, conn websocket.Connection) er
 	if err != nil {
 		return err
 	}
+	// Sending would wait for this too, and a context that ended then would be taken for one that ended awaiting the reply
+	if err := request.WaitForRateLimitBarrier(ctx); err != nil {
+		return err
+	}
 	for attempt := 1; ; attempt++ {
 		n := e.Requester.GetNonce(nonce.UnixNano).String()
 		payload := "AUTH" + n
 		signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte(payload), []byte(creds.Secret))
 		if err != nil {
+			return err
+		}
+		if err := e.wsLogin.start(conn, creds); err != nil {
 			return err
 		}
 		resp, err := conn.SendMessageReturnResponse(ctx, request.Unset, wsAuthSignature, &wsAuthRequest{
@@ -203,6 +213,8 @@ func (e *Exchange) wsSendAuth(ctx context.Context, conn websocket.Connection) er
 			AuthNonce:   n,
 			AuthSig:     hex.EncodeToString(signature),
 		})
+		// Any other error comes before the login is sent
+		e.wsLogin.end(conn, err == nil || errors.Is(err, websocket.ErrSignatureTimeout) || errors.Is(err, ctx.Err()))
 		if err != nil {
 			return err
 		}
@@ -290,9 +302,15 @@ func (e *Exchange) generateAccountSubscriptions(_ context.Context) (subscription
 	return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}, nil
 }
 
-// wsSubscribeAccount records the account channel, which Bitfinex subscribes an authenticated connection to
-func (e *Exchange) wsSubscribeAccount(_ context.Context, conn websocket.Connection, subs subscription.List) error {
-	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+// wsSubscribeAccount records the account channel, which Bitfinex subscribes a connection to once it is logged in. A
+// connection stays up when its login fails, so one without a login tries again here, once authenticated websocket use is
+// back on
+func (e *Exchange) wsSubscribeAccount(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	use := e.Websocket.CanUseAuthenticatedEndpoints()
+	if use && e.wsLogin.credentials(conn) == nil {
+		use = e.wsAuthenticate(ctx, conn) == nil
+	}
+	if !use || e.wsLogin.credentials(conn) == nil {
 		return fmt.Errorf("%w: the account connection is not authenticated", websocket.ErrSubscriptionFailure)
 	}
 	return e.Websocket.AddSuccessfulSubscriptions(conn, subs...)
@@ -699,6 +717,8 @@ func (e *Exchange) wsHandleEvent(ctx context.Context, conn websocket.Connection,
 		}
 		return fmt.Errorf("%w: %s (code %d)", errWebsocketEventFailed, event.Message, event.Code)
 	case "auth":
+		// Recorded before the reply wakes the caller, which goes on to use the login
+		e.wsLogin.finish(conn, event.Status == "OK")
 		return conn.RequireMatchWithData(wsAuthSignature, respRaw)
 	case "conf":
 		if event.Status != "OK" {

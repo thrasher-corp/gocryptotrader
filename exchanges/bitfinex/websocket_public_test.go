@@ -30,8 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-func TestWebsocketHandleChannelEvent(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	ex, conn := newChannelTestExchange(t)
 	register := func(channelID uint64, s *subscription.Subscription) {
 		t.Helper()
@@ -196,7 +195,7 @@ func TestWebsocketHandleSharedChannels(t *testing.T) {
 }
 
 func TestWebsocketHandleSharedChannelMarginJoins(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, conn := newChannelTestExchange(t)
 	s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
 	channelID, ok := ex.wsChannels.idOf(conn, s)
@@ -221,7 +220,7 @@ func TestWebsocketHandleSharedChannelMarginJoins(t *testing.T) {
 }
 
 func TestWebsocketSharedBookToggle(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, conn := newChannelTestExchange(t)
 	s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
 	// The request the test config's book subscription generates for the pair
@@ -905,8 +904,7 @@ func TestFundingBookLevelResponseLevel(t *testing.T) {
 	}
 }
 
-func TestWebsocketHandleBook(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	for _, tc := range []struct {
 		key      string
 		pair     currency.Pair
@@ -1043,8 +1041,7 @@ func (c *hookedContext) Value(k any) any {
 	return c.Context.Value(k)
 }
 
-func TestWebsocketProcessBook(t *testing.T) {
-	t.Parallel()
+func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	ex, conn := newChannelTestExchange(t)
 	s := subscribeFixtureChannel(t, ex, conn, "book:fUSD:P0")
 	process := func(data string) error {
@@ -1322,8 +1319,7 @@ func TestWebsocketEventTime(t *testing.T) {
 	assert.WithinRange(t, wsEventTime(types.Time{}), before, time.Now(), "wsEventTime should return the time now for an event without its time")
 }
 
-func TestWebsocketHandleChecksum(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleChecksum(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	ex, test := newChannelTestExchange(t)
 	scripted := &scriptedConnection{Connection: test}
 	conn := &stateConnection{Connection: scripted}
@@ -1456,7 +1452,7 @@ func TestWebsocketHandleChecksum(t *testing.T) {
 }
 
 func TestWebsocketChecksumMarginBookMissing(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, conn := newChannelTestExchange(t)
 	s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
 	channelID, ok := ex.wsChannels.idOf(conn, s)

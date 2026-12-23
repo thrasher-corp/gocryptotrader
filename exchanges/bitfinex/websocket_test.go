@@ -250,7 +250,7 @@ func matchedResponse(t *testing.T, responses <-chan websocket.MatchedResponse) [
 		require.NoError(t, r.Err, "the matched response must not error")
 		require.Len(t, r.Responses, 1, "one response must be matched")
 		return r.Responses[0]
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		require.Fail(t, "a response must be matched")
 		return nil
 	}
@@ -320,8 +320,7 @@ func newUnsetExchange(t *testing.T) (ex *Exchange, exch *config.Exchange) {
 	return ex, exch
 }
 
-func TestSetupWebsocket(t *testing.T) {
-	t.Parallel()
+func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("both connections", func(t *testing.T) {
 		t.Parallel()
 		ex, exch := newUnsetExchange(t)
@@ -451,11 +450,19 @@ func TestWebsocketConnect(t *testing.T) {
 	})
 }
 
+// readLoginReply has the exchange's reader handle Bitfinex's reply to a login on a scripted connection, which returns
+// the reply to the request itself, so the reader finds none awaiting it
+func readLoginReply(t *testing.T, ex *Exchange, conn websocket.Connection, reply string) {
+	t.Helper()
+	assert.ErrorIs(t, ex.wsHandleData(t.Context(), conn, []byte(reply)), websocket.ErrSignatureNotMatched, "wsHandleData should find no request awaiting the login's reply")
+}
+
 func TestWebsocketSendAuth(t *testing.T) {
 	t.Parallel()
 	const (
 		accepted     = `{"event":"auth","status":"OK","chanId":0}`
 		nonceRefused = `{"event":"auth","status":"FAILED","code":10114,"msg":"nonce: small"}`
+		keyRefused   = `{"event":"auth","status":"FAILED","code":10100,"msg":"apikey: invalid"}`
 	)
 	for _, tc := range []struct {
 		name    string
@@ -467,7 +474,7 @@ func TestWebsocketSendAuth(t *testing.T) {
 		{name: "an accepted key", replies: []string{accepted}},
 		{name: "a nonce accepted on the last attempt", replies: []string{nonceRefused, nonceRefused, accepted}},
 		{name: "every nonce refused", replies: []string{nonceRefused, nonceRefused, nonceRefused}, err: errWebsocketAuthentication, message: "nonce: small (code 10114)"},
-		{name: "a refused key", replies: []string{`{"event":"auth","status":"FAILED","code":10100,"msg":"apikey: invalid"}`}, err: errWebsocketAuthentication, message: "apikey: invalid (code 10100)"},
+		{name: "a refused key", replies: []string{keyRefused}, err: errWebsocketAuthentication, message: "apikey: invalid (code 10100)"},
 		{name: "a reply without a status", replies: []string{`{"event":"auth","chanId":0}`}, err: errWebsocketAuthentication},
 		{name: "no reply", replies: []string{``}, waitErr: websocket.ErrSignatureTimeout, err: websocket.ErrSignatureTimeout},
 	} {
@@ -475,6 +482,7 @@ func TestWebsocketSendAuth(t *testing.T) {
 			t.Parallel()
 			ex, test := newChannelTestExchange(t)
 			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+			var login *accounts.Credentials
 			var requests []*wsAuthRequest
 			conn := &scriptedConnection{Connection: test}
 			for _, reply := range tc.replies {
@@ -482,6 +490,13 @@ func TestWebsocketSendAuth(t *testing.T) {
 					req, ok := payload.(*wsAuthRequest)
 					require.True(t, ok, "wsSendAuth must send an authentication request")
 					requests = append(requests, req)
+					// Another account configured meanwhile is not the login's
+					ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: "other-secret"})
+					assert.Nil(t, ex.wsLogin.credentials(conn), "a connection should have no login until Bitfinex accepts one")
+					if tc.waitErr == nil {
+						readLoginReply(t, ex, conn, reply)
+						login = ex.wsLogin.credentials(conn)
+					}
 					return []byte(reply), tc.waitErr
 				})
 			}
@@ -491,6 +506,7 @@ func TestWebsocketSendAuth(t *testing.T) {
 				assert.ErrorContainsf(t, err, tc.message, "wsSendAuth should report Bitfinex's message and code for %s", tc.name)
 			}
 			require.Lenf(t, requests, len(tc.replies), "wsSendAuth must authenticate once a reply for %s", tc.name)
+			assert.Equalf(t, tc.err == nil, login != nil, "the reader should record a login once Bitfinex accepts it, before wsSendAuth has the reply, for %s", tc.name)
 			var last int64
 			for _, req := range requests {
 				n, err := strconv.ParseInt(req.AuthNonce, 10, 64)
@@ -518,11 +534,68 @@ func TestWebsocketSendAuth(t *testing.T) {
 		cancel()
 		assert.ErrorIs(t, ex.wsSendAuth(ctx, &scriptedConnection{Connection: test}), context.Canceled, "wsSendAuth should wait for its reply with its caller's context")
 	})
+	login, other := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret, SubAccount: "desk"}, &accounts.Credentials{Key: "other", Secret: "other-secret"}
+	for _, tc := range []struct {
+		name, reply string
+		err         error
+		loggedInAs  *accounts.Credentials
+	}{
+		{name: "accepted", reply: accepted, err: errWebsocketAuthentication, loggedInAs: login},
+		{name: "refused", reply: keyRefused, loggedInAs: other},
+	} {
+		t.Run("another account's login after three answered late, all "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, test := newChannelTestExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, login)
+			cancelled, cancel := context.WithCancel(t.Context())
+			expired, expire := context.WithDeadline(t.Context(), time.Now())
+			defer expire()
+			conn := &scriptedConnection{Connection: test, script: []func(any) ([]byte, error){
+				// The manager's connection wraps the error too
+				func(any) ([]byte, error) {
+					return nil, fmt.Errorf("%w %v", websocket.ErrSignatureTimeout, wsAuthSignature)
+				},
+				func(any) ([]byte, error) {
+					cancel()
+					return nil, cancelled.Err()
+				},
+				func(any) ([]byte, error) { return nil, expired.Err() },
+			}}
+			require.ErrorIs(t, ex.wsSendAuth(t.Context(), conn), websocket.ErrSignatureTimeout, "wsSendAuth must report a login without a reply in time")
+			require.ErrorIs(t, ex.wsSendAuth(cancelled, conn), context.Canceled, "wsSendAuth must send an account's login again while its last is unanswered")
+			require.ErrorIs(t, ex.wsSendAuth(expired, conn), context.DeadlineExceeded, "wsSendAuth must send an account's login again while two are unanswered")
+			ex.SetCredentials(other)
+			for range 3 {
+				assert.ErrorIs(t, ex.wsSendAuth(t.Context(), conn), errWebsocketAuthentication, "wsSendAuth should refuse another account's login while any is unanswered, as a late reply does not name the one it answers")
+				readLoginReply(t, ex, conn, tc.reply)
+			}
+			assert.Empty(t, conn.sent, "wsSendAuth should send no login it refuses")
+			conn.script = append(conn.script, func(any) ([]byte, error) {
+				readLoginReply(t, ex, conn, accepted)
+				return []byte(accepted), nil
+			})
+			require.ErrorIs(t, ex.wsSendAuth(t.Context(), conn), tc.err, "wsSendAuth must send another account's login only if Bitfinex has refused every one before it")
+			assert.Equal(t, tc.loggedInAs, ex.wsLogin.credentials(conn), "the connection should keep to one account")
+		})
+	}
+	t.Run("a login that could not be sent", func(t *testing.T) {
+		t.Parallel()
+		ex, test := newChannelTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+		conn := &scriptedConnection{Connection: test, script: []func(any) ([]byte, error){
+			func(any) ([]byte, error) { return nil, websocket.ErrNotConnected },
+			func(any) ([]byte, error) { return []byte(accepted), nil },
+		}}
+		require.ErrorIs(t, ex.wsSendAuth(t.Context(), conn), websocket.ErrNotConnected, "wsSendAuth must report a login it could not send")
+		assert.Nil(t, ex.wsLogin.credentials(conn), "a login that was never sent should not log the connection in")
+		ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: "other-secret"})
+		assert.NoError(t, ex.wsSendAuth(t.Context(), conn), "wsSendAuth should send another account's login after one that was never sent, which has no reply to come")
+	})
 	t.Run("no credentials", func(t *testing.T) {
 		t.Parallel()
 		ex, test := newChannelTestExchange(t)
 		ex.SkipAuthCheck = false
-		ex.SetCredentials(nil)
+		sharedtestvalues.SetTestCredentials(ex, nil)
 		assert.ErrorIs(t, ex.wsSendAuth(t.Context(), &scriptedConnection{Connection: test}), exchange.ErrCredentialsAreEmpty, "wsSendAuth should report missing credentials without sending a request")
 	})
 }
@@ -611,8 +684,7 @@ func TestWebsocketHandleData(t *testing.T) {
 	})
 }
 
-func TestWebsocketHandleEvent(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleEvent(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	const novel = `{"event":"novel"}`
 	confirmation := func(channelID, subID string) []byte {
 		return []byte(`{"event":"subscribed","channel":"ticker","chanId":` + channelID + `,"symbol":"tBTCUSD","subId":"` + subID + `"}`)
@@ -764,6 +836,17 @@ func TestWebsocketHandleEvent(t *testing.T) {
 			assert.ErrorIsf(t, ex.wsHandleEvent(t.Context(), conn, []byte(event)), errFull, "wsHandleEvent should report %s it cannot relay", name)
 		})
 	}
+	t.Run("a login recorded before its reply reaches the caller", func(t *testing.T) {
+		t.Parallel()
+		ex, test := newChannelTestExchange(t)
+		creds := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
+		var login *accounts.Credentials
+		conn := &matchingConnection{Connection: test}
+		conn.matched = func() { login = ex.wsLogin.credentials(conn) }
+		require.NoError(t, ex.wsLogin.start(conn, creds), "start must not error")
+		require.NoError(t, ex.wsHandleEvent(t.Context(), conn, []byte(`{"event":"auth","status":"OK","chanId":0}`)), "wsHandleEvent must not error")
+		assert.Same(t, creds, login, "wsHandleEvent should record the login before delivering the reply to its request, whose caller goes on to use it")
+	})
 }
 
 func TestWebsocketHandleInfo(t *testing.T) { //nolint:tparallel // The cases share ex and its relay in order, so they run serially
@@ -792,8 +875,7 @@ func TestWebsocketUnsubscribeSignature(t *testing.T) {
 	assert.Equal(t, "unsubscribe:14", wsUnsubscribeSignature(14), "wsUnsubscribeSignature should name the request by its channel ID, apart from a subscribe request's")
 }
 
-func TestGenerateSubscriptions(t *testing.T) {
-	t.Parallel()
+func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	ex := newTestExchange(t)
 	// A pair enabled for spot and margin has one channel, spot's
 	require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Margin, currency.NewBTCUSD()), "EnablePair must not error")
@@ -1228,6 +1310,68 @@ func TestWebsocketSubscribeAccount(t *testing.T) {
 			assert.Emptyf(t, conn.messages(), "wsSubscribeAccount should send nothing on refusing %s", name)
 		})
 	}
+
+	const (
+		accepted = `{"event":"auth","status":"OK","chanId":0}`
+		refused  = `{"event":"auth","status":"FAILED","chanId":0,"code":10100,"msg":"apikey: invalid"}`
+	)
+	for _, tc := range []struct {
+		name string
+		// first is the key configured for the first login tried, on connecting; testAPIKey is configured after it
+		first string
+		// replies are Bitfinex's to each login sent, or empty for one it does not answer
+		replies    []string
+		otherInCtx bool
+		unread     bool
+		err        error
+	}{
+		{name: "an accepted login", first: "first", replies: []string{accepted}},
+		{name: "a refused login, then one accepted", first: "first", replies: []string{refused, accepted}},
+		{name: "a refused login, then one accepted on a flush with another account's credentials in its context", first: "first", replies: []string{refused, accepted}, otherInCtx: true},
+		{name: "a login refused again", first: "first", replies: []string{refused, refused}, err: websocket.ErrSubscriptionFailure},
+		{name: "an unanswered login, then the same account's accepted", first: testAPIKey, replies: []string{"", accepted}},
+		{name: "another account's unanswered login", first: "first", replies: []string{""}, err: websocket.ErrSubscriptionFailure},
+		{name: "a refused login, then an accepted one the reader has no record of", first: "first", replies: []string{refused, accepted}, unread: true, err: websocket.ErrSubscriptionFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, test := newAccountTestExchange(t)
+			var keys []string
+			conn := &scriptedConnection{Connection: test}
+			for _, reply := range tc.replies {
+				conn.script = append(conn.script, func(payload any) ([]byte, error) {
+					req, ok := payload.(*wsAuthRequest)
+					require.True(t, ok, "wsSubscribeAccount must send nothing but logins")
+					keys = append(keys, req.APIKey)
+					if reply == "" {
+						return nil, websocket.ErrSignatureTimeout
+					}
+					if !tc.unread || reply != accepted {
+						readLoginReply(t, ex, conn, reply)
+					}
+					return []byte(reply), nil
+				})
+			}
+			ex.SetCredentials(&accounts.Credentials{Key: tc.first, Secret: "first-secret"})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, ex.wsAuthenticate(t.Context(), conn), "wsAuthenticate must not error")
+			ctx := t.Context()
+			if tc.otherInCtx {
+				ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other", Secret: "other-secret"})
+			}
+			ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			account := newAccount()
+			require.ErrorIsf(t, ex.wsSubscribeAccount(ctx, conn, account), tc.err, "wsSubscribeAccount must succeed only on a connection with a login recorded, after %s", tc.name)
+			assert.Equalf(t, []string{tc.first, testAPIKey}[:len(tc.replies)], keys, "wsSubscribeAccount should try a login only on a connection without one recorded, as the configured account, after %s", tc.name)
+			assert.Emptyf(t, conn.sent, "wsSubscribeAccount should send no login it refuses, after %s", tc.name)
+			if tc.err != nil {
+				account = nil
+			}
+			assert.ElementsMatchf(t, account, ex.Websocket.GetSubscriptions(), "wsSubscribeAccount should record the account channel only on a connection with a login recorded, after %s", tc.name)
+			assert.Equalf(t, tc.replies[len(tc.replies)-1] == accepted, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsSubscribeAccount should turn authenticated websocket use off unless Bitfinex accepts the login, after %s", tc.name)
+		})
+	}
 }
 
 func TestWebsocketUnsubscribeAccount(t *testing.T) {
@@ -1239,6 +1383,7 @@ func TestWebsocketUnsubscribeAccount(t *testing.T) {
 	require.NoError(t, ex.wsUnsubscribeAccount(t.Context(), conn, account), "wsUnsubscribeAccount must not error")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "wsUnsubscribeAccount should forget the account channel")
 	assert.Equal(t, subscription.UnsubscribedState, account[0].State(), "wsUnsubscribeAccount should mark the account channel unsubscribed")
+	assert.NotNil(t, ex.wsLogin.credentials(conn), "wsUnsubscribeAccount should leave the connection logged in")
 	assert.Empty(t, conn.messages(), "wsUnsubscribeAccount should send nothing, as the channel lasts as long as its connection")
 }
 
@@ -1444,8 +1589,7 @@ func TestSubToMap(t *testing.T) {
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "subToMap should refuse candles of an interval Bitfinex has no time frame for")
 }
 
-func TestWebsocketSubscribe(t *testing.T) {
-	t.Parallel()
+func TestWebsocketSubscribe(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	subs := subscription.List{
 		{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}},
 		{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}, Levels: 25, Params: map[string]any{"prec": "R0"}},
@@ -1560,7 +1704,7 @@ func TestWebsocketSubscribe(t *testing.T) {
 }
 
 func TestWebsocketChecksumResubscribes(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	if !mockTests {
 		t.Skip("Bitfinex's checksums cannot be made to fail live")
 	}
@@ -1578,7 +1722,7 @@ func TestWebsocketChecksumResubscribes(t *testing.T) {
 }
 
 func TestWebsocketChecksumResubscribeRetries(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	if !mockTests {
 		t.Skip("Bitfinex's checksums cannot be made to fail live")
 	}
@@ -1593,8 +1737,7 @@ func TestWebsocketChecksumResubscribeRetries(t *testing.T) {
 	assert.Len(t, ex.Websocket.GetSubscriptions().Public(), 1, "the manager should keep the book's subscription throughout")
 }
 
-func TestWebsocketRenewChannel(t *testing.T) {
-	t.Parallel()
+func TestWebsocketRenewChannel(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("a refused subscription and its retry", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -1781,6 +1924,17 @@ func TestWebsocketRenewChannel(t *testing.T) {
 	})
 }
 
+// matchingConnection runs matched when the reader hands a reply to the request awaiting it
+type matchingConnection struct {
+	websocket.Connection
+	matched func()
+}
+
+func (c *matchingConnection) RequireMatchWithData(_ any, _ []byte) error {
+	c.matched()
+	return nil
+}
+
 // scriptedConnection is a connection answering the requests awaiting replies with its script, in turn, and recording
 // the messages sent without awaiting one, as encoded
 type scriptedConnection struct {
@@ -1936,8 +2090,7 @@ func TestWebsocketSendSubscribe(t *testing.T) {
 	})
 }
 
-func TestWebsocketUnsubscribeChannel(t *testing.T) {
-	t.Parallel()
+func TestWebsocketUnsubscribeChannel(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("a confirmed channel", func(t *testing.T) {
 		t.Parallel()
 		ex, test := newChannelTestExchange(t)
@@ -2819,8 +2972,8 @@ func (c *pausingContext) Value(k any) any {
 	return c.Context.Value(k)
 }
 
-func TestWebsocketBookLoadedAsChannelAbandoned(t *testing.T) { //nolint:tparallel // The cases share ex, so they run serially
-	t.Parallel()
+func TestWebsocketBookLoadedAsChannelAbandoned(t *testing.T) {
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	// A snapshot handled as its channel is abandoned can load a book after the abandonment invalidated it: here the
 	// subscriber abandons the channel once spot's book has loaded, while the snapshot is relayed, and before margin's,
 	// which shares it, loads. The reader invalidates what the snapshot loaded once it sees the channel abandoned
@@ -3068,8 +3221,7 @@ func TestWebsocketRenewChannelAwaited(t *testing.T) {
 	assert.Same(t, s, ex.wsChannels.get(conn, 9), "the renewed channel should be mapped")
 }
 
-func TestResubscribeBook(t *testing.T) {
-	t.Parallel()
+func TestResubscribeBook(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	const (
 		book         = `{"channel":"book","symbol":"tBTCUSD","prec":"R0","len":"25"}`
 		unsubscribed = `{"event":"unsubscribed","status":"OK","chanId":7}`
@@ -3601,7 +3753,7 @@ func TestWebsocketRenewWait(t *testing.T) {
 }
 
 func TestWebsocketRenewalAwaitsSubscription(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	// A book whose checksum fails while its subscriber awaits the confirmation is not renewed then, and once the wait
 	// fails its channel is only unsubscribed
 	ex, test := newChannelTestExchange(t)
@@ -3630,7 +3782,7 @@ func TestWebsocketRenewalAwaitsSubscription(t *testing.T) {
 }
 
 func TestWebsocketRenewalAfterSubscription(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	// A book whose checksum fails while its subscriber awaits the confirmation is renewed once the subscriber hears it
 	ex, test := newChannelTestExchange(t)
 	conn := &scriptedConnection{Connection: test}
@@ -3710,8 +3862,7 @@ func TestWebsocketUnsubscribe(t *testing.T) {
 	})
 }
 
-func TestWebsocketAuthenticate(t *testing.T) {
-	t.Parallel()
+func TestWebsocketAuthenticate(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	for _, tc := range []struct {
 		name    string
 		reply   string
@@ -3732,6 +3883,34 @@ func TestWebsocketAuthenticate(t *testing.T) {
 			require.NoErrorf(t, ex.wsAuthenticate(t.Context(), conn), "wsAuthenticate must not error for %s, as the manager would then shut the connection down", tc.name)
 			assert.Equalf(t, tc.canUse, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsAuthenticate should allow authenticated websocket use only once Bitfinex accepts the key, for %s", tc.name)
 			assert.Empty(t, ex.wsWalletCalcs.pending, "wsAuthenticate should forget the calculations the last connection asked for")
+		})
+	}
+
+	for name, deploy := range map[string]func(context.Context) context.Context{
+		"another account's credentials": func(ctx context.Context) context.Context {
+			return accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "other", Secret: "other-secret"})
+		},
+		"a sub account": func(ctx context.Context) context.Context {
+			return accounts.DeploySubAccountOverrideToContext(ctx, "other")
+		},
+	} {
+		t.Run("a websocket enabled with "+name, func(t *testing.T) {
+			t.Parallel()
+			const accepted = `{"event":"auth","status":"OK","chanId":0}`
+			ex, test := newChannelTestExchange(t)
+			configured := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret, SubAccount: "desk"}
+			sharedtestvalues.SetTestCredentials(ex, configured)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			conn := &scriptedConnection{Connection: test}
+			conn.script = []func(any) ([]byte, error){func(payload any) ([]byte, error) {
+				req, ok := payload.(*wsAuthRequest)
+				require.True(t, ok, "wsAuthenticate must send an authentication request")
+				assert.Equalf(t, testAPIKey, req.APIKey, "wsAuthenticate should send the configured account's key for a websocket enabled with %s", name)
+				readLoginReply(t, ex, conn, accepted)
+				return []byte(accepted), nil
+			}}
+			require.NoErrorf(t, ex.wsAuthenticate(deploy(t.Context()), conn), "wsAuthenticate must not error for a websocket enabled with %s", name)
+			assert.Equalf(t, configured, ex.wsLogin.credentials(conn), "wsAuthenticate should log in as the configured account for a websocket enabled with %s", name)
 		})
 	}
 

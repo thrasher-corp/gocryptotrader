@@ -69,6 +69,90 @@ func (w *wsWalletCalcs) reset() {
 	clear(w.pending)
 }
 
+// accountLogin tracks the account connection's logins. Bitfinex takes the connection's requests, and sends its events, for
+// the account it is logged in as, whichever one is configured
+type accountLogin struct {
+	mu   sync.Mutex
+	conn websocket.Connection
+	// creds is the first login Bitfinex accepted, or nil before one is. unanswered are those it has yet to reply to, oldest
+	// first, as a reply can come long after the login's caller has stopped waiting. waiting is whether the last login's
+	// caller still is
+	creds      *accounts.Credentials
+	unanswered []*accounts.Credentials
+	waiting    bool
+}
+
+// start records a login a connection is about to send. Bitfinex's replies do not name the login they answer, so another
+// account's is refused while one is unanswered. Any is refused until the last one's caller returns: that keeps the record
+// in the order sent, and a caller giving up just as its reply arrives would otherwise end the next one's wait. Another
+// account's is refused once one is accepted too, as a request for the account logged in may still be on its way. So is a
+// closed connection's, as a caller can still hold one a reconnect has replaced, and its login would replace the new
+// connection's
+func (l *accountLogin) start(conn websocket.Connection, creds *accounts.Credentials) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if isConnectionClosed(conn) {
+		return websocket.ErrNotConnected
+	}
+	if l.conn != conn {
+		l.conn, l.creds, l.unanswered, l.waiting = conn, nil, nil, false
+	}
+	switch {
+	case l.creds != nil && !creds.Equal(l.creds), len(l.unanswered) != 0 && !creds.Equal(l.unanswered[0]):
+		return fmt.Errorf("%w: the connection has another account's login", errWebsocketAuthentication)
+	case l.waiting:
+		return fmt.Errorf("%w: another login is in progress", errWebsocketAuthentication)
+	}
+	l.unanswered, l.waiting = append(l.unanswered, creds), true
+	return nil
+}
+
+// end records that the caller of a connection's last login has stopped waiting, and drops the login if it was never sent,
+// as no reply to it will come
+func (l *accountLogin) end(conn websocket.Connection, sent bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conn != conn {
+		return
+	}
+	l.waiting = false
+	if last := len(l.unanswered) - 1; !sent && last >= 0 {
+		l.unanswered = l.unanswered[:last]
+	}
+}
+
+// finish records Bitfinex's reply to a connection's oldest unanswered login. A connection already logged in keeps its
+// first login's credentials, as its balances are stored under them when those configured are not for its account
+func (l *accountLogin) finish(conn websocket.Connection, accepted bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conn != conn || len(l.unanswered) == 0 {
+		return
+	}
+	if accepted && l.creds == nil {
+		l.creds = l.unanswered[0]
+	}
+	l.unanswered = l.unanswered[1:]
+}
+
+// credentials returns the account a connection is logged in as, or nil when it is not, or once a newer connection has
+// started a login
+func (l *accountLogin) credentials(conn websocket.Connection) *accounts.Credentials {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conn != conn {
+		return nil
+	}
+	return l.creds
+}
+
+// active reports whether the account connection is open and logged in as the account of creds
+func (l *accountLogin) active(creds *accounts.Credentials) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return creds.Equal(l.creds) && !isConnectionClosed(l.conn)
+}
+
 // wsHandleAccountEvent handles an event on the account channel, which an authenticated connection receives its
 // account's events on: [0, TYPE, DATA]
 func (e *Exchange) wsHandleAccountEvent(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
@@ -105,9 +189,23 @@ func (e *Exchange) wsHandleAccountEvent(ctx context.Context, conn websocket.Conn
 		return wsRelayAccountUpdate[FundingCreditResponse](ctx, e, respRaw)
 	case "fte", "ftu":
 		return wsRelayAccountUpdate[AccountFundingTradeResponse](ctx, e, respRaw)
-	case "ws":
-		return e.wsHandleWallets(ctx, conn, respRaw)
-	case "wu":
+	case "ws", "wu":
+		login := e.wsLogin.credentials(conn)
+		if login == nil {
+			return fmt.Errorf("%w: %s event on a connection without a login", errWebsocketNotAuthenticated, eventType)
+		}
+		// The balances are those of the account logged in, whatever the context or the exchange holds by now. Credentials
+		// configured for that account are used as they are, as REST balances are stored under them and the store keeps an
+		// unnamed sub account apart from one named main. The choice goes in the context, as another account can be
+		// configured before the store looks it up again
+		creds := e.GetDefaultCredentials()
+		if !creds.Equal(login) {
+			creds = login
+		}
+		ctx = accounts.DeployCredentialsToContext(ctx, creds)
+		if string(eventType) == "ws" {
+			return e.wsHandleWallets(ctx, conn, respRaw)
+		}
 		return e.wsHandleWalletUpdate(ctx, conn, respRaw)
 	case "bu":
 		return wsRelayAccountUpdate[BalanceInfo](ctx, e, respRaw)

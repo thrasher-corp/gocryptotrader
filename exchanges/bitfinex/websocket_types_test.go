@@ -541,7 +541,7 @@ func TestWebsocketChannelRegistryIDOf(t *testing.T) {
 }
 
 func TestWebsocketChannelRegistryWithBooks(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, conn := newChannelTestExchange(t)
 	open, closed := &stateConnection{Connection: conn, connected: true}, &stateConnection{Connection: conn}
 	r := newWebsocketChannelRegistry()

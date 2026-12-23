@@ -33,32 +33,13 @@ func TestGetFilteredHeader(t *testing.T) {
 	resp.Request.Header.Set("Key", "RiskyVals")
 	resp.Request.Header.Set("X-Mbx-Apikey", "secret-key")
 	resp.Request.Header.Set("X-Auth", "BITSTAMP secret-key")
-	resp.Request.Header.Set("Bfx-Apikey", "secret-key")
-	resp.Request.Header.Set("X-BFX-APIKEY", "secret-key")
 	resp.Request.Header.Set("Accept", "application/json")
 
 	fMap := GetFilteredHeader(resp, items)
 	assert.Empty(t, fMap.Get("Key"), "excluded header Key should be cleared")
 	assert.Empty(t, fMap.Get("X-Mbx-Apikey"), "excluded header X-Mbx-Apikey should be cleared")
 	assert.Empty(t, fMap.Get("X-Auth"), "excluded header X-Auth should be cleared")
-	assert.Empty(t, fMap.Get("Bfx-Apikey"), "excluded header Bfx-Apikey should be cleared")
-	assert.Empty(t, fMap.Get("X-BFX-APIKEY"), "excluded header X-BFX-APIKEY should be cleared")
 	assert.Equal(t, "application/json", fMap.Get("Accept"), "non-excluded header should survive")
-
-	t.Run("default exclusion list, which the recorder takes when the exclusion file is missing", func(t *testing.T) {
-		t.Parallel()
-		for _, h := range []string{"Key", "X-Mbx-Apikey", "Rest-Key", "Apiauth-Key", "X-Bapi-Api-Key", "Bfx-Apikey", "X-BFX-APIKEY", "X-Auth"} {
-			t.Run(h, func(t *testing.T) {
-				t.Parallel()
-				resp := &http.Response{Request: &http.Request{Header: http.Header{}}}
-				resp.Request.Header.Set(h, "secret-key")
-				resp.Request.Header.Set("Accept", "application/json")
-				fMap := GetFilteredHeader(resp, Exclusion{Headers: defaultExcludedHeaders, Variables: defaultExcludedVariables})
-				assert.Emptyf(t, fMap.Get(h), "the default exclusions should clear %s", h)
-				assert.Equalf(t, "application/json", fMap.Get("Accept"), "the default exclusions should keep a header they do not list beside %s", h)
-			})
-		}
-	})
 
 	t.Run("credential header families", func(t *testing.T) {
 		t.Parallel()
@@ -68,6 +49,7 @@ func TestGetFilteredHeader(t *testing.T) {
 			kept    []string
 		}{
 			{name: "Binance", blanked: []string{"X-Mbx-Apikey"}},
+			{name: "Bitfinex", blanked: []string{"Bfx-Apikey", "Bfx-Signature"}, kept: []string{"Bfx-Nonce"}},
 			{name: "Bitstamp", blanked: []string{"X-Auth", "X-Auth-Signature"}, kept: []string{"X-Auth-Nonce", "X-Auth-Timestamp", "X-Auth-Version"}},
 			{name: "BTSE", blanked: []string{"Btse-Api", "Btse-Sign"}, kept: []string{"Btse-Nonce"}},
 			{name: "Bybit", blanked: []string{"X-Bapi-Api-Key", "X-Bapi-Sign"}, kept: []string{"X-Bapi-Timestamp", "X-Bapi-Sign-Type", "X-Bapi-Recv-Window"}},

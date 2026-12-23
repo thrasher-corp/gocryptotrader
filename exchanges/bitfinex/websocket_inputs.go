@@ -165,7 +165,7 @@ func (e *Exchange) WebsocketCalc(ctx context.Context, requests ...string) error 
 	if len(requests) > wsMaxCalcRequests {
 		return fmt.Errorf("%w: %d, at most %d", errTooManyCalcRequests, len(requests), wsMaxCalcRequests)
 	}
-	conn, err := e.wsAccountConn()
+	conn, err := e.wsAccountConn(ctx)
 	if err != nil {
 		return err
 	}
@@ -179,8 +179,12 @@ func (e *Exchange) WebsocketCalc(ctx context.Context, requests ...string) error 
 // wsSendInput sends an input request through the account connection, returning the notification answering it, which
 // is matched by signature
 func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature string, data any) (*Notification[T], error) {
-	conn, err := e.wsAccountConn()
+	conn, err := e.wsAccountConn(ctx)
 	if err != nil {
+		return nil, err
+	}
+	// wsAccountConn waits for a connect or flush under way, which can outlast the call
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	resp, err := conn.SendMessageReturnResponse(ctx, request.Unset, signature, &wsInput{Type: inputType, Data: data})
@@ -197,12 +201,23 @@ func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature s
 	return &f.Data, nil
 }
 
-// wsAccountConn returns the account connection, once authenticated
-func (e *Exchange) wsAccountConn() (websocket.Connection, error) {
+// wsAccountConn returns the account connection, if it is logged in as the call's account, as Bitfinex takes each request
+// on it for the account it is logged in as
+func (e *Exchange) wsAccountConn(ctx context.Context) (websocket.Connection, error) {
 	conn, err := e.Websocket.GetConnection(wsAccountConnection)
 	// GetConnection waits for a connect under way, whose authentication Bitfinex may refuse, so this is checked after it
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, errWebsocketNotAuthenticated
 	}
-	return conn, err
+	if err != nil {
+		return nil, err
+	}
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !creds.Equal(e.wsLogin.credentials(conn)) {
+		return nil, fmt.Errorf("%w as the call's account", errWebsocketNotAuthenticated)
+	}
+	return conn, nil
 }

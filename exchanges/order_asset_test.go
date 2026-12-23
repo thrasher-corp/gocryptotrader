@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deribit"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/gemini"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/hitbtc"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/yobit"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -91,7 +92,7 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		},
 		{
 			name: "bitfinex_open_spot", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantAsset: asset.Spot,
-			requestedAssets: []asset.Item{asset.Spot},
+			requestedAssets: []asset.Item{asset.Spot, asset.Margin},
 			responses: map[string]string{
 				"/v2/auth/r/orders": `[[1,null,null,"tBTCUSD",1573476747000,1573476748000,1,1,"EXCHANGE LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]]`,
 				"/trades":           `[]`,
@@ -99,9 +100,25 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		},
 		{
 			name: "bitfinex_open_margin", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantAsset: asset.Margin,
-			requestedAssets: []asset.Item{asset.Margin},
+			requestedAssets: []asset.Item{asset.Spot, asset.Margin},
 			responses: map[string]string{
 				"/v2/auth/r/orders": `[[1,null,null,"tBTCUSD",1573476747000,1573476748000,1,1,"LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]]`,
+				"/trades":           `[]`,
+			},
+		},
+		{
+			name: "bitfinex_open_perpetual", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantAsset: asset.USDTMarginedFutures, wantPair: "BTCF0USTF0",
+			requestedAssets: []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures},
+			responses: map[string]string{
+				"/v2/auth/r/orders": `[[1,null,null,"tBTCF0:USTF0",1573476747000,1573476748000,1,1,"LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]]`,
+				"/trades":           `[]`,
+			},
+		},
+		{
+			name: "bitfinex_unknown_type", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantErr: order.ErrUnrecognisedOrderType,
+			requestedAssets: []asset.Item{asset.Spot, asset.Margin},
+			responses: map[string]string{
+				"/v2/auth/r/orders": `[[1,null,null,"tBTCUSD",1573476747000,1573476748000,1,1,"UNRECOGNISED",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]]`,
 				"/trades":           `[]`,
 			},
 		},

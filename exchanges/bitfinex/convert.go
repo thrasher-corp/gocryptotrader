@@ -19,7 +19,6 @@ import (
 
 var (
 	errSymbolUnparsable    = errors.New("symbol cannot be split into a pair")
-	errUnknownOrderType    = errors.New("unknown order type")
 	errUnknownWalletType   = errors.New("unknown wallet type")
 	errOrderSideUnresolved = errors.New("order side cannot be told from a zero amount")
 	errPairNotOfAsset      = errors.New("pair does not trade as the asset")
@@ -173,7 +172,7 @@ func orderTypeFromExchange(orderType string) (order.Type, order.TimeInForce, err
 	case OrderTypeImmediateOrCancel:
 		return order.Limit, order.ImmediateOrCancel, nil
 	}
-	return order.UnknownType, order.UnknownTIF, fmt.Errorf("%w: %q", errUnknownOrderType, orderType)
+	return order.UnknownType, order.UnknownTIF, fmt.Errorf("%w: %q", order.ErrUnrecognisedOrderType, orderType)
 }
 
 // orderStatusFromExchange returns the status an order's status text describes. Bitfinex appends how an order got

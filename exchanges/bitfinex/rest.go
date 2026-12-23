@@ -34,6 +34,7 @@ type Exchange struct {
 	wsFundingBookIDs *wsFundingBookIDs
 	wsBookResync     *wsBookResync
 	wsWalletCalcs    *wsWalletCalcs
+	wsLogin          accountLogin
 }
 
 const (

@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
@@ -58,8 +60,8 @@ func TestWebsocketInputMarshalJSON(t *testing.T) {
 	assert.JSONEq(t, string(out), string(sent), "Marshal should encode an input request with its MarshalJSON")
 }
 
-func TestWebsocketPlaceOrder(t *testing.T) { //nolint:tparallel // the folded scenario runs serially before the test's own calls
-	t.Parallel()
+func TestWebsocketPlaceOrder(t *testing.T) {
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 
 	// Serial, so the scenario runs before this test's own calls, as it could when it was a test of its own
 	t.Run("failed request and unreadable notification", func(t *testing.T) {
@@ -115,8 +117,7 @@ func TestWebsocketPlaceOrder(t *testing.T) { //nolint:tparallel // the folded sc
 	assert.ErrorIs(t, err, errNotificationFailed, "WebsocketPlaceOrder should return a refused order's notification as an error")
 }
 
-func TestWebsocketUpdateOrder(t *testing.T) {
-	t.Parallel()
+func TestWebsocketUpdateOrder(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.WebsocketUpdateOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketUpdateOrder must reject a nil request")
 	_, err = e.WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{})
@@ -151,8 +152,7 @@ func TestWebsocketUpdateOrder(t *testing.T) {
 	})
 }
 
-func TestWebsocketCancelExistingOrder(t *testing.T) {
-	t.Parallel()
+func TestWebsocketCancelExistingOrder(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.WebsocketCancelExistingOrder(t.Context(), 0)
 	require.ErrorIs(t, err, errOrderIDRequired, "WebsocketCancelExistingOrder must need an order ID")
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelExistingOrder(t.Context(), 1)
@@ -185,8 +185,7 @@ func TestWebsocketCancelExistingOrder(t *testing.T) {
 	})
 }
 
-func TestWebsocketCancelOrders(t *testing.T) {
-	t.Parallel()
+func TestWebsocketCancelOrders(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), nil), common.ErrNilPointer, "WebsocketCancelOrders must reject a nil request")
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{}), errOrdersToCancelRequired, "WebsocketCancelOrders must need orders to cancel")
 
@@ -221,7 +220,7 @@ func TestWebsocketCancelOrders(t *testing.T) {
 }
 
 func TestWebsocketSubmitFundingOffer(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, err := e.WebsocketSubmitFundingOffer(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketSubmitFundingOffer must reject a nil request")
 	_, err = e.WebsocketSubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: "NOVEL"})
@@ -249,8 +248,7 @@ func TestWebsocketSubmitFundingOffer(t *testing.T) {
 	assert.JSONEq(t, `{"type":"LIMIT","symbol":"fUST","amount":"500","rate":"0.02","period":2}`, string(inputs[0]), "WebsocketSubmitFundingOffer should send the offer's fields")
 }
 
-func TestWebsocketCancelFundingOffer(t *testing.T) {
-	t.Parallel()
+func TestWebsocketCancelFundingOffer(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.WebsocketCancelFundingOffer(t.Context(), 0)
 	require.ErrorIs(t, err, errFundingOfferIDRequired, "WebsocketCancelFundingOffer must need an offer ID")
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelFundingOffer(t.Context(), 1)
@@ -285,8 +283,7 @@ func TestWebsocketCancelFundingOffer(t *testing.T) {
 	})
 }
 
-func TestWebsocketCalc(t *testing.T) {
-	t.Parallel()
+func TestWebsocketCalc(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	require.ErrorIs(t, e.WebsocketCalc(t.Context()), errCalcRequestsRequired, "WebsocketCalc must need a calculation")
 	tooMany := make([]string, wsMaxCalcRequests+1)
 	require.ErrorIs(t, e.WebsocketCalc(t.Context(), tooMany...), errTooManyCalcRequests, "WebsocketCalc must refuse more calculations than a request takes")
@@ -345,6 +342,8 @@ func TestWebsocketCalc(t *testing.T) {
 		request.AbortRateLimitBarrier(contexts[1])
 		assert.ErrorIs(t, ex.WebsocketCalc(contexts[0], "balance"), request.ErrRateLimitBarrierRejected, "WebsocketCalc should return the error sending its request")
 		if mockTests {
+			other := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other", Secret: "other-secret"})
+			assert.ErrorIs(t, ex.WebsocketCalc(other, "balance"), errWebsocketNotAuthenticated, "WebsocketCalc should need a connection logged in as the call's account")
 			// The mock reads a connection's requests in turn, so it has any sent before this one
 			require.NoError(t, ex.WebsocketCalc(t.Context(), "margin_base"), "WebsocketCalc must not error")
 			requireOneCalc(t, venue, `[["margin_base"]]`)
@@ -359,8 +358,7 @@ func TestWebsocketCalc(t *testing.T) {
 	}
 }
 
-func TestWebsocketSendInput(t *testing.T) {
-	t.Parallel()
+func TestWebsocketSendInput(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	const known, unknown = 1185815100, 1185815101
 	send := func(ctx context.Context, ex *Exchange, id uint64) (*Notification[OrderResponse], error) {
 		return wsSendInput[OrderResponse](ctx, ex, wsOrderCancel, wsInputSignature(wsOrderCancelRequest, strconv.FormatUint(id, 10)), &cancelOrderBody{ID: id})
@@ -396,27 +394,71 @@ func TestWebsocketSendInput(t *testing.T) {
 		cancel()
 		_, err = wsSendInput[OrderResponse](ctx, ex, wsOrderNew, "unanswered", body)
 		assert.ErrorIs(t, err, context.Canceled, "wsSendInput should not wait for a reply once its context ends")
+		// The credentials are looked up after waiting for any connect or flush under way
+		ctx, cancel = context.WithCancel(t.Context())
+		_, err = wsSendInput[OrderResponse](&hookedContext{Context: ctx, hook: cancel}, ex, wsOrderNew, "unanswered", body)
+		assert.ErrorIs(t, err, context.Canceled, "wsSendInput should report a context that ends during its credential lookup, before sending")
+		_, err = send(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other", Secret: "other-secret"}), ex, known)
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsSendInput should need a connection logged in as the call's account")
+		// The mock reads a connection's requests in turn, so it has any sent before this one
+		_, err = send(t.Context(), ex, known)
+		require.NoError(t, err, "wsSendInput must not error")
+		assert.Empty(t, venue.inputs(wsOrderNew), "wsSendInput should send nothing once its context has ended")
+		assert.Len(t, venue.inputs(wsOrderCancel), 4, "wsSendInput should send nothing for another account")
+
+		ctx, cancel = context.WithCancel(t.Context())
+		errs := make(chan error, 1)
+		go func() {
+			_, err := wsSendInput[OrderResponse](ctx, ex, wsOrderNew, "unanswered", body)
+			errs <- err
+		}()
+		assert.Eventually(t, func() bool { return len(venue.inputs(wsOrderNew)) == 1 }, mockRequestTimeout, time.Millisecond, "wsSendInput should send a request whose context has not ended")
+		cancel()
+		assert.ErrorIs(t, <-errs, context.Canceled, "wsSendInput should stop waiting for a reply once its context ends")
 	})
 }
 
-func TestWebsocketAccountConn(t *testing.T) {
-	t.Parallel()
-	_, err := newUnauthenticatedWebsocketExchange(t).wsAccountConn()
+func TestWebsocketAccountConn(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
+	_, err := newUnauthenticatedWebsocketExchange(t).wsAccountConn(t.Context())
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should need authenticated websocket use")
 	ex := newTestExchange(t)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	_, err = ex.wsAccountConn()
+	_, err = ex.wsAccountConn(t.Context())
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "wsAccountConn should report a websocket that is not connected")
 
 	t.Run("an authenticated connection", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t, nil)
-		conn, err := ex.wsAccountConn()
+		conn, err := ex.wsAccountConn(t.Context())
 		require.NoError(t, err, "wsAccountConn must not error")
 		exp, err := ex.Websocket.GetConnection(wsAccountConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		assert.Same(t, exp, conn, "wsAccountConn should return the account connection")
+
+		login, other := ex.wsLogin.credentials(conn), &accounts.Credentials{Key: "other", Secret: "other-secret"}
+		_, err = ex.wsAccountConn(accounts.DeployCredentialsToContext(t.Context(), other))
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call whose context holds another account's credentials")
+		_, err = ex.wsAccountConn(accounts.DeploySubAccountOverrideToContext(t.Context(), login.SubAccount+"-other"))
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call for another sub account")
+		client := *login
+		client.ClientID += "-other"
+		_, err = ex.wsAccountConn(accounts.DeployCredentialsToContext(t.Context(), &client))
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call for another client ID")
+		ex.SetCredentials(other)
+		_, err = ex.wsAccountConn(t.Context())
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call once another account is configured")
+		same := *login
+		if same.SubAccount == "" {
+			same.SubAccount = "main" // which names the same sub account
+		}
+		conn, err = ex.wsAccountConn(accounts.DeployCredentialsToContext(t.Context(), &same))
+		require.NoError(t, err, "wsAccountConn must take a call whose context holds the account's credentials")
+		assert.Same(t, exp, conn, "wsAccountConn should return the account connection to the account logged in")
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		_, err = ex.wsAccountConn(t.Context())
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "wsAccountConn should report missing credentials")
 	})
 
 	t.Run("an authentication refused while connecting", func(t *testing.T) {
@@ -429,7 +471,7 @@ func TestWebsocketAccountConn(t *testing.T) {
 		// Authenticated use is still allowed when wsAccountConn is called, and refused once it waits for the connect under way
 		lookUp := sync.OnceFunc(func() {
 			go func() {
-				conn, err := ex.wsAccountConn()
+				conn, err := ex.wsAccountConn(t.Context())
 				assert.Nil(t, conn, "wsAccountConn should return no connection Bitfinex refused to authenticate")
 				errs <- err
 			}()
@@ -450,5 +492,8 @@ func TestWebsocketAccountConn(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			require.Fail(t, "wsAccountConn must return once the websocket connects")
 		}
+		_, err := ex.wsAccountConn(t.Context())
+		require.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn must refuse a call while authenticated websocket use is off")
+		assert.NotContains(t, err.Error(), "the call's account", "wsAccountConn should check authenticated websocket use before the call's account")
 	})
 }

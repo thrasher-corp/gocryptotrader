@@ -52,10 +52,11 @@ refused.
   the margin wallet. It places limit, market, stop, stop limit and trailing stop orders; fill or kill and immediate or
   cancel limit orders; and post only, reduce only and good till time orders. A stop needs its `TriggerPrice`, which
   Bitfinex takes as its price, and a stop limit its `Price` too, the limit it places; a trailing stop takes its distance
-  in price from the `TrackingValue`. Neither stop has a price of its own, and a trailing stop's `TriggerPrice` is the
-  stop Bitfinex works out from its distance. A good till crossing limit order is placed post only, and a time in force
-  or tracking mode Bitfinex has no order for, such as good till day without an end time, is refused rather than left
-  out.
+  in price from the `TrackingValue`. Neither stop has a price of its own, and a trailing stop's returned `TriggerPrice`
+  is the stop Bitfinex works out from its distance. A good till crossing limit order is placed post only, and a time in
+  force or tracking mode Bitfinex has no order for, such as good till day without an end time, is refused rather than
+  left out. So are an `EndTime` without good till time and a `TriggerPrice` given for a trailing stop, which trails from
+  when it is placed.
 + `SubmitOrder` refuses a client order ID unless it is a non-zero unsigned 64-bit integer written in decimal without
   leading zeros, as it reports the order with the ID as given, and the wrapper reads Bitfinex's client order IDs back in
   that form.
@@ -78,13 +79,14 @@ refused.
   neither; and any other order by its `Price`. An amount is the order's whole amount, as GCT holds it, and is sent less
   what the order has executed, or not at all when unchanged, as Bitfinex would put back a fill made since the order was
   looked up; changing it needs the order's side, as Bitfinex signs an amount by its side. What remains is reported only
-  with an amount sent and the authenticated websocket not connected, leaving the rest to the order's events, as the
+  with an amount sent and no authenticated websocket for the call's account, leaving the rest to order events, as the
   order store would take a report over a fill it holds by then. Bitfinex does not change an order's type, so another is
-  refused. `ModifyOrder` leaves an order's time in force as it is and reports it as the order has it, as a modification
+  refused, and so is any `NewClientOrderID`, as Bitfinex does not document that an update changes an order's client
+  order ID. `ModifyOrder` leaves an order's time in force as it is and reports it as the order has it, as a modification
   carries no expiry time and the order manager sets each one's time in force to what it holds for the order.
   `UpdateOrder` and `WebsocketUpdateOrder` change an order's expiry, which an update cannot remove, and its flags, such
   as post only.
-+ With the authenticated websocket connected, orders are placed and cancelled one by one through it; otherwise over
++ With the authenticated websocket logged in as the call's account, orders are placed and cancelled on it, or else over
   REST. `ModifyOrder`, `CancelBatchOrders` and `CancelAllOrders` go over REST either way, where a reply answers its own
   request, as a websocket notification names only the order of an update and none of a batch's orders, so one arriving
   after its wait has ended would answer the next request. Their updates and cancellations, which Bitfinex limits to 90
@@ -99,19 +101,21 @@ refused.
   Bitfinex's reply names pending cancellation, as Bitfinex confirms each when the order closes, and any other they
   listed unknown. `CancelAllOrders` refuses a time in force or a margin type to cancel by, rather than leave it out
   and cancel the orders of every other.
-+ `GetOrderInfo` returns an order with its trades and their fees, reading the order again when its trades show a fill
-  the first read does not. `GetOrderHistory` returns the orders of the last two weeks, as Bitfinex keeps them. What an
-  order has executed is read from the fills its status lists. Bitfinex cuts a status listing many fills short, keeping
-  the latest, so a cut status's order is reported by its last fill, and has executed what its trades count, which
-  `GetOrderInfo` reads for an order of the last 10 days, or else its original amount less what remains, which is exact
-  unless the order's amount was updated, as Bitfinex keeps an order's original amount from before any update. A
-  partially filled order from the history, or closed over the websocket, is reported partially filled and cancelled.
++ `GetOrderInfo` finds an order by its ID alone, so its pair and asset are its own whichever are given. It returns the
+  order with its trades and their fees, reading the order again when its trades show a fill the first read does not.
+  `GetOrderHistory` returns the orders of the last two weeks, as Bitfinex keeps them. What an order has executed is read
+  from the fills its status lists. Bitfinex cuts a status listing many fills short, keeping the latest, so a cut
+  status's order is reported by its last fill, and has executed what its trades count, which `GetOrderInfo` reads for an
+  order of the last 10 days, or else its original amount less what remains, which is exact unless the order's amount was
+  updated, as Bitfinex keeps an order's original amount from before any update. A partially filled order from the
+  history, or closed over the websocket, is reported partially filled and cancelled.
 
 ### Perpetual contracts
 
 Bitfinex's derivatives are all perpetual contracts, on pairs whose currencies Bitfinex suffixes F0, such as
 `BTCF0:USTF0`. Each trades as the futures asset its collateral, the pair's quote, margins: `usdtmarginedfutures` for
-`USTF0`, Tether's USDt, and `coinmarginedfutures` for `BTCF0`, bitcoin. A pair given with another asset is refused.
+`USTF0`, Tether's USDt, and `coinmarginedfutures` for `BTCF0`, bitcoin. A pair given with another asset is refused
+where it picks the market, but an order's ID finds the order whichever are given with it.
 
 + `SubmitOrder` places a derivative order as a margin order, with the order's `Leverage`, a whole number from 1 to 100,
   or Bitfinex's default of 10 without one. Bitfinex takes leverage with each order, so `SetLeverage` is not supported.
@@ -201,6 +205,11 @@ one channel, which updates both.
   updated as of.
 + Account orders, fills and balances update GoCryptoTrader's stores; positions, funding offers, credits, loans, funding
   trades, margin and funding information and notifications are relayed as Bitfinex's records.
++ The account connection tries to log in as the configured account each time the websocket connects with authenticated
+  use on, whatever account the call that enabled it names, such as by gctcli's `--apikey`. It keeps the account it logs
+  in as until it reconnects, and its events and balances are that account's. For any other, by credentials in the call's
+  context or configured since, `SubmitOrder` and `CancelOrder` go over REST, while `AuthenticateWebsocket` and the
+  `Websocket` methods that send inputs return an error.
 
 ### Rate limits
 
@@ -259,7 +268,7 @@ if err != nil {
 ### How to do Websocket public/private calls
 
 Channels are subscribed as the Websocket section describes. The `Websocket` methods send inputs over the authenticated
-connection:
+connection, which must be logged in as the call's account:
 
 ```go
 placed, err := bfx.WebsocketPlaceOrder(ctx, &bitfinex.PlaceOrderRequest{

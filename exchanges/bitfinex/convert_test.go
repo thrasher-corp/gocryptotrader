@@ -288,7 +288,7 @@ func TestOrderTypeFromExchange(t *testing.T) {
 			t.Parallel()
 			gotType, gotTimeInForce, err := orderTypeFromExchange(orderType)
 			if exp.t == order.UnknownType {
-				assert.ErrorIsf(t, err, errUnknownOrderType, "orderTypeFromExchange should refuse %q", orderType)
+				assert.ErrorIsf(t, err, order.ErrUnrecognisedOrderType, "orderTypeFromExchange should refuse %q", orderType)
 				return
 			}
 			require.NoErrorf(t, err, "orderTypeFromExchange must not error for %s", orderType)
@@ -536,7 +536,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e in 
 		err  error
 	}{
 		{name: "unparsable symbol", o: &OrderResponse{Symbol: "tBTC", Type: OrderTypeLimit, OriginalAmount: 1}, err: errSymbolUnparsable},
-		{name: "unknown order type", o: &OrderResponse{Symbol: "tBTCUSD", Type: "NOVEL", OriginalAmount: 1}, err: errUnknownOrderType},
+		{name: "unknown order type", o: &OrderResponse{Symbol: "tBTCUSD", Type: "NOVEL", OriginalAmount: 1}, err: order.ErrUnrecognisedOrderType},
 		{name: "zero amount", o: &OrderResponse{Symbol: "tBTCUSD", Type: OrderTypeLimit}, err: errOrderSideUnresolved},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -91,6 +91,7 @@ var (
 	errTriggerPriceUnsupported     = errors.New("trigger price not supported")
 	errPriceUnsupported            = errors.New("price not supported")
 	errOrderTypeUnchangeable       = errors.New("order type cannot be changed")
+	errClientOrderIDUnchangeable   = errors.New("client order ID cannot be changed")
 	errQuoteAmountUnsupported      = errors.New("quote amount not supported, as Bitfinex sizes orders in the base currency")
 	errTrackingModeUnsupported     = errors.New("tracking mode not supported")
 	errRiskManagementUnsupported   = errors.New("take profit, stop loss and stop entry orders not supported")
@@ -534,6 +535,16 @@ func addBookLevel(book *orderbook.Book, level wsBookLevel) {
 	book.Asks = append(book.Asks, l)
 }
 
+// contextWithCredentials returns ctx carrying the credentials it looks up now, so a call's later requests, and the
+// balances it saves, are for the same account even if the caller configures another or reloads ctx's credentials store
+func (e *Exchange) contextWithCredentials(ctx context.Context) (context.Context, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds), nil
+}
+
 // UpdateAccountBalances stores the balances of every wallet and returns those of the wallet an asset trades from:
 // exchange for spot, margin for margin and funding for margin funding. The futures assets trade from the derivatives
 // wallet, the margin wallet's derivative currencies, each from the collateral it margins. Every wallet is stored, from
@@ -546,6 +557,10 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	case asset.Spot, asset.Margin, asset.MarginFunding, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	wallets, err := e.GetWallets(ctx)
 	if err != nil {
@@ -601,6 +616,10 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 // getMovementsHistory returns the account's deposits and withdrawals of a currency, or of every currency when it is
 // empty, page by page
 func (e *Exchange) getMovementsHistory(ctx context.Context, c currency.Code) ([]MovementResponse, error) {
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return pageBack(time.Time{}, time.Time{}, movementsPageLimit, func(_, end time.Time) ([]MovementResponse, error) {
 		return e.GetMovements(ctx, &MovementsRequest{Currency: c, End: end, Limit: movementsPageLimit})
 	}, func(m *MovementResponse) uint64 { return m.ID }, func(m *MovementResponse) time.Time { return m.UpdatedAt.Time() })
@@ -761,7 +780,8 @@ func (e *Exchange) getTrades(ctx context.Context, p currency.Pair, a asset.Item,
 	return resp, nil
 }
 
-// SubmitOrder places an order through the authenticated websocket, or over REST without it
+// SubmitOrder places an order through the authenticated websocket when it is logged in as the call's account, or over
+// REST otherwise
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -770,8 +790,11 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
+		return nil, err
+	}
 	var placed *OrderResponse
-	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
+	if e.canUseWebsocket(ctx) {
 		if placed, err = e.WebsocketPlaceOrder(ctx, req); err != nil {
 			return nil, err
 		}
@@ -849,7 +872,8 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 	}
 	// Bitfinex's fill or kill and immediate or cancel orders take a limit price, though a market order never rests
 	// anyway; a good till crossing order is a post only limit order; and its orders expire only at a time, so a good
-	// till day order needs one as good till time. It has no stop or reduce orders
+	// till day order needs one as good till time, and an end time given without good till time is refused rather than
+	// left out. It has no stop or reduce orders
 	switch {
 	case s.TimeInForce.Is(order.StopOrReduce),
 		s.TimeInForce.Is(order.FillOrKill) && s.Type != order.Limit,
@@ -859,6 +883,8 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 		return nil, fmt.Errorf("%w: %s for a %s order", order.ErrUnsupportedTimeInForce, s.TimeInForce, s.Type)
 	case s.TimeInForce.Is(order.GoodTillTime) && s.EndTime.IsZero():
 		return nil, fmt.Errorf("%w: %s orders need an end time", order.ErrUnsupportedTimeInForce, order.GoodTillTime)
+	case !s.TimeInForce.Is(order.GoodTillTime) && !s.EndTime.IsZero():
+		return nil, fmt.Errorf("%w: only %s orders take an end time", order.ErrUnsupportedTimeInForce, order.GoodTillTime)
 	}
 	// The response would report a trigger price Bitfinex was never sent
 	if s.TriggerPrice != 0 && (s.Type == order.Limit || s.Type == order.Market) {
@@ -897,6 +923,9 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 		}
 		if s.TrackingMode == order.Percentage {
 			return nil, fmt.Errorf("%w: %s, as Bitfinex trails by a price distance", errTrackingModeUnsupported, s.TrackingMode)
+		}
+		if s.TriggerPrice != 0 {
+			return nil, fmt.Errorf("%w: a %s order trails from when it is placed", errTriggerPriceUnsupported, s.Type)
 		}
 		req.Type, req.Price, req.TrailingPrice = OrderTypeTrailingStop, 0, s.TrackingValue
 	default:
@@ -972,10 +1001,11 @@ func derivativeLeverage(leverage float64) (uint64, error) {
 // order's leverage, which Bitfinex needs to update it, so the order is looked up for each. A stop moves by its trigger
 // price, and a stop limit by its trigger price and its limit price, each when given; a stop has no price of its own, so
 // its price is neither sent nor reported, and a price given without a trigger price is refused. A trailing stop's stop
-// trails the market, so a price for it is refused. Bitfinex does not change an order's type, so another is refused. An
-// order's time in force is left as it is and reported as the order has it, as a modification carries no expiry time and
-// the order manager sets each one's time in force to what it holds for the order; UpdateOrder and WebsocketUpdateOrder
-// change an order's expiry and flags, such as post only
+// trails the market, so a price for it is refused. Bitfinex does not change an order's type, so another is refused. Nor
+// does it document that an update changes an order's client order ID, so any new one is refused, before the order is
+// looked up. An order's time in force is left as it is and reported as the order has it, as a modification carries no
+// expiry time and the order manager sets each one's time in force to what it holds for the order; UpdateOrder and
+// WebsocketUpdateOrder change an order's expiry and flags, such as post only
 func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.ModifyResponse, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -988,7 +1018,13 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	if m.Amount != 0 && !m.Side.IsLong() && !m.Side.IsShort() {
 		return nil, fmt.Errorf("%w: %s, and an order's amount is signed by its side", order.ErrSideIsInvalid, m.Side)
 	}
+	if m.NewClientOrderID != "" {
+		return nil, fmt.Errorf("%w: %q", errClientOrderIDUnchangeable, m.NewClientOrderID)
+	}
 	if err := checkOrderOptions(&m.RiskManagementModes, m.TriggerPriceType, m.SlippageTolerance); err != nil {
+		return nil, err
+	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
 		return nil, err
 	}
 	o, err := e.openOrder(ctx, id)
@@ -1041,7 +1077,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	if err == nil {
 		resp.Type, resp.TimeInForce = d.Type, d.TimeInForce
 		// The websocket's order events carry what remains, and can reach the order store ahead of this reply
-		if req.Amount != 0 && !e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
+		if req.Amount != 0 && !e.canUseWebsocket(ctx) {
 			resp.RemainingAmount = remaining
 		}
 		if d.Type == order.Stop {
@@ -1143,7 +1179,8 @@ func orderLeverage(o *OrderResponse) (uint64, error) {
 	return derivativeLeverage(leverage)
 }
 
-// CancelOrder submits an order for cancellation through the authenticated websocket, or over REST without it
+// CancelOrder submits an order for cancellation through the authenticated websocket when it is logged in as the call's
+// account, or over REST otherwise
 func (e *Exchange) CancelOrder(ctx context.Context, c *order.Cancel) error {
 	if err := c.Validate(c.StandardCancel()); err != nil {
 		return err
@@ -1152,12 +1189,22 @@ func (e *Exchange) CancelOrder(ctx context.Context, c *order.Cancel) error {
 	if err != nil {
 		return err
 	}
-	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
+		return err
+	}
+	if e.canUseWebsocket(ctx) {
 		_, err = e.WebsocketCancelExistingOrder(ctx, id)
 		return err
 	}
 	_, err = e.CancelExistingOrder(ctx, &CancelExistingOrderRequest{ID: id})
 	return err
+}
+
+// canUseWebsocket reports whether the websocket takes the call's orders, which needs authenticated use on and a login as
+// their account. It checks the login rather than getting the connection, which waits for a connect or flush under way
+func (e *Exchange) canUseWebsocket(ctx context.Context) bool {
+	creds, err := e.GetCredentials(ctx)
+	return err == nil && e.Websocket.CanUseAuthenticatedWebsocketForWrapper() && e.wsLogin.active(creds)
 }
 
 // parseOrderID returns an order ID as Bitfinex numbers it
@@ -1222,6 +1269,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 	}
 	if c.MarginType != margin.Unset {
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s, as orders are cancelled by asset, pair, side and order type", margin.ErrMarginTypeUnsupported, c.MarginType)
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return order.CancelAllResponse{}, err
 	}
 	open, err := e.openOrderDetails(ctx, c.Pair, c.AssetType)
 	if err != nil {
@@ -1312,12 +1363,16 @@ func (e *Exchange) orderDetails(orders []OrderResponse, a asset.Item) ([]order.D
 	return details, nil
 }
 
-// GetOrderInfo returns an order, open or from the last two weeks' history, with the trades it made up to 10 days ago.
-// An order whose trades show a fill its read does not is read again, with its trades, so its status and amounts
-// include the fill; a fill made after that is left to the order's next read
-func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, p currency.Pair, a asset.Item) (*order.Detail, error) {
+// GetOrderInfo returns an order, open or from the last two weeks' history, with the trades it made up to 10 days ago. Its
+// pair and asset are its own, whatever pair and asset are given, as its ID alone finds it. An order whose trades show a
+// fill its read does not is read once more, with its trades, to bring its status and amounts up to date; a fill that read
+// misses too is left to the next call
+func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.Pair, _ asset.Item) (*order.Detail, error) {
 	id, err := parseOrderID(orderID)
 	if err != nil {
+		return nil, err
+	}
+	if ctx, err = e.contextWithCredentials(ctx); err != nil {
 		return nil, err
 	}
 	o, closed, err := e.orderByID(ctx, id)
@@ -1342,9 +1397,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, p currency.
 	}
 	if closed {
 		d.Status = closedOrderStatus(d.Status)
-	}
-	if (!p.IsEmpty() && !d.Pair.Equal(p)) || (a.IsValid() && d.AssetType != a) {
-		return nil, fmt.Errorf("%w: %s is a %s %s order", order.ErrOrderNotFound, orderID, d.AssetType, d.Pair)
 	}
 	d.Trades = slices.Grow(d.Trades, len(trades))
 	for j := range trades {
@@ -1434,6 +1486,19 @@ func (e *Exchange) orderByID(ctx context.Context, id uint64) (o *OrderResponse, 
 	return &orders[i], closed, nil
 }
 
+// filterOrders applies a request's filters to orders, which Bitfinex lists as buys and sells, so every name for the long
+// side, such as order.Bid, takes the buys and every name for the short side the sells
+func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	filter := *req
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	return filter.Filter(e.Name, orders)
+}
+
 // GetActiveOrders returns the account's open orders of an asset, on the request's pairs, or every pair when it names
 // none
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
@@ -1448,7 +1513,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if err != nil {
 		return nil, err
 	}
-	return req.Filter(e.Name, details), nil
+	return e.filterOrders(req, details), nil
 }
 
 // GetOrderHistory returns the account's closed and cancelled orders from up to two weeks ago, of an asset, on the
@@ -1457,11 +1522,14 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	orderID := func(o *OrderResponse) uint64 { return o.ID }
 	createdAt := func(o *OrderResponse) time.Time { return o.CreatedAt.Time() }
 	var orders []OrderResponse
 	if len(req.Pairs) == 0 {
-		var err error
 		orders, err = pageBack(req.StartTime, req.EndTime, ordersHistoryPageLimit, func(start, end time.Time) ([]OrderResponse, error) {
 			return e.GetOrdersHistory(ctx, &OrdersHistoryRequest{Start: start, End: end, Limit: ordersHistoryPageLimit})
 		}, orderID, createdAt)
@@ -1489,7 +1557,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	for i := range details {
 		details[i].Status = closedOrderStatus(details[i].Status)
 	}
-	return req.Filter(e.Name, details), nil
+	return e.filterOrders(req, details), nil
 }
 
 // GetDepositAddress returns an address depositing a currency, over a chain when it has several, into a wallet: the
@@ -1783,7 +1851,8 @@ func (e *Exchange) GetAvailableTransferChains(ctx context.Context, c currency.Co
 	return chains, nil
 }
 
-// AuthenticateWebsocket authenticates the account connection
+// AuthenticateWebsocket logs the account connection in as the call's account. The connection keeps the account it is
+// logged in as until it reconnects, so another's login is refused
 func (e *Exchange) AuthenticateWebsocket(ctx context.Context) error {
 	conn, err := e.Websocket.GetConnection(wsAccountConnection)
 	if err != nil {
@@ -2229,6 +2298,10 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 		}
 	}
 	if err := common.StartEndTimeCheck(start, r.EndDate); err != nil {
+		return nil, err
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
 		return nil, err
 	}
 	resp := make([]futures.PositionResponse, len(r.Pairs))

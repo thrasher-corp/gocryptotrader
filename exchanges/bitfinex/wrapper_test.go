@@ -600,6 +600,214 @@ func TestAddBookLevel(t *testing.T) {
 	}, book, "addBookLevel should add each level to the end of its side")
 }
 
+func TestContextWithCredentials(t *testing.T) {
+	t.Parallel()
+	first := &accounts.Credentials{Key: "account-a-key", Secret: "account-a-secret"}
+	second := &accounts.Credentials{Key: "account-b-key", Secret: "account-b-secret"}
+	every := &accounts.Credentials{Key: "account-c-key", Secret: "account-c-secret", ClientID: "account-c-client", PEMKey: "account-c-pem", SubAccount: "desk", OneTimePassword: "account-c-otp", SecretBase64Decoded: true}
+	override, named := *every, *first
+	override.SubAccount, named.SubAccount = "another desk", "main"
+	for _, tc := range []struct {
+		name                       string
+		configured, inContext, exp *accounts.Credentials
+		subAccount                 string
+	}{
+		{name: "the configured account", configured: first, exp: first},
+		{name: "every credential of the configured account", configured: every, exp: every},
+		{name: "a sub account the context names", configured: every, subAccount: override.SubAccount, exp: &override},
+		{name: "the context's account", configured: first, inContext: every, exp: every},
+		{name: "the context's account, configured too", configured: every, inContext: every, exp: every},
+		{name: "the context's account, with none configured", inContext: every, exp: every},
+		{name: "the context's account, over a sub account it names too", configured: first, inContext: every, subAccount: override.SubAccount, exp: every},
+		{name: "the context's account, its sub account named main and the configured one's unnamed", configured: first, inContext: &named, exp: &named},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newRefusingTestExchange(t)
+			ex.SetCredentials(tc.configured)
+			ctx, store := t.Context(), new(accounts.ContextCredentialsStore)
+			if tc.inContext != nil {
+				store.Load(tc.inContext)
+				ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
+			}
+			if tc.subAccount != "" {
+				ctx = accounts.DeploySubAccountOverrideToContext(ctx, tc.subAccount)
+			}
+			ctx, err := ex.contextWithCredentials(ctx)
+			require.NoError(t, err, "contextWithCredentials must not error with credentials")
+			ex.SetCredentials(second)
+			store.Load(second)
+			creds, err := ex.GetCredentials(ctx)
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, tc.exp, creds, "contextWithCredentials should keep the account, whatever is configured or loaded since")
+		})
+	}
+
+	t.Run("no account, or authentication turned off", func(t *testing.T) {
+		t.Parallel()
+		ex := newRefusingTestExchange(t)
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		_, err := ex.contextWithCredentials(t.Context())
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "contextWithCredentials should return the error resolving the credentials")
+		ex.SetCredentials(first)
+		ex.API.AuthenticatedSupport, ex.API.AuthenticatedWebsocketSupport = false, false
+		_, err = ex.contextWithCredentials(t.Context())
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "contextWithCredentials should tell authentication turned off from missing credentials")
+	})
+	t.Run("the caller's cancellation", func(t *testing.T) {
+		t.Parallel()
+		caller, cancel := context.WithCancel(t.Context())
+		ctx, err := newRefusingTestExchange(t).contextWithCredentials(caller)
+		require.NoError(t, err, "contextWithCredentials must not error with credentials")
+		cancel()
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "contextWithCredentials should keep the caller's cancellation")
+	})
+
+	// A status cut short has ModifyOrder read the order's trades when the amount changes, and a trade newer than the
+	// order's last update has GetOrderInfo read the order again
+	o := testOrderRecord{id: 1, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "... 100.0(0.2)", amount: 0.5, original: 1, price: 100}
+	orders := testOrderRecords([]testOrderRecord{o})
+	const (
+		later    = `[[1,"tBTCUSD",1678987199450,1,0.5,100,"EXCHANGE LIMIT",100,1,-0.01,"USD",0]]`
+		movement = `[1,"BTC","BITCOIN",null,null,1678987199446,1678987199446,null,null,"COMPLETED",null,null,-1,-0.1,null,null,"address",null,null,null,"transaction",null]`
+	)
+	movements := `[` + strings.Repeat(movement+",", movementsPageLimit-1) + movement + `]`
+	historyPage := testOrderRecords(slices.Repeat([]testOrderRecord{o}, ordersHistoryPageLimit))
+	history := func(ctx context.Context, ex *Exchange, pairs ...currency.Pair) error {
+		_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: pairs, Side: order.AnySide, Type: order.AnyType})
+		return err
+	}
+	positions := func(ctx context.Context, ex *Exchange, pairs ...currency.Pair) error {
+		now := time.Now()
+		_, err := ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: pairs, StartDate: now.Add(-time.Hour), EndDate: now})
+		return err
+	}
+	wallet := func(walletType string, c currency.Code) []string {
+		return []string{`[["` + walletType + `","` + c.String() + `",1,0,1,null,null]]`}
+	}
+	balances := func(a asset.Item, c currency.Code) func(context.Context, *Exchange) error {
+		return func(ctx context.Context, ex *Exchange) error {
+			if _, err := ex.UpdateAccountBalances(ctx, a); err != nil {
+				return err
+			}
+			// The account has changed by now, and what was read is the first's
+			_, err := ex.Accounts.GetBalance("", first, a, c)
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		replies []string
+		call    func(ctx context.Context, ex *Exchange) error
+	}{
+		{name: "UpdateAccountBalances of spot", replies: wallet(WalletTypeExchange, currency.BTC), call: balances(asset.Spot, currency.BTC)},
+		{name: "UpdateAccountBalances of margin", replies: wallet(WalletTypeMargin, currency.USD), call: balances(asset.Margin, currency.USD)},
+		{name: "UpdateAccountBalances of margin funding", replies: wallet(WalletTypeFunding, currency.USD), call: balances(asset.MarginFunding, currency.USD)},
+		{name: "UpdateAccountBalances of USDT margined futures", replies: wallet(WalletTypeMargin, testDerivativePair.Quote), call: balances(asset.USDTMarginedFutures, testDerivativePair.Quote)},
+		{name: "UpdateAccountBalances of coin margined futures", replies: wallet(WalletTypeMargin, testCoinMarginedPair.Quote), call: balances(asset.CoinMarginedFutures, testCoinMarginedPair.Quote)},
+		{name: "GetAccountFundingHistory", replies: []string{movements, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAccountFundingHistory(ctx)
+			return err
+		}},
+		{name: "GetWithdrawalsHistory", replies: []string{movements, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Spot)
+			return err
+		}},
+		{name: "ModifyOrder", replies: []string{orders, `[]`, `[1678988263842,"ou-req",null,null,[1],null,"SUCCESS","Submitting update"]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 2})
+			return err
+		}},
+		{name: "ModifyOrder of a price", replies: []string{orders, `[1678988263842,"ou-req",null,null,[1],null,"SUCCESS","Submitting update"]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: 101})
+			return err
+		}},
+		{name: "CancelAllOrders", replies: []string{orders, `[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, nil)
+			return err
+		}},
+		{name: "CancelAllOrders of a pair", replies: []string{orders, `[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+			return err
+		}},
+		{name: "CancelAllOrders of a side", replies: []string{orders, `[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{Side: order.Buy})
+			return err
+		}},
+		{name: "CancelAllOrders of a type", replies: []string{orders, `[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{Type: order.Limit})
+			return err
+		}},
+		{name: "GetOrderInfo", replies: []string{`[]`, orders, later, `[]`, orders, later}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "1", currency.NewBTCUSD(), asset.Spot)
+			return err
+		}},
+		{name: "GetOrderHistory", replies: []string{historyPage, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return history(ctx, ex)
+		}},
+		{name: "GetOrderHistory of a pair", replies: []string{historyPage, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return history(ctx, ex, currency.NewBTCUSD())
+		}},
+		{name: "GetOrderHistory of two pairs", replies: []string{`[]`, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return history(ctx, ex, currency.NewBTCUSD(), testETHUSD)
+		}},
+		{name: "GetFuturesPositionOrders", replies: []string{`[]`, `[]`, `[]`, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return positions(ctx, ex, testDerivativePair, testDerivativePair)
+		}},
+		{name: "GetFuturesPositionOrders of a contract", replies: []string{`[]`, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return positions(ctx, ex, testDerivativePair)
+		}},
+		{name: "SubmitOrder over REST", replies: []string{`[1678988263842,"on-req",null,null,` + orders + `,null,"SUCCESS","Submitting limit buy order for 1 BTC."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
+			return err
+		}},
+		{name: "CancelOrder over REST", replies: []string{`[1678988263842,"oc-req",null,null,` + o.String() + `,null,"SUCCESS","Submitted for cancellation; waiting for confirmation (ID: 1)."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+		}},
+	} {
+		t.Run(tc.name+", no account", func(t *testing.T) {
+			t.Parallel()
+			ex := newRefusingTestExchange(t)
+			ex.SkipAuthCheck = false
+			ex.SetCredentials(nil)
+			ctx := &changingContext{Context: t.Context(), change: func() { ex.SetCredentials(first) }}
+			assert.ErrorIs(t, tc.call(ctx, ex), exchange.ErrCredentialsAreEmpty, "the call should return the error of its first look-up of its account")
+		})
+		for _, configured := range []bool{true, false} {
+			t.Run(tc.name+", configured account "+strconv.FormatBool(configured), func(t *testing.T) {
+				t.Parallel()
+				store := new(accounts.ContextCredentialsStore)
+				store.Load(first)
+				ctx, account := t.Context(), first
+				if !configured {
+					ctx, account = context.WithValue(ctx, accounts.ContextCredentialsFlag, store), second
+				}
+				var mu sync.Mutex
+				var ex *Exchange
+				var keys []string
+				change := func() {
+					ex.SetCredentials(second)
+					store.Load(second)
+				}
+				ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					keys = append(keys, r.Header.Get("bfx-apikey"))
+					// The account changes before the first request's reply arrives, or else before the call looks it up again
+					change()
+					_, err := w.Write([]byte(tc.replies[min(len(keys), len(tc.replies))-1]))
+					assert.NoError(t, err, "Writing the response should not error")
+				}))
+				ex.SetCredentials(account)
+				require.NoError(t, tc.call(&changingContext{Context: ctx, change: change}, ex), "the call must not error")
+				mu.Lock()
+				defer mu.Unlock()
+				assert.Equal(t, slices.Repeat([]string{first.Key}, len(tc.replies)), keys, "every request should be made for the account the call began with")
+			})
+		}
+	}
+}
+
 func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // The cases share ex in order
 	t.Parallel()
 	_, err := e.UpdateAccountBalances(t.Context(), asset.Options)
@@ -724,7 +932,7 @@ func TestValidateAPICredentials(t *testing.T) {
 }
 
 func TestGetAccountFundingHistory(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, err := newRefusingServerExchange(t, `["error",10100,"apikey: invalid"]`).GetAccountFundingHistory(t.Context())
 	var apiErr *APIError
 	assert.ErrorAs(t, err, &apiErr, "GetAccountFundingHistory should return the error Bitfinex reports")
@@ -742,8 +950,8 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	assert.Equal(t, "deposit", history[1].TransferType, "a positive movement should be a deposit")
 }
 
-func TestGetWithdrawalsHistory(t *testing.T) { //nolint:tparallel // The cases share e in order
-	t.Parallel()
+func TestGetWithdrawalsHistory(t *testing.T) {
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, err := newRefusingServerExchange(t, `["error",10100,"apikey: invalid"]`).GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
 	var apiErr *APIError
 	assert.ErrorAs(t, err, &apiErr, "GetWithdrawalsHistory should return the error Bitfinex reports")
@@ -1103,8 +1311,7 @@ func TestGetRecentTrades(t *testing.T) { //nolint:tparallel // The cases share e
 	}
 }
 
-func TestGetHistoricTrades(t *testing.T) {
-	t.Parallel()
+func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("a full page whose oldest trades are at the start", func(t *testing.T) {
 		t.Parallel()
 		// Pair trades come two to a millisecond from a start partway through a second, and funding trades in batches on
@@ -1877,6 +2084,73 @@ func TestPlaceOrderRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("end times without good till time, and trailing stops' trigger prices", func(t *testing.T) {
+		t.Parallel()
+		until := time.Date(2032, 2, 29, 12, 34, 56, 0, time.FixedZone("AEDT", 11*60*60))
+		orders := []order.Submit{
+			{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100},
+			{Type: order.Limit, Side: order.Sell, Amount: 1, Price: 100, TimeInForce: order.GoodTillCancel},
+			{Type: order.Limit, Side: order.Bid, Amount: 1, Price: 100, TimeInForce: order.GoodTillCancel | order.PostOnly, ReduceOnly: true},
+			{Type: order.Limit, Side: order.Ask, Amount: 1, Price: 100, TimeInForce: order.GoodTillCrossing},
+			{Type: order.Limit, Side: order.Long, Amount: 1, Price: 100, TimeInForce: order.FillOrKill},
+			{Type: order.Limit, Side: order.Short, Amount: 1, Price: 100, TimeInForce: order.ImmediateOrCancel},
+			{Type: order.Market, Side: order.Buy, Amount: 1, Leverage: 1},
+			{Type: order.Stop, Side: order.Sell, Amount: 1, TriggerPrice: 90, TimeInForce: order.PostOnly},
+			{Type: order.StopLimit, Side: order.Buy, Amount: 1, Price: 105, TriggerPrice: 110, StopDirection: order.StopUp},
+			{Type: order.TrailingStop, Side: order.Sell, Amount: 1},
+			{Type: order.TrailingStop, Side: order.Long, Amount: 1, TrackingValue: 5, StopDirection: order.StopUp},
+			{Type: order.TrailingStop, Side: order.Ask, Amount: 1, Price: 89, TrackingMode: order.Distance, TrackingValue: 5, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Leverage: 1, ClientOrderID: "493"},
+		}
+		for a, marginType := range map[asset.Item]margin.Type{asset.Spot: margin.NoMargin, asset.Margin: margin.Multi, asset.USDTMarginedFutures: margin.Isolated, asset.CoinMarginedFutures: margin.Isolated} {
+			for _, s := range orders {
+				s.AssetType, s.Pair = a, testOrderAssetPairs[a]
+				if s.Leverage != 0 {
+					s.MarginType = marginType
+				}
+				t.Run(a.String()+" "+s.Side.String()+" "+s.Type.String()+" "+s.TimeInForce.String(), func(t *testing.T) {
+					t.Parallel()
+					exp, err := placeOrderRequest(&s)
+					require.NoError(t, err, "placeOrderRequest must build the order with neither")
+					placed := []order.Submit{s}
+					for _, end := range []time.Time{until, time.Unix(0, 0).UTC()} {
+						t.Run("refuses end time "+end.Format(time.DateTime), func(t *testing.T) {
+							t.Parallel()
+							with := s
+							with.EndTime = end
+							got, err := placeOrderRequest(&with)
+							assert.ErrorIs(t, err, order.ErrUnsupportedTimeInForce, "placeOrderRequest should refuse an end time without good till time")
+							assert.Nil(t, got, "placeOrderRequest should return no request for an end time without good till time")
+						})
+					}
+					if timed := s.TimeInForce | order.GoodTillTime; timed.IsValid() {
+						with := s
+						with.TimeInForce, with.EndTime, exp.TimeInForce = timed, until, until
+						got, err := placeOrderRequest(&with)
+						require.NoError(t, err, "placeOrderRequest must take an end time with good till time")
+						assert.Equal(t, exp, got, "placeOrderRequest should set the end time, and leave the rest of the order as without it")
+						placed = append(placed, with)
+					}
+					if s.Type != order.TrailingStop {
+						return
+					}
+					for _, with := range placed {
+						// A trigger equal to the order's distance of 5 or its price of 89 must be refused too
+						for _, trigger := range []float64{90, -90, 5, 89, 1e-9, math.NaN()} {
+							t.Run("refuses trigger price "+strconv.FormatFloat(trigger, 'g', -1, 64)+", time in force "+with.TimeInForce.String(), func(t *testing.T) {
+								t.Parallel()
+								s := with
+								s.TriggerPrice = trigger
+								got, err := placeOrderRequest(&s)
+								assert.ErrorIs(t, err, errTriggerPriceUnsupported, "placeOrderRequest should refuse a trailing stop's trigger price")
+								assert.Nil(t, got, "placeOrderRequest should return no request for a trailing stop with a trigger price")
+							})
+						}
+					}
+				})
+			}
+		}
+	})
+
 	until := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -2343,8 +2617,7 @@ func TestCheckStopDirection(t *testing.T) {
 	}
 }
 
-func TestSubmitOrder(t *testing.T) {
-	t.Parallel()
+func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.SubmitOrder(t.Context(), nil)
 	require.ErrorIs(t, err, order.ErrSubmissionIsNil, "SubmitOrder must refuse a nil submission")
 	_, err = e.SubmitOrder(t.Context(), &order.Submit{Exchange: e.Name, AssetType: asset.MarginFunding, Pair: testFundingUSD, Type: order.Limit, Side: order.Buy, Amount: 1, Price: 1})
@@ -2380,7 +2653,7 @@ func TestSubmitOrder(t *testing.T) {
 	}{
 		{s: order.Submit{Type: order.Stop, Price: 89, TriggerPrice: 90}, triggerPrice: 90},
 		{s: order.Submit{Type: order.StopLimit, Price: 89, TriggerPrice: 90}, price: 89, triggerPrice: 90},
-		{s: order.Submit{Type: order.TrailingStop, Price: 89, TriggerPrice: 70, TrackingMode: order.Distance, TrackingValue: 5}, triggerPrice: 90},
+		{s: order.Submit{Type: order.TrailingStop, Price: 89, TrackingMode: order.Distance, TrackingValue: 5}, triggerPrice: 90},
 	} {
 		t.Run(tc.s.Type.String(), func(t *testing.T) {
 			tc.s.Exchange, tc.s.AssetType, tc.s.Pair, tc.s.Side, tc.s.Amount = placed.Name, asset.Spot, currency.NewBTCUSD(), order.Sell, 1
@@ -2472,8 +2745,9 @@ func TestSubmitOrder(t *testing.T) {
 			assert.Equalf(t, placedIDs[i], sent["cid"], "SubmitOrder should send client order ID %v as its number through the websocket", placedIDs[i])
 		}
 	})
-	t.Run("stop directions and slippage tolerances over REST and the websocket", func(t *testing.T) {
+	t.Run("stop directions, slippage tolerances, trigger prices and end times over REST and the websocket", func(t *testing.T) {
 		t.Parallel()
+		until := time.Date(2032, 2, 29, 12, 34, 56, 0, time.FixedZone("AEDT", 11*60*60))
 		cases := []struct {
 			name string
 			s    order.Submit
@@ -2495,6 +2769,19 @@ func TestSubmitOrder(t *testing.T) {
 			{name: "a post only limit buy with a slippage tolerance", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, TimeInForce: order.PostOnly, SlippageTolerance: 0.001}, err: errSlippageUnsupported},
 			{name: "an immediate or cancel limit sell with a negative slippage tolerance", s: order.Submit{Type: order.Limit, Side: order.Sell, Amount: 1, Price: 100, TimeInForce: order.ImmediateOrCancel, SlippageTolerance: -0.001}, err: errSlippageUnsupported},
 			{name: "a sell trailing stop with a slippage tolerance", s: order.Submit{Type: order.TrailingStop, Side: order.Sell, Amount: 1, TrackingValue: 5, SlippageTolerance: 0.001}, err: errSlippageUnsupported},
+			{name: "a sell trailing stop with a trigger price", s: order.Submit{Type: order.TrailingStop, Side: order.Sell, Amount: 1, Price: 89, TriggerPrice: 70, TrackingMode: order.Distance, TrackingValue: 5}, err: errTriggerPriceUnsupported},
+			{name: "a sell trailing stop with a trigger price and no distance", s: order.Submit{Type: order.TrailingStop, Side: order.Sell, Amount: 1, TriggerPrice: 70}, err: errTriggerPriceUnsupported},
+			{name: "a sell trailing stop with its price as its trigger price", s: order.Submit{Type: order.TrailingStop, Side: order.Sell, Amount: 1, Price: 70, TriggerPrice: 70, TrackingValue: 5}, err: errTriggerPriceUnsupported},
+			{name: "a buy limit with an end time but no time in force", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a good till cancelled buy limit with an end time", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, TimeInForce: order.GoodTillCancel, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a good till day buy limit with an end time", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, TimeInForce: order.GoodTillDay, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "an immediate or cancel buy limit with an end time", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, TimeInForce: order.ImmediateOrCancel, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a fill or kill buy limit with an end time", s: order.Submit{Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100, TimeInForce: order.FillOrKill, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a market sell with an end time", s: order.Submit{Type: order.Market, Side: order.Sell, Amount: 1, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a sell stop with an end time", s: order.Submit{Type: order.Stop, Side: order.Sell, Amount: 1, TriggerPrice: 90, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a sell stop limit with an end time", s: order.Submit{Type: order.StopLimit, Side: order.Sell, Amount: 1, Price: 89, TriggerPrice: 90, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a sell trailing stop with an end time", s: order.Submit{Type: order.TrailingStop, Side: order.Sell, Amount: 1, TrackingValue: 5, EndTime: until}, err: order.ErrUnsupportedTimeInForce},
+			{name: "a good till time sell limit with its end time", s: order.Submit{Type: order.Limit, Side: order.Sell, Amount: 1, Price: 100, TimeInForce: order.GoodTillTime, EndTime: until}},
 			{name: "a buy stop triggering as the price rises", s: order.Submit{Type: order.Stop, Side: order.Buy, Amount: 1, TriggerPrice: 110, StopDirection: order.StopUp}},
 			{name: "a buy stop triggering as the price rises, with a client order ID", s: order.Submit{Type: order.Stop, Side: order.Buy, Amount: 1, TriggerPrice: 110, StopDirection: order.StopUp, ClientOrderID: "493"}},
 			{name: "a bid stop limit triggering as the price rises", s: order.Submit{Type: order.StopLimit, Side: order.Bid, Amount: 1, Price: 111, TriggerPrice: 110, StopDirection: order.StopUp}},
@@ -2522,6 +2809,9 @@ func TestSubmitOrder(t *testing.T) {
 			require.NoError(t, err, "Marshal must not error")
 			var exp map[string]any
 			require.NoError(t, json.Unmarshal(b, &exp), "Unmarshal must not error")
+			if !s.EndTime.IsZero() {
+				exp["tif"] = "2032-02-29 01:34:56" // until in UTC, written out so that a wrong conversion in body fails
+			}
 			return exp
 		}
 		// checkResponse checks a placed order's reported side and prices: neither a stop nor a trailing stop has a price of
@@ -2611,6 +2901,32 @@ func TestSubmitOrder(t *testing.T) {
 				assert.Emptyf(t, venue.inputs(input), "SubmitOrder should send no %s input through the websocket", input)
 			}
 		})
+	})
+	for _, configured := range []bool{true, false} {
+		t.Run("another account's order with the websocket connected, that account configured "+strconv.FormatBool(configured), func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the websocket would reach Bitfinex")
+			}
+			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/submit", `[1678987199,"on-req",null,null,[[1747566431,null,1678987199446,"tBTCUSD",1678987199446,1678987199448,1,1,"EXCHANGE LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]],null,"SUCCESS","Submitting limit buy order for 1 BTC."]`)
+			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+			resp, err := ex.SubmitOrder(asAnotherAccount(t, ex, configured), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
+			require.NoError(t, err, "SubmitOrder must not error")
+			requestBody(t, bodies)
+			assert.Equal(t, "1747566431", resp.OrderID, "SubmitOrder should place the order over REST, as the websocket is logged in as another account")
+			assert.Empty(t, venue.inputs(wsOrderNew), "SubmitOrder should place no order on the account the websocket is logged in as")
+		})
+	}
+	t.Run("its account looked up once with the websocket connected", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the websocket would reach Bitfinex")
+		}
+		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
+		_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
+		require.NoError(t, err, "SubmitOrder must not error")
+		assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order for the account it looks up first")
 	})
 	t.Run("a spot or margin order's leverage of 1, which is none", func(t *testing.T) {
 		t.Parallel()
@@ -2729,8 +3045,7 @@ func TestSetup(t *testing.T) {
 	})
 }
 
-func TestModifyOrder(t *testing.T) {
-	t.Parallel()
+func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("sends once", func(t *testing.T) {
 		t.Parallel()
 		o := testOrderRecord{id: 21, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}
@@ -3141,7 +3456,40 @@ func TestModifyOrder(t *testing.T) {
 			assert.Len(t, updates(), 3, "ModifyOrder should send nothing for a modification it refuses")
 		})
 
-		t.Run("take profit, stop loss, trigger price type and slippage tolerance refusals", func(t *testing.T) {
+		t.Run("a client order ID without a new one", func(t *testing.T) {
+			t.Parallel()
+			for _, connected := range []bool{false, true} {
+				for _, tc := range []struct {
+					a             asset.Item
+					clientOrderID string
+					amount        float64
+					o             testOrderRecord
+					exp           map[string]any
+				}{
+					{a: asset.Margin, clientOrderID: "493", amount: 2, o: testOrderRecord{id: 28, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}, exp: map[string]any{"id": 28.0, "price": "101", "amount": "2"}},
+					{a: asset.Spot, clientOrderID: "493", o: testOrderRecord{id: 26, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}, exp: map[string]any{"id": 26.0, "price": "101"}},
+					{a: asset.USDTMarginedFutures, clientOrderID: "ref-A", o: testOrderRecord{id: 27, symbol: "tBTCF0:USTF0", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100, meta: `{"$F33":10}`}, exp: map[string]any{"id": 27.0, "price": "101", "lev": 10.0}},
+				} {
+					t.Run(tc.a.String()+", websocket connected "+strconv.FormatBool(connected), func(t *testing.T) {
+						t.Parallel()
+						if connected && !mockTests {
+							t.Skip("the websocket would reach Bitfinex")
+						}
+						ex, updates := newOrderUpdateTestExchange(t, tc.o)
+						if connected {
+							connectWebsocketTestExchange(t, ex, subscription.List{})
+							require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+						}
+						resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: strconv.FormatUint(tc.o.id, 10), ClientOrderID: tc.clientOrderID, AssetType: tc.a, Pair: testOrderAssetPairs[tc.a], Type: order.Limit, Side: order.Buy, Amount: tc.amount, Price: 101})
+						require.NoError(t, err, "ModifyOrder must take a client order ID without a new one")
+						assert.Equal(t, tc.clientOrderID, resp.ClientOrderID, "ModifyOrder should report the client order ID it was given")
+						assert.Equal(t, []map[string]any{tc.exp}, updates(), "ModifyOrder should send the new price, and the amount when it changes")
+					})
+				}
+			}
+		})
+
+		t.Run("take profit, stop loss, trigger price type, slippage tolerance and new client order ID refusals", func(t *testing.T) {
 			t.Parallel()
 			ex, updates := newOrderUpdateTestExchange(t, testOrderRecord{id: 11, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100})
 			// No side, any side and every name for one, no type, any type and every type Bitfinex places, every time in force,
@@ -3217,6 +3565,19 @@ func TestModifyOrder(t *testing.T) {
 									assert.Nilf(t, resp, "ModifyOrder should return no response when it refuses %s with %s for a %s order", mod.name, option.name, a)
 								})
 							}
+							for _, ids := range [][2]string{{"", "493"}, {"492", "493"}, {"492", "492"}, {"492", "0"}, {"492", "11"}, {"", " "}, {"", "abc"}} {
+								t.Run(a.String()+" "+mod.name+" with client order ID "+strconv.Quote(ids[0])+" and new one "+strconv.Quote(ids[1]), func(t *testing.T) {
+									if !connected {
+										t.Parallel()
+									}
+									m := mod.m
+									m.OrderID, m.AssetType, m.Pair, m.ClientOrderID, m.NewClientOrderID = "11", a, testOrderAssetPairs[a], ids[0], ids[1]
+									resp, err := refusing.ModifyOrder(t.Context(), &m)
+									assert.ErrorIsf(t, err, errClientOrderIDUnchangeable, "ModifyOrder should refuse %s with new client order ID %q for a %s order before looking it up", mod.name, ids[1], a)
+									assert.ErrorContainsf(t, err, strconv.Quote(ids[1]), "ModifyOrder should name the new client order ID it refuses, for %s of a %s order", mod.name, a)
+									assert.Nilf(t, resp, "ModifyOrder should return no response when it refuses %s with new client order ID %q for a %s order", mod.name, ids[1], a)
+								})
+							}
 						}
 					}
 					if connected {
@@ -3286,7 +3647,7 @@ func TestModifyOrder(t *testing.T) {
 				{name: "an order on a symbol that is not a pair", m: order.Modify{OrderID: "9", Side: order.Buy, Amount: 1}, err: errSymbolUnparsable},
 				{name: "a derivative order without leverage", m: order.Modify{OrderID: "10", Side: order.Buy, Amount: 0.2}, err: errOrderLeverageUnknown},
 				{name: "a negative price", m: order.Modify{OrderID: "11", Side: order.Buy, Price: -1}, err: errInvalidPrice},
-				{name: "an order of an unknown type", m: order.Modify{OrderID: "12", Side: order.Buy, Price: 101}, err: errUnknownOrderType},
+				{name: "an order of an unknown type", m: order.Modify{OrderID: "12", Side: order.Buy, Price: 101}, err: order.ErrUnrecognisedOrderType},
 				{name: "a stop limit's negative limit price", m: order.Modify{OrderID: "13", Side: order.Sell, Price: -1, TriggerPrice: 92}, err: errInvalidPrice},
 				{name: "a stop limit's trigger price that is not a number", m: order.Modify{OrderID: "13", Side: order.Sell, TriggerPrice: math.NaN()}, err: errInvalidPrice},
 			} {
@@ -3341,6 +3702,18 @@ func TestModifyOrder(t *testing.T) {
 			_, err = wsEx.ModifyOrder(t.Context(), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: -1})
 			assert.ErrorIs(t, err, errInvalidPrice, "ModifyOrder should return the update's error with the websocket connected")
 		})
+		for _, configured := range []bool{true, false} {
+			t.Run("another account's order with the websocket connected, that account configured "+strconv.FormatBool(configured), func(t *testing.T) {
+				t.Parallel()
+				if !mockTests {
+					t.Skip("the mock's order is not the account's, so Bitfinex would refuse to update it")
+				}
+				ex, _ := newWebsocketTestExchange(t, nil)
+				resp, err := ex.ModifyOrder(asAnotherAccount(t, ex, configured), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.25, Price: 25000})
+				require.NoError(t, err, "ModifyOrder must not error")
+				assert.Equal(t, 0.25, resp.RemainingAmount, "ModifyOrder should report what remains of another account's order, whose events the websocket does not receive")
+			})
+		}
 		t.Run("an order Bitfinex does not know", func(t *testing.T) {
 			t.Parallel()
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -3497,8 +3870,7 @@ func TestDerivativeLeverage(t *testing.T) {
 	}
 }
 
-func TestCancelOrder(t *testing.T) {
-	t.Parallel()
+func TestCancelOrder(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must reject a nil request")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{AssetType: asset.Spot}), order.ErrOrderIDNotSet, "CancelOrder must need an order ID")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "x", AssetType: asset.Spot}), errOrderIDRequired, "CancelOrder must need a numeric order ID")
@@ -3509,6 +3881,29 @@ func TestCancelOrder(t *testing.T) {
 			t.Skip("The recorded order is not the account's, so Bitfinex would refuse to cancel it")
 		}
 		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder should cancel the order")
+	})
+	for _, configured := range []bool{true, false} {
+		t.Run("another account's order with the websocket connected, that account configured "+strconv.FormatBool(configured), func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the websocket would reach Bitfinex")
+			}
+			ex := newRequestCheckExchange(t, http.StatusInternalServerError, unknownOrderRefusal, `POST /v2/auth/w/order/cancel {"id":1747566428}`)
+			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+			err := ex.CancelOrder(asAnotherAccount(t, ex, configured), &order.Cancel{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
+			requireRefusedAsUnknownOrder(t, err, "CancelOrder")
+			assert.Empty(t, venue.inputs(wsOrderCancel), "CancelOrder should send the cancellation over REST, as the websocket is logged in as another account")
+		})
+	}
+	t.Run("its account looked up once with the websocket connected", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the websocket would reach Bitfinex")
+		}
+		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
+		require.NoError(t, ex.CancelOrder(ctx, &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error")
+		assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order for the account it looks up first")
 	})
 	t.Run("an order Bitfinex does not know", func(t *testing.T) {
 		t.Parallel()
@@ -3521,6 +3916,54 @@ func TestCancelOrder(t *testing.T) {
 		}
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 		requireRefusedAsUnknownOrder(t, err, "CancelOrder")
+	})
+}
+
+// asAnotherAccount returns the context of a call for another account than the one a connected exchange logged in as. It
+// configures that account's credentials, or puts them in the context only
+func asAnotherAccount(t *testing.T, ex *Exchange, configured bool) context.Context {
+	t.Helper()
+	other := &accounts.Credentials{Key: "other", Secret: "other-secret"}
+	if !configured {
+		return accounts.DeployCredentialsToContext(t.Context(), other)
+	}
+	ex.SetCredentials(other)
+	return t.Context()
+}
+
+// changingContext calls change before a call given it looks its account up a second time
+type changingContext struct {
+	context.Context //nolint:containedctx // It is a context itself
+	change          func()
+	lookUps         atomic.Uint64
+}
+
+func (c *changingContext) Value(k any) any {
+	if k == accounts.ContextCredentialsFlag && c.lookUps.Add(1) == 2 {
+		c.change()
+	}
+	return c.Context.Value(k)
+}
+
+func TestCanUseWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
+	assert.False(t, newTestExchange(t).canUseWebsocket(t.Context()), "canUseWebsocket should be false without a connection")
+	t.Run("a connected websocket", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newWebsocketTestExchange(t, nil)
+		assert.True(t, ex.canUseWebsocket(t.Context()), "canUseWebsocket should be true for the account logged in")
+		login := accounts.DeployCredentialsToContext(t.Context(), ex.GetDefaultCredentials())
+		for _, configured := range []bool{false, true} {
+			assert.Falsef(t, ex.canUseWebsocket(asAnotherAccount(t, ex, configured)), "canUseWebsocket should be false for another account, configured %t", configured)
+		}
+		assert.True(t, ex.canUseWebsocket(login), "canUseWebsocket should be true for the account logged in while another is configured")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, ex.canUseWebsocket(login), "canUseWebsocket should be false while authenticated websocket use is off")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		assert.False(t, ex.canUseWebsocket(t.Context()), "canUseWebsocket should be false without credentials")
+		assert.True(t, ex.canUseWebsocket(login), "canUseWebsocket should be true for the account logged in while none is configured")
 	})
 }
 
@@ -3555,8 +3998,7 @@ func TestParseOrderID(t *testing.T) {
 	}
 }
 
-func TestCancelBatchOrders(t *testing.T) {
-	t.Parallel()
+func TestCancelBatchOrders(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.CancelBatchOrders(t.Context(), nil)
 	require.ErrorIs(t, err, order.ErrCancelOrderIsNil, "CancelBatchOrders must need orders")
 	_, err = e.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "x"}})
@@ -3836,7 +4278,7 @@ func assertNoWebsocketInputs(t *testing.T, venue *websocketVenue, caller string)
 }
 
 func TestSubmitOrderCancellations(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	spot := testOrderRecord{id: 1747566428, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.1, original: 0.1, price: 10000}
 	late := testOrderRecord{id: 1747566431, symbol: "tETHUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 2000}
 	// Bitfinex replies with the orders it accepted for cancellation still active, one listed for it left out and one
@@ -3882,8 +4324,7 @@ func TestSubmitOrderCancellations(t *testing.T) {
 	assert.ErrorIs(t, err, errOrdersToCancelRequired, "submitOrderCancellations should return the cancellation's error with the websocket connected")
 }
 
-func TestCancelAllOrders(t *testing.T) {
-	t.Parallel()
+func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("by side and type", func(t *testing.T) {
 		t.Parallel()
 		buy := testOrderRecord{id: 101, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}
@@ -4616,6 +5057,7 @@ func TestGetOrderInfo(t *testing.T) {
 		"/v2/auth/r/order/tBTCUSD:33963608933/trades": `[[399251015,"tBTCUSD",1573485495500,33963608933,0.5,69010,"EXCHANGE MARKET",69000,-1,-0.001,"BTC",1573485491001]]`,
 	})
 	created, updated := time.UnixMilli(1678987199446), time.UnixMilli(1678987199448)
+	other := currency.NewPair(currency.ETH, currency.USD)
 	// The cases share ex in order, so each also checks that a call keeps nothing from the last
 	for _, exp := range []*order.Detail{
 		{
@@ -4635,16 +5077,22 @@ func TestGetOrderInfo(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(exp.AssetType.String(), func(t *testing.T) {
-			got, err := ex.GetOrderInfo(t.Context(), exp.OrderID, exp.Pair, exp.AssetType)
-			require.NoErrorf(t, err, "GetOrderInfo must not error for order %s in the history", exp.OrderID)
-			assert.Equalf(t, exp, got, "GetOrderInfo should return order %s from the history, closed, with each trade's fee as charged, a rebate negative, its currency and whether it was made", exp.OrderID)
-		})
+		for _, asked := range []struct {
+			name string
+			pair currency.Pair
+			a    asset.Item
+		}{
+			{name: "its pair and asset", pair: exp.Pair, a: exp.AssetType},
+			{name: "another pair", pair: other},
+			{name: "another pair and asset", pair: other, a: asset.Margin},
+		} {
+			t.Run(exp.AssetType.String()+" asked for as "+asked.name, func(t *testing.T) {
+				got, err := ex.GetOrderInfo(t.Context(), exp.OrderID, asked.pair, asked.a)
+				require.NoErrorf(t, err, "GetOrderInfo must not error for order %s in the history", exp.OrderID)
+				assert.Equalf(t, exp, got, "GetOrderInfo should return order %s from the history on its own pair and asset, closed, with each trade's fee as charged, a rebate negative, its currency and whether it was made", exp.OrderID)
+			})
+		}
 	}
-	t.Run("an order from the history on another pair", func(t *testing.T) {
-		_, err := ex.GetOrderInfo(t.Context(), "33963608933", currency.NewPair(currency.ETH, currency.USD), asset.Empty)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order from the history on another pair")
-	})
 
 	// An open order's trades, reaching back 10 days, can fall short of the fills its status lists
 	beyondTrades := testOrderRecord{
@@ -4659,6 +5107,7 @@ func TestGetOrderInfo(t *testing.T) {
 	assert.Equal(t, order.PartiallyFilled, got.Status, "GetOrderInfo should report the open order partially filled")
 	assert.Equal(t, [3]float64{1, 0.75, 0.25}, [3]float64{got.Amount, got.ExecutedAmount, got.RemainingAmount},
 		"GetOrderInfo should report the open order's whole amount, what it executed by its status and what remains")
+	assert.Equal(t, [2]time.Time{created, updated}, [2]time.Time{got.Date, got.LastUpdated}, "GetOrderInfo should report when the open order was created and last updated")
 
 	// The order, created at 1678987198000, before its fills, was read at 1678987199448 unless given another update time
 	read := func(status string, remaining, original float64, updatedAt string) string {
@@ -4851,7 +5300,7 @@ func TestGetOrderInfo(t *testing.T) {
 	}{
 		{name: "the open orders refused", bodies: map[string]string{"/v2/auth/r/orders": refused}, refused: true},
 		{name: "the history refused", bodies: map[string]string{"/v2/auth/r/orders/hist": refused}, refused: true},
-		{name: "an order of an unknown type", bodies: map[string]string{"/v2/auth/r/orders": `[[33963608936,null,null,"tBTCUSD",null,null,1,1,"NOVEL"]]`}, err: errUnknownOrderType},
+		{name: "an order of an unknown type", bodies: map[string]string{"/v2/auth/r/orders": `[[33963608936,null,null,"tBTCUSD",null,null,1,1,"NOVEL"]]`}, err: order.ErrUnrecognisedOrderType},
 		{name: "the trades refused", bodies: map[string]string{"/v2/auth/r/orders": open, "/v2/auth/r/order/tBTCUSD:33963608936/trades": refused}, refused: true},
 		{
 			name:   "a trade without an amount",
@@ -4887,6 +5336,7 @@ func TestGetOrderInfo(t *testing.T) {
 		require.NoError(t, err, "GetOrderInfo must not error")
 		assert.Equal(t, id, got.OrderID, "GetOrderInfo should return the order")
 		if mockTests {
+			assert.Equal(t, p, got.Pair, "GetOrderInfo should return the order's pair")
 			assert.Equal(t, asset.Margin, got.AssetType, "the documented LIMIT order should be margin")
 			require.Len(t, got.Trades, 1, "GetOrderInfo must return the order's trades")
 			assert.InDelta(t, 0.09868591, got.Fee, 1e-12, "GetOrderInfo should total the order's trading fees as positive")
@@ -4897,35 +5347,23 @@ func TestGetOrderInfo(t *testing.T) {
 				a    asset.Item
 			}{
 				{name: "another base", pair: currency.NewBTCUSD()},
+				{name: "another base and its asset", pair: currency.NewBTCUSD(), a: asset.Margin},
 				{name: "another quote", pair: currency.NewPair(currency.ETH, currency.BTC)},
 				{name: "another quote and its asset", pair: currency.NewPair(currency.ETH, currency.BTC), a: asset.Margin},
 				{name: "the reciprocal pair", pair: currency.NewPair(currency.USD, currency.ETH)},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					_, err := e.GetOrderInfo(t.Context(), id, tc.pair, tc.a)
-					assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse the order given %s", tc.name)
-				})
-			}
-			for name, pair := range map[string]currency.Pair{"its pair": p, "no pair": currency.EMPTYPAIR} {
-				t.Run(name, func(t *testing.T) {
-					_, err = e.GetOrderInfo(t.Context(), id, pair, asset.Spot)
-					assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should refuse an order of another asset given %s", name)
-				})
-			}
-			// A pair matches by its currencies, whatever its format, and its pair again follows the refusals
-			for _, tc := range []struct {
-				name string
-				pair currency.Pair
-				a    asset.Item
-			}{
 				{name: "its pair in another format", pair: currency.NewPairWithDelimiter("eth", "usd", "-")},
+				{name: "another asset and its pair", pair: p, a: asset.Spot},
+				{name: "another asset and no pair", a: asset.Spot},
+				{name: "a pair and an asset that does not trade it", pair: currency.NewBTCUSD(), a: asset.USDTMarginedFutures},
 				{name: "its asset alone", a: asset.Margin},
+				{name: "every asset", a: asset.All},
+				{name: "its pair and asset", pair: p, a: asset.Margin},
 				{name: "its pair again", pair: p},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					got, err := e.GetOrderInfo(t.Context(), id, tc.pair, tc.a)
+					again, err := e.GetOrderInfo(t.Context(), id, tc.pair, tc.a)
 					require.NoErrorf(t, err, "GetOrderInfo must not error given %s", tc.name)
-					assert.Equalf(t, id, got.OrderID, "GetOrderInfo should return the order given %s", tc.name)
+					assert.Equalf(t, got, again, "GetOrderInfo should return the same order given %s", tc.name)
 				})
 			}
 			_, err = e.GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Empty)
@@ -5161,11 +5599,110 @@ func TestOrderDetails(t *testing.T) { //nolint:tparallel // serial subtests shar
 		})
 	}
 	_, err := e.orderDetails([]OrderResponse{{ID: 3, Symbol: "tBTCUSD", Type: "NOVEL", OriginalAmount: 1}}, asset.Spot)
-	assert.ErrorIs(t, err, errUnknownOrderType, "orderDetails should return the error of an order it cannot convert")
+	assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "orderDetails should return the error of an order it cannot convert")
 }
 
-func TestGetActiveOrders(t *testing.T) { //nolint:tparallel // serial subtests share ex or e in order
+func TestFilterOrders(t *testing.T) {
 	t.Parallel()
+	placed := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
+	ex := newTestExchange(t)
+	for a, p := range testOrderAssetPairs {
+		// Each side's first order is the one the pairs, type and times ask for, and each of the rest differs in one of them
+		buys := order.FilteredOrders{
+			{Pair: p, Type: order.Limit, Date: placed},
+			{Pair: testETHUSD, Type: order.Limit, Date: placed},
+			{Pair: p, Type: order.Stop, Date: placed},
+			{Pair: p, Type: order.Limit, Date: placed.Add(-2 * time.Hour)},
+			{Pair: p, Type: order.Limit, Date: placed.Add(2 * time.Hour)},
+		}
+		sells := slices.Clone(buys)
+		for i := range buys {
+			buys[i].Exchange, buys[i].AssetType, buys[i].Side, buys[i].OrderID = ex.Name, a, order.Buy, "buy "+strconv.Itoa(i)
+			sells[i].Exchange, sells[i].AssetType, sells[i].Side, sells[i].OrderID = ex.Name, a, order.Sell, "sell "+strconv.Itoa(i)
+		}
+		for side, listed := range map[order.Side][]order.FilteredOrders{
+			order.AnySide: {buys, sells},
+			order.Buy:     {buys},
+			order.Bid:     {buys},
+			order.Long:    {buys},
+			order.Sell:    {sells},
+			order.Ask:     {sells},
+			order.Short:   {sells},
+		} {
+			for _, filtered := range []bool{false, true} {
+				t.Run(a.String()+" "+side.String()+", filtered by pair, type and time "+strconv.FormatBool(filtered), func(t *testing.T) {
+					t.Parallel()
+					req := order.MultiOrderRequest{AssetType: a, Side: side, Type: order.AnyType}
+					exp := slices.Concat(listed...)
+					if filtered {
+						// Only the middle pair has orders
+						req.Pairs = currency.Pairs{currency.NewPair(currency.LTC, currency.USD), p.Lower(), currency.NewPair(currency.XRP, currency.USD)}
+						req.Type, req.StartTime, req.EndTime = order.Limit, placed.Add(-time.Hour), placed.Add(time.Hour)
+						exp = nil
+						for _, orders := range listed {
+							exp = append(exp, orders[0])
+						}
+					}
+					asked := req
+					asked.Pairs = slices.Clone(req.Pairs)
+					assert.ElementsMatch(t, exp, ex.filterOrders(&req, slices.Concat(buys, sells)), "filterOrders should take the side's orders the other filters ask for, by whichever name the side is given")
+					assert.Equal(t, asked, req, "filterOrders should leave the request as it was asked")
+				})
+			}
+		}
+	}
+}
+
+// checkSideNames checks that a listing takes a side's orders by every name for the side, for each asset, with and
+// without its other filters, and leaves its request as it was asked
+func checkSideNames(t *testing.T, status string, list func(*Exchange, context.Context, *order.MultiOrderRequest) (order.FilteredOrders, error)) {
+	t.Helper()
+	placed := time.UnixMilli(1678987199446)
+	for a, p := range testOrderAssetPairs {
+		symbol, err := orderSymbol(a, p)
+		require.NoErrorf(t, err, "orderSymbol must not error for %s", p)
+		buy := testOrderRecord{id: 1, symbol: symbol, orderType: "LIMIT", status: status, amount: 1, original: 1, price: 100, meta: `{"$F33":10}`, createdAt: strconv.FormatInt(placed.UnixMilli(), 10)}
+		buyStop := buy
+		buyStop.id, buyStop.orderType = 3, "STOP"
+		if a == asset.Spot {
+			buy.orderType, buyStop.orderType = "EXCHANGE LIMIT", "EXCHANGE STOP"
+		}
+		sell, sellStop := buy, buyStop
+		sell.id, sell.amount, sell.original = 2, -1, -1
+		sellStop.id, sellStop.amount, sellStop.original = 4, -1, -1
+		ex := newResponseServerExchange(t, testOrderRecords([]testOrderRecord{sellStop, buyStop, sell, buy}))
+		buys, sells := []string{"1", "3"}, []string{"2", "4"}
+		for side, listed := range map[order.Side][]string{order.Buy: buys, order.Bid: buys, order.Long: buys, order.Sell: sells, order.Ask: sells, order.Short: sells} {
+			for _, filtered := range []bool{false, true} {
+				t.Run(a.String()+" "+side.String()+", filtered by pair, type and time "+strconv.FormatBool(filtered), func(t *testing.T) {
+					t.Parallel()
+					exp, req := listed, order.MultiOrderRequest{AssetType: a, Side: side, Type: order.AnyType}
+					if filtered {
+						req.Pairs, req.Type, req.StartTime, req.EndTime = currency.Pairs{p}, order.Limit, placed.Add(-time.Hour), placed.Add(time.Hour)
+						exp = listed[:1]
+					}
+					asked := req
+					asked.Pairs = slices.Clone(req.Pairs)
+					orders, err := list(ex, t.Context(), &req)
+					require.NoError(t, err, "the listing must not error")
+					ids := make([]string, len(orders))
+					for i := range orders {
+						ids[i] = orders[i].OrderID
+					}
+					assert.ElementsMatch(t, exp, ids, "the listing should return the side's orders its other filters ask for")
+					assert.Equal(t, asked, req, "the listing should leave its request as it was asked")
+				})
+			}
+		}
+	}
+}
+
+func TestGetActiveOrders(t *testing.T) {
+	t.Parallel()
+	t.Run("every name for a side", func(t *testing.T) {
+		t.Parallel()
+		checkSideNames(t, "ACTIVE", (*Exchange).GetActiveOrders)
+	})
 	// Bitfinex returns every open order, so the request's pairs, side and type select from them
 	ethBuy := testOrderRecord{id: 1, symbol: "tETHUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 100}
 	btcSell := testOrderRecord{id: 2, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: -1, original: -1, price: 70000}
@@ -5217,8 +5754,7 @@ func TestGetActiveOrders(t *testing.T) { //nolint:tparallel // serial subtests s
 	}
 }
 
-func TestGetOrderHistory(t *testing.T) {
-	t.Parallel()
+func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("pages back through every order", func(t *testing.T) {
 		t.Parallel()
 		// Bitfinex bounds the history by when its orders were created, so each page ends at its predecessor's oldest
@@ -5400,6 +5936,11 @@ func TestGetOrderHistory(t *testing.T) {
 		})
 	})
 
+	t.Run("every name for a side", func(t *testing.T) {
+		t.Parallel()
+		checkSideNames(t, "CANCELED", (*Exchange).GetOrderHistory)
+	})
+
 	// Beside the scenario above, as when it was a test of its own
 	t.Run("history", func(t *testing.T) {
 		t.Parallel()
@@ -5435,7 +5976,7 @@ func TestGetOrderHistory(t *testing.T) {
 				var apiErr *APIError
 				assert.ErrorAsf(t, err, &apiErr, "GetOrderHistory should return the error Bitfinex reports for pairs %s", pairs)
 				_, err = unknownType.GetOrderHistory(t.Context(), req)
-				assert.ErrorIsf(t, err, errUnknownOrderType, "GetOrderHistory should refuse an order of an unknown type for pairs %s", pairs)
+				assert.ErrorIsf(t, err, order.ErrUnrecognisedOrderType, "GetOrderHistory should refuse an order of an unknown type for pairs %s", pairs)
 			})
 		}
 
@@ -6675,8 +7216,7 @@ func TestGetCurrencyTradeURL(t *testing.T) { //nolint:tparallel // serial subtes
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetCurrencyTradeURL should refuse an empty pair")
 }
 
-func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) {
-	t.Parallel()
+func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("orders cancelled", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -6713,8 +7253,7 @@ func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) {
 	})
 }
 
-func TestWrapperOrdersThroughWebsocket(t *testing.T) {
-	t.Parallel()
+func TestWrapperOrdersThroughWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("an order submitted", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -6766,13 +7305,48 @@ func TestWrapperOrdersThroughWebsocket(t *testing.T) {
 }
 
 func TestAuthenticateWebsocket(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	require.NoError(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket must not error")
 	if mockTests {
 		assert.Len(t, venue.events("auth"), 2, "the account connection should authenticate on connecting and again when asked")
 	}
+	ctx := accounts.DeployCredentialsToContext(t.Context(), ex.GetDefaultCredentials())
+	ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: "other-secret"})
+	require.NoError(t, ex.AuthenticateWebsocket(ctx), "AuthenticateWebsocket must not error with the call's own credentials")
+	assert.ErrorIs(t, ex.AuthenticateWebsocket(t.Context()), errWebsocketAuthentication, "AuthenticateWebsocket should refuse another account's login on a connection logged in")
+	assert.True(t, ex.canUseWebsocket(ctx), "AuthenticateWebsocket should leave the connection logged in as its account")
+	if mockTests {
+		assert.Len(t, venue.events("auth"), 3, "AuthenticateWebsocket should send the login of the account the connection has, though another is configured, and not the other's")
+	}
+
+	t.Run("logins that cannot be sent", func(t *testing.T) {
+		if !mockTests {
+			t.Skip("only the mock can hold a reply back")
+		}
+		ex := newTestExchange(t)
+		// The mock refuses this key, which leaves the connection without a login
+		ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: testAPISecret})
+		var logins atomic.Int32
+		overlapping := make(chan error, 1)
+		venue := connectWebsocketTestExchange(t, ex, nil, withAuthHook(func() {
+			// Connecting sends the first
+			if logins.Add(1) == 2 {
+				overlapping <- ex.AuthenticateWebsocket(t.Context())
+			}
+		}))
+		require.ErrorContains(t, ex.AuthenticateWebsocket(t.Context()), "apikey: invalid", "AuthenticateWebsocket must report a login Bitfinex refuses")
+		require.ErrorIs(t, <-overlapping, errWebsocketAuthentication, "AuthenticateWebsocket must refuse a login while another awaits its reply")
+		participants, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+		ctx, cancel := context.WithCancel(participants[0])
+		cancel()
+		require.ErrorIs(t, ex.AuthenticateWebsocket(ctx), context.Canceled, "AuthenticateWebsocket must report a login whose context ends before it can be sent")
+		require.Len(t, venue.events("auth"), 2, "the mock must receive no more than the two logins it refuses")
+		ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+		assert.NoError(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket should send another account's login once every login sent is answered")
+	})
 }
 
 // testStatusReplyAge allows for a live status reply taken before a funding event and read just after it, as the replies
@@ -6908,8 +7482,7 @@ func TestGetLatestFundingRates(t *testing.T) { //nolint:tparallel // serial subt
 	}
 }
 
-func TestGetHistoricalFundingRates(t *testing.T) {
-	t.Parallel()
+func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("rates over two pages of snapshots", func(t *testing.T) {
 		t.Parallel()
 		// A snapshot a minute, seven seconds past it, so no page ends at the window's start
@@ -7139,8 +7712,7 @@ func TestDerivativePosition(t *testing.T) {
 	assert.ErrorAs(t, err, &apiErr, "derivativePosition should return the error Bitfinex reports")
 }
 
-func TestGetFuturesPositionSummary(t *testing.T) {
-	t.Parallel()
+func TestGetFuturesPositionSummary(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	_, err := e.GetFuturesPositionSummary(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesPositionSummary must reject a nil request")
 	_, err = e.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Margin, Pair: currency.NewBTCUSD()})

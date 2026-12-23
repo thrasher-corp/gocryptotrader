@@ -17,7 +17,6 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -32,16 +31,28 @@ import (
 )
 
 // newAccountTestExchange returns an exchange named after the test, with placeholder credentials and the fills feed on,
-// and an account connection that is not connected, recording the JSON messages handling account events sends
+// and an account connection recorded as logged in with them. It is not connected, and records the JSON messages handling
+// account events sends
 func newAccountTestExchange(t *testing.T) (*Exchange, *sentConnection) {
 	t.Helper()
 	ex := newTestExchange(t)
-	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+	creds := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
+	sharedtestvalues.SetTestCredentials(ex, creds)
 	ex.Features.Enabled.FillsFeed = true
 	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
-	conn, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
+	test, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
-	return ex, &sentConnection{Connection: conn}
+	conn := &sentConnection{Connection: test}
+	logTestConnectionIn(t, ex, conn, creds)
+	return ex, conn
+}
+
+// logTestConnectionIn records a connection as logged in with credentials, as the reader does once Bitfinex accepts them
+func logTestConnectionIn(t *testing.T, ex *Exchange, conn websocket.Connection, creds *accounts.Credentials) {
+	t.Helper()
+	require.NoError(t, ex.wsLogin.start(conn, creds), "start must not error")
+	ex.wsLogin.finish(conn, true)
+	ex.wsLogin.end(conn, true)
 }
 
 // sentConnection is a connection recording the JSON messages sent through it, as encoded, rather than sending them
@@ -72,6 +83,160 @@ func (c *sentConnection) messages() []string {
 	return sent
 }
 
+func TestAccountLoginStart(t *testing.T) {
+	t.Parallel()
+	first, second := newRegistryConnections()
+	a, b := &accounts.Credentials{Key: "a"}, &accounts.Credentials{Key: "b"}
+	var l accountLogin
+	require.NoError(t, l.start(first, a), "start must take a connection's first login")
+	for range 2 {
+		assert.ErrorIs(t, l.start(first, a), errWebsocketAuthentication, "start should refuse every login while a caller awaits the reply to another")
+	}
+	l.end(first, true)
+	require.NoError(t, l.start(first, &accounts.Credentials{Key: "a"}), "start must take an account's login again while its last is unanswered, once its caller has stopped waiting")
+	l.end(first, true)
+	for unanswered := 2; unanswered > 0; unanswered-- {
+		for _, another := range []*accounts.Credentials{b, {Key: "a", SubAccount: "desk"}, {Key: "a", ClientID: "other"}} {
+			assert.ErrorIsf(t, l.start(first, another), errWebsocketAuthentication, "start should refuse a login as key %s, sub account %q and client ID %q while %d of another account's are unanswered", another.Key, another.SubAccount, another.ClientID, unanswered)
+		}
+		l.finish(first, false)
+	}
+	require.NoError(t, l.start(first, b), "start must take another account's login once Bitfinex has refused every one before it")
+	l.finish(first, true)
+	l.end(first, true)
+	for _, another := range []*accounts.Credentials{a, {Key: "b", SubAccount: "desk"}, {Key: "b", ClientID: "other"}} {
+		assert.ErrorIsf(t, l.start(first, another), errWebsocketAuthentication, "start should refuse a login as key %s, sub account %q and client ID %q once Bitfinex has accepted another account's", another.Key, another.SubAccount, another.ClientID)
+	}
+	for name, same := range map[string]*accounts.Credentials{
+		"its sub account named main": {Key: "b", SubAccount: "main"},
+		"another secret":             {Key: "b", Secret: "other"},
+		"a one-time password":        {Key: "b", OneTimePassword: "other"},
+	} {
+		require.NoErrorf(t, l.start(first, same), "start must take the login of the account logged in with %s", name)
+		assert.ErrorIsf(t, l.start(first, same), errWebsocketAuthentication, "start should refuse the login of the account logged in with %s while a caller awaits the reply to another", name)
+		l.end(first, true)
+	}
+	assert.ErrorIs(t, l.start(first, a), errWebsocketAuthentication, "start should refuse another account's login while those of the account logged in are unanswered")
+	require.NoError(t, l.start(first, b), "start must not error")
+	require.NoError(t, l.start(second, a), "start must take any account's login on a new connection, though the last one's caller still waits")
+	assert.Nil(t, l.credentials(second), "start should not log a new connection in before Bitfinex answers")
+	assert.Nil(t, l.credentials(first), "start should forget the last connection's login")
+	first.connected = false
+	assert.ErrorIs(t, l.start(first, b), websocket.ErrNotConnected, "start should refuse a login on the last connection once it has closed")
+	l.finish(second, true)
+	l.end(second, true)
+	assert.Equal(t, a, l.credentials(second), "start should keep the new connection's pending login when it refuses one on the closed connection")
+	second.connected = false
+	assert.ErrorIs(t, l.start(second, a), websocket.ErrNotConnected, "start should refuse a login on the new connection once it has closed")
+}
+
+func TestAccountLoginEnd(t *testing.T) {
+	t.Parallel()
+	a, b := &accounts.Credentials{Key: "a"}, &accounts.Credentials{Key: "b"}
+	t.Run("a login never sent behind one that was", func(t *testing.T) {
+		t.Parallel()
+		conn := new(sentConnection)
+		var l accountLogin
+		require.NoError(t, l.start(conn, a), "start must not error")
+		l.end(new(sentConnection), false)
+		assert.ErrorIs(t, l.start(conn, a), errWebsocketAuthentication, "end should ignore a login on a different connection")
+		l.end(conn, true)
+		assert.ErrorIs(t, l.start(conn, b), errWebsocketAuthentication, "end should leave a login that was sent unanswered")
+		require.NoError(t, l.start(conn, &accounts.Credentials{Key: "a", SubAccount: "main"}), "end must let the account's next login start")
+		l.end(conn, false)
+		l.finish(conn, true)
+		assert.Equal(t, a, l.credentials(conn), "end should drop the login that was never sent, and not the one before it")
+	})
+	t.Run("a login never sent behind one Bitfinex refuses", func(t *testing.T) {
+		t.Parallel()
+		conn := new(sentConnection)
+		var l accountLogin
+		require.NoError(t, l.start(conn, a), "start must not error")
+		l.end(conn, true)
+		require.NoError(t, l.start(conn, a), "end must let the account's next login start")
+		l.end(conn, false)
+		l.finish(conn, false)
+		assert.NoError(t, l.start(conn, b), "end should drop the login that was never sent, so another account's can start once Bitfinex has refused the one before it")
+	})
+	t.Run("a connection's only login never sent", func(t *testing.T) {
+		t.Parallel()
+		conn := new(sentConnection)
+		var l accountLogin
+		require.NoError(t, l.start(conn, a), "start must not error")
+		l.end(conn, false)
+		require.NoError(t, l.start(conn, b), "end must leave nothing of a login that was never sent, so another account's can start")
+		l.finish(conn, true)
+		l.end(conn, false)
+		assert.Equal(t, b, l.credentials(conn), "end should leave a connection logged in when no login is unanswered")
+	})
+}
+
+func TestAccountLoginFinish(t *testing.T) {
+	t.Parallel()
+	first, second := new(sentConnection), new(sentConnection)
+	a, b := &accounts.Credentials{Key: "a"}, &accounts.Credentials{Key: "b"}
+	var l accountLogin
+	require.NoError(t, l.start(first, a), "start must not error")
+	l.finish(second, true)
+	assert.Nil(t, l.credentials(second), "finish should ignore a reply for a different connection")
+	assert.Nil(t, l.credentials(first), "finish should leave the login unanswered on a reply for a different connection")
+	l.finish(first, false)
+	assert.ErrorIs(t, l.start(first, a), errWebsocketAuthentication, "finish should leave the login's caller waiting until it sees the reply")
+	l.end(first, true)
+	assert.Nil(t, l.credentials(first), "finish should not log the connection in when Bitfinex refuses its login")
+	l.finish(first, true)
+	assert.Nil(t, l.credentials(first), "finish should ignore a reply with no login pending")
+	accepted := &accounts.Credentials{Key: "a", Secret: "accepted"}
+	for _, creds := range []*accounts.Credentials{a, accepted, {Key: "a", SubAccount: "main"}, a} {
+		require.NoError(t, l.start(first, creds), "start must not error")
+		l.end(first, true)
+	}
+	assert.ErrorIs(t, l.start(first, b), errWebsocketAuthentication, "a reply with no login pending should not count towards the next login")
+	l.finish(first, false)
+	assert.Nil(t, l.credentials(first), "finish should not log the connection in while Bitfinex has only refused its logins")
+	l.finish(first, true)
+	assert.Equal(t, accepted, l.credentials(first), "finish should log the connection in with the login Bitfinex accepts, as it replies to them in the order sent")
+	for _, status := range []bool{true, false} {
+		l.finish(first, status)
+		assert.Equalf(t, accepted, l.credentials(first), "finish should leave the connection logged in as it was on the reply to its account's next login, accepted %t", status)
+		require.NoError(t, l.start(first, a), "start must not error")
+		l.end(first, true)
+	}
+}
+
+func TestAccountLoginCredentials(t *testing.T) {
+	t.Parallel()
+	conn, creds := new(sentConnection), &accounts.Credentials{Key: "a"}
+	var l accountLogin
+	assert.Nil(t, l.credentials(conn), "credentials should be nil without a login")
+	require.NoError(t, l.start(conn, creds), "start must not error")
+	assert.Nil(t, l.credentials(conn), "credentials should be nil until Bitfinex accepts the login")
+	l.finish(conn, true)
+	assert.Equal(t, creds, l.credentials(conn), "credentials should be those Bitfinex accepted")
+	assert.Nil(t, l.credentials(new(sentConnection)), "credentials should be nil for another connection")
+}
+
+func TestAccountLoginActive(t *testing.T) {
+	t.Parallel()
+	conn, creds := &stateConnection{connected: true}, &accounts.Credentials{Key: "a"}
+	var l accountLogin
+	assert.False(t, l.active(creds), "active should be false without a login")
+	require.NoError(t, l.start(conn, creds), "start must not error")
+	assert.False(t, l.active(creds), "active should be false until Bitfinex accepts the login")
+	l.finish(conn, true)
+	l.end(conn, true)
+	require.NoError(t, l.start(conn, creds), "start must not error")
+	// The connection stays logged in while its account's next login is unanswered
+	for _, same := range []*accounts.Credentials{{Key: "a"}, {Key: "a", SubAccount: "main"}} {
+		assert.Truef(t, l.active(same), "active should be true for the account logged in, given as sub account %q", same.SubAccount)
+	}
+	for _, another := range []*accounts.Credentials{{Key: "b"}, {Key: "a", SubAccount: "desk"}, {Key: "a", ClientID: "other"}} {
+		assert.Falsef(t, l.active(another), "active should be false for key %s, sub account %q and client ID %q", another.Key, another.SubAccount, another.ClientID)
+	}
+	conn.connected = false
+	assert.False(t, l.active(creds), "active should be false once the connection closes")
+}
+
 // accountFixtureFrames returns testdata/wsAccount.jsonl's frames, Bitfinex's documented account events, one a line
 func accountFixtureFrames(t *testing.T) [][]byte {
 	t.Helper()
@@ -87,9 +252,7 @@ func accountFixtureFrames(t *testing.T) [][]byte {
 	return frames
 }
 
-func TestWebsocketHandleAccountEvent(t *testing.T) {
-	t.Parallel()
-
+func TestWebsocketHandleAccountEvent(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	t.Run("each update event type", func(t *testing.T) {
 		t.Parallel()
 		frames := accountFixtureFrames(t)
@@ -141,6 +304,89 @@ func TestWebsocketHandleAccountEvent(t *testing.T) {
 		}
 	})
 
+	const (
+		walletSnapshot = `[0,"ws",[["exchange","BTC",5,0,5,null,null]]]`
+		walletUpdate   = `[0,"wu",["exchange","BTC",7,0,7,null,null]]`
+	)
+	unnamed, other := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}, &accounts.Credentials{Key: "other", Secret: "other-secret"}
+	named := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret, SubAccount: "main"} // The same sub account as unnamed's
+	desk := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret, SubAccount: "desk"}
+	newSecret := &accounts.Credentials{Key: testAPIKey, Secret: "other-secret"}
+	for _, tc := range []struct {
+		name                                 string
+		login, configured, inContext, stored *accounts.Credentials
+		subAccount                           string
+		// refused is a later login Bitfinex refuses
+		refused *accounts.Credentials
+		// changed is configured just before the store looks the account up
+		changed *accounts.Credentials
+	}{
+		{name: "another account configured", login: unnamed, configured: other, stored: unnamed},
+		{name: "another of its sub accounts configured", login: desk, configured: unnamed, stored: desk},
+		{name: "another client ID configured", login: unnamed, configured: &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret, ClientID: "other"}, stored: unnamed},
+		{name: "no account configured", login: desk, stored: desk},
+		{name: "its sub account configured by name", login: unnamed, configured: named, stored: named},
+		{name: "its sub account configured without its name", login: named, configured: unnamed, stored: unnamed},
+		{name: "its key configured with another secret", login: unnamed, configured: newSecret, stored: newSecret},
+		{name: "another account configured, and a later login with another secret refused", login: unnamed, refused: newSecret, configured: other, stored: unnamed},
+		{name: "another account in the context", login: desk, configured: desk, inContext: other, stored: desk},
+		{name: "its sub account named in the context", login: unnamed, configured: unnamed, subAccount: "main", stored: unnamed},
+		{name: "another account configured before they are stored", login: unnamed, configured: unnamed, changed: other, stored: unnamed},
+	} {
+		t.Run("balances of the account logged in, with "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, first := newAccountTestExchange(t)
+			// A connection keeps to one account, so this login takes a new one
+			conn := &sentConnection{Connection: first.Connection}
+			logTestConnectionIn(t, ex, conn, tc.login)
+			if tc.refused != nil {
+				require.NoError(t, ex.wsLogin.start(conn, tc.refused), "start must not error")
+				ex.wsLogin.finish(conn, false)
+				ex.wsLogin.end(conn, true)
+			}
+			ex.SkipAuthCheck = false
+			if tc.changed != nil {
+				ex.Accounts.Exchange = changedCredentialLookup{Exchange: ex, creds: tc.changed}
+			}
+			// The connection's reader keeps the context of the call that connected it
+			ctx := t.Context()
+			if tc.inContext != nil {
+				ctx = accounts.DeployCredentialsToContext(ctx, tc.inContext)
+			}
+			if tc.subAccount != "" {
+				ctx = accounts.DeploySubAccountOverrideToContext(ctx, tc.subAccount)
+			}
+			// The frames share ex in order, a snapshot and then an update
+			for _, event := range []struct {
+				frame string
+				total float64
+			}{
+				{frame: walletSnapshot, total: 5},
+				{frame: walletUpdate, total: 7},
+			} {
+				ex.SetCredentials(tc.configured)
+				require.NoErrorf(t, ex.wsHandleAccountEvent(ctx, conn, []byte(event.frame)), "wsHandleAccountEvent must not error for %s", event.frame)
+				balance, err := ex.Accounts.GetBalance("", tc.stored, asset.Spot, currency.BTC)
+				require.NoErrorf(t, err, "wsHandleAccountEvent must store the balance for the account logged in, for %s", event.frame)
+				assert.Equalf(t, event.total, balance.Total, "wsHandleAccountEvent should store the balance of %s for the account logged in", event.frame)
+				all, err := ex.Accounts.CurrencyBalances(nil, asset.Spot)
+				require.NoError(t, err, "CurrencyBalances must not error")
+				assert.Equalf(t, event.total, all[currency.BTC].Total, "wsHandleAccountEvent should store the balance of %s once", event.frame)
+			}
+		})
+	}
+
+	t.Run("balances on a connection without a login", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		for _, frame := range []string{walletSnapshot, walletUpdate} {
+			assert.ErrorIsf(t, ex.wsHandleAccountEvent(t.Context(), &sentConnection{Connection: conn}, []byte(frame)), errWebsocketNotAuthenticated, "wsHandleAccountEvent should refuse %s, as it cannot tell whose balance it is", frame)
+		}
+		assert.Empty(t, relayedPayloads(ex), "wsHandleAccountEvent should relay no balance without a login")
+		_, err := ex.Accounts.GetBalance("", unnamed, asset.Spot, currency.BTC)
+		assert.ErrorIs(t, err, accounts.ErrNoBalances, "wsHandleAccountEvent should store no balance without a login")
+	})
+
 	// Serial, so the scenario runs before this test's own calls, as it could when it was a test of its own
 	t.Run("errors, an unknown event and the fills feed off", func(t *testing.T) {
 		ex, conn := newAccountTestExchange(t)
@@ -155,7 +401,7 @@ func TestWebsocketHandleAccountEvent(t *testing.T) {
 			{name: "margin info without a key", frame: `[0,"miu",[]]`, err: errWebsocketMalformedFrame},
 			{name: "a snapshot's position that is not an array", frame: `[0,"ps",[1]]`, err: json.ErrTupleNotArray},
 			{name: "a notification that is not an array", frame: `[0,"n",{}]`, err: json.ErrTupleNotArray},
-			{name: "an order of an unknown type", frame: `[0,"on",[1,null,null,"tETHUSD",null,null,1,1,"NOVEL"]]`, err: errUnknownOrderType},
+			{name: "an order of an unknown type", frame: `[0,"on",[1,null,null,"tETHUSD",null,null,1,1,"NOVEL"]]`, err: order.ErrUnrecognisedOrderType},
 			{name: "a snapshot's order without an amount", frame: `[0,"os",[[1,null,null,"tETHUSD",null,null,0,0,"LIMIT"]]]`, err: errOrderSideUnresolved},
 			{name: "a wallet of an unknown type", frame: `[0,"wu",["novel","BTC",1,0,null,null,null]]`, err: errUnknownWalletType},
 			{name: "a trade without an amount", frame: `[0,"tu",[1,"tETHUST",1574963975602,2,0,153.57,"MARKET",0,-1,0,"USD",0]]`, err: errOrderSideUnresolved},
@@ -314,7 +560,10 @@ func TestWebsocketWalletCalcs(t *testing.T) {
 	ex.wsWalletCalcs.reset()
 	disconnected, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
-	assert.Error(t, ex.wsHandleData(t.Context(), disconnected, uncalculated), "a calc request that cannot be sent should error")
+	dropped := &stateConnection{Connection: disconnected, connected: true}
+	logTestConnectionIn(t, ex, dropped, creds)
+	assert.Error(t, ex.wsHandleData(t.Context(), dropped, uncalculated), "a calc request that cannot be sent should error")
+	logTestConnectionIn(t, ex, conn, creds)
 	require.NoError(t, ex.wsHandleData(t.Context(), conn, uncalculated), "a wallet update must be handled")
 	assert.Len(t, conn.messages(), 1, "an available balance whose request was not sent should be asked for again")
 
@@ -568,7 +817,7 @@ func TestWebsocketHandleMarginInfo(t *testing.T) {
 }
 
 func TestWebsocketHandleNotification(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, conn := newAccountTestExchange(t)
 	answer := []byte(`[0,"n",[1575287438515,"oc-req",null,null,[1185815100],null,"SUCCESS","Submitted for cancellation; waiting for confirmation."]]`)
 	responses, err := conn.MatchReturnResponses(t.Context(), wsInputSignature(wsOrderCancelRequest, "1185815100"), 1)
@@ -664,7 +913,7 @@ func TestWebsocketHandleOrder(t *testing.T) { //nolint:tparallel // the test has
 		})
 	}
 	assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), true, []byte(`[0,"oc",{}]`)), json.ErrTupleNotArray, "wsHandleOrder should refuse an order that is not an array")
-	assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), true, []byte(`[0,"oc",[1,null,null,"tETHUSD",null,null,1,1,"NOVEL"]]`)), errUnknownOrderType, "wsHandleOrder should refuse an order of an unknown type")
+	assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), true, []byte(`[0,"oc",[1,null,null,"tETHUSD",null,null,1,1,"NOVEL"]]`)), order.ErrUnrecognisedOrderType, "wsHandleOrder should refuse an order of an unknown type")
 }
 
 func TestWebsocketHandleOrders(t *testing.T) {
@@ -678,9 +927,9 @@ func TestWebsocketHandleOrders(t *testing.T) {
 	}}
 	require.NoError(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`]]`)), "wsHandleOrders must not error for a snapshot of an open order")
 	assert.Equal(t, []any{exp}, relayedPayloads(ex), "wsHandleOrders should relay the snapshot's orders as order details")
-	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`,`+open+`]]`)), errUnknownOrderType, "wsHandleOrders should report an order of an unknown type")
+	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`,`+open+`]]`)), order.ErrUnrecognisedOrderType, "wsHandleOrders should report an order of an unknown type")
 	assert.Equal(t, []any{exp}, relayedPayloads(ex), "wsHandleOrders should relay the snapshot's other orders")
-	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`]]`)), errUnknownOrderType, "wsHandleOrders should report a snapshot holding no order it can relay")
+	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`]]`)), order.ErrUnrecognisedOrderType, "wsHandleOrders should report a snapshot holding no order it can relay")
 	require.NoError(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[]]`)), "wsHandleOrders must not error for an empty snapshot")
 	assert.Empty(t, relayedPayloads(ex), "wsHandleOrders should relay nothing for a snapshot holding no order it can relay")
 	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",{}]`)), json.ErrTupleElementType, "wsHandleOrders should refuse a snapshot that is not an array")
@@ -696,7 +945,7 @@ func TestWebsocketHandleOrders(t *testing.T) {
 		ex, _ := newAccountTestExchange(t)
 		const otherID = "1185815099"
 		err := ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`,`+novel+`,[2,null,null,"tETHUSD",null,null,0,0,"LIMIT"],`+strings.Replace(open, exp[0].OrderID, otherID, 1)+`]]`))
-		assert.ErrorIs(t, err, errUnknownOrderType, "wsHandleOrders should report an order of an unknown type")
+		assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "wsHandleOrders should report an order of an unknown type")
 		assert.ErrorIs(t, err, errOrderSideUnresolved, "wsHandleOrders should report an order without a side too")
 		orders := slices.Repeat(exp, 2)
 		orders[0].Exchange, orders[1].Exchange, orders[1].OrderID = ex.Name, ex.Name, otherID
@@ -708,7 +957,7 @@ func TestWebsocketHandleOrders(t *testing.T) {
 		errFull := fillRelay(t, ex)
 		err := ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+novel+`,`+open+`]]`))
 		assert.ErrorIs(t, err, errFull, "wsHandleOrders should report the order it cannot relay")
-		assert.ErrorIs(t, err, errUnknownOrderType, "wsHandleOrders should report the order it cannot read")
+		assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "wsHandleOrders should report the order it cannot read")
 	})
 }
 
@@ -869,6 +1118,17 @@ func (failedCredentialLookup) GetCredentials(context.Context) (*accounts.Credent
 	return nil, errCredentialLookup
 }
 
+// changedCredentialLookup configures creds before each of the account store's credential lookups
+type changedCredentialLookup struct {
+	*Exchange
+	creds *accounts.Credentials
+}
+
+func (c changedCredentialLookup) GetCredentials(ctx context.Context) (*accounts.Credentials, error) {
+	c.SetCredentials(c.creds)
+	return c.Exchange.GetCredentials(ctx)
+}
+
 func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 	t.Parallel()
 	t.Run("a snapshot's wallets", func(t *testing.T) {
@@ -1008,15 +1268,20 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 		everyWallet := `[0,"ws",[["exchange","ETH",5,0,null,null,null],["funding","USD",700,0,700,null,null],["margin","UST",0,0,0,null,null],["margin","USTF0",100,0,100,null,null]]]`
 		disconnected, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
 		require.NoError(t, err, "CreateTestConnection must not error")
-		assert.Error(t, ex.wsHandleData(t.Context(), disconnected, []byte(everyWallet)), "a wallet snapshot should report a calc request it cannot send")
+		dropped := &stateConnection{Connection: disconnected, connected: true}
+		logTestConnectionIn(t, ex, dropped, creds)
+		assert.Error(t, ex.wsHandleData(t.Context(), dropped, []byte(everyWallet)), "a wallet snapshot should report a calc request it cannot send")
+		logTestConnectionIn(t, ex, conn, creds)
 		errFull := fillRelay(t, ex)
 		assert.ErrorIs(t, handle(everyWallet), errFull, "a wallet snapshot should report balances it cannot relay")
 		assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_ETH"]]]`}, conn.messages(), "a wallet snapshot should ask for available balances though it cannot relay its balances")
 		held[asset.Spot][currency.ETH] = [3]float64{5, 0, 5}
 		assertWalletBalances(t, ex, held)
 		relayedPayloads(ex)
-		unusableCredentials := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "unusable")
-		assert.ErrorIs(t, ex.wsHandleData(unusableCredentials, conn, []byte(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`)), common.ErrTypeAssertFailure, "a wallet snapshot should report balances it cannot store")
+		stored := ex.Accounts.Exchange
+		ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+		assert.ErrorIs(t, handle(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`), errCredentialLookup, "a wallet snapshot should report balances it cannot store")
+		ex.Accounts.Exchange = stored
 		assert.Empty(t, relayedPayloads(ex), "a wallet snapshot should relay no balances it cannot store")
 		assertWalletBalances(t, ex, held)
 		require.NoError(t, handle(`[0,"ws",[["exchange","ETH",6,0,6,null,null]]]`), "a snapshot of one wallet must be handled")

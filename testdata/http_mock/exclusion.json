@@ -6,8 +6,6 @@
   "Apiauth-Key",
   "X-Gemini-Apikey",
   "X-Bapi-Api-Key",
-  "Bfx-Apikey",
-  "X-Bfx-Apikey",
   "X-Auth"
  ],
  "variables": [
