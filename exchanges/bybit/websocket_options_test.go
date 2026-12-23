@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 )
 
@@ -62,6 +63,20 @@ func TestOptionsUnsubscribe(t *testing.T) {
 	assert.Equal(t, unsubscribeOperation, req.Operation, "request operation should be unsubscribe")
 	assert.Equal(t, []string{"publicTrade.BTC"}, req.Arguments, "OptionsUnsubscribe should send the base coin trade topic")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "OptionsUnsubscribe should remove the subscription")
+
+	t.Run("order book", func(t *testing.T) {
+		t.Parallel()
+		ex := fixtureStreamInstance(t)
+		conn := &FixtureConnection{reply: optionsReply}
+		subs := subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.Options, Pairs: currency.Pairs{fixtureOptionPair}}}
+		require.NoError(t, ex.OptionsSubscribe(t.Context(), conn, subs), "OptionsSubscribe must not error")
+		require.NoError(t, ex.wsHandleData(t.Context(), conn, asset.Options, []byte(`{"topic":"orderbook.25.BTC-24SEP27-170000-P-USDT","type":"snapshot","ts":1793406613771,"data":{"s":"BTC-24SEP27-170000-P-USDT","b":[["1","1"]],"a":[],"u":1,"seq":1},"cts":1793406613768}`)), "wsHandleData must not error for a snapshot")
+		_, err := orderbook.Get(ex.Name, fixtureOptionPair, asset.Options)
+		require.NoError(t, err, "Get must return the book the topic's snapshot loaded")
+		require.NoError(t, ex.OptionsUnsubscribe(t.Context(), conn, subs), "OptionsUnsubscribe must not error")
+		_, err = orderbook.Get(ex.Name, fixtureOptionPair, asset.Options)
+		assert.ErrorIs(t, err, errBookUnsubscribed, "OptionsUnsubscribe should invalidate the book of a topic it unsubscribes")
+	})
 }
 
 func TestOptionsSharedTradeTopic(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/buger/jsonparser"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -33,6 +34,11 @@ const (
 	// 100 levels only, and accept but never push any other depth
 	defaultOrderbookLevels       = 50
 	defaultOptionOrderbookLevels = 25
+
+	// websocketBookFreshness is how recently the websocket must have updated a book for a REST snapshot to leave it in
+	// place. Bybit documents repeating an unchanged book only at depth 1, so a deeper, quiet one can go longer without
+	// a push and be replaced
+	websocketBookFreshness = time.Minute
 )
 
 // orderbookLevels returns the depth of an orderbook subscription to the asset's stream, or the asset's default when it

@@ -21,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -111,6 +112,7 @@ var (
 	errOptionTradesNotOneBaseCoin = errors.New("option trade subscriptions must share one base coin")
 	errNoStreamOrigin             = errors.New("websocket URL has no scheme and host")
 	errOrderbookDepthConflict     = errors.New("orderbook subscriptions of a symbol must share one depth")
+	errBookUnsubscribed           = errors.New("orderbook topic unsubscribed")
 )
 
 // streamOrigin returns the scheme and host of a websocket URL
@@ -330,7 +332,7 @@ func (e *Exchange) sendCommandSubscriptionBatch(ctx context.Context, conn websoc
 }
 
 // recordSubscriptions stores subscriptions Bybit subscribed, recording the connection they hold their topics on, or
-// removes ones it unsubscribed
+// removes ones it unsubscribed, invalidating their books if nothing on the stream then holds or asks for them
 func (e *Exchange) recordSubscriptions(conn websocket.Connection, operation string, subs subscription.List) error {
 	e.topicMu.Lock()
 	defer e.topicMu.Unlock()
@@ -354,7 +356,9 @@ func (e *Exchange) recordSubscriptionsLocked(conn websocket.Connection, operatio
 				delete(e.topicHolders, named[0])
 			}
 		}
-		return e.Websocket.RemoveSubscriptions(conn, subs...)
+		err := e.Websocket.RemoveSubscriptions(conn, subs...)
+		e.invalidateUnsubscribedBooksLocked(conn, subs)
+		return err
 	}
 	if e.topicHolders == nil {
 		e.topicHolders = make(map[*subscription.Subscription]topicHolder, len(subs))
@@ -363,6 +367,42 @@ func (e *Exchange) recordSubscriptionsLocked(conn websocket.Connection, operatio
 		e.topicHolders[s] = topicHolder{conn: conn}
 	}
 	return e.Websocket.AddSuccessfulSubscriptions(conn, subs...)
+}
+
+// invalidateUnsubscribedBooksLocked invalidates the websocket's books for the orderbook topics of subs, unsubscribed on
+// conn, so that REST snapshots replace them rather than defer to them. It looks for them under the available pair a
+// topic's pushes are matched to and under the pairs its subscription lists, which may no longer be available, taking
+// only those that format as the topic's symbol. A book is left as it is while a subscription holds a depth of its
+// symbol on a connection to the stream, or a request in flight asks for one, and once a REST snapshot has replaced it.
+// topicMu must be held
+func (e *Exchange) invalidateUnsubscribedBooksLocked(conn websocket.Connection, subs subscription.List) {
+	var depths map[string][]string
+	for _, s := range subs {
+		_, symbol, ok := orderbookDepthTopic(s.QualifiedChannel)
+		if !ok {
+			continue
+		}
+		if depths == nil {
+			// The records of subscriptions the manager no longer stores would keep their books
+			e.holdersLocked(conn)
+			depths = e.bookDepthsLocked(conn.GetURL())
+		}
+		if len(depths[symbol]) != 0 {
+			continue
+		}
+		pairs := s.Pairs
+		if p, err := e.matchSymbol(symbol, s.Asset); err == nil {
+			pairs = pairs.Add(p)
+		}
+		for _, p := range pairs {
+			if named, err := e.symbol(p, s.Asset); err != nil || named != symbol {
+				continue
+			}
+			if depth, err := orderbook.GetDepth(e.Name, p, s.Asset); err == nil {
+				depth.InvalidateWebsocketSnapshot(errBookUnsubscribed)
+			}
+		}
+	}
 }
 
 // topicHolder is the connection a subscription holds its topic on, and the requests unsubscribing it in flight, while

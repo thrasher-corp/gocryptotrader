@@ -108,6 +108,7 @@ var (
 	errInvalidContractLength              = errors.New("contract length cannot be less than or equal to zero")
 	errBatchCategoriesMixed               = errors.New("batch holds orders of more than one category")
 	errBatchTooLarge                      = errors.New("batch holds more orders than one request takes")
+	errBatchIDShared                      = errors.New("batch holds orders that share an ID")
 )
 
 var (

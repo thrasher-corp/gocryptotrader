@@ -38,6 +38,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -1028,7 +1029,8 @@ func TestSpotSharedTopic(t *testing.T) {
 }
 
 // TestSpotOrderbookDepthFlush checks through the websocket manager that a flush changing the depth of a spot symbol's
-// orderbook unsubscribes the old depth before it subscribes the new one, and that a second configured depth is refused
+// orderbook unsubscribes the old depth before it subscribes the new one, whose snapshot replaces the book, that a second
+// configured depth is refused, and that a flush without the orderbook invalidates its book
 func TestSpotOrderbookDepthFlush(t *testing.T) {
 	t.Parallel()
 	var (
@@ -1050,10 +1052,20 @@ func TestSpotOrderbookDepthFlush(t *testing.T) {
 			topics[topic] = req.Operation == subscribeOperation
 		}
 		mu.Unlock()
+		if req.Operation == subscribeOperation {
+			// Sent ahead of the reply, a snapshot is loaded by the time the subscribe returns. Its depth is its update ID
+			for _, topic := range req.Arguments {
+				depth, symbol, _ := orderbookDepthTopic(topic)
+				if err := c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"topic":%q,"type":"snapshot","ts":1793406613771,"data":{"s":%q,"b":[["1","1"]],"a":[["2","1"]],"u":%s,"seq":1},"cts":1793406613768}`, topic, symbol, depth)); err != nil {
+					return err
+				}
+			}
+		}
 		return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "d9avrat34tmf5pih98i0-gsmne", RequestID: req.RequestID, Operation: req.Operation})
 	}
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.Name = t.Name()
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
 	}
@@ -1084,15 +1096,25 @@ func TestSpotOrderbookDepthFlush(t *testing.T) {
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, stored, "FlushChannels should store the new depth only")
 	assert.Equal(t, []string{"subscribe orderbook.50.BTCUSDT", "unsubscribe orderbook.50.BTCUSDT", "subscribe orderbook.200.BTCUSDT"}, sent, "FlushChannels should unsubscribe the old depth before it subscribes the new one")
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, carried, "the stream should carry the new depth only")
+	stream, err := orderbook.Get(ex.Name, currency.NewBTCUSDT(), asset.Spot)
+	require.NoError(t, err, "Get must return the book after its depth changes")
+	assert.Equal(t, int64(200), stream.LastUpdateID, "the book should be the new depth's snapshot")
 
 	ex.Features.Subscriptions = subscription.List{book(200), book(1)}
-	err := ex.Websocket.FlushChannels(t.Context())
+	err = ex.Websocket.FlushChannels(t.Context())
 	require.ErrorIs(t, err, errOrderbookDepthConflict, "FlushChannels must report a second depth of a symbol")
 	assert.ErrorContains(t, err, "orderbook.1.BTCUSDT conflicts with depth 200", "error should name the refused topic and the depth held")
 	stored, sent, carried = state()
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, stored, "FlushChannels should not store the refused depth")
 	assert.Equal(t, []string{"subscribe orderbook.50.BTCUSDT", "unsubscribe orderbook.50.BTCUSDT", "subscribe orderbook.200.BTCUSDT"}, sent, "FlushChannels should not send the refused depth")
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, carried, "the stream should carry the held depth only")
+	_, err = orderbook.Get(ex.Name, currency.NewBTCUSDT(), asset.Spot)
+	assert.NoError(t, err, "the held depth's book should stay valid")
+
+	ex.Features.Subscriptions = nil
+	require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error when the orderbook is dropped")
+	_, err = orderbook.Get(ex.Name, currency.NewBTCUSDT(), asset.Spot)
+	assert.ErrorIs(t, err, errBookUnsubscribed, "FlushChannels should invalidate the book of the orderbook it unsubscribes")
 }
 
 func TestTopicLength(t *testing.T) {
@@ -2565,6 +2587,36 @@ func TestRecordSubscriptions(t *testing.T) {
 	}
 	err = ex.recordSubscriptions(conn, unsubscribeOperation, subs[:1])
 	require.ErrorIs(t, err, subscription.ErrNotFound, "recordSubscriptions must report removing a subscription it does not hold")
+
+	for _, a := range ex.GetAssetTypes(false) {
+		t.Run(a.String()+" order book", func(t *testing.T) {
+			t.Parallel()
+			ex := websocketTestInstance(t)
+			ex.Name = t.Name()
+			subs, err := ex.generateSubscriptions(t.Context())
+			if a != asset.Spot {
+				subs, err = ex.generatePublicDefaultSubscriptions(a)
+			}
+			require.NoError(t, err, "generating the connection's subscriptions must not error")
+			var symbol string
+			i := slices.IndexFunc(subs, func(s *subscription.Subscription) (ok bool) {
+				_, symbol, ok = orderbookDepthTopic(s.QualifiedChannel)
+				return ok
+			})
+			require.NotEqual(t, -1, i, "the connection must subscribe to an order book")
+			subs = subs[i : i+1]
+			p := subs[0].Pairs[0]
+			conn := &FixtureConnection{}
+			require.NoError(t, ex.recordSubscriptions(conn, subscribeOperation, subs), "recordSubscriptions must not error")
+			snapshot := fmt.Appendf(nil, `{"topic":%q,"type":"snapshot","ts":1793406613771,"data":{"s":%q,"b":[["1","1"]],"a":[["2","1"]],"u":1,"seq":1},"cts":1793406613768}`, subs[0].QualifiedChannel, symbol)
+			require.NoError(t, ex.wsHandleData(t.Context(), conn, a, snapshot), "wsHandleData must not error for a snapshot")
+			_, err = orderbook.Get(ex.Name, p, a)
+			require.NoError(t, err, "Get must return the book the topic's snapshot loaded")
+			require.NoError(t, ex.recordSubscriptions(conn, unsubscribeOperation, subs), "recordSubscriptions must not error when unsubscribing")
+			_, err = orderbook.Get(ex.Name, p, a)
+			assert.ErrorIs(t, err, errBookUnsubscribed, "recordSubscriptions should invalidate the book of a topic unsubscribed")
+		})
+	}
 }
 
 func spotTicker(base string) *subscription.Subscription {
@@ -2642,6 +2694,148 @@ func TestRecordSubscriptionsLocked(t *testing.T) {
 		require.Len(t, kept, 1, "the manager must remove one of the holders the key names")
 		assert.Equal(t, subscription.List{kept[0]}, ex.holdersLocked(conn), "holdersLocked should return the holder the manager kept")
 		assert.Equal(t, map[*subscription.Subscription]topicHolder{kept[0]: {conn: conn}}, ex.topicHolders, "holdersLocked should drop the record of the holder the manager removed")
+	})
+}
+
+func TestInvalidateUnsubscribedBooksLocked(t *testing.T) {
+	t.Parallel()
+	bitcoin, ether := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	delisted := currency.NewPair(currency.NewCode("ZZOLD"), currency.USDT) // No longer an available pair
+	// These have the symbols of BTC/USDT and ZZOLD/USDT
+	split, delistedSplit := currency.NewPair(currency.NewCode("BT"), currency.NewCode("CUSDT")), currency.NewPair(currency.NewCode("ZZ"), currency.NewCode("OLDUSDT"))
+	book := func(topic string, pairs ...currency.Pair) *subscription.Subscription {
+		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: pairs, QualifiedChannel: topic}
+	}
+	type holding struct {
+		stream string // The stream of the holder's connection, or empty for the connection unsubscribed on
+		topic  string
+		gone   bool // Whether the manager no longer stores the holder
+	}
+	for _, tc := range []struct {
+		name  string
+		subs  subscription.List
+		held  *holding
+		asked *bookDepth
+		exp   currency.Pairs // The pairs whose books are invalidated
+	}{
+		{name: "one book of two, after a ticker topic, one whose pair is not known and one whose pair has no book", subs: subscription.List{book("tickers.ETHUSDT", ether), book("orderbook.50.ZZOLDUSDT"), book("orderbook.50.ZZNEWUSDT", currency.NewPair(currency.NewCode("ZZNEW"), currency.USDT)), book("orderbook.50.BTCUSDT", bitcoin)}, exp: currency.Pairs{bitcoin}},
+		{name: "both books, one with a second subscription", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin), book("orderbook.1.ETHUSDT", ether), book("orderbook.50.BTCUSDT", bitcoin)}, exp: currency.Pairs{bitcoin, ether}},
+		{name: "a book another subscription on the connection holds, beside one none does", subs: subscription.List{book("orderbook.50.BTCUSDT"), book("orderbook.50.ETHUSDT", ether)}, held: &holding{topic: "orderbook.50.BTCUSDT"}, exp: currency.Pairs{ether}},
+		{name: "a book of another symbol than the one still held", subs: subscription.List{book("orderbook.50.ETHUSDT", ether)}, held: &holding{topic: "orderbook.50.BTCUSDT"}, exp: currency.Pairs{ether}},
+		{name: "one pair's book on a subscription that lists two", subs: subscription.List{book("orderbook.50.BTCUSDT", ether, bitcoin)}, exp: currency.Pairs{bitcoin}},
+		{name: "books of pairs no longer available, on a subscription that lists another too", subs: subscription.List{book("orderbook.50.ZZOLDUSDT", bitcoin, delisted, delistedSplit)}, exp: currency.Pairs{delisted, delistedSplit}},
+		{name: "books of the available pair and of a pair listed that splits its symbol elsewhere", subs: subscription.List{book("orderbook.50.BTCUSDT", split, ether)}, exp: currency.Pairs{bitcoin, split}},
+		{name: "a book held on another connection to the stream", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin)}, held: &holding{stream: spotPublic, topic: "orderbook.50.BTCUSDT"}},
+		{name: "a book of the symbol held on another stream", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin)}, held: &holding{stream: linearPublic, topic: "orderbook.50.BTCUSDT"}, exp: currency.Pairs{bitcoin}},
+		{name: "a holder the websocket manager no longer stores", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin)}, held: &holding{topic: "orderbook.50.BTCUSDT", gone: true}, exp: currency.Pairs{bitcoin}},
+		{name: "another topic of the symbol still held", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin)}, held: &holding{topic: "orderbook.rpi.BTCUSDT"}, exp: currency.Pairs{bitcoin}},
+		{name: "a book a request in flight asks for, beside one it does not", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin), book("orderbook.50.ETHUSDT", ether)}, asked: &bookDepth{stream: spotPublic, symbol: "BTCUSDT", depth: "50"}, exp: currency.Pairs{ether}},
+		{name: "a book of the symbol a request in flight asks another stream for", subs: subscription.List{book("orderbook.50.BTCUSDT", bitcoin)}, asked: &bookDepth{stream: linearPublic, symbol: "BTCUSDT", depth: "50"}, exp: currency.Pairs{bitcoin}},
+		{name: "topics that load no book", subs: subscription.List{book("orderbook.rpi.BTCUSDT", bitcoin), book("orderbook.full.BTCUSDT", bitcoin), book("tickers.ETHUSDT", ether)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := websocketTestInstance(t)
+			ex.Name = t.Name()
+			conn := &FixtureConnection{url: spotPublic}
+			books := currency.Pairs{bitcoin, ether, delisted, split, delistedSplit}
+			for _, p := range books {
+				require.NoErrorf(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: p, Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, LastUpdated: time.Now()}), "LoadSnapshot must not error for %s", p)
+			}
+			ex.topicMu.Lock()
+			defer ex.topicMu.Unlock()
+			if tc.held != nil {
+				holder := book(tc.held.topic, bitcoin)
+				on := conn
+				if tc.held.stream != "" {
+					on = &FixtureConnection{url: tc.held.stream}
+				}
+				require.NoError(t, ex.recordSubscriptionsLocked(on, subscribeOperation, subscription.List{holder}), "recordSubscriptionsLocked must not error")
+				if tc.held.gone {
+					require.NoError(t, ex.Websocket.RemoveSubscriptions(on, holder), "RemoveSubscriptions must not error")
+				}
+			}
+			if tc.asked != nil {
+				ex.bookDepths = map[bookDepth]int{*tc.asked: 1}
+			}
+
+			ex.invalidateUnsubscribedBooksLocked(conn, tc.subs)
+			for _, p := range books {
+				_, err := orderbook.Get(ex.Name, p, asset.Spot)
+				if tc.exp.Contains(p, true) {
+					assert.ErrorIsf(t, err, errBookUnsubscribed, "invalidateUnsubscribedBooksLocked should invalidate the %s book, which nothing feeds", p)
+				} else {
+					assert.NoErrorf(t, err, "invalidateUnsubscribedBooksLocked should leave the %s book as it is", p)
+				}
+			}
+		})
+	}
+
+	configured := websocketTestInstance(t)
+	for _, tc := range unlistedSymbols {
+		other, err := configured.matchSymbol(tc.available, tc.asset)
+		require.NoErrorf(t, err, "matchSymbol must not error for %s", tc.available)
+		otherSplit := currency.NewPair(currency.NewCode(tc.unlisted[:1]), currency.NewCode(tc.unlisted[1:]))
+		for _, sub := range []struct {
+			name      string
+			available currency.Pair // The asset's only available pair, which is not enabled, unless empty
+			pairs     currency.Pairs
+			exp       currency.Pair // The pair whose book is invalidated
+		}{
+			{name: "lists no pair", available: tc.pair, exp: tc.pair},
+			{name: "lists another symbol's pair", available: tc.pair, pairs: currency.Pairs{other}, exp: tc.pair},
+			{name: "lists its own pair, no longer available, after another symbol's", pairs: currency.Pairs{other, tc.pair}, exp: tc.pair},
+			{name: "lists no pair, the available one splitting the symbol elsewhere", available: otherSplit, exp: otherSplit},
+		} {
+			if sub.exp.Equal(otherSplit) && hasPotentialDelimiter(tc.asset) {
+				continue // A dash shows where the symbol splits
+			}
+			t.Run(tc.asset.String()+" symbol "+tc.unlisted+", whose subscription "+sub.name, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				ex.Name = t.Name()
+				if !sub.available.IsEmpty() {
+					require.NoError(t, ex.CurrencyPairs.StorePairs(tc.asset, currency.Pairs{sub.available}, false), "StorePairs must not error")
+				}
+				for _, p := range []currency.Pair{other, sub.exp} {
+					require.NoErrorf(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: p, Asset: tc.asset, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, LastUpdated: time.Now()}), "LoadSnapshot must not error for %s", p)
+				}
+				ex.topicMu.Lock()
+				defer ex.topicMu.Unlock()
+				topic := fmt.Sprintf("orderbook.%d.%s", orderbookLevels(new(subscription.Subscription), tc.asset), tc.unlisted)
+				ex.invalidateUnsubscribedBooksLocked(&FixtureConnection{}, subscription.List{{Channel: subscription.OrderbookChannel, Asset: tc.asset, Pairs: sub.pairs, QualifiedChannel: topic}})
+				_, err := orderbook.Get(ex.Name, sub.exp, tc.asset)
+				assert.ErrorIs(t, err, errBookUnsubscribed, "invalidateUnsubscribedBooksLocked should invalidate the symbol's book")
+				_, err = orderbook.Get(ex.Name, other, tc.asset)
+				assert.NoError(t, err, "invalidateUnsubscribedBooksLocked should leave another symbol's book as it is")
+			})
+		}
+	}
+
+	t.Run("a subscription's list of pairs, part of a longer one", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		ex.Name = t.Name()
+		ex.topicMu.Lock()
+		defer ex.topicMu.Unlock()
+		pairs := currency.Pairs{split, ether}
+		ex.invalidateUnsubscribedBooksLocked(&FixtureConnection{url: spotPublic}, subscription.List{book("orderbook.50.BTCUSDT", pairs[:1]...)})
+		assert.Equal(t, currency.Pairs{split, ether}, pairs, "invalidateUnsubscribedBooksLocked should leave the pairs after the subscription's as they are")
+	})
+
+	t.Run("a book a REST snapshot replaced, and a pair without one", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		ex.Name = t.Name()
+		require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: bitcoin, Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, LastUpdated: time.Now()}), "LoadSnapshot must not error")
+		require.NoError(t, (&orderbook.Book{Exchange: ex.Name, Pair: bitcoin, Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 2}}}).Process(), "Process must not error")
+		ex.topicMu.Lock()
+		defer ex.topicMu.Unlock()
+		ex.invalidateUnsubscribedBooksLocked(&FixtureConnection{url: spotPublic}, subscription.List{book("orderbook.50.BTCUSDT", bitcoin), book("orderbook.50.ETHUSDT", ether)})
+		_, err := orderbook.Get(ex.Name, bitcoin, asset.Spot)
+		assert.NoError(t, err, "invalidateUnsubscribedBooksLocked should leave a REST snapshot as it is")
+		_, err = orderbook.Get(ex.Name, ether, asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "invalidateUnsubscribedBooksLocked should make no book for a pair without one")
 	})
 }
 

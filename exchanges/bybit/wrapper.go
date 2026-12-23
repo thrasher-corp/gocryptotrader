@@ -505,11 +505,12 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	e.disableUnusableSubscriptions()
 
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
-		ExchangeConfig:               exch,
-		Features:                     &e.Features.Supports.WebsocketCapabilities,
-		TradeFeed:                    e.Features.Enabled.TradeFeed,
-		UseMultiConnectionManagement: true,
-		RateLimitDefinitions:         rateLimits,
+		ExchangeConfig:                 exch,
+		Features:                       &e.Features.Supports.WebsocketCapabilities,
+		TradeFeed:                      e.Features.Enabled.TradeFeed,
+		UseMultiConnectionManagement:   true,
+		RateLimitDefinitions:           rateLimits,
+		InvalidateOrderbooksOnShutdown: true,
 	}); err != nil {
 		return err
 	}
@@ -926,7 +927,9 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 	return ticker.GetTicker(e.Name, p, assetType)
 }
 
-// UpdateOrderbook updates and returns the orderbook for a currency pair
+// UpdateOrderbook updates and returns the orderbook for a currency pair. A valid book the websocket loaded and has
+// updated within websocketBookFreshness is left in place, as the stream's deltas cannot follow a REST snapshot, and the
+// REST snapshot is returned all the same
 func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, assetType asset.Item) (*orderbook.Book, error) {
 	if p.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -954,14 +957,15 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, assetTy
 		return nil, err
 	}
 	book := &orderbook.Book{
-		Exchange:          e.Name,
-		Pair:              p,
-		Asset:             assetType,
-		LastUpdated:       cmp.Or(orderbookNew.CreationTimestamp, orderbookNew.Timestamp).Time(),
-		LastUpdateID:      orderbookNew.UpdateID,
-		ValidateOrderbook: e.ValidateOrderbook,
-		Bids:              make([]orderbook.Level, len(orderbookNew.Bids)),
-		Asks:              make([]orderbook.Level, len(orderbookNew.Asks)),
+		Exchange:               e.Name,
+		Pair:                   p,
+		Asset:                  assetType,
+		LastUpdated:            cmp.Or(orderbookNew.CreationTimestamp, orderbookNew.Timestamp).Time(),
+		LastUpdateID:           orderbookNew.UpdateID,
+		ValidateOrderbook:      e.ValidateOrderbook,
+		Bids:                   make([]orderbook.Level, len(orderbookNew.Bids)),
+		Asks:                   make([]orderbook.Level, len(orderbookNew.Asks)),
+		DeferToWebsocketWithin: websocketBookFreshness,
 	}
 	for x := range orderbookNew.Bids {
 		book.Bids[x] = orderbook.Level{
@@ -975,11 +979,7 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, assetTy
 			Price:  orderbookNew.Asks[x].Price,
 		}
 	}
-	err = book.Process()
-	if err != nil {
-		return book, err
-	}
-	return orderbook.Get(e.Name, p, assetType)
+	return book, book.Process()
 }
 
 // orderbookDepth returns the deepest orderbook Get Orderbook serves for an asset; without a limit Bybit returns one
@@ -1360,10 +1360,10 @@ func cancelWithStopOrderFallback(ctx context.Context, arg *CancelOrderRequest, s
 	return err
 }
 
-// CancelBatchOrders cancels orders of one category by order ID or client order ID in a single request. A list mixing
-// categories, which Bybit takes one to a request, or holding more orders than batchOrderSize allows, is refused before
-// anything is sent. Each order's status, keyed by its order ID or else its client order ID, is "success" when Bybit
-// accepted its cancellation and Bybit's reason otherwise; an ID named twice keeps its last outcome
+// CancelBatchOrders cancels orders of one category in a single request. A list mixing categories, which Bybit takes one
+// to a request, holding more orders than batchOrderSize allows, or giving two orders one status key, is refused before
+// anything is sent. An order's key is its order ID, or else its client order ID, and its status is "success" when Bybit
+// accepted its cancellation and Bybit's reason otherwise
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(o) == 0 {
 		return nil, order.ErrCancelOrderIsNil
@@ -1400,6 +1400,12 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	}
 	if size := batchOrderSize(category); len(items) > size {
 		return nil, fmt.Errorf("%w: %d %s orders, at most %d", errBatchTooLarge, len(items), category, size)
+	}
+	seen := make(common.Seen[string], len(keys))
+	for _, id := range keys {
+		if seen.CheckAndRecord(id) {
+			return nil, fmt.Errorf("%w: %s", errBatchIDShared, id)
+		}
 	}
 	result, err := e.CancelBatchOrder(ctx, &BatchCancelOrderRequest{Category: category, Request: items})
 	if err != nil {
@@ -1713,11 +1719,18 @@ func conditionalOrderType(orderType order.Type, stopOrderType string) order.Type
 	return orderType
 }
 
-// orderCostCurrency returns the currency an order's executed value and fees are counted in: the quote currency for
-// spot, and the settle coin for derivatives
+// orderCostCurrency returns the currency an order's executed value is counted in: the quote currency for spot, and the
+// settle coin for derivatives
 func orderCostCurrency(a asset.Item, pair currency.Pair, symbol string) (currency.Code, error) {
 	if a == asset.Spot {
 		return pair.Quote, nil
+	}
+	if a == asset.CoinMarginedFutures {
+		// An inverse contract settles in its base coin, which the pair an order was asked for by can cut short, such as
+		// DOG/EUSD for DOGEUSD
+		if named, err := contractPair(symbol, a); err == nil {
+			pair = named
+		}
 	}
 	return positionCollateralCurrency(a, pair, symbol)
 }
@@ -1835,45 +1848,126 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if category == "" {
 		return nil, fmt.Errorf("%s %w", req.AssetType, asset.ErrNotSupported)
 	}
-	var orders []order.Detail
+	var open []OpenOrder
 	var cursor string
 	for {
 		resp, err := e.GetOpenOrders(ctx, &OpenOrdersRequest{Category: category, SettleCoin: orderSettleCoin(req.AssetType), OrderID: req.FromOrderID, Limit: 50, Cursor: cursor})
 		if err != nil {
 			return nil, err
 		}
-		// The pairs are left to req.Filter, which reads a lone empty pair as every pair
-		details, err := e.ConstructOrderDetails(resp.List, req.AssetType, currency.EMPTYPAIR, nil)
-		if err != nil {
-			return nil, err
-		}
-		orders = append(orders, details...)
+		open = append(open, resp.List...)
 		if resp.NextPageCursor == "" || resp.NextPageCursor == cursor || len(resp.List) == 0 {
 			break
 		}
 		cursor = resp.NextPageCursor
 	}
+	orders, err := e.ConstructOrderDetails(ctx, open, req.AssetType, req.Pairs)
+	if err != nil {
+		return nil, err
+	}
 	return req.Filter(e.Name, orders), nil
 }
 
-// ConstructOrderDetails converts Bybit orders into order details, keeping those of pair, or those of filterPairs when
-// pair is empty and filterPairs lists any. Orders for symbols that are not available pairs of the asset are skipped
-func (e *Exchange) ConstructOrderDetails(tradeOrders []OpenOrder, assetType asset.Item, pair currency.Pair, filterPairs currency.Pairs) (order.FilteredOrders, error) {
+// ConstructOrderDetails converts Bybit orders into order details, keeping those of pairs, given either way round, or
+// every one when pairs is empty or holds only the empty pair. An order's symbol need not be an available pair: a
+// pre-market contract, one that has expired or been delisted and an instrument listed since the last pair update can
+// all have orders. Such an order's pair is the one its contract's symbol names. For a spot symbol, which does not show
+// where its base ends, and for a contract asked for by other pairs alone, it is the last of pairs that spells the
+// symbol, or else the last that spells it the other way round, swapped. When every pair is asked for, such a spot
+// order's pair is the one spotPair works out from Bybit's listing. An order whose pair is not found is left out, and a
+// listing that is refused or empty is an error
+func (e *Exchange) ConstructOrderDetails(ctx context.Context, tradeOrders []OpenOrder, assetType asset.Item, pairs currency.Pairs) (order.FilteredOrders, error) {
+	format, err := e.GetPairFormat(assetType, false)
+	if err != nil {
+		return nil, err
+	}
+	everyPair := len(pairs) == 0 || (len(pairs) == 1 && pairs[0].IsEmpty())
+	requested := make(map[string]currency.Pair, 2*len(pairs))
+	// A pair that spells a symbol as given replaces one that spells it the other way round
+	for _, reverse := range []bool{true, false} {
+		for _, p := range pairs {
+			if reverse {
+				p = p.Swap()
+			}
+			if symbol, err := e.orderSymbol(p, assetType); err == nil {
+				requested[symbol] = p
+			}
+		}
+	}
+	var spotPairs currency.Pairs
 	orders := make([]order.Detail, 0, len(tradeOrders))
 	for x := range tradeOrders {
-		d, err := e.orderDetail(&tradeOrders[x], assetType, currency.EMPTYPAIR)
-		if err != nil {
-			if errors.Is(err, currency.ErrPairNotFound) {
-				continue
-			}
-			return nil, err
+		o := &tradeOrders[x]
+		pair, err := contractPair(o.Symbol, assetType)
+		if err != nil || (!everyPair && !pairs.Contains(pair, false)) {
+			pair = requested[o.Symbol]
 		}
-		if (!pair.IsEmpty() && !pair.Equal(d.Pair)) || (pair.IsEmpty() && len(filterPairs) > 0 && !filterPairs.Contains(d.Pair, true)) {
+		d, err := e.orderDetail(o, assetType, pair.Format(format))
+		if everyPair && assetType == asset.Spot && errors.Is(err, currency.ErrPairNotFound) {
+			if spotPairs == nil {
+				if spotPairs, err = e.FetchTradablePairs(ctx, assetType); err != nil {
+					return nil, fmt.Errorf("error fetching the pair of order %s: %w", o.OrderID, err)
+				}
+			}
+			if pair, err = spotPair(o.Symbol, spotPairs); err == nil {
+				d, err = e.orderDetail(o, assetType, pair.Format(format))
+			}
+		}
+		if errors.Is(err, currency.ErrPairNotFound) {
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error converting order %s: %w", o.OrderID, err)
 		}
 		orders = append(orders, *d)
 	}
+	order.FilterOrdersByPairs(&orders, pairs)
 	return orders, nil
+}
+
+// spotPair returns the pair of a spot symbol: the one of listed that spells it or, for a pair Bybit has delisted, the
+// symbol split before the longest quote coin of listed that ends it and leaves a base, as in BTC/XUSD rather than
+// BTCX/USD. That split can be wrong once no pair of listed has the delisted pair's quote coin. A symbol that cannot be
+// split that way is an error
+func spotPair(symbol string, listed currency.Pairs) (currency.Pair, error) {
+	pair, err := listed.DeriveFrom(symbol)
+	if err == nil {
+		return pair, nil
+	}
+	var quote string
+	for _, p := range listed {
+		if q := p.Quote.Upper().String(); len(q) > len(quote) && len(q) < len(symbol) && strings.HasSuffix(symbol, q) {
+			quote = q
+		}
+	}
+	if quote == "" {
+		return currency.EMPTYPAIR, err
+	}
+	return currency.NewPair(currency.NewCode(strings.TrimSuffix(symbol, quote)), currency.NewCode(quote)), nil
+}
+
+// contractPair returns the pair a contract's symbol names, split after its base coin, as in BTC/USDT-16OCT26, BTC/PERP,
+// BTC/16OCT26, BTC/USDU26 and BTC/16OCT26-70000-C. A spot symbol, which does not show where its base ends, names none
+func contractPair(symbol string, a asset.Item) (currency.Pair, error) {
+	var at int
+	switch a {
+	case asset.USDTMarginedFutures:
+		at = strings.LastIndex(symbol, currency.USDT.String())
+	case asset.USDCMarginedFutures:
+		if base, ok := strings.CutSuffix(symbol, currency.PERP.String()); ok {
+			at = len(base)
+		} else {
+			at = strings.Index(symbol, currency.DashDelimiter)
+		}
+	case asset.CoinMarginedFutures:
+		at = strings.LastIndex(symbol, currency.USD.String())
+	case asset.Options:
+		at = strings.Index(symbol, currency.DashDelimiter)
+	}
+	if at <= 0 {
+		return currency.EMPTYPAIR, fmt.Errorf("%w: %s %s", currency.ErrPairNotFound, a, symbol)
+	}
+	return currency.NewPair(currency.NewCode(symbol[:at]), currency.NewCode(strings.TrimPrefix(symbol[at:], currency.DashDelimiter))), nil
 }
 
 // GetOrderHistory returns an asset's closed orders, those of req.Pairs when it lists any. Bybit returns at most 7 days
@@ -1899,19 +1993,6 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			return nil, common.ErrStartEqualsEnd
 		}
 	}
-	// An order of a requested pair keeps that pair once its contract has expired or been delisted, as GetOrderInfo's
-	// does, unless unequal requested pairs share its symbol. The empty pair, which asks for every pair, names no symbol
-	requested := make(map[string]currency.Pair, len(req.Pairs))
-	for _, p := range req.Pairs {
-		symbol, err := e.orderSymbol(p, req.AssetType)
-		if err != nil {
-			continue
-		}
-		if known, ok := requested[symbol]; ok && !known.Equal(p) {
-			p = currency.EMPTYPAIR
-		}
-		requested[symbol] = p
-	}
 	var symbol string
 	settleCoin := orderSettleCoin(req.AssetType)
 	if len(req.Pairs) == 1 {
@@ -1935,7 +2016,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			windows = append(windows, [2]time.Time{start, end})
 		}
 	}
-	var orders []order.Detail
+	var closed []OpenOrder
 	positions := make(map[string]int)
 	fetch := func(status string, start, end time.Time) error {
 		var cursor string
@@ -1945,21 +2026,15 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 				return err
 			}
 			for i := range resp.List {
-				d, err := e.orderDetail(&resp.List[i].OpenOrder, req.AssetType, requested[resp.List[i].Symbol])
-				if err != nil {
-					if errors.Is(err, currency.ErrPairNotFound) {
-						continue
-					}
-					return err
-				}
 				// An order cancelled between the listings, or created where two weeks meet, can be listed twice; its last
 				// listing is kept
-				if at, ok := positions[d.OrderID]; ok {
-					orders[at] = *d
+				o := &resp.List[i].OpenOrder
+				if at, ok := positions[o.OrderID]; ok {
+					closed[at] = *o
 					continue
 				}
-				positions[d.OrderID] = len(orders)
-				orders = append(orders, *d)
+				positions[o.OrderID] = len(closed)
+				closed = append(closed, *o)
 			}
 			if resp.NextPageCursor == "" || resp.NextPageCursor == cursor || len(resp.List) == 0 {
 				return nil
@@ -1977,7 +2052,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			return nil, fmt.Errorf("error fetching cancelled, rejected and deactivated orders: %w", err)
 		}
 	}
-	order.FilterOrdersByPairs(&orders, req.Pairs)
+	orders, err := e.ConstructOrderDetails(ctx, closed, req.AssetType, req.Pairs)
+	if err != nil {
+		return nil, err
+	}
 	return req.Filter(e.Name, orders), nil
 }
 
