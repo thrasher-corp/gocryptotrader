@@ -304,12 +304,13 @@ func (e *Exchange) SetProperty(ctx context.Context, conn websocket.Connection, p
 }
 
 // generateUserDataSubscriptions returns a user data stream subscription for an asset when authenticated websocket use
-// is possible. The listen key is fetched when subscribing, so none is kept where subscriptions are listed
+// is possible. The listen key is fetched when subscribing, so none is kept where subscriptions are listed, and
+// QualifiedChannel holds the channel's name instead
 func (e *Exchange) generateUserDataSubscriptions(ctx context.Context, a asset.Item) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() || !e.GetAssetTypes(true).Contains(a) || !e.AreCredentialsValid(ctx) {
 		return subscription.List{}, nil
 	}
-	return subscription.List{{Channel: userDataStreamChannel, Asset: a, Authenticated: true}}, nil
+	return subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: a, Authenticated: true}}, nil
 }
 
 // SubscribeUserData subscribes a private connection to the user data stream of each subscription's asset and keeps

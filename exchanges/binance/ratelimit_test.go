@@ -912,8 +912,11 @@ func TestSendOnShare(t *testing.T) {
 					probe := heldFor(time.Hour)(t)
 					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 					defer cancel()
+					callerDeadline, _ := ctx.Deadline()
 					var attempts []attempt
 					err = ex.sendOnShare(ctx, share, overflow, func(ctx context.Context, f request.EndpointLimit) error {
+						deadline, _ := ctx.Deadline()
+						require.Equal(t, callerDeadline, deadline, "each attempt must keep the caller's deadline")
 						delayRefused := errors.Is(probe.RateLimit(ctx), request.ErrDelayNotAllowed)
 						attempts = append(attempts, attempt{f, !delayRefused})
 						if err := ex.Requester.InitiateRateLimit(ctx, f); err != nil {

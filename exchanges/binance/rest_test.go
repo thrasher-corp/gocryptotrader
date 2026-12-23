@@ -4353,7 +4353,9 @@ func capRequests(t *testing.T, handler http.HandlerFunc) http.HandlerFunc {
 	var requests atomic.Int32
 	return func(w http.ResponseWriter, r *http.Request) {
 		if n := requests.Add(1); n > 100 {
-			assert.Failf(t, "too many requests", "%s should not be requested %d times", r.URL.Path, n)
+			if n == 101 { // Reported once, as a pager that ignores the refusal asks without end
+				assert.Failf(t, "too many requests", "%s should not be requested %d times", r.URL.Path, n)
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

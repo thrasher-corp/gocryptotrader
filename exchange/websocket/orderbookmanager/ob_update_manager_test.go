@@ -609,7 +609,7 @@ func TestApplyFirstUpdate(t *testing.T) {
 				m := NewUpdateManager(&tp)
 				pair, err := currency.NewPairFromStrings(tc.base, "USDT")
 				require.NoError(t, err, "NewPairFromStrings must not error")
-				snapshotTime := time.Now()
+				snapshotTime := time.Now().Add(123456789 * time.Nanosecond) // The bubble's clock starts on a whole second, where a truncated time would pass
 				require.NoError(t, m.ob.LoadSnapshot(t.Context(), &orderbook.Book{Pair: pair, Asset: asset.Spot, Exchange: m.ob.exchangeName, Bids: slices.Clone(snapshotBids), Asks: slices.Clone(snapshotAsks), LastUpdated: snapshotTime, LastUpdateID: 1336}), "LoadSnapshot must not error")
 				cache, err := m.loadCache(pair, asset.Spot)
 				require.NoError(t, err, "loadCache must not error")
@@ -645,7 +645,7 @@ func TestApplyFirstUpdate(t *testing.T) {
 					require.NoError(t, err, "GetOrderbook must not error")
 					expBids, expTime := snapshotBids, snapshotTime
 					if tc.written {
-						expBids, expTime = slices.Concat(updateBids, snapshotBids), update.UpdateTime
+						expBids, expTime = slices.Concat(updateBids, snapshotBids), snapshotTime.Add(time.Second)
 					}
 					assert.Equal(t, expBids, book.Bids, "ProcessOrderbookUpdate should write only an update following the snapshot to the bids")
 					assert.Equal(t, snapshotAsks, book.Asks, "ProcessOrderbookUpdate should leave the asks as the snapshot holds them")

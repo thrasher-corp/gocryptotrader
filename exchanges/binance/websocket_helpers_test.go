@@ -196,7 +196,7 @@ func testUserDataSubscriptionGenerator(t *testing.T, a asset.Item, generate func
 				assert.Emptyf(t, subs, "%s user data should not be subscribed", a)
 				return
 			}
-			assert.Equalf(t, subscription.List{{Channel: userDataStreamChannel, Asset: a, Authenticated: true}}, subs, "%s user data should be subscribed as an authenticated subscription", a)
+			assert.Equalf(t, subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: a, Authenticated: true}}, subs, "%s user data should be subscribed as an authenticated subscription", a)
 		})
 	}
 }

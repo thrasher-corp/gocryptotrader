@@ -169,9 +169,13 @@ func handleFramesWithin(ctx context.Context, handler func(context.Context, webso
 	return nil
 }
 
-// returnWithin calls fn and returns its error, or one when fn has not returned after 30 s, so a test whose order book
-// synchronisation blocks the call fails instead of waiting for go test's timeout. fn runs on a goroutine of its own, so
-// it must not use testing.T
+// errCallStalled is returned when a call has not returned in time. The call may still be running then, so a test must not
+// read what it sets
+var errCallStalled = errors.New("call stalled: it did not return within 30s")
+
+// returnWithin calls fn and returns its error, or errCallStalled when fn has not returned after 30 s, so a test whose call
+// blocks or keeps requesting fails instead of waiting for go test's timeout. fn runs on a goroutine of its own, so it must
+// not use testing.T
 func returnWithin(fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
@@ -179,7 +183,7 @@ func returnWithin(fn func() error) error {
 	case err := <-done:
 		return err
 	case <-time.After(30 * time.Second):
-		return errors.New("call stalled: it did not return within 30s")
+		return errCallStalled
 	}
 }
 

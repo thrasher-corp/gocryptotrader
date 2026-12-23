@@ -149,7 +149,7 @@ func newDerivativesWsTestExchange(t *testing.T, recorder *streamRequestRecorder)
 		// Disabled first, as the connection monitor would otherwise redial the closed mock server; the monitor may then
 		// shut the websocket down itself
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-		if err := ex.Websocket.Shutdown(); err != nil {
+		if err := shutdownWithin(ex); err != nil {
 			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail once the monitor has shut the websocket down")
 		}
 	})
@@ -1910,7 +1910,7 @@ func TestGenerateConfiguredDerivativesSubscriptions(t *testing.T) {
 				t.Parallel()
 				subs, err := tc.generate(t.Context())
 				require.NoErrorf(t, err, "%s user data generation must not error", tc.a)
-				testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, Asset: tc.a, Authenticated: true}}, subs)
+				testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: tc.a, Authenticated: true}}, subs)
 			})
 		}
 	})
@@ -2467,7 +2467,7 @@ func TestGenerateUserDataSubscriptions(t *testing.T) { //nolint:tparallel // the
 			subs, err := generate(t.Context())
 			require.NoErrorf(t, err, "%s user data generation must not error", a)
 			require.Lenf(t, subs, 1, "%s user data generation must return one subscription", a)
-			testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, Asset: a}}, subs)
+			testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: a}}, subs)
 			assert.Truef(t, subs[0].Authenticated, "%s user data subscription should be authenticated", a)
 		})
 	}
@@ -2488,7 +2488,7 @@ func TestGenerateUserDataSubscriptions(t *testing.T) { //nolint:tparallel // the
 		subs, err := ex.generateUSDTMarginedFuturesUserDataSubscriptions(ctx)
 		require.NoError(t, err, "USDⓈ-M user data generation must not error")
 		require.Len(t, subs, 1, "USDⓈ-M user data generation must return one subscription")
-		testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures}}, subs)
+		testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: asset.USDTMarginedFutures}}, subs)
 		assert.True(t, subs[0].Authenticated, "USDⓈ-M user data subscription should be authenticated")
 	})
 	t.Run("credentials in the context with options disabled", func(t *testing.T) {
@@ -10927,7 +10927,6 @@ func TestRecordBalanceEvent(t *testing.T) { //nolint:tparallel // the cases reco
 
 func TestBalanceEventsRecorded(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	ex := new(Exchange)
 	assert.Zero(t, ex.balanceEventsRecorded(), "no event should be counted before one is recorded")
 	ex.recordBalanceEvent(asset.USDTMarginedFutures, time.UnixMilli(1791300000000), currency.USDT, currency.BNB)

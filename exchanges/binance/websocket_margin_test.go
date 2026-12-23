@@ -63,7 +63,7 @@ func TestGenerateMarginUserDataSubscriptions(t *testing.T) { //nolint:tparallel 
 		subs, err := ex.generateMarginUserDataSubscriptions(t.Context())
 		require.NoError(t, err, "generateMarginUserDataSubscriptions must not error")
 		require.Len(t, subs, 1, "generateMarginUserDataSubscriptions must return one subscription")
-		testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, Asset: asset.Margin}}, subs)
+		testsubs.EqualLists(t, subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: asset.Margin}}, subs)
 		assert.True(t, subs[0].Authenticated, "the margin user data subscription should be authenticated")
 	})
 	t.Run("margin disabled", func(t *testing.T) {

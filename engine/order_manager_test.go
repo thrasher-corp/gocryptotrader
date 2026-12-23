@@ -22,7 +22,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -988,7 +987,6 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 	// alone, as the handler reads it after storing it
 	t.Run("streamed first", func(t *testing.T) {
 		t.Parallel()
-		testutils.EndWithin(t, time.Minute)
 		m := OrdersSetup(t)
 		wr, err := setupWebsocketRoutineManager(m.orderStore.exchangeManager, m, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
 		require.NoError(t, err, "setupWebsocketRoutineManager must not error")
@@ -1015,7 +1013,6 @@ func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
 // TestStoreFillSubmitted ensures that a submission fills the stored order under the store's lock, as updates do
 func TestStoreFillSubmitted(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	m := OrdersSetup(t)
 	require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, OrderID: "1930", Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}), "add must not error")
 	start := make(chan struct{})

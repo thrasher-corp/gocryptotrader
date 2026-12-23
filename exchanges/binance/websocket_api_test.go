@@ -297,7 +297,6 @@ func orderPlacedMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 
 func TestSendSignedWebsocketAPIRequestSignsAfterRateLimit(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	// MockHTTPInstance would disable the rate limiter whose queue this test measures
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")

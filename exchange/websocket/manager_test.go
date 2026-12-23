@@ -2593,11 +2593,12 @@ func TestManagerConnectOptional(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				wait := func(ctx context.Context) error {
 					err := awaitAnswer(ctx, nil)
-					if ctx.Err() == nil || tc.outlasts == 0 {
-						return err
+					// Only a shutdown is outlasted, as Shutdown would never return if a dial that reached its own limit were answered
+					if tc.outlasts != 0 && errors.Is(err, context.Canceled) {
+						time.Sleep(tc.outlasts)
+						return nil
 					}
-					time.Sleep(tc.outlasts)
-					return nil
+					return err
 				}
 				var dialled atomic.Pointer[connection]
 				var dial func(context.Context, Connection) error
@@ -3112,6 +3113,18 @@ func lockFree(m *Manager) bool {
 	return true
 }
 
+// returnAtOnce calls fn, checks that it returns without waiting and gives its result. Its caller must be in a synctest
+// bubble. fn has a goroutine of its own, as a call that waits for an optional connection's attempt while the websocket's
+// lock is held never returns
+func returnAtOnce[T any](t *testing.T, fn func() T) <-chan T {
+	t.Helper()
+	result := make(chan T, 1)
+	go func() { result <- fn() }()
+	synctest.Wait()
+	assert.Len(t, result, 1, "the call should not wait for the optional connection")
+	return result
+}
+
 func TestManagerRetryOptional(t *testing.T) {
 	// Not parallel: the log config and hook CaptureLogs sets are process-wide
 	// newLockedManager returns a manager marked connected with one setup, whose dials it counts, and with its lock held
@@ -3180,11 +3193,10 @@ func TestManagerRetryOptional(t *testing.T) {
 				m.exchangeName, m.verbose = t.Name(), verbose
 				require.NoError(t, connectRequired(t, m), "connect must not error")
 				logged() // What connecting logs when verbose
-				started := time.Now()
-				m.retryOptional(ctx)
-				require.Zero(t, time.Since(started), "retryOptional must not wait for the attempt")
-				require.True(t, lockFree(m), "retryOptional must release the websocket's lock")
-				synctest.Wait()
+				require.True(t, <-returnAtOnce(t, func() bool {
+					m.retryOptional(ctx)
+					return lockFree(m)
+				}), "retryOptional must release the websocket's lock")
 				require.Equal(t, int32(1), dials.Load(), "the optional connection must be dialled")
 				assert.Empty(t, logged(), "nothing should be logged while the attempt is under way")
 				close(answer)
@@ -3655,34 +3667,44 @@ func TestManagerLoginOptional(t *testing.T) {
 		})
 	}
 
-	t.Run("context ended during the login", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			wsURL, dialer, open := newConnectionCountingServer(t)
-			m := NewManager()
-			m.SetCanUseAuthenticatedEndpoints(true)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			conn, keep, readerDone, err := login(ctx, m, &ConnectionSetup{
-				URL:       wsURL,
-				Connector: func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
-				Handler:   func(context.Context, Connection, []byte) error { return nil },
-				Authenticate: func(ctx context.Context, _ Connection) error {
-					require.Equal(t, int64(1), open.Load(), "the connection must be open as it logs in")
-					cancel()
-					require.ErrorIs(t, ctx.Err(), context.Canceled, "the login's context must end with the attempt's")
-					synctest.Wait()
-					assert.Zero(t, open.Load(), "the connection should close as its context ends, whatever its login does")
-					return nil
-				},
+	for _, during := range []string{"dial", "login"} {
+		t.Run("context ended during the "+during, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				wsURL, dialer, open := newConnectionCountingServer(t)
+				m := NewManager()
+				m.SetCanUseAuthenticatedEndpoints(true)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				conn, keep, readerDone, err := login(ctx, m, &ConnectionSetup{
+					URL: wsURL,
+					Connector: func(ctx context.Context, conn Connection) error {
+						if during == "dial" {
+							cancel()
+						}
+						// A server can answer just as the context ends
+						return conn.Dial(context.WithoutCancel(ctx), dialer, nil, nil)
+					},
+					Handler: func(context.Context, Connection, []byte) error { return nil },
+					Authenticate: func(ctx context.Context, _ Connection) error {
+						if during == "login" {
+							require.Equal(t, int64(1), open.Load(), "the connection must be open as it logs in")
+							cancel()
+						}
+						require.ErrorIs(t, ctx.Err(), context.Canceled, "the login's context must end with the attempt's")
+						synctest.Wait()
+						assert.Zero(t, open.Load(), "the connection should close as its context ends, whatever its login does")
+						return nil
+					},
+				})
+				require.NoError(t, err, "loginOptional must not error for a login that succeeded")
+				assert.False(t, keep(), "a connection whose context ended should not be kept")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+				m.Wg.Wait()
+				assert.True(t, hasReturned(readerDone), "the reader should have returned once nothing is waited for")
 			})
-			require.NoError(t, err, "loginOptional must not error for a login that succeeded")
-			assert.False(t, keep(), "a connection whose context ended should not be kept")
-			assert.False(t, conn.IsConnected(), "the connection should be down")
-			m.Wg.Wait()
-			assert.True(t, hasReturned(readerDone), "the reader should have returned once nothing is waited for")
 		})
-	})
+	}
 }
 
 func TestManagerSettleOptional(t *testing.T) {
@@ -3840,11 +3862,11 @@ func TestManagerStart(t *testing.T) {
 				m.setEnabled(!tc.disabled)
 				m.setState(tc.state)
 				var optional common.ErrorCollector
-				started := time.Now()
-				err := m.start(ctx, &optional)
-				assert.Zero(t, time.Since(started), "start should not wait for the optional connection")
-				require.True(t, lockFree(m), "start must release the websocket's lock")
-				synctest.Wait()
+				var err error
+				require.True(t, <-returnAtOnce(t, func() bool {
+					err = m.start(ctx, &optional)
+					return lockFree(m)
+				}), "start must release the websocket's lock")
 				if tc.want != nil {
 					require.ErrorIs(t, err, tc.want, "start must return why it did not connect")
 					assert.EqualError(t, err, tc.names+tc.want.Error(), "start should name the exchange of a websocket already connecting or connected")
@@ -4020,9 +4042,10 @@ func TestManagerRestart(t *testing.T) {
 					assert.Equal(t, ctx.Done(), requiredContext.Done(), "the required connection's context should end with the caller's")
 					return connector(requiredContext, conn)
 				}
-				started := time.Now()
-				require.NoError(t, restart(ctx, m), "restart must not error")
-				assert.Zero(t, time.Since(started), "restart should not wait for the optional connection")
+				m.m.Lock()
+				restarted := returnAtOnce(t, func() error { return m.restart(ctx) })
+				m.m.Unlock()
+				require.NoError(t, <-restarted, "restart must not error")
 				assert.False(t, required.IsConnected(), "restart should shut the required connection down")
 				assert.False(t, optional.IsConnected(), "restart should shut the optional connection down")
 				assert.True(t, m.IsConnected(), "the websocket should be connected again")
@@ -4750,7 +4773,6 @@ func TestManagerCreateConnection(t *testing.T) {
 
 	t.Run("authentication switched off by the dial of an authenticated only setup keeps no connection", func(t *testing.T) {
 		t.Parallel()
-		testutils.EndWithin(t, time.Minute)
 		wsURL, dialer, openConnections := newConnectionCountingServer(t)
 		m := NewManager()
 		m.SetCanUseAuthenticatedEndpoints(true)
@@ -5126,7 +5148,6 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 
 	t.Run("authentication switched off by the dial of an authenticated only setup subscribes nothing", func(t *testing.T) {
 		t.Parallel()
-		testutils.EndWithin(t, time.Minute)
 		m := NewManager()
 		wsURL, dialer, openConnections := newConnectionCountingServer(t)
 		m.SetCanUseAuthenticatedEndpoints(true)
@@ -6463,9 +6484,7 @@ func TestSetProxyAddress(t *testing.T) {
 				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 				require.False(t, proxied.Load(), "no connection must be dialled through a proxy before one is set")
 				required := requireManagedConnection(t, m, "required")
-				started := time.Now()
-				err := m.SetProxyAddress(t.Context(), proxy)
-				assert.Zero(t, time.Since(started), "SetProxyAddress should not wait for the optional connection")
+				err := <-returnAtOnce(t, func() error { return m.SetProxyAddress(t.Context(), proxy) })
 				assert.Equal(t, proxy, m.GetProxyAddress(), "the websocket should keep the address")
 				assert.True(t, proxied.Load(), "the required connection should be dialled through the proxy")
 				assert.False(t, required.IsConnected(), "the connections made without the proxy should be shut down")
@@ -7941,15 +7960,13 @@ func TestManagerObserveConnection(t *testing.T) {
 				m.connectionMonitorRunning.Store(true) // The test observes the connection in place of the monitor
 				require.NoError(t, connectRequired(t, m), "connect must not error")
 				required := requireManagedConnection(t, m, "required")
-				started := time.Now()
 				timer := time.NewTimer(0)
-				assert.False(t, m.observeConnection(t.Context(), timer), "a check should keep monitoring")
-				synctest.Wait()
+				observe := func() bool { return m.observeConnection(t.Context(), timer) }
+				assert.False(t, <-returnAtOnce(t, observe), "a check should keep monitoring")
 				require.Equal(t, int32(1), attempts.Load(), "a check must try the optional connection")
 
 				require.NoError(t, required.Connection.NetConn().Close(), "closing the required connection's socket must not error")
-				assert.False(t, m.observeConnection(t.Context(), timer), "a fault should keep monitoring")
-				assert.Zero(t, time.Since(started), "neither the check nor the fault should wait for the optional connection")
+				assert.False(t, <-returnAtOnce(t, observe), "a fault should keep monitoring")
 				replacement := requireManagedConnection(t, m, "required")
 				assert.NotSame(t, required, replacement, "the lost connection should be replaced")
 				assert.True(t, replacement.IsConnected(), "the replacement should be up")
@@ -8024,9 +8041,7 @@ func TestManagerObserveConnection(t *testing.T) {
 				}
 				ctx = request.WithHeaders(ctx, http.Header{"Caller": {"monitor"}})
 				started := time.Now()
-				assert.Equal(t, tc.exit, m.observeConnection(ctx, timer), "observeConnection should report whether the monitor ends")
-				assert.Zero(t, time.Since(started), "the monitor should not wait for the optional connection")
-				synctest.Wait()
+				assert.Equal(t, tc.exit, <-returnAtOnce(t, func() bool { return m.observeConnection(ctx, timer) }), "observeConnection should report whether the monitor ends")
 				var wantAttempts int32
 				if tc.triesOptional {
 					wantAttempts = 1

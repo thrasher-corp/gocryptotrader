@@ -2052,7 +2052,12 @@ func (l *orderListing) check(t *testing.T, tc *listingCase) {
 	}
 	ctx, ex := newAccountQueriesExchange(t, queries...)
 	require.NoError(t, ex.CurrencyPairs.StorePairs(l.a, l.available, false), "StorePairs must not error")
-	orders, err := l.list(ctx, ex, tc)
+	var orders []order.Detail
+	err := returnWithin(func() (err error) {
+		orders, err = l.list(ctx, ex, tc)
+		return err
+	})
+	require.NotErrorIs(t, err, errCallStalled, "the listing must return")
 	tc.checkListed(t, ex, orders, err)
 }
 
@@ -8944,7 +8949,10 @@ func TestUpdateAccountBalances(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: cancel}
-			_, err := ex.UpdateAccountBalances(ctx, tc.a)
+			err := returnWithin(func() error {
+				_, err := ex.UpdateAccountBalances(ctx, tc.a)
+				return err
+			})
 			require.ErrorIs(t, err, context.Canceled, "the poll must return the context's error when cancelled while waiting")
 			assert.Equal(t, int32(1), requests.Load(), "a cancelled poll should make no further request")
 		}
@@ -15958,6 +15966,7 @@ func TestPagedFundingHistory(t *testing.T) {
 			var offsets []uint64
 			got, err := pagedFundingHistory(func(offset uint64) ([]string, error) {
 				offsets = append(offsets, offset)
+				require.LessOrEqual(t, len(offsets), len(tc.pages)+1, "pagedFundingHistory must stop requesting")
 				if len(offsets) > len(tc.pages) {
 					return []string{"returned with the error"}, errRefused
 				}
@@ -16059,7 +16068,11 @@ func testFundingHistoryPages[T any](t *testing.T, firstPage string, rateLimit re
 		ex, sent := newHistory(t, 1, -1, 0)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		got, err := get(ctx, ex)
+		var got []T
+		err := returnWithin(func() (err error) {
+			got, err = get(ctx, ex)
+			return err
+		})
 		require.ErrorIs(t, err, context.Canceled, "a cancelled context must stop the history being requested")
 		assert.Nil(t, got, "no records should be returned with an error")
 		assert.Empty(t, sent(), "nothing should be requested")
@@ -17441,8 +17454,11 @@ func testHistoricalFundingRates(t *testing.T, root string, pair currency.Pair, s
 			t.Parallel()
 			requests := slices.Clone(pages[:i+1])
 			requests[i].reply = refusal
+			ctx := t.Context()
 			ex, sent := newExactRequestsExchange(t, requests...)
-			err := add(ex, t.Context(), &fundingrate.HistoricalRatesRequest{Asset: recorded.Asset, Pair: pair, StartDate: start, EndDate: hours(1001), IncludePayments: true}, symbol, &fundingrate.HistoricalRates{})
+			err := returnWithin(func() error {
+				return add(ex, ctx, &fundingrate.HistoricalRatesRequest{Asset: recorded.Asset, Pair: pair, StartDate: start, EndDate: hours(1001), IncludePayments: true}, symbol, &fundingrate.HistoricalRates{})
+			})
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr, "the refusal must be returned")
 			assert.Equal(t, int64(-1001), apiErr.Code, "the refusal's code should be returned")
@@ -18940,10 +18956,7 @@ func TestPagedOrderHistory(t *testing.T) {
 			// from the order ID
 			got, err := pagedOrderHistory(windowStart, tc.end, tc.fromID, tc.maxSpan, limit, func(from, to time.Time) ([]testOrder, error) {
 				requests = append(requests, window{from, to})
-				// A pager that keeps requesting fails here rather than hanging the test
-				if !assert.LessOrEqual(t, len(requests), 100, "pagedOrderHistory should stop requesting") {
-					return nil, errAPIResponse
-				}
+				require.LessOrEqual(t, len(requests), 100, "pagedOrderHistory must stop requesting")
 				held := tc.orders
 				if len(requests) > 1 {
 					held = append(slices.Clone(tc.orders), tc.later...)
@@ -18971,11 +18984,17 @@ func TestPagedOrderHistory(t *testing.T) {
 			assert.Equal(t, tc.exp, ids, "pagedOrderHistory should return every order once")
 		})
 	}
+	var fetches int
 	_, err := pagedOrderHistory(start, start.Add(time.Hour), 0, time.Hour, 2, func(time.Time, time.Time) ([]testOrder, error) {
+		fetches++
+		require.Equal(t, 1, fetches, "pagedOrderHistory must stop at a fetch error")
 		return nil, errAPIResponse
 	}, timeOf, idOf)
 	assert.ErrorIs(t, err, errAPIResponse, "pagedOrderHistory should return a fetch error")
+	fetches = 0
 	_, err = pagedOrderHistory(start, start.Add(time.Hour), 0, time.Hour, 2, func(from, to time.Time) ([]testOrder, error) {
+		fetches++
+		require.LessOrEqual(t, fetches, 3, "pagedOrderHistory must stop at an error fetching older orders")
 		switch {
 		case to.Before(start.Add(time.Hour)):
 			return nil, errAPIResponse
@@ -18993,9 +19012,7 @@ func TestPagedOrderHistory(t *testing.T) {
 	var requests []window
 	got, err := pagedOrderHistory(now.Add(-time.Hour), now.Add(48*time.Hour), 0, 24*time.Hour, 2, func(from, to time.Time) ([]testOrder, error) {
 		requests = append(requests, window{from, to})
-		if !assert.LessOrEqual(t, len(requests), 100, "pagedOrderHistory should stop requesting") {
-			return nil, errAPIResponse
-		}
+		require.LessOrEqual(t, len(requests), 100, "pagedOrderHistory must stop requesting")
 		if err := common.StartEndTimeCheck(from, to); err != nil {
 			return nil, err
 		}
@@ -19050,6 +19067,7 @@ func TestPagedOrderHistory(t *testing.T) {
 				var requests int
 				got, err := pagedOrderHistory(tc.begin, tc.end, 5, time.Hour, 1000, func(from, to time.Time) ([]testOrder, error) {
 					requests++
+					require.Equal(t, 1, requests, "pagedOrderHistory must stop after one request from an order ID")
 					assert.Zero(t, from, "a request from an order ID should carry no start")
 					assert.Zero(t, to, "a request from an order ID should carry no end")
 					return slices.Clone(orders), nil
@@ -21891,7 +21909,6 @@ func (v *positionModeVenue) serve(t *testing.T) http.HandlerFunc {
 
 func TestFuturesPositionModeLookups(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	// The position mode is looked up once per account, as context credentials can switch accounts per call, and again
 	// after the account changes its mode
 	venue := &positionModeVenue{hedge: map[string]bool{"hedge-key": true, "one-way-key": false}}
