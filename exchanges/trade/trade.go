@@ -291,7 +291,7 @@ func FilterTradesByTime(trades []Data, startTime, endTime time.Time) []Data {
 	}
 	var filteredTrades []Data
 	for i := range trades {
-		if trades[i].Timestamp.After(startTime) && trades[i].Timestamp.Before(endTime) {
+		if !trades[i].Timestamp.Before(startTime) && !trades[i].Timestamp.After(endTime) {
 			filteredTrades = append(filteredTrades, trades[i])
 		}
 	}

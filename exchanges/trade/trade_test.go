@@ -347,20 +347,23 @@ func TestShutdown(t *testing.T) {
 
 func TestFilterTradesByTime(t *testing.T) {
 	t.Parallel()
-	trades := []Data{
-		{
-			Exchange:  "test",
-			Timestamp: time.Now().Add(-time.Second),
-		},
-	}
-	trades = FilterTradesByTime(trades, time.Now().Add(-time.Minute), time.Now())
-	if len(trades) != 1 {
-		t.Error("failed to filter")
-	}
-	trades = FilterTradesByTime(trades, time.Now().Add(-time.Millisecond), time.Now())
-	if len(trades) != 0 {
-		t.Error("failed to filter")
-	}
+	start := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 6, 1, 13, 0, 0, 0, time.UTC)
+	atStart := Data{Exchange: "test", Timestamp: start}
+	atEnd := Data{Exchange: "test", Timestamp: end}
+	inside := Data{Exchange: "test", Timestamp: start.Add(30 * time.Minute)}
+	before := Data{Exchange: "test", Timestamp: start.Add(-time.Second)}
+	after := Data{Exchange: "test", Timestamp: end.Add(time.Second)}
+
+	all := []Data{before, atStart, inside, atEnd, after}
+	filtered := FilterTradesByTime(all, start, end)
+	require.Len(t, filtered, 3)
+	assert.Equal(t, atStart.Timestamp, filtered[0].Timestamp)
+	assert.Equal(t, inside.Timestamp, filtered[1].Timestamp)
+	assert.Equal(t, atEnd.Timestamp, filtered[2].Timestamp)
+
+	unchanged := FilterTradesByTime(all, time.Time{}, end)
+	assert.Len(t, unchanged, len(all))
 }
 
 func TestSaveTradesToDatabase(t *testing.T) {
