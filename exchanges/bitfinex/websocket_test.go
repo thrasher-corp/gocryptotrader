@@ -29,7 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v25"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"

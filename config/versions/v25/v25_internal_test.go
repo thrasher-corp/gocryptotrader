@@ -1,7 +1,7 @@
-package v24
+package v25
 
 import (
-	"encoding/json" //nolint:depguard // v24 decodes with the standard library, so its tests need the same JSON types
+	"encoding/json" //nolint:depguard // v25 decodes with the standard library, so its tests need the same JSON types
 	"math"
 	"strconv"
 	"testing"
@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testPreviousDefaults are the v23 default subscriptions as the config saves them
+// testPreviousDefaults are the v24 default subscriptions as the config saves them
 var testPreviousDefaults = []string{
 	`{"enabled":true,"channel":"ticker","asset":"all"}`,
 	`{"enabled":true,"channel":"allTrades","asset":"all"}`,
