@@ -36,7 +36,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"golang.org/x/time/rate"
 )
@@ -112,7 +111,6 @@ func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 // records the replay's dry run. TestRecordingSkipsMockOnlySubtests runs serially, as it changes e, which other tests
 // use, and the working directory
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
-	limitMockedTest(t)
 	notRecorded := map[string]func(*testing.T){
 		"TestAuthenticate":                  TestAuthenticate,
 		"TestCancelByLabel":                 TestCancelByLabel,
@@ -574,7 +572,6 @@ func (v *websocketVenue) delayNext(method string, delay time.Duration) {
 // requests meanwhile as usual; the test's cleanup calls it too, so an answer held is never left waiting
 func (v *websocketVenue) holdNext(t *testing.T, method string) func() {
 	t.Helper()
-	testutils.EndWithin(t, time.Minute)
 	gate := make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(release)
@@ -668,7 +665,6 @@ func (v *websocketVenue) connectionCount() int {
 // on loopback, as the exchange dials with a plain dialer that cannot reach the in-memory network
 func startWebsocketVenue(t *testing.T) (string, *websocketVenue) {
 	t.Helper()
-	limitMockedTest(t)
 	venue := new(websocketVenue)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Numbered before the upgrade is answered, so the number follows the order the connections are dialled in

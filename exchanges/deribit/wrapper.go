@@ -49,6 +49,7 @@ var (
 	errEndTimeUnsupported     = errors.New("end time not supported")
 	errTriggerUnsupported     = errors.New("trigger price not supported for a limit or market order")
 	errAssetMismatch          = errors.New("instrument does not belong to the order's asset")
+	errEditCancelledOrder     = errors.New("order cancelled on edit")
 )
 
 const (
@@ -959,9 +960,14 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		return nil, err
 	}
 	req.InstrumentName = name
-	method := "private/buy"
-	if s.Side.IsShort() {
+	var method string
+	switch {
+	case s.Side.IsLong():
+		method = "private/buy"
+	case s.Side.IsShort():
 		method = "private/sell"
+	default:
+		return nil, fmt.Errorf("%w: an order cannot both buy and sell", order.ErrSideIsInvalid)
 	}
 	placed, err := e.placeOrder(ctx, method, req, e.websocketForWrapper(true))
 	if err != nil {
@@ -1166,7 +1172,9 @@ func tradeHistory(exchangeName string, t *UserTradeResponse) (order.TradeHistory
 // only keeps the order's post-only setting. A take profit or stop loss attached through RiskManagementModes is
 // refused, as Deribit attaches neither with an edit, and so are a slippage tolerance and an index or mark price trigger,
 // which no edit takes. An edit that leaves the order filled or closed reports no status, as the response carries no
-// executed amount, so the order manager keeps the order active rather than storing it finished with nothing executed
+// executed amount, so the order manager keeps the order active rather than storing it finished with nothing executed. An
+// edit Deribit answers with the order cancelled, as it can when a post only one would take liquidity, returns an error;
+// use GetOrderInfo for what the order had filled
 func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.ModifyResponse, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -1241,6 +1249,11 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 			return nil, err
 		}
 	}
+	// Deribit can cancel an order over its edit, such as a post only one that would take liquidity or one that would match
+	// another of the account's own orders, and reports that in the order rather than as an error
+	if edited.Order.OrderState == "cancelled" {
+		return nil, fmt.Errorf("%w: order %s, %s", errEditCancelledOrder, edited.Order.OrderID, cmp.Or(edited.Order.CancelReason, "no reason given"))
+	}
 	detail, err := e.orderDetail(&edited.Order)
 	if err != nil {
 		return nil, err
@@ -1287,7 +1300,8 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 
 // CancelAllOrders cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty. Deribit
 // cancels them whatever their side or time in force, so a cancellation of one side's or one time in force's orders is
-// refused, as is one of a margin type the asset's orders cannot have
+// refused, as is one of a margin type the asset's orders cannot have. Deribit can cancel some of the orders and fail to
+// cancel others, so the cancelled orders are returned beside the error
 func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.CancelAllResponse, error) {
 	var resp order.CancelAllResponse
 	if err := c.Validate(); err != nil {
@@ -1327,12 +1341,17 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 			return resp, err
 		}
 	}
+	var errs error
 	for i := range cancelled.ExecutionReports {
-		for j := range cancelled.ExecutionReports[i].Result {
-			resp.Add(cancelled.ExecutionReports[i].Result[j].OrderID, cancelled.ExecutionReports[i].Result[j].OrderState)
+		report := &cancelled.ExecutionReports[i]
+		if report.Error != nil {
+			errs = common.AppendError(errs, fmt.Errorf("error cancelling %s %s orders: %w", cmp.Or(report.InstrumentName, report.Currency), report.Type, report.Error))
+		}
+		for j := range report.Result {
+			resp.Add(report.Result[j].OrderID, report.Result[j].OrderState)
 		}
 	}
-	return resp, nil
+	return resp, errs
 }
 
 // cancelOrderTypeParam returns the order type a cancel all request cancels; market orders never rest, and Deribit

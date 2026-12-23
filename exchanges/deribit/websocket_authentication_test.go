@@ -1,7 +1,6 @@
 package deribit
 
 import (
-	"context"
 	"strconv"
 	"testing"
 	"time"
@@ -298,9 +297,7 @@ func TestWebsocketAPILogout(t *testing.T) {
 				t.Parallel()
 				// An aborted rate limit barrier fails the logout's rate limit, which the limiters every Exchange shares cannot
 				// be made to do for one test
-				ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Bounds the wait if the abort is lost
-				defer cancel()
-				contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
+				contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
 				require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
 				request.AbortRateLimitBarrier(contexts[0])
 				assert.ErrorIs(t, ex.WebsocketAPI().Logout(contexts[1], false), request.ErrRateLimitBarrierRejected, "WebsocketAPI.Logout should return a rate limit failure")

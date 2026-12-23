@@ -114,6 +114,10 @@ func TestAuthorisedParams(t *testing.T) {
 
 func TestPrivateResultUnmarshalJSON(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]SecurityKey{
+		`"name":"phone"`: {Name: "phone"},
+		`"type":"tfa"`:   {Type: "tfa"},
+	})
 	var result map[string]any
 	decoded := privateResult{result: &result}
 	require.NoError(t, json.Unmarshal([]byte(testSecurityKeyChallengeResult), &decoded), "Unmarshal must not error for a challenge")

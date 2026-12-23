@@ -87,19 +87,21 @@ sent this way, and the challenge is returned instead.
   A slippage tolerance or an end time, which Deribit's orders have no setting for, is refused too, as is a trigger
   price on a limit or market order.
 + Post only orders are rejected rather than repriced when they would take liquidity, as spot routed to Coinbase Exchange
-  requires.
+  requires. An edit that would make one take liquidity can cancel it instead, which `ModifyOrder` returns as an error.
 + `ModifyOrder` edits an order identified by its ID, or by its label in a pair. Deribit requires an amount or a
   contract count with every edit, so when the modification leaves the amount unset, the order is fetched first and
   keeps its amount. A time in force without post only keeps the order's post-only setting. A take profit or stop loss
   attached through `RiskManagementModes` is refused, as Deribit attaches neither with an edit, and so are a slippage
   tolerance and an index or mark price trigger, which no edit takes. An edit that leaves the order filled or closed
   reports no status, as the response carries no executed amount, so the order manager keeps the order active rather than
-  storing it finished with nothing executed.
+  storing it finished with nothing executed. An error is returned when Deribit answers an edit with the order cancelled;
+  use `GetOrderInfo` for what the order had filled.
 + `CancelBatchOrders` is not supported, as Deribit cancels no list of order IDs; `CancelOrder` cancels each order.
   `CancelAllOrders` cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty,
   whatever their side or time in force, so a cancellation of one side's or one time in force's orders is refused, as is
   one of a margin type the asset's orders cannot have. Deribit cancels stop and take profit orders only as whole groups,
-  so `order.Stop` cancels every stop order, and stop limit, stop market and take profit types are refused.
+  so `order.Stop` cancels every stop order, and stop limit, stop market and take profit types are refused. When Deribit
+  fails to cancel some of the orders, the ones it cancelled are returned beside an error for each part that failed.
 + `GetActiveOrders` returns the open orders of the requested pairs, or of every pair of the asset when none are
   requested. `GetOrderHistory` returns the latest 1000 recent and the latest 1000 historical orders of each requested
   pair, each order once, including those that never filled; Deribit keeps an order as a recent record for 30 minutes

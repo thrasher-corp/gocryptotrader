@@ -1559,9 +1559,13 @@ func TestEditOrderByLabel(t *testing.T) {
 func TestGetMargins(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]MarginsResponse{
+		`"buy_maker_fee":0.0001`:                          {BuyMakerFee: 0.0001},
+		`"buy_taker_fee":0.0002`:                          {BuyTakerFee: 0.0002},
 		`"maker_base_amount":{"buy":0.0011,"sell":0.001}`: {MakerBaseAmount: &MarginBaseAmount{Buy: 0.0011, Sell: 0.001}},
 		`"maker_margin_required":0.03`:                    {MakerMarginRequired: 0.03},
 		`"sell":0.02`:                                     {Sell: 0.02},
+		`"sell_maker_fee":0.0003`:                         {SellMakerFee: 0.0003},
+		`"sell_taker_fee":0.0004`:                         {SellTakerFee: 0.0004},
 		`"taker_base_amount":{"buy":0.0009,"sell":0.001}`: {TakerBaseAmount: &MarginBaseAmount{Buy: 0.0009, Sell: 0.001}},
 	})
 	_, err := e.GetMargins(t.Context(), nil)
@@ -3009,6 +3013,21 @@ func TestCancelAllResponseUnmarshalJSON(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, reports, "UnmarshalJSON should decode each report and count the orders of all")
+	})
+
+	t.Run("a report of a request that failed", func(t *testing.T) {
+		t.Parallel()
+		var reports CancelAllResponse
+		data := `[{"currency":"ETH","type":"limit","error":{"message":"matching_engine_queue_full","code":10047}},{"currency":"BTC","type":"limit","result":[{"order_id":"1"}]}]`
+		require.NoError(t, json.Unmarshal([]byte(data), &reports), "Unmarshal must not error for a failed request's report")
+		exp := CancelAllResponse{
+			CancelledCount: 1,
+			ExecutionReports: []CancelExecutionReport{
+				{Currency: "ETH", Type: "limit", Error: &APIError{Code: 10047, Message: "matching_engine_queue_full"}},
+				{Currency: "BTC", Type: "limit", Result: []OrderResponse{{OrderID: "1"}}},
+			},
+		}
+		assert.Equal(t, exp, reports, "UnmarshalJSON should keep the failed request's error and count the other's orders")
 	})
 
 	// The cases decode in order into the result the payloads above filled, so a decoder that keeps what it held fails

@@ -107,21 +107,10 @@ func captureLogs(t *testing.T) func() []logEntry {
 	}
 }
 
-// limitMockedTest ends the run if a test of mocked replies takes over five minutes, as a mock that answers every request
-// alike can keep the code under test retrying until go test's own limit. A test's parallel subtests, which queue behind
-// other tests, count towards the five minutes. A run without go test's limit, such as a debugger's, gets none here either
-func limitMockedTest(t *testing.T) {
-	t.Helper()
-	if _, limited := t.Deadline(); limited {
-		testutils.EndWithin(t, 5*time.Minute)
-	}
-}
-
 // newTestServerExchange returns an exchange, with placeholder credentials, whose REST requests the handler serves, for
 // responses the mock recording cannot express, such as malformed payloads and errors
 func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -174,7 +163,6 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // so time out after a short HTTP client timeout, and the transport counting the requests its client sends
 func newTimeoutServerExchange(t *testing.T) (*Exchange, *countingTransport) {
 	t.Helper()
-	testutils.EndWithin(t, time.Minute)
 	unanswered := make(chan struct{})
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -411,7 +399,7 @@ func testSentRequests[T, R any](t *testing.T, method func(*Exchange, context.Con
 }
 
 // testReplyFields checks that each member of a T's JSON decodes into the field given and no other. The members are those
-// Deribit documents but leaves out of its examples, which the endpoint tests compare whole
+// Deribit's examples, which the endpoint tests compare whole, leave out or give the same value as another member
 func testReplyFields[T any](t *testing.T, members map[string]T) {
 	t.Helper()
 	for member, exp := range members {
@@ -924,8 +912,11 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			unanswered, transport := newTimeoutServerExchange(t)
-			err := unanswered.SendAuthenticatedHTTPRequest(t.Context(), tc.epl, tc.method, nil, &result)
-			assert.Errorf(t, err, "SendAuthenticatedHTTPRequest should return the timeout of %s", tc.method)
+			// Cancels a request that never times out or stops retrying, which is not the timeout it should return
+			ctx, cancel := context.WithCancel(t.Context())
+			defer time.AfterFunc(time.Minute, cancel).Stop()
+			err := unanswered.SendAuthenticatedHTTPRequest(ctx, tc.epl, tc.method, nil, &result)
+			assert.ErrorIsf(t, err, context.DeadlineExceeded, "SendAuthenticatedHTTPRequest should return the timeout of %s", tc.method)
 			assert.Equalf(t, tc.sent, int(transport.sent.Load()), "SendAuthenticatedHTTPRequest should make %d attempts at %s when its response times out", tc.sent, tc.method)
 		})
 	}

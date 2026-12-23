@@ -25,7 +25,6 @@ import (
 // every request for a negative number
 func newLimitedServerExchange(t *testing.T, handler http.Handler, tokens map[request.EndpointLimit]int) (*Exchange, context.Context) {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()

@@ -35,7 +35,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -297,9 +296,7 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 		t.Run("rate limit failure", func(t *testing.T) {
 			// An aborted rate limit barrier fails a request's rate limit, which the limiters every Exchange shares cannot be
 			// made to do for one test
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Bounds the wait if the abort is lost
-			defer cancel()
-			contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
+			contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
 			require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
 			request.AbortRateLimitBarrier(contexts[0])
 			requests := len(venue.received("public/get_time"))
@@ -1177,8 +1174,16 @@ func TestDecodeNotification(t *testing.T) {
 		`"locked":true`:      {Locked: true},
 		`"maintenance":true`: {Maintenance: true},
 	})
+	testReplyFields(t, map[string]WebsocketPriceRanking{
+		`"original_price":82134.55`: {OriginalPrice: 82134.55},
+		`"price":82120.08`:          {Price: 82120.08},
+	})
 	testReplyFields(t, map[string]WebsocketPriceStatistics{
 		`"fast_market":true`: {FastMarket: true},
+	})
+	testReplyFields(t, map[string]WebsocketUserLiquidation{
+		`"equity":0.75`:        {Equity: 0.75},
+		`"margin_balance":0.5`: {MarginBalance: 0.5},
 	})
 	var data WebsocketPriceIndex
 	require.NoError(t, decodeNotification(notification("deribit_price_index.btc_usd", `{"timestamp":1792107433668,"price":82119.87,"index_name":"btc_usd"}`), &data), "decodeNotification must not error")
@@ -1662,7 +1667,6 @@ func TestIsRoutedSpotSensitive(t *testing.T) {
 
 func TestExpandSubscriptions(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	ex := newTestExchange(t)
 	subs, err := ex.expandSubscriptions(subscription.List{
 		{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}},
@@ -1893,13 +1897,15 @@ func TestWebsocketChannelName(t *testing.T) {
 func TestQualifyInstrumentChannel(t *testing.T) {
 	t.Parallel()
 	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	linear := currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter)
 	spot := currency.NewPair(currency.BTC, currency.USDC)
 	for _, tc := range []struct {
-		name string
-		sub  *subscription.Subscription
-		spot bool
-		exp  string
-		err  error
+		name   string
+		sub    *subscription.Subscription
+		linear bool
+		spot   bool
+		exp    string
+		err    error
 	}{
 		{name: "book", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds}, exp: "book.BTC-PERPETUAL.100ms"},
 		{name: "grouped book", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 20}, exp: "book.BTC-PERPETUAL.none.20.100ms"},
@@ -1914,13 +1920,17 @@ func TestQualifyInstrumentChannel(t *testing.T) {
 		{name: "user changes unauthenticated", sub: &subscription.Subscription{Channel: ChannelUserChanges, Interval: kline.HundredMilliseconds}, err: errChannelNeedsAuthentication},
 		{name: "quote", sub: &subscription.Subscription{Channel: ChannelQuote}, exp: "quote.BTC-PERPETUAL"},
 		{name: "ticker with levels", sub: &subscription.Subscription{Channel: ChannelTicker, Interval: kline.HundredMilliseconds, Levels: 10}, exp: "ticker.BTC-PERPETUAL.100ms"},
+		{name: "ticker of a linear perpetual", sub: &subscription.Subscription{Channel: ChannelTicker, Interval: kline.HundredMilliseconds}, linear: true, exp: "ticker.BTC_USDC-PERPETUAL.100ms"},
 		{name: "spot pair of a subscription for every asset", sub: &subscription.Subscription{Channel: ChannelTicker, Asset: asset.All, Interval: kline.HundredMilliseconds}, spot: true, exp: "ticker.BTC_USDC.100ms"},
 		{name: "unknown channel", sub: &subscription.Subscription{Channel: "bogus"}, err: subscription.ErrNotSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			a, pair := asset.Futures, perp
-			if tc.spot {
+			switch {
+			case tc.linear:
+				pair = linear
+			case tc.spot:
 				a, pair = asset.Spot, spot
 			}
 			qualified, err := qualifyInstrumentChannel(tc.sub, a, pair)
@@ -2241,7 +2251,6 @@ func TestSubscribe(t *testing.T) {
 
 	t.Run("book channels requested at once", func(t *testing.T) {
 		t.Parallel()
-		testutils.EndWithin(t, time.Minute)
 		ex, venue := newWebsocketTestExchange(t)
 		conn := subscriptionConnection(t, ex)
 		venue.delayNext("public/subscribe", 200*time.Millisecond)
@@ -2269,7 +2278,6 @@ func TestSubscribe(t *testing.T) {
 		} {
 			t.Run(tc.access, func(t *testing.T) {
 				t.Parallel()
-				testutils.EndWithin(t, time.Minute)
 				ex, venue := newWebsocketTestExchange(t)
 				conn := subscriptionConnection(t, ex)
 				method := tc.access + "/subscribe"

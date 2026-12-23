@@ -1040,7 +1040,8 @@ func TestGetBlockRFQs(t *testing.T) {
 		`"continuation":27`: {Continuation: 27},
 	})
 	testReplyFields(t, map[string]BlockRFQResponse{
-		`"included_in_taker_rating":true`: {IncludedInTakerRating: true},
+		`"included_in_taker_rating":true`:     {IncludedInTakerRating: true},
+		`"index_prices":{"btc_usd":82060.01}`: {IndexPrices: map[string]float64{"btc_usd": 82060.01}},
 		`"trade_allocations":[{"client_info":{"client_id":28,"client_link_id":29,"name":"link"},"amount":20000}]`: {TradeAllocations: []TradeAllocation{{ClientInfo: &TradeAllocationClientInfo{ClientID: 28, ClientLinkID: 29, Name: "link"}, Amount: 20000}}},
 		`"trades":[{"maker":"MAKER"}]`: {Trades: []BlockRFQFill{{Maker: "MAKER"}}},
 	})

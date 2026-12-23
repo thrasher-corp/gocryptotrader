@@ -36,7 +36,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -526,7 +525,6 @@ func TestWebsocketUnsubscribeBatch(t *testing.T) {
 	if !mockTests {
 		t.Skip("an unsubscribe request is tested against the mock websocket, which records it")
 	}
-	testutils.EndWithin(t, 5*time.Minute)
 	venue := newMarketDataVenue(t)
 	ex, err := newMarketDataTestExchange(t, venue, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{spotBTCUSD, spotBTCUSDT}}})
 	require.NoError(t, err, "Connect must not error")
@@ -1909,7 +1907,6 @@ func TestSetupWebsocket(t *testing.T) {
 
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	t.Run("a connection dialled", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)

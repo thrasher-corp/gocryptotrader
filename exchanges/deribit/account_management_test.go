@@ -1533,14 +1533,18 @@ func TestGetAccountSummary(t *testing.T) {
 		`"affiliate_promotion_fee":0.1`:                    {AccountSummary: AccountSummary{AffiliatePromotionFee: 0.1}},
 		`"available_subaccount_transfer_funds":2.5`:        {AccountSummary: AccountSummary{AvailableSubaccountTransferFunds: 2.5}},
 		`"close_out_margin":0.75`:                          {AccountSummary: AccountSummary{CloseOutMargin: 0.75}},
+		`"cross_collateral_enabled":true`:                  {AccountSummary: AccountSummary{CrossCollateralEnabled: true}},
 		`"deposit_address":"deposit"`:                      {AccountSummary: AccountSummary{DepositAddress: "deposit"}},
 		`"fee_balance":0.5`:                                {AccountSummary: AccountSummary{FeeBalance: 0.5}},
 		`"fee_group":"Custom"`:                             {AccountSummary: AccountSummary{FeeGroup: "Custom"}},
+		`"futures_session_rpl":-0.75`:                      {AccountSummary: AccountSummary{FuturesSessionRealisedProfitLoss: -0.75}},
 		`"has_non_block_chain_equity":true`:                {AccountSummary: AccountSummary{HasNonBlockchainEquity: true}},
 		`"locked_balance":1.25`:                            {AccountSummary: AccountSummary{LockedBalance: 1.25}},
 		`"options_session_rpl":-1.5`:                       {AccountSummary: AccountSummary{OptionsSessionRealisedProfitLoss: -1.5}},
+		`"portfolio_margining_enabled":true`:               {AccountSummary: AccountSummary{PortfolioMarginingEnabled: true}},
 		`"projected_close_out_margin":1.75`:                {AccountSummary: AccountSummary{ProjectedCloseOutMargin: 1.75}},
 		`"receive_notifications":true`:                     {AccountSummary: AccountSummary{ReceiveNotifications: true}},
+		`"session_rpl":-2.25`:                              {AccountSummary: AccountSummary{SessionRealisedProfitLoss: -2.25}},
 		`"trading_products_details":[{"product":"spots"}]`: {AccountSummary: AccountSummary{TradingProductsDetails: []TradingProductDetail{{Product: "spots"}}}},
 	})
 	testReplyFields(t, map[string]AccountFee{
@@ -1646,6 +1650,8 @@ func TestMatchingEngineLimitsUnmarshalJSON(t *testing.T) {
 				GuaranteedMassQuotes: AccountRateLimit{Rate: 2, Burst: 2},
 			}},
 		},
+		{name: "spot limit alone", input: `{"spot":{"burst":250,"rate":200}}`, exp: MatchingEngineLimits{Spot: AccountRateLimit{Rate: 200, Burst: 250}}},
+		{name: "cancel all limit alone", input: `{"cancel_all":{"burst":250,"rate":200}}`, exp: MatchingEngineLimits{CancelAll: AccountRateLimit{Rate: 200, Burst: 250}}},
 		{name: "null", input: `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1971,9 +1977,13 @@ func TestGetSubaccounts(t *testing.T) {
 		`"username":"gct"`:                                 {Username: "gct"},
 	})
 	testReplyFields(t, map[string]SubaccountPortfolio{
-		`"additional_reserve":0.25`: {AdditionalReserve: 0.25},
-		`"locked_balance":0.75`:     {LockedBalance: 0.75},
-		`"spot_reserve":0.5`:        {SpotReserve: 0.5},
+		`"additional_reserve":0.25`:         {AdditionalReserve: 0.25},
+		`"available_funds":1.5`:             {AvailableFunds: 1.5},
+		`"available_withdrawal_funds":1.25`: {AvailableWithdrawalFunds: 1.25},
+		`"equity":2.5`:                      {Equity: 2.5},
+		`"locked_balance":0.75`:             {LockedBalance: 0.75},
+		`"margin_balance":2.25`:             {MarginBalance: 2.25},
+		`"spot_reserve":0.5`:                {SpotReserve: 0.5},
 	})
 	testReplyFields(t, map[string]TradingProductDetail{
 		`"enabled":true`:          {Enabled: true},
@@ -2051,6 +2061,8 @@ func TestGetTransactionLog(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]TransactionLogEntry{
 		`"block_rfq_id":22`:                        {BlockRFQID: 22},
+		`"cashflow":-0.5`:                          {Cashflow: -0.5},
+		`"change":-0.25`:                           {Change: -0.25},
 		`"commission":0.0002`:                      {Commission: 0.0002},
 		`"contracts":3`:                            {Contracts: 3},
 		`"fee_balance":0.5`:                        {FeeBalance: 0.5},
@@ -2304,6 +2316,10 @@ func TestPMESimulate(t *testing.T) {
 		`"max_offsetable_pnl":100`:          {MaximumOffsetableProfitLoss: 100},
 		`"pnl_offset":0.9`:                  {ProfitLossOffset: 0.9},
 	})
+	testReplyFields(t, map[string]PMECurrencyPairParameters{
+		`"min_volatility_for_shock_up":0.5`: {MinimumVolatilityForShockUp: 0.5},
+		`"volatility_range_up":0.45`:        {VolatilityRangeUp: 0.45},
+	})
 	testReplyFields(t, map[string]PMEInitialMarginDetails{
 		`"spot_margin":1.5`: {SpotMargin: 1.5},
 	})
@@ -2313,6 +2329,10 @@ func TestPMESimulate(t *testing.T) {
 	testReplyFields(t, map[string]PMERiskMatrixMarginDetails{
 		`"correlation_contingency":2.5`: {CorrelationContingency: 2.5},
 		`"delta_shock":3.5`:             {DeltaShock: 3.5},
+	})
+	testReplyFields(t, map[string]PMEWorstCaseBucket{
+		`"bucket":2`: {Bucket: 2},
+		`"index":7`:  {Index: 7},
 	})
 	_, err := e.PMESimulate(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "PMESimulate must reject a nil request")

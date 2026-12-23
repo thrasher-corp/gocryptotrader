@@ -560,7 +560,9 @@ func testPublicCurrencies() []CurrencyDetailResponse {
 func TestGetCurrencies(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]CurrencyDetailResponse{
-		`"apr":3.5`: {APR: 3.5},
+		`"apr":3.5`:                        {APR: 3.5},
+		`"decimals":8`:                     {Decimals: 8},
+		`"onchain_operations_precision":6`: {OnchainOperationsPrecision: 6},
 	})
 	result, err := e.GetCurrencies(t.Context())
 	require.NoError(t, err, "GetCurrencies must not error")
@@ -994,6 +996,10 @@ func TestIndexChartPointResponseUnmarshalJSON(t *testing.T) {
 
 func TestGetIndexPrice(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]IndexPriceResponse{
+		`"estimated_delivery_price":82286.99`: {EstimatedDeliveryPrice: 82286.99},
+		`"index_price":82285.99`:              {IndexPrice: 82285.99},
+	})
 	_, err := e.GetIndexPrice(t.Context(), "")
 	require.ErrorIs(t, err, errIndexNameRequired, "GetIndexPrice must reject an empty index name")
 
@@ -1146,7 +1152,6 @@ func testInstrumentNotFound() *APIError {
 
 func TestGetInstrument(t *testing.T) {
 	t.Parallel()
-	limitMockedTest(t)
 	_, err := e.GetInstrument(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetInstrument must reject an empty instrument name")
 
@@ -1183,6 +1188,14 @@ func TestGetInstrument(t *testing.T) {
 
 func TestInstrumentResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
+	testReplyFields(t, map[string]InstrumentResponse{
+		`"is_cbe_routed":true`:               {IsCoinbaseExchangeRouted: true},
+		`"is_csr":true`:                      {IsCoinbaseSpotRouted: true},
+		`"liquidation_max_commission":0.004`: {LiquidationMaxCommission: 0.004},
+		`"maker_max_commission":0.001`:       {MakerMaxCommission: 0.001},
+		`"settlement_max_commission":0.003`:  {SettlementMaxCommission: 0.003},
+		`"taker_max_commission":0.002`:       {TakerMaxCommission: 0.002},
+	})
 	var result InstrumentResponse
 	require.NoError(t, json.Unmarshal([]byte(`{"instrument_name":"BTC-PERPETUAL","creation_timestamp":1534242287000,"expiration_timestamp":32503708800000}`), &result), "Unmarshal must not error")
 	exp := InstrumentResponse{InstrumentName: marketDataPerpetual, CreationTimestamp: marketDataMilli(1534242287000), ExpirationTimestamp: marketDataMilli(32503708800000)}

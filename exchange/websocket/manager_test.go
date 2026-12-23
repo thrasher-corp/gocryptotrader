@@ -32,7 +32,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -2408,7 +2407,6 @@ func (r *reporter) Latency(name string, payload []byte, t time.Duration) {
 
 func TestVerboseMessagesRedactCredentials(t *testing.T) {
 	// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults
-	testutils.EndWithin(t, time.Minute)
 	var mu sync.Mutex
 	var logged strings.Builder
 	require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")

@@ -556,9 +556,11 @@ func testAddressBeneficiaryRequest(t *testing.T) *AddressBeneficiaryRequest {
 func TestGetAddressBeneficiary(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]AddressBeneficiaryResponse{
-		`"personal":true`: {Personal: true},
-		`"tag":"30"`:      {Tag: "30"},
-		`"unhosted":true`: {Unhosted: true},
+		`"created":1536569522277`: {CreatedTimestamp: types.Time(time.UnixMilli(1536569522277))},
+		`"personal":true`:         {Personal: true},
+		`"tag":"30"`:              {Tag: "30"},
+		`"unhosted":true`:         {Unhosted: true},
+		`"updated":1536569522278`: {UpdatedTimestamp: types.Time(time.UnixMilli(1536569522278))},
 	})
 	_, err := e.GetAddressBeneficiary(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAddressBeneficiary must reject a nil request")
@@ -1040,8 +1042,10 @@ func testTransfers() *TransfersResponse {
 func TestGetTransfers(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]TransferResponse{
-		`"note":"note"`:  {Note: "note"},
-		`"source":57874`: {SourceAccountID: 57874},
+		`"created_timestamp":1550579457727`: {CreatedTimestamp: types.Time(time.UnixMilli(1550579457727))},
+		`"note":"note"`:                     {Note: "note"},
+		`"source":57874`:                    {SourceAccountID: 57874},
+		`"updated_timestamp":1550579457728`: {UpdatedTimestamp: types.Time(time.UnixMilli(1550579457728))},
 	})
 	_, err := e.GetTransfers(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTransfers must reject a nil request")

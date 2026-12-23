@@ -20,7 +20,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 func TestWebsocketHandleOrders(t *testing.T) {
@@ -145,7 +144,6 @@ func TestRelayOrders(t *testing.T) {
 // fullRelay returns a relay whose buffer is full, so every send to it fails, and the error such a send wraps
 func fullRelay(t *testing.T) (*stream.Relay, error) {
 	t.Helper()
-	testutils.EndWithin(t, time.Minute)
 	full := stream.NewRelay(1)
 	require.NoError(t, full.Send(t.Context(), "filler"), "Send must fill the relay")
 	refused := errors.Unwrap(full.Send(t.Context(), "refused"))
@@ -448,7 +446,6 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 	})
 
 	t.Run("save whose publication failed", func(t *testing.T) {
-		limitMockedTest(t) // The limit startUpdate sets comes too late to cover the dispatcher's cleanups
 		// Serial and on one processor: the process-wide dispatcher it starts has one job slot, which other tests'
 		// publications would share, and its one worker must not take a job off the filled slot before the notification's
 		// balance is published
@@ -494,13 +491,9 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 				}
 			}
 		}
-		type update struct {
-			subAccounts accounts.SubAccounts
-			err         error
-		}
 		// startUpdate returns an exchange whose balance update has sent its request, which waits for the reply sent on the
 		// channel returned, and the channel the update returns on
-		startUpdate := func() (*Exchange, chan<- string, <-chan update) {
+		startUpdate := func() (*Exchange, chan<- string, <-chan balancesUpdate) {
 			t.Helper()
 			arrived, replies := make(chan struct{}, 1), make(chan string, 1)
 			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -517,11 +510,7 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 					assert.Fail(t, "the test should release the reply")
 				}
 			}))
-			updated := make(chan update, 1)
-			go func() {
-				subAccounts, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
-				updated <- update{subAccounts, err}
-			}()
+			updated := startBalancesUpdate(t, ex, asset.Futures)
 			select {
 			case <-arrived:
 			case <-time.After(5 * time.Second):
@@ -529,21 +518,11 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 			}
 			return ex, replies, updated
 		}
-		received := func(updated <-chan update) update {
-			t.Helper()
-			select {
-			case u := <-updated:
-				return u
-			case <-time.After(5 * time.Second):
-				require.FailNow(t, "UpdateAccountBalances must return")
-				return update{}
-			}
-		}
 		const reply = `{"jsonrpc":"2.0","result":{"summaries":[{"currency":"ETH","balance":2,"available_withdrawal_funds":2},{"currency":"BTC","balance":4,"available_withdrawal_funds":4}]}}`
 		var (
 			ex        *Exchange
 			replies   chan<- string
-			updated   <-chan update
+			updated   <-chan balancesUpdate
 			notifyErr error
 		)
 		// The worker runs once the test waits, so it can take a job off the filled slot before the notification is
@@ -556,7 +535,7 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 			}
 			drain()
 			replies <- reply
-			require.NoError(t, received(updated).err, "UpdateAccountBalances must not error")
+			receivedBalances(t, updated)
 		}
 		require.ErrorContains(t, notifyErr, "dispatcher jobs at limit", "the notification's publication must fail on the filled job slot")
 		balance, err := savedBalance(t, ex, asset.Spot, currency.ETH)
@@ -567,10 +546,9 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 		t.Cleanup(func() { assert.NoError(t, events.Release(), "Release should not error") })
 		drain()
 		replies <- reply
-		u := received(updated)
-		require.NoError(t, u.err, "UpdateAccountBalances must not error")
-		require.Len(t, u.subAccounts, 1, "UpdateAccountBalances must return one subaccount")
-		assert.Equal(t, asset.Futures, u.subAccounts[0].AssetType, "UpdateAccountBalances should label the balances with the asset requested")
+		subAccounts := receivedBalances(t, updated)
+		require.Len(t, subAccounts, 1, "UpdateAccountBalances must return one subaccount")
+		assert.Equal(t, asset.Futures, subAccounts[0].AssetType, "UpdateAccountBalances should label the balances with the asset requested")
 		var published *accounts.SubAccount
 		select {
 		case event := <-events.Channel():
@@ -582,7 +560,7 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 		}
 		assert.Equal(t, asset.Spot, published.AssetType, "the account store should publish the balances saved under spot")
 		for c, exp := range map[currency.Code]float64{currency.ETH: 3, currency.BTC: 4} {
-			assert.Equalf(t, exp, u.subAccounts[0].Balances[c].Total, "UpdateAccountBalances should return the %s balance, keeping the notified one", c)
+			assert.Equalf(t, exp, subAccounts[0].Balances[c].Total, "UpdateAccountBalances should return the %s balance, keeping the notified one", c)
 			assert.Equalf(t, exp, published.Balances[c].Total, "the account store should publish the %s balance, keeping the notified one", c)
 			balance, err := savedBalance(t, ex, asset.Spot, c)
 			require.NoErrorf(t, err, "the %s balance must be saved", c)

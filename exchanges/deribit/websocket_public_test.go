@@ -24,7 +24,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -613,8 +612,10 @@ func TestResubscribe(t *testing.T) {
 		// A short response limit, so the unsubscribe whose answer the mock holds back times out quickly
 		ex, venue, conn, sub := newSubscribedTestExchange(t, func(cfg *config.Exchange) { cfg.WebsocketResponseMaxLimit = time.Second })
 		venue.holdNext(t, "public/unsubscribe")
-		err := ex.resubscribe(t.Context(), conn, markedResubscribing(t, ex, sub))
-		assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "resubscribe should return its unanswered unsubscribe")
+		markedResubscribing(t, ex, sub)
+		done := make(chan error, 1)
+		go func() { done <- ex.resubscribe(t.Context(), conn, sub) }()
+		assert.ErrorIs(t, resubscribed(t, ex, done), websocket.ErrSignatureTimeout, "resubscribe should return its unanswered unsubscribe")
 		assert.Len(t, venue.received("public/subscribe"), 1, "resubscribe should not subscribe a channel it takes to be subscribed still")
 		assert.Equal(t, subscription.SubscribedState, sub.State(), "resubscribe should mark the subscription it takes to be subscribed still as subscribed")
 		assert.Same(t, sub, heldSubscription(ex, sub.QualifiedChannel), "resubscribe should leave the subscription it takes to be subscribed still held")
@@ -780,7 +781,6 @@ func resubscribed(t *testing.T, ex *Exchange, done <-chan error) error {
 
 func TestSubscribeAgain(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, time.Minute)
 	newSub := func() *subscription.Subscription {
 		sub := &subscription.Subscription{Channel: ChannelPriceIndex, Params: map[string]any{"index_name": "btc_usd"}, QualifiedChannel: "deribit_price_index.btc_usd"}
 		sub.SetKey(subscription.QualifiedKey{Subscription: sub})

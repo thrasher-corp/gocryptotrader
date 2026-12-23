@@ -233,15 +233,18 @@ func (c *CancelAllResponse) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// CancelExecutionReport contains the orders one internal cancellation request cancelled; a cancel all request is split
-// into requests by currency, order type and instrument book
+// CancelExecutionReport contains the orders one internal cancellation request cancelled, or the error it failed with; a
+// cancel all request is split into requests by currency, order type and instrument book
 type CancelExecutionReport struct {
+	// InstrumentName is sent beside an Error only when the failure concerns one instrument
 	InstrumentName string `json:"instrument_name"`
 	// Currency is the currency, or for spot the pair, such as BTC_USDC, the request cancelled orders in
 	Currency string `json:"currency"`
 	// Type is the order type the request cancelled
 	Type   string          `json:"type"`
 	Result []OrderResponse `json:"result"`
+	// Error is set when the request failed, so the orders it would have cancelled may still be open
+	Error *APIError `json:"error"`
 }
 
 // ClosePositionRequest closes a position with a reduce only order
@@ -266,9 +269,11 @@ type EditOrderRequest struct {
 	// one
 	Price float64 `json:"price,omitempty"`
 	// PostOnly is left out when nil, as Deribit then keeps the order's post-only setting
-	PostOnly       *bool `json:"post_only,omitempty"`
-	ReduceOnly     bool  `json:"reduce_only,omitempty"`
-	RejectPostOnly bool  `json:"reject_post_only,omitempty"`
+	PostOnly   *bool `json:"post_only,omitempty"`
+	ReduceOnly bool  `json:"reduce_only,omitempty"`
+	// RejectPostOnly makes Deribit cancel the order when a post only edit would take liquidity, rather than move its
+	// price; the response's OrderState and CancelReason then say so
+	RejectPostOnly bool `json:"reject_post_only,omitempty"`
 	// Advanced is usd or implv, and must be set again to edit an advanced option order
 	Advanced      string  `json:"advanced,omitempty"`
 	TriggerPrice  float64 `json:"trigger_price,omitempty"`
@@ -297,9 +302,11 @@ type EditOrderByLabelRequest struct {
 	Contracts float64 `json:"contracts,omitempty"`
 	Price     float64 `json:"price,omitempty"`
 	// PostOnly is left out when nil, as Deribit then keeps the order's post-only setting
-	PostOnly       *bool `json:"post_only,omitempty"`
-	ReduceOnly     bool  `json:"reduce_only,omitempty"`
-	RejectPostOnly bool  `json:"reject_post_only,omitempty"`
+	PostOnly   *bool `json:"post_only,omitempty"`
+	ReduceOnly bool  `json:"reduce_only,omitempty"`
+	// RejectPostOnly makes Deribit cancel the order when a post only edit would take liquidity, rather than move its
+	// price; the response's OrderState and CancelReason then say so
+	RejectPostOnly bool `json:"reject_post_only,omitempty"`
 	// Advanced is usd or implv, and must be set again to edit an advanced option order
 	Advanced     string  `json:"advanced,omitempty"`
 	TriggerPrice float64 `json:"trigger_price,omitempty"`
