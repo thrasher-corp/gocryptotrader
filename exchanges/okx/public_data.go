@@ -41,7 +41,8 @@ func (e *Exchange) GetInstruments(ctx context.Context, arg *InstrumentsRequest) 
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
 	}
-	switch arg.InstrumentType {
+	instrumentType := strings.ToUpper(arg.InstrumentType)
+	switch instrumentType {
 	case instTypeOption:
 		if arg.InstrumentFamily == "" && arg.Underlying == "" {
 			return nil, errInstrumentFamilyOrUnderlyingRequired
@@ -52,7 +53,7 @@ func (e *Exchange) GetInstruments(ctx context.Context, arg *InstrumentsRequest) 
 		}
 	}
 	params := url.Values{}
-	params.Set("instType", arg.InstrumentType)
+	params.Set("instType", instrumentType)
 	if arg.SeriesID != "" {
 		params.Set("seriesId", arg.SeriesID)
 	}
@@ -282,11 +283,12 @@ func (e *Exchange) GetOpenInterestData(ctx context.Context, arg *OpenInterestReq
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
 	}
-	if arg.InstrumentType == instTypeOption && arg.InstrumentFamily == "" {
+	instrumentType := strings.ToUpper(arg.InstrumentType)
+	if instrumentType == instTypeOption && arg.InstrumentFamily == "" {
 		return nil, errInstrumentFamilyRequired
 	}
 	params := url.Values{}
-	params.Set("instType", arg.InstrumentType)
+	params.Set("instType", instrumentType)
 	if arg.InstrumentFamily != "" {
 		params.Set("instFamily", arg.InstrumentFamily)
 	}
@@ -360,7 +362,7 @@ func (e *Exchange) GetMarkPrice(ctx context.Context, arg *MarkPriceRequest) ([]M
 		return nil, errInvalidInstrumentType
 	}
 	params := url.Values{}
-	params.Set("instType", arg.InstrumentType)
+	params.Set("instType", strings.ToUpper(arg.InstrumentType))
 	if arg.InstrumentFamily != "" {
 		params.Set("instFamily", arg.InstrumentFamily)
 	}
@@ -379,10 +381,11 @@ func (e *Exchange) GetPositionTiers(ctx context.Context, arg *PositionTiersReque
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
 	}
+	instrumentType := strings.ToUpper(arg.InstrumentType)
 	if arg.TradeMode == "" {
 		return nil, errInvalidTradeMode
 	}
-	switch arg.InstrumentType {
+	switch instrumentType {
 	case instTypeSwap, instTypeFutures, instTypeOption:
 		if len(arg.InstrumentFamilies) == 0 {
 			return nil, errInstrumentFamilyRequired
@@ -399,8 +402,8 @@ func (e *Exchange) GetPositionTiers(ctx context.Context, arg *PositionTiersReque
 		return nil, fmt.Errorf("%w: %d instrument IDs exceed the maximum of %d", errExceedLimit, len(arg.InstrumentIDs), maxPositionTiersFilterEntries)
 	}
 	params := url.Values{}
-	params.Set("instType", arg.InstrumentType)
-	params.Set("tdMode", arg.TradeMode)
+	params.Set("instType", instrumentType)
+	params.Set("tdMode", strings.ToLower(arg.TradeMode))
 	if len(arg.InstrumentFamilies) > 0 {
 		params.Set("instFamily", strings.Join(arg.InstrumentFamilies, ","))
 	}
@@ -429,7 +432,7 @@ func (e *Exchange) GetPublicUnderlyings(ctx context.Context, instrumentType stri
 		return nil, errInvalidInstrumentType
 	}
 	params := url.Values{}
-	params.Set("instType", instrumentType)
+	params.Set("instType", strings.ToUpper(instrumentType))
 	var resp []string
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getUnderlyingEPL, http.MethodGet, common.EncodeURLValues("public/underlying", params), nil, &resp, request.UnauthenticatedRequest)
 }
@@ -442,7 +445,8 @@ func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *Insuran
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
 	}
-	switch arg.InstrumentType {
+	instrumentType := strings.ToUpper(arg.InstrumentType)
+	switch instrumentType {
 	case instTypeFutures, instTypeSwap, instTypeOption:
 		if arg.InstrumentFamily == "" {
 			return nil, errInstrumentFamilyRequired
@@ -453,9 +457,9 @@ func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *Insuran
 		}
 	}
 	params := url.Values{}
-	params.Set("instType", arg.InstrumentType)
+	params.Set("instType", instrumentType)
 	if arg.Type != "" {
-		params.Set("type", arg.Type)
+		params.Set("type", strings.ToLower(arg.Type))
 	}
 	if arg.InstrumentFamily != "" {
 		params.Set("instFamily", arg.InstrumentFamily)
@@ -561,7 +565,7 @@ func (e *Exchange) GetIndexTickers(ctx context.Context, arg *IndexTickersRequest
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getIndexTickersEPL, http.MethodGet, common.EncodeURLValues("market/index-tickers", params), nil, &resp, request.UnauthenticatedRequest)
 }
 
-// GetIndexCandlesticks retrieves an index's latest 1,440 candlesticks
+// GetIndexCandlesticks retrieves a page of an index's latest 1,440 candlesticks
 func (e *Exchange) GetIndexCandlesticks(ctx context.Context, arg *PriceCandlesticksRequest) ([]PriceCandlestickResponse, error) {
 	return e.getPriceCandlesticks(ctx, "market/index-candles", getIndexCandlesticksEPL, arg)
 }
@@ -571,7 +575,7 @@ func (e *Exchange) GetIndexCandlesticksHistory(ctx context.Context, arg *PriceCa
 	return e.getPriceCandlesticks(ctx, "market/history-index-candles", getIndexCandlesticksHistoryEPL, arg)
 }
 
-// GetMarkPriceCandlesticks retrieves an instrument's latest 1,440 mark price candlesticks
+// GetMarkPriceCandlesticks retrieves a page of an instrument's latest 1,440 mark price candlesticks
 func (e *Exchange) GetMarkPriceCandlesticks(ctx context.Context, arg *PriceCandlesticksRequest) ([]PriceCandlestickResponse, error) {
 	return e.getPriceCandlesticks(ctx, "market/mark-price-candles", getMarkPriceCandlesticksEPL, arg)
 }

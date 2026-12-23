@@ -36,6 +36,7 @@ var (
 	errGraphTypeRequired                   = errors.New("graph type is required")
 	errFeatureRequired                     = errors.New("feature is required")
 	errAccountLevelRequired                = errors.New("account level is required")
+	errCollateralTypeRequired              = errors.New("collateral type is required")
 	errCurrencyListRequired                = errors.New("currency list is required")
 	errSourceAccountRequired               = errors.New("source account is required")
 	errDestinationAccountRequired          = errors.New("destination account is required")
@@ -676,8 +677,10 @@ func (e *Exchange) SetIsolatedMarginTradingSettings(ctx context.Context, arg *Is
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w: instrument type is required", errInvalidInstrumentType)
 	}
+	body := *arg
+	body.IsolatedMode = strings.ToLower(arg.IsolatedMode)
 	var resp *IsolatedMarginTradingSettingsResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, isolatedMarginTradingSettingsEPL, http.MethodPost, "account/set-isolated-mode", arg, &resp, request.AuthenticatedRequest)
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, isolatedMarginTradingSettingsEPL, http.MethodPost, "account/set-isolated-mode", &body, &resp, request.AuthenticatedRequest)
 }
 
 // GetMaximumWithdrawals retrieves the maximum amounts transferable from the trading account to the funding account
@@ -994,6 +997,9 @@ func (e *Exchange) forgetAccountModes(apiKey string, levelSwitch bool) {
 func (e *Exchange) SetCollateralAssets(ctx context.Context, arg *SetCollateralAssetsRequest) (*CollateralAssetsResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
+	}
+	if arg.Type == "" {
+		return nil, errCollateralTypeRequired
 	}
 	if arg.Type == "custom" && len(arg.Currencies) == 0 {
 		return nil, errCurrencyListRequired

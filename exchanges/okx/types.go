@@ -706,6 +706,8 @@ type AccountBalanceDetail struct {
 	CollateralEnabled                bool         `json:"collateralEnabled"`
 	AutoLendStatus                   string       `json:"autoLendStatus"`
 	AutoLendMatchedAmount            types.Number `json:"autoLendMtAmt"`
+	AutoLendAmount                   types.Number `json:"autoLendAmt"`       // Amount automatically lent or staked
+	AutoStakingStatus                string       `json:"autoStakingStatus"` // unsupported, off or active
 }
 
 // billTypeFundingFee filters account bills down to funding fee entries,

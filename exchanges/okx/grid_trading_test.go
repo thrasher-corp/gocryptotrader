@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,6 +37,11 @@ func TestPlaceGridAlgoOrder(t *testing.T) {
 		{"missing grid number", func() *PlaceGridAlgoOrderRequest { a := contractGrid(); a.GridNumber = 0; return a }, errInvalidGridNumber},
 		{"spot grid without an investment", func() *PlaceGridAlgoOrderRequest { a := contractGrid(); a.AlgoOrderType = AlgoOrdTypeGrid; return a }, order.ErrAmountMustBeSet},
 		{"contract grid without size", func() *PlaceGridAlgoOrderRequest { a := contractGrid(); a.Size = 0; return a }, order.ErrAmountMustBeSet},
+		{"upper case contract grid without size", func() *PlaceGridAlgoOrderRequest {
+			a := contractGrid()
+			a.AlgoOrderType, a.Size = "CONTRACT_GRID", 0
+			return a
+		}, order.ErrAmountMustBeSet},
 		{"contract grid without direction", func() *PlaceGridAlgoOrderRequest { a := contractGrid(); a.Direction = ""; return a }, errMissingRequiredArgumentDirection},
 		{"contract grid without leverage", func() *PlaceGridAlgoOrderRequest { a := contractGrid(); a.Leverage = 0; return a }, errInvalidLeverage},
 		{"trigger without action", func() *PlaceGridAlgoOrderRequest {
@@ -91,11 +97,37 @@ func TestPlaceGridAlgoOrder(t *testing.T) {
 				arg:  &PlaceGridAlgoOrderRequest{InstrumentID: mainPair.String(), AlgoOrderType: AlgoOrdTypeGrid, MaxPrice: 5000, MinPrice: 400, GridNumber: 10, QuoteSize: 25},
 				body: `{"instId":"BTC-USDT","algoOrdType":"grid","maxPx":"5000","minPx":"400","gridNum":"10","quoteSz":"25"}`,
 			},
+			{
+				name: "algo order type in upper case",
+				arg:  &PlaceGridAlgoOrderRequest{InstrumentID: perpetualSwapPair.String(), AlgoOrderType: "CONTRACT_GRID", MaxPrice: 5000, MinPrice: 400, GridNumber: 10, Size: 200, Direction: "long", Leverage: 2},
+				body: `{"instId":"BTC-USDT-SWAP","algoOrdType":"contract_grid","maxPx":"5000","minPx":"400","gridNum":"10","sz":"200","direction":"long","lever":"2"}`,
+			},
+			{
+				name: "direction in upper case",
+				arg:  &PlaceGridAlgoOrderRequest{InstrumentID: perpetualSwapPair.String(), AlgoOrderType: AlgoOrdTypeContractGrid, MaxPrice: 5000, MinPrice: 400, GridNumber: 10, Size: 200, Direction: order.Long.String(), Leverage: 2},
+				body: `{"instId":"BTC-USDT-SWAP","algoOrdType":"contract_grid","maxPx":"5000","minPx":"400","gridNum":"10","sz":"200","direction":"long","lever":"2"}`,
+			},
+			{
+				name: "algo order type and direction in mixed case",
+				arg:  &PlaceGridAlgoOrderRequest{InstrumentID: perpetualSwapPair.String(), AlgoOrderType: "Contract_Grid", MaxPrice: 5000, MinPrice: 400, GridNumber: 10, Size: 200, Direction: "Short", Leverage: 2},
+				body: `{"instId":"BTC-USDT-SWAP","algoOrdType":"contract_grid","maxPx":"5000","minPx":"400","gridNum":"10","sz":"200","direction":"short","lever":"2"}`,
+			},
+			{
+				name: "trigger parameters as the caller gives them",
+				arg: &PlaceGridAlgoOrderRequest{
+					InstrumentID: mainPair.String(), AlgoOrderType: "GRID", MaxPrice: 5000, MinPrice: 400, GridNumber: 10, QuoteSize: 25,
+					TriggerParameters: []TradingBotTriggerParameter{{TriggerAction: "Start", TriggerStrategy: "Instant"}},
+				},
+				body: `{"instId":"BTC-USDT","algoOrdType":"grid","maxPx":"5000","minPx":"400","gridNum":"10","triggerParams":[{"triggerAction":"Start","triggerStrategy":"Instant"}],"quoteSz":"25"}`,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				before := *tc.arg
+				before.TriggerParameters = slices.Clone(tc.arg.TriggerParameters)
 				_, err := newRequestPinExchange(t, "/tradingBot/grid/order-algo", tc.body, tradingBotAlgoIDData).PlaceGridAlgoOrder(t.Context(), tc.arg)
 				require.NoError(t, err, "PlaceGridAlgoOrder must not error")
+				assert.Equal(t, before, *tc.arg, "PlaceGridAlgoOrder should leave the caller's request as it is")
 			})
 		}
 	})
@@ -277,6 +309,26 @@ func TestStopGridAlgoOrder(t *testing.T) {
 		ex := newRequestPinExchange(t, "/tradingBot/grid/stop-order-algo", `[{"algoId":"198273485","instId":"BTC-USDT","algoOrdType":"grid","stopType":"1"},{"algoId":"571039869070475264","instId":"BTC-USDT-SWAP","algoOrdType":"contract_grid","stopType":"2"}]`, tradingBotAlgoIDData)
 		_, err := ex.StopGridAlgoOrder(t.Context(), []StopGridAlgoOrderRequest{valid, {AlgoID: "571039869070475264", InstrumentID: perpetualSwapPair.String(), AlgoOrderType: AlgoOrdTypeContractGrid, StopType: "2"}})
 		require.NoError(t, err, "StopGridAlgoOrder must not error")
+	})
+
+	t.Run("one order with its algo order type in upper case", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestPinExchange(t, "/tradingBot/grid/stop-order-algo", `[{"algoId":"198273485","instId":"BTC-USDT","algoOrdType":"grid","stopType":"1"}]`, tradingBotAlgoIDData)
+		_, err := ex.StopGridAlgoOrder(t.Context(), []StopGridAlgoOrderRequest{{AlgoID: "198273485", InstrumentID: mainPair.String(), AlgoOrderType: "GRID", StopType: "1"}})
+		require.NoError(t, err, "StopGridAlgoOrder must not error")
+	})
+
+	t.Run("algo order types in upper case", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestPinExchange(t, "/tradingBot/grid/stop-order-algo", `[{"algoId":"571039869070475264","instId":"BTC-USDT-SWAP","algoOrdType":"contract_grid","stopType":"2"},{"algoId":"198273485","instId":"BTC-USDT","algoOrdType":"grid","stopType":"1"}]`, tradingBotAlgoIDData)
+		args := []StopGridAlgoOrderRequest{
+			{AlgoID: "571039869070475264", InstrumentID: perpetualSwapPair.String(), AlgoOrderType: "CONTRACT_GRID", StopType: "2"},
+			{AlgoID: "198273485", InstrumentID: mainPair.String(), AlgoOrderType: "GRID", StopType: "1"},
+		}
+		before := slices.Clone(args)
+		_, err := ex.StopGridAlgoOrder(t.Context(), args)
+		require.NoError(t, err, "StopGridAlgoOrder must not error")
+		assert.Equal(t, before, args, "StopGridAlgoOrder should leave the caller's orders as they are")
 	})
 
 	t.Run("partial failure returns the rows", func(t *testing.T) {
@@ -553,6 +605,16 @@ func TestGridAlgoOrderListParams(t *testing.T) {
 	require.NoError(t, err, "gridAlgoOrderListParams must not error")
 	exp := url.Values{"algoOrdType": {"grid"}, "algoId": {"448965992920907776"}, "instId": {"BTC-USDT"}, "instType": {"SPOT"}, "after": {"448965992920907776"}, "before": {"448965992920907700"}, "limit": {"100"}}
 	assert.Equal(t, exp, params, "gridAlgoOrderListParams should set every parameter")
+
+	t.Run("upper case algo order type and lower case instrument type", func(t *testing.T) {
+		t.Parallel()
+		arg := &GridAlgoOrderListRequest{AlgoOrderType: "CONTRACT_GRID", InstrumentType: "swap"}
+		before := *arg
+		params, err := gridAlgoOrderListParams(arg)
+		require.NoError(t, err, "gridAlgoOrderListParams must not error")
+		assert.Equal(t, url.Values{"algoOrdType": {"contract_grid"}, "instType": {"SWAP"}}, params, "gridAlgoOrderListParams should set the letter case OKX takes")
+		assert.Equal(t, before, *arg, "gridAlgoOrderListParams should leave the caller's request as it is")
+	})
 }
 
 func TestGetGridAlgoOrderDetails(t *testing.T) {

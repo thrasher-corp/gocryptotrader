@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -103,8 +104,11 @@ func TestGetSOLStakingPurchaseRedeemHistory(t *testing.T) {
 func TestGetSOLStakingAPYHistory(t *testing.T) {
 	t.Parallel()
 	for _, days := range []uint64{0, 366} {
-		_, err := e.GetSOLStakingAPYHistory(t.Context(), days)
-		require.ErrorIsf(t, err, errAPYHistoryDaysOutOfRange, "GetSOLStakingAPYHistory must reject %d days", days)
+		t.Run(strconv.FormatUint(days, 10)+" days", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetSOLStakingAPYHistory(t.Context(), days)
+			require.ErrorIs(t, err, errAPYHistoryDaysOutOfRange, "GetSOLStakingAPYHistory must reject days out of range")
+		})
 	}
 
 	result, err := e.GetSOLStakingAPYHistory(contextGenerate(), 7)

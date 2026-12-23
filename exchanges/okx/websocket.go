@@ -1587,10 +1587,13 @@ func channelName(s *subscription.Subscription, a asset.Item) (string, error) {
 			return "", err
 		}
 		if spread {
-			if suffix == "1s" {
+			if suffix != "1s" {
+				return channelSpreadCandle + suffix, nil
+			}
+			if s.Asset != asset.All {
 				return "", fmt.Errorf("%w: %s for spreads", errUnsupportedCandleInterval, s.Interval)
 			}
-			return channelSpreadCandle + suffix, nil
+			// OKX has no one second candle channel for spreads, so candle1s leaves them out of all assets
 		}
 		return channelCandle + suffix, nil
 	case subscription.MyOrdersChannel:

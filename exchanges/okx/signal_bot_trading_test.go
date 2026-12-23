@@ -105,6 +105,9 @@ func TestCreateSignalBot(t *testing.T) {
 		{"missing leverage", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", InvestmentAmount: 100, SubOrderType: "9"}, errInvalidLeverage},
 		{"missing investment amount", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", Leverage: 10, SubOrderType: "9"}, order.ErrAmountMustBeSet},
 		{"missing sub order type", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", Leverage: 10, InvestmentAmount: 100}, errMissingSubOrderType},
+		{"take profit percentage without its type", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", Leverage: 10, InvestmentAmount: 100, SubOrderType: "9", ExitSetting: &SignalBotExitSetting{TakeProfitPercentage: 0.2}}, errTakeProfitStopLossTypeRequired},
+		{"stop loss percentage without its type", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", Leverage: 10, InvestmentAmount: 100, SubOrderType: "9", ExitSetting: &SignalBotExitSetting{StopLossPercentage: 0.1}}, errTakeProfitStopLossTypeRequired},
+		{"empty exit setting", &CreateSignalBotRequest{SignalChannelID: "627921182788161536", Leverage: 10, InvestmentAmount: 100, SubOrderType: "9", ExitSetting: &SignalBotExitSetting{}}, errTakeProfitStopLossTypeRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

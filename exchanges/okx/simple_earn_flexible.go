@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -52,8 +53,10 @@ func (e *Exchange) SavingsPurchaseOrRedemption(ctx context.Context, arg *Savings
 	if arg.Rate != 0 && (arg.Rate < minSavingsPurchaseRate || arg.Rate > maxSavingsPurchaseRate) {
 		return nil, fmt.Errorf("%w: %v must be between %v and %v", errSavingsRateOutOfRange, arg.Rate, minSavingsPurchaseRate, maxSavingsPurchaseRate)
 	}
+	body := *arg
+	body.Side = strings.ToLower(arg.Side)
 	var resp *SavingsPurchaseRedemptionResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, savingsPurchaseRedemptionEPL, http.MethodPost, "finance/savings/purchase-redempt", arg, &resp, request.AuthenticatedRequest)
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, savingsPurchaseRedemptionEPL, http.MethodPost, "finance/savings/purchase-redempt", &body, &resp, request.AuthenticatedRequest)
 }
 
 // GetLendingHistory returns the account's savings lending over the past month

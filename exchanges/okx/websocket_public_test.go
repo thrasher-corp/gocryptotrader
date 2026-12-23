@@ -1143,9 +1143,12 @@ func TestOrderBookArgument(t *testing.T) {
 		{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}},
 		{Channel: channelSpreadOrderBooks5, Asset: asset.Spread, Pairs: currency.Pairs{spreadPair}},
 	} {
-		qualified, err := e.channelArgument(sub, sub.Channel, sub.Asset, sub.Pairs[0])
-		require.NoError(t, err, "channelArgument must not error")
-		assert.Equalf(t, qualified, orderBookArgument(sub.Channel, sub.Pairs[0]), "the %s argument should be built as channelArgument marshals it", sub.Channel)
+		t.Run(sub.Channel, func(t *testing.T) {
+			t.Parallel()
+			qualified, err := e.channelArgument(sub, sub.Channel, sub.Asset, sub.Pairs[0])
+			require.NoError(t, err, "channelArgument must not error")
+			assert.Equal(t, qualified, orderBookArgument(sub.Channel, sub.Pairs[0]), "the argument should be built as channelArgument marshals it")
+		})
 	}
 }
 
@@ -1178,10 +1181,16 @@ func TestOrderBookStatesLock(t *testing.T) {
 	t.Parallel()
 	var s orderBookStates
 	btc := s.lock("BTC-USDT")
-	eth := s.lock("ETH-USDT")
-	assert.NotSame(t, btc, eth, "each ID should have a lock of its own")
+	locked := make(chan *orderBookLock, 1)
+	go func() { locked <- s.lock("ETH-USDT") }()
+	select {
+	case eth := <-locked:
+		assert.NotSame(t, btc, eth, "each ID should have a lock of its own")
+		eth.Unlock()
+	case <-time.After(time.Minute):
+		require.FailNow(t, "locking an ID must not wait for another ID's lock")
+	}
 	assert.False(t, btc.TryLock(), "lock should return the ID's lock held")
-	eth.Unlock()
 	btc.Unlock()
 	requireWaitsForLock(t, btc, func() { s.lock("BTC-USDT").Unlock() })
 }
@@ -2384,7 +2393,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			subs = append(subs, &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, QualifiedChannel: fmt.Sprintf(`{"channel":"tickers","instId":"TEST%d-USDT"}`, i)})
 		}
 		ex := hold(t, conn, subs...)
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 			synctest.Wait()
 			require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the recovery must send both its requests")
@@ -2452,7 +2461,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			t.Parallel()
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 			ex := hold(t, conn, sub)
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must find the subscription")
 				synctest.Wait()
 				require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "recoverOrderBook must unsubscribe and subscribe the channel")
@@ -2497,7 +2506,7 @@ func TestRecoverOrderBook(t *testing.T) {
 		}
 		recovery := recoveryKey{conn: conn, argument: argument}
 		require.True(t, ex.orderBookStates.beginRecovery(recovery), "beginRecovery must begin a recovery")
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 			synctest.Wait()
 			assert.Empty(t, conn.Requests(), "nothing should be sent while another recovery of the argument is under way")
@@ -2531,7 +2540,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				sub := books(asset.Spot)
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					answer := make(chan struct{})
 					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 						if req.Operation == operationUnsubscribe {
@@ -2576,7 +2585,7 @@ func TestRecoverOrderBook(t *testing.T) {
 					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
 					require.NoError(t, conn.Subscriptions().Add(s), "the connection must hold the subscription")
 				}
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					require.NoError(t, ex.recoverOrderBook(t.Context(), conn, channelOrderBooks, mainPair, errInvalidOrderbookSequence), "recoverOrderBook must not error")
 					time.Sleep(ex.WebsocketResponseMaxLimit + time.Second)
 					synctest.Wait()
@@ -2620,7 +2629,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			spot := books(asset.Spot)
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, spot), "AddSuccessfulSubscriptions must not error")
 			require.NoError(t, conn.Subscriptions().Add(spot), "the connection must hold the subscription")
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				next := time.Duration(tc.unanswered)*ex.WebsocketResponseMaxLimit + orderBookRecoveryRetryDelay
 				for attempt := range 2 {
 					var sent int
@@ -2798,7 +2807,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				t.Parallel()
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 				ex := hold(t, conn, books(asset.Spot))
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					answer := make(chan struct{})
 					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 						switch len(conn.Requests()) {
@@ -2847,7 +2856,7 @@ func TestRecoverOrderBook(t *testing.T) {
 		rpi := &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
 		tickers := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, QualifiedChannel: `{"channel":"tickers","instId":"BTC-USDT"}`}
 		ex := hold(t, conn, spot, rpi, tickers)
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			drop := func(s *subscription.Subscription) {
 				t.Helper()
 				require.NoErrorf(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "the flush must drop the %s channel", s.Channel)
@@ -2894,7 +2903,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				t.Parallel()
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 				ex := hold(t, conn, books(asset.Spot), books(asset.Margin))
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					push(t, ex, conn, -1, 10, tc.a)
 					// Another recovery on the connection holds its turn
 					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
@@ -2940,7 +2949,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 				spot := books(asset.Spot)
 				ex := hold(t, conn, spot)
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					push(t, ex, conn, -1, 10, asset.Spot)
 					exp := []string{operationSubscribe}
 					if tc.retry {
@@ -3051,7 +3060,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				eth := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{ethUSDT}, QualifiedChannel: orderBookArgument(channelOrderBooks, ethUSDT)}
 				ex := hold(t, conn, spot, eth)
 				require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, other), "TrackTestConnection must not error")
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					push(t, ex, conn, -1, 10, asset.Spot)
 					// Another recovery on the connection holds its turn
 					endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
@@ -3163,7 +3172,7 @@ func TestRecoverOrderBook(t *testing.T) {
 					subs = append(subs, books(asset.Margin))
 				}
 				ex := hold(t, conn, subs...)
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					var expSubs subscription.List
 					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 						if req.Operation == operationUnsubscribe {
@@ -3224,7 +3233,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			t.Parallel()
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 			ex := hold(t, conn, books(asset.Spot))
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				feed := venue(t, ex, conn, nil, asset.Spot, asset.Margin)
 				push(t, ex, conn, -1, 10, asset.Spot)
 				// Another recovery on the connection holds its turn
@@ -3258,7 +3267,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			t.Parallel()
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 			ex := hold(t, conn, books(asset.Spot))
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				feed := venue(t, ex, conn, nil, asset.Spot, asset.Margin)
 				push(t, ex, conn, -1, 10, asset.Spot)
 				margin := books(asset.Margin)
@@ -3290,7 +3299,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				spot := books(asset.Spot)
 				ex := hold(t, conn, spot)
 				recordUnanswered(t, &ex.subscriptionRequests, conn, spot)
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					answer := make(chan struct{})
 					feed := venue(t, ex, conn, func(operation string) bool {
 						if len(conn.Requests()) == 1 {
@@ -3333,7 +3342,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 			spot, margin := books(asset.Spot), books(asset.Margin)
 			ex := hold(t, conn, spot, margin)
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				feed := venue(t, ex, conn, nil, asset.Spot)
 				push(t, ex, conn, -1, 10, asset.Spot, asset.Margin)
 				// Another recovery on the connection holds its turn
@@ -3370,7 +3379,7 @@ func TestRecoverOrderBook(t *testing.T) {
 			spot, margin := books(asset.Spot), books(asset.Margin)
 			ex := hold(t, conn, spot, margin)
 			recordUnanswered(t, &ex.subscriptionRequests, conn, spot)
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				answer := make(chan struct{})
 				feed := venue(t, ex, conn, func(string) bool {
 					if len(conn.Requests()) == 1 {
@@ -3424,7 +3433,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				spot := books(asset.Spot)
 				rpi := &subscription.Subscription{Channel: channelOrderBooksRPI, Asset: tc.shallower, Pairs: currency.Pairs{mainPair}, QualifiedChannel: orderBookArgument(channelOrderBooksRPI, mainPair)}
 				ex := hold(t, conn, spot, rpi)
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					// The book of a subscription since dropped, which no snapshot of either channel has replaced
 					require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: asset.Spot, LastUpdateID: 10, LastUpdated: time.UnixMilli(1659792392540), Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}}}), "LoadSnapshot must not error")
 					push(t, ex, conn, 14, 15, asset.Spot)
@@ -3474,7 +3483,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				}
 				key, ok := broad.EnsureKeyed().(subscription.MatchableKey)
 				require.True(t, ok && key.Match(subscriptionKey{neighbour}), "the broad subscription's key must find its neighbour")
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					// The stores visit their entries in random order, so the broad key finds the neighbour first in about one lookup in eight
 					for attempt := range 200 {
 						// The last attempt's snapshot never comes
@@ -3522,7 +3531,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				configured.QualifiedChannel = `{"channel":"books","instId":"BTC-USDT","extraParams":"{\"updateInterval\":\"0\"}"}`
 				conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 				ex := hold(t, conn, plain, configured)
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					var first *subscription.Subscription
 					conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 						if req.Operation == operationSubscribe && first == nil && assert.Len(t, req.subs, 1, "each subscribe request should carry one subscription") {
@@ -4804,7 +4813,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 						require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 						require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 					}
-					boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					synctest.Test(t, func(t *testing.T) {
 						require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(`{"arg":`+argument+`,"action":"snapshot","data":[{"asks":[["102","1","0","1"],["103","3","0","1"]],"bids":[["101","1","0","1"]],"ts":"1700000000000","prevSeqId":-1,"seqId":10}]}`)), "the snapshot must load")
 						rest := &orderbook.Book{Exchange: ex.Name, Pair: mainPair, Asset: replaced, LastUpdated: time.UnixMilli(1700000000500), Asks: orderbook.Levels{{Price: 104, Amount: 4}}, Bids: orderbook.Levels{{Price: 100, Amount: 4}}}
 						require.NoError(t, rest.Process(), "the REST snapshot must load")
@@ -4860,7 +4869,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 							frame("update", `["102","4","0","1"]`, "", 1700000000200, ids[0], ids[1]),
 							frame("update", `["102","5","0","1"]`, "", 1700000000300, ids[1], ids[1]+1),
 						}
-						boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+						synctest.Test(t, func(t *testing.T) {
 							handle := func(a asset.Item, data []byte) {
 								require.NoErrorf(t, ex.wsHandleData(t.Context(), conns[a], data), "the %s connection's push must be handled", a)
 							}
@@ -4937,7 +4946,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 			}
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				for i, frame := range []string{
 					`{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["102","1","0","1"],["103","3","0","1"]],"bids":[["101","1","0","1"]],"ts":"1700000000000","prevSeqId":-1,"seqId":10}]}`,
 					`{"arg":{"channel":"books5","instId":"BTC-USDT"},"data":[{"asks":[["102","4","0","2"]],"bids":[["101","5","0","2"]],"ts":"1700000000500","seqId":10}]}`,
@@ -5299,7 +5308,7 @@ func TestWebsocketProcessSpreadOrderBooks(t *testing.T) {
 		snapshot := func(checksum int64) string {
 			return fmt.Sprintf(`{"arg":{"channel":"sprd-books-l2-tbt","sprdId":"BTC-USDT_BTC-USDT-SWAP"},"action":"snapshot","data":[{"asks":[["0","1","1"]],"bids":[["-2.50","3","1"]],"ts":"1700000000000","checksum":%d,"prevSeqId":-1,"seqId":1}]}`, checksum)
 		}
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			var mu sync.Mutex
 			var received []string
 			conn := dialWebsocketTestServer(t, ex, businessConnection, func(id, operation string, arguments []json.RawMessage) []string {
@@ -6076,7 +6085,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 					require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 				}
 				require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, push, true), "the snapshot must load both books")
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					// The margin pair is disabled for the gap which begins the recovery, and enabled again a second later
 					reached := []asset.Item{asset.Spot}
 					sequence := int64(12)
@@ -6240,7 +6249,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 					loaded := slices.DeleteFunc(slices.Clone(assets), func(a asset.Item) bool { return a == missed })
 					conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 					require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
-					boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+					synctest.Test(t, func(t *testing.T) {
 						subscribe := func(channel string) (subs subscription.List) {
 							for _, a := range assets {
 								s := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
@@ -6526,7 +6535,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 			require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
 		}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, assets, push, true), "the snapshot must load")
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			answer := make(chan struct{})
 			conn.reply = func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
 				if req.Operation == operationSubscribe {

@@ -66,12 +66,15 @@ func TestSavingsPurchaseOrRedemption(t *testing.T) {
 	}{
 		{name: "every optional parameter", arg: &SavingsPurchaseRedemptionRequest{Currency: currency.BTC, Amount: 1, Side: "purchase", Rate: 0.01}, body: `{"ccy":"BTC","amt":"1","side":"purchase","rate":"0.01"}`},
 		{name: "required parameters only", arg: &SavingsPurchaseRedemptionRequest{Currency: currency.BTC, Amount: 1, Side: "redempt"}, body: `{"ccy":"BTC","amt":"1","side":"redempt"}`},
+		{name: "side in upper case", arg: &SavingsPurchaseRedemptionRequest{Currency: currency.BTC, Amount: 1, Side: "PURCHASE", Rate: 0.01}, body: `{"ccy":"BTC","amt":"1","side":"purchase","rate":"0.01"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newRequestPinExchange(t, "/finance/savings/purchase-redempt", tc.body, []map[string]string{{"ccy": "BTC", "amt": "1", "side": tc.arg.Side}})
+			before := *tc.arg
 			_, err := ex.SavingsPurchaseOrRedemption(t.Context(), tc.arg)
 			require.NoError(t, err, "SavingsPurchaseOrRedemption must not error")
+			assert.Equal(t, before, *tc.arg, "SavingsPurchaseOrRedemption should leave the caller's request as it is")
 		})
 	}
 

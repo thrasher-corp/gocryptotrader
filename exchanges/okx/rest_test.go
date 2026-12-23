@@ -791,11 +791,22 @@ func newNoRequestExchange(t *testing.T) *Exchange {
 	}))
 }
 
+// expectRequest serves requests with h and fails the test should none arrive, as h's checks would then not have run
+func expectRequest(t *testing.T, h http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	var arrived atomic.Bool
+	t.Cleanup(func() { assert.True(t, arrived.Load(), "the mock exchange should receive a request") })
+	return func(w http.ResponseWriter, r *http.Request) {
+		arrived.Store(true)
+		h(w, r)
+	}
+}
+
 // newRequestPinExchange returns an exchange whose mock server checks each request is a POST to path carrying the JSON
 // body want, and answers it with data
 func newRequestPinExchange(t *testing.T, path, want string, data any) *Exchange {
 	t.Helper()
-	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newMockExchange(t, expectRequest(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method, "request method should be POST")
 		assert.Equal(t, path, r.URL.Path, "request path should match")
 		body, err := io.ReadAll(r.Body)
@@ -810,7 +821,7 @@ func newRequestPinExchange(t *testing.T, path, want string, data any) *Exchange 
 // want, and answers it with data
 func newQueryPinExchange(t *testing.T, path string, want url.Values, data any) *Exchange {
 	t.Helper()
-	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newMockExchange(t, expectRequest(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method, "request method should be GET")
 		assert.Equal(t, path, r.URL.Path, "request path should match")
 		assert.Equal(t, want, r.URL.Query(), "request query should carry the expected parameters")
@@ -822,7 +833,7 @@ func newQueryPinExchange(t *testing.T, path string, want url.Values, data any) *
 // the array under the body's key, and answers with data
 func newEntryCountExchange(t *testing.T, key string, count int, data any) *Exchange {
 	t.Helper()
-	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newMockExchange(t, expectRequest(t, func(w http.ResponseWriter, r *http.Request) {
 		var sent map[string]json.RawMessage
 		if assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "the request body should decode") {
 			var entries []json.RawMessage

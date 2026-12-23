@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -46,7 +47,7 @@ func (e *Exchange) GetTakerVolume(ctx context.Context, arg *TakerVolumeRequest) 
 	if err != nil {
 		return nil, err
 	}
-	params.Set("instType", arg.InstrumentType)
+	params.Set("instType", strings.ToUpper(arg.InstrumentType))
 	var resp []TakerVolumeResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getTakerVolumeEPL, http.MethodGet, common.EncodeURLValues("rubik/stat/taker-volume", params), nil, &resp, request.UnauthenticatedRequest)
 }

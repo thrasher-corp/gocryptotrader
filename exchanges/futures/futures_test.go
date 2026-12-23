@@ -432,6 +432,73 @@ func TestPositionControllerTestTrackNewOrder(t *testing.T) {
 	var pcp *PositionController
 	err = pcp.TrackNewOrder(nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	algoTypes := []order.Type{order.Trigger, order.ConditionalStop, order.OCO, order.TrailingStop, order.Chase, order.TWAP}
+	for _, tc := range []struct {
+		name     string
+		types    []order.Type
+		status   order.Status
+		executed float64
+		tracked  bool
+	}{
+		{name: "resting", types: algoTypes, status: order.Active},
+		{name: "triggered", types: algoTypes, status: order.Closed},
+		{name: "cancelled", types: algoTypes, status: order.Cancelled},
+		{name: "partly executed", types: algoTypes, status: order.PartiallyFilled, executed: .5, tracked: true},
+		{name: "cancelled with executions", types: algoTypes, status: order.Cancelled, executed: .5, tracked: true},
+		{name: "closed with executions", types: algoTypes, status: order.Closed, executed: 4, tracked: true},
+		{name: "filled", types: algoTypes, status: order.Filled, executed: 4, tracked: true},
+		{name: "filled without an executed amount", types: algoTypes, status: order.Filled, tracked: true},
+		{name: "resting", types: []order.Type{order.Limit, order.Market}, status: order.Active, tracked: true},
+	} {
+		for _, oType := range tc.types {
+			t.Run(tc.name+" "+oType.Lower(), func(t *testing.T) {
+				t.Parallel()
+				pc := SetupPositionController()
+				d := &order.Detail{Exchange: "Test", Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error")
+				positions, err := pc.GetPositionsForExchange("Test", asset.Futures, currency.NewBTCUSDT())
+				if !tc.tracked {
+					require.ErrorIs(t, err, ErrPositionNotFound, "an order left out must open no position")
+					assert.Equal(t, "Test", d.Exchange, "TrackNewOrder should leave the name the order manager looks the order up by")
+					return
+				}
+				require.NoError(t, err, "GetPositionsForExchange must not error")
+				require.Len(t, positions, 1, "a tracked order must open a position")
+				assert.Equal(t, "4", positions[0].LatestSize.String(), "the position should have the order's size")
+			})
+		}
+	}
+
+	t.Run("a trailing stop which rests and then fills opens one position", func(t *testing.T) {
+		t.Parallel()
+		pc := SetupPositionController()
+		d := &order.Detail{Exchange: "Test", Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", Type: order.TrailingStop, Status: order.Active, Amount: 4}
+		require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error while the order rests")
+		_, err := pc.GetPositionsForExchange("Test", asset.Futures, currency.NewBTCUSDT())
+		require.ErrorIs(t, err, ErrPositionNotFound, "the resting order must open no position")
+		d.Status, d.ExecutedAmount = order.Filled, 4
+		require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error once the order fills")
+		positions, err := pc.GetPositionsForExchange("Test", asset.Futures, currency.NewBTCUSDT())
+		require.NoError(t, err, "GetPositionsForExchange must not error")
+		require.Len(t, positions, 1, "the fill must open one position")
+		assert.Equal(t, "4", positions[0].LatestSize.String(), "the position should have the order's size")
+	})
+
+	for _, a := range asset.Supported() {
+		t.Run("resting conditional order of "+a.String(), func(t *testing.T) {
+			t.Parallel()
+			pc := SetupPositionController()
+			err := pc.TrackNewOrder(&order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: a, Side: order.Short, OrderID: "900", Type: order.ConditionalStop, Status: order.Active, Amount: 4})
+			if !a.IsFutures() {
+				require.ErrorIs(t, err, ErrNotFuturesAsset, "TrackNewOrder must refuse an order of another asset")
+				return
+			}
+			require.NoError(t, err, "TrackNewOrder must not error")
+			_, err = pc.GetPositionsForExchange(testExchange, a, currency.NewBTCUSDT())
+			assert.ErrorIs(t, err, ErrPositionNotFound, "a resting order should open no position")
+		})
+	}
 }
 
 func TestGetLatestPNLSnapshot(t *testing.T) {

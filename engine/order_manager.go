@@ -1101,13 +1101,14 @@ func (s *store) upsert(od *order.Detail) (*OrderUpsertResponse, error) {
 		return nil, errNilOrder
 	}
 	lName := strings.ToLower(od.Exchange)
-	_, err := s.exchangeManager.GetExchangeByName(lName)
+	exch, err := s.exchangeManager.GetExchangeByName(lName)
 	if err != nil {
 		return nil, err
 	}
 	s.m.Lock()
 	defer s.m.Unlock()
 	if od.AssetType.IsFutures() {
+		od.Exchange = exch.GetName() // For the sync to find an order the tracker leaves out, as in add
 		err = s.futuresPositionController.TrackNewOrder(od)
 		if err != nil && !errors.Is(err, futures.ErrPositionClosed) {
 			return nil, err
@@ -1164,7 +1165,8 @@ func (s *store) add(det *order.Detail) error {
 	}
 
 	name := strings.ToLower(det.Exchange)
-	if _, err := s.exchangeManager.GetExchangeByName(name); err != nil {
+	exch, err := s.exchangeManager.GetExchangeByName(name)
+	if err != nil {
 		return err
 	}
 
@@ -1184,6 +1186,9 @@ func (s *store) add(det *order.Detail) error {
 	if !det.AssetType.IsFutures() {
 		return nil
 	}
+	// The tracker leaves out a resting algo order without changing its name, and the sync finds it by the exchange's own
+	// name, however the caller spelt it
+	det.Exchange = exch.GetName()
 	return s.futuresPositionController.TrackNewOrder(det)
 }
 

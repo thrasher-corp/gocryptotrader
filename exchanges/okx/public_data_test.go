@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -30,7 +31,9 @@ func TestGetInstruments(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "missing instrument type", arg: &InstrumentsRequest{Underlying: mainPair.String()}, err: errInvalidInstrumentType},
 		{name: "option without family or underlying", arg: &InstrumentsRequest{InstrumentType: instTypeOption}, err: errInstrumentFamilyOrUnderlyingRequired},
+		{name: "lower case option without family or underlying", arg: &InstrumentsRequest{InstrumentType: "option"}, err: errInstrumentFamilyOrUnderlyingRequired},
 		{name: "events without series", arg: &InstrumentsRequest{InstrumentType: instTypeEvents}, err: errSeriesIDRequired},
+		{name: "lower case events without series", arg: &InstrumentsRequest{InstrumentType: "events"}, err: errSeriesIDRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -217,6 +220,14 @@ func TestGetInstruments(t *testing.T) {
 			}
 			assert.Equal(t, exp, resp[0], "GetInstruments should decode every field")
 		}
+	})
+
+	t.Run("instrument type in lower case", func(t *testing.T) {
+		t.Parallel()
+		arg := &InstrumentsRequest{InstrumentType: "spot"}
+		_, err := newQueryPinExchange(t, "/public/instruments", url.Values{"instType": {"SPOT"}}, []map[string]string{{"instType": "SPOT"}}).GetInstruments(t.Context(), arg)
+		require.NoError(t, err, "GetInstruments must not error")
+		assert.Equal(t, "spot", arg.InstrumentType, "GetInstruments should leave the caller's request as it is")
 	})
 }
 
@@ -929,6 +940,20 @@ func TestGetOpenInterestData(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetOpenInterestData should return the instrument's open interest")
 	}
+
+	t.Run("instrument type in lower case", func(t *testing.T) {
+		t.Parallel()
+		arg := &OpenInterestRequest{InstrumentType: "swap"}
+		before := *arg
+		_, err := newQueryPinExchange(t, "/public/open-interest", url.Values{"instType": {"SWAP"}}, []map[string]string{{"instType": "SWAP"}}).GetOpenInterestData(t.Context(), arg)
+		require.NoError(t, err, "GetOpenInterestData must not error")
+		assert.Equal(t, before, *arg, "GetOpenInterestData should leave the caller's request as it is")
+	})
+	t.Run("lower case option without instrument family", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOpenInterestData(t.Context(), &OpenInterestRequest{InstrumentType: "option"})
+		require.ErrorIs(t, err, errInstrumentFamilyRequired, "GetOpenInterestData must require an option instrument family")
+	})
 }
 
 func TestGetLimitPrice(t *testing.T) {
@@ -1172,6 +1197,15 @@ func TestGetMarkPrice(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetMarkPrice should return mark prices")
 	}
+
+	t.Run("instrument type in lower case", func(t *testing.T) {
+		t.Parallel()
+		arg := &MarkPriceRequest{InstrumentType: "swap"}
+		before := *arg
+		_, err := newQueryPinExchange(t, "/public/mark-price", url.Values{"instType": {"SWAP"}}, []map[string]string{{"instType": "SWAP"}}).GetMarkPrice(t.Context(), arg)
+		require.NoError(t, err, "GetMarkPrice must not error")
+		assert.Equal(t, before, *arg, "GetMarkPrice should leave the caller's request as it is")
+	})
 }
 
 func TestGetPositionTiers(t *testing.T) {
@@ -1185,6 +1219,7 @@ func TestGetPositionTiers(t *testing.T) {
 		{name: "missing instrument type", arg: &PositionTiersRequest{TradeMode: TradeModeCross, Currency: currency.ETH}, err: errInvalidInstrumentType},
 		{name: "missing trade mode", arg: &PositionTiersRequest{InstrumentType: instTypeFutures, InstrumentFamilies: []string{futuresPair.String()}, Currency: currency.ETH}, err: errInvalidTradeMode},
 		{name: "derivative without instrument family", arg: &PositionTiersRequest{InstrumentType: instTypeFutures, TradeMode: TradeModeCross}, err: errInstrumentFamilyRequired},
+		{name: "lower case derivative without instrument family", arg: &PositionTiersRequest{InstrumentType: "futures", TradeMode: TradeModeCross}, err: errInstrumentFamilyRequired},
 		{name: "margin without instrument ID or currency", arg: &PositionTiersRequest{InstrumentType: instTypeMargin, TradeMode: TradeModeCross}, err: errEitherInstIDOrCcyIsRequired},
 		{name: "too many instrument families", arg: &PositionTiersRequest{InstrumentType: instTypeSwap, TradeMode: TradeModeCross, InstrumentFamilies: []string{"BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "DOGE-USDT", "LTC-USDT"}}, err: errExceedLimit},
 		{name: "too many instrument IDs", arg: &PositionTiersRequest{InstrumentType: instTypeMargin, TradeMode: TradeModeCross, InstrumentIDs: []string{"BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "DOGE-USDT", "LTC-USDT"}}, err: errExceedLimit},
@@ -1249,6 +1284,18 @@ func TestGetPositionTiers(t *testing.T) {
 			assert.NotEmpty(t, result, "GetPositionTiers should return tiers")
 		}
 	})
+
+	for given, sent := range map[string]string{"CROSS": TradeModeCross, "Isolated": TradeModeIsolated} {
+		t.Run("lower case instrument type and "+given+" trade mode", func(t *testing.T) {
+			t.Parallel()
+			arg := &PositionTiersRequest{InstrumentType: "swap", TradeMode: given, InstrumentFamilies: []string{"BTC-USDT"}}
+			before := *arg
+			before.InstrumentFamilies = slices.Clone(arg.InstrumentFamilies)
+			_, err := newQueryPinExchange(t, "/public/position-tiers", url.Values{"instType": {"SWAP"}, "tdMode": {sent}, "instFamily": {"BTC-USDT"}}, []map[string]string{{"tier": "1"}}).GetPositionTiers(t.Context(), arg)
+			require.NoError(t, err, "GetPositionTiers must not error")
+			assert.Equal(t, before, *arg, "GetPositionTiers should leave the caller's request as it is")
+		})
+	}
 }
 
 func TestGetInterestRateAndLoanQuota(t *testing.T) {
@@ -1331,6 +1378,12 @@ func TestGetPublicUnderlyings(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetPublicUnderlyings should return underlyings")
 	}
+
+	t.Run("instrument type in lower case", func(t *testing.T) {
+		t.Parallel()
+		_, err := newQueryPinExchange(t, "/public/underlying", url.Values{"instType": {"SWAP"}}, [][]string{{"BTC-USDT"}}).GetPublicUnderlyings(t.Context(), "swap")
+		require.NoError(t, err, "GetPublicUnderlyings must not error")
+	})
 }
 
 func TestGetInsuranceFundInformation(t *testing.T) {
@@ -1344,6 +1397,7 @@ func TestGetInsuranceFundInformation(t *testing.T) {
 		{name: "empty request", arg: &InsuranceFundRequest{}, err: errInvalidInstrumentType},
 		{name: "missing instrument type", arg: &InsuranceFundRequest{Limit: 2}, err: errInvalidInstrumentType},
 		{name: "derivative without instrument family", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, Limit: 2}, err: errInstrumentFamilyRequired},
+		{name: "lower case derivative without instrument family", arg: &InsuranceFundRequest{InstrumentType: "swap", Limit: 2}, err: errInstrumentFamilyRequired},
 		{name: "margin without currency", arg: &InsuranceFundRequest{InstrumentType: instTypeMargin, Limit: 2}, err: currency.ErrCurrencyCodeEmpty},
 		{name: "start after end", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, InstrumentFamily: mainPair.String(), Before: time.UnixMilli(1795404858000), After: time.UnixMilli(1795404798000)}, err: common.ErrStartAfterEnd},
 		{name: "start equal to end", arg: &InsuranceFundRequest{InstrumentType: instTypeSwap, InstrumentFamily: mainPair.String(), Before: time.UnixMilli(1795404858000), After: time.UnixMilli(1795404858000)}, err: common.ErrStartEqualsEnd},
@@ -1436,6 +1490,15 @@ func TestGetInsuranceFundInformation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("lower case instrument type and upper case record type", func(t *testing.T) {
+		t.Parallel()
+		arg := &InsuranceFundRequest{InstrumentType: "swap", Type: "BANKRUPTCY_LOSS", InstrumentFamily: "BTC-USDT"}
+		before := *arg
+		_, err := newQueryPinExchange(t, "/public/insurance-fund", url.Values{"instType": {"SWAP"}, "type": {"bankruptcy_loss"}, "instFamily": {"BTC-USDT"}}, []map[string]string{{"instType": "SWAP"}}).GetInsuranceFundInformation(t.Context(), arg)
+		require.NoError(t, err, "GetInsuranceFundInformation must not error")
+		assert.Equal(t, before, *arg, "GetInsuranceFundInformation should leave the caller's request as it is")
+	})
 }
 
 func TestCurrencyUnitConvert(t *testing.T) {

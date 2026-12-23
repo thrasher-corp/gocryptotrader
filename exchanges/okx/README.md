@@ -106,11 +106,13 @@ trader's lead instruments.
   either alone; another order's attachment is refused, as OKX amends it by an ID an order modification cannot name. An
   amendment by client order ID reports the order ID from OKX's reply. A spread amendment's zero price leaves the price
   unchanged, so a spread is repriced to zero by `AmendSpreadOrder` with a `NewPrice` pointing at zero.
-+ A conditional order's amendment, and an algo order's size change, read the order first, which must be the order the
-  amendment names, and amend it by the algo ID read: a conditional order without a stop-loss leg has its take-profit leg
-  amended, and an algo order sized in the quote currency has its size amended by `AmendAlgoOrder` alone, as an order
-  modification's amount is in the base currency. OKX amends no client order ID or slippage tolerance, so an amendment
-  changing either is refused.
++ `ModifyOrder` reads an algo order before amending it: the order read must be the one the amendment names, and is
+  amended by the algo ID read. A conditional order without a stop-loss leg has its take-profit leg amended, and an algo
+  order sized in the quote currency has its size amended by `AmendAlgoOrder` alone, as an order modification's amount
+  is in the base currency. An OCO order's amendment prices both legs, unless it changes the size alone: a leg named a
+  market order with a new trigger price but no order price is sent at market, any other leg's order price is sent only
+  when given, and a leg at market named a limit order needs one. OKX amends no client order ID or slippage tolerance,
+  so an amendment changing either is refused.
 + OKX states each order's outcome in its own row of the reply, and a row can carry an order ID for an order OKX
   rejected. A placement, amendment or cancellation is reported only when its row states success and names the order
   requested, by its order ID, or by the client order ID the row echoes when the request had no order ID; otherwise the
@@ -176,7 +178,7 @@ trader's lead instruments.
   to the orders OKX reads back with it. A type and time in force no pending order reads back as, such as a market order
   with any time in force, is refused, as `CancelAllOrders` refuses it.
 + An algo order takes effect by placing ordinary orders, which carry its fills, so a triggered algo order is reported
-  closed rather than filled.
+  closed rather than filled, and an algo order itself makes up no futures position.
 + Fees are reported as costs, positive when charged; a maker's rebate, which OKX reports beside the fee, lowers the fee
   when both are in the same currency. A cost is in the currency the order traded against, which OKX can state apart
   from the pair's quote, such as USDC on a BTC-USD book.
@@ -220,7 +222,8 @@ which reports the same changes with every amount, and its pushes are relayed as 
 
 ### Market data
 
-+ `UpdateTickers` updates every enabled pair of an asset from one request.
++ `UpdateTickers` updates an asset's enabled pairs from one request, apart from spreads, whose enabled pairs each take
+  one for the ticker and one for the top of the book.
 + A ticker generated while its instrument is in OKX's pre-open state may quote its best ask below its best bid, as OKX
   allows then. The state is judged at the ticker's own time: by the instrument's switch from its call auction or
   pre-quote to continuous trading when OKX gives the switch time, by the listing time of a spot, margin, perpetual swap
@@ -234,7 +237,7 @@ which reports the same changes with every amount, and its pushes are relayed as 
   of that type requested before the push neither holds the instrument again nor sets its state. A spot, margin,
   perpetual swap, futures or option instrument which no type holds has no state, while event contracts and instruments
   pushed without a type, which no listing holds, keep the state last pushed.
-+ `UpdateOrderbook` fetches 400 levels a side, and a spread's book keeps its zero and negative prices.
++ `UpdateOrderbook` asks for 400 levels a side, or 50 for a spread, whose book keeps its zero and negative prices.
 + Candles of six hours and longer use OKX's UTC opening times, apart from those of a websocket channel configured by its
   UTC+8 name, such as `candle1D`. `GetHistoricCandles` and `GetHistoricCandlesExtended` build three, five and fifteen
   day candles from daily ones, as OKX opens its three and five day ones on other days, and six month candles, which OKX
@@ -270,7 +273,8 @@ a share the package chooses itself, as OKX limits the connections per channel ra
 
 The default subscriptions are trades, order books and tickers for every enabled asset, block tickers and block trades
 for every enabled perpetual swap, structure block trades, and, when authenticated, orders, spread trades and the
-account.
+account. OKX has no one second candle channel for spreads, so a subscription to one second candles for all assets skips
+the spread asset.
 
 A subscription is tracked only once OKX acknowledges it. A request's replies are awaited for the connection's response
 limit; the subscriptions OKX acknowledged by then are tracked, and those it rejected or did not answer are left

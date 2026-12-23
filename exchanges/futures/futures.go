@@ -35,11 +35,19 @@ func (c *PositionController) TrackNewOrder(d *order.Detail) error {
 	if d == nil {
 		return errNilOrder
 	}
-	var err error
-	d.Exchange, err = checkTrackerPrerequisitesLowerExchange(d.Exchange, d.AssetType, d.Pair)
+	exch, err := checkTrackerPrerequisitesLowerExchange(d.Exchange, d.AssetType, d.Pair)
 	if err != nil {
 		return err
 	}
+	switch d.Type {
+	case order.Trigger, order.ConditionalStop, order.OCO, order.TrailingStop, order.Chase, order.TWAP:
+		// These can act by placing other orders, which then carry the executions. The exchange name stays as it is, as
+		// the order manager looks the order up by it
+		if d.ExecutedAmount == 0 && d.Status != order.Filled {
+			return nil
+		}
+	}
+	d.Exchange = exch
 	c.m.Lock()
 	defer c.m.Unlock()
 	exchMap, ok := c.multiPositionTrackers[key.NewExchangeAssetPair(d.Exchange, d.AssetType, d.Pair)]

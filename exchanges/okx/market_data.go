@@ -92,7 +92,7 @@ func orderBookParams(arg *OrderBookRequest) (url.Values, error) {
 	return params, nil
 }
 
-// GetCandlesticks retrieves an instrument's latest 1,440 candlesticks
+// GetCandlesticks retrieves a page of an instrument's latest 1,440 candlesticks
 func (e *Exchange) GetCandlesticks(ctx context.Context, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
 	return e.getCandlesticksFrom(ctx, "market/candles", getCandlesticksEPL, arg)
 }
@@ -128,7 +128,7 @@ func candlestickParams(instrumentID string, bar kline.Interval, after, before ti
 	params.Set("instId", instrumentID)
 	if bar != 0 {
 		barString := IntervalFromString(bar, true)
-		if barString == "" {
+		if barString == "" || bar == kline.EightHour { // OKX has eight hours as a statistic's period, not as a bar
 			return nil, fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, bar)
 		}
 		params.Set("bar", barString)

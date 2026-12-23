@@ -2,6 +2,7 @@ package okx
 
 import (
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -148,8 +149,11 @@ func TestGetETHStakingPurchaseRedeemHistory(t *testing.T) {
 func TestGetETHStakingAPYHistory(t *testing.T) {
 	t.Parallel()
 	for _, days := range []uint64{0, 366} {
-		_, err := e.GetETHStakingAPYHistory(t.Context(), days)
-		require.ErrorIsf(t, err, errAPYHistoryDaysOutOfRange, "GetETHStakingAPYHistory must reject %d days", days)
+		t.Run(strconv.FormatUint(days, 10)+" days", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetETHStakingAPYHistory(t.Context(), days)
+			require.ErrorIs(t, err, errAPYHistoryDaysOutOfRange, "GetETHStakingAPYHistory must reject days out of range")
+		})
 	}
 
 	result, err := e.GetETHStakingAPYHistory(contextGenerate(), 34)

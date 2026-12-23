@@ -340,6 +340,7 @@ type AccountConfigurationResponse struct {
 	MainUserID                     string          `json:"mainUid"`
 	AccountLevel                   types.Number    `json:"acctLv"` // 1: Spot mode, 2: Futures mode, 3: Multi-currency margin, 4: Portfolio margin
 	AccountSelfTradePreventionMode string          `json:"acctStpMode"`
+	CorporateActionOrderMode       string          `json:"caOrdMode"` // relist or cancel_only
 	PositionMode                   string          `json:"posMode"`
 	AutoLoan                       bool            `json:"autoLoan"`
 	GreeksType                     string          `json:"greeksType"`
@@ -989,7 +990,7 @@ type AccountModeResponse struct {
 
 // SetCollateralAssetsRequest holds the parameters for setting collateral assets
 type SetCollateralAssetsRequest struct {
-	Type              string          `json:"type,omitempty"` // all or custom
+	Type              string          `json:"type"` // all or custom
 	CollateralEnabled bool            `json:"collateralEnabled"`
 	Currencies        []currency.Code `json:"ccyList,omitempty"` // Required when Type is custom
 }

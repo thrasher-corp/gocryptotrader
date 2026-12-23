@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -94,7 +95,7 @@ func TestNewRateLimits(t *testing.T) {
 
 func TestWebsocketControlLimiter(t *testing.T) {
 	t.Parallel()
-	boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+	synctest.Test(t, func(t *testing.T) {
 		limiter := websocketControlLimiter()
 		start := time.Now()
 		for range 20 {
@@ -201,7 +202,7 @@ func TestBatchLimitersTrackOrderBudgets(t *testing.T) {
 			assert.Equal(t, tc.maxOrders, orderBudgets[tc.epl], "the budget should hold a request's most orders")
 			refill := float64(tc.budget-tc.maxOrders) / twoSecondsInterval.Seconds()
 			assert.InEpsilon(t, refill, float64(rateLimits[tc.epl].Limit()), 1e-9, "the budget should refill all but one request's orders every 2 seconds")
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				definitions := newRateLimits()
 				type send struct {
 					at     time.Duration
@@ -365,7 +366,10 @@ func TestOrderWeightedEPL(t *testing.T) {
 	t.Parallel()
 	require.LessOrEqual(t, endpointLimitCount, request.EndpointLimit(1)<<orderCountShift, "every declared endpoint limit must fit below the order count")
 	for _, orders := range []int{0, 1} {
-		assert.Equalf(t, cancelAlgoOrderEPL, orderWeightedEPL(cancelAlgoOrderEPL, orders), "%d orders should take the budget's own limit", orders)
+		t.Run("orders "+strconv.Itoa(orders), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, cancelAlgoOrderEPL, orderWeightedEPL(cancelAlgoOrderEPL, orders), "the budget's own limit should be taken")
+		})
 	}
 	seen := make(map[request.EndpointLimit]int)
 	for orders := 2; orders <= maxOrdersPerBatch; orders++ {

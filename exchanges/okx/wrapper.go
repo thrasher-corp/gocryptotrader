@@ -2135,8 +2135,12 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 		if err := checkRiskManagementExtras(&action.RiskManagementModes); err != nil {
 			return nil, err
 		}
-		legsUnchanged := takeProfit.Price == 0 && takeProfit.LimitPrice == 0 && stopLoss.Price == 0 && stopLoss.LimitPrice == 0
-		if action.Amount <= 0 || !legsUnchanged {
+		for _, leg := range []*order.RiskManagement{&takeProfit, &stopLoss} {
+			if leg.OrderType == order.Market && leg.Price > 0 && leg.LimitPrice == 0 {
+				leg.LimitPrice = marketOrderPrice
+			}
+		}
+		if action.Amount <= 0 || riskManagementSet(&action.RiskManagementModes) {
 			switch {
 			case takeProfit.Price <= 0 && takeProfit.LimitPrice <= 0:
 				return nil, fmt.Errorf("%w, either take profit trigger price or order price is required", limits.ErrPriceBelowMin)
@@ -2188,9 +2192,11 @@ func (e *Exchange) amendedAlgoOrder(ctx context.Context, action *order.Modify) (
 // the leg conditionalLeg reads its prices from. An amendment is refused when
 // it gives a new size to an order algoQuoteSized calls quote sized, when its
 // prices change what algoQuoteSized says of the order, as the order's size
-// would then be read in the other currency, or when it leaves a spot or margin
-// OCO buy with one leg at market and one at a limit price, which SubmitOrder
-// refuses to place as one size cannot serve both legs.
+// would then be read in the other currency, when it names a leg at market a
+// limit order without giving a limit price, which would leave the leg at
+// market, or when it leaves a spot or margin OCO buy with one leg at market and
+// one at a limit price, which SubmitOrder refuses to place as one size cannot
+// serve both legs.
 func fitAlgoAmendment(algoAmend *AmendAlgoOrderRequest, action *order.Modify, algo *AlgoOrderResponse) error {
 	if action.Type == order.ConditionalStop && algo.StopLossOrderPrice.Float64() == 0 && algo.StopLossTriggerPrice.Float64() == 0 {
 		algoAmend.NewTakeProfitTriggerPrice, algoAmend.NewStopLossTriggerPrice = algoAmend.NewStopLossTriggerPrice, 0
@@ -2209,6 +2215,11 @@ func fitAlgoAmendment(algoAmend *AmendAlgoOrderRequest, action *order.Modify, al
 			*price[0] = *price[1]
 		}
 	}
+	takeProfit, stopLoss := &action.RiskManagementModes.TakeProfit, &action.RiskManagementModes.StopLoss
+	if (takeProfit.OrderType == order.Limit && takeProfit.LimitPrice == 0 && algo.TakeProfitOrderPrice.Float64() == marketOrderPrice) ||
+		(stopLoss.OrderType == order.Limit && stopLoss.LimitPrice == 0 && algo.StopLossOrderPrice.Float64() == marketOrderPrice) {
+		return fmt.Errorf("%w: a leg at market needs a limit price to become a limit order", limits.ErrPriceBelowMin)
+	}
 	spotOrMarginOCOBuy := strings.EqualFold(amended.OrderType, orderOCO) && amended.Side.IsLong() && (action.AssetType == asset.Spot || action.AssetType == asset.Margin)
 	if spotOrMarginOCOBuy && (amended.TakeProfitOrderPrice.Float64() == marketOrderPrice) != (amended.StopLossOrderPrice.Float64() == marketOrderPrice) {
 		return fmt.Errorf("%w: an OCO buy with one leg at market and one at a limit price", order.ErrUnknownSubmissionAmountType)
@@ -2220,11 +2231,11 @@ func fitAlgoAmendment(algoAmend *AmendAlgoOrderRequest, action *order.Modify, al
 	return nil
 }
 
-// amendedTriggerPriceType returns the trigger price type an amendment sends
-// beside a new trigger price, and none without one: the zero price type is the
-// last price, so sending it alone would reset a type the order already has.
+// amendedTriggerPriceType returns the trigger price type an amendment sends.
+// Without a new trigger price it leaves out the last price, the zero price
+// type, as that cannot be told from a type the caller left unset.
 func amendedTriggerPriceType(triggerPrice float64, pt order.PriceType) string {
-	if triggerPrice <= 0 {
+	if triggerPrice <= 0 && pt == order.LastPrice {
 		return ""
 	}
 	return priceTypeString(pt)

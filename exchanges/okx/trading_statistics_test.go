@@ -122,6 +122,15 @@ func TestGetTakerVolume(t *testing.T) {
 		require.NoError(t, err, "GetTakerVolume must accept a window which ends as it starts")
 		assert.Equal(t, []TakerVolumeResponse{{Timestamp: types.Time(time.UnixMilli(1795363200000)), SellVolume: 3881.4043, BuyVolume: 4035.2973}}, result, "GetTakerVolume should return the volume of the bucket which starts then")
 	})
+	t.Run("instrument type in lower case", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/rubik/stat/taker-volume", url.Values{"ccy": {"BTC"}, "instType": {"SPOT"}, "period": {"1D"}}, [][]string{{"1795363200000", "3881.4043", "4035.2973"}})
+		arg := &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: "spot", Period: kline.OneDay}
+		before := *arg
+		_, err := ex.GetTakerVolume(t.Context(), arg)
+		require.NoError(t, err, "GetTakerVolume must not error")
+		assert.Equal(t, before, *arg, "GetTakerVolume should leave the caller's request as it is")
+	})
 
 	result, err := e.GetTakerVolume(contextGenerate(), &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Period: kline.OneDay})
 	require.NoError(t, err, "GetTakerVolume must not error")

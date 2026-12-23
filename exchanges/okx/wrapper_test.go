@@ -700,7 +700,7 @@ func TestUpdateOrderbook(t *testing.T) {
 		t.Run("leaves a "+tc.asset.String()+" book the websocket keeps current in place", func(t *testing.T) {
 			t.Parallel()
 			// The bubble's clock moves only as the test sleeps, so a slow host ages no book
-			boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			synctest.Test(t, func(t *testing.T) {
 				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					writeOKXData(t, w, []map[string]any{tc.levels})
 				}))
@@ -2895,8 +2895,10 @@ func TestSubmitOrder(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				reply := []map[string]string{{"ordId": "1", "algoId": "1", "sCode": "0"}}
-				ex := newRequestPinExchange(t, tc.expPath, tc.expRequest, reply)
-				if tc.accountLevel != "" {
+				var ex *Exchange
+				if tc.accountLevel == "" {
+					ex = newRequestPinExchange(t, tc.expPath, tc.expRequest, reply)
+				} else {
 					ex = newAccountPinExchange(t, tc.accountLevel, tc.expPath, tc.expRequest, reply)
 				}
 				tc.submit.Exchange = ex.Name
@@ -10794,7 +10796,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		} {
 			t.Run(tc.a.String()+" "+page.name, func(t *testing.T) {
 				t.Parallel()
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					time.Sleep(time.Until(page.now))
 					var requests atomic.Int64
 					ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -12009,40 +12011,6 @@ func TestIsPerpetualFutureCurrency(t *testing.T) {
 	is, err = e.IsPerpetualFutureCurrency(asset.PerpetualSwap, perpetualSwapPair)
 	require.NoError(t, err)
 	assert.True(t, is, "expected true")
-}
-
-func TestGetAssetsFromInstrumentTypeOrID(t *testing.T) {
-	t.Parallel()
-
-	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "Setup must not error")
-
-	_, err := e.getAssetsFromInstrumentID("")
-	assert.ErrorIs(t, err, errMissingInstrumentID)
-
-	for _, a := range []asset.Item{asset.Spot, asset.Futures, asset.PerpetualSwap, asset.Options} {
-		assets, err2 := e.getAssetsFromInstrumentID(e.CurrencyPairs.Pairs[a].Enabled[0].String())
-		require.NoErrorf(t, err2, "GetAssetsFromInstrumentTypeOrID must not error for asset: %s", a)
-		switch a {
-		case asset.Spot, asset.Margin:
-			// spot and margin instruments are similar
-			require.Len(t, assets, 2)
-		default:
-			require.Len(t, assets, 1)
-		}
-		assert.Containsf(t, assets, a, "Should contain asset: %s", a)
-	}
-
-	_, err = e.getAssetsFromInstrumentID("test")
-	assert.ErrorIs(t, err, currency.ErrCurrencyNotSupported)
-	_, err = e.getAssetsFromInstrumentID("test-test")
-	assert.ErrorIs(t, err, asset.ErrNotEnabled)
-
-	for _, a := range []asset.Item{asset.Margin, asset.Spot} {
-		assets, err2 := e.getAssetsFromInstrumentID(e.CurrencyPairs.Pairs[a].Enabled[0].String())
-		require.NoErrorf(t, err2, "GetAssetsFromInstrumentTypeOrID must not error for asset: %s", a)
-		assert.Contains(t, assets, a)
-	}
 }
 
 func TestSetMarginType(t *testing.T) {
@@ -14749,6 +14717,7 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 		{"oco without a change", &order.Modify{Type: order.OCO, OrderID: "803"}, limits.ErrPriceBelowMin},
 		{"oco with one leg", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}}}, limits.ErrPriceBelowMin},
 		{"oco with a stop entry", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{StopEntry: order.RiskManagement{Price: 100}}}, errAttachedOrderUnsupported},
+		{"oco size with market legs lacking their prices", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{OrderType: order.Market}, StopLoss: order.RiskManagement{OrderType: order.Market}}}, limits.ErrPriceBelowMin},
 		{"conditional with a take profit", &order.Modify{Type: order.ConditionalStop, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}}}, errAttachedOrderUnsupported},
 		{"trigger with a leg lacking its trigger price", &order.Modify{Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Enabled: true}}}, limits.ErrPriceBelowMin},
 		{"trigger with a stop entry", &order.Modify{Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100, RiskManagementModes: order.RiskManagementModes{StopEntry: order.RiskManagement{Price: 99}}}, errAttachedOrderUnsupported},
@@ -14761,6 +14730,24 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
+		name string
+		leg  order.RiskManagement
+	}{
+		{"enabled", order.RiskManagement{Enabled: true}},
+		{"at market", order.RiskManagement{OrderType: order.Market}},
+		{"at a limit", order.RiskManagement{OrderType: order.Limit}},
+		{"triggered by the mark price", order.RiskManagement{TriggerPriceType: order.MarkPrice}},
+		{"triggered by the index price", order.RiskManagement{TriggerPriceType: order.IndexPrice}},
+	} {
+		for leg, modes := range map[string]order.RiskManagementModes{"take profit": {TakeProfit: tc.leg}, "stop loss": {StopLoss: tc.leg}} {
+			t.Run("oco size beside a "+leg+" "+tc.name+" without a price", func(t *testing.T) {
+				t.Parallel()
+				_, err := deriveAmendAlgoOrderRequest(&order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: modes})
+				assert.ErrorIs(t, err, limits.ErrPriceBelowMin, "deriveAmendAlgoOrderRequest should refuse a leg without a price")
+			})
+		}
+	}
+	for _, tc := range []struct {
 		name   string
 		modify *order.Modify
 		exp    *AmendAlgoOrderRequest
@@ -14768,7 +14755,12 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 		{
 			name:   "conditional size",
 			modify: &order.Modify{Type: order.ConditionalStop, ClientOrderID: "algo803", Amount: 2, TriggerPriceType: order.MarkPrice},
-			exp:    &AmendAlgoOrderRequest{AlgoClientOrderID: "algo803", NewSize: 2},
+			exp:    &AmendAlgoOrderRequest{AlgoClientOrderID: "algo803", NewSize: 2, NewStopLossTriggerPriceType: "mark"},
+		},
+		{
+			name:   "conditional order price and trigger price type",
+			modify: &order.Modify{Type: order.ConditionalStop, OrderID: "803", Price: 89, TriggerPriceType: order.IndexPrice},
+			exp:    &AmendAlgoOrderRequest{AlgoID: "803", NewStopLossOrderPrice: 89, NewStopLossTriggerPriceType: "index"},
 		},
 		{
 			name:   "conditional prices",
@@ -14786,6 +14778,78 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 				TakeProfit: order.RiskManagement{Price: 110, TriggerPriceType: order.IndexPrice}, StopLoss: order.RiskManagement{LimitPrice: 89},
 			}},
 			exp: &AmendAlgoOrderRequest{AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewTakeProfitTriggerPriceType: "index", NewStopLossOrderPrice: 89},
+		},
+		{
+			name: "oco market take profit beside a stop loss with an order price alone",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Enabled: true, Price: 110, TriggerPriceType: order.MarkPrice, OrderType: order.Market}, StopLoss: order.RiskManagement{OrderType: order.Limit, LimitPrice: 89},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewTakeProfitOrderPrice: marketOrderPrice, NewTakeProfitTriggerPriceType: "mark", NewStopLossOrderPrice: 89,
+			},
+		},
+		{
+			name: "oco market stop loss beside a take profit with an order price alone",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{OrderType: order.Limit, LimitPrice: 109}, StopLoss: order.RiskManagement{Enabled: true, Price: 90, TriggerPriceType: order.IndexPrice, OrderType: order.Market},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewTakeProfitOrderPrice: 109, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: marketOrderPrice, NewStopLossTriggerPriceType: "index",
+			},
+		},
+		{
+			name: "oco market legs given order prices",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: 110, OrderType: order.Market, LimitPrice: 109}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.Market, LimitPrice: 89},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewTakeProfitOrderPrice: 109, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: 89,
+				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+			},
+		},
+		{
+			name: "oco market legs and size",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: 110, OrderType: order.Market}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.Market},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewSize: 2, NewTakeProfitTriggerPrice: 110, NewTakeProfitOrderPrice: marketOrderPrice, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: marketOrderPrice,
+				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+			},
+		},
+		{
+			name: "oco market legs of a pair priced below one",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: .12, OrderType: order.Market}, StopLoss: order.RiskManagement{Price: .08, OrderType: order.Market},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewTakeProfitTriggerPrice: .12, NewTakeProfitOrderPrice: marketOrderPrice, NewStopLossTriggerPrice: .08, NewStopLossOrderPrice: marketOrderPrice,
+				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+			},
+		},
+		{
+			name: "oco market stop loss beside a limit take profit without a new order price",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: 110, OrderType: order.Limit}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.Market},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: marketOrderPrice,
+				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+			},
+		},
+		{
+			name: "oco order prices and trigger price types",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{LimitPrice: 109, TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{LimitPrice: 89, TriggerPriceType: order.IndexPrice},
+			}},
+			exp: &AmendAlgoOrderRequest{AlgoID: "803", NewTakeProfitOrderPrice: 109, NewStopLossOrderPrice: 89, NewTakeProfitTriggerPriceType: "mark", NewStopLossTriggerPriceType: "index"},
+		},
+		{
+			name: "oco order prices, trigger price types and size",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{LimitPrice: 109, TriggerPriceType: order.IndexPrice}, StopLoss: order.RiskManagement{LimitPrice: 89, TriggerPriceType: order.MarkPrice},
+			}},
+			exp: &AmendAlgoOrderRequest{AlgoID: "803", NewSize: 2, NewTakeProfitOrderPrice: 109, NewStopLossOrderPrice: 89, NewTakeProfitTriggerPriceType: "index", NewStopLossTriggerPriceType: "mark"},
 		},
 		{
 			name:   "trigger at market",
@@ -14823,9 +14887,11 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			given := *tc.modify
 			req, err := deriveAmendAlgoOrderRequest(tc.modify)
 			require.NoError(t, err, "deriveAmendAlgoOrderRequest must not error")
 			assert.Equal(t, tc.exp, req, "deriveAmendAlgoOrderRequest should amend only what the modification sets")
+			assert.Equal(t, given, *tc.modify, "deriveAmendAlgoOrderRequest should leave the modification as given")
 		})
 	}
 }
@@ -15048,6 +15114,10 @@ func TestFitAlgoAmendment(t *testing.T) {
 			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119},
 			exp:  &AmendAlgoOrderRequest{NewSize: 2, NewTakeProfitTriggerPrice: 130, NewTakeProfitOrderPrice: 129, NewTakeProfitTriggerPriceType: "mark"},
 		},
+		{
+			name: "the size and trigger price type of a take-profit-only conditional order", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossTriggerPriceType: "mark"}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewTakeProfitTriggerPriceType: "mark"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -15062,13 +15132,73 @@ func TestFitAlgoAmendment(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range []struct {
+		name                 string
+		amount               float64
+		takeProfit, stopLoss order.RiskManagement
+		algo                 *AlgoOrderResponse
+		err                  error
+	}{
+		{
+			name: "a take profit at market named a limit order without its price", takeProfit: order.RiskManagement{Price: 125, OrderType: order.Limit}, stopLoss: order.RiskManagement{Price: 85},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: limits.ErrPriceBelowMin,
+		},
+		{
+			name: "a stop loss at market named a limit order without its price", takeProfit: order.RiskManagement{Price: 125}, stopLoss: order.RiskManagement{Price: 85, OrderType: order.Limit},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: -1}, err: limits.ErrPriceBelowMin,
+		},
+		{
+			name: "a new size beside a take profit at market named a limit order without its price", amount: 2, takeProfit: order.RiskManagement{Price: 125, OrderType: order.Limit}, stopLoss: order.RiskManagement{Price: 85},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: 91}, err: limits.ErrPriceBelowMin,
+		},
+		{
+			name: "a new size beside a stop loss at market named a limit order without its price", amount: 2, takeProfit: order.RiskManagement{Price: 125}, stopLoss: order.RiskManagement{Price: 85, OrderType: order.Limit},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: -1}, err: limits.ErrPriceBelowMin,
+		},
+		{
+			name: "a limit take profit named a limit order beside a stop loss at market", takeProfit: order.RiskManagement{Price: 125, OrderType: order.Limit}, stopLoss: order.RiskManagement{Price: 85},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 90, StopLossOrderPrice: -1},
+		},
+		{
+			name: "a limit stop loss named a limit order beside a take profit at market", takeProfit: order.RiskManagement{Price: 125}, stopLoss: order.RiskManagement{Price: 85, OrderType: order.Limit},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: 91},
+		},
+		{
+			name: "legs at market named limit orders with their prices", takeProfit: order.RiskManagement{Price: 125, OrderType: order.Limit, LimitPrice: 124}, stopLoss: order.RiskManagement{Price: 85, OrderType: order.Limit, LimitPrice: 86},
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 90, StopLossOrderPrice: -1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			action := &order.Modify{AssetType: asset.PerpetualSwap, Type: order.OCO, OrderID: "803", Amount: tc.amount, RiskManagementModes: order.RiskManagementModes{TakeProfit: tc.takeProfit, StopLoss: tc.stopLoss}}
+			amend, err := deriveAmendAlgoOrderRequest(action)
+			require.NoError(t, err, "deriveAmendAlgoOrderRequest must not error")
+			assert.ErrorIs(t, fitAlgoAmendment(amend, action, tc.algo), tc.err, "fitAlgoAmendment should refuse only a limit order the amendment gives no price")
+		})
+	}
 }
 
 func TestAmendedTriggerPriceType(t *testing.T) {
 	t.Parallel()
-	assert.Empty(t, amendedTriggerPriceType(0, order.MarkPrice), "a type without a trigger price should not be sent")
-	assert.Equal(t, "mark", amendedTriggerPriceType(90, order.MarkPrice), "a type beside a trigger price should be sent")
-	assert.Equal(t, "last", amendedTriggerPriceType(90, order.LastPrice), "the last price type beside a trigger price should be sent")
+	for _, tc := range []struct {
+		name         string
+		triggerPrice float64
+		priceType    order.PriceType
+		exp          string
+	}{
+		{name: "the last price without a trigger price is left out", priceType: order.LastPrice},
+		{name: "the mark price without a trigger price", priceType: order.MarkPrice, exp: "mark"},
+		{name: "the index price without a trigger price", priceType: order.IndexPrice, exp: "index"},
+		{name: "the last price beside a trigger price", triggerPrice: 90, priceType: order.LastPrice, exp: "last"},
+		{name: "the last price beside a trigger price below one", triggerPrice: 0.12, priceType: order.LastPrice, exp: "last"},
+		{name: "the mark price beside a trigger price", triggerPrice: 90, priceType: order.MarkPrice, exp: "mark"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, amendedTriggerPriceType(tc.triggerPrice, tc.priceType), "amendedTriggerPriceType should return the type to send")
+		})
+	}
 }
 
 func TestCheckSpreadMassCancelFilters(t *testing.T) {
@@ -15327,7 +15457,7 @@ func TestWithAccountCredentials(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+				synctest.Test(t, func(t *testing.T) {
 					var mu sync.Mutex
 					var sent []string
 					mock := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

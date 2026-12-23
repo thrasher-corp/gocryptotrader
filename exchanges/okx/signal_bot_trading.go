@@ -76,6 +76,9 @@ func (e *Exchange) CreateSignalBot(ctx context.Context, arg *CreateSignalBotRequ
 	if arg.SubOrderType == "" {
 		return nil, errMissingSubOrderType
 	}
+	if arg.ExitSetting != nil && arg.ExitSetting.TakeProfitStopLossType == "" {
+		return nil, errTakeProfitStopLossTypeRequired
+	}
 	var resp *TradingBotOrderResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, createSignalBotEPL, http.MethodPost, "tradingBot/signal/order-algo", arg, &resp, request.AuthenticatedRequest)
 }

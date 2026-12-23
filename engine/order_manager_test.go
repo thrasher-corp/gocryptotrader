@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,20 @@ func (f omfExchange) GetCachedTicker(p currency.Pair, a asset.Item) (*ticker.Pri
 // GetOrderInfo overrides testExchange's get order function
 // to do the bare minimum required with no API calls or credentials required
 func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair currency.Pair, assetType asset.Item) (*order.Detail, error) {
+	if strings.HasPrefix(orderID, "filled-trailing-stop") {
+		return &order.Detail{
+			Exchange:       testExchange,
+			OrderID:        orderID,
+			Pair:           pair,
+			AssetType:      assetType,
+			Type:           order.TrailingStop,
+			Side:           order.Short,
+			Status:         order.Filled,
+			Amount:         2,
+			ExecutedAmount: 2,
+			Date:           time.Now().Add(-time.Hour),
+		}, nil
+	}
 	switch orderID {
 	case "":
 		return nil, errors.New("")
@@ -281,7 +296,32 @@ func TestOrdersGet(t *testing.T) {
 	}
 }
 
+// restingAlgoOrders returns an order of each type the position tracker leaves out, in each resting status and between them
+// of every futures asset, under spellings of the exchange's name other than its own
+func restingAlgoOrders() []*order.Detail {
+	lower, upper := strings.ToLower(testExchange), strings.ToUpper(testExchange)
+	orders := []*order.Detail{
+		{Exchange: lower, AssetType: asset.Futures, Type: order.Trigger, Status: order.New},
+		{Exchange: upper, AssetType: asset.PerpetualContract, Type: order.Trigger, Status: order.Open},
+		{Exchange: lower, AssetType: asset.PerpetualSwap, Type: order.ConditionalStop, Status: order.New},
+		{Exchange: upper, AssetType: asset.DeliveryFutures, Type: order.ConditionalStop, Status: order.Open},
+		{Exchange: lower, AssetType: asset.UpsideProfitContract, Type: order.OCO, Status: order.New},
+		{Exchange: upper, AssetType: asset.DownsideProfitContract, Type: order.OCO, Status: order.Open},
+		{Exchange: lower, AssetType: asset.CoinMarginedFutures, Type: order.TrailingStop, Status: order.New},
+		{Exchange: upper, AssetType: asset.USDTMarginedFutures, Type: order.TrailingStop, Status: order.Open},
+		{Exchange: lower, AssetType: asset.USDCMarginedFutures, Type: order.Chase, Status: order.New},
+		{Exchange: upper, AssetType: asset.FutureCombo, Type: order.Chase, Status: order.Open},
+		{Exchange: lower, AssetType: asset.LinearContract, Type: order.TWAP, Status: order.New},
+		{Exchange: upper, AssetType: asset.Spread, Type: order.TWAP, Status: order.Open},
+	}
+	for i, d := range orders {
+		d.Pair, d.OrderID, d.Side, d.Amount, d.Date = btcusdPair, "resting-"+strconv.Itoa(i), order.Short, 2, time.Now()
+	}
+	return orders
+}
+
 func TestOrdersAdd(t *testing.T) {
+	t.Parallel()
 	m := OrdersSetup(t)
 	err := m.orderStore.add(&order.Detail{
 		Exchange: testExchange,
@@ -309,6 +349,14 @@ func TestOrdersAdd(t *testing.T) {
 	})
 	if err == nil {
 		t.Error("Expected error re-adding order")
+	}
+
+	for _, d := range restingAlgoOrders() {
+		t.Run(d.Status.String()+" "+d.AssetType.String()+" "+d.Type.String()+" order added as "+d.Exchange, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, m.orderStore.add(d), "add must not error")
+			assert.Equal(t, testExchange, d.Exchange, "the stored order should have the exchange's own name")
+		})
 	}
 }
 
@@ -355,6 +403,41 @@ func TestExists(t *testing.T) {
 	}
 	if b := m.orderStore.exists(o); !b {
 		t.Error("Expected true")
+	}
+}
+
+func TestStoreUpsert(t *testing.T) {
+	t.Parallel()
+	m := OrdersSetup(t)
+	_, err := m.orderStore.upsert(nil)
+	require.ErrorIs(t, err, errNilOrder, "upsert must refuse a nil order")
+	_, err = m.orderStore.upsert(&order.Detail{Exchange: "unknown", OrderID: "1"})
+	require.ErrorIs(t, err, ErrExchangeNotFound, "upsert must refuse an order of an exchange which is not loaded")
+
+	added, err := m.orderStore.upsert(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "1", Type: order.Limit, Side: order.Buy, Status: order.New, Amount: 2})
+	require.NoError(t, err, "upsert must not error for an unseen order")
+	assert.True(t, added.IsNewOrder, "upsert should report an unseen order as new")
+	assert.NotEqual(t, uuid.Nil(), added.OrderDetails.InternalOrderID, "upsert should give an unseen order an internal order ID")
+	updated, err := m.orderStore.upsert(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "1", Status: order.PartiallyFilled, ExecutedAmount: 1})
+	require.NoError(t, err, "upsert must not error for a stored order")
+	assert.False(t, updated.IsNewOrder, "upsert should not report a stored order as new")
+	assert.Equal(t, added.OrderDetails.InternalOrderID, updated.OrderDetails.InternalOrderID, "upsert should keep the stored order's internal order ID")
+	assert.Equal(t, order.PartiallyFilled, updated.OrderDetails.Status, "upsert should update the stored order's status")
+	assert.Equal(t, 1.0, updated.OrderDetails.ExecutedAmount, "upsert should update the stored order's executed amount")
+	assert.Len(t, m.orderStore.get()[strings.ToLower(testExchange)], 1, "upsert should store the order once")
+
+	for _, d := range restingAlgoOrders() {
+		t.Run(d.Status.String()+" "+d.AssetType.String()+" "+d.Type.String()+" order upserted as "+d.Exchange, func(t *testing.T) {
+			t.Parallel()
+			partial := d.Copy()
+			partial.Status, partial.ExecutedAmount = order.PartiallyFilled, 1
+			resp, err := m.orderStore.upsert(d)
+			require.NoError(t, err, "upsert must not error")
+			assert.Equal(t, testExchange, resp.OrderDetails.Exchange, "the stored order should have the exchange's own name")
+			resp, err = m.orderStore.upsert(&partial)
+			require.NoError(t, err, "upsert must not error once the order has executed something")
+			assert.Equal(t, testExchange, resp.OrderDetails.Exchange, "the stored order should keep the exchange's own name once it has executed something")
+		})
 	}
 }
 
@@ -1479,6 +1562,32 @@ func TestProcessOrders(t *testing.T) {
 			require.Len(t, res, 1, "GetOrdersFiltered must return the replaced order")
 			assert.Equal(t, order.Cancelled, res[0].Status, "the sync should look up a replaced order a read reports open again")
 		})
+	}
+
+	for stored, store := range map[string]func(*order.Detail) error{
+		"added": m.orderStore.add,
+		"upserted": func(d *order.Detail) error {
+			_, err := m.orderStore.upsert(d)
+			return err
+		},
+	} {
+		for _, name := range []string{testExchange, strings.ToLower(testExchange), strings.ToUpper(testExchange)} {
+			// Serial, as each case gives the manager they share a position controller of its own
+			t.Run("a trailing stop "+stored+" as "+name+" opens a position once the sync finds it filled", func(t *testing.T) {
+				m.orderStore.futuresPositionController = futures.SetupPositionController()
+				require.NoError(t, store(&order.Detail{
+					Exchange: name, Pair: pairs[0], AssetType: asset.Futures, OrderID: "filled-trailing-stop-" + stored + "-" + name, Type: order.TrailingStop, Side: order.Short,
+					Status: order.New, Amount: 2, Date: time.Now().Add(-time.Hour), LastUpdated: time.Now().Add(-time.Hour),
+				}), "storing the order must not error")
+				_, err := m.orderStore.futuresPositionController.GetPositionsForExchange(testExchange, asset.Futures, pairs[0])
+				require.ErrorIs(t, err, futures.ErrPositionNotFound, "a resting trailing stop must open no position")
+				m.processOrders(t.Context())
+				positions, err := m.orderStore.futuresPositionController.GetPositionsForExchange(testExchange, asset.Futures, pairs[0])
+				require.NoError(t, err, "GetPositionsForExchange must not error")
+				require.Len(t, positions, 1, "the fill must open one position")
+				assert.Equal(t, "2", positions[0].LatestSize.String(), "the position should have the order's size")
+			})
+		}
 	}
 }
 

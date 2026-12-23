@@ -9,6 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
 var instrumentTypeToAssetTypeMap = map[string]struct {
@@ -541,6 +542,8 @@ func TestGetAssetsFromInstrumentID(t *testing.T) {
 		asset.Options:       {pair("BTC", "USD-261225-100000-C"), pair("BTC", "USD-261225-100000-P")},
 	})
 	spotOnly := newExchange(t, dashFormat, map[asset.Item]currency.Pairs{asset.Spot: {mainPair}})
+	configured := new(Exchange)
+	require.NoError(t, testexch.Setup(configured), "Setup must not error")
 	for _, tc := range []struct {
 		name         string
 		ex           *Exchange
@@ -567,6 +570,14 @@ func TestGetAssetsFromInstrumentID(t *testing.T) {
 		{name: "no pair stores", ex: newExchange(t, dashFormat, nil), instrumentID: "BTC-USDT", err: currency.ErrPairManagerNotInitialised},
 		{name: "no margin pair store", ex: spotOnly, instrumentID: "BTC-USDT", err: currency.ErrAssetNotFound},
 		{name: "no perpetual swap pair store", ex: spotOnly, instrumentID: "BTC-USDT-SWAP", err: currency.ErrAssetNotFound},
+		{name: "empty instrument ID on a configured exchange", ex: configured, err: errMissingInstrumentID},
+		{name: "first enabled spot pair of a configured exchange", ex: configured, instrumentID: configured.CurrencyPairs.Pairs[asset.Spot].Enabled[0].String(), exp: []asset.Item{asset.Spot, asset.Margin}},
+		{name: "first enabled margin pair of a configured exchange", ex: configured, instrumentID: configured.CurrencyPairs.Pairs[asset.Margin].Enabled[0].String(), exp: []asset.Item{asset.Spot, asset.Margin}},
+		{name: "first enabled futures pair of a configured exchange", ex: configured, instrumentID: configured.CurrencyPairs.Pairs[asset.Futures].Enabled[0].String(), exp: []asset.Item{asset.Futures}},
+		{name: "first enabled perpetual swap of a configured exchange", ex: configured, instrumentID: configured.CurrencyPairs.Pairs[asset.PerpetualSwap].Enabled[0].String(), exp: []asset.Item{asset.PerpetualSwap}},
+		{name: "first enabled option of a configured exchange", ex: configured, instrumentID: configured.CurrencyPairs.Pairs[asset.Options].Enabled[0].String(), exp: []asset.Item{asset.Options}},
+		{name: "no delimiter", ex: configured, instrumentID: "test", err: currency.ErrCurrencyNotSupported},
+		{name: "unknown pair", ex: configured, instrumentID: "test-test", err: asset.ErrNotEnabled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

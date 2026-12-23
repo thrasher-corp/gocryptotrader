@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -51,7 +53,9 @@ func (e *Exchange) PlaceGridAlgoOrder(ctx context.Context, arg *PlaceGridAlgoOrd
 	if arg.GridNumber == 0 {
 		return nil, errInvalidGridNumber
 	}
-	switch arg.AlgoOrderType {
+	body := *arg
+	body.AlgoOrderType, body.Direction = strings.ToLower(arg.AlgoOrderType), strings.ToLower(arg.Direction)
+	switch body.AlgoOrderType {
 	case AlgoOrdTypeGrid:
 		if arg.QuoteSize <= 0 && arg.BaseSize <= 0 {
 			return nil, fmt.Errorf("%w: either quote size or base size is required", order.ErrAmountMustBeSet)
@@ -71,7 +75,7 @@ func (e *Exchange) PlaceGridAlgoOrder(ctx context.Context, arg *PlaceGridAlgoOrd
 		return nil, err
 	}
 	var resp *TradingBotOrderResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, gridTradingEPL, http.MethodPost, "tradingBot/grid/order-algo", arg, &resp, request.AuthenticatedRequest); err != nil {
+	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, gridTradingEPL, http.MethodPost, "tradingBot/grid/order-algo", &body, &resp, request.AuthenticatedRequest); err != nil {
 		if resp != nil && resp.StatusMessage != "" {
 			return nil, fmt.Errorf("%w; %w", err, getStatusError(resp.StatusCode, resp.StatusMessage))
 		}
@@ -136,7 +140,9 @@ func (e *Exchange) StopGridAlgoOrder(ctx context.Context, args []StopGridAlgoOrd
 	if len(args) > maxStopGridAlgoOrders {
 		return nil, fmt.Errorf("%w: cannot stop more than %d grid algo orders", errExceedLimit, maxStopGridAlgoOrders)
 	}
+	args = slices.Clone(args)
 	for i := range args {
+		args[i].AlgoOrderType = strings.ToLower(args[i].AlgoOrderType)
 		if args[i].AlgoID == "" {
 			return nil, errAlgoIDRequired
 		}
@@ -236,7 +242,7 @@ func gridAlgoOrderListParams(arg *GridAlgoOrderListRequest) (url.Values, error) 
 		return nil, errInvalidAlgoOrderType
 	}
 	params := url.Values{}
-	params.Set("algoOrdType", arg.AlgoOrderType)
+	params.Set("algoOrdType", strings.ToLower(arg.AlgoOrderType))
 	if arg.AlgoID != "" {
 		params.Set("algoId", arg.AlgoID)
 	}
@@ -244,7 +250,7 @@ func gridAlgoOrderListParams(arg *GridAlgoOrderListRequest) (url.Values, error) 
 		params.Set("instId", arg.InstrumentID)
 	}
 	if arg.InstrumentType != "" {
-		params.Set("instType", arg.InstrumentType)
+		params.Set("instType", strings.ToUpper(arg.InstrumentType))
 	}
 	if arg.After != "" {
 		params.Set("after", arg.After)

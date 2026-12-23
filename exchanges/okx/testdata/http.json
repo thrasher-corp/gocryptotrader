@@ -145,6 +145,8 @@
          {
           "autoLendStatus": "active",
           "autoLendMtAmt": "120.5",
+          "autoLendAmt": "160.25",
+          "autoStakingStatus": "active",
           "availBal": "4834.317093622894",
           "availEq": "4834.3170936228935",
           "borrowFroz": "3.25",
@@ -706,6 +708,7 @@
         "acctLv": "2",
         "acctStpMode": "cancel_maker",
         "autoLoan": true,
+        "caOrdMode": "cancel_only",
         "ctIsoMode": "automatic",
         "enableSpotBorrow": true,
         "greeksType": "PA",

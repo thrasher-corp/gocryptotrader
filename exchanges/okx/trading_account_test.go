@@ -940,6 +940,8 @@ func TestGetAccountBalance(t *testing.T) {
 				CollateralEnabled:                  true,
 				AutoLendStatus:                     "active",
 				AutoLendMatchedAmount:              120.5,
+				AutoLendAmount:                     160.25,
+				AutoStakingStatus:                  "active",
 			}},
 		}}
 		assert.Equal(t, exp, result, "GetAccountBalance should decode every field")
@@ -1435,6 +1437,7 @@ func TestGetAccountConfiguration(t *testing.T) {
 			MainUserID:                     "44705892343619584",
 			AccountLevel:                   2,
 			AccountSelfTradePreventionMode: "cancel_maker",
+			CorporateActionOrderMode:       "cancel_only",
 			PositionMode:                   positionModeLongShort,
 			AutoLoan:                       true,
 			GreeksType:                     "PA",
@@ -1664,13 +1667,17 @@ func TestLockAccountModeSwitch(t *testing.T) {
 	})
 	t.Run("returns the context's error when it ends first", func(t *testing.T) {
 		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
-		assert.ErrorIs(t, ex.lockAccountModeSwitch(ended(t)), context.Canceled, "lockAccountModeSwitch should give up waiting for the switch in progress once the context ends")
+		synctest.Test(t, func(t *testing.T) {
+			ex := new(Exchange)
+			require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
+			start := time.Now()
+			assert.ErrorIs(t, ex.lockAccountModeSwitch(ended(t)), context.Canceled, "lockAccountModeSwitch should give up waiting for the switch in progress once the context ends")
+			assert.Zero(t, time.Since(start), "lockAccountModeSwitch should give up at once")
+		})
 	})
 	t.Run("waits for the switch in progress", func(t *testing.T) {
 		t.Parallel()
-		boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+		synctest.Test(t, func(t *testing.T) {
 			ex := new(Exchange)
 			require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
 			locked := make(chan error, 1)
@@ -1687,7 +1694,7 @@ func TestLockAccountModeSwitch(t *testing.T) {
 
 func TestUnlockAccountModeSwitch(t *testing.T) {
 	t.Parallel()
-	boundedSynctest(t, func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+	synctest.Test(t, func(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, ex.lockAccountModeSwitch(t.Context()), "lockAccountModeSwitch must not error")
 		locked := make(chan error, 2)
@@ -2452,6 +2459,15 @@ func TestSetIsolatedMarginTradingSettings(t *testing.T) {
 		ex := newRequestPinExchange(t, "/account/set-isolated-mode", `{"isoMode":"auto_transfers_ccy","type":"MARGIN"}`, []map[string]string{{"isoMode": "auto_transfers_ccy"}})
 		_, err := ex.SetIsolatedMarginTradingSettings(t.Context(), &IsolatedMarginTradingSettingsRequest{IsolatedMode: "auto_transfers_ccy", InstrumentType: instTypeMargin})
 		require.NoError(t, err, "SetIsolatedMarginTradingSettings must not error")
+	})
+
+	t.Run("isolated mode in upper case", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestPinExchange(t, "/account/set-isolated-mode", `{"isoMode":"automatic","type":"CONTRACTS"}`, []map[string]string{{"isoMode": "automatic"}})
+		arg := &IsolatedMarginTradingSettingsRequest{IsolatedMode: "AUTOMATIC", InstrumentType: "CONTRACTS"}
+		_, err := ex.SetIsolatedMarginTradingSettings(t.Context(), arg)
+		require.NoError(t, err, "SetIsolatedMarginTradingSettings must not error")
+		assert.Equal(t, "AUTOMATIC", arg.IsolatedMode, "SetIsolatedMarginTradingSettings should leave the caller's request as it is")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -3323,6 +3339,21 @@ func TestSetCollateralAssets(t *testing.T) {
 	_, err = e.SetCollateralAssets(t.Context(), &SetCollateralAssetsRequest{Type: "custom", CollateralEnabled: true})
 	require.ErrorIs(t, err, errCurrencyListRequired)
 
+	for _, tc := range []struct {
+		name string
+		req  *SetCollateralAssetsRequest
+	}{
+		{"missing type when enabling", &SetCollateralAssetsRequest{CollateralEnabled: true}},
+		{"missing type when disabling", &SetCollateralAssetsRequest{}},
+		{"missing type beside a currency list", &SetCollateralAssetsRequest{CollateralEnabled: true, Currencies: []currency.Code{currency.BTC}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.SetCollateralAssets(t.Context(), tc.req)
+			require.ErrorIs(t, err, errCollateralTypeRequired, "SetCollateralAssets must require a type")
+		})
+	}
+
 	t.Run("request body", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -3331,7 +3362,7 @@ func TestSetCollateralAssets(t *testing.T) {
 			body string
 		}{
 			{"every parameter", &SetCollateralAssetsRequest{Type: "custom", CollateralEnabled: true, Currencies: []currency.Code{currency.BTC, currency.ETH}}, `{"type":"custom","collateralEnabled":true,"ccyList":["BTC","ETH"]}`},
-			{"no optional parameters", &SetCollateralAssetsRequest{}, `{"collateralEnabled":false}`},
+			{"no optional parameters", &SetCollateralAssetsRequest{Type: "all"}, `{"type":"all","collateralEnabled":false}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
