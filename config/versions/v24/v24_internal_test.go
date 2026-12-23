@@ -2,6 +2,8 @@ package v24
 
 import (
 	"encoding/json" //nolint:depguard // Matches the encoding/json the migration uses
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +111,70 @@ func TestReplaceSubscriptions(t *testing.T) {
 			}
 			require.NoError(t, err, "replaceSubscriptions must not error")
 			assert.Equal(t, tc.exp, string(got), "replaceSubscriptions should replace only subscriptions matching the defaults, writing them as the config saves them")
+		})
+	}
+}
+
+func TestAddSpreadSubscriptions(t *testing.T) {
+	t.Parallel()
+	const (
+		spreadTrades = `{"enabled":true,"channel":"allTrades","asset":"spread"}`
+		spreadBooks  = `{"enabled":true,"channel":"orderbook","asset":"spread"}`
+		spreadTicker = `{"enabled":true,"channel":"ticker","asset":"spread"}`
+		spreadOrders = `{"enabled":true,"channel":"myOrders","asset":"spread","authenticated":true}`
+	)
+	for channel, spreadEntry := range map[string]string{
+		"allTrades": spreadTrades, "sprd-public-trades": spreadTrades,
+		"orderbook": spreadBooks, "sprd-books5": spreadBooks, "sprd-books-l2-tbt": spreadBooks, "sprd-bbo-tbt": spreadBooks,
+		"ticker": spreadTicker, "sprd-tickers": spreadTicker,
+		"myOrders": spreadOrders, "sprd-orders": spreadOrders,
+	} {
+		for entry, covered := range map[string]string{
+			`{"channel":"` + channel + `","asset":"Spread","pairs":"BTC-USDT_BTC-USDT-SWAP"}`: spreadEntry,
+			`{"enabled":false,"channel":"` + channel + `","asset":"ALL"}`:                     spreadEntry,
+			`{"enabled":false,"channel":"` + channel + `","asset":"spot"}`:                    "",
+			`{"enabled":false,"channel":"` + channel + `","asset":""}`:                        "",
+			`{"enabled":false,"channel":"` + strings.ToUpper(channel) + `","asset":"all"}`:    "",
+			`{"enabled":false,"channel":"` + channel + ` ","asset":"all"}`:                    "",
+		} {
+			t.Run(entry, func(t *testing.T) {
+				t.Parallel()
+				exp := slices.DeleteFunc([]string{entry, spreadTrades, spreadBooks, spreadTicker, spreadOrders}, func(e string) bool { return e == covered })
+				got, err := addSpreadSubscriptions([]byte(`{"features":{"subscriptions":[` + entry + `]}}`))
+				require.NoError(t, err, "addSpreadSubscriptions must not error")
+				assert.Equal(t, `{"features":{"subscriptions":[`+strings.Join(exp, ",")+`]}}`, string(got), "the saved subscriptions should gain an entry for each spread channel they do not cover")
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, input, exp, errContains string
+	}{
+		{name: "no subscriptions", input: `{"name":"Okx"}`, exp: `{"name":"Okx"}`},
+		{name: "null subscriptions", input: `{"features":{"subscriptions":null}}`, exp: `{"features":{"subscriptions":null}}`},
+		{name: "empty subscriptions", input: `{"features":{"subscriptions":[]}}`, exp: `{"features":{"subscriptions":[]}}`},
+		{
+			name:  "spread channels named for another asset or none",
+			input: `{"features":{"subscriptions":[{"channel":"allTrades","asset":"spot"},{"channel":"sprd-tickers"},{"channel":"orderbook","asset":"all","pairs":"BTC-USDT"},{"channel":"myOrders","asset":"all"}` + "\n" + `]}}`,
+			exp:   `{"features":{"subscriptions":[{"channel":"allTrades","asset":"spot"},{"channel":"sprd-tickers"},{"channel":"orderbook","asset":"all","pairs":"BTC-USDT"},{"channel":"myOrders","asset":"all"},` + spreadTrades + `,` + spreadTicker + `]}}`,
+		},
+		{
+			name:  "an exchange's channel name after other entries",
+			input: `{"features":{"subscriptions":[` + "\n\t" + `{ "channel": "myAccount" },` + "\n\t" + `{ "channel": "sprd-tickers", "asset": "spread" }` + "\n" + `]}}`,
+			exp:   `{"features":{"subscriptions":[` + "\n\t" + `{ "channel": "myAccount" },` + "\n\t" + `{ "channel": "sprd-tickers", "asset": "spread" },` + spreadTrades + `,` + spreadBooks + `,` + spreadOrders + `]}}`,
+		},
+		{name: "malformed subscriptions", input: `{"features":{"subscriptions":}}`, errContains: "error getting OKX subscriptions"},
+		{name: "malformed entry", input: `{"features":{"subscriptions":["myAccount"]}}`, errContains: "error decoding OKX subscriptions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := addSpreadSubscriptions([]byte(tc.input))
+			if tc.errContains != "" {
+				require.ErrorContains(t, err, tc.errContains, "addSpreadSubscriptions must report the failing operation")
+				assert.Equal(t, tc.input, string(got), "addSpreadSubscriptions should leave a malformed config unchanged")
+				return
+			}
+			require.NoError(t, err, "addSpreadSubscriptions must not error")
+			assert.Equal(t, tc.exp, string(got), "saved subscriptions should gain only the spread entries they lack, and an empty list none")
 		})
 	}
 }

@@ -426,6 +426,31 @@ func TestStoreUpsert(t *testing.T) {
 	assert.Equal(t, 1.0, updated.OrderDetails.ExecutedAmount, "upsert should update the stored order's executed amount")
 	assert.Len(t, m.orderStore.get()[strings.ToLower(testExchange)], 1, "upsert should store the order once")
 
+	t.Run("resting futures trailing stops without an exchange order ID", func(t *testing.T) {
+		t.Parallel()
+		om := OrdersSetup(t)
+		for _, clientOrderID := range []string{"first", "second"} {
+			_, err := om.orderStore.upsert(&order.Detail{Exchange: testExchange, AssetType: asset.Futures, Pair: btcusdPair, ClientOrderID: clientOrderID, Date: time.Now(), Type: order.TrailingStop, Side: order.Sell, Status: order.Active, Amount: 2})
+			assert.ErrorIsf(t, err, order.ErrOrderIDNotSet, "upsert should refuse the order with client ID %s and no exchange order ID", clientOrderID)
+		}
+		assert.Empty(t, om.orderStore.get()[strings.ToLower(testExchange)], "upsert should store neither order")
+	})
+
+	t.Run("a resting futures trailing stop without a date", func(t *testing.T) {
+		t.Parallel()
+		om := OrdersSetup(t)
+		d := order.Detail{Exchange: testExchange, AssetType: asset.Futures, Pair: btcusdPair, OrderID: "1", Type: order.TrailingStop, Side: order.Sell, Status: order.Active, Amount: 2}
+		_, err := om.orderStore.upsert(d.CopyToPointer())
+		require.ErrorContains(t, err, "time unset", "upsert must refuse the order")
+		// Once stored, the order would keep its missing date, so its fill could not be tracked
+		d.Date, d.Status, d.ExecutedAmount = time.Now(), order.Filled, 2
+		require.NoError(t, om.orderStore.add(&d), "add must not error for the order's fill")
+		positions, err := om.orderStore.futuresPositionController.GetPositionsForExchange(testExchange, asset.Futures, btcusdPair)
+		require.NoError(t, err, "GetPositionsForExchange must not error")
+		require.Len(t, positions, 1, "the fill must open one position")
+		assert.Equal(t, "2", positions[0].LatestSize.String(), "the position should have the fill's size")
+	})
+
 	for _, d := range restingAlgoOrders() {
 		t.Run(d.Status.String()+" "+d.AssetType.String()+" "+d.Type.String()+" order upserted as "+d.Exchange, func(t *testing.T) {
 			t.Parallel()

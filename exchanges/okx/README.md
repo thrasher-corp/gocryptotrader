@@ -274,12 +274,16 @@ a share the package chooses itself, as OKX limits the connections per channel ra
 The default subscriptions are trades, order books and tickers for every enabled asset, block tickers and block trades
 for every enabled perpetual swap, structure block trades, and, when authenticated, orders, spread trades and the
 account. OKX has no one second candle channel for spreads, so a subscription to one second candles for all assets skips
-the spread asset.
+the spread asset. A configured subscription which cannot be generated, such as candles without an interval, is reported
+while the others are subscribed, and a null or empty parameter counts as one not given.
 
 A subscription is tracked only once OKX acknowledges it. A request's replies are awaited for the connection's response
 limit; the subscriptions OKX acknowledged by then are tracked, and those it rejected or did not answer are left
-untracked and reported in the error subscribing returns. An unsubscription OKX does not acknowledge stays tracked and is
-reported likewise. Arguments OKX may acknowledge alike, such as an account channel with and without `extraParams`, are
+untracked and reported in the error subscribing returns, once the rest have been subscribed. An unsubscription OKX does
+not acknowledge stays tracked and is reported likewise. OKX refusing one because it no longer lists the channel or
+instrument, as for an expired contract, counts as acknowledging it, unless its request fails otherwise too.
+
+Arguments OKX may acknowledge alike, such as an account channel with and without `extraParams`, are
 sent in separate requests, so each reply names its argument, and the subscriptions are told apart by their arguments,
 so one OKX rejected is subscribed when its configuration next applies while the other stays tracked. Subscriptions with
 one argument on a connection, such as a pair's spot and margin tickers, share one subscription at OKX, which is

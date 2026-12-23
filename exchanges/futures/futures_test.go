@@ -440,8 +440,15 @@ func TestPositionControllerTestTrackNewOrder(t *testing.T) {
 		status   order.Status
 		executed float64
 		tracked  bool
+		change   func(*order.Detail)
+		err      error
 	}{
 		{name: "resting", types: algoTypes, status: order.Active},
+		{name: "resting without a side", types: algoTypes, status: order.Active, change: func(d *order.Detail) { d.Side = order.UnknownSide }, err: order.ErrSideIsInvalid},
+		{name: "resting without an exchange order ID", types: algoTypes, status: order.Active, change: func(d *order.Detail) { d.OrderID, d.ClientOrderID = "", d.OrderID }, err: order.ErrOrderIDNotSet},
+		{name: "resting without a date", types: algoTypes, status: order.Active, change: func(d *order.Detail) { d.Date = time.Time{} }, err: errTimeUnset},
+		{name: "triggered without a date", types: algoTypes, status: order.Closed, change: func(d *order.Detail) { d.Date = time.Time{} }, err: errTimeUnset},
+		{name: "cancelled without an amount or any ID", types: algoTypes, status: order.Cancelled, change: func(d *order.Detail) { d.AssetType, d.OrderID, d.Amount = asset.PerpetualSwap, "", 0 }, err: order.ErrOrderIDNotSet},
 		{name: "triggered", types: algoTypes, status: order.Closed},
 		{name: "cancelled", types: algoTypes, status: order.Cancelled},
 		{name: "partly executed", types: algoTypes, status: order.PartiallyFilled, executed: .5, tracked: true},
@@ -455,7 +462,14 @@ func TestPositionControllerTestTrackNewOrder(t *testing.T) {
 			t.Run(tc.name+" "+oType.Lower(), func(t *testing.T) {
 				t.Parallel()
 				pc := SetupPositionController()
-				d := &order.Detail{Exchange: "Test", Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				d := &order.Detail{Exchange: "Test", Date: time.Now(), LastUpdated: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				if tc.err != nil {
+					tc.change(d)
+					require.ErrorIs(t, pc.TrackNewOrder(d), tc.err, "TrackNewOrder must refuse an order it could not track once it executes")
+					_, err := pc.GetPositionsForExchange("Test", d.AssetType, currency.NewBTCUSDT())
+					assert.ErrorIs(t, err, ErrPositionNotFound, "a refused order should open no position")
+					return
+				}
 				require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error")
 				positions, err := pc.GetPositionsForExchange("Test", asset.Futures, currency.NewBTCUSDT())
 				if !tc.tracked {
@@ -1365,5 +1379,24 @@ func TestCheckTrackerPrerequisitesLowerExchange(t *testing.T) {
 
 	if lowerExch != "im uppercase" {
 		t.Error("expected lowercase")
+	}
+}
+
+func TestCheckOrderTrackable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		d    order.Detail
+		err  error
+	}{
+		{name: "complete", d: order.Detail{Side: order.Short, OrderID: "900", Date: time.Now()}},
+		{name: "without a side, an exchange order ID or a date", d: order.Detail{ClientOrderID: "900"}, err: order.ErrSideIsInvalid},
+		{name: "without an exchange order ID or a date", d: order.Detail{Side: order.Short, ClientOrderID: "900"}, err: order.ErrOrderIDNotSet},
+		{name: "without a date", d: order.Detail{Side: order.Short, OrderID: "900", LastUpdated: time.Now()}, err: errTimeUnset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkOrderTrackable(&tc.d), tc.err, "checkOrderTrackable should name the first thing the order lacks")
+		})
 	}
 }

@@ -1,6 +1,8 @@
 // Package v24 adds OKX's block tickers, public block trades, public structure block trades and spread trades channels
 // to its default websocket subscriptions; the previous version subscribed to them whatever its subscriptions held,
-// while OKX now subscribes only to its configured subscriptions.
+// while OKX now subscribes only to its configured subscriptions. The previous version likewise subscribed to enabled
+// spreads' public trades, order books, tickers and orders, which the defaults' entries for all assets cover, so
+// customised subscriptions gain an entry for each of these channels they have none for.
 package v24
 
 import (
@@ -48,6 +50,18 @@ var currentDefaults = slices.Concat(previousDefaults, []defaultSubscription{
 	{channel: "sprd-trades", asset: "spread", authenticated: true},
 })
 
+// spreadSubscriptions are the subscriptions customised subscriptions can gain, each with OKX's own names for its
+// channel, as a saved entry may use one of those, such as that of a chosen order book depth
+var spreadSubscriptions = []struct {
+	defaultSubscription
+	exchangeChannels []string
+}{
+	{defaultSubscription{channel: "allTrades", asset: "spread"}, []string{"sprd-public-trades"}},
+	{defaultSubscription{channel: "orderbook", asset: "spread"}, []string{"sprd-books5", "sprd-books-l2-tbt", "sprd-bbo-tbt"}},
+	{defaultSubscription{channel: "ticker", asset: "spread"}, []string{"sprd-tickers"}},
+	{defaultSubscription{channel: "myOrders", asset: "spread", authenticated: true}, []string{"sprd-orders"}},
+}
+
 // intervalUnits are the units, in lower case, by which the config loader scales the count of a saved interval which is
 // not a Go duration
 var intervalUnits = map[string]time.Duration{
@@ -76,15 +90,19 @@ type Version struct{}
 func (*Version) Exchanges() []string { return []string{"Okx"} }
 
 // UpgradeExchange replaces the previous default subscriptions with the current defaults; subscriptions which differ
-// from the previous defaults are the user's choice and are left unchanged
+// from the previous defaults are the user's choice and are kept as they are, beside any spread subscriptions they lack
 func (*Version) UpgradeExchange(_ context.Context, exchange []byte) ([]byte, error) {
-	return replaceSubscriptions(exchange, previousDefaults, currentDefaults)
+	upgraded, err := replaceSubscriptions(exchange, previousDefaults, currentDefaults)
+	if err != nil {
+		return exchange, err
+	}
+	return addSpreadSubscriptions(upgraded)
 }
 
 // DowngradeExchange replaces the current default subscriptions with the previous defaults. Customised subscriptions are
 // left unchanged, added channels included: the previous version subscribes to those on its business connection whatever
 // its subscriptions hold, so a configured copy costs at most a rejection reported from the public connection, while
-// disabling it would lose it on upgrading again
+// disabling it would lose it on upgrading again. The previous version skips the entries for spreads
 func (*Version) DowngradeExchange(_ context.Context, exchange []byte) ([]byte, error) {
 	return replaceSubscriptions(exchange, currentDefaults, previousDefaults)
 }
@@ -110,6 +128,41 @@ func replaceSubscriptions(exchange []byte, from, to []defaultSubscription) ([]by
 		return exchange, nil
 	}
 	return jsonparser.Set(exchange, savedSubscriptions(to), "features", "subscriptions")
+}
+
+// addSpreadSubscriptions adds, after the saved subscriptions, each spread subscription they have no entry for. An entry
+// for spreads or for all assets, enabled or not and whatever pairs it names, is the user's choice, and an empty list
+// takes the defaults
+func addSpreadSubscriptions(exchange []byte) ([]byte, error) {
+	raw, _, _, err := jsonparser.Get(exchange, "features", "subscriptions")
+	switch {
+	case errors.Is(err, jsonparser.KeyPathNotFoundError):
+		return exchange, nil
+	case err != nil:
+		return exchange, fmt.Errorf("error getting OKX subscriptions: %w", err)
+	}
+	var saved []savedSubscription
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return exchange, fmt.Errorf("error decoding OKX subscriptions: %w", err)
+	}
+	if len(saved) == 0 {
+		return exchange, nil
+	}
+	var missing []defaultSubscription
+	for _, spread := range spreadSubscriptions {
+		if !slices.ContainsFunc(saved, func(s savedSubscription) bool {
+			return s.Asset != nil && slices.Contains([]string{"all", spread.asset}, normaliseAsset(*s.Asset)) &&
+				(s.Channel == spread.channel || slices.Contains(spread.exchangeChannels, s.Channel))
+		}) {
+			missing = append(missing, spread.defaultSubscription)
+		}
+	}
+	if len(missing) == 0 {
+		return exchange, nil
+	}
+	entries := bytes.TrimSpace(bytes.TrimSuffix(raw, []byte("]")))
+	added := bytes.TrimPrefix(savedSubscriptions(missing), []byte("["))
+	return jsonparser.Set(exchange, slices.Concat(entries, []byte(","), added), "features", "subscriptions")
 }
 
 // savedSubscriptions returns default subscriptions as the config saves them, each enabled; no default's channel or

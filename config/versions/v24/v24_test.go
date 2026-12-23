@@ -1,6 +1,7 @@
 package v24_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,14 @@ const (
 	blockTrades     = `{"enabled":true,"channel":"public-block-trades","asset":"perpetualswap"}`
 	structureTrades = `{"enabled":true,"channel":"public-struc-block-trades"}`
 	spreadTrades    = `{"enabled":true,"channel":"sprd-trades","asset":"spread","authenticated":true}`
+)
+
+// The entries customised subscriptions gain for the spread channels they have none for
+const (
+	spreadPublicTrades = `{"enabled":true,"channel":"allTrades","asset":"spread"}`
+	spreadOrderbook    = `{"enabled":true,"channel":"orderbook","asset":"spread"}`
+	spreadTicker       = `{"enabled":true,"channel":"ticker","asset":"spread"}`
+	spreadOrders       = `{"enabled":true,"channel":"myOrders","asset":"spread","authenticated":true}`
 )
 
 var (
@@ -102,9 +111,7 @@ func TestUpgradeExchange(t *testing.T) {
 			"extra entry":                          append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"}`),
 			"added channel":                        append(append([]string(nil), previousDefaults...), blockTickers),
 			"repeated entry":                       with(previousDefaults, 4, orders),
-			"exchange specific channel":            with(previousDefaults, 0, strings.Replace(trades, `"allTrades"`, `"trades"`, 1)),
 			"exchange specific account":            with(previousDefaults, 4, strings.Replace(account, `"myAccount"`, `"account"`, 1)),
-			"channel in another case":              with(previousDefaults, 2, strings.Replace(ticker, `"ticker"`, `"Ticker"`, 1)),
 			"disabled":                             with(previousDefaults, 0, strings.Replace(trades, `"enabled":true`, `"enabled":false`, 1)),
 			"enabled omitted":                      with(previousDefaults, 1, strings.Replace(orderbook, `"enabled":true,`, ``, 1)),
 			"enabled null":                         with(previousDefaults, 2, strings.Replace(ticker, `"enabled":true`, `"enabled":null`, 1)),
@@ -112,8 +119,6 @@ func TestUpgradeExchange(t *testing.T) {
 			"raw interval":                         with(previousDefaults, 0, field(trades, `"interval":"raw"`)),
 			"null interval":                        with(previousDefaults, 0, field(trades, `"interval":null`)),
 			"quoted count without a unit":          with(previousDefaults, 2, field(ticker, `"interval":"00"`)),
-			"specific asset":                       with(previousDefaults, 0, strings.Replace(trades, `"all"`, `"spot"`, 1)),
-			"asset omitted":                        with(previousDefaults, 1, strings.Replace(orderbook, `,"asset":"all"`, ``, 1)),
 			"account asset":                        with(previousDefaults, 4, field(account, `"asset":"spot"`)),
 			"account wildcard asset":               with(previousDefaults, 4, field(account, `"asset":"all"`)),
 			"authenticated public":                 with(previousDefaults, 2, field(ticker, `"authenticated":true`)),
@@ -130,7 +135,6 @@ func TestUpgradeExchange(t *testing.T) {
 			"authenticated spelt with a dotted I":  with(previousDefaults, 2, field(ticker, `"authent\u0130cated":true`)),
 			"repeated key disables an entry":       with(previousDefaults, 0, strings.Replace(trades, `"enabled":true`, `"enabled":true,"enabled":false`, 1)),
 			"public authenticated then null":       with(previousDefaults, 2, field(ticker, `"authenticated":true,"authenticated":null`)),
-			"wildcard asset then null":             with(previousDefaults, 0, strings.Replace(trades, `"asset":"all"`, `"asset":"all","asset":null`, 1)),
 			"repeated asset":                       with(previousDefaults, 0, strings.Replace(trades, `"asset":"all"`, `"asset":"spot","asset":"all"`, 1)),
 			"enabled then null":                    with(previousDefaults, 2, strings.Replace(ticker, `"enabled":true`, `"enabled":true,"enabled":null`, 1)),
 			"private authenticated then null":      with(previousDefaults, 3, strings.Replace(orders, `"authenticated":true`, `"authenticated":true,"authenticated":null`, 1)),
@@ -144,6 +148,30 @@ func TestUpgradeExchange(t *testing.T) {
 				got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(input))
 				require.NoError(t, err, "UpgradeExchange must accept customised subscriptions")
 				assert.Equal(t, input, string(got), "UpgradeExchange should preserve customised subscriptions byte-for-byte")
+			})
+		}
+	})
+	t.Run("customised subscriptions missing spread channels", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct{ entries, added []string }{
+			"one asset":                 {replaced(previousDefaults, `"all"`, `"spot"`), []string{spreadPublicTrades, spreadOrderbook, spreadTicker, spreadOrders}},
+			"specific asset":            {with(previousDefaults, 0, strings.Replace(trades, `"all"`, `"spot"`, 1)), []string{spreadPublicTrades}},
+			"order books of one asset":  {with(previousDefaults, 1, strings.Replace(orderbook, `"all"`, `"spot"`, 1)), []string{spreadOrderbook}},
+			"orders of one asset":       {with(previousDefaults, 3, strings.Replace(orders, `"all"`, `"spot"`, 1)), []string{spreadOrders}},
+			"asset omitted":             {with(previousDefaults, 1, strings.Replace(orderbook, `,"asset":"all"`, ``, 1)), []string{spreadOrderbook}},
+			"wildcard asset then null":  {with(previousDefaults, 0, strings.Replace(trades, `"asset":"all"`, `"asset":"all","asset":null`, 1)), []string{spreadPublicTrades}},
+			"exchange specific channel": {with(previousDefaults, 0, strings.Replace(trades, `"allTrades"`, `"trades"`, 1)), []string{spreadPublicTrades}},
+			"channel in another case":   {with(previousDefaults, 2, strings.Replace(ticker, `"ticker"`, `"Ticker"`, 1)), []string{spreadTicker}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				input, upgraded := subscriptions(tc.entries...), subscriptions(slices.Concat(tc.entries, tc.added)...)
+				got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(input))
+				require.NoError(t, err, "UpgradeExchange must accept customised subscriptions")
+				assert.Equal(t, upgraded, string(got), "UpgradeExchange should add the spread subscriptions after the saved entries, which it should preserve byte-for-byte")
+				// A downgrade keeps the added entries, so upgrading again adds none
+				upgraded = `{"exchanges":[` + upgraded + `]}`
+				configversion.Migrate(t, new(migration.Version), `{"exchanges":[`+input+`]}`, upgraded, upgraded)
 			})
 		}
 	})
@@ -219,6 +247,7 @@ func TestDowngradeExchange(t *testing.T) {
 			"asset spelt with a long s":      with(currentDefaults, 5, strings.Replace(blockTickers, `"asset"`, `"a\u017f\u017fet"`, 1)),
 			"interval spelt with a dotted I": with(currentDefaults, 6, field(blockTrades, `"\u0130nterval":"1m"`)),
 			"previous defaults":              previousDefaults,
+			"without spreads":                replaced(previousDefaults, `"all"`, `"spot"`),
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()

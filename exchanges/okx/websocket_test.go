@@ -585,6 +585,74 @@ func TestSetupWebsocket(t *testing.T) {
 		assert.JSONEq(t, `[{"channel":"tickers","instId":"BTC-USDT"},{"channel":"trades","instId":"BTC-USDT"}]`, string(frames[0].arguments), "both arguments should be sent")
 	})
 
+	t.Run("a subscription that cannot be generated is reported and the others are subscribed", func(t *testing.T) {
+		t.Parallel()
+		srv := new(websocketTestServer)
+		ex, err := connectWebsocketTestExchange(t, srv, true, subscription.List{
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}},
+			{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}, Params: map[string]any{"instId": ""}},
+			{Enabled: true, Channel: subscription.MyOrdersChannel, Asset: asset.Spot, Authenticated: true},
+		})
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "Connect must report the partial generation")
+		require.ErrorIs(t, err, errUnsupportedCandleInterval, "Connect must report why the candles cannot be generated")
+		require.True(t, ex.Websocket.IsConnected(), "the other subscriptions must leave the websocket connected")
+		exp := []string{`{"channel":"orders","instType":"SPOT"}`, `{"channel":"tickers","instId":"BTC-USDT"}`}
+		assert.Equal(t, exp, ex.Websocket.GetSubscriptions().QualifiedChannels(), "the other subscriptions should be subscribed")
+
+		subscribed := srv.requests(operationSubscribe)
+		err = ex.Websocket.FlushChannels(t.Context())
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "FlushChannels must report the partial generation")
+		require.ErrorIs(t, err, errUnsupportedCandleInterval, "FlushChannels must report why the candles cannot be generated")
+		assert.Equal(t, exp, ex.Websocket.GetSubscriptions().QualifiedChannels(), "the other subscriptions should stay subscribed when flushed")
+		assert.Equal(t, subscribed, srv.requests(operationSubscribe), "flushing should subscribe nothing again")
+		assert.Empty(t, srv.requests(operationUnsubscribe), "flushing should unsubscribe nothing")
+	})
+
+	t.Run("a flush subscribes to an expired contract's successor", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reject: func(_, operation string, arg json.RawMessage) string {
+			if operation == operationUnsubscribe && strings.Contains(string(arg), `"BTC-USD-240329"`) {
+				return unsubscribeUnlisted
+			}
+			return ""
+		}}
+		contract := func(expiry string) *subscription.Subscription {
+			return &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Futures, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "USD-"+expiry, currency.DashDelimiter)}}
+		}
+		ex := newWebsocketTestExchange(t, srv, false, subscription.List{contract("240329")}, func(ex *Exchange) {
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, true), "SetAssetEnabled must not error")
+		})
+		ex.Features.Subscriptions = subscription.List{contract("240628")}
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Equal(t, []string{`{"channel":"tickers","instId":"BTC-USD-240628"}`}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "only the successor should be tracked")
+	})
+
+	t.Run("a flush subscribes the others past one OKX refuses", func(t *testing.T) {
+		t.Parallel()
+		srv := &websocketTestServer{reject: func(_, _ string, arg json.RawMessage) string {
+			if strings.Contains(string(arg), `"REFUSED-USDT"`) {
+				return "60018"
+			}
+			return ""
+		}}
+		tickers := func(pairs currency.Pairs) subscription.List {
+			return subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: pairs}}
+		}
+		pairs := make(currency.Pairs, 0, 31)
+		for i := range 29 {
+			pairs = append(pairs, currency.NewPairWithDelimiter(fmt.Sprintf("TEST%d", i), "USDT", currency.DashDelimiter))
+		}
+		pairs = append(pairs, currency.NewPairWithDelimiter("REFUSED", "USDT", currency.DashDelimiter), mainPair)
+		// The first 29 leave the connection one free slot
+		ex := newWebsocketTestExchange(t, srv, false, tickers(pairs[:29]))
+		require.Len(t, ex.Websocket.GetSubscriptions(), 29, "every ticker must be tracked")
+		ex.Features.Subscriptions = tickers(pairs)
+		require.ErrorIs(t, ex.Websocket.FlushChannels(t.Context()), errSubscriptionNotAcknowledged, "FlushChannels must report the refused ticker")
+		subs := ex.Websocket.GetSubscriptions()
+		assert.Len(t, subs, len(pairs)-1, "every ticker but the refused one should be tracked")
+		assert.Contains(t, subs.QualifiedChannels(), `{"channel":"tickers","instId":"BTC-USDT"}`, "the ticker after the refused one should be tracked")
+	})
+
 	t.Run("a margin order book subscription sharing spot's takes spot's book when flushed", func(t *testing.T) {
 		t.Parallel()
 		bids, asks := make([]string, 10), make([]string, 10)
@@ -3776,22 +3844,42 @@ func (c *lateReplyContext) Value(any) any { return nil }
 
 func TestSendSubscriptionRequest(t *testing.T) {
 	t.Parallel()
-	const btcTickers, ethTickers = `{"channel":"tickers","instId":"BTC-USDT"}`, `{"channel":"tickers","instId":"ETH-USDT"}`
+	const btcTickers, ethTickers, solTickers = `{"channel":"tickers","instId":"BTC-USDT"}`, `{"channel":"tickers","instId":"ETH-USDT"}`, `{"channel":"tickers","instId":"SOL-USDT"}`
 	btcArgument := SubscriptionArgument{Channel: channelTickers, InstrumentID: mainPair}
 	ethArgument := SubscriptionArgument{Channel: channelTickers, InstrumentID: currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)}
+	solArgument := SubscriptionArgument{Channel: channelTickers, InstrumentID: currency.NewPairWithDelimiter("SOL", "USDT", currency.DashDelimiter)}
 	btc := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, QualifiedChannel: btcTickers}
 	eth := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, QualifiedChannel: ethTickers}
+	sol := &subscription.Subscription{Channel: channelTickers, Asset: asset.Spot, QualifiedChannel: solTickers}
 	errSend := errors.New("send failed")
+	// refuse returns a reply refusing each argument in turn with its code, or acknowledging one without
+	refuse := func(codes ...string) func(*WebsocketSubscriptionRequest) ([][]byte, error) {
+		return func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+			replies, err := acknowledgeArguments(req)
+			if err != nil {
+				return nil, err
+			}
+			for i, code := range codes {
+				if code != "" {
+					replies[i] = []byte(`{"event":"error","msg":"Unsubscribe failed, wrong URL or channel:tickers,instId:` + req.Arguments[i].InstrumentID.String() + ` doesn't exist. Please use the correct URL, channel and parameters referring to API document.","code":"` + code + `","connId":"bbf35260","id":"` + req.ID + `"}`)
+				}
+			}
+			return replies, nil
+		}
+	}
 	for _, tc := range []struct {
 		name        string
+		operation   string
 		arguments   []SubscriptionArgument
 		subs        subscription.List
 		cancelled   bool
 		reply       func(*WebsocketSubscriptionRequest) ([][]byte, error)
+		limit       time.Duration
 		outcomes    map[SubscriptionArgument]bool
 		exp         subscription.List
 		expErrs     []error
 		expFailed   string
+		expCodes    map[string]int
 		expOutcomes map[SubscriptionArgument]bool
 	}{
 		{
@@ -3854,6 +3942,38 @@ func TestSendSubscriptionRequest(t *testing.T) {
 			expErrs: []error{errWebsocketRequestRejected, currency.ErrCreatingPair}, expOutcomes: map[SubscriptionArgument]bool{btcArgument: false},
 		},
 		{
+			name: "an acknowledgement of an argument not sent", arguments: []SubscriptionArgument{btcArgument}, subs: subscription.List{btc},
+			reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				return [][]byte{[]byte(`{"id":"` + req.ID + `","event":"subscribe","arg":` + ethTickers + `}`)}, nil
+			},
+			exp: subscription.List{}, expErrs: []error{errSubscriptionNotAcknowledged}, expFailed: "subscribe " + btcTickers,
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false},
+		},
+		{
+			name: "an unsubscribe from two instruments OKX no longer lists and one it does", operation: operationUnsubscribe, arguments: []SubscriptionArgument{btcArgument, ethArgument, solArgument}, subs: subscription.List{btc, eth, sol}, reply: refuse("60035", "", "60035"),
+			exp: subscription.List{btc, eth, sol}, expOutcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: true, solArgument: true},
+		},
+		{
+			name: "an unsubscribe from two instruments OKX no longer lists beside another refusal", operation: operationUnsubscribe, arguments: []SubscriptionArgument{btcArgument, ethArgument, solArgument}, subs: subscription.List{btc, eth, sol}, reply: refuse("60035", "64007", "60035"),
+			exp: subscription.List{}, expErrs: []error{errSubscriptionNotAcknowledged, errWebsocketRequestRejected}, expFailed: "unsubscribe " + btcTickers + ", " + ethTickers + ", " + solTickers, expCodes: map[string]int{"60035": 2, "64007": 1},
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false, ethArgument: false, solArgument: false},
+		},
+		{
+			name: "an unsubscribe from what OKX no longer lists beside one it leaves unanswered", operation: operationUnsubscribe, arguments: []SubscriptionArgument{btcArgument, ethArgument}, subs: subscription.List{btc, eth},
+			reply: func(req *WebsocketSubscriptionRequest) ([][]byte, error) {
+				replies, err := refuse("60035")(req)
+				return slices.Delete(replies, 1, len(replies)), err
+			},
+			limit: time.Nanosecond,
+			exp:   subscription.List{}, expErrs: []error{errSubscriptionNotAcknowledged, errWebsocketRequestRejected, websocket.ErrSignatureTimeout}, expFailed: "unsubscribe " + btcTickers + ", " + ethTickers, expCodes: map[string]int{"60035": 1},
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false, ethArgument: false},
+		},
+		{
+			name: "a subscribe refused with the code for an unsubscribe from what OKX no longer lists", arguments: []SubscriptionArgument{btcArgument, ethArgument}, subs: subscription.List{btc, eth}, reply: refuse("60035"),
+			exp: subscription.List{eth}, expErrs: []error{errSubscriptionNotAcknowledged, errWebsocketRequestRejected}, expFailed: "subscribe " + btcTickers, expCodes: map[string]int{"60035": 1},
+			expOutcomes: map[SubscriptionArgument]bool{btcArgument: false, ethArgument: true},
+		},
+		{
 			name: "a subscription whose argument an earlier request sent shares its outcome", subs: subscription.List{btc, eth}, outcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: false},
 			exp: subscription.List{btc}, expErrs: []error{errSubscriptionNotAcknowledged}, expFailed: "subscribe " + ethTickers,
 			expOutcomes: map[SubscriptionArgument]bool{btcArgument: true, ethArgument: false},
@@ -3880,10 +4000,12 @@ func TestSendSubscriptionRequest(t *testing.T) {
 			if tc.cancelled {
 				cancel()
 			}
+			ex.WebsocketResponseMaxLimit = cmp.Or(tc.limit, ex.WebsocketResponseMaxLimit)
 			outcomes := make(map[SubscriptionArgument]bool)
 			maps.Copy(outcomes, tc.outcomes)
 			conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: tc.reply}
-			req := &WebsocketSubscriptionRequest{ID: "1512", Operation: operationSubscribe, Arguments: tc.arguments, subs: tc.subs}
+			operation := cmp.Or(tc.operation, operationSubscribe)
+			req := &WebsocketSubscriptionRequest{ID: "1512", Operation: operation, Arguments: tc.arguments, subs: tc.subs}
 			done, err := ex.sendSubscriptionRequest(ctx, conn, req, outcomes)
 			if len(tc.expErrs) == 0 {
 				require.NoError(t, err, "sendSubscriptionRequest must not error")
@@ -3894,11 +4016,14 @@ func TestSendSubscriptionRequest(t *testing.T) {
 			if tc.expFailed != "" {
 				assert.ErrorContains(t, err, tc.expFailed, "the error should name the operation and each argument OKX did not acknowledge")
 			}
+			for code, n := range tc.expCodes {
+				assert.Equalf(t, n, strings.Count(err.Error(), `code "`+code+`"`), "the error should carry code %s for each argument OKX refused with it", code)
+			}
 			assert.Equal(t, tc.exp, done, "sendSubscriptionRequest should return the acknowledged subscriptions")
 			assert.Equal(t, tc.expOutcomes, outcomes, "sendSubscriptionRequest should record the outcome of each argument sent")
 			var sent []WebsocketSubscriptionRequest
 			if len(tc.arguments) != 0 && !tc.cancelled {
-				sent = []WebsocketSubscriptionRequest{{ID: "1512", Operation: operationSubscribe, Arguments: tc.arguments, subs: tc.subs}}
+				sent = []WebsocketSubscriptionRequest{{ID: "1512", Operation: operation, Arguments: tc.arguments, subs: tc.subs}}
 			}
 			assert.Equal(t, sent, conn.Requests(), "sendSubscriptionRequest should send the request once, and only when it has arguments")
 			assert.Len(t, ex.subscriptionRequests.sent, len(sent), "a request sent should stay recorded until it is settled")
@@ -5019,12 +5144,103 @@ func TestGenerateSubscriptions(t *testing.T) {
 		assert.Equal(t, map[string][]string{businessConnection: exp}, generated(t, ex), "every asset but spreads should subscribe to its one second candles")
 	})
 
+	t.Run("a subscription that cannot be generated leaves the others", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name         string
+			subscription *subscription.Subscription
+			err          error
+		}{
+			{"candles without an interval", &subscription.Subscription{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot}, errUnsupportedCandleInterval},
+			{"order books without an asset", &subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel}, currency.ErrCurrencyPairEmpty},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				exp := map[string][]string{}
+				for connection, list := range defaultExpansion(t, ex) {
+					for _, s := range list {
+						_, argument, _ := strings.Cut(s, " ")
+						exp[connection] = append(exp[connection], argument)
+					}
+					slices.Sort(exp[connection])
+				}
+				ex.Features.Subscriptions = append(subscription.List{tc.subscription}, ex.Features.Subscriptions...)
+				got := map[string][]string{}
+				for _, connection := range []string{publicConnection, publicLoginConnection, privateConnection, businessConnection, businessLoginConnection} {
+					subs, err := ex.generateSubscriptions(t.Context(), connection)
+					require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must report a partial generation")
+					require.ErrorIs(t, err, tc.err, "generateSubscriptions must report why the subscription cannot be generated")
+					if len(subs) != 0 {
+						got[connection] = subs.QualifiedChannels()
+					}
+				}
+				assert.Equal(t, exp, got, "every other subscription should be generated on its connection")
+			})
+		}
+	})
+
+	t.Run("subscriptions of which none can be generated are refused", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.OrderbookChannel}}
+		subs, err := ex.generateSubscriptions(t.Context(), publicConnection)
+		require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "generateSubscriptions must report the order books without an asset")
+		require.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must not offer an empty list as usable")
+		assert.Nil(t, subs, "generateSubscriptions should return no subscriptions")
+
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot})
+		subs, err = ex.generateSubscriptions(t.Context(), publicConnection)
+		require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "generateSubscriptions must report the order books without an asset beside another failure")
+		require.ErrorIs(t, err, errUnsupportedCandleInterval, "generateSubscriptions must report the candles without an interval")
+		require.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must not offer an empty list as usable after several failures")
+		assert.Nil(t, subs, "generateSubscriptions should return no subscriptions after several failures")
+	})
+
+	t.Run("a refused retry of an unanswered argument leaves the other error", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{mainPair}}}
+		held, err := ex.generateSubscriptions(t.Context(), publicConnection)
+		require.NoError(t, err, "generateSubscriptions must not error")
+		require.Len(t, held, 1, "generateSubscriptions must return the ticker")
+		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore(), reply: rejectArguments(0)}
+		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, held[0]), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, conn.Subscriptions().Add(held[0]), "Add must not error")
+		recordUnanswered(t, &ex.subscriptionRequests, conn, held[0])
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel})
+		synctest.Test(t, func(t *testing.T) {
+			subs, err := ex.generateSubscriptions(t.Context(), publicConnection)
+			require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must report a partial generation")
+			require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "generateSubscriptions must report why the subscription cannot be generated")
+			require.ErrorIs(t, err, errSubscriptionNotAcknowledged, "generateSubscriptions must report the refused retry")
+			assert.ErrorContains(t, err, held[0].QualifiedChannel, "generateSubscriptions should name the ticker whose retry was refused")
+			assert.Equal(t, held.QualifiedChannels(), subs.QualifiedChannels(), "generateSubscriptions should return the ticker")
+			_, err = ex.generateSubscriptions(t.Context(), businessConnection)
+			require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "generateSubscriptions must report why the subscription cannot be generated for another connection")
+			assert.Len(t, conn.Requests(), 1, "the public connection should receive one retry of the ticker")
+		})
+	})
+
 	t.Run("previous version config", func(t *testing.T) {
 		t.Parallel()
 		const previousDefaults = `[{"enabled":true,"channel":"allTrades","asset":"all"},{"enabled":true,"channel":"orderbook","asset":"all"},{"enabled":true,"channel":"ticker","asset":"all"},{"enabled":true,"channel":"myOrders","asset":"all","authenticated":true},{"enabled":true,"channel":"myAccount","authenticated":true}]`
 		customised := strings.Replace(previousDefaults, `{"enabled":true,"channel":"allTrades"`, `{"enabled":false,"channel":"allTrades"`, 1)
 		var customisedList subscription.List
 		require.NoError(t, json.Unmarshal([]byte(customised), &customisedList), "Unmarshal must not error for the customised subscriptions")
+		orderbookEntry := `{"enabled":true,"channel":"orderbook","asset":"all"}`
+		perAsset := make([]string, 0, 5)
+		for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.Futures, asset.PerpetualSwap, asset.Options} {
+			perAsset = append(perAsset, strings.Replace(orderbookEntry, `"all"`, `"`+a.String()+`"`, 1))
+		}
+		withoutSpreads := strings.Replace(previousDefaults, orderbookEntry, strings.Join(perAsset, ","), 1)
+		var withSpreads subscription.List
+		require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(withoutSpreads, "]")+`,{"enabled":true,"channel":"orderbook","asset":"spread"}]`), &withSpreads), "Unmarshal must not error for the subscriptions with spreads")
 		for _, tc := range []struct {
 			name             string
 			subscriptions    string
@@ -5049,6 +5265,15 @@ func TestGenerateSubscriptions(t *testing.T) {
 				subscriptions:    customised,
 				expSubscriptions: customisedList,
 				skip:             []string{channelTrades, channelSpreadPublicTrades, channelBlockTickers, channelPublicBlockTrades, channelPublicStructureBlockTrades, channelSpreadTrades},
+			},
+			{
+				// The previous version subscribed to spread order books whatever
+				// its subscriptions held, so a list naming only other assets
+				// gains an entry for them
+				name:             "customised order books of every asset but spreads",
+				subscriptions:    withoutSpreads,
+				expSubscriptions: withSpreads,
+				skip:             []string{channelBlockTickers, channelPublicBlockTrades, channelPublicStructureBlockTrades, channelSpreadTrades},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -5723,7 +5948,9 @@ func TestChannelArgument(t *testing.T) {
 		{name: "instrument and type", sub: &subscription.Subscription{}, channel: channelEstimatedPrice, asset: asset.Futures, pair: currency.NewPairWithDelimiter("BTC", "USD-261127", currency.DashDelimiter), exp: `{"channel":"estimated-price","instType":"FUTURES","instId":"BTC-USD-261127"}`},
 		{name: "family parameter", sub: &subscription.Subscription{Params: map[string]any{"instType": "OPTION", "instFamily": "BTC-USD"}}, channel: channelOptionTrades, asset: asset.Empty, exp: `{"channel":"option-trades","instType":"OPTION","instFamily":"BTC-USD"}`},
 		{name: "every parameter", sub: &subscription.Subscription{Params: map[string]any{"instType": "SWAP", "instFamily": "BTC-USDT", "instId": "BTC-USDT-SWAP", "sprdId": "BTC-USDT_BTC-USDT-SWAP", "algoId": "1", "ccy": "BTC", "extraParams": `{"updateInterval":"0"}`}}, channel: "an undescribed channel", asset: asset.Empty, exp: `{"channel":"an undescribed channel","instType":"SWAP","instFamily":"BTC-USDT","instId":"BTC-USDT-SWAP","sprdId":"BTC-USDT_BTC-USDT-SWAP","algoId":"1","ccy":"BTC","extraParams":"{\"updateInterval\":\"0\"}"}`},
+		{name: "parameters after null and empty ones", sub: &subscription.Subscription{Params: map[string]any{"instType": nil, "instFamily": "", "instId": "BTC-USDT-SWAP", "ccy": "", "extraParams": `{"updateInterval":"0"}`}}, channel: "an undescribed channel", asset: asset.Empty, exp: `{"channel":"an undescribed channel","instId":"BTC-USDT-SWAP","extraParams":"{\"updateInterval\":\"0\"}"}`},
 		{name: "parameter of the wrong type", sub: &subscription.Subscription{Params: map[string]any{"algoId": 1}}, channel: channelGridPositions, asset: asset.Empty, expErr: errSubscriptionParameter, expCause: common.ErrTypeAssertFailure},
+		{name: "false parameter", sub: &subscription.Subscription{Params: map[string]any{"instId": false}}, channel: channelTickers, asset: asset.Spot, pair: mainPair, expErr: errSubscriptionParameter, expCause: common.ErrTypeAssertFailure},
 		{name: "malformed instrument parameter", sub: &subscription.Subscription{Params: map[string]any{"instId": "BT"}}, channel: channelTickers, asset: asset.Empty, expErr: errSubscriptionParameter, expCause: currency.ErrCreatingPair},
 		{name: "malformed spread parameter", sub: &subscription.Subscription{Params: map[string]any{"sprdId": "BT"}}, channel: channelSpreadTickers, asset: asset.Empty, expErr: errSubscriptionParameter, expCause: currency.ErrCreatingPair},
 		{name: "instrument channel without an instrument", sub: &subscription.Subscription{}, channel: "candle1D", asset: asset.Empty, expErr: currency.ErrCurrencyPairEmpty},
@@ -5753,6 +5980,16 @@ func TestChannelArgument(t *testing.T) {
 			}
 			assert.JSONEq(t, tc.exp, got, "channelArgument should form the documented argument")
 		})
+	}
+	for _, param := range subscriptionParameters {
+		for name, value := range map[string]any{"empty": "", "null": nil} {
+			t.Run(name+" "+param, func(t *testing.T) {
+				t.Parallel()
+				got, err := e.channelArgument(&subscription.Subscription{Params: map[string]any{param: value}}, channelOrders, asset.Spot, nil)
+				require.NoError(t, err, "channelArgument must accept a null or empty parameter")
+				assert.JSONEq(t, `{"channel":"orders","instType":"SPOT"}`, got, "channelArgument should leave a null or empty parameter out")
+			})
+		}
 	}
 }
 

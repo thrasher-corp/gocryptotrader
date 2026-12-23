@@ -80,6 +80,11 @@ var authConnErrorCodes = []string{
 // See: https://www.okx.com/docs-v5/en/#overview-websocket-notification
 const noticeServiceUpgrade = "64008"
 
+// unsubscribeUnlisted is the code OKX refuses an unsubscribe with when it lists
+// no such channel or instrument, as for an expired contract. OKX does not
+// document it
+const unsubscribeUnlisted = "60035"
+
 const (
 	wsOrderbookSnapshot = "snapshot"
 	wsOrderbookUpdate   = "update"
@@ -1095,11 +1100,14 @@ func endedSubscriptions(subs subscription.List, ended map[string]error) (subscri
 // OKX answers each argument with an event echoing it or with an error, both
 // carrying the request's ID; no two arguments of a request are echoed alike.
 // The replies received within the exchange's response limit decide the outcome
-// of their arguments, and the arguments without one fail. outcomes
-// records the outcome of each argument sent; a subscription whose argument
-// was not sent shares the outcome of the request which sent it, or else the
-// connection's subscription to it. The request stays recorded as sent until
-// it is settled.
+// of their arguments, and the arguments without one fail. OKX refuses to
+// unsubscribe from what it no longer lists, such as an expired contract, whose
+// feed is over: that counts as acknowledged unless the request fails otherwise
+// too, as OKX's errors name the argument they refuse only in their text, if at
+// all. outcomes records the outcome of each argument sent; a subscription whose
+// argument was not sent shares the outcome of the request which sent it, or
+// else the connection's subscription to it. The request stays recorded as sent
+// until it is settled.
 func (e *Exchange) sendSubscriptionRequest(ctx context.Context, conn websocket.Connection, req *WebsocketSubscriptionRequest, outcomes map[SubscriptionArgument]bool) (subscription.List, error) {
 	var errs error
 	if len(req.Arguments) != 0 {
@@ -1110,6 +1118,7 @@ func (e *Exchange) sendSubscriptionRequest(ctx context.Context, conn websocket.C
 			outcomes[req.Arguments[i]] = false
 		}
 		var replies [][]byte
+		var unlisted error
 		replies, errs = e.awaitSubscriptionReplies(ctx, conn, req)
 		for _, reply := range replies {
 			var event WebsocketEventResponse
@@ -1126,7 +1135,20 @@ func (e *Exchange) sendSubscriptionRequest(ctx context.Context, conn websocket.C
 					}
 				}
 			case "error":
-				errs = common.AppendError(errs, fmt.Errorf("%w: code %q: %s", errWebsocketRequestRejected, event.Code, event.Message))
+				err := fmt.Errorf("%w: code %q: %s", errWebsocketRequestRejected, event.Code, event.Message)
+				if req.Operation == operationUnsubscribe && event.Code == unsubscribeUnlisted {
+					unlisted = common.AppendError(unlisted, err)
+					continue
+				}
+				errs = common.AppendError(errs, err)
+			}
+		}
+		switch {
+		case errs != nil:
+			errs = common.AppendError(errs, unlisted)
+		case unlisted != nil:
+			for i := range req.Arguments {
+				outcomes[req.Arguments[i]] = true
 			}
 		}
 	}
@@ -1677,8 +1699,8 @@ func (k subscriptionKey) GetQualifiedChannel() string {
 // connection the message filter selects, each keyed by its argument. A
 // subscription generated again whose argument is recorded as unanswered is
 // subscribed again first, as resubscribeUnanswered does, since the manager
-// finds it held; an error doing so is one the manager reports once it has
-// subscribed the rest.
+// finds it held. An error doing so, or generating only some of the
+// subscriptions, is one the manager reports once it has subscribed the rest.
 func (e *Exchange) generateSubscriptions(ctx context.Context, connection string) (subscription.List, error) {
 	// A connect or flush dialling no connection retires the books a shutdown ended
 	e.retireOrderBooks(true)
@@ -1703,7 +1725,7 @@ func (e *Exchange) generateSubscriptions(ctx context.Context, connection string)
 		subs = append(subs, s)
 	}
 	expanded, err := subs.ExpandTemplates(e)
-	if err != nil {
+	if err != nil && len(expanded) == 0 {
 		return nil, err
 	}
 	served := make(subscription.List, 0, len(expanded))
@@ -1713,7 +1735,7 @@ func (e *Exchange) generateSubscriptions(ctx context.Context, connection string)
 			served = append(served, s)
 		}
 	}
-	if err := e.resubscribeUnanswered(ctx, served); err != nil {
+	if err := common.AppendError(err, e.resubscribeUnanswered(ctx, served)); err != nil {
 		return served, fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, err)
 	}
 	return served, nil
@@ -1800,8 +1822,9 @@ var subscriptionParameters = []string{"instType", "instFamily", "instId", "sprdI
 func (e *Exchange) channelArgument(s *subscription.Subscription, channel string, a asset.Item, p any) (string, error) {
 	arg := SubscriptionArgument{Channel: channel}
 	for _, param := range subscriptionParameters {
-		v, ok := s.Params[param]
-		if !ok {
+		v := s.Params[param]
+		if v == nil || v == "" {
+			// A saved subscription can hold a null or empty parameter, which counts as one not given
 			continue
 		}
 		str, ok := v.(string)
