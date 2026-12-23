@@ -326,6 +326,36 @@ func TestWebsocketAPICancelExistingOrderAndSendNewOrder(t *testing.T) {
 		}
 	})
 
+	// The cancelled half has order.cancel's format, which for an order of an OCO is an order list as the fixture of
+	// openOrders.cancelAll holds one
+	orderList := websocketAPIFixtureResult[[]json.RawMessage](t, "openOrders.cancelAll", 0)[1]
+	for name, tc := range map[string]struct {
+		response string
+		err      error
+	}{
+		"the new order is placed":  {response: `"status":200,"result":{"cancelResult":"SUCCESS","newOrderResult":"SUCCESS","cancelResponse":` + string(orderList) + `,"newOrderResponse":{"symbol":"BTCUSDT","orderId":12569099455,"status":"NEW"}}`},
+		"the new order is refused": {response: `"status":409,"error":{"code":-2021,"msg":"Order cancel-replace partially failed.","data":{"cancelResult":"SUCCESS","newOrderResult":"FAILURE","cancelResponse":` + string(orderList) + `,"newOrderResponse":{"code":-2010,"msg":"Order would immediately match and take."}}}`, err: errAPIResponse},
+	} {
+		t.Run("returns the order list cancelled with an order of an OCO when "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+				tb.Helper()
+				var req WebsocketAPIRequest
+				require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
+				return w.WriteMessage(gws.TextMessage, []byte(`{"id":"`+req.ID+`",`+tc.response+`}`))
+			})
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			result, err := ex.WebsocketAPI().CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimitMaker, CancelReplaceMode: CancelReplaceModeStopOnFailure, Quantity: 0.04, Price: 70000, CancelOriginalClientOrderID: "bX5wROblo6YeDwa9iTLeyY"})
+			require.ErrorIs(t, err, tc.err, "CancelExistingOrderAndSendNewOrder must return the expected error")
+			require.NotNil(t, result, "CancelExistingOrderAndSendNewOrder must return the outcome, with an error too")
+			var exp CancelReplaceCancelResponse
+			require.NoError(t, json.Unmarshal(orderList, &exp.CancelledOpenOrderResponse), "Unmarshal must not error for the fixture's order list")
+			require.Len(t, exp.OrderReports, 2, "the fixture must hold the reports of both orders")
+			assert.Equal(t, exp, result.CancelResponse, "CancelExistingOrderAndSendNewOrder should return the cancelled order list")
+		})
+	}
+
 	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	result, err := ex.WebsocketAPI().CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, CancelReplaceMode: CancelReplaceModeStopOnFailure, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.04, Price: 70000, CancelOrderID: 9})
 	require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")

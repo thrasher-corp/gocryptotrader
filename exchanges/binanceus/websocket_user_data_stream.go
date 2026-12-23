@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -177,6 +178,9 @@ func (e *Exchange) WebsocketAuthenticateAPI(ctx context.Context, conn websocket.
 	if !e.userData.isWanted() {
 		return nil
 	}
+	// An RPC client that enables the websocket can leave its credentials or sub-account in the context, which the
+	// websocket manager reuses for its own reconnections
+	ctx = context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
 	if err := e.subscribeWantedUserDataStream(ctx, conn); err != nil {
 		e.reportUserDataStreamError(ctx, err)
 		e.retryUserDataStream(ctx, conn, false)
@@ -553,8 +557,8 @@ func (e *Exchange) keepStreamedSpotBalances(account *accounts.Credentials, subAc
 }
 
 // processAccountPosition stores the balances of an outboundAccountPosition event of creds' account and relays those
-// stored without an error. The event is ordered against that account's REST snapshots by account update time: one
-// predating the stored snapshot is left out, as the snapshot holds its balances and maybe later ones
+// stored. The event is ordered against that account's REST snapshots by account update time: one predating the stored
+// snapshot is left out, as the snapshot holds its balances and maybe later ones
 func (e *Exchange) processAccountPosition(ctx context.Context, creds *accounts.Credentials, event []byte) error {
 	var resp WebsocketAccountPosition
 	if err := json.Unmarshal(event, &resp); err != nil {
@@ -566,28 +570,27 @@ func (e *Exchange) processAccountPosition(ctx context.Context, creds *accounts.C
 		if updated.Before(e.balanceSnapshotTime(creds)) {
 			return nil
 		}
-		codes := make([]currency.Code, len(resp.Balances))
-		for i := range resp.Balances {
-			codes[i] = resp.Balances[i].Asset
-		}
-		e.recordBalanceEvent(creds, updated, codes...)
 		var errs error
+		arrived := time.Now()
 		for i := range resp.Balances {
-			free := resp.Balances[i].Free.Float64()
-			locked := resp.Balances[i].Locked.Float64()
-			balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Spot, resp.Balances[i].Asset, func(b *accounts.Balance) {
-				b.Total = free + locked
-				b.Free = free
-				b.Hold = locked
-			})
-			if err != nil {
-				// The others are still stored, as a poll no newer than the event keeps the stored balance of every currency
-				// the event reports
-				errs = common.AppendError(errs, err)
+			b := &resp.Balances[i]
+			if b.Asset.IsEmpty() {
+				errs = common.AppendError(errs, currency.ErrCurrencyCodeEmpty)
 				continue
 			}
-			subAccount.Balances.Set(resp.Balances[i].Asset, balance)
+			free, locked := b.Free.Float64(), b.Locked.Float64()
+			subAccount.Balances.Set(b.Asset, accounts.Balance{Total: free + locked, Free: free, Hold: locked, UpdatedAt: arrived})
 		}
+		e.recordBalanceEvent(creds, updated, slices.Collect(maps.Keys(subAccount.Balances))...)
+		// Saved together, so that no read of the account falls between the two sides of a trade, and as a copy, as Save
+		// hands its subscribers what it is given
+		errs = common.AppendError(errs, e.Accounts.Save(ctx, accounts.SubAccounts{{AssetType: asset.Spot, Balances: maps.Clone(subAccount.Balances)}}, false))
+		// A balance that can't be stored is left out of the relay. The others are still stored, as a poll no newer than
+		// the event keeps the stored balance of every currency the event reports
+		maps.DeleteFunc(subAccount.Balances, func(c currency.Code, reported accounts.Balance) bool {
+			stored, err := e.Accounts.GetBalance("", creds, asset.Spot, c)
+			return err != nil || stored != reported
+		})
 		return errs
 	})
 	if len(subAccount.Balances) == 0 {

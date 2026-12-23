@@ -82,6 +82,23 @@ func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 	}
 }
 
+// connectWebsocketAPI connects ex to a local WebSocket API server and lets it send requests with credentials there. The
+// server answers each method with its result in results and fails the test when sent another, while ex keeps its REST
+// routes, so that a request over the wrong transport fails the test too
+func connectWebsocketAPI(t *testing.T, ex *Exchange, results map[string]string) {
+	t.Helper()
+	useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+		tb.Helper()
+		var req WebsocketAPIRequest
+		require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
+		result, ok := results[req.Method]
+		assert.Truef(tb, ok, "%s should not be requested", req.Method)
+		return w.WriteMessage(gws.TextMessage, []byte(`{"id":"`+req.ID+`","status":200,"result":`+result+`}`))
+	})
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+}
+
 // assertOneAccount checks that call makes every request, which replies answers in turn, for the account it began with
 // when the configured account or the one its context carries changes before the first reply arrives, and that it returns
 // the error resolving its account
@@ -239,6 +256,15 @@ const testExchangeInfo = `{"timezone":"UTC","serverTime":1794466395184,"symbols"
 	`{"filterType":"MAX_NUM_ALGO_ORDERS","maxNumAlgoOrders":5}]},` +
 	`{"symbol":"ETHUSDT","status":"BREAK","baseAsset":"ETH","quoteAsset":"USDT","isSpotTradingAllowed":true,"filters":[]},` +
 	`{"symbol":"LTCUSDT","status":"TRADING","baseAsset":"LTC","quoteAsset":"USDT","isSpotTradingAllowed":false,"filters":[]}]}`
+
+// testUnlistedExchangeInfo lists two invented symbols no available pairs have, one trading and one halted, whose
+// symbols alone give the wrong pairs: currency.NewPairFromString splits both after three letters, and the halted one's
+// quote asset is not the USD its symbol ends with, as for six symbols Binance.US lists
+const testUnlistedExchangeInfo = `{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT"},` +
+	`{"symbol":"NEWCOINUSDT","status":"TRADING","baseAsset":"NEWCOIN","quoteAsset":"USDT"},` +
+	`{"symbol":"OLDCOINUSD","status":"BREAK","baseAsset":"OLDCOIN","quoteAsset":"USD4"}]}`
+
+const testRefusedExchangeInfo = `{"code":-1000,"msg":"An unknown error occurred while processing the request."}`
 
 func TestSetDefaults(t *testing.T) {
 	t.Parallel()
@@ -2734,6 +2760,39 @@ func TestSubmitOrder(t *testing.T) {
 	_, err = ex.SubmitOrder(t.Context(), nil)
 	assert.ErrorIs(t, err, order.ErrSubmissionIsNil, "SubmitOrder should reject a nil submission")
 
+	list := `{"orderListId":9,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"BTCUSDT"}`
+	for _, tc := range []struct {
+		name          string
+		orderType     order.Type
+		timeInForce   order.TimeInForce
+		overWebsocket bool
+	}{
+		{name: "an order", orderType: order.Limit},
+		{name: "an order over the WebSocket API", orderType: order.Limit, overWebsocket: true},
+		{name: "a post only order", orderType: order.Limit, timeInForce: order.PostOnly},
+		{name: "an OCO order list", orderType: order.OCO},
+		{name: "an OCO order list over the WebSocket API", orderType: order.OCO, overWebsocket: true},
+	} {
+		t.Run(tc.name+" is reported under the exchange's own name when the submission spells it in another case", func(t *testing.T) {
+			t.Parallel()
+			var ex *Exchange
+			if tc.overWebsocket {
+				ex = routedTestExchange(t, nil)
+				connectWebsocketAPI(t, ex, map[string]string{"order.place": placed, "orderList.place": list})
+			} else {
+				ex = routedTestExchange(t, map[string]http.HandlerFunc{"POST /api/v3/order": reply(t, nil, placed), "POST /api/v3/order/oco": reply(t, nil, list)})
+			}
+			s := &order.Submit{Exchange: strings.ToUpper(ex.Name), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: tc.orderType, TimeInForce: tc.timeInForce, Price: 80000, Amount: 0.5}
+			if tc.orderType == order.OCO {
+				s.TriggerPrice = 70000
+			}
+			resp, err := ex.SubmitOrder(t.Context(), s)
+			require.NoError(t, err, "SubmitOrder must not error")
+			assert.Equal(t, ex.Name, resp.Exchange, "SubmitOrder should report the exchange's own name")
+			assert.Equal(t, strings.ToUpper(ex.Name), s.Exchange, "SubmitOrder should leave the submission's exchange name as it was given")
+		})
+	}
+
 	limit := func(name string) order.Submit {
 		return order.Submit{Exchange: name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 70000, Amount: 0.5}
 	}
@@ -4179,6 +4238,43 @@ func TestGetActiveOrders(t *testing.T) {
 		assert.Equal(t, unavailable, orders[1].Pair, "GetActiveOrders should give an open order listed for a pair the available pairs lack that pair as requested")
 	})
 
+	for _, tc := range []struct {
+		name          string
+		pairs         currency.Pairs
+		side          order.Side
+		orderType     order.Type
+		overWebsocket bool
+	}{
+		{name: "open orders without pairs", side: order.AnySide, orderType: order.AnyType},
+		{name: "open orders for the empty pair", pairs: currency.Pairs{currency.EMPTYPAIR}, side: order.AnySide, orderType: order.AnyType},
+		{name: "open limit buys over the WebSocket API", side: order.Buy, orderType: order.Limit, overWebsocket: true},
+		{name: "OCO order lists without pairs", pairs: currency.Pairs{}, side: order.AnySide, orderType: order.OCO},
+		{name: "OCO order lists for the empty pair over the WebSocket API", pairs: currency.Pairs{currency.EMPTYPAIR}, side: order.AnySide, orderType: order.OCO, overWebsocket: true},
+		{name: "OCO order lists of sells over the WebSocket API", side: order.Sell, orderType: order.OCO, overWebsocket: true},
+	} {
+		t.Run(tc.name+", one of a symbol the available pairs lack", func(t *testing.T) {
+			t.Parallel()
+			open := `[{"symbol":"BTCUSDT","orderId":7,"origQty":"1","executedQty":"0","status":"NEW","type":"LIMIT","side":"BUY","timeInForce":"GTC"},{"symbol":"NEWCOINUSDT","orderId":8,"origQty":"1","executedQty":"0","status":"NEW","type":"LIMIT","side":"BUY","timeInForce":"GTC"}]`
+			lists := `[{"orderListId":7,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"BTCUSDT"},{"orderListId":8,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"NEWCOINUSDT"}]`
+			routes := map[string]http.HandlerFunc{"GET /api/v3/exchangeInfo": replyInTurn(t, url.Values{}, testRefusedExchangeInfo, testUnlistedExchangeInfo, testRefusedExchangeInfo)}
+			if !tc.overWebsocket {
+				routes["GET /api/v3/openOrders"], routes["GET /api/v3/openOrderList"] = reply(t, url.Values{}, open), reply(t, url.Values{}, lists)
+			}
+			ex := routedTestExchange(t, routes)
+			if tc.overWebsocket {
+				connectWebsocketAPI(t, ex, map[string]string{"openOrders.status": open, "openOrderLists.status": lists})
+			}
+			req := &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: tc.pairs, Side: tc.side, Type: tc.orderType}
+			orders, err := ex.GetActiveOrders(t.Context(), req)
+			require.ErrorIs(t, err, errAPIResponse, "GetActiveOrders must return the error fetching the pairs rather than leave an order out")
+			assert.Empty(t, orders, "GetActiveOrders should return no orders with an error")
+			orders, err = ex.GetActiveOrders(t.Context(), req)
+			require.NoError(t, err, "GetActiveOrders must not error once it can fetch the pairs, which it requests once")
+			require.Len(t, orders, 2, "GetActiveOrders must return every symbol's orders")
+			assert.Equal(t, []string{"BTC-USDT", "NEWCOIN-USDT"}, []string{orders[0].Pair.String(), orders[1].Pair.String()}, "GetActiveOrders should give each order the pair Binance.US names for its symbol")
+		})
+	}
+
 	t.Run("requested pairs the exchange cannot format", func(t *testing.T) {
 		t.Parallel()
 		_, err := new(Exchange).GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}})
@@ -4191,6 +4287,54 @@ func TestGetActiveOrders(t *testing.T) {
 			_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}})
 			return err
 		})
+	})
+}
+
+func TestEveryPairBySymbol(t *testing.T) {
+	t.Parallel()
+	symbolOf := func(symbol *string) string { return *symbol }
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		skipUnlessLive(t, false)
+		pairs, err := everyPairBySymbol(t.Context(), e, []string{"NOTASYMBOL"}, symbolOf)
+		require.NoError(t, err, "everyPairBySymbol must not error")
+		assert.Contains(t, pairs, "BTCUSDT", "everyPairBySymbol should return every pair Binance.US names when the available pairs lack one of the symbols")
+	})
+
+	t.Run("symbols the available pairs have", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, nil)
+		disabled := currency.NewPairWithDelimiter("NEWCOIN", "USDT", currency.DashDelimiter)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT(), disabled}, false), "StorePairs must not error")
+		pairs, err := everyPairBySymbol(t.Context(), ex, []string{"BTCUSDT", "NEWCOINUSDT"}, symbolOf)
+		require.NoError(t, err, "everyPairBySymbol must not error")
+		assert.Equal(t, map[string]currency.Pair{"BTCUSDT": currency.NewBTCUSDT(), "NEWCOINUSDT": disabled}, pairs, "everyPairBySymbol should return the available pairs, enabled or not, without requesting any")
+	})
+
+	t.Run("symbols the available pairs lack", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/exchangeInfo": replyInTurn(t, url.Values{}, testUnlistedExchangeInfo, testRefusedExchangeInfo)})
+		pairs, err := everyPairBySymbol(t.Context(), ex, []string{"BTCUSDT", "NOTASYMBOL", "NEWCOINUSDT", "OLDCOINUSD"}, symbolOf)
+		require.NoError(t, err, "everyPairBySymbol must not error, and must request the pairs once")
+		assert.Equal(t, map[string]currency.Pair{
+			"BTCUSDT":     currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter),
+			"NEWCOINUSDT": currency.NewPairWithDelimiter("NEWCOIN", "USDT", currency.DashDelimiter),
+			"OLDCOINUSD":  currency.NewPairWithDelimiter("OLDCOIN", "USD4", currency.DashDelimiter),
+		}, pairs, "everyPairBySymbol should return every pair as Binance.US names it, trading or halted, and none for a symbol it lacks too")
+	})
+
+	t.Run("a cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := everyPairBySymbol(ctx, routedTestExchange(t, nil), []string{"NEWCOINUSDT"}, symbolOf)
+		assert.ErrorIs(t, err, context.Canceled, "everyPairBySymbol should request no pairs once its context is cancelled")
+	})
+
+	t.Run("an exchange without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := everyPairBySymbol(t.Context(), new(Exchange), []string{"NEWCOINUSDT"}, symbolOf)
+		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "everyPairBySymbol should return the error getting the pair format")
 	})
 }
 
@@ -4636,6 +4780,31 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, currency.NewBTCUSDT(), orders[0].Pair, "GetOrderHistory should give an order list its available pair, which the request's reciprocal pair matches")
 		assert.Equal(t, unavailable, orders[1].Pair, "GetOrderHistory should give an order list of a requested pair the available pairs lack that pair as requested")
 	})
+
+	for name, req := range map[string]*order.MultiOrderRequest{
+		"in a time window":                  {StartTime: start, EndTime: end},
+		"from an order list ID":             {FromOrderID: "list-11"},
+		"without a window or order list ID": {},
+		"of sells":                          {Side: order.Sell},
+	} {
+		t.Run("every symbol's order lists "+name+", one of a symbol the available pairs lack", func(t *testing.T) {
+			t.Parallel()
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/allOrderList": reply(t, nil, `[`+
+					`{"orderListId":11,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT","transactionTime":1794400000000},`+
+					`{"orderListId":12,"contingencyType":"OCO","listOrderStatus":"ALL_DONE","symbol":"OLDCOINUSD","transactionTime":1794400000001}]`),
+				"GET /api/v3/exchangeInfo": replyInTurn(t, url.Values{}, testRefusedExchangeInfo, testUnlistedExchangeInfo, testRefusedExchangeInfo),
+			})
+			req.AssetType, req.Side, req.Type, req.Pairs = asset.Spot, cmp.Or(req.Side, order.AnySide), order.OCO, currency.Pairs{currency.EMPTYPAIR}
+			orders, err := ex.GetOrderHistory(t.Context(), req)
+			require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return the error fetching the pairs rather than leave an order list out")
+			assert.Empty(t, orders, "GetOrderHistory should return no order lists with an error")
+			orders, err = ex.GetOrderHistory(t.Context(), req)
+			require.NoError(t, err, "GetOrderHistory must not error once it can fetch the pairs, which it requests once")
+			require.Len(t, orders, 2, "GetOrderHistory must return every symbol's order lists")
+			assert.Equal(t, []string{"BTC-USDT", "OLDCOIN-USD4"}, []string{orders[0].Pair.String(), orders[1].Pair.String()}, "GetOrderHistory should give each order list the pair Binance.US names for its symbol")
+		})
+	}
 
 	t.Run("order lists of requested pairs the exchange cannot format", func(t *testing.T) {
 		t.Parallel()

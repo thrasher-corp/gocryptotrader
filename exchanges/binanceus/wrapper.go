@@ -885,6 +885,8 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
+	// The order store's filters match an exchange's exact name, which a submission can spell in any case
+	resp.Exchange = e.Name
 	if s.Type == order.LimitMaker {
 		// Reads of a LIMIT_MAKER order report it as post only, whichever post only time in force it was asked for
 		resp.TimeInForce = order.PostOnly
@@ -1335,8 +1337,8 @@ func (e *Exchange) orderListInfo(list *OneCancelsTheOtherOrderResponse, pair cur
 }
 
 // orderPair returns an order's pair: the pair its orders were listed for or, when every symbol's orders were listed, the
-// available pair matching its symbol, else the requested pair with that symbol, so a requested pair keeps its orders
-// without taking those of an available pair sharing its symbol
+// available pair matching its symbol, else its pair in requested, so a requested pair keeps its orders without taking
+// those of an available pair sharing its symbol
 func (e *Exchange) orderPair(listed currency.Pair, symbol string, requested map[string]currency.Pair) (currency.Pair, error) {
 	if !listed.IsEmpty() {
 		return listed, nil
@@ -1351,9 +1353,9 @@ func (e *Exchange) orderPair(listed currency.Pair, symbol string, requested map[
 	return currency.EMPTYPAIR, err
 }
 
-// appendListedOrder adds an order of a listing to orders. An order whose symbol is neither an available nor a requested
-// pair is left out, and an order with values that cannot be converted is kept without them, each with a logged warning,
-// so one odd order does not fail the listing
+// appendListedOrder adds an order of a listing to orders. An order that orderPair finds no pair for is left out, and
+// an order with values that cannot be converted is kept without them, each with a logged warning, so one odd order does
+// not fail the listing
 func (e *Exchange) appendListedOrder(orders []order.Detail, orderID string, listed currency.Pair, symbol string, requested map[string]currency.Pair, convert func(currency.Pair) (order.Detail, error)) []order.Detail {
 	pair, err := e.orderPair(listed, symbol, requested)
 	if err != nil {
@@ -1446,9 +1448,12 @@ func (e *Exchange) spotOrderDetail(o *TradeOrderResponse, pair currency.Pair) (o
 // weight of 40, weighs less than listing each symbol's at 3
 const openOrdersAllSymbolsFrom = 14
 
-// GetActiveOrders returns the open orders of the requested pairs, or of every symbol when none are requested. OCO order
-// lists are listed as orders identified by their order list ID, tagged as an order list's, when the OCO type is
-// requested, while their orders are listed among the open orders otherwise
+// GetActiveOrders returns the open orders of the requested pairs, or of every symbol when no pair or one empty pair is
+// requested. A request for every symbol fetches Binance.US's exchange information when the available pairs lack a
+// listed symbol, as the symbol alone does not identify its pair, and errors if it can't. An order on a symbol missing
+// there too is left out, with a logged warning. OCO order lists are listed as orders identified by their order list ID,
+// tagged as an order list's, when the OCO type is requested, while their orders are listed among the open orders
+// otherwise
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1464,11 +1469,17 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		return nil, err
 	}
 	useWebsocket := e.canUseWebsocketAPIForOrders(ctx)
+	everyPair := len(req.Pairs) == 0 || (len(req.Pairs) == 1 && req.Pairs[0].IsEmpty())
 	var orders []order.Detail
 	if req.Type == order.OCO {
 		lists, err := e.getOpenOneCancelsTheOtherList(ctx, useWebsocket)
 		if err != nil {
 			return nil, err
+		}
+		if everyPair {
+			if requested, err = everyPairBySymbol(ctx, e, lists, func(l *OneCancelsTheOtherOrderResponse) string { return l.Symbol }); err != nil {
+				return nil, err
+			}
 		}
 		orders = e.appendOrderLists(orders, lists, requested)
 		return e.filterOrders(req, orders), nil
@@ -1481,6 +1492,11 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		open, err := e.openOrders(ctx, p, openOrdersAllRate, useWebsocket)
 		if err != nil {
 			return nil, err
+		}
+		if everyPair {
+			if requested, err = everyPairBySymbol(ctx, e, open, func(o *TradeOrderResponse) string { return o.Symbol }); err != nil {
+				return nil, err
+			}
 		}
 		for i := range open {
 			o := &open[i]
@@ -1506,8 +1522,36 @@ func (e *Exchange) requestedPairsBySymbol(pairs currency.Pairs) (map[string]curr
 	return bySymbol, nil
 }
 
+// everyPairBySymbol returns the pairs of orders listed for every symbol, by their symbols: the available pairs' or,
+// once one of the symbols has none, such as one listed or halted since the last pair update, every pair exchange
+// information names, as a symbol alone does not show where its base ends. A symbol neither has is left out
+func everyPairBySymbol[T any](ctx context.Context, e *Exchange, orders []T, symbolOf func(*T) string) (map[string]currency.Pair, error) {
+	pairs := make(map[string]currency.Pair)
+	for i := range orders {
+		symbol := symbolOf(&orders[i])
+		if pair, err := e.MatchSymbolWithAvailablePairs(symbol, asset.Spot, false); err == nil {
+			pairs[symbol] = pair
+			continue
+		}
+		format, err := e.GetPairFormat(asset.Spot, false)
+		if err != nil {
+			return nil, err
+		}
+		info, err := e.GetExchangeInfo(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("error fetching the pair of %s: %w", symbol, err)
+		}
+		for j := range info.Symbols {
+			s := &info.Symbols[j]
+			pairs[s.Symbol] = currency.NewPair(s.BaseAsset, s.QuoteAsset).Format(format)
+		}
+		break
+	}
+	return pairs, nil
+}
+
 // appendOrderLists adds the OCO order lists among lists to orders, each as an order identified by its order list ID,
-// tagged as an order list's, of the available pair matching its symbol or else the requested pair with it
+// tagged as an order list's, of the available pair matching its symbol or else its pair in requested
 func (e *Exchange) appendOrderLists(orders []order.Detail, lists []OneCancelsTheOtherOrderResponse, requested map[string]currency.Pair) []order.Detail {
 	for i := range lists {
 		l := &lists[i]
@@ -1544,7 +1588,8 @@ const orderHistoryPageLimit = 1000
 // from an order list ID on, which needs the OCO type, filtered to the request's time window, or the orders Binance.US
 // returns for the request's time window, requested a day at a time, a start time alone up to now. An end time alone needs
 // an order ID, and an ID of 0 counts as none. OCO order lists are listed when the OCO type is requested, for every
-// symbol, as the order list history takes no symbol
+// symbol, as the order list history takes no symbol, and returned for the requested pairs or, as GetActiveOrders
+// returns them, for every symbol when one empty pair is requested
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1583,6 +1628,11 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		}, func(l *OneCancelsTheOtherOrderResponse) time.Time { return l.TransactionTime.Time() }, idOf)
 		if err != nil {
 			return nil, err
+		}
+		if len(req.Pairs) == 1 && req.Pairs[0].IsEmpty() {
+			if requested, err = everyPairBySymbol(ctx, e, lists, func(l *OneCancelsTheOtherOrderResponse) string { return l.Symbol }); err != nil {
+				return nil, err
+			}
 		}
 		return e.filterOrders(filter, e.appendOrderLists(orders, lists, requested)), nil
 	}

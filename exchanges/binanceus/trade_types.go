@@ -221,10 +221,10 @@ type CancelAndReplaceResponse struct {
 	NewOrderResponse CancelReplaceNewOrderResponse `json:"newOrderResponse"`
 }
 
-// CancelReplaceCancelResponse holds the cancellation half of a cancel-replace: the cancelled order, or the error code
-// and message of a failed cancellation
+// CancelReplaceCancelResponse holds the cancellation half of a cancel-replace: the cancelled order, or the order list
+// the WebSocket API cancelled with an order of an OCO, or the error code and message of a failed cancellation
 type CancelReplaceCancelResponse struct {
-	CancelOrderResponse
+	CancelledOpenOrderResponse
 	Code    int64  `json:"code"` // Negative when the cancellation failed
 	Message string `json:"msg"`
 }
