@@ -696,6 +696,7 @@ func TestGetCandlestick(t *testing.T) {
 
 func TestGetCurrentAveragePrice(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	t.Run("empty pair is refused", func(t *testing.T) {
 		t.Parallel()
 		_, err := newUnsentTestExchange(t).GetCurrentAveragePrice(t.Context(), currency.EMPTYPAIR)

@@ -206,38 +206,131 @@ func TestRateLimitsAreSharedAcrossInstances(t *testing.T) {
 }
 
 // TestFuturesRateLimitsMatchDocumentation pins the futures budgets to the documentation, which gives each endpoint a
-// budget of its own rather than a share of a weighted pool
+// budget of its own rather than a share of a weighted pool. Each is spread over 200 ms more than the window documented
 func TestFuturesRateLimitsMatchDocumentation(t *testing.T) {
 	t.Parallel()
+	var listed []request.EndpointLimit
 	for _, tc := range []struct {
-		name string
-		epl  request.EndpointLimit
-		rate rate.Limit
+		budget    string
+		rate      rate.Limit
+		endpoints map[string]request.EndpointLimit
 	}{
-		{"server time at 20 per 2 seconds", futuresServerTimeEPL, 10},
-		{"contracts at 10 per 2 seconds", futuresContractsEPL, 5},
-		{"order book at 10 per 2 seconds", futuresOrderbookEPL, 5},
-		{"tickers at 10 per 2 seconds", futuresTickersEPL, 5},
-		{"open positions at 20 per 2 seconds", futuresOpenPositionsEPL, 10},
-		{"sub-account leverage at 20 per 2 seconds", futuresSubAccountLeverageEPL, 10},
-		{"leverage changes at 10 per 10 seconds", futuresChangeLeverageEPL, 1},
-		{"sub-account position mode at 20 per 2 seconds", futuresSubAccountPositionModeEPL, 10},
-		{"order placement at 4 per 2 seconds", futuresPlaceOrderEPL, 2},
-		{"order queries by ID at 5 per 2 seconds", futuresOrdersByIDEPL, 2.5},
-		{"take-profit and stop-loss placement at 5 per 2 seconds", futuresPlaceTakeProfitStopLossEPL, 2.5},
-		{"cancellations at 20 per 2 seconds", futuresCancelOrdersEPL, 10},
+		{"20 per 2 seconds", 20 / 2.2, map[string]request.EndpointLimit{
+			"serverTime":                     futuresServerTimeEPL,
+			"transferableCurrencies":         futuresTransferableCurrenciesEPL,
+			"depthSnapshots":                 futuresDepthSnapshotsEPL,
+			"indexPrice":                     futuresIndexPriceEPL,
+			"fairPrice":                      futuresFairPriceEPL,
+			"fundingRate":                    futuresFundingRateEPL,
+			"candles":                        futuresCandlesEPL,
+			"indexPriceCandles":              futuresIndexPriceCandlesEPL,
+			"fairPriceCandles":               futuresFairPriceCandlesEPL,
+			"recentTrades":                   futuresRecentTradesEPL,
+			"insuranceFund":                  futuresInsuranceFundEPL,
+			"insuranceFundHistory":           futuresInsuranceFundHistoryEPL,
+			"fundingRateHistory":             futuresFundingRateHistoryEPL,
+			"accountAssets":                  futuresAccountAssetsEPL,
+			"accountAsset":                   futuresAccountAssetEPL,
+			"transferRecords":                futuresTransferRecordsEPL,
+			"profitRate":                     futuresProfitRateEPL,
+			"feeDeductionConfigs":            futuresFeeDeductionConfigsEPL,
+			"discountConfigs":                futuresDiscountConfigsEPL,
+			"feeDeductionDetails":            futuresFeeDeductionDetailsEPL,
+			"discountType":                   futuresDiscountTypeEPL,
+			"feeStatistics":                  futuresFeeStatisticsEPL,
+			"historicalPositions":            futuresHistoricalPositionsEPL,
+			"openPositions":                  futuresOpenPositionsEPL,
+			"fundingFees":                    futuresFundingFeesEPL,
+			"riskLimits":                     futuresRiskLimitsEPL,
+			"feeDetails":                     futuresFeeDetailsEPL,
+			"changeMargin":                   futuresChangeMarginEPL,
+			"autoAddMargin":                  futuresAutoAddMarginEPL,
+			"leverage":                       futuresLeverageEPL,
+			"subAccountLeverage":             futuresSubAccountLeverageEPL,
+			"positionMode":                   futuresPositionModeEPL,
+			"subAccountPositionMode":         futuresSubAccountPositionModeEPL,
+			"changePositionMode":             futuresChangePositionModeEPL,
+			"multiAssetMode":                 futuresMultiAssetModeEPL,
+			"selfTradePreventionGroups":      futuresSelfTradePreventionGroupsEPL,
+			"selfTradePreventionGroup":       futuresSelfTradePreventionGroupEPL,
+			"createSelfTradePreventionGroup": futuresCreateSelfTradePreventionGroupEPL,
+			"updateSelfTradePreventionGroup": futuresUpdateSelfTradePreventionGroupEPL,
+			"deleteSelfTradePreventionGroup": futuresDeleteSelfTradePreventionGroupEPL,
+			"cancelOrders":                   futuresCancelOrdersEPL,
+			"batchCancelByExternalID":        futuresBatchCancelByExternalIDEPL,
+			"cancelByExternalID":             futuresCancelByExternalIDEPL,
+			"cancelAllOrders":                futuresCancelAllOrdersEPL,
+			"openOrderCounts":                futuresOpenOrderCountsEPL,
+			"orderByExternalID":              futuresOrderByExternalIDEPL,
+			"order":                          futuresOrderEPL,
+			"ordersByExternalID":             futuresOrdersByExternalIDEPL,
+			"openOrders":                     futuresOpenOrdersEPL,
+			"orderHistory":                   futuresOrderHistoryEPL,
+			"orderDeals":                     futuresOrderDealsEPL,
+			"orderDealDetails":               futuresOrderDealDetailsEPL,
+			"closedOrders":                   futuresClosedOrdersEPL,
+			"planOrders":                     futuresPlanOrdersEPL,
+			"cancelPlanOrders":               futuresCancelPlanOrdersEPL,
+			"cancelAllPlanOrders":            futuresCancelAllPlanOrdersEPL,
+			"cancelTakeProfitStopLoss":       futuresCancelTakeProfitStopLossEPL,
+			"cancelAllTakeProfitStopLoss":    futuresCancelAllTakeProfitStopLossEPL,
+			"takeProfitStopLossOrders":       futuresTakeProfitStopLossOrdersEPL,
+			"openTakeProfitStopLossOrders":   futuresOpenTakeProfitStopLossOrdersEPL,
+			"cancelTrailingOrder":            futuresCancelTrailingOrderEPL,
+			"trailingOrders":                 futuresTrailingOrdersEPL,
+		}},
+		{"10 per 2 seconds", 10 / 2.2, map[string]request.EndpointLimit{
+			"contracts": futuresContractsEPL,
+			"orderbook": futuresOrderbookEPL,
+			"tickers":   futuresTickersEPL,
+		}},
+		{"10 per 10 seconds", 10 / 10.2, map[string]request.EndpointLimit{
+			"changeLeverage": futuresChangeLeverageEPL,
+		}},
+		{"5 per 2 seconds", 5 / 2.2, map[string]request.EndpointLimit{
+			"ordersByID":              futuresOrdersByIDEPL,
+			"placeTakeProfitStopLoss": futuresPlaceTakeProfitStopLossEPL,
+		}},
+		{"4 per 2 seconds", 4 / 2.2, map[string]request.EndpointLimit{
+			"placeOrder":                         futuresPlaceOrderEPL,
+			"batchPlaceOrders":                   futuresBatchPlaceOrdersEPL,
+			"chaseOrder":                         futuresChaseOrderEPL,
+			"modifyOrder":                        futuresModifyOrderEPL,
+			"reversePosition":                    futuresReversePositionEPL,
+			"closeAllPositions":                  futuresCloseAllPositionsEPL,
+			"placePlanOrder":                     futuresPlacePlanOrderEPL,
+			"modifyPlanOrder":                    futuresModifyPlanOrderEPL,
+			"modifyLimitOrderTakeProfitStopLoss": futuresModifyLimitOrderTakeProfitStopLossEPL,
+			"modifyTakeProfitStopLoss":           futuresModifyTakeProfitStopLossEPL,
+			"modifyPlanOrderTakeProfitStopLoss":  futuresModifyPlanOrderTakeProfitStopLossEPL,
+			"placeTrailingOrder":                 futuresPlaceTrailingOrderEPL,
+			"modifyTrailingOrder":                futuresModifyTrailingOrderEPL,
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			limiter, ok := rateLimits[tc.epl]
-			require.Truef(t, ok, "%s must have a rate limiter", tc.name)
-			assert.Equalf(t, tc.rate, limiter.Limit(), "%s should be limited to %v requests per second", tc.name, tc.rate)
-			assert.Equalf(t, request.Weight(1), limiter.Weight(), "%s should count each request once", tc.name)
-			for epl, other := range rateLimits {
-				if epl != tc.epl {
-					assert.Falsef(t, limiter.SharesBudgetWith(other), "%s should not share its budget with endpoint %v", tc.name, epl)
+		for name, epl := range tc.endpoints {
+			listed = append(listed, epl)
+			t.Run(name+" at "+tc.budget, func(t *testing.T) {
+				t.Parallel()
+				limiter, ok := rateLimits[epl]
+				require.Truef(t, ok, "%s must have a rate limiter", name)
+				assert.InDeltaf(t, float64(tc.rate), float64(limiter.Limit()), 1e-9, "%s should be limited to %v requests per second", name, tc.rate)
+				assert.Equalf(t, request.Weight(1), limiter.Weight(), "%s should count each request once", name)
+				for otherEPL, other := range rateLimits {
+					if otherEPL != epl {
+						assert.Falsef(t, limiter.SharesBudgetWith(other), "%s should not share its budget with endpoint %v", name, otherEPL)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
+	var futures []request.EndpointLimit
+	for key := range rateLimits {
+		epl, ok := key.(request.EndpointLimit)
+		require.Truef(t, ok, "%v must be an endpoint", key)
+		// The futures endpoints are declared after brokerEPL, the last of the others
+		if epl > brokerEPL {
+			futures = append(futures, epl)
+		}
+	}
+	assert.ElementsMatch(t, futures, listed, "each futures endpoint should be listed under its budget once")
 }

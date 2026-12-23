@@ -19,6 +19,7 @@ import (
 // value a caller could mistake for success.
 func TestUnsupportedOperations(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 
 	t.Run("ModifyOrder", func(t *testing.T) {
 		t.Parallel()

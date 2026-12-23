@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -812,6 +813,7 @@ func TestWebsocketBookSubscriptionRetry(t *testing.T) {
 	if !mockTests {
 		t.Skip("book resynchronisation is tested against the mock websocket, which can refuse a subscription")
 	}
+	testutils.EndWithin(t, 5*time.Minute)
 	t.Run("a refused resubscription retried", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)
@@ -918,6 +920,7 @@ func (c *bookRetryConnection) Subscriptions() *subscription.Store {
 
 func TestRetryBookSubscription(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, 5*time.Minute)
 	t.Run("a book channel subscribed again over a connection", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)

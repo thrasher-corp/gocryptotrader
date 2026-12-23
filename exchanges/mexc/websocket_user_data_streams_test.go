@@ -173,7 +173,7 @@ func TestCloseListenKey(t *testing.T) {
 }
 
 func TestKeepListenKeyAlive(t *testing.T) {
-	// Serial: two cases shorten the package-level listenKeyKeepAliveInterval, which renewers started by other tests read
+	// Serial: three cases shorten the package-level listenKeyKeepAliveInterval, which renewers started by other tests read
 
 	// A renewer reading one shared key slot would renew only the key minted last
 	t.Run("each connection's own key is renewed", func(t *testing.T) {
@@ -184,9 +184,12 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		var mu sync.Mutex
 		renewed := map[string]int{}
 		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			renewed[r.URL.Query().Get("listenKey")]++
-			mu.Unlock()
+			// The request that closes a key names it too, so only a renewal counts
+			if r.Method == http.MethodPut {
+				mu.Lock()
+				renewed[r.URL.Query().Get("listenKey")]++
+				mu.Unlock()
+			}
 			_, _ = w.Write([]byte(`{}`))
 		}))
 		ctx, cancel := context.WithCancel(t.Context())
@@ -196,8 +199,8 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		require.Eventually(t, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
-			return renewed["KEY_A"] > 0 && renewed["KEY_B"] > 0
-		}, 2*time.Second, 5*time.Millisecond, "each connection's own listen key must be renewed")
+			return renewed["KEY_A"] > 1 && renewed["KEY_B"] > 1
+		}, localVenueWait, 5*time.Millisecond, "each connection's own listen key must be renewed more than once")
 		cancel()
 		stopped := make(chan struct{})
 		go func() {
@@ -213,6 +216,36 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		}
 	})
 
+	t.Run("a refused renewal is relayed and the key renewed again", func(t *testing.T) {
+		prev := listenKeyKeepAliveInterval
+		listenKeyKeepAliveInterval = 5 * time.Millisecond
+		t.Cleanup(func() { listenKeyKeepAliveInterval = prev })
+
+		var renewals atomic.Int64
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut && r.URL.Query().Get("listenKey") == "KEY_A" && renewals.Add(1) == 1 {
+				http.Error(w, `{"code":700002,"msg":"Signature for this request is not valid"}`, http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		done := make(chan struct{})
+		go func() {
+			ex.keepListenKeyAlive(ctx, &listenKeyTestConn{}, "KEY_A")
+			close(done)
+		}()
+		assert.ErrorIs(t, relayedError(t, ex), request.ErrBadStatus, "the refused renewal should be relayed")
+		assert.Eventually(t, func() bool { return renewals.Load() > 1 }, localVenueWait, 5*time.Millisecond, "the key should be renewed again after a refusal")
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(localVenueWait):
+			require.Fail(t, "the renewer must stop once its context is cancelled")
+		}
+	})
+
 	// The manager rolls back the connections already made when a later one fails, without closing ShutdownC
 	t.Run("stops with its connection", func(t *testing.T) {
 		prev := listenKeyKeepAliveInterval
@@ -225,7 +258,9 @@ func TestKeepListenKeyAlive(t *testing.T) {
 				_, _ = w.Write([]byte(`{"listenKey":"key-1"}`))
 				return
 			}
-			renewed.Add(1)
+			if r.Method == http.MethodPut && r.URL.Query().Get("listenKey") == "key-1" {
+				renewed.Add(1)
+			}
 			_, _ = w.Write([]byte(`{}`))
 		}))
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
@@ -596,6 +631,16 @@ func TestWebsocketHandlePrivateOrders(t *testing.T) {
 			name: "market",
 			push: &mexc_proto_types.PrivateOrdersV3Api{Id: "o-3", ClientId: "c-3", Price: "100", Quantity: "1", OrderType: 5, TradeType: 1, Status: 1, CreateTime: createTime},
 			exp:  &order.Detail{Price: 100, Amount: 1, OrderID: "o-3", ClientOrderID: "c-3", Type: order.Market, Side: order.Buy, Status: order.New},
+		},
+		{
+			name: "cancelled",
+			push: &mexc_proto_types.PrivateOrdersV3Api{Id: "o-7", ClientId: "c-7", Price: "100", Quantity: "1", OrderType: 1, TradeType: 1, RemainQuantity: "1", Status: 4, CreateTime: createTime},
+			exp:  &order.Detail{TimeInForce: order.GoodTillCancel, Price: 100, Amount: 1, RemainingAmount: 1, OrderID: "o-7", ClientOrderID: "c-7", Type: order.Limit, Side: order.Buy, Status: order.Cancelled},
+		},
+		{
+			name: "cancelled after a partial fill",
+			push: &mexc_proto_types.PrivateOrdersV3Api{Id: "o-8", ClientId: "c-8", Price: "100", Quantity: "4", AvgPrice: "99", OrderType: 1, TradeType: 2, RemainQuantity: "3", CumulativeQuantity: "1", CumulativeAmount: "99", Status: 5, CreateTime: createTime},
+			exp:  &order.Detail{TimeInForce: order.GoodTillCancel, Price: 100, Amount: 4, AverageExecutedPrice: 99, ExecutedAmount: 1, RemainingAmount: 3, Cost: 99, OrderID: "o-8", ClientOrderID: "c-8", Type: order.Limit, Side: order.Sell, Status: order.PartiallyCancelled},
 		},
 		{
 			// The order is still published, its type and status reported as unknown rather than guessed

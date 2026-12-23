@@ -135,6 +135,7 @@ const localVenueWait = 20 * time.Second
 // enabled
 func newSpotWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
+	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = testExchangeName(t)
@@ -310,6 +311,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 	// connection dialled with a listen key, and the public channels over connections dialled without one.
 	t.Run("one listen key for the private channels", func(t *testing.T) {
 		t.Parallel()
+		limitMockedTest(t)
 		var mu sync.Mutex
 		var minted int
 		// keyed records, for each channel subscribed, whether each subscription went over a connection with a key
@@ -408,6 +410,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 	// would mint another.
 	t.Run("no listen key when a public connection fails", func(t *testing.T) {
 		t.Parallel()
+		limitMockedTest(t)
 		var minted atomic.Int64
 		var upgrader gws.Upgrader
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -743,6 +746,7 @@ func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request
 // the test ends
 func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
 	t.Helper()
+	limitMockedTest(t)
 	venue := &listenKeyVenue{listenKeys: listenKeys}
 	srv := httptest.NewServer(venue)
 	t.Cleanup(srv.Close)
@@ -1559,6 +1563,15 @@ func TestWebsocketHandleData(t *testing.T) {
 		assert.Empty(t, drainData(t, ex), "a pong should not be relayed")
 	})
 
+	t.Run("a reply no request waits for is relayed as unhandled", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		const reply = `{"id":7,"code":0,"msg":"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT"}`
+		// The connection matches no reply to a request
+		require.NoError(t, ex.WebsocketHandleData(t.Context(), new(futuresReplyConnection), []byte(reply)), "WebsocketHandleData must not error")
+		assert.Equal(t, []any{websocket.UnhandledMessageWarning{Message: reply + websocket.UnhandledMessage}}, drainData(t, ex), "the reply should be relayed as unhandled")
+	})
+
 	t.Run("a JSON frame without an id is ignored", func(t *testing.T) {
 		t.Parallel()
 		ex := newSpotWebsocketTestExchange(t)
@@ -1586,6 +1599,31 @@ func TestHandleSubscription(t *testing.T) {
 		assert.Equal(t, subscription.List{accepted}, ex.Websocket.GetSubscriptions(), "only the accepted subscription should be stored")
 		assert.Equal(t, subscription.SubscribedState, accepted.State(), "the accepted subscription should be marked subscribed")
 	})
+
+	const cutShort = `{"id":1,"code":0`
+	errCutShort := json.Unmarshal([]byte(cutShort), new(WebsocketSubscriptionResponse))
+	require.Error(t, errCutShort, "Unmarshal must refuse a reply cut short")
+	errSendFailed := errors.New("websocket connection: cannot send message")
+	for _, tc := range []struct {
+		name string
+		conn *subscriptionTestConn
+		err  error
+	}{
+		{name: "a subscription that can't be sent", conn: &subscriptionTestConn{err: errSendFailed}, err: errSendFailed},
+		{name: "a subscription answered by a reply cut short", conn: &subscriptionTestConn{replies: map[string]string{"spot@" + channelBookTicker + "@100ms@BTCUSDT": cutShort}}, err: errCutShort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			sub := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, QualifiedChannel: "spot@" + channelBookTicker + "@100ms@BTCUSDT"}
+			err := ex.handleSubscription(t.Context(), tc.conn, "SUBSCRIPTION", subscription.List{sub})
+			assert.ErrorContains(t, err, tc.err.Error(), "handleSubscription should return why the subscription failed")
+			if tc.conn.err != nil {
+				assert.ErrorIs(t, err, tc.conn.err, "handleSubscription should return the connection's error")
+			}
+			assert.Empty(t, ex.Websocket.GetSubscriptions(), "the subscription should not be stored")
+		})
+	}
 
 	// A rejected unsubscribe keeps its channel and surfaces the failure, while the accepted one is removed
 	for _, tc := range []struct{ name, reply string }{
@@ -1830,6 +1868,8 @@ func TestWebsocketConnect(t *testing.T) {
 		require.NoError(t, ex.WebsocketConnect(t.Context(), conn), "WebsocketConnect must not error")
 		assert.Equal(t, "wss://one", conn.url, "a public connection should dial without a listen key")
 		assert.Zero(t, minted.Load(), "a public connection should not mint a listen key")
+		exp := []websocket.PingHandler{{MessageType: gws.TextMessage, Message: []byte(`{"method": "PING"}`), Delay: 20 * time.Second}}
+		assert.Equal(t, exp, conn.pings, "the connection should send the venue's ping every 20 seconds")
 	})
 }
 
@@ -1840,6 +1880,7 @@ type listenKeyTestConn struct {
 	url    string
 	closed atomic.Bool
 	dials  atomic.Int64
+	pings  []websocket.PingHandler
 }
 
 func (c *listenKeyTestConn) SetURL(u string) { c.url = u }
@@ -1851,7 +1892,9 @@ func (c *listenKeyTestConn) Dial(context.Context, *gws.Dialer, http.Header, url.
 	return nil
 }
 
-func (c *listenKeyTestConn) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
+func (c *listenKeyTestConn) SetupPingHandler(_ request.EndpointLimit, handler websocket.PingHandler) {
+	c.pings = append(c.pings, handler)
+}
 
 func (c *listenKeyTestConn) IsConnected() bool { return !c.closed.Load() }
 
@@ -1870,10 +1913,11 @@ func (c *failingDialConn) Dial(context.Context, *gws.Dialer, http.Header, url.Va
 }
 
 // subscriptionTestConn answers each subscription request with the reply configured for its channel, recording the
-// request's method and channel
+// request's method and channel, or fails to send it with err
 type subscriptionTestConn struct {
 	websocket.Connection
 	replies map[string]string
+	err     error
 	url     string
 	mu      sync.Mutex
 	methods []string
@@ -1893,5 +1937,8 @@ func (c *subscriptionTestConn) SendMessageReturnResponse(_ context.Context, _ re
 	c.methods = append(c.methods, p.Method)
 	c.sent = append(c.sent, p.Params[0])
 	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
 	return []byte(c.replies[p.Params[0]]), nil
 }

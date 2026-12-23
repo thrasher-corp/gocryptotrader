@@ -654,13 +654,14 @@ func TestGetLatestFundingRates(t *testing.T) {
 
 func TestGetHistoricalFundingRates(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
+	page := func(n int, data string) futuresRoute {
+		return futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=" + strconv.Itoa(n) + "&page_size=1000&symbol=BTC_USDT", data: data}
+	}
 	t.Run("pages", func(t *testing.T) {
 		t.Parallel()
 		newest := time.UnixMilli(1792800000000).UTC()
 		settled := func(i int) time.Time { return newest.Add(-time.Duration(i) * 8 * time.Hour) }
-		page := func(n int, data string) futuresRoute {
-			return futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=" + strconv.Itoa(n) + "&page_size=1000&symbol=BTC_USDT", data: data}
-		}
 		// rates returns the rates settled from the oldest to the newest given, oldest first
 		rates := func(oldest, latest int, rate float64) []fundingrate.Rate {
 			r := make([]fundingrate.Rate, 0, oldest-latest+1)
@@ -777,12 +778,13 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			},
 			// The page read after a full one decodes its rates afresh, so a rate the venue leaves out reads as zero
 			"a later page's rate absent": {
-				start: settled(1000),
+				start: settled(1001),
 				routes: []futuresRoute{
 					page(1, fundingRatePage(newest, 0, 1000, 0.0001)),
-					page(2, `{"pageSize":1000,"currentPage":2,"resultList":[{"symbol":"BTC_USDT","collectCycle":8,"settleTime":`+strconv.FormatInt(settled(1000).UnixMilli(), 10)+`}]}`),
+					page(2, `{"pageSize":1000,"currentPage":2,"resultList":[{"symbol":"BTC_USDT","collectCycle":8,"settleTime":`+strconv.FormatInt(settled(1000).UnixMilli(), 10)+
+						`},{"symbol":"BTC_USDT","fundingRate":0.0003,"collectCycle":8,"settleTime":`+strconv.FormatInt(settled(1001).UnixMilli(), 10)+`}]}`),
 				},
-				exp: append(rates(1000, 1000, 0), rates(999, 0, 0.0001)...),
+				exp: slices.Concat(rates(1001, 1001, 0.0003), rates(1000, 1000, 0), rates(999, 0, 0.0001)),
 			},
 			"start a nanosecond after a settlement": {
 				start:  settled(1).Add(time.Nanosecond),
@@ -852,6 +854,52 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		}
 	})
 
+	// One call reads 50 pages of 1000 settlements, 45 years of them at eight hours apart, so a history one longer is cut
+	t.Run("a history longer than one call reads", func(t *testing.T) {
+		t.Parallel()
+		newest := time.Date(2060, 1, 1, 0, 0, 0, 0, time.UTC)
+		read := make([]fundingrate.Rate, 50000)
+		for i := range read {
+			read[i] = fundingrate.Rate{Time: newest.Add(-time.Duration(len(read)-1-i) * 8 * time.Hour), Rate: decimal.MustFromFloat(0.0001)}
+		}
+		oldestRead := read[0].Time
+		pages := make([]futuresRoute, 51)
+		for i := range pages {
+			pages[i] = page(i+1, fundingRatePage(newest, i*1000, min(1000, len(read)+1-i*1000), 0.0001))
+		}
+		for name, tc := range map[string]struct {
+			start, end    time.Time
+			respectLimits bool
+			exp           []fundingrate.Rate
+			err           error
+		}{
+			"a window from before the oldest rate read":                               {start: oldestRead.Add(-8 * time.Hour), err: fundingrate.ErrFundingRateOutsideLimits},
+			"a window from before the oldest rate read, respecting the limits":        {start: oldestRead.Add(-8 * time.Hour), respectLimits: true, exp: read},
+			"a window from the oldest rate read":                                      {start: oldestRead, exp: read},
+			"the latest by a date before the oldest rate read":                        {end: oldestRead.Add(-time.Hour), err: fundingrate.ErrFundingRateOutsideLimits},
+			"the latest by a date before the oldest rate read, respecting the limits": {end: oldestRead.Add(-time.Hour), respectLimits: true, err: fundingrate.ErrNoFundingRatesFound},
+			"the latest by a date, all but one of them read":                          {end: read[998].Time, err: fundingrate.ErrFundingRateOutsideLimits},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				handler, reads := countRequests(futuresHandler(t, pages...))
+				ex := newPrivateTestExchange(t, handler)
+				result, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: futuresTradablePair, StartDate: tc.start, EndDate: tc.end, RespectHistoryLimits: tc.respectLimits})
+				assert.EqualValues(t, 50, reads.Load(), "every page one call allows should be read, and no more")
+				if tc.err != nil {
+					assert.ErrorIs(t, err, tc.err, "GetHistoricalFundingRates should return the error expected")
+					assert.Nil(t, result, "no rates should be returned with an error")
+					return
+				}
+				require.NoError(t, err, "GetHistoricalFundingRates must not error")
+				assert.Equal(t, oldestRead, result.StartDate.UTC(), "the result should start at the oldest rate read")
+				assert.Equal(t, newest, result.EndDate.UTC(), "the result should end at the newest rate read")
+				// Compared apart from testify, as its diff of 50,000 rates would swamp a failure
+				assert.True(t, slices.EqualFunc(tc.exp, result.FundingRates, func(a, b fundingrate.Rate) bool { return a.Time.Equal(b.Time) && a.Rate.Equal(b.Rate) }), "every rate read should be returned once, oldest first")
+			})
+		}
+	})
+
 	// A retry policy may refuse a read with any error, and a read cancelled once its headers arrive fails with the
 	// cancellation's cause, so a read failing either way with common.ErrNoResponse shows a failed read is returned
 	// rather than taken for a page without data
@@ -866,10 +914,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					ctx, cancel := context.WithCancelCause(t.Context())
 					defer cancel(nil)
 					newest := time.UnixMilli(1792800000000).UTC()
-					page := func(n int) futuresRoute {
-						return futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=" + strconv.Itoa(n) + "&page_size=1000&symbol=BTC_USDT", data: fundingRatePage(newest, (n-1)*1000, 1000, 0.0001)}
-					}
-					routes := futuresHandler(t, page(1), page(2))
+					routes := futuresHandler(t, page(1, fundingRatePage(newest, 0, 1000, 0.0001)), page(2, fundingRatePage(newest, 1000, 1000, 0.0001)))
 					var mu sync.Mutex
 					var pagesRead []string
 					venue := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2286,14 +2331,26 @@ func TestFuturesContractResponseIsInverse(t *testing.T) {
 	assert.False(t, (&FuturesContractResponse{BaseCoin: currency.BTC, QuoteCoin: currency.USD}).IsInverse(), "a contract without a settlement currency should not be inverse")
 }
 
-//nolint:tparallel // the cases run straight after now is read, as their windows are placed around it
 func TestFuturesHistoryWindows(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	start := time.UnixMilli(1750000000000)
-	assert.Equal(t, []historyWindow{{start: start}}, futuresHistoryWindows(start, time.Time{}), "an open window should be sent as it is")
-	assert.Equal(t, []historyWindow{{}}, futuresHistoryWindows(time.Time{}, time.Time{}), "an unset window should be sent as it is")
-
 	end := start.Add(200 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		window historyWindow
+	}{
+		{"a window without an end", historyWindow{start: start}},
+		{"a window without a start", historyWindow{end: end}},
+		{"an unset window", historyWindow{}},
+		{"a window ending before it starts, for the request to refuse", historyWindow{start: end, end: start}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, []historyWindow{tc.window}, futuresHistoryWindows(tc.window.start, tc.window.end), "%s should be sent as it is", tc.name)
+		})
+	}
+
 	exp := []historyWindow{
 		{start: start, end: start.Add(futuresHistoryWindow)},
 		{start: start.Add(futuresHistoryWindow), end: start.Add(2 * futuresHistoryWindow)},
@@ -2584,6 +2641,7 @@ func TestFuturesBalance(t *testing.T) {
 
 func TestFuturesMarginChange(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	documented := 27.444375
 	ulpsAbove := func(x float64, n int) float64 {
 		for range n {
@@ -2608,6 +2666,7 @@ func TestFuturesMarginChange(t *testing.T) {
 		{ulpsAbove(documented, 1), documented, 0},
 		{ulpsAbove(documented, 2), documented, 0},
 		{ulpsAbove(documented, 3), documented, 1e-14},
+		{ulpsAbove(1.5, 2), 0.5, 1},
 	} {
 		t.Run(strconv.FormatFloat(tc.currentMargin, 'f', -1, 64)+" to "+strconv.FormatFloat(tc.newMargin, 'f', -1, 64), func(t *testing.T) {
 			t.Parallel()
@@ -3455,11 +3514,12 @@ func fundingRatePage(newest time.Time, first, n int, rate float64) string {
 		rates[i] = `{"symbol":"BTC_USDT","fundingRate":` + strconv.FormatFloat(rate, 'f', -1, 64) + `,"collectCycle":8,"settleTime":` +
 			strconv.FormatInt(newest.Add(-time.Duration(first+i)*8*time.Hour).UnixMilli(), 10) + `}`
 	}
-	return `{"pageSize":1000,"currentPage":1,"resultList":[` + strings.Join(rates, ",") + `]}`
+	return `{"pageSize":1000,"currentPage":` + strconv.Itoa((first+999)/1000+1) + `,"resultList":[` + strings.Join(rates, ",") + `]}`
 }
 
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	// assertLiveSpotOrders checks a live listing holds each order once, on a pair asked for and placed within the seven
 	// days the venue serves. Orders are told apart by pair and ID, as MEXC does not document spot order IDs as unique
 	// across symbols
@@ -3615,6 +3675,13 @@ func TestGetOrderHistory(t *testing.T) {
 	t.Run("request is validated and orders filtered", func(t *testing.T) {
 		t.Parallel()
 		testOrderListingValidatesAndFilters(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
+			return e.GetOrderHistory(t.Context(), r)
+		})
+	})
+
+	t.Run("a failed read is returned as an error", func(t *testing.T) {
+		t.Parallel()
+		testOrderListingErrors(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
 			return e.GetOrderHistory(t.Context(), r)
 		})
 	})
@@ -4824,6 +4891,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 
 func TestGetFuturesPositionOrders(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
@@ -4880,6 +4948,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 
 func TestChangePositionMargin(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -7482,10 +7551,11 @@ func assertWrapperLiveTrades(t *testing.T, result []trade.Data, exchangeName str
 
 func TestGetHistoricTrades(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	// Reports the taker's side. MEXC documents m as "was the buyer the maker?", so true means the taker sold.
 	t.Run("side is the taker side", func(t *testing.T) {
 		t.Parallel()
-		e := newSignedTestExchange(t, refuseRepeatedWindows(func(w http.ResponseWriter, r *http.Request) {
+		e := newSignedTestExchange(t, refuseRunawayWindows(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/api/v3/aggTrades", r.URL.Path, "GetHistoricTrades should read the aggregate trades")
 			_, _ = w.Write([]byte(`[{"p":"77234.92","q":"0.1","T":1789251250000,"m":true,"M":true},{"p":"77234.93","q":"0.1","T":1789251248000,"m":false,"M":true}]`))
 		}))
@@ -7505,11 +7575,22 @@ func TestGetHistoricTrades(t *testing.T) {
 		t.Parallel()
 		second := time.Date(2026, 9, 23, 20, 0, 30, 0, time.UTC)
 		// The venue holds 1001 trades in that second and answers newest first, at most limit of them, for
-		// windows whose bounds it reads to the second.
+		// windows whose bounds it reads to the second. It refuses a third request, or a read that never stops
+		// would end the run rather than fail the test.
+		var mu sync.Mutex
+		var windows [][2]int64
 		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
 			from, _ := strconv.ParseInt(q.Get("startTime"), 10, 64)
 			to, _ := strconv.ParseInt(q.Get("endTime"), 10, 64)
+			mu.Lock()
+			windows = append(windows, [2]int64{from, to})
+			reads := len(windows)
+			mu.Unlock()
+			if reads > 2 {
+				http.Error(w, `{"code":-1,"msg":"too many aggTrades requests"}`, http.StatusBadRequest)
+				return
+			}
 			limit, err := strconv.Atoi(q.Get("limit"))
 			if err != nil {
 				limit = 500
@@ -7523,9 +7604,71 @@ func TestGetHistoricTrades(t *testing.T) {
 			}
 			_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
 		}))
-		_, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, second.Add(-time.Minute), second.Add(time.Minute))
+		start, end := second.Add(-time.Minute), second.Add(time.Minute)
+		_, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, start, end)
 		assert.ErrorIs(t, err, errTradesExceedPage, "a second holding more trades than a page should be rejected")
+		mu.Lock()
+		defer mu.Unlock()
+		exp := [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {second.UnixMilli(), second.UnixMilli() + 999}}
+		assert.Equal(t, exp, windows, "the window, then the overfull second alone, should be read once each")
 	})
+
+	t.Run("a refused second is returned as an error", func(t *testing.T) {
+		t.Parallel()
+		var reads atomic.Int32
+		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			// A read going on past the refusal finds no trades, so it ends without an error
+			if reads.Add(1) > 1 {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			http.Error(w, `{"code":-1121,"msg":"Invalid symbol."}`, http.StatusBadRequest)
+		})
+		second := time.Date(2026, 9, 23, 20, 0, 30, 0, time.UTC)
+		trades, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, second, second.Add(500*time.Millisecond))
+		assert.ErrorIs(t, err, request.ErrBadStatus, "a refused read of the window's one second should be returned")
+		assert.Empty(t, trades, "no trades should be returned with an error")
+	})
+
+	for _, tc := range []struct {
+		name string
+		// pages are when the trades of each read were made, in seconds from the origin, and exp when those returned were
+		pages [][]int
+		exp   []int
+	}{
+		{name: "trades outside the window are left out and the others put in order", pages: [][]int{{61, 45, 30, 50, 0}}, exp: []int{30, 45, 50}},
+		{
+			name:  "trades outside a second read alone are left to the other reads",
+			pages: [][]int{append(slices.Repeat([]int{40}, aggregatedTradesPageLimit-1), 39), {40, 39, 38}, {38}},
+			exp:   append([]int{38, 39}, slices.Repeat([]int{40}, aggregatedTradesPageLimit-1)...),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			origin := time.Date(2026, 9, 23, 20, 0, 0, 0, time.UTC)
+			var reads atomic.Int32
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				read := int(reads.Add(1))
+				if !assert.LessOrEqual(t, read, len(tc.pages), "GetHistoricTrades should make no more reads than the window needs") {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				rows := make([]string, len(tc.pages[read-1]))
+				for i, second := range tc.pages[read-1] {
+					rows[i] = `{"p":"1","q":"1","T":` + strconv.FormatInt(origin.Add(time.Duration(second)*time.Second).UnixMilli(), 10) + `,"m":false,"M":true}`
+				}
+				_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
+			})
+			trades, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, origin.Add(250*time.Millisecond), origin.Add(time.Minute+500*time.Millisecond))
+			require.NoError(t, err, "GetHistoricTrades must not error")
+			seconds := make([]int, len(trades))
+			for i := range trades {
+				seconds[i] = int(trades[i].Timestamp.Sub(origin) / time.Second)
+			}
+			assert.Equal(t, tc.exp, seconds, "each trade in the window should be returned once, oldest first")
+			assert.EqualValues(t, len(tc.pages), reads.Load(), "each read the window needs should be made")
+		})
+	}
 
 	// Reads windows holding more trades than one request returns. The venue answers at most 1000 aggregated trades
 	// per request, newest first and stamped to the second, from a window of at most an hour whose bounds it reads
@@ -7546,17 +7689,18 @@ func TestGetHistoricTrades(t *testing.T) {
 			name   string
 			stamps []int64
 			span   time.Duration
+			reads  int32
 		}{
-			// Pages end part-way through a second.
-			{"three trades a second", every(time.Second, 3, 70*time.Minute), 70 * time.Minute},
+			// Pages end part-way through a second, which is read again on its own.
+			{"three trades a second", every(time.Second, 3, 70*time.Minute), 70 * time.Minute, 25},
 			// Each hour fits in one page, so neighbouring hours meet at a second both could claim.
-			{"one trade every ten seconds", every(10*time.Second, 1, 2*time.Hour), 2 * time.Hour},
+			{"one trade every ten seconds", every(10*time.Second, 1, 2*time.Hour), 2 * time.Hour, 2},
 			// The window starts part-way through a second holding more trades than a page, none of them in it.
-			{"a full second before the window", append(every(time.Second, 1000, time.Second), origin.Add(time.Second).UnixMilli()), time.Second},
+			{"a full second before the window", append(every(time.Second, 1000, time.Second), origin.Add(time.Second).UnixMilli()), time.Second, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newSignedTestExchange(t, refuseRepeatedWindows(func(w http.ResponseWriter, r *http.Request) {
+				handler, reads := countRequests(refuseRunawayWindows(func(w http.ResponseWriter, r *http.Request) {
 					q := r.URL.Query()
 					from, _ := strconv.ParseInt(q.Get("startTime"), 10, 64)
 					to, _ := strconv.ParseInt(q.Get("endTime"), 10, 64)
@@ -7578,10 +7722,12 @@ func TestGetHistoricTrades(t *testing.T) {
 					}
 					_, _ = w.Write([]byte("[" + strings.Join(rows, ",") + "]"))
 				}))
+				ex := newSignedTestExchange(t, handler)
 				// Starting and ending part-way through a second, as a caller's window may.
 				start, end := origin.Add(250*time.Millisecond), origin.Add(tc.span+250*time.Millisecond)
 				trades, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, start, end)
 				require.NoError(t, err, "GetHistoricTrades must not error")
+				assert.LessOrEqual(t, reads.Load(), tc.reads, "the window should be read in no more pages than its trades need")
 				// Each trade's price is its index among the venue's trades, so the prices name which trades were
 				// returned and in what order; a whole-record diff of thousands of trades would swamp a failure
 				var exp, prices []float64
@@ -7708,6 +7854,7 @@ func TestGetDepositAddress(t *testing.T) {
 
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	// One order whose symbol is no longer in the available pairs (delisted with a working order, or a catalogue
 	// not yet refreshed) does not sink the whole listing. The catalogued order must still be returned.
 	t.Run("uncatalogued symbol is tolerated", func(t *testing.T) {
@@ -7803,6 +7950,13 @@ func TestGetActiveOrders(t *testing.T) {
 	t.Run("request is validated and orders filtered", func(t *testing.T) {
 		t.Parallel()
 		testOrderListingValidatesAndFilters(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
+			return e.GetActiveOrders(t.Context(), r)
+		})
+	})
+
+	t.Run("a failed read is returned as an error", func(t *testing.T) {
+		t.Parallel()
+		testOrderListingErrors(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
 			return e.GetActiveOrders(t.Context(), r)
 		})
 	})
@@ -7929,6 +8083,7 @@ func assertWrapperLiveOpenOrders(t *testing.T, orders order.FilteredOrders, exch
 
 func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	kas := currency.NewPair(currency.NewCode("KAS"), currency.USDT)
 	metalUSDT := currency.NewPair(currency.NewCode("METAL"), currency.USDT)
 	// orderRoute serves a read of the symbol's order 1, and tradesRoute the first read of its fills
@@ -8091,18 +8246,26 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.Equal(t, exp, result, "Fee and FeeAsset should be the commission and asset of the fill charged")
 		})
 
-		t.Run("fills charged nothing keep their asset", func(t *testing.T) {
-			t.Parallel()
-			ex := newPrivateTestExchange(t, spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody), tradesRoute("KASUSDT",
-				`[{"symbol":"KASUSDT","id":"t1","orderId":"1","commission":"0","commissionAsset":"USDT","price":"0.035","qty":"100","quoteQty":"3.5","time":1736409770000},`+
-					`{"symbol":"KASUSDT","id":"t2","orderId":"1","commission":"0","commissionAsset":"USDT","price":"0.035","qty":"100","quoteQty":"3.5","time":1736409770500}]`)))
-			result, err := ex.GetOrderInfo(t.Context(), "1", kas, asset.Spot)
-			require.NoError(t, err, "GetOrderInfo must not error")
-			exp := filledKAS(ex.Name)
-			exp.FeeAsset = currency.USDT
-			exp.Trades = []order.TradeHistory{kasTrade(ex.Name, "t1", 0, "USDT", false, 1736409770000), kasTrade(ex.Name, "t2", 0, "USDT", false, 1736409770500)}
-			assert.Equal(t, exp, result, "Fee should be zero and FeeAsset the asset the fills name when no fill was charged")
-		})
+		for _, tc := range []struct {
+			name, second string
+			feeAsset     currency.Code
+		}{
+			{name: "fills charged nothing keep their asset", second: "USDT", feeAsset: currency.USDT},
+			{name: "fills charged nothing in different assets name none", second: "MX"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newPrivateTestExchange(t, spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody), tradesRoute("KASUSDT",
+					`[{"symbol":"KASUSDT","id":"t1","orderId":"1","commission":"0","commissionAsset":"USDT","price":"0.035","qty":"100","quoteQty":"3.5","time":1736409770000},`+
+						`{"symbol":"KASUSDT","id":"t2","orderId":"1","commission":"0","commissionAsset":"`+tc.second+`","price":"0.035","qty":"100","quoteQty":"3.5","time":1736409770500}]`)))
+				result, err := ex.GetOrderInfo(t.Context(), "1", kas, asset.Spot)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				exp := filledKAS(ex.Name)
+				exp.FeeAsset = tc.feeAsset
+				exp.Trades = []order.TradeHistory{kasTrade(ex.Name, "t1", 0, "USDT", false, 1736409770000), kasTrade(ex.Name, "t2", 0, tc.second, false, 1736409770500)}
+				assert.Equal(t, exp, result, "with no fill charged, Fee should be zero and FeeAsset the asset the fills name, or unset if they name more than one")
+			})
+		}
 
 		// The venue's handler serves no fills read, so one made fails the test
 		t.Run("no fills leaves fee unenriched without a trade call", func(t *testing.T) {
@@ -8121,9 +8284,11 @@ func TestGetOrderInfo(t *testing.T) {
 
 		t.Run("myTrades failure does not sink the order lookup", func(t *testing.T) {
 			t.Parallel()
-			venue := spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody))
+			// A second read would get a fill, which ends a lookup that reads again until one succeeds
+			var tradeCalls atomic.Int64
+			venue := spotHandler(t, orderRoute("KASUSDT", filledSpotOrderBody), tradesRoute("KASUSDT", `[{"symbol":"KASUSDT","id":"t1","orderId":"1"}]`))
 			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/myTrades") {
+				if strings.HasSuffix(r.URL.Path, "/myTrades") && tradeCalls.Add(1) == 1 {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
@@ -8131,6 +8296,7 @@ func TestGetOrderInfo(t *testing.T) {
 			})
 			result, err := ex.GetOrderInfo(t.Context(), "1", kas, asset.Spot)
 			require.NoError(t, err, "a myTrades failure must not fail the order lookup")
+			assert.Equal(t, int64(1), tradeCalls.Load(), "a failed myTrades read should not be repeated")
 			assert.Equal(t, filledKAS(ex.Name), result, "the order should be reported without the fills that could not be read")
 		})
 
@@ -8177,6 +8343,7 @@ func TestGetOrderInfo(t *testing.T) {
 		// can overrun any limit set on a real one.
 		t.Run("cancellation during the retry wait abandons the lookup", func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				var tradeCalls atomic.Int64
 				ctx, cancel := context.WithCancel(t.Context())
@@ -8280,7 +8447,11 @@ func TestGetOrderInfo(t *testing.T) {
 						_, _ = w.Write([]byte(`{"symbol":"KASUSDT","orderId":"1","price":"0.035","origQty":"` + strconv.Itoa(tc.fills) + `","executedQty":"` + strconv.Itoa(tc.fills) + `","cummulativeQuoteQty":"1","type":"LIMIT","side":"SELL","status":"FILLED","time":` + strconv.FormatInt(created.UnixMilli(), 10) + `}`))
 						return
 					}
-					calls.Add(1)
+					// Refused past maxCalls, or a read that never stops would end the run rather than fail the test
+					if calls.Add(1) > tc.maxCalls {
+						http.Error(w, `{"code":-1,"msg":"too many myTrades requests"}`, http.StatusBadRequest)
+						return
+					}
 					q := r.URL.Query()
 					assert.Equal(t, "1", q.Get("orderId"), "every myTrades request should name the order")
 					from, err := strconv.ParseInt(q.Get("startTime"), 10, 64)
@@ -8329,7 +8500,10 @@ func TestGetOrderInfo(t *testing.T) {
 				_, _ = w.Write([]byte(`{"symbol":"KASUSDT","orderId":"1","origQty":"3000","executedQty":"3000","type":"LIMIT","side":"SELL","status":"FILLED","time":1790330400366}`))
 				return
 			}
-			calls.Add(1)
+			if calls.Add(1) > 2 {
+				http.Error(w, `{"code":-1,"msg":"too many myTrades requests"}`, http.StatusBadRequest)
+				return
+			}
 			rows := make([]string, 0, accountTradesPageLimit)
 			for i := 2999; i >= 2000; i-- {
 				rows = append(rows, `{"id":"`+strconv.Itoa(i)+`","orderId":"1","commission":"1","commissionAsset":"USDT","qty":"1","time":`+strconv.FormatInt(1790330400000+int64(i/3)*1000, 10)+`}`)
@@ -8559,7 +8733,7 @@ func TestTradesForOrder(t *testing.T) {
 			Timestamp: time.UnixMilli(at.UnixMilli()), FeeAsset: "USDT", Total: 50000.5,
 		}
 	}
-	// pages answers the myTrades reads in turn with the pages given, recording each read's query
+	// pages answers the myTrades reads in turn with the pages given, refusing one given as "", and records each read's query
 	pages := func(t *testing.T, pages ...string) (*Exchange, func() []url.Values) {
 		t.Helper()
 		var mu sync.Mutex
@@ -8572,7 +8746,11 @@ func TestTradesForOrder(t *testing.T) {
 			read := len(queries)
 			mu.Unlock()
 			if !assert.LessOrEqual(t, read, len(pages), "tradesForOrder should read no more pages than the venue holds") {
-				_, _ = w.Write([]byte(`[]`))
+				http.Error(w, `{"code":-1,"msg":"too many myTrades requests"}`, http.StatusBadRequest)
+				return
+			}
+			if pages[read-1] == "" {
+				http.Error(w, `{"code":700002,"msg":"Signature for this request is not valid"}`, http.StatusBadRequest)
 				return
 			}
 			_, _ = w.Write([]byte(pages[read-1]))
@@ -8600,44 +8778,60 @@ func TestTradesForOrder(t *testing.T) {
 
 	t.Run("reads on in a window after a full page", func(t *testing.T) {
 		t.Parallel()
-		second := created.Truncate(time.Second).Add(time.Second)
-		full := make([]string, accountTradesPageLimit)
-		for i := range full {
-			full[i] = fill(i+2, second)
-		}
+		createdSecond := created.Truncate(time.Second)
+		next, before := createdSecond.Add(time.Second), createdSecond.Add(-time.Second)
 		for _, tc := range []struct {
-			name, window string
+			name string
+			// second is when the full page's fills were made, and first when the order's first fill was, set where the
+			// window's read gives that fill. window answers the read, which is refused when it is empty
+			second, first time.Time
+			window        string
+			// start is the window's start, left out when the full page's fills are from before the order was created
+			start string
 		}{
 			// The windowed read covers the full page's second again, so it can repeat a fill already read. The repeat
 			// carries another commission, so the copy kept shows.
-			{name: "a fill read again is kept once", window: "[" + strings.Replace(fill(2, second), `"commission":"0.5"`, `"commission":"0.7"`, 1) + "," + fill(1, created) + "]"},
-			{name: "a window holding one fill", window: "[" + fill(1, created) + "]"},
+			{
+				name: "a fill read again is kept once", second: next, first: created, start: strconv.FormatInt(createdSecond.UnixMilli(), 10),
+				window: "[" + strings.Replace(fill(2, next), `"commission":"0.5"`, `"commission":"0.7"`, 1) + "," + fill(1, created) + "]",
+			},
+			{name: "a window holding one fill", second: next, first: created, start: strconv.FormatInt(createdSecond.UnixMilli(), 10), window: "[" + fill(1, created) + "]"},
+			{name: "a page of fills stamped before the order was created", second: before, first: before, window: "[" + fill(1, before) + "]"},
+			{name: "a refused window leaves the fills read", second: next, start: strconv.FormatInt(createdSecond.UnixMilli(), 10)},
+			{name: "an unreadable window leaves the fills read", second: next, start: strconv.FormatInt(createdSecond.UnixMilli(), 10), window: "[" + fill(1, created) + `,{"id":"0","price":"25,000"}]`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				full := make([]string, accountTradesPageLimit)
+				for i := range full {
+					full[i] = fill(i+2, tc.second)
+				}
 				ex, queries := pages(t, "["+strings.Join(full, ",")+"]", tc.window)
-				trades, fee, _ := ex.tradesForOrder(t.Context(), currency.NewBTCUSDT(), "1", created, decimal.NewFromInt(2*(accountTradesPageLimit+1)))
+				trades, fee, feeAsset := ex.tradesForOrder(t.Context(), currency.NewBTCUSDT(), "1", created, decimal.NewFromInt(2*(accountTradesPageLimit+1)))
 				exp := make([]order.TradeHistory, 0, accountTradesPageLimit+1)
 				for i := range accountTradesPageLimit {
-					exp = append(exp, filledTrade(ex, i+2, second))
+					exp = append(exp, filledTrade(ex, i+2, tc.second))
 				}
-				exp = append(exp, filledTrade(ex, 1, created))
-				require.Equal(t, len(exp), len(trades), "tradesForOrder must return each fill of both reads once")
+				if !tc.first.IsZero() {
+					exp = append(exp, filledTrade(ex, 1, tc.first))
+				}
+				require.Equal(t, len(exp), len(trades), "tradesForOrder must return each fill read once")
 				// One at a time, as the diff of them all can outlast go test's timeout when they differ
 				for i := range exp {
 					if !assert.Equal(t, exp[i], trades[i], "tradesForOrder should return the fills as first read, in the order read") {
 						break
 					}
 				}
-				assert.Equal(t, 0.5*float64(accountTradesPageLimit+1), fee, "tradesForOrder should total the commission of each fill once")
+				assert.Equal(t, 0.5*float64(len(exp)), fee, "tradesForOrder should total the commission of each fill once")
+				assert.Equal(t, currency.USDT, feeAsset, "tradesForOrder should name the fills' commission asset")
 				reads := queries()
 				require.Len(t, reads, 2, "tradesForOrder must read on once after a full page")
 				for key, want := range map[string]string{
 					"symbol":    "BTCUSDT",
 					"orderId":   "1",
 					"limit":     "1000",
-					"startTime": strconv.FormatInt(created.Truncate(time.Second).UnixMilli(), 10),
-					"endTime":   strconv.FormatInt(second.Add(time.Second-time.Millisecond).UnixMilli(), 10),
+					"startTime": tc.start,
+					"endTime":   strconv.FormatInt(tc.second.Add(time.Second-time.Millisecond).UnixMilli(), 10),
 				} {
 					assert.Equalf(t, want, reads[1].Get(key), "the windowed read should send %s %q", key, want)
 				}
@@ -10254,6 +10448,65 @@ func testOrderListingValidatesAndFilters(t *testing.T, list func(*Exchange, *ord
 	assert.Equal(t, exp, orders, "only the buy limit order should match the request")
 }
 
+// testOrderListingErrors checks an order listing returns why a read was refused or an order can't be read, and no orders
+// with it. The venue lists nothing after its first answer, so that a listing reading on past the error ends
+func testOrderListingErrors(t *testing.T, list func(*Exchange, *order.MultiOrderRequest) (order.FilteredOrders, error)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name        string
+		assetType   asset.Item
+		status      int
+		reply, then string
+		err         error
+		text        string
+	}{
+		{
+			name: "a refused spot read", assetType: asset.Spot, status: http.StatusBadRequest,
+			reply: `{"code":700002,"msg":"Signature for this request is not valid"}`, then: `[]`, err: request.ErrBadStatus, text: "700002",
+		},
+		{
+			name: "a spot order whose side can't be read", assetType: asset.Spot, status: http.StatusOK,
+			reply: `[{"symbol":"BTCUSDT","orderId":"1","price":"1","origQty":"1","executedQty":"0","type":"LIMIT","side":"BUY","status":"NEW","time":1704067200000},` +
+				`{"symbol":"BTCUSDT","orderId":"2","price":"1","origQty":"1","executedQty":"0","type":"LIMIT","side":"HOLD","status":"NEW","time":1704067200000}]`,
+			then: `[]`, err: order.ErrSideIsInvalid, text: "HOLD",
+		},
+		{
+			name: "a refused futures read", assetType: asset.Futures, status: http.StatusOK,
+			reply: `{"success":false,"code":602,"message":"Signature verification failed!"}`, then: `{"success":true,"code":0,"data":[]}`, err: errFuturesRequestFailed, text: "602",
+		},
+		{
+			name: "a futures order whose contract can't be read", assetType: asset.Futures, status: http.StatusOK,
+			reply: `{"success":true,"code":0,"data":[{"orderId":"1","symbol":"BTC_USDT","price":80000,"vol":10,"side":1,"category":1,"orderType":1,"state":2,"createTime":1764563170653},` +
+				`{"orderId":"2","symbol":"UNLISTED","price":80000,"vol":10,"side":1,"category":1,"orderType":1,"state":2,"createTime":1764563170653}]}`,
+			then: `{"success":true,"code":0,"data":[]}`, text: "[UNLISTED] _ delimiter not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				if reads.Add(1) > 1 {
+					_, _ = w.Write([]byte(tc.then))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.reply))
+			})
+			pair := spotTradablePair
+			if tc.assetType == asset.Futures {
+				pair = futuresTradablePair
+			}
+			orders, err := list(ex, &order.MultiOrderRequest{AssetType: tc.assetType, Pairs: currency.Pairs{pair}, Side: order.AnySide, Type: order.AnyType})
+			assert.ErrorContains(t, err, tc.text, "the error should say what was refused or can't be read")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "the listing should return the error expected")
+			}
+			assert.Empty(t, orders, "no orders should be returned with an error")
+			assert.EqualValues(t, 1, reads.Load(), "nothing should be read after the error")
+		})
+	}
+}
+
 // filledMarketOrderSDK77 is a captured Query Order response for a filled KASUSDT market buy: the price
 // field (0.183503) is the last trade price, not the average, while cummulativeQuoteQty over executedQty
 // (5.72522853 / 32.69) is the real average fill of 0.175137.
@@ -10287,20 +10540,22 @@ func wrapperFilledMarketOrderDetail(exchangeName string) order.Detail {
 // GetOrderInfo fee-enrichment subtests below.
 const filledSpotOrderBody = `{"symbol":"KASUSDT","orderId":"1","price":"0.035","origQty":"200","executedQty":"200","cummulativeQuoteQty":"7","type":"LIMIT","side":"SELL","status":"FILLED","time":1736409765000,"updateTime":1736409770000}`
 
-// refuseRepeatedWindows answers an aggregated trades window it has answered before with an error. These fakes never
-// fail a request, so a correct pager never asks them for the same window twice: a repeat means it has stopped moving
-// back, and without the error the fake would answer it forever and the test would spin until go test's timeout.
-func refuseRepeatedWindows(next http.HandlerFunc) http.HandlerFunc {
+// refuseRunawayWindows answers an aggregated trades window it has answered before, or one past the most windows these
+// tests need, with an error. A correct pager asks them for neither, and one that isn't working back through the window
+// would otherwise be answered until the test's limit
+func refuseRunawayWindows(next http.HandlerFunc) http.HandlerFunc {
+	// The busiest of these tests reads under 30
+	const maxWindows = 100
 	var mu sync.Mutex
 	seen := make(common.Seen[string])
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/aggTrades") {
 			window := r.URL.Query().Get("startTime") + "-" + r.URL.Query().Get("endTime")
 			mu.Lock()
-			repeated := seen.CheckAndRecord(window)
+			refused := seen.CheckAndRecord(window) || len(seen) > maxWindows
 			mu.Unlock()
-			if repeated {
-				http.Error(w, `{"code":-1,"msg":"window `+window+` requested again"}`, http.StatusBadRequest)
+			if refused {
+				http.Error(w, `{"code":-1,"msg":"window `+window+` requested again or past the windows this test needs"}`, http.StatusBadRequest)
 				return
 			}
 		}

@@ -202,6 +202,7 @@ func futuresOrderFrameDetail(exchangeName string) *order.Detail {
 // contract over REST
 func newFuturesWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
+	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = testExchangeName(t)
@@ -1238,7 +1239,10 @@ func (c *futuresReplyConnection) MatchReturnResponses(context.Context, any, int)
 	defer c.mu.Unlock()
 	c.awaited = true
 	if c.lateErr != nil {
-		return nil, c.lateErr
+		// Closed rather than nil, or code waiting on it despite the error would end the run rather than fail the test
+		refused := make(chan websocket.MatchedResponse)
+		close(refused)
+		return refused, c.lateErr
 	}
 	if c.late != nil {
 		if c.awaiting != nil {
@@ -1257,6 +1261,11 @@ func (*futuresReplyConnection) IncomingWithData(any, []byte) bool {
 	return false
 }
 
+// SendJSONMessage fails to send an unsubscription with err
+func (c *futuresReplyConnection) SendJSONMessage(context.Context, request.EndpointLimit, any) error {
+	return c.err
+}
+
 func TestFuturesWebsocketRequest(t *testing.T) { //nolint:tparallel // Other tests running beside it could run out its connections' reply limits, so only its cases run in parallel
 	ex := newFuturesWebsocketTestExchange(t)
 	req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
@@ -1264,17 +1273,22 @@ func TestFuturesWebsocketRequest(t *testing.T) { //nolint:tparallel // Other tes
 	for name, tc := range map[string]struct {
 		reply string
 		err   error
+		// text is the error's, after the refused request's
+		text string
 	}{
-		"acknowledged":                 {`{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`, nil},
-		"refused":                      {`{"channel":"rs.error","data":"Contract [FOO_BAR] not exists","ts":1792842495741}`, errFuturesWebsocketRejected},
-		"unsuccessful acknowledgement": {`{"channel":"rs.sub.ticker","data":"Not support interval","ts":1792842495741}`, errFuturesWebsocketRejected},
-		"another channel acknowledged": {`{"channel":"rs.sub.deal","data":"success","ts":1792842495741}`, errFuturesWebsocketRejected},
-		"refusal object":               {`{"channel":"rs.sub.ticker","data":{"code":1,"msg":"refused"},"ts":1792842495741}`, errFuturesWebsocketRejected},
-		"null":                         {`null`, common.ErrNoResponse},
+		"acknowledged":                 {`{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`, nil, ""},
+		"refused":                      {`{"channel":"rs.error","data":"Contract [FOO_BAR] not exists","ts":1792842495741}`, errFuturesWebsocketRejected, ": sub.ticker: Contract [FOO_BAR] not exists"},
+		"unsuccessful acknowledgement": {`{"channel":"rs.sub.ticker","data":"Not support interval","ts":1792842495741}`, errFuturesWebsocketRejected, ": sub.ticker answered by rs.sub.ticker: Not support interval"},
+		"another channel acknowledged": {`{"channel":"rs.sub.deal","data":"success","ts":1792842495741}`, errFuturesWebsocketRejected, ": sub.ticker answered by rs.sub.deal: success"},
+		"refusal object":               {`{"channel":"rs.sub.ticker","data":{"code":1,"msg":"refused"},"ts":1792842495741}`, errFuturesWebsocketRejected, `: sub.ticker answered by rs.sub.ticker: {"code":1,"msg":"refused"}`},
+		"null":                         {`null`, common.ErrNoResponse, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := ex.futuresWebsocketRequest(t.Context(), &futuresReplyConnection{reply: []byte(tc.reply)}, req)
 			assert.ErrorIsf(t, err, tc.err, "the reply %s should be read", tc.reply)
+			if tc.text != "" {
+				assert.EqualError(t, err, tc.err.Error()+tc.text, "the error should name the request and what the venue answered")
+			}
 		})
 	}
 	assert.Error(t, ex.futuresWebsocketRequest(t.Context(), &futuresReplyConnection{reply: []byte(`{"channel":`)}, req), "a malformed reply should be refused")
@@ -1660,6 +1674,7 @@ func TestFuturesWebsocketRequestAwaitsLateReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				// Lets a held reply and a wait for one end, should a failed assertion end the case early
 				defer synctest.Sleep(time.Minute)
@@ -1696,6 +1711,7 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -1725,6 +1741,7 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 
 func TestFuturesWebsocketRequestResyncContextEnds(t *testing.T) {
 	t.Parallel()
+	limitMockedTest(t)
 	synctest.Test(t, func(t *testing.T) {
 		defer synctest.Sleep(time.Minute)
 		ex := newFuturesWebsocketTestExchange(t)
@@ -1802,6 +1819,7 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -1831,6 +1849,7 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 
 	t.Run("a wait already registered", func(t *testing.T) {
 		t.Parallel()
+		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			defer synctest.Sleep(time.Minute)
 			ex := newFuturesWebsocketTestExchange(t)
@@ -2108,6 +2127,7 @@ func TestFuturesWebsocketRequestRateLimited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -2159,6 +2179,7 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 
 	t.Run("stamps and signs each login with the time it is attempted", func(t *testing.T) {
 		t.Parallel()
+		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			ex := newFuturesWebsocketTestExchange(t)
 			ex.API.AuthenticatedWebsocketSupport = true
@@ -4198,7 +4219,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) { //nolint:tparallel // Other t
 		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed", s.QualifiedChannel)
 		got = append(got, s.QualifiedChannel)
 	}
-	assert.ElementsMatch(t, []string{"ticker@BTC_USDT", "ticker@BTC_USD", "depth.full@BTC_USDT@5", "depth.full@BTC_USD@5"}, got, "every acknowledged subscription should be recorded")
+	require.ElementsMatch(t, []string{"ticker@BTC_USDT", "ticker@BTC_USD", "depth.full@BTC_USDT@5", "depth.full@BTC_USD@5"}, got, "every acknowledged subscription must be recorded")
 	assert.ElementsMatch(t, []string{
 		`sub.ticker {"symbol":"BTC_USDT"}`, `sub.ticker {"symbol":"BTC_USD"}`,
 		`sub.depth.full {"symbol":"BTC_USDT","limit":5}`, `sub.depth.full {"symbol":"BTC_USD","limit":5}`,
@@ -4250,6 +4271,19 @@ func TestWebsocketFuturesSubscribe(t *testing.T) { //nolint:tparallel // Other t
 			assert.Equal(t, tc.exp, venue.requested(), "the contract should be subscribed and unsubscribed with the same parameters, followed by the unsubscription's marker")
 		})
 	}
+
+	t.Run("a subscription the venue can't take leaves the next one sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		conn := &futuresReplyConnection{reply: []byte(`{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`)}
+		pairs := currency.Pairs{futuresTradablePair}
+		unserved := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Pairs: pairs, Interval: kline.TenMin, QualifiedChannel: "kline@BTC_USDT@Min10"}
+		served := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: pairs, QualifiedChannel: "ticker@BTC_USDT"}
+		err := ex.WebsocketFuturesSubscribe(t.Context(), conn, subscription.List{unserved, served})
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "the subscription the venue can't take should be reported")
+		assert.Equal(t, []*WebsocketFuturesRequest{{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}}, conn.sent, "only the next subscription should be sent")
+		assert.Equal(t, subscription.List{served}, ex.Websocket.GetSubscriptions(), "only the subscription sent should be recorded")
+	})
 
 	t.Run("a JSON acknowledgement followed by a binary ticker", func(t *testing.T) {
 		t.Parallel()
@@ -4448,6 +4482,20 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other
 		assert.Empty(t, requests(), "no marker should follow when no unsubscription was sent")
 	})
 
+	t.Run("an unsubscription that can't be sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		errSendFailed := errors.New("websocket connection: cannot send message")
+		conn := &futuresReplyConnection{err: errSendFailed}
+		sub := tickerSubscription("BTC_USDT")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+		err := ex.WebsocketFuturesUnsubscribe(t.Context(), conn, subscription.List{sub})
+		assert.ErrorIs(t, err, errSendFailed, "the connection's error should be returned")
+		assert.ErrorContains(t, err, "unsubscribing ticker@BTC_USDT", "the error should name the channel")
+		assert.Equal(t, subscription.List{sub}, ex.Websocket.GetSubscriptions(), "a channel still subscribed at the venue should stay recorded")
+		assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed for an unsubscription which was never sent")
+	})
+
 	t.Run("holds its own connection's lock alone", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
@@ -4513,6 +4561,7 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -4552,6 +4601,7 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other
 	// drains them all before it is sent, and gets its own reply
 	t.Run("replies after the marker's wait", func(t *testing.T) {
 		t.Parallel()
+		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			defer synctest.Sleep(time.Minute)
 			ex := newFuturesWebsocketTestExchange(t)

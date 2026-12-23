@@ -2409,7 +2409,8 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 const futuresFundingRateHistoryMaxPages = 50
 
 // GetHistoricalFundingRates returns a perpetual contract's settled funding rates within a window, oldest first;
-// without a start date, the latest 1000 settled by the end date, or by now without one. The current rate is settled at
+// without a start date, the latest 1000 settled by the end date, or by now without one. It reads the latest 50,000 at
+// most, and refuses a window reaching back past them unless RespectHistoryLimits is set. The current rate is settled at
 // the next funding time, so it is returned as the predicted rate when requested
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
 	if err := common.NilGuard(r); err != nil {
@@ -2433,8 +2434,9 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	}
 	// The history is paged newest first, so pages are read until one reaches back to the start
 	var rates []fundingrate.Rate
+	var complete bool
 	seen := make(common.Seen[int64])
-	for page := uint64(1); page <= futuresFundingRateHistoryMaxPages; page++ {
+	for page := uint64(1); page <= futuresFundingRateHistoryMaxPages && !complete; page++ {
 		// Read into an allocated page, so that a page without data is an empty page that ends the paging rather than an error
 		history := new(FuturesPageResponse[FuturesFundingRateHistoryResponse])
 		if err := e.getFuturesFundingRateHistoryInto(ctx, fPair, &FuturesPageRequest{PageNumber: page, PageSize: futuresFundingRateHistoryPageSizeLimit}, history); err != nil {
@@ -2460,17 +2462,18 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			})
 		}
 		// A page of only known rates means the page number was not applied, so further pages would repeat it
-		if reachedStart || !added || len(history.ResultList) < futuresFundingRateHistoryPageSizeLimit ||
-			(r.StartDate.IsZero() && len(rates) >= futuresFundingRateHistoryPageSizeLimit) {
-			break
-		}
-	}
-	if len(rates) == 0 {
-		return nil, fundingrate.ErrNoFundingRatesFound
+		complete = reachedStart || !added || len(history.ResultList) < futuresFundingRateHistoryPageSizeLimit ||
+			(r.StartDate.IsZero() && len(rates) >= futuresFundingRateHistoryPageSizeLimit)
 	}
 	slices.SortFunc(rates, func(a, b fundingrate.Rate) int {
 		return a.Time.Compare(b.Time)
 	})
+	if !complete && !r.RespectHistoryLimits && (len(rates) == 0 || rates[0].Time.After(r.StartDate)) {
+		return nil, fmt.Errorf("%w: only the latest %d settled can be read", fundingrate.ErrFundingRateOutsideLimits, futuresFundingRateHistoryMaxPages*futuresFundingRateHistoryPageSizeLimit)
+	}
+	if len(rates) == 0 {
+		return nil, fundingrate.ErrNoFundingRatesFound
+	}
 	if r.StartDate.IsZero() && len(rates) > futuresFundingRateHistoryPageSizeLimit {
 		rates = rates[len(rates)-futuresFundingRateHistoryPageSizeLimit:]
 	}

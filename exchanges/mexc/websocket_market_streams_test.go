@@ -1,6 +1,7 @@
 package mexc
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -57,14 +58,29 @@ func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 		})
 	}
 
+	t.Run("returns a full relay's refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		ex.SetTradeFeedStatus(true)
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "filler"), "filling the relay must not error")
+		// The relay's error is unexported, so it is taken from a refusal of its own
+		refusal := errors.Unwrap(ex.Websocket.DataHandler.Send(t.Context(), "filler"))
+		require.Error(t, refusal, "the full relay must refuse a payload")
+		assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, frame), refusal, "WebsocketHandleData should return the relay's refusal")
+		assert.Equal(t, []any{"filler"}, drainData(t, ex), "the relay should hold only the filler")
+	})
+
 	valid := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051}
 	malformed := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220,00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051}
+	malformedQuantity := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220.00", Quantity: "0,04438243", TradeType: 1, Time: 1736409765051}
 	for _, tc := range []struct {
 		name  string
 		deals []*mexc_proto_types.PublicAggreDealsV3ApiItem
 	}{
 		{name: "refuses a malformed deal after a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{valid, malformed}},
 		{name: "refuses a malformed deal before a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{malformed, valid}},
+		{name: "refuses a malformed quantity while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{malformedQuantity}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -175,20 +191,29 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 		})
 	}
 
-	t.Run("a version that is not a number is refused", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime,
-			&mexc_proto_types.PublicLimitDepthsV3Api{
+	for name, malform := range map[string]func(*mexc_proto_types.PublicLimitDepthsV3Api){
+		"an ask price that is not a number is refused":    func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Price = "93180,18" },
+		"an ask quantity that is not a number is refused": func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Quantity = "0,21976424" },
+		"a bid price that is not a number is refused":     func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Price = "93179,98" },
+		"a bid quantity that is not a number is refused":  func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Quantity = "2,82651000" },
+		"a version that is not a number is refused":       func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Version = "v1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			body := &mexc_proto_types.PublicLimitDepthsV3Api{
 				Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}},
 				Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}},
-				Version: "v1",
-			})
-		assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, raw), strconv.ErrSyntax, "WebsocketHandleData should refuse a version that is not a number")
-		_, err := orderbook.Get(ex.Name, spotTradablePair, asset.Spot)
-		assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be stored with a made-up update ID")
-		assert.Empty(t, drainData(t, ex), "no book should be relayed")
-	})
+				Version: "36913293511",
+			}
+			malform(body)
+			raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime, body)
+			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, raw), strconv.ErrSyntax, "WebsocketHandleData should refuse a figure that is not a number")
+			_, err := orderbook.Get(ex.Name, spotTradablePair, asset.Spot)
+			assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be stored with a made-up figure")
+			assert.Empty(t, drainData(t, ex), "no book should be relayed")
+		})
+	}
 
 	// The configured verification applies to the push as it does to the REST snapshot
 	for name, validate := range map[string]bool{"a zero-priced level is refused when verified": true, "a zero-priced level is stored when bypassed": false} {
@@ -277,6 +302,26 @@ func TestWebsocketHandleBookTickerBatch(t *testing.T) {
 		require.NoError(t, err, "GetCachedTicker must not error")
 		assert.Equal(t, batch, stored, "the merged ticker should be stored")
 	})
+
+	for _, tc := range []struct {
+		name string
+		item *mexc_proto_types.PublicBookTickerV3Api
+		err  error
+	}{
+		{name: "a bid price that is not a number", item: &mexc_proto_types.PublicBookTickerV3Api{BidPrice: "1,5", BidQuantity: "1", AskPrice: "2", AskQuantity: "1"}, err: strconv.ErrSyntax},
+		{name: "an ask price that is not a number", item: &mexc_proto_types.PublicBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "2,5", AskQuantity: "1"}, err: strconv.ErrSyntax},
+		{name: "a bid quantity that is not a number", item: &mexc_proto_types.PublicBookTickerV3Api{BidPrice: "1", BidQuantity: "1,5", AskPrice: "2", AskQuantity: "1"}, err: strconv.ErrSyntax},
+		{name: "an ask quantity that is not a number", item: &mexc_proto_types.PublicBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "2", AskQuantity: "1,5"}, err: strconv.ErrSyntax},
+		{name: "a locked market", item: &mexc_proto_types.PublicBookTickerV3Api{BidPrice: "2", BidQuantity: "1", AskPrice: "2", AskQuantity: "1"}, err: ticker.ErrBidEqualsAsk},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			raw := wsPushFrame(t, "spot@"+channelBookTickerBatch+"@BTCUSDT", 1739503249114, &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{tc.item}})
+			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, raw), tc.err, "WebsocketHandleData should refuse the item")
+			assert.Empty(t, drainData(t, ex), "no ticker should be relayed")
+		})
+	}
 
 	// MEXC lists symbols whose base carries punctuation, such as GOLD(PAXG), GOLD(XAUT), OIL(USOON) and SPACEX(PRE)
 	t.Run("a symbol with punctuation", func(t *testing.T) {

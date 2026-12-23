@@ -36,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -1912,6 +1913,7 @@ func TestSetupWebsocket(t *testing.T) {
 
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
+	testutils.EndWithin(t, 5*time.Minute)
 	t.Run("a connection dialled", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)
