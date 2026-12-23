@@ -2,6 +2,7 @@ package mexc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -401,13 +402,24 @@ func (e *Exchange) websocketFuturesLogin(ctx context.Context, conn websocket.Con
 	return nil
 }
 
-// websocketFuturesSubscribePrivate subscribes to private futures channels. After a login the venue pushes every
-// private channel, so the subscriptions are recorded and the pushes of channels without one are dropped. They are
-// recorded before the login is sent, as the venue's pushes can follow its reply at once, and removed should it fail
+// websocketFuturesSubscribePrivate subscribes to private futures channels, refusing those whose pushes are not relayed.
+// After a login the venue pushes every private channel, so the subscriptions are recorded and the pushes of channels
+// without one are dropped. They are recorded before the login is sent, as the venue's pushes can follow its reply at
+// once, and removed should it fail. Each is recorded by its channel's own name, as those generated are: the default key
+// leaves out the venue's name, so it would not tell apart two channels holding that alone
 func (e *Exchange) websocketFuturesSubscribePrivate(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
 	var errs error
 	recorded := make(subscription.List, 0, len(subs))
 	for _, s := range subs {
+		channel := futuresPrivateChannelOf(s)
+		if channel == "" {
+			errs = common.AppendError(errs, fmt.Errorf("%w: %s: %w", websocket.ErrSubscriptionFailure, cmp.Or(s.QualifiedChannel, s.Channel), subscription.ErrNotSupported))
+			continue
+		}
+		// One being renewed has the name already, and the handler can still be reading it
+		if s.Channel != channel {
+			s.Channel = channel
+		}
 		if err := e.Websocket.AddSubscriptions(conn, s); err != nil {
 			errs = common.AppendError(errs, fmt.Errorf("%w: %s: %w", websocket.ErrSubscriptionFailure, s.QualifiedChannel, err))
 			continue
@@ -418,6 +430,9 @@ func (e *Exchange) websocketFuturesSubscribePrivate(ctx context.Context, conn we
 		return errs
 	}
 	if err := e.websocketFuturesLogin(ctx, conn); err != nil {
+		// Removal goes by key, and while the login waited another call can have removed one and subscribed its channel again
+		held := e.Websocket.GetSubscriptions()
+		recorded = slices.DeleteFunc(recorded, func(s *subscription.Subscription) bool { return !slices.Contains(held, s) })
 		return common.AppendError(errs, common.AppendError(fmt.Errorf("%w: %w", websocket.ErrSubscriptionFailure, err), e.Websocket.RemoveSubscriptions(conn, recorded...)))
 	}
 	for _, s := range recorded {
@@ -436,6 +451,19 @@ func isFuturesPrivateChannel(s *subscription.Subscription) bool {
 	return strings.HasPrefix(s.QualifiedChannel, futuresPrivateChannelStart)
 }
 
+// futuresPrivateChannelOf returns the private futures channel a subscription asks for, going by the venue's name for it
+// if the subscription holds one and by its own otherwise, or an empty string if the channel's pushes are not relayed
+func futuresPrivateChannelOf(s *subscription.Subscription) string {
+	if s.Asset == asset.Futures {
+		for channel, venueChannel := range futuresPrivateChannels {
+			if s.QualifiedChannel == venueChannel || (s.QualifiedChannel == "" && s.Channel == channel) {
+				return channel
+			}
+		}
+	}
+	return ""
+}
+
 // generateFuturesPublicSubscriptions returns the configured subscriptions to the public futures channels. Of the futures
 // subscriptions which can't be expanded it reports those without the Authenticated flag; the private connection reports
 // the others, which are only expanded when it can be used
@@ -448,10 +476,10 @@ func (e *Exchange) generateFuturesPublicSubscriptions(_ context.Context) (subscr
 
 // generateFuturesPrivateSubscriptions returns the configured subscriptions to the private futures channels, none
 // unless the authenticated websocket can be used, and reports the futures subscriptions with the Authenticated flag
-// which can't be expanded. A login has the venue push every private channel, whatever pairs, levels or interval a
-// subscription names, so each channel is subscribed once, as first configured but without levels or an interval:
-// the subscriptions then share one logged-in connection, whose pushes are relayed once, and the handler, which looks
-// a channel up without levels or an interval, finds each
+// which can't be expanded and those to a private channel whose pushes are not relayed. A login has the venue push every
+// private channel, whatever pairs, levels or interval a subscription names, so each channel is subscribed once, as first
+// configured but by its own name and without levels or an interval: the subscriptions then share one logged-in
+// connection, whose pushes are relayed once
 func (e *Exchange) generateFuturesPrivateSubscriptions(_ context.Context) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil
@@ -460,11 +488,19 @@ func (e *Exchange) generateFuturesPrivateSubscriptions(_ context.Context) (subsc
 	private := make(subscription.List, 0, len(futuresPrivateChannels))
 	channels := make(common.Seen[string], len(futuresPrivateChannels))
 	for _, s := range subs {
-		if s.Asset != asset.Futures || !isFuturesPrivateChannel(s) || channels.CheckAndRecord(s.Channel) {
+		if s.Asset != asset.Futures || !isFuturesPrivateChannel(s) {
+			continue
+		}
+		channel := futuresPrivateChannelOf(s)
+		if channel == "" {
+			err = common.AppendError(err, fmt.Errorf("%w: %s: %w", websocket.ErrSubscriptionPartial, s.QualifiedChannel, subscription.ErrNotSupported))
+			continue
+		}
+		if channels.CheckAndRecord(channel) {
 			continue
 		}
 		s = s.Clone()
-		s.Levels, s.Interval = 0, 0
+		s.Channel, s.Levels, s.Interval = channel, 0, 0
 		private = append(private, s)
 	}
 	return private, err
@@ -525,7 +561,7 @@ const futuresSubscriptionTemplateText = `
 
 // futuresPrivateChannelSubscribed reports whether a private futures channel is subscribed
 func (e *Exchange) futuresPrivateChannelSubscribed(channel string) bool {
-	return e.Websocket.GetSubscription(subscription.IgnoringPairsKey{Subscription: &subscription.Subscription{Channel: channel, Asset: asset.Futures}}) != nil
+	return slices.ContainsFunc(e.Websocket.GetSubscriptions(), func(s *subscription.Subscription) bool { return futuresPrivateChannelOf(s) == channel })
 }
 
 // WebsocketFuturesHandleData routes a frame from a futures connection. The venue pushes market data as protobuf, and
@@ -829,7 +865,7 @@ func (e *Exchange) processFuturesOrder(ctx context.Context, data []byte) error {
 	if err := json.Unmarshal(data, &o); err != nil {
 		return err
 	}
-	detail, err := e.futuresOrderDetail(ctx, &o, currency.EMPTYPAIR)
+	detail, err := e.futuresOrderDetail(ctx, &o)
 	if err != nil {
 		return err
 	}

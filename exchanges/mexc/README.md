@@ -31,7 +31,7 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 + An order without a margin type is isolated, and an isolated order opening a position without leverage takes the account's leverage for that side of the contract
 + Every order carries the account's position mode, read before it is sent, as the venue takes an order without one as hedge mode and refuses one whose mode differs from the account's
 + A reduce-only order names the position it closes, and takes that position's margin type when it names none; in one-way mode it is also sent reduce-only
-+ `GetLatestFundingRates` returns each contract's rate for the current funding period, which the venue settles at the next funding time; the venue publishes no rate for the period after, so no predicted rate is returned
++ `GetLatestFundingRates` returns each contract's rate for the current funding period, which the venue settles at the next funding time; its reply has no rate for the period after, so a request for the predicted rate is refused
 + `GetHistoricTrades` is not supported for futures, since the venue serves only the latest trades, which `GetRecentTrades` returns
 
 ### Subscriptions

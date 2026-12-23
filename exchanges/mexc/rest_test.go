@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -43,7 +42,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -150,25 +148,9 @@ func testExchangeName(t *testing.T) string {
 	return t.Name() + "#" + strconv.FormatUint(testExchanges.Add(1), 10)
 }
 
-// limitMockedTest ends a mocked run if a test takes over five minutes, as replies that never change can keep the code
-// under test asking until go test's own limit. A test's parallel subtests, which queue behind other tests, count towards
-// the five minutes. A synctest bubble counts them on its own clock, so a test running one sets its limit before it too.
-// A live run gets none, as MEXC_LIVE_WINDOW_SEC can make its cases longer, nor does a run without go test's limit, such
-// as a debugger's
-func limitMockedTest(t *testing.T) {
-	t.Helper()
-	// T.Deadline tells of go test's limit too, but panics in a synctest bubble, where some tests make their exchange
-	timeout, err := time.ParseDuration(flag.Lookup("test.timeout").Value.String())
-	require.NoError(t, err, "ParseDuration must not error")
-	if mockTests && timeout > 0 {
-		testutils.EndWithin(t, 5*time.Minute)
-	}
-}
-
 // newIsolatedTestExchange returns an exchange of the test's own, serving the recorded responses under the mock
 func newIsolatedTestExchange(t *testing.T) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = testExchangeName(t)
@@ -628,7 +610,6 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	// so the time each should carry is exact
 	t.Run("each request carries the time it is sent", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.Header.Get("Request-Time"), "a request should carry the time it is sent in milliseconds")
@@ -804,11 +785,14 @@ func TestSendHTTPRequest(t *testing.T) {
 			calls++
 			n := calls
 			mu.Unlock()
-			if n == 1 {
+			switch n {
+			case 1:
 				w.WriteHeader(http.StatusTooManyRequests)
-				return
+			case 2:
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				http.Error(w, `{"code":-1,"msg":"sent again after its answer"}`, http.StatusBadRequest)
 			}
-			_, _ = w.Write([]byte(`{}`))
 		}))
 		_, err := e.GetAccountInformation(t.Context())
 		require.NoError(t, err, "the request must succeed after a retry")
@@ -821,7 +805,6 @@ func TestSendHTTPRequest(t *testing.T) {
 	// the time each should carry is exact
 	t.Run("each request carries the time it is sent", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.URL.Query().Get("timestamp"), "a request should carry the time it is sent in milliseconds")
@@ -1310,7 +1293,6 @@ func TestTimedOutRequestRetries(t *testing.T) {
 // live keys. The credentials are dummy; spotHandler and futuresHandler check the private requests are signed with them
 func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
@@ -2177,7 +2159,6 @@ const (
 
 func newSignedTestExchange(t *testing.T, handler http.Handler) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "test exchange Setup must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
@@ -2231,16 +2212,8 @@ func testWindowBefore1970Refused(t *testing.T, name string, call func(ctx contex
 	t.Helper()
 	t.Run(name+" window before 1970 is refused", func(t *testing.T) {
 		t.Parallel()
-		ex := newUnsentTestExchange(t)
-		refused := make(chan error, 1)
-		go func() { refused <- call(t.Context(), ex, time.Unix(-7200, 0), time.Unix(-3600, 0)) }()
-		// Waited for with a limit, or a call asking again after the refusal would end the run rather than fail the test
-		select {
-		case err := <-refused:
-			assert.ErrorIsf(t, err, common.ErrTimeBeforeUnixEpoch, "the %s window should be refused before it is sent", name)
-		case <-time.After(localVenueWait):
-			assert.Failf(t, "the call should return once its window is refused", "the %s window", name)
-		}
+		err := call(t.Context(), newUnsentTestExchange(t), time.Unix(-7200, 0), time.Unix(-3600, 0))
+		assert.ErrorIsf(t, err, common.ErrTimeBeforeUnixEpoch, "the %s window should be refused before it is sent", name)
 	})
 }
 

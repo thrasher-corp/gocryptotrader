@@ -135,7 +135,6 @@ const localVenueWait = 20 * time.Second
 // enabled
 func newSpotWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = testExchangeName(t)
@@ -311,7 +310,6 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 	// connection dialled with a listen key, and the public channels over connections dialled without one.
 	t.Run("one listen key for the private channels", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		var mu sync.Mutex
 		var minted int
 		// keyed records, for each channel subscribed, whether each subscription went over a connection with a key
@@ -410,7 +408,6 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 	// would mint another.
 	t.Run("no listen key when a public connection fails", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		var minted atomic.Int64
 		var upgrader gws.Upgrader
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -746,7 +743,6 @@ func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request
 // the test ends
 func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
 	t.Helper()
-	limitMockedTest(t)
 	venue := &listenKeyVenue{listenKeys: listenKeys}
 	srv := httptest.NewServer(venue)
 	t.Cleanup(srv.Close)

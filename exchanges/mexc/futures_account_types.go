@@ -189,7 +189,8 @@ type FuturesFeeStatisticsResponse struct {
 
 // FuturesPositionsRequest holds the parameters of a historical positions or funding fees request
 type FuturesPositionsRequest struct {
-	Symbol       currency.Pair
+	Symbol currency.Pair
+	// PositionID is listed by MEXC for the funding fees only, so the historical positions returned may include others
 	PositionID   string
 	PositionType uint8
 	StartTime    time.Time

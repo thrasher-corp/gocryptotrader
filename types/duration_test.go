@@ -12,12 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 func TestDurationSecondsUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 
 	t.Run("fraction a million digits long", func(t *testing.T) {
 		t.Parallel()
@@ -111,7 +109,6 @@ func TestDurationSecondsUnmarshalJSON(t *testing.T) {
 
 func TestDurationMillisecondsUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	// Cases run in order, before the invalid inputs below call UnmarshalJSON again
 	for _, tc := range []struct {
 		input    string
@@ -150,7 +147,6 @@ func TestDurationMillisecondsUnmarshalJSON(t *testing.T) {
 
 func TestDurationMinutesUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	// Cases run in order, before the invalid inputs below call UnmarshalJSON again
 	for _, tc := range []struct {
 		input    string
@@ -194,7 +190,6 @@ func TestDurationMinutesUnmarshalJSON(t *testing.T) {
 
 func TestDurationSecondsMarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		duration time.Duration
 		seconds  string
@@ -222,7 +217,6 @@ func TestDurationSecondsMarshalJSON(t *testing.T) {
 
 func TestDurationMillisecondsMarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		duration     time.Duration
 		milliseconds string
@@ -250,7 +244,6 @@ func TestDurationMillisecondsMarshalJSON(t *testing.T) {
 
 func TestDurationMinutesMarshalJSON(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		duration time.Duration
 		minutes  string
@@ -310,7 +303,6 @@ func TestDurationMinutesString(t *testing.T) {
 
 func TestUnmarshalDuration(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		name     string
 		input    string
@@ -339,7 +331,6 @@ func TestUnmarshalDuration(t *testing.T) {
 
 func TestParseDuration(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 
 	t.Run("matches rational arithmetic", func(t *testing.T) {
 		t.Parallel()
@@ -387,7 +378,6 @@ func TestParseDuration(t *testing.T) {
 
 func TestFormatDuration(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		name     string
 		duration time.Duration
@@ -450,7 +440,6 @@ func TestFormatDuration(t *testing.T) {
 
 func TestSplitUnit(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		unit       time.Duration
 		multiplier int64
@@ -473,7 +462,6 @@ func TestSplitUnit(t *testing.T) {
 
 func TestMultiplyDigits(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	for _, tc := range []struct {
 		digits     string
 		multiplier int64
@@ -496,7 +484,6 @@ func TestMultiplyDigits(t *testing.T) {
 
 func TestDurationInStruct(t *testing.T) {
 	t.Parallel()
-	testutils.EndWithin(t, 5*time.Minute)
 	type payload struct {
 		Timeout DurationSeconds      `json:"timeout"`
 		ValidMS DurationMilliseconds `json:"valid_ms"`

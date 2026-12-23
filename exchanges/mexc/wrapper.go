@@ -1696,20 +1696,17 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if result.OrderID == "" {
 			return nil, common.ErrNoResponse
 		}
-		// The caller's pair stands in when the order's symbol cannot be resolved, so the order is still reported
-		fallback := currency.EMPTYPAIR
-		if !pair.IsEmpty() {
-			fallback = pair.Format(pairFormat)
-		}
-		detail, err := e.futuresOrderDetail(ctx, result, fallback)
+		// MEXC finds a futures order by its ID alone, so its contract and its fills are those of the order in the reply,
+		// whatever pair is asked for
+		detail, err := e.futuresOrderDetail(ctx, result)
 		if err != nil {
 			return nil, err
 		}
 		if result.DealVolume > 0 {
-			deals, err := e.GetFuturesOrderDealDetails(ctx, orderID)
+			deals, err := e.GetFuturesOrderDealDetails(ctx, detail.OrderID)
 			if err != nil {
 				// The fills only enrich the order, so a failed lookup does not sink it
-				log.Warnf(log.ExchangeSys, "%s: fills lookup failed for futures order %s (%s): %v", e.Name, orderID, detail.Pair, err)
+				log.Warnf(log.ExchangeSys, "%s: fills lookup failed for futures order %s (%s): %v", e.Name, detail.OrderID, detail.Pair, err)
 			} else {
 				detail.Trades = futuresTradeHistory(e.Name, deals)
 			}
@@ -1926,7 +1923,7 @@ func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Det
 			continue
 		}
 		added = true
-		detail, err := e.futuresOrderDetail(ctx, o, currency.EMPTYPAIR)
+		detail, err := e.futuresOrderDetail(ctx, o)
 		if err != nil {
 			return added, err
 		}
@@ -2346,13 +2343,16 @@ func futuresContractStatus(state uint8) string {
 
 // GetLatestFundingRates returns the funding rates of perpetual contracts' current funding periods, those of the
 // enabled pairs when no pair is set, timed at each period's start. The venue settles a period's rate at its next
-// funding time and publishes no rate for the period after, so no predicted rate is returned
+// funding time, and its reply has no rate for the period after, so a request for the predicted rate is refused
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
 	if r.Asset != asset.Futures {
 		return nil, fmt.Errorf("%w %s %s", futures.ErrNotPerpetualFuture, r.Asset, r.Pair)
+	}
+	if r.IncludePredictedRate {
+		return nil, fmt.Errorf("%w: predicted funding rate", common.ErrFunctionNotSupported)
 	}
 	pairs := currency.Pairs{r.Pair}
 	if r.Pair.IsEmpty() {
@@ -2707,6 +2707,9 @@ func (e *Exchange) GetLeverage(ctx context.Context, a asset.Item, pair currency.
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
+	}
+	if r.CalculateOffline {
+		return nil, common.ErrCannotCalculateOffline
 	}
 	if r.Asset != asset.Futures {
 		return nil, fmt.Errorf("%w %q", futures.ErrNotFuturesAsset, r.Asset)
@@ -3239,13 +3242,10 @@ func (e *Exchange) futuresSymbolPair(symbol string) (currency.Pair, error) {
 
 // futuresOrderDetail returns a futures order as an order detail. Amounts are in contracts, and the cost is in the
 // contract's quote currency
-func (e *Exchange) futuresOrderDetail(ctx context.Context, o *FuturesOrderResponse, fallback currency.Pair) (order.Detail, error) {
+func (e *Exchange) futuresOrderDetail(ctx context.Context, o *FuturesOrderResponse) (order.Detail, error) {
 	pair, err := e.futuresSymbolPair(o.Symbol)
 	if err != nil {
-		if fallback.IsEmpty() {
-			return order.Detail{}, err
-		}
-		pair = fallback
+		return order.Detail{}, err
 	}
 	oType, tif := orderTypeFromFuturesOrder(o.OrderType, o.Category)
 	side, reduceOnly := orderSideFromFuturesSide(o.Side)

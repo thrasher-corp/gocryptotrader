@@ -130,7 +130,8 @@ func (e *Exchange) PlaceFuturesOrder(ctx context.Context, req *FuturesOrderReque
 }
 
 // PlaceFuturesBatchOrders places up to 50 futures orders in one request. Only market maker accounts can use it,
-// and each order's outcome is reported separately
+// and each order's outcome is reported separately. MEXC doesn't list the stop-loss, take-profit, price protection or
+// best bid or offer fields for it, so an order that needs them is better placed with PlaceFuturesOrder
 func (e *Exchange) PlaceFuturesBatchOrders(ctx context.Context, orders []FuturesOrderRequest) ([]*FuturesBatchOrderResponse, error) {
 	if len(orders) == 0 {
 		return nil, common.ErrEmptyParams

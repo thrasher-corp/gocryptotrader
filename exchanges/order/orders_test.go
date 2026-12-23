@@ -342,10 +342,13 @@ func TestSubmitResponse_DeriveDetail(t *testing.T) {
 	}
 	assert.Equal(t, exp, deets, "DeriveDetail should carry the fields the submission reported")
 
-	for _, m := range []margin.Type{margin.Unset, margin.Isolated, margin.Multi} {
-		deets, err = (&SubmitResponse{MarginType: m}).DeriveDetail(id)
-		require.NoErrorf(t, err, "DeriveDetail must not error for margin type %s", m)
-		assert.Equalf(t, m, deets.MarginType, "DeriveDetail should carry margin type %s", m)
+	for name, m := range map[string]margin.Type{"no margin type": margin.Unset, "isolated margin": margin.Isolated, "multi margin": margin.Multi} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			deets, err := (&SubmitResponse{MarginType: m}).DeriveDetail(id)
+			require.NoError(t, err, "DeriveDetail must not error")
+			assert.Equal(t, m, deets.MarginType, "DeriveDetail should carry the margin type")
+		})
 	}
 }
 
@@ -1186,6 +1189,42 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	err = od.UpdateOrderFromDetail(om)
 	require.NoError(t, err)
 	assert.NotEqual(t, id, od.InternalOrderID, "Should not be able to update the internal order ID after initialisation")
+
+	t.Run("remaining amount", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			incoming Detail
+			exp      float64
+		}{
+			{"filled", Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}, 0},
+			{"status only filled", Detail{Status: Filled}, 0},
+			{"remainder unknown", Detail{Amount: 5, ExecutedAmount: 4, Status: PartiallyFilled}, 3},
+			{"cancelled", Detail{Amount: 5, ExecutedAmount: 2, Status: Cancelled}, 3},
+			{"negative remainder", Detail{RemainingAmount: -1, Status: Filled}, 3},
+			{"reported remainder", Detail{RemainingAmount: 1, Status: PartiallyFilled}, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
+				require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
+				assert.Equal(t, tc.exp, stored.RemainingAmount, "the remainder should follow the update")
+			})
+		}
+		t.Run("no status reported for a filled order", func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 3, Status: Filled}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{}), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, 3.0, stored.RemainingAmount, "an update which does not report the order filled should leave the remainder")
+		})
+	})
+
+	t.Run("a trade's side and type", func(t *testing.T) {
+		t.Parallel()
+		stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}}}
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{{TID: "1", Side: Sell, Type: Market}}}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, []TradeHistory{{TID: "1", Side: Sell, Type: Market}}, stored.Trades, "a trade's side and type should take the incoming ones")
+	})
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order
@@ -1242,36 +1281,6 @@ func TestUpdateOrderFromDetailRemainingAmountInvariant(t *testing.T) {
 	}
 	require.NoError(t, od.UpdateOrderFromDetail(om), "UpdateOrderFromDetail must not error")
 	assert.Equal(t, 2.0, od.RemainingAmount, "RemainingAmount should be updated when the fill is larger than the reported remainder")
-}
-
-func TestUpdateOrderFromDetailFinalFill(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		incoming Detail
-		exp      float64
-	}{
-		{"filled", Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}, 0},
-		{"status only filled", Detail{Status: Filled}, 0},
-		{"remainder unknown", Detail{Amount: 5, ExecutedAmount: 4, Status: PartiallyFilled}, 3},
-		{"cancelled", Detail{Amount: 5, ExecutedAmount: 2, Status: Cancelled}, 3},
-		{"negative remainder", Detail{RemainingAmount: -1, Status: Filled}, 3},
-		{"reported remainder", Detail{RemainingAmount: 1, Status: PartiallyFilled}, 1},
-	} {
-		stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
-		require.NoErrorf(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error for a %s update", tc.name)
-		assert.Equalf(t, tc.exp, stored.RemainingAmount, "the remainder should be %v after a %s update", tc.exp, tc.name)
-	}
-	stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 3, Status: Filled}
-	require.NoError(t, stored.UpdateOrderFromDetail(&Detail{}), "UpdateOrderFromDetail must not error")
-	assert.Equal(t, 3.0, stored.RemainingAmount, "an update which does not report the order filled should leave the remainder")
-}
-
-func TestUpdateOrderFromDetailTradeSideAndType(t *testing.T) {
-	t.Parallel()
-	stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}}}
-	require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{{TID: "1", Side: Sell, Type: Market}}}), "UpdateOrderFromDetail must not error")
-	assert.Equal(t, []TradeHistory{{TID: "1", Side: Sell, Type: Market}}, stored.Trades, "a trade's side and type should take the incoming ones")
 }
 
 // TestUpdateOrderFromDetailTradesOnly pins the behaviour for feeds that report

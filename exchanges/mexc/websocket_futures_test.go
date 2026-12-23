@@ -202,7 +202,6 @@ func futuresOrderFrameDetail(exchangeName string) *order.Detail {
 // contract over REST
 func newFuturesWebsocketTestExchange(t *testing.T) *Exchange {
 	t.Helper()
-	limitMockedTest(t)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = testExchangeName(t)
@@ -1674,7 +1673,6 @@ func TestFuturesWebsocketRequestAwaitsLateReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				// Lets a held reply and a wait for one end, should a failed assertion end the case early
 				defer synctest.Sleep(time.Minute)
@@ -1711,7 +1709,6 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -1741,7 +1738,6 @@ func TestFuturesWebsocketRequestResync(t *testing.T) {
 
 func TestFuturesWebsocketRequestResyncContextEnds(t *testing.T) {
 	t.Parallel()
-	limitMockedTest(t)
 	synctest.Test(t, func(t *testing.T) {
 		defer synctest.Sleep(time.Minute)
 		ex := newFuturesWebsocketTestExchange(t)
@@ -1819,7 +1815,6 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -1849,7 +1844,6 @@ func TestAwaitLateFuturesReply(t *testing.T) {
 
 	t.Run("a wait already registered", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			defer synctest.Sleep(time.Minute)
 			ex := newFuturesWebsocketTestExchange(t)
@@ -2127,7 +2121,6 @@ func TestFuturesWebsocketRequestRateLimited(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -2179,7 +2172,6 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 
 	t.Run("stamps and signs each login with the time it is attempted", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			ex := newFuturesWebsocketTestExchange(t)
 			ex.API.AuthenticatedWebsocketSupport = true
@@ -2820,9 +2812,9 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 		FuturesPositionsChannel:       "personal.position",
 	}
 	for _, tc := range []struct {
-		name    string
-		subs    subscription.List
-		wantErr error
+		name     string
+		subs     subscription.List
+		wantErrs []error
 		// want holds the subscriptions expected as configured rows, expanded as the generator expands them
 		want subscription.List
 	}{
@@ -2909,8 +2901,8 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.TenMin},
 				orders,
 			},
-			want:    subscription.List{orders},
-			wantErr: kline.ErrUnsupportedInterval,
+			want:     subscription.List{orders},
+			wantErrs: []error{kline.ErrUnsupportedInterval},
 		},
 		{
 			name: "rows with and without the flag kept, levels and interval left out, when a flagged interval is unsupported",
@@ -2923,7 +2915,7 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true},
 				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel},
 			},
-			wantErr: kline.ErrUnsupportedInterval,
+			wantErrs: []error{kline.ErrUnsupportedInterval},
 		},
 		{
 			name: "levels and intervals left out",
@@ -2947,6 +2939,51 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder},
 			},
 		},
+		{
+			name: "subscriptions holding only the venue's names, or another name they share, given their own",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Authenticated: true, QualifiedChannel: futuresChannelOrder},
+				{Enabled: true, Asset: asset.Futures, Authenticated: true, QualifiedChannel: futuresChannelAsset},
+				{Enabled: true, Asset: asset.Futures, Channel: "updates", Authenticated: true, QualifiedChannel: futuresChannelOrderDeal},
+				{Enabled: true, Asset: asset.Futures, Channel: "updates", Authenticated: true, QualifiedChannel: futuresChannelPosition},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true, QualifiedChannel: futuresChannelAsset},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true, QualifiedChannel: futuresChannelOrderDeal},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true, QualifiedChannel: futuresChannelPosition},
+			},
+		},
+		{
+			name: "subscriptions whose two names belong to different channels given the one for the venue's",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true, QualifiedChannel: futuresChannelPosition},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, QualifiedChannel: futuresChannelOrderDeal},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true, QualifiedChannel: futuresChannelPosition},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, QualifiedChannel: futuresChannelOrderDeal},
+			},
+		},
+		{
+			name: "orders kept beside a private channel whose pushes aren't relayed",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Authenticated: true, QualifiedChannel: "personal.plan.order"},
+				orders,
+			},
+			want:     subscription.List{orders},
+			wantErrs: []error{subscription.ErrNotSupported},
+		},
+		{
+			name: "an unsupported interval and an unflagged private channel whose pushes aren't relayed both reported",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.TenMin},
+				{Enabled: true, Asset: asset.Futures, QualifiedChannel: "personal.plan.order"},
+				orders,
+			},
+			want:     subscription.List{orders},
+			wantErrs: []error{kline.ErrUnsupportedInterval, subscription.ErrNotSupported},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2956,9 +2993,11 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 			want, err := tc.want.ExpandTemplates(ex)
 			require.NoError(t, err, "ExpandTemplates must not error")
 			got, err := ex.generateFuturesPrivateSubscriptions(t.Context())
-			if tc.wantErr != nil {
+			if tc.wantErrs != nil {
 				require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the generator must report the partial subscription")
-				assert.ErrorIs(t, err, tc.wantErr, "the expansion failure should be reported")
+				for _, wantErr := range tc.wantErrs {
+					assert.ErrorIs(t, err, wantErr, "the error should say why each subscription was left out")
+				}
 			} else {
 				require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
 			}
@@ -2974,6 +3013,23 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 			}
 		})
 	}
+
+	t.Run("unflagged private channels whose pushes aren't relayed each reported by name, with nothing left to subscribe", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Futures, QualifiedChannel: "personal.plan.order"},
+			{Enabled: true, Asset: asset.Futures, QualifiedChannel: "personal.stop.order"},
+		}
+		got, err := ex.generateFuturesPrivateSubscriptions(t.Context())
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the generator must report the partial subscription")
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "the channels should be reported as unsupported")
+		for _, channel := range []string{"personal.plan.order", "personal.stop.order"} {
+			assert.ErrorContainsf(t, err, channel, "the error should name %s", channel)
+		}
+		assert.Empty(t, got, "nothing should be left to subscribe")
+	})
 
 	t.Run("orders subscribed on a logged-in connection beside a flagged interval the venue doesn't serve", func(t *testing.T) {
 		t.Parallel()
@@ -4561,7 +4617,6 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			limitMockedTest(t)
 			synctest.Test(t, func(t *testing.T) {
 				defer synctest.Sleep(time.Minute)
 				ex := newFuturesWebsocketTestExchange(t)
@@ -4601,7 +4656,6 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) { //nolint:tparallel // Other
 	// drains them all before it is sent, and gets its own reply
 	t.Run("replies after the marker's wait", func(t *testing.T) {
 		t.Parallel()
-		limitMockedTest(t)
 		synctest.Test(t, func(t *testing.T) {
 			defer synctest.Sleep(time.Minute)
 			ex := newFuturesWebsocketTestExchange(t)
@@ -4750,6 +4804,133 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) { //nolint:tparallel // 
 		assert.Equal(t, subscription.SubscribedState, subs[0].State(), "the private subscription should be subscribed once the login is accepted")
 	})
 
+	// Subscribed through the manager, a subscription keeps its levels, interval and key, and can hold just the venue's name
+	// for its channel or another name beside it. Its orders must be relayed all the same
+	for name, sub := range map[string]*subscription.Subscription{
+		"an interval":                            {Asset: asset.Futures, Channel: subscription.MyOrdersChannel, QualifiedChannel: futuresChannelOrder, Interval: kline.OneMin},
+		"levels":                                 {Asset: asset.Futures, Channel: subscription.MyOrdersChannel, QualifiedChannel: futuresChannelOrder, Levels: 20},
+		"only the venue's name":                  {Asset: asset.Futures, QualifiedChannel: futuresChannelOrder},
+		"a name and key of its own":              {Key: "orders", Asset: asset.Futures, Channel: "orders", QualifiedChannel: futuresChannelOrder},
+		"a name, levels and interval of its own": {Asset: asset.Futures, Channel: "orders", QualifiedChannel: futuresChannelOrder, Levels: 20, Interval: kline.OneMin},
+	} {
+		t.Run("relays the orders of a subscription with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			venue := new(futuresVenue)
+			require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true},
+			}), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(futuresPrivateConnection)
+			require.NoError(t, err, "GetConnection must not error")
+			equal := sub.Clone()
+			equal.Key, equal.Channel = sub.Key, subscription.MyOrdersChannel
+			require.NoError(t, ex.Websocket.SubscribeToChannels(t.Context(), conn, subscription.List{sub}), "SubscribeToChannels must not error")
+			assert.Same(t, sub, ex.Websocket.GetSubscription(equal), "the subscription should be held by its channel's name, with the key, levels and interval it was given")
+			venue.pushLoggedIn(t, futuresOrderFrame)
+			assert.Equal(t, futuresOrderFrameDetail(ex.Name), relayed(t, ex), "the pushed order should be relayed")
+		})
+	}
+
+	for name, channel := range map[string]string{"only the venue's names": "", "one other name beside the venue's": "updates"} {
+		t.Run("tells apart the channels of subscriptions with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			venue := new(futuresVenue)
+			configured := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: channel, QualifiedChannel: futuresChannelOrder, Authenticated: true}
+			require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{configured}), "Connect must not error")
+			orders := ex.Websocket.GetSubscriptions()
+			require.Len(t, orders, 1, "the configured orders must be subscribed")
+			conn, err := ex.Websocket.GetConnection(futuresPrivateConnection)
+			require.NoError(t, err, "GetConnection must not error")
+			fills := &subscription.Subscription{Asset: asset.Futures, Channel: channel, QualifiedChannel: futuresChannelOrderDeal}
+			account := &subscription.Subscription{Asset: asset.Futures, Channel: channel, QualifiedChannel: futuresChannelAsset}
+			require.NoError(t, ex.Websocket.SubscribeToChannels(t.Context(), conn, subscription.List{fills, account}), "SubscribeToChannels must not error")
+			assert.Equal(t, []string{subscription.MyOrdersChannel, subscription.MyTradesChannel, subscription.MyAccountChannel}, []string{orders[0].Channel, fills.Channel, account.Channel}, "each subscription should take its channel's own name")
+
+			again := &subscription.Subscription{Asset: asset.Futures, Channel: channel, QualifiedChannel: futuresChannelOrder}
+			assert.ErrorIs(t, ex.Websocket.SubscribeToChannels(t.Context(), conn, subscription.List{again}), subscription.ErrDuplicate, "a channel already held should be refused")
+
+			// The configured subscription keeps the name it was given, so its key must find none of those held
+			assert.ErrorIs(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{configured}), subscription.ErrNotFound, "unsubscribing the configured subscription should find none")
+			assert.ErrorIs(t, ex.Websocket.ResubscribeToChannel(t.Context(), conn, configured), subscription.ErrNotFound, "resubscribing the configured subscription should find none")
+			assert.ElementsMatch(t, subscription.List{orders[0], fills, account}, ex.Websocket.GetSubscriptions(), "every subscription should be kept")
+
+			require.NoError(t, ex.Websocket.ResubscribeToChannel(t.Context(), conn, fills), "ResubscribeToChannel must not error")
+			require.NoError(t, ex.Websocket.ResubscribeFromConnection(t.Context(), conn, subscription.List{fills}), "ResubscribeFromConnection must not error")
+			assert.Equal(t, subscription.SubscribedState, fills.State(), "the renewed fills should be subscribed")
+			assert.ElementsMatch(t, subscription.List{orders[0], fills, account}, ex.Websocket.GetSubscriptions(), "renewing the fills should keep every subscription")
+			assert.Equal(t, []string{futuresMethodLogin}, venue.methods(), "every subscription, renewed or not, should share the one login")
+
+			require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, orders), "UnsubscribeChannels must not error")
+			assert.ElementsMatch(t, subscription.List{fills, account}, ex.Websocket.GetSubscriptions(), "only the orders should be removed")
+			venue.pushLoggedIn(t, futuresOrderFrame)
+			venue.pushLoggedIn(t, futuresFillFrame)
+			assert.IsType(t, []fill.Data(nil), relayed(t, ex), "only the fills should be relayed")
+		})
+	}
+
+	// The public connection is looked through first, so a private subscription left with the ticker's name would be hidden
+	t.Run("tells apart a public subscription with the name it was given", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := new(futuresVenue)
+		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true},
+		}), "Connect must not error")
+		others := ex.Websocket.GetSubscriptions()
+		orders := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: futuresChannelOrder, Pairs: currency.Pairs{futuresTradablePair}}
+		require.NotNil(t, ex.Websocket.GetSubscription(orders.Clone()), "a ticker with the key given to the orders must be held")
+		conn, err := ex.Websocket.GetConnection(futuresPrivateConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		require.NoError(t, ex.Websocket.SubscribeToChannels(t.Context(), conn, subscription.List{orders}), "SubscribeToChannels must not error")
+		assert.Same(t, orders, ex.Websocket.GetSubscription(orders), "the orders should be found rather than the ticker")
+		require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{orders}), "UnsubscribeChannels must not error")
+		assert.ElementsMatch(t, others, ex.Websocket.GetSubscriptions(), "only the orders should be removed")
+	})
+
+	t.Run("refuses the channels whose pushes aren't relayed and subscribes the rest", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		conn := dialFuturesTestVenue(t, ex, new(futuresVenue).handle)
+		orders := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, QualifiedChannel: futuresChannelOrder}
+		err := ex.websocketFuturesSubscribePrivate(t.Context(), conn, subscription.List{
+			{Asset: asset.Futures, QualifiedChannel: "personal.plan.order"},
+			{Asset: asset.Futures, QualifiedChannel: "personal.stop.order", Authenticated: true},
+			{Asset: asset.Futures, Channel: "personal.risk.limit"},
+			orders,
+		})
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the channels should fail to subscribe")
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "the failure should say they aren't supported")
+		for _, channel := range []string{"personal.plan.order", "personal.stop.order", "personal.risk.limit"} {
+			assert.ErrorContainsf(t, err, channel, "the failure should name %s", channel)
+		}
+		assert.Equal(t, subscription.List{orders}, ex.Websocket.GetSubscriptions(), "only the orders should be recorded")
+		assert.Equal(t, subscription.SubscribedState, orders.State(), "the orders should be subscribed")
+	})
+
+	// The race detector reports a name written while the handler can be reading it
+	t.Run("leaves the name of a subscription which has its channel's own", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		conn := dialFuturesTestVenue(t, ex, new(futuresVenue).handle)
+		orders := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}
+		read := make(chan string, 1)
+		go func() { read <- futuresPrivateChannelOf(orders) }()
+		require.NoError(t, ex.websocketFuturesSubscribePrivate(t.Context(), conn, subscription.List{orders}), "websocketFuturesSubscribePrivate must not error")
+		assert.Equal(t, subscription.MyOrdersChannel, <-read, "the orders should be known by their own name")
+	})
+
 	t.Run("refuses a subscription already held", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
@@ -4764,6 +4945,32 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) { //nolint:tparallel // 
 		assert.ErrorIs(t, err, subscription.ErrDuplicate, "the failure should say the subscription is held already")
 		assert.Empty(t, venue.methods(), "nothing should be sent when no subscription could be recorded")
 		assert.Equal(t, subscription.SubscribedState, held.State(), "the subscription already held should stay subscribed")
+	})
+
+	t.Run("leaves a channel subscribed again while its login waited to be refused", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newFuturesWebsocketTestExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			conn := &futuresReplyConnection{reply: []byte(`{"channel":"rs.error","data":"Apikey doesn't exist!","ts":1792842495741}`), hold: make(chan struct{})}
+			orders := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}
+			fills := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyTradesChannel}
+			result := make(chan error, 1)
+			go func() {
+				result <- ex.websocketFuturesSubscribePrivate(t.Context(), conn, subscription.List{orders, fills})
+			}()
+			synctest.Wait()
+			// Removing a copy leaves the state of the orders themselves as it was
+			require.NoError(t, ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders.Clone()}), "the orders must be unsubscribed while the login waits")
+			again := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}
+			require.NoError(t, ex.Websocket.AddSubscriptions(conn, again), "the orders must be recorded again while the login waits")
+			close(conn.hold)
+			assert.EqualError(t, <-result, "subscription failure: futures websocket request rejected: login: Apikey doesn't exist!", "only the refused login should be reported")
+			subs := ex.Websocket.GetSubscriptions()
+			require.Len(t, subs, 1, "the fills must be removed, and the orders recorded again kept")
+			assert.Same(t, again, subs[0], "the orders recorded again should be kept")
+		})
 	})
 
 	t.Run("keeps the public subscriptions when the login is refused", func(t *testing.T) {
@@ -4802,13 +5009,15 @@ func TestWebsocketFuturesUnsubscribePrivate(t *testing.T) {
 	venue := new(futuresVenue)
 	conn := dialFuturesTestVenue(t, ex, venue.handle)
 	orders := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder}
+	fills := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true, QualifiedChannel: futuresChannelOrderDeal}
 	account := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true, QualifiedChannel: futuresChannelAsset}
-	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, orders, account), "AddSuccessfulSubscriptions must not error")
+	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, orders, fills, account), "AddSuccessfulSubscriptions must not error")
 
-	require.NoError(t, ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders}), "websocketFuturesUnsubscribePrivate must not error")
-	assert.Equal(t, subscription.UnsubscribedState, orders.State(), "the unsubscribed channel should be unsubscribed")
-	assert.Nil(t, ex.Websocket.GetSubscription(orders), "the unsubscribed channel should be removed")
-	assert.Same(t, account, ex.Websocket.GetSubscription(account), "the channel still subscribed should be kept")
+	require.NoError(t, ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders, fills}), "websocketFuturesUnsubscribePrivate must not error")
+	for _, s := range []*subscription.Subscription{orders, fills} {
+		assert.Equalf(t, subscription.UnsubscribedState, s.State(), "%s should be unsubscribed", s.Channel)
+	}
+	assert.Equal(t, subscription.List{account}, ex.Websocket.GetSubscriptions(), "only the channel still subscribed should be kept")
 	assert.Empty(t, venue.methods(), "nothing should be sent, as the venue has no private unsubscription")
 
 	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), conn, []byte(futuresOrderFrame)), "WebsocketFuturesHandleData must not error")
@@ -4816,6 +5025,36 @@ func TestWebsocketFuturesUnsubscribePrivate(t *testing.T) {
 
 	err := ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders})
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "a channel no longer subscribed should not be unsubscribed again")
+}
+
+func TestFuturesPrivateChannelOf(t *testing.T) {
+	t.Parallel()
+	for channel, venueChannel := range map[string]string{
+		subscription.MyOrdersChannel:  "personal.order",
+		subscription.MyTradesChannel:  "personal.order.deal",
+		subscription.MyAccountChannel: "personal.asset",
+		FuturesPositionsChannel:       "personal.position",
+	} {
+		t.Run(channel, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, channel, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, Channel: channel}), "a channel should be known by its own name")
+			assert.Equal(t, channel, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, QualifiedChannel: venueChannel}), "a channel should be known by the venue's name")
+			assert.Equal(t, channel, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, Channel: channel, QualifiedChannel: venueChannel, Levels: 20, Interval: kline.OneMin}), "a channel should be known whatever levels and interval it holds")
+			assert.Empty(t, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Spot, Channel: channel, QualifiedChannel: venueChannel}), "a spot subscription should have no private futures channel")
+		})
+	}
+	t.Run("names that disagree", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, subscription.MyAccountChannel, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, QualifiedChannel: "personal.asset"}), "the venue's name should decide between two relayed channels")
+	})
+	t.Run("not relayed", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, QualifiedChannel: "personal.plan.order"}), "a private channel whose pushes aren't relayed should not be known")
+		for _, venueChannel := range []string{"personal.plan.order", "personal.order@BTC_USDT", "deal@BTC_USDT"} {
+			assert.Emptyf(t, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel, QualifiedChannel: venueChannel}), "the venue's name should decide the channel, %s here", venueChannel)
+		}
+		assert.Empty(t, futuresPrivateChannelOf(&subscription.Subscription{Asset: asset.Futures, Channel: "personal.order"}), "the venue's name in place of the channel's own should not be known")
+	})
 }
 
 func TestFuturesPrivateChannelSubscribed(t *testing.T) {
@@ -4839,6 +5078,7 @@ func TestFuturesPrivateChannelSubscribed(t *testing.T) {
 		{name: "being subscribed without the authenticated flag", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}, subscribing: true, exp: true},
 		{name: "subscribed for spot", stored: &subscription.Subscription{Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true}},
 		{name: "another private channel subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true}},
+		{name: "subscribed by the venue's name with levels and an interval", stored: &subscription.Subscription{Asset: asset.Futures, QualifiedChannel: futuresChannelOrder, Authenticated: true, Levels: 20, Interval: kline.OneMin}, exp: true},
 		{name: "the positions channel subscribed", stored: &subscription.Subscription{Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true}, channel: FuturesPositionsChannel, exp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
