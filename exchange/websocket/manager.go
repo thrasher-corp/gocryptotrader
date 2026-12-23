@@ -853,13 +853,23 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	// The connection is only tracked once connected, so a rollback cannot reach it; close it here in case the
 	// connector dialled before failing.
 	if err := ws.setup.Connector(ctx, conn); err != nil {
-		// A private-only connection failure must not tear down healthy public streams.
 		err = common.AppendError(err, conn.Shutdown())
-		if ws.setup.privateOnly() {
+		switch {
+		case ws.setup.privateOnly():
 			ws.retryAuthentication.Store(true)
-			return fmt.Errorf("%w: %w", ErrNotConnected, err)
+		case len(subs) != 0 && len(subs.Public()) == 0:
+			// Some setups mark only their channels as private. During a refresh,
+			// retry those channels without blocking requests on logged-in sockets.
+			// TODO: Update all exchange auth connection classifications
+			if m.IsConnecting() {
+				ws.retryAuthentication.Store(true)
+			} else {
+				ws.retryGeneration = true
+			}
+		default:
+			return fmt.Errorf("%w: %w", common.ErrFatal, err)
 		}
-		return fmt.Errorf("%w: %w", common.ErrFatal, err)
+		return fmt.Errorf("%w: %w", ErrNotConnected, err)
 	}
 
 	if !conn.IsConnected() {
@@ -1591,7 +1601,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 }
 
 // loggedIn reports whether every required socket is open and has completed login.
-// Setups that sign each subscription have no separate login to establish readiness.
+// Without an Authenticate callback, only a successful subscription retry establishes readiness.
 // The caller holds the manager lock while checking pending logins.
 func (m *Manager) loggedIn(ws *websocket, subs subscription.List) bool {
 	if ws.setup.Authenticate == nil || !m.CanAttemptAuthentication() || len(ws.pendingAuthentication) != 0 {

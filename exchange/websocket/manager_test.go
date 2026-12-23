@@ -1375,6 +1375,45 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
+
+	t.Run("refused dial on an unmarked setup", func(t *testing.T) {
+		t.Parallel()
+		orders := &subscription.Subscription{Channel: "orders", Authenticated: true}
+		balances := &subscription.Subscription{Channel: "balances", Authenticated: true}
+		ticker := &subscription.Subscription{Channel: "ticker"}
+		for _, tc := range []struct {
+			name                      string
+			state                     uint32
+			subs                      subscription.List
+			wantErr                   error
+			wantLogin, wantGeneration bool
+		}{
+			{"private at connect", connectingState, subscription.List{orders}, ErrNotConnected, true, false},
+			{"private at refresh", connectedState, subscription.List{orders, balances}, ErrNotConnected, false, true},
+			{"mixed at connect", connectingState, subscription.List{orders, ticker, balances}, common.ErrFatal, false, false},
+			{"mixed at refresh", connectedState, subscription.List{orders, ticker}, common.ErrFatal, false, false},
+			{"public at refresh", connectedState, subscription.List{ticker}, common.ErrFatal, false, false},
+			{"empty at connect", connectingState, nil, common.ErrFatal, false, false},
+			{"empty at refresh", connectedState, nil, common.ErrFatal, false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.setState(tc.state)
+				ws := &websocket{setup: &ConnectionSetup{
+					Connector: func(context.Context, Connection) error { return errConnectionFault },
+				}}
+				err := m.createConnectAndSubscribe(t.Context(), ws, tc.subs)
+				require.ErrorIs(t, err, errConnectionFault, "the connector error must survive wrapping")
+				assert.ErrorIs(t, err, tc.wantErr, "the dial failure should reflect the channels on this socket")
+				if tc.wantErr == ErrNotConnected {
+					assert.NotErrorIs(t, err, common.ErrFatal, "private channels should not trigger a full reconnect")
+				}
+				assert.Equal(t, tc.wantLogin, ws.retryAuthentication.Load(), "unexpected login retry")
+				assert.Equal(t, tc.wantGeneration, ws.retryGeneration, "unexpected subscription retry")
+			})
+		}
+	})
 }
 
 func TestConnect(t *testing.T) {

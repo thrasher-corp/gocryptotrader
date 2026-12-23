@@ -107,6 +107,12 @@ even if a callback reports success before returning. Connectors use
 `CanGenerateAuthenticatedSubscriptions` to include eligible private channels.
 Neither eligibility check indicates that authenticated requests are ready to send.
 
+Some setups mark individual channels as private without setting `Authenticated`
+or `AuthenticatedOnly`. If a socket carrying only private channels fails to open
+during connection, healthy streams stay connected and authenticated requests
+wait for recovery. During an incremental channel refresh, the monitor retries
+the missing channels while existing authenticated routes remain available.
+
 During recovery, once all required sockets have logged in, the monitor keeps
 retrying refused channels without blocking authenticated requests. On private
 setups without an `Authenticate` callback, any error the subscriber returns, not

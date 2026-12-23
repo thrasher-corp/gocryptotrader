@@ -561,51 +561,84 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		assert.NoError(t, manager.FlushChannels(t.Context()), "flush should not report the rolled-back login")
 	})
 
-	t.Run("refused private dial during a flush withdraws authenticated use", func(t *testing.T) {
-		t.Parallel()
-		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
-		manager := newHandDrivenRecoveryManager(t)
-		var privateWanted, refuseDial atomic.Bool
-		for _, filter := range []string{"public", "account"} {
-			setup := &ConnectionSetup{
-				URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
-				MessageFilter: filter,
-				Authenticated: filter == "account",
-				Connector: func(ctx context.Context, conn Connection) error {
-					if filter == "account" && refuseDial.Load() {
-						return errDastardlyReason
-					}
-					return conn.Dial(ctx, dialer, nil, nil)
-				},
-				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					if filter == "public" {
-						return subscription.List{{Channel: "ticker"}}, nil
-					}
-					if privateWanted.Load() {
-						return subscription.List{{Channel: "orders", Authenticated: true}}, nil
-					}
-					return nil, nil
-				},
-				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
-					return manager.AddSuccessfulSubscriptions(conn, subs...)
-				},
-				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
-					return manager.RemoveSubscriptions(conn, subs...)
-				},
-				Handler: func(context.Context, Connection, []byte) error { return nil },
+	for _, tc := range []struct {
+		name                                  string
+		markedPrivate, duringFlush, wantReady bool
+	}{
+		{name: "refused private setup during a flush withdraws authenticated use", markedPrivate: true, duringFlush: true},
+		{name: "refused private channels at connect hold back authenticated use"},
+		{name: "refused private channels during a flush preserve authenticated use", duringFlush: true, wantReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+			manager := newHandDrivenRecoveryManager(t)
+			privateWanted, refuseDial := !tc.duringFlush, true
+			for _, filter := range []string{"public", "account", "trade"} {
+				setup := &ConnectionSetup{
+					URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+					MessageFilter: filter,
+					Authenticated: filter == "trade" || (filter == "account" && tc.markedPrivate),
+					Connector: func(ctx context.Context, conn Connection) error {
+						if filter == "account" && refuseDial {
+							return errDastardlyReason
+						}
+						return conn.Dial(ctx, dialer, nil, nil)
+					},
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						switch filter {
+						case "public":
+							return subscription.List{{Channel: "ticker"}}, nil
+						case "trade":
+							return subscription.List{{Channel: "trade", Authenticated: true}}, nil
+						}
+						if privateWanted {
+							return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+						}
+						return nil, nil
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return manager.AddSuccessfulSubscriptions(conn, subs...)
+					},
+					Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return manager.RemoveSubscriptions(conn, subs...)
+					},
+					Handler: func(context.Context, Connection, []byte) error { return nil },
+				}
+				if filter != "public" {
+					setup.Authenticate = func(context.Context, Connection) error { return nil }
+				}
+				require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
 			}
-			if filter == "account" {
-				setup.Authenticate = func(context.Context, Connection) error { return nil }
+			err := manager.Connect(t.Context())
+			if tc.duringFlush {
+				require.NoError(t, err, "initial connection must succeed")
+				require.True(t, manager.CanUseAuthenticatedEndpoints(), "the trade socket must be ready before the flush")
+				privateWanted = true
+				err = manager.FlushChannels(t.Context())
 			}
-			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
-		}
-		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
-		require.True(t, manager.CanUseAuthenticatedEndpoints(), "authenticated use must be available once connected")
-		privateWanted.Store(true)
-		refuseDial.Store(true)
-		assert.ErrorIs(t, manager.FlushChannels(t.Context()), errDastardlyReason, "flush should report the refused private dial")
-		assert.False(t, manager.CanUseAuthenticatedEndpoints(), "a refused private dial should withdraw authenticated use")
-	})
+			require.ErrorIs(t, err, errDastardlyReason, "the refused account dial must be reported")
+			assert.Equal(t, tc.wantReady, manager.CanUseAuthenticatedEndpoints(), "unexpected readiness after refusal")
+			public, err := manager.GetConnection("public")
+			require.NoError(t, err, "the public stream must survive")
+			trade, err := manager.GetConnection("trade")
+			require.NoError(t, err, "the trade socket must connect independently")
+
+			require.ErrorIs(t, manager.retryAuthentication(t.Context()), errDastardlyReason, "the monitor must retry the missing account socket")
+			assert.Equal(t, tc.wantReady, manager.CanUseAuthenticatedEndpoints(), "another refusal should preserve readiness")
+			refuseDial = false
+			require.NoError(t, manager.retryAuthentication(t.Context()), "the account socket must recover")
+			assert.True(t, manager.CanUseAuthenticatedEndpoints(), "all sockets should be ready")
+			account, err := manager.GetConnection("account")
+			require.NoError(t, err, "the account socket must be available")
+			assert.NotNil(t, account.Subscriptions().Get(&subscription.Subscription{Channel: "orders"}), "the orders channel should be subscribed")
+			for filter, original := range map[string]Connection{"public": public, "trade": trade} {
+				current, err := manager.GetConnection(filter)
+				require.NoErrorf(t, err, "%s must remain connected", filter)
+				assert.Samef(t, original, current, "%s should not be redialled", filter)
+			}
+		})
+	}
 
 	t.Run("faults queued behind a pending login's fault", func(t *testing.T) {
 		t.Parallel()
@@ -1230,12 +1263,13 @@ func TestRetryAuthentication(t *testing.T) {
 			assert.ErrorIs(t, err, errFailedToAuthenticate, "retry should report the disabled login on the next setup")
 		})
 	}
-	t.Run("a failed retry withholds authenticated use only while a login or socket is missing", func(t *testing.T) {
+	t.Run("authenticated readiness after a failed retry", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name              string
 			withPublicChannel bool
 			dialFailure       bool
+			noAuthenticate    bool
 			maxSubscriptions  int
 			loginsOnConnect   int
 			generateErr       error
@@ -1244,6 +1278,7 @@ func TestRetryAuthentication(t *testing.T) {
 		}{
 			{name: "channel refused on a private socket", refusedChannel: "positions", ready: true},
 			{name: "first channel refused after a failed dial", dialFailure: true, refusedChannel: "orders", ready: true},
+			{name: "subscriber error without a separate login keeps recovery pending", dialFailure: true, noAuthenticate: true, refusedChannel: "positions"},
 			{name: "channel refused on a shared socket", withPublicChannel: true, refusedChannel: "positions", ready: true},
 			{name: "channel refused on the second of two sockets", maxSubscriptions: 1, refusedChannel: "positions", ready: true},
 			{name: "channel refused before the next socket is dialled", maxSubscriptions: 1, refusedChannel: "orders"},
@@ -1309,6 +1344,9 @@ func TestRetryAuthentication(t *testing.T) {
 					Unsubscriber: account.Unsubscriber,
 					Handler:      account.Handler,
 				}), "public registration must succeed")
+				if tc.noAuthenticate {
+					account.Authenticate = nil
+				}
 				require.NoError(t, m.SetupNewConnection(account), "account registration must succeed")
 				if tc.dialFailure {
 					require.ErrorIs(t, m.Connect(t.Context()), ErrNotConnected, "Connect must report the failed private dial")
@@ -1322,7 +1360,7 @@ func TestRetryAuthentication(t *testing.T) {
 				refusedChannel = tc.refusedChannel
 				for range 2 {
 					require.ErrorIs(t, m.retryAuthentication(t.Context()), errDastardlyReason, "each retry must return its error")
-					assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "only a missing login or socket should withhold authenticated use")
+					assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "a failed retry should allow authenticated use only after all required logins succeed")
 				}
 
 				generateErr = nil
