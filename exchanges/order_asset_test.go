@@ -58,7 +58,7 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		},
 		{
 			name: "bithumb", newExchange: func() exchange.IBotExchange { return new(bithumb.Exchange) }, wantAsset: asset.Spot,
-			responses: map[string]string{"/info/orders": `{"status":"0000","data":[{"order_id":"1","type":"bid"}]}`},
+			responses: map[string]string{"/info/order_detail": `{"status":"0000","data":{"order_id":"1","type":"bid","order_status":"Pending","order_qty":"1"}}`},
 		},
 		{
 			name: "bitstamp", newExchange: func() exchange.IBotExchange { return new(bitstamp.Exchange) }, wantAsset: asset.Spot,
@@ -83,7 +83,7 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		{
 			name: "hitbtc", newExchange: func() exchange.IBotExchange { return new(hitbtc.Exchange) }, wantAsset: asset.Spot,
 			requestedAssets: []asset.Item{asset.Spot},
-			responses:       map[string]string{"/api/2/order/1": `{"id":"1","symbol":"BTCUSD","side":"buy"}`},
+			responses:       map[string]string{"/api/2/history/order": `[{"id":1,"symbol":"BTCUSD","side":"buy","status":"new"}]`},
 		},
 		{
 			name: "yobit", newExchange: func() exchange.IBotExchange { return new(yobit.Exchange) }, wantAsset: asset.Spot,

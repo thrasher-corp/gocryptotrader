@@ -6503,7 +6503,7 @@
           "type": "number",
           "format": "double"
         },
-        "cost": {
+        "executedQuoteAmount": {
           "type": "number",
           "format": "double"
         },
@@ -6520,6 +6520,14 @@
         },
         "feeCurrency": {
           "type": "string"
+        },
+        "executedAmount": {
+          "type": "number",
+          "format": "double"
+        },
+        "averageExecutedPrice": {
+          "type": "number",
+          "format": "double"
         }
       }
     },

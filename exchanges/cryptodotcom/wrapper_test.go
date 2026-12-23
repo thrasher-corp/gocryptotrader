@@ -6387,7 +6387,6 @@ func TestGetOrderInfo(t *testing.T) {
 				Price:              50000,
 				Amount:             0.01,
 				RemainingAmount:    0.01,
-				CostAsset:          currency.USD,
 				FeeAsset:           currency.USD,
 				Exchange:           e.Name,
 				OrderID:            "6530219466236720403",
@@ -6424,7 +6423,7 @@ func TestGetOrderInfo(t *testing.T) {
 	})
 	got, err := ex.GetOrderInfo(t.Context(), "5755600460443890102", currency.EMPTYPAIR, asset.Margin)
 	require.NoError(t, err, "GetOrderInfo must not error for a trigger order")
-	exp := &order.Detail{Amount: 0.01, TriggerPrice: 74000, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Margin, Pair: testSpotPair, MarginType: margin.Multi}
+	exp := &order.Detail{Amount: 0.01, TriggerPrice: 74000, RemainingAmount: 0.01, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Margin, Pair: testSpotPair, MarginType: margin.Multi}
 	assert.Equal(t, exp, got, "GetOrderInfo should look an order the trading methods do not know up among the advanced orders")
 
 	_, err = newUnavailableServerExchange(t).GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Spot)
@@ -6466,8 +6465,8 @@ func TestGetActiveOrders(t *testing.T) { //nolint:tparallel // the assets share 
 	got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	require.NoError(t, err, "GetActiveOrders must not error for spot")
 	exp := order.FilteredOrders{
-		{Price: 78000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890101", Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
-		{TriggerPrice: 74000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
+		{Price: 78000, Amount: 0.01, RemainingAmount: 0.01, Exchange: ex.Name, OrderID: "5755600460443890101", Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
+		{TriggerPrice: 74000, Amount: 0.01, RemainingAmount: 0.01, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
 	}
 	assert.Equal(t, exp, got, "GetActiveOrders should return the spot orders, those the advanced order methods hold included")
 	got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: order.AnyType})
@@ -6483,8 +6482,8 @@ func TestGetActiveOrders(t *testing.T) { //nolint:tparallel // the assets share 
 	got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualSwap, Pairs: currency.Pairs{testPerpetualPair}, Side: order.Buy, Type: order.Limit})
 	require.NoError(t, err, "GetActiveOrders must not error for a pair")
 	exp = order.FilteredOrders{
-		{TimeInForce: order.GoodTillCancel | order.PostOnly, Price: 50000.5, Amount: 0.0001, RemainingAmount: 0.0001, CostAsset: currency.USD, FeeAsset: currency.USD, Exchange: ex.Name, OrderID: "6530219466236720401", ClientOrderID: tradingTestOrderClientOrderID, Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.PerpetualSwap, Date: time.Unix(0, 1792890506012345678), LastUpdated: time.UnixMilli(1792890506012), Pair: testPerpetualPair, MarginType: margin.Multi, SettlementCurrency: currency.USD},
-		{Leverage: 10, Price: 50000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "6530219466236720402", Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.PerpetualSwap, Date: time.UnixMilli(1792890500001), LastUpdated: time.UnixMilli(1792890500001), Pair: testPerpetualPair, MarginType: margin.Isolated, SettlementCurrency: currency.USD},
+		{TimeInForce: order.GoodTillCancel | order.PostOnly, Price: 50000.5, Amount: 0.0001, RemainingAmount: 0.0001, FeeAsset: currency.USD, Exchange: ex.Name, OrderID: "6530219466236720401", ClientOrderID: tradingTestOrderClientOrderID, Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.PerpetualSwap, Date: time.Unix(0, 1792890506012345678), LastUpdated: time.UnixMilli(1792890506012), Pair: testPerpetualPair, MarginType: margin.Multi, SettlementCurrency: currency.USD},
+		{Leverage: 10, Price: 50000, Amount: 0.01, RemainingAmount: 0.01, Exchange: ex.Name, OrderID: "6530219466236720402", Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.PerpetualSwap, Date: time.UnixMilli(1792890500001), LastUpdated: time.UnixMilli(1792890500001), Pair: testPerpetualPair, MarginType: margin.Isolated, SettlementCurrency: currency.USD},
 	}
 	assert.Equal(t, exp, got, "GetActiveOrders should return the pair's orders")
 	requests := received()
@@ -6522,22 +6521,21 @@ func TestGetOrderHistory(t *testing.T) {
 			return
 		}
 		exp := order.FilteredOrders{{
-			Amount:          0,
-			QuoteAmount:     25,
-			ExecutedAmount:  0.0003,
-			Cost:            24.99,
-			CostAsset:       currency.USD,
-			Exchange:        ex.Name,
-			OrderID:         "18342311",
-			Type:            order.Market,
-			Side:            order.Buy,
-			Status:          order.Filled,
-			AssetType:       asset.Spot,
-			Date:            time.UnixMilli(1792630800000),
-			CloseTime:       time.UnixMilli(1792630800001),
-			LastUpdated:     time.UnixMilli(1792630800001),
-			Pair:            testSpotPair,
-			RemainingAmount: 0,
+			Amount:              0,
+			QuoteAmount:         25,
+			ExecutedAmount:      0.0003,
+			ExecutedQuoteAmount: 24.99,
+			Exchange:            ex.Name,
+			OrderID:             "18342311",
+			Type:                order.Market,
+			Side:                order.Buy,
+			Status:              order.Filled,
+			AssetType:           asset.Spot,
+			Date:                time.UnixMilli(1792630800000),
+			CloseTime:           time.UnixMilli(1792630800001),
+			LastUpdated:         time.UnixMilli(1792630800001),
+			Pair:                testSpotPair,
+			RemainingAmount:     0,
 		}}
 		assert.Equal(t, exp, got, "GetOrderHistory should return the asset's past orders, a market buy by notional with its notional as the quote amount")
 		day := end.Add(-privateHistoryWindow)
@@ -6862,8 +6860,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in orde
 		AverageExecutedPrice: 50001,
 		ExecutedAmount:       0.004,
 		RemainingAmount:      0.006,
-		Cost:                 200.004,
-		CostAsset:            currency.USD,
+		ExecutedQuoteAmount:  200.004,
 		Fee:                  0.05,
 		FeeAsset:             currency.USD,
 		Leverage:             10,
@@ -6892,7 +6889,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in orde
 	notional := &OrderResponse{OrderID: "1", OrderType: OrderTypeMarket, Side: SideBuy, Status: OrderStatusFilled, OrderValue: preciseNumber("100"), CumulativeQuantity: preciseNumber("0.002"), CumulativeValue: preciseNumber("100")}
 	got, err = e.orderDetail(notional, asset.Spot, testSpotPair)
 	require.NoError(t, err, "orderDetail must not error for a market buy by notional")
-	exp = &order.Detail{Exchange: e.Name, OrderID: "1", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Status: order.Filled, ExecutedAmount: 0.002, QuoteAmount: 100, Cost: 100, CostAsset: currency.USD}
+	exp = &order.Detail{Exchange: e.Name, OrderID: "1", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Status: order.Filled, ExecutedAmount: 0.002, QuoteAmount: 100, ExecutedQuoteAmount: 100}
 	assert.Equal(t, exp, got, "orderDetail should give a market buy by notional its notional as the quote amount, its quantity unset")
 	// A stop loss or take profit buy is a market buy once triggered, which can spend a notional too; the cases run in
 	// order on e, as orderDetail is called on it again below
@@ -6901,7 +6898,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in orde
 			trigger := &OrderResponse{OrderID: "2", OrderType: orderType, Side: SideBuy, Status: OrderStatusPending, Quantity: preciseNumber("0"), OrderValue: preciseNumber("7600"), ReferencePrice: preciseNumber("76000")}
 			got, err := e.orderDetail(trigger, asset.Spot, testSpotPair)
 			require.NoErrorf(t, err, "orderDetail must not error for a %s buy by notional", orderType)
-			expTrigger := &order.Detail{Exchange: e.Name, OrderID: "2", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Buy, Type: typ, Status: order.Pending, TriggerPrice: 76000, QuoteAmount: 7600, CostAsset: currency.USD}
+			expTrigger := &order.Detail{Exchange: e.Name, OrderID: "2", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Buy, Type: typ, Status: order.Pending, TriggerPrice: 76000, QuoteAmount: 7600}
 			assert.Equalf(t, expTrigger, got, "orderDetail should give a %s buy by notional its notional as the quote amount", orderType)
 		})
 	}
@@ -7750,8 +7747,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 			Amount:               0.05,
 			AverageExecutedPrice: 51278.5,
 			ExecutedAmount:       0.05,
-			Cost:                 2563.925,
-			CostAsset:            currency.USD,
+			ExecutedQuoteAmount:  2563.925,
 			Exchange:             ex.Name,
 			OrderID:              "18342500",
 			Type:                 order.Limit,
@@ -10171,7 +10167,7 @@ func TestOrderDetails(t *testing.T) { //nolint:tparallel // the cases run in ord
 		{OrderID: "4", OrderType: OrderTypeLimit, Side: SideBuy, Status: OrderStatusActive, InstrumentName: "BTCUSD-261030", Quantity: preciseNumber("0.01"), LimitPrice: preciseNumber("78000")},
 		{OrderID: "5", OrderType: OrderTypeMarket, Side: SideSell, Status: OrderStatusFilled, InstrumentName: "BTC_USD", Quantity: preciseNumber("0.02"), CumulativeQuantity: preciseNumber("0.02"), UpdateTime: types.Time(time.UnixMilli(1792890500000))},
 	}
-	active := order.Detail{Exchange: e.Name, Side: order.Buy, Type: order.Limit, Status: order.Active, Price: 78000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD}
+	active := order.Detail{Exchange: e.Name, Side: order.Buy, Type: order.Limit, Status: order.Active, Price: 78000, Amount: 0.01, RemainingAmount: 0.01}
 	detail := func(orderID string, a asset.Item, p currency.Pair) order.Detail {
 		d := active
 		d.OrderID, d.AssetType, d.Pair = orderID, a, p
@@ -10189,7 +10185,7 @@ func TestOrderDetails(t *testing.T) { //nolint:tparallel // the cases run in ord
 	}{
 		{a: asset.Spot, exp: []order.Detail{
 			detail("1", asset.Spot, testSpotPair),
-			{Exchange: e.Name, OrderID: "5", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Sell, Type: order.Market, Status: order.Filled, Amount: 0.02, ExecutedAmount: 0.02, CostAsset: currency.USD, LastUpdated: time.UnixMilli(1792890500000), CloseTime: time.UnixMilli(1792890500000)},
+			{Exchange: e.Name, OrderID: "5", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Sell, Type: order.Market, Status: order.Filled, Amount: 0.02, ExecutedAmount: 0.02, LastUpdated: time.UnixMilli(1792890500000), CloseTime: time.UnixMilli(1792890500000)},
 		}},
 		{a: asset.Margin, exp: []order.Detail{detail("2", asset.Margin, testSpotPair)}},
 		{a: asset.PerpetualSwap, exp: []order.Detail{detail("3", asset.PerpetualSwap, testPerpetualPair)}},

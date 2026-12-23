@@ -330,10 +330,12 @@ message OrderDetails {
   double amount = 13;
   double open_volume = 14;
   double fee = 15;
-  double cost = 16;
+  double executed_quote_amount = 16;
   repeated TradeHistory trades = 17;
   double contract_amount = 18;
   string fee_currency = 19;
+  double executed_amount = 21;
+  double average_executed_price = 22;
 }
 
 message TradeHistory {

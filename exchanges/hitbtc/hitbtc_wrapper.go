@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -447,9 +448,6 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 			return nil, err
 		}
 		orderID = strconv.FormatInt(response.OrderNumber, 10)
-		if o.Type == order.Market {
-			status = order.Filled
-		}
 	}
 	resp, err := o.DeriveSubmitResponse(orderID)
 	if err != nil {
@@ -523,31 +521,80 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		return nil, err
 	}
 
-	resp, err := e.GetActiveOrderByClientOrderID(ctx, orderID)
-	if err != nil {
-		return nil, err
-	}
 	format, err := e.GetPairFormat(assetType, true)
 	if err != nil {
 		return nil, err
 	}
 	pair = pair.Format(format)
 
-	var side order.Side
-	side, err = order.StringToOrderSide(resp.Side)
+	if orderID == "" {
+		return nil, order.ErrOrderIDNotSet
+	}
+	var resp OrderHistoryResponse
+	_, exchangeIDErr := strconv.ParseUint(orderID, 10, 64)
+	if exchangeIDErr != nil {
+		resp, err = e.GetActiveOrderByClientOrderID(ctx, orderID)
+		if err != nil && !errors.Is(err, request.ErrBadStatus) {
+			return nil, err
+		}
+	}
+	if resp.ID == "" {
+		values := url.Values{"symbol": {pair.String()}, "limit": {"1000"}}
+		if exchangeIDErr != nil {
+			values = url.Values{"clientOrderId": {orderID}}
+		}
+		history, err := e.GetOrderHistoryByFilter(ctx, values)
+		if err != nil {
+			return nil, err
+		}
+		for i := range history {
+			candidate := &history[i]
+			matchID := candidate.ID
+			if exchangeIDErr != nil {
+				matchID = candidate.ClientOrderID
+			}
+			if candidate.Symbol == pair.String() && matchID == orderID &&
+				(resp.ID == "" || candidate.UpdatedAt.After(resp.UpdatedAt)) {
+				resp = *candidate
+			}
+		}
+		if resp.ID == "" {
+			return nil, fmt.Errorf("%w %s", order.ErrOrderNotFound, orderID)
+		}
+	}
+
+	side, err := order.StringToOrderSide(resp.Side)
 	if err != nil {
 		return nil, err
 	}
+	var status order.Status
+	switch resp.Status {
+	case "partiallyFilled":
+		status = order.PartiallyFilled
+	case "suspended":
+		status = order.Pending
+	default:
+		status, err = order.StringToOrderStatus(resp.Status)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &order.Detail{
-		// GetActiveOrderByClientOrderID always queries spot; asset validation does not select another API.
+		OrderID:              resp.ID,
+		ClientOrderID:        resp.ClientOrderID,
+		Amount:               resp.Quantity,
+		ExecutedAmount:       resp.CumQuantity,
+		RemainingAmount:      max(0, resp.Quantity-resp.CumQuantity),
+		AverageExecutedPrice: resp.AvgPrice,
+		Exchange:             e.Name,
+		Price:                resp.Price,
+		Date:                 resp.CreatedAt,
+		LastUpdated:          resp.UpdatedAt,
+		Side:                 side,
+		Pair:                 pair,
+		// Both active and historical order lookups use the spot API.
 		AssetType: asset.Spot,
-		OrderID:   resp.ID,
-		Amount:    resp.Quantity,
-		Exchange:  e.Name,
-		Price:     resp.Price,
-		Date:      resp.CreatedAt,
-		Side:      side,
-		Pair:      pair,
+		Status:    status,
 	}, nil
 }
 
@@ -619,24 +666,23 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 
 	var allOrders []OrderHistoryResponse
 	for i := range req.Pairs {
+		var symbol string
+		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
+		if err != nil {
+			return nil, err
+		}
 		var resp []OrderHistoryResponse
-		resp, err = e.GetOpenOrders(ctx, req.Pairs[i].String())
+		resp, err = e.GetOpenOrders(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
 		allOrders = append(allOrders, resp...)
 	}
 
-	format, err := e.GetPairFormat(asset.Spot, false)
-	if err != nil {
-		return nil, err
-	}
-
 	orders := make([]order.Detail, len(allOrders))
 	for i := range allOrders {
 		var symbol currency.Pair
-		symbol, err = currency.NewPairDelimiter(allOrders[i].Symbol,
-			format.Delimiter)
+		symbol, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
 		if err != nil {
 			return nil, err
 		}
@@ -672,24 +718,23 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 	var allOrders []OrderHistoryResponse
 	for i := range req.Pairs {
+		var symbol string
+		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
+		if err != nil {
+			return nil, err
+		}
 		var resp []OrderHistoryResponse
-		resp, err = e.GetOrders(ctx, req.Pairs[i].String())
+		resp, err = e.GetOrders(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
 		allOrders = append(allOrders, resp...)
 	}
 
-	format, err := e.GetPairFormat(asset.Spot, false)
-	if err != nil {
-		return nil, err
-	}
-
 	orders := make([]order.Detail, len(allOrders))
 	for i := range allOrders {
 		var pair currency.Pair
-		pair, err = currency.NewPairDelimiter(allOrders[i].Symbol,
-			format.Delimiter)
+		pair, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
 		if err != nil {
 			return nil, err
 		}
@@ -717,7 +762,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			Status:               status,
 			Pair:                 pair,
 		}
-		detail.InferCostsAndTimes()
+		detail.InferExecutionAndTimes()
 		orders[i] = detail
 	}
 	return req.Filter(e.Name, orders), nil

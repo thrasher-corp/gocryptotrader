@@ -213,7 +213,9 @@ type Order struct {
 	Message          string     `json:"message"`
 	OrderID          string     `json:"orderID"`
 	OrderType        uint64     `json:"orderType"`
+	OriginalSize     float64    `json:"originalSize"`
 	Price            float64    `json:"price"`
+	RemainingSize    *float64   `json:"remainingSize"`
 	Side             string     `json:"side"`
 	Size             float64    `json:"size"`
 	Status           int64      `json:"status"` // Signed because the status enum includes -1 for a timed out request
