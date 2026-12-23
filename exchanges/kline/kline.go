@@ -159,6 +159,23 @@ func calendarIntervalMonths(interval Interval) int {
 	}
 }
 
+// Calendar periods must fit by month boundaries because their nominal durations do not divide evenly into a year.
+func tilesInterval(source, target Interval) bool {
+	if target.IsCalendar() {
+		return tilesCalendarInterval(source, target)
+	}
+	return source > 0 && !source.IsCalendar() && target%source == 0
+}
+
+// tilesCalendarInterval reports whether every period of a calendar target holds whole source candles, as whole days and
+// whole calendar months do, rather than candles straddling the end of a month
+func tilesCalendarInterval(source, target Interval) bool {
+	if months := calendarIntervalMonths(source); months != 0 {
+		return calendarIntervalMonths(target)%months == 0
+	}
+	return source > 0 && OneDay%source == 0
+}
+
 // alignIntervalStart keeps calendar-based intervals pinned to real UTC month
 // boundaries instead of Unix epoch duration buckets.
 func alignIntervalStart(t time.Time, interval Interval) time.Time {
@@ -169,10 +186,11 @@ func alignIntervalStart(t time.Time, interval Interval) time.Time {
 	}
 
 	year, month, _ := t.Date()
-	monthIndex := int(month) - 1
+	// Months count from year zero rather than from each January, as a year holds no whole number of nine-month periods
+	monthIndex := year*12 + int(month) - 1
 	monthIndex -= monthIndex % months
 
-	return time.Date(year, time.Month(monthIndex+1), 1, 0, 0, 0, 0, time.UTC)
+	return time.Date(monthIndex/12, time.Month(monthIndex%12+1), 1, 0, 0, 0, 0, time.UTC)
 }
 
 func nextIntervalStart(t time.Time, interval Interval) time.Time {
@@ -557,70 +575,56 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			newInterval,
 			k.Interval)
 	}
-	if newInterval%k.Interval != 0 {
+	if !tilesInterval(k.Interval, newInterval) {
 		return nil, fmt.Errorf("%s %w %s",
 			k.Interval,
 			ErrWholeNumberScaling,
 			newInterval)
 	}
 
-	start := k.Candles[0].Time
-	end := k.Candles[len(k.Candles)-1].Time.Add(k.Interval.Duration())
-	window := end.Sub(start)
-	if expected := int(window / k.Interval.Duration()); expected != len(k.Candles) {
-		return nil, fmt.Errorf("%w expected candles %d but have only %d when converting from %s to %s interval",
-			errCandleDataNotPadded,
-			expected,
-			len(k.Candles),
-			k.Interval,
-			newInterval)
-	}
-
-	oldIntervalsPerNewCandle := int(newInterval / k.Interval)
-	candles := make([]Candle, len(k.Candles)/oldIntervalsPerNewCandle)
-	if len(candles) == 0 {
+	if len(k.Candles) == 0 {
 		return nil, fmt.Errorf("%w to %v no candle data", ErrInsufficientCandleData, newInterval)
 	}
 
-	var target int
-	for x := range k.Candles {
-		// If this check does not pass, this candle has zero values or is padding.
-		// It has nothing to apply to the new interval candle as it will distort
-		// candle data.
-		if k.Candles[x].Open != 0 &&
-			k.Candles[x].High != 0 &&
-			k.Candles[x].Low != 0 &&
-			k.Candles[x].Close != 0 &&
-			k.Candles[x].Volume != 0 {
-			if candles[target].Time.IsZero() {
-				candles[target].Time = k.Candles[x].Time
-			}
-
-			if candles[target].Open == 0 {
-				candles[target].Open = k.Candles[x].Open
-			}
-
-			if k.Candles[x].High > candles[target].High {
-				candles[target].High = k.Candles[x].High
-			}
-
-			if candles[target].Low == 0 || k.Candles[x].Low < candles[target].Low {
-				candles[target].Low = k.Candles[x].Low
-			}
-
-			candles[target].Volume += k.Candles[x].Volume
-			candles[target].Close = k.Candles[x].Close
+	for i := 1; i < len(k.Candles); i++ {
+		expected := nextIntervalStart(k.Candles[i-1].Time, k.Interval)
+		if !k.Candles[i].Time.Equal(expected) {
+			return nil, fmt.Errorf("%w at index %d: expected %s, got %s", errCandleDataNotPadded, i, expected, k.Candles[i].Time.UTC())
 		}
+	}
 
-		if (x+1)%oldIntervalsPerNewCandle == 0 {
-			// Note: Below checks the length of the proceeding slice so we can
-			// break instantly if we cannot make an entire candle. e.g. 60 min
-			// candles in an hour candle and we have 59 minute candles left.
-			// This entire procession is cleaved.
-			if len(k.Candles[x:])-1 < oldIntervalsPerNewCandle {
+	var candles []Candle
+	if calendarIntervalMonths(newInterval) == 0 {
+		oldIntervalsPerNewCandle := int(newInterval / k.Interval)
+		count := len(k.Candles) / oldIntervalsPerNewCandle
+		if count == 0 {
+			return nil, fmt.Errorf("%w to %v no candle data", ErrInsufficientCandleData, newInterval)
+		}
+		candles = make([]Candle, 0, count)
+		for i := range count {
+			group := k.Candles[i*oldIntervalsPerNewCandle : (i+1)*oldIntervalsPerNewCandle]
+			candles = append(candles, mergePeriodCandles(group[0].Time, group))
+		}
+	} else {
+		i := 0
+		for i < len(k.Candles) && !k.Candles[i].Time.Equal(alignIntervalStart(k.Candles[i].Time, newInterval)) {
+			i++
+		}
+		for i < len(k.Candles) {
+			periodStart := k.Candles[i].Time
+			periodEnd := nextIntervalStart(periodStart, newInterval)
+			j := i
+			for j < len(k.Candles) && k.Candles[j].Time.Before(periodEnd) {
+				j++
+			}
+			if j == i || nextIntervalStart(k.Candles[j-1].Time, k.Interval).Before(periodEnd) {
 				break
 			}
-			target++
+			candles = append(candles, mergePeriodCandles(periodStart, k.Candles[i:j]))
+			i = j
+		}
+		if len(candles) == 0 {
+			return nil, fmt.Errorf("%w to %v no candle data", ErrInsufficientCandleData, newInterval)
 		}
 	}
 	return &Item{
@@ -630,6 +634,37 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 		Interval: newInterval,
 		Candles:  candles,
 	}, nil
+}
+
+func mergePeriodCandles(periodStart time.Time, group []Candle) Candle {
+	out := Candle{Time: periodStart}
+	// Venues carry the last price through untraded candles at zero volume, and build a longer candle from its traded ones
+	traded := slices.ContainsFunc(group, func(c Candle) bool { return c.Volume != 0 })
+	hasData := false
+	for i := range group {
+		c := group[i]
+		if (traded && c.Volume == 0) || (c.Open == 0 && c.High == 0 && c.Low == 0 && c.Close == 0 && c.Volume == 0) {
+			continue
+		}
+		if !hasData {
+			out.Open = c.Open
+			out.High = c.High
+			out.Low = c.Low
+			out.Close = c.Close
+			out.Volume = c.Volume
+			hasData = true
+			continue
+		}
+		if c.High > out.High {
+			out.High = c.High
+		}
+		if c.Low < out.Low {
+			out.Low = c.Low
+		}
+		out.Close = c.Close
+		out.Volume += c.Volume
+	}
+	return out
 }
 
 // CalculateCandleDateRanges will calculate the expected candle data in intervals in a date range
@@ -901,11 +936,12 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 		return required, nil
 	}
 
-	for x := len(e.aligned) - 1; x > -1; x-- {
-		if e.aligned[x].Interval < required && required%e.aligned[x].Interval == 0 {
-			// Indirectly supported by exchange. Can generate required candle
-			// from this lower time frame supported candle.
-			return e.aligned[x].Interval, nil
+	// Keep exchange requests on exact duration divisors. Gate advertises
+	// six-month candles but its REST API rejects that interval.
+	for _, supported := range slices.Backward(e.aligned) {
+		source := supported.Interval
+		if source > 0 && source < required && required%source == 0 && tilesInterval(source, required) {
+			return source, nil
 		}
 	}
 	return 0, ErrCannotConstructInterval
