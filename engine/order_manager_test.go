@@ -877,7 +877,6 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 
 func TestOrderManagerModifyReplacementExecution(t *testing.T) {
 	t.Run("replacement arrives before the amend reply", func(t *testing.T) {
-		t.Parallel()
 		original := order.Detail{Exchange: "Test", OrderID: "old", AssetType: asset.Spot, ExecutedAmount: 6}
 		replacement := order.Detail{Exchange: "Test", OrderID: "new", AssetType: asset.Spot, ExecutedAmount: 1}
 		s := store{Orders: map[string][]*order.Detail{"test": {&original, &replacement}}}
@@ -889,6 +888,61 @@ func TestOrderManagerModifyReplacementExecution(t *testing.T) {
 			assert.Equalf(t, amount, got.ExecutedAmount, "order %s should retain its own fills", id)
 		}
 	})
+
+	for _, tc := range []struct {
+		name          string
+		reply         order.ModifyResponse
+		tracked, want []order.Detail
+	}{
+		{
+			name:    "replacement tracked without its price and time in force",
+			reply:   order.ModifyResponse{OrderID: "new", Price: 100.12, Amount: 12, Status: order.New, TimeInForce: order.GoodTillCancel},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4}, {OrderID: "new", Amount: 14, Status: order.New}},
+			want:    []order.Detail{{OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4}, {OrderID: "new", Price: 100.12, Amount: 12, Status: order.New, TimeInForce: order.GoodTillCancel}},
+		},
+		{
+			name:    "replacement tracked with its last trade's price and amount",
+			reply:   order.ModifyResponse{OrderID: "new", Price: 100.12, Amount: 12, RemainingAmount: 12, Status: order.New, TimeInForce: order.GoodTillCancel, LastUpdated: time.Unix(1, 0)},
+			tracked: []order.Detail{{OrderID: "new", Price: 100.2, Amount: 7, ExecutedAmount: 12, Status: order.Filled, TimeInForce: order.PostOnly, LastUpdated: time.Unix(2, 0), Trades: []order.TradeHistory{{TID: "fill"}}}, {OrderID: "other", Price: 99, Amount: 8}, {OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4}},
+			want:    []order.Detail{{OrderID: "new", Price: 100.12, Amount: 12, ExecutedAmount: 12, Status: order.Filled, TimeInForce: order.PostOnly, LastUpdated: time.Unix(2, 0), Trades: []order.TradeHistory{{TID: "fill"}}}, {OrderID: "other", Price: 99, Amount: 8}, {OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4}},
+		},
+		{
+			name:    "amend reply without a price",
+			reply:   order.ModifyResponse{OrderID: "new", Amount: 12, Status: order.New},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10}, {OrderID: "new", Price: 100.08, Amount: 11, Status: order.PartiallyFilled}},
+			want:    []order.Detail{{OrderID: "old", Price: 100, Amount: 10}, {OrderID: "new", Price: 100.08, Amount: 12, Status: order.PartiallyFilled}},
+		},
+		{
+			name:    "amend reply without an amount",
+			reply:   order.ModifyResponse{OrderID: "new", Price: 100.12, Status: order.New},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10}, {OrderID: "new", Price: 100.08, Amount: 11, Status: order.PartiallyFilled}},
+			want:    []order.Detail{{OrderID: "old", Price: 100, Amount: 10}, {OrderID: "new", Price: 100.12, Amount: 11, Status: order.PartiallyFilled}},
+		},
+		{
+			name:    "amend reply repeats a request sized in the quote currency",
+			reply:   order.ModifyResponse{OrderID: "new", Price: 49000, Amount: 1000, TimeInForce: order.GoodTillCancel},
+			tracked: []order.Detail{{OrderID: "old", Price: 48000, Amount: 0.02}, {OrderID: "new", Price: 50000, Amount: 0.02, Status: order.New}},
+			want:    []order.Detail{{OrderID: "old", Price: 48000, Amount: 0.02}, {OrderID: "new", Price: 50000, Amount: 0.02, Status: order.New, TimeInForce: order.GoodTillCancel}},
+		},
+		{
+			name:    "amend reply keeps the order ID",
+			reply:   order.ModifyResponse{OrderID: "old", Price: 100.12, Amount: 12, LastUpdated: time.Unix(2, 0)},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4, LastUpdated: time.Unix(1, 0)}},
+			want:    []order.Detail{{OrderID: "old", Price: 100.12, Amount: 12, ExecutedAmount: 4, LastUpdated: time.Unix(2, 0)}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := store{Orders: map[string][]*order.Detail{}}
+			for i := range tc.tracked {
+				s.Orders["test"] = append(s.Orders["test"], &tc.tracked[i])
+			}
+			tc.reply.Exchange = "Test"
+			require.NoError(t, s.modifyExisting("old", &tc.reply), "modifyExisting must not error")
+			for i := range tc.want {
+				assert.Equalf(t, &tc.want[i], s.Orders["test"][i], "order %s should keep its own terms and fills", tc.want[i].OrderID)
+			}
+		})
+	}
 
 	m := OrdersSetup(t)
 	require.NoError(t, m.orderStore.add(&order.Detail{

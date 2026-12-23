@@ -337,15 +337,29 @@ func TestOrderListSymbols(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var requests atomic.Int32
+			symbols := []string{"ETHBTC", "XRPBTC"}
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, tc.path, r.URL.Path, "request should reach the expected order endpoint")
-				_, err := w.Write([]byte(`[{"id":123,"symbol":"ETHBTC","side":"sell","status":"partiallyFilled","quantity":"2","cumQuantity":"1"}]`))
+				n := int(requests.Add(1))
+				if n > len(symbols) {
+					t.Errorf("unexpected order request %s", r.RequestURI)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				assert.Equal(t, http.MethodGet, r.Method, "orders should be requested with GET")
+				assert.Equal(t, tc.path+"?symbol="+symbols[n-1], r.RequestURI, "the query should use HitBTC's symbol")
+				body := `[]`
+				if n == 1 {
+					body = `[{"id":124,"symbol":"LTCBTC","side":"sell","status":"new","quantity":"2","cumQuantity":"0"},{"id":123,"symbol":"ETHBTC","side":"sell","status":"partiallyFilled","quantity":"2","cumQuantity":"1"}]`
+				}
+				_, err := w.Write([]byte(body))
 				assert.NoError(t, err, "writing the orders should succeed")
 			}))
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			pair := currency.NewPair(currency.ETH, currency.BTC)
-			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair)
+			pair := currency.NewPairWithDelimiter("ETH", "BTC", "-")
+			xrpPair := currency.NewPairWithDelimiter("xrp", "btc", "_")
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair, xrpPair, currency.NewPairWithDelimiter("LTC", "BTC", "-"))
 			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 			ex.API.AuthenticatedSupport = true
@@ -354,8 +368,9 @@ func TestOrderListSymbols(t *testing.T) {
 			if tc.name == "history" {
 				getOrders = ex.GetOrderHistory
 			}
-			got, err := getOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Pairs: currency.Pairs{pair}, Side: order.AnySide})
+			got, err := getOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Pairs: currency.Pairs{pair, xrpPair}, Side: order.AnySide})
 			require.NoError(t, err, "orders must decode")
+			assert.Equal(t, len(symbols), int(requests.Load()), "each pair should be requested once")
 			require.Len(t, got, 1, "one order must match")
 			assert.Equal(t, "123", got[0].OrderID, "numeric order ID should be preserved")
 			assert.True(t, pair.Equal(got[0].Pair), "ETHBTC should match the available pair")
@@ -405,6 +420,16 @@ func TestGetOrderHistoryByFilter(t *testing.T) {
 			require.NoError(t, err, "GetOrderHistoryByFilter must not error")
 			assert.Equal(t, tc.exp, got, "GetOrderHistoryByFilter should return the venue's orders in the order sent")
 		})
+	}
+}
+
+func TestGetOpenOrders(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	orders, err := e.GetOpenOrders(t.Context(), "ETHBTC")
+	require.NoError(t, err, "GetOpenOrders must not error")
+	for i := range orders {
+		assert.Equal(t, "ETHBTC", orders[i].Symbol, "GetOpenOrders should return only the symbol's orders")
 	}
 }
 

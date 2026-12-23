@@ -300,13 +300,10 @@ func (e *Exchange) GetOrderHistoryByFilter(ctx context.Context, values url.Value
 
 // GetOpenOrders List of your currently open orders.
 func (e *Exchange) GetOpenOrders(ctx context.Context, symbol string) ([]OrderHistoryResponse, error) {
-	values := url.Values{}
-	values.Set("symbol", symbol)
 	var result []OrderHistoryResponse
-
 	return result, e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, http.MethodGet,
-		apiv2OpenOrders,
-		values,
+		common.EncodeURLValues(apiv2OpenOrders, url.Values{"symbol": {symbol}}),
+		nil,
 		tradingRequests,
 		&result)
 }

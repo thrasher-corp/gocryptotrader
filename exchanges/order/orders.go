@@ -185,6 +185,22 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 				d.Trades = append(d.Trades, m.Trades[i])
 			}
 		}
+		// The finishing update can lack details that this report of the same fills
+		// carries. Either fee can leave out a trade, so keep the larger one.
+		if !quoteRegressed && m.ExecutedAmount > 0 && math.Abs(m.ExecutedAmount-d.ExecutedAmount) <= executionTolerance {
+			if math.Abs(m.Fee) > math.Abs(d.Fee) {
+				d.Fee = m.Fee
+				if !m.FeeAsset.IsEmpty() {
+					d.FeeAsset = m.FeeAsset
+				}
+			}
+			if d.ExecutedQuoteAmount == 0 {
+				d.ExecutedQuoteAmount = m.ExecutedQuoteAmount
+			}
+			if d.AverageExecutedPrice == 0 {
+				d.AverageExecutedPrice = m.AverageExecutedPrice
+			}
+		}
 		return nil
 	}
 	// Ignore rounding-only decreases so known execution metadata is not invalidated.
@@ -209,7 +225,8 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		d.HiddenOrder = m.HiddenOrder
 		updated = true
 	}
-	if m.Price > 0 && m.Price != d.Price {
+	// A multi-leg order's price nets its legs, so it can be below zero.
+	if (m.Price > 0 || (m.Price < 0 && d.AssetType.IsMultiLeg())) && m.Price != d.Price {
 		d.Price = m.Price
 		updated = true
 	}
@@ -498,8 +515,9 @@ func (d *Detail) MatchFilter(f *Filter) bool {
 // IsActive returns true if an order has a status that indicates it is currently
 // available on the exchange
 func (d *Detail) IsActive() bool {
-	// Quote-sized orders have no known base quantity; their status determines activity.
-	quoteSized := d.Amount == 0 && d.QuoteAmount > 0
+	// A venue can accept only the quote budget when both sizes are supplied
+	// for a market order. The submitted base quantity cannot establish completion.
+	quoteSized := d.QuoteAmount > 0 && (d.Amount == 0 || d.Type == Market)
 	return d.Status != UnknownStatus &&
 		(quoteSized || d.Amount > max(0, d.ExecutedAmount)) &&
 		activeStatuses&d.Status == d.Status
@@ -508,7 +526,7 @@ func (d *Detail) IsActive() bool {
 // IsInactive returns true if an order has a status that indicates it is
 // currently not available on the exchange
 func (d *Detail) IsInactive() bool {
-	if d.Amount == 0 && d.QuoteAmount > 0 {
+	if d.QuoteAmount > 0 && (d.Amount == 0 || d.Type == Market) {
 		return d.Status.IsInactive()
 	}
 	return d.Amount <= max(0, d.ExecutedAmount) ||

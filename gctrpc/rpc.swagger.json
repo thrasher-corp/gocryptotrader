@@ -6524,6 +6524,10 @@
         "executedAmount": {
           "type": "number",
           "format": "double"
+        },
+        "averageExecutedPrice": {
+          "type": "number",
+          "format": "double"
         }
       }
     },

@@ -1037,12 +1037,26 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
-		// A websocket update can create the replacement before the amend reply
-		// arrives. Keep the original ID so each order retains its own fills.
-		if mod.OrderID != "" && mod.OrderID != id && slices.ContainsFunc(r, func(o *order.Detail) bool {
-			return o.OrderID == mod.OrderID
-		}) {
-			return nil
+		if mod.OrderID != "" && mod.OrderID != id {
+			// A websocket update can create the replacement before the amend reply
+			// arrives. Keep the original ID so each order retains its own fills, and
+			// take the terms of the replacement, which the update can lack or misstate.
+			if i := slices.IndexFunc(r, func(o *order.Detail) bool { return o.OrderID == mod.OrderID }); i >= 0 {
+				if r[i].TimeInForce == order.UnknownTIF {
+					r[i].TimeInForce = mod.TimeInForce
+				}
+				// A reply with a status describes the order. Others can repeat the
+				// request, whose amount can be in the quote currency.
+				if mod.Status != order.UnknownStatus {
+					if mod.Price > 0 {
+						r[i].Price = mod.Price
+					}
+					if mod.Amount > 0 {
+						r[i].Amount = mod.Amount
+					}
+				}
+				return nil
+			}
 		}
 		r[x].UpdateOrderFromModifyResponse(mod)
 		if !r[x].AssetType.IsFutures() {

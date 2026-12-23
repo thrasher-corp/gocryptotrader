@@ -260,4 +260,96 @@ func testUpdateOrderFromDetailDelayedSnapshots(t *testing.T) {
 	require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Fee: 0.3, LastUpdated: now.Add(time.Second)}), "same-timestamp enrichment must merge")
 	assert.Equal(t, 0.3, stored.Fee, "same-timestamp enrichment should retain reported metadata")
 	assert.Equal(t, now.Add(time.Second), stored.LastUpdated, "same-timestamp enrichment should not replace exchange time with the local clock")
+	amount, left := 0.3, 0.2
+	cases := []struct {
+		name                   string
+		stored, incoming, want Detail
+	}{
+		{
+			"fee",
+			Detail{Amount: 2, ExecutedAmount: 1, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Status: Expired, LastUpdated: now},
+			Detail{Amount: 2, ExecutedAmount: 1, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyFilled, LastUpdated: now.Add(-time.Second)},
+			Detail{Amount: 2, ExecutedAmount: 1, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.075, FeeAsset: currency.USDT, Status: Expired, LastUpdated: now},
+		},
+		{
+			"fee, quote total and average price of an amended order",
+			Detail{Amount: 3, ExecutedAmount: 2, Status: Cancelled, LastUpdated: now, Trades: []TradeHistory{{TID: "known"}}},
+			Detail{Amount: 4, ExecutedAmount: 2, ExecutedQuoteAmount: 150.1, AverageExecutedPrice: 75.04, Fee: 0.15, FeeAsset: currency.USDT, Status: Active, LastUpdated: now.Add(time.Second), Trades: []TradeHistory{{TID: "late"}}},
+			Detail{Amount: 3, ExecutedAmount: 2, ExecutedQuoteAmount: 150.1, AverageExecutedPrice: 75.04, Fee: 0.15, FeeAsset: currency.USDT, Status: Cancelled, LastUpdated: now, Trades: []TradeHistory{{TID: "known"}, {TID: "late"}}},
+		},
+		{
+			"fee after an earlier fill's",
+			Detail{ExecutedAmount: 1, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.0001, FeeAsset: currency.BNB, Status: Filled},
+			Detail{ExecutedAmount: 1, ExecutedQuoteAmount: 74, AverageExecutedPrice: 74, Fee: 0.045, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 1, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.045, FeeAsset: currency.USDT, Status: Filled},
+		},
+		{
+			"fee that leaves out a trade",
+			Detail{Amount: 300, ExecutedAmount: 200, Fee: 0.007, FeeAsset: currency.USDT, Status: PartiallyCancelled},
+			Detail{Amount: 300, ExecutedAmount: 200, Fee: 0.0035, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{Amount: 300, ExecutedAmount: 200, Fee: 0.007, FeeAsset: currency.USDT, Status: PartiallyCancelled},
+		},
+		{
+			"rebate at a price below zero",
+			Detail{Amount: 2, ExecutedAmount: 2, Status: Filled},
+			Detail{Amount: 2, ExecutedAmount: 2, ExecutedQuoteAmount: -48.5, AverageExecutedPrice: -24.25, Fee: -0.02, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{Amount: 2, ExecutedAmount: 2, ExecutedQuoteAmount: -48.5, AverageExecutedPrice: -24.25, Fee: -0.02, FeeAsset: currency.USDT, Status: Filled},
+		},
+		{
+			"fee without a currency",
+			Detail{ExecutedAmount: 1, FeeAsset: currency.LTC, Status: Closed},
+			Detail{ExecutedAmount: 1, Fee: 0.001, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 1, Fee: 0.001, FeeAsset: currency.LTC, Status: Closed},
+		},
+		{
+			"currency without a fee",
+			Detail{ExecutedAmount: 1, Fee: -0.02, FeeAsset: currency.USDT, Status: Cancelled},
+			Detail{ExecutedAmount: 1, FeeAsset: currency.LTC, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 1, Fee: -0.02, FeeAsset: currency.USDT, Status: Cancelled},
+		},
+		{
+			"fee of fills rounded differently",
+			Detail{Amount: amount, ExecutedAmount: 0.1, Status: PartiallyCancelled},
+			Detail{Amount: amount, ExecutedAmount: amount - left, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{Amount: amount, ExecutedAmount: 0.1, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyCancelled},
+		},
+		{
+			"average price without a quote total",
+			Detail{Amount: 2, ExecutedAmount: 1, Status: Cancelled},
+			Detail{Amount: 2, ExecutedAmount: 1, AverageExecutedPrice: 60, Status: Active},
+			Detail{Amount: 2, ExecutedAmount: 1, AverageExecutedPrice: 60, Status: Cancelled},
+		},
+		{
+			"quote total alone, of a quote-sized order",
+			Detail{QuoteAmount: 200, ExecutedAmount: 2, AverageExecutedPrice: 75, Status: Cancelled},
+			Detail{QuoteAmount: 200, ExecutedAmount: 2, ExecutedQuoteAmount: 150, Status: PartiallyFilled},
+			Detail{QuoteAmount: 200, ExecutedAmount: 2, ExecutedQuoteAmount: 150, AverageExecutedPrice: 75, Status: Cancelled},
+		},
+		{
+			"details with a smaller quote total",
+			Detail{QuoteAmount: 100, ExecutedAmount: 1, ExecutedQuoteAmount: 61, Status: Cancelled},
+			Detail{QuoteAmount: 100, ExecutedAmount: 1, ExecutedQuoteAmount: 60, AverageExecutedPrice: 60, Fee: 0.06, FeeAsset: currency.USDT, Status: Active},
+			Detail{QuoteAmount: 100, ExecutedAmount: 1, ExecutedQuoteAmount: 61, Status: Cancelled},
+		},
+		{
+			"details of a smaller fill",
+			Detail{ExecutedAmount: 2e-9, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 1e-9, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 2e-9, Status: PartiallyFilled},
+		},
+		{
+			"details of an unknown fill",
+			Detail{QuoteAmount: 100, Status: Cancelled},
+			Detail{QuoteAmount: 100, ExecutedQuoteAmount: 50, AverageExecutedPrice: 75, Fee: 0.05, FeeAsset: currency.USDT, Status: PartiallyFilled},
+			Detail{QuoteAmount: 100, Status: Cancelled},
+		},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		t.Run("delayed "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, tc.stored.UpdateOrderFromDetail(&tc.incoming), "delayed snapshot must not error")
+			assert.Equal(t, tc.want, tc.stored, "delayed snapshot should only supply missing details of the same fills")
+		})
+	}
 }

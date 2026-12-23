@@ -189,20 +189,21 @@ func (f fExchange) GetFuturesPositionOrders(_ context.Context, req *futures.Posi
 					Pair:                req.Pairs[i],
 				},
 				{
-					Exchange:        f.GetName(),
-					Price:           1338,
-					Amount:          2,
-					ExecutedAmount:  1,
-					Fee:             0.5,
-					InternalOrderID: id,
-					OrderID:         "1338",
-					Type:            order.Market,
-					Side:            order.Short,
-					Status:          order.Open,
-					AssetType:       req.Asset,
-					Date:            tt,
-					LastUpdated:     tt,
-					Pair:            req.Pairs[i],
+					Exchange:             f.GetName(),
+					Price:                1338,
+					Amount:               2,
+					ExecutedAmount:       1,
+					AverageExecutedPrice: 1337.9,
+					Fee:                  0.5,
+					InternalOrderID:      id,
+					OrderID:              "1338",
+					Type:                 order.Market,
+					Side:                 order.Short,
+					Status:               order.Open,
+					AssetType:            req.Asset,
+					Date:                 tt,
+					LastUpdated:          tt,
+					Pair:                 req.Pairs[i],
 				},
 			},
 		}
@@ -2257,6 +2258,16 @@ func TestGetOrders(t *testing.T) {
 		require.Len(t, resp.Orders, 1, "GetOrders must return the open order")
 		assert.Equal(t, 0.4, resp.Orders[0].ExecutedAmount, "GetOrders should return the executed base quantity")
 		assert.Equal(t, 99.5, resp.Orders[0].ExecutedQuoteAmount, "GetOrders should return the executed quote total")
+
+		exch.order.ExecutedQuoteAmount, exch.order.AverageExecutedPrice = 0, 248.7
+		resp, err = s.GetOrders(t.Context(), &gctrpc.GetOrdersRequest{
+			Exchange:  exch.GetName(),
+			AssetType: asset.Spot.String(),
+			Pair:      &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+		})
+		require.NoError(t, err, "GetOrders must not error without a quote total")
+		require.Len(t, resp.Orders, 1, "GetOrders must return the open order without a quote total")
+		assert.Equal(t, 248.7, resp.Orders[0].AverageExecutedPrice, "GetOrders should return an average price reported without a quote total")
 	})
 
 	t.Run("every request error from the exchange", func(t *testing.T) {
@@ -2467,6 +2478,16 @@ func TestGetOrder(t *testing.T) {
 		require.NoError(t, err, "GetOrder must not error")
 		assert.Equal(t, 0.4, resp.ExecutedAmount, "GetOrder should return the executed base quantity")
 		assert.Equal(t, 99.5, resp.ExecutedQuoteAmount, "GetOrder should return the executed quote total")
+
+		exch.order.ExecutedQuoteAmount, exch.order.AverageExecutedPrice = 0, 248.7
+		resp, err = s.GetOrder(t.Context(), &gctrpc.GetOrderRequest{
+			Exchange: exch.GetName(),
+			OrderId:  "1",
+			Pair:     &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"},
+			Asset:    asset.Spot.String(),
+		})
+		require.NoError(t, err, "GetOrder must not error without a quote total")
+		assert.Equal(t, 248.7, resp.AverageExecutedPrice, "GetOrder should return an average price reported without a quote total")
 	})
 
 	t.Run("order lookup error names the order", func(t *testing.T) {
@@ -2970,7 +2991,7 @@ func TestGetManagedOrders(t *testing.T) {
 		t.Errorf("Error: %v", err)
 	}
 	require.NoError(t, om.Add(&order.Detail{
-		Price: 61, Amount: 1, ExecutedAmount: 1, Fee: 0.5, Exchange: "Binance", OrderID: "order-id-2", Type: order.Market, Side: order.Buy,
+		Price: 61, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 60.9, Fee: 0.5, Exchange: "Binance", OrderID: "order-id-2", Type: order.Market, Side: order.Buy,
 		Status: order.Filled, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Date: createdAt, LastUpdated: updatedAt,
 	}), "an order with no quote total and a fee without its currency must be added")
 
@@ -3016,6 +3037,7 @@ func TestGetManagedOrders(t *testing.T) {
 	}
 	assert.Equal(t, exp, oo.Orders[0], "returned order should match the managed order")
 	assert.Zero(t, oo.Orders[1].GetExecutedQuoteAmount(), "an order without a quote total should return none")
+	assert.Equal(t, 60.9, oo.Orders[1].GetAverageExecutedPrice(), "an order without a quote total should still carry its average price")
 	assert.Empty(t, oo.Orders[1].GetFeeCurrency(), "a fee without its currency should return none")
 }
 
@@ -3515,6 +3537,7 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 	require.Len(t, resp.GetPositions()[0].GetOrders(), 2, "both position orders must be returned")
 	assert.Zero(t, resp.GetPositions()[0].GetOrders()[1].GetExecutedQuoteAmount(), "a position order without a quote total should return none")
 	assert.Equal(t, 1.0, resp.GetPositions()[0].GetOrders()[1].GetExecutedAmount(), "a position order without a quote total should still carry its executed quantity")
+	assert.Equal(t, 1337.9, resp.GetPositions()[0].GetOrders()[1].GetAverageExecutedPrice(), "a position order without a quote total should still carry its average price")
 	assert.Empty(t, resp.GetPositions()[0].GetOrders()[1].GetFeeCurrency(), "a fee without its currency should return none")
 
 	_, err = s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{
@@ -4609,23 +4632,24 @@ func TestGetManagedPosition(t *testing.T) {
 	require.Len(t, response.Positions, 1, "response must contain one position")
 	require.Len(t, response.Positions[0].Orders, 1, "position must contain one order")
 	exp := &gctrpc.OrderDetails{
-		Exchange:            fakeExchangeName,
-		Id:                  "order-id",
-		ClientOrderId:       "client-order-id",
-		BaseCurrency:        cp2.Base.String(),
-		QuoteCurrency:       cp2.Quote.String(),
-		AssetType:           asset.Futures.String(),
-		OrderSide:           order.Buy.String(),
-		OrderType:           order.Market.String(),
-		CreationTime:        createdAt.Format(common.SimpleTimeFormatWithTimezone),
-		UpdateTime:          updatedAt.Format(common.SimpleTimeFormatWithTimezone),
-		Status:              order.Filled.String(),
-		Price:               60,
-		Amount:              7,
-		OpenVolume:          5,
-		Fee:                 3,
-		ExecutedAmount:      2,
-		ExecutedQuoteAmount: 120.25,
+		Exchange:             fakeExchangeName,
+		Id:                   "order-id",
+		ClientOrderId:        "client-order-id",
+		BaseCurrency:         cp2.Base.String(),
+		QuoteCurrency:        cp2.Quote.String(),
+		AssetType:            asset.Futures.String(),
+		OrderSide:            order.Buy.String(),
+		OrderType:            order.Market.String(),
+		CreationTime:         createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:           updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:               order.Filled.String(),
+		Price:                60,
+		Amount:               7,
+		OpenVolume:           5,
+		Fee:                  3,
+		ExecutedAmount:       2,
+		ExecutedQuoteAmount:  120.25,
+		AverageExecutedPrice: 60,
 		Trades: []*gctrpc.TradeHistory{
 			{
 				CreationTime: timestamppb.New(createdAt.Add(time.Second + 123_456_789*time.Nanosecond)),
@@ -4755,7 +4779,7 @@ func TestGetAllManagedPositions(t *testing.T) {
 	})
 	assert.NoError(t, err, "TrackNewOrder should not error")
 	require.NoError(t, s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
-		Price: 61, Amount: 1, ExecutedAmount: 1, Fee: 0.5, Exchange: fakeExchangeName, OrderID: "order-id-2", Type: order.Market,
+		Price: 61, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 60.9, Fee: 0.5, Exchange: fakeExchangeName, OrderID: "order-id-2", Type: order.Market,
 		Side: order.Buy, Status: order.Filled, AssetType: asset.Futures, Date: createdAt.Add(time.Second), LastUpdated: updatedAt, Pair: cp2,
 	}), "an order with no quote total and a fee without its currency must be tracked")
 
@@ -4768,27 +4792,29 @@ func TestGetAllManagedPositions(t *testing.T) {
 	require.Len(t, response.Positions, 1, "response must contain one position")
 	require.Len(t, response.Positions[0].Orders, 2, "position must contain both orders")
 	exp := &gctrpc.OrderDetails{
-		Exchange:            fakeExchangeName,
-		Id:                  "order-id",
-		ClientOrderId:       "client-order-id",
-		BaseCurrency:        cp2.Base.String(),
-		QuoteCurrency:       cp2.Quote.String(),
-		AssetType:           asset.Futures.String(),
-		OrderSide:           order.Buy.String(),
-		OrderType:           order.Market.String(),
-		CreationTime:        createdAt.Format(common.SimpleTimeFormatWithTimezone),
-		UpdateTime:          updatedAt.Format(common.SimpleTimeFormatWithTimezone),
-		Status:              order.Filled.String(),
-		Price:               60,
-		Amount:              7,
-		OpenVolume:          5,
-		Fee:                 3,
-		ExecutedAmount:      2,
-		ExecutedQuoteAmount: 120.25,
-		FeeCurrency:         currency.BNB.String(),
+		Exchange:             fakeExchangeName,
+		Id:                   "order-id",
+		ClientOrderId:        "client-order-id",
+		BaseCurrency:         cp2.Base.String(),
+		QuoteCurrency:        cp2.Quote.String(),
+		AssetType:            asset.Futures.String(),
+		OrderSide:            order.Buy.String(),
+		OrderType:            order.Market.String(),
+		CreationTime:         createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:           updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:               order.Filled.String(),
+		Price:                60,
+		Amount:               7,
+		OpenVolume:           5,
+		Fee:                  3,
+		ExecutedAmount:       2,
+		ExecutedQuoteAmount:  120.25,
+		AverageExecutedPrice: 60,
+		FeeCurrency:          currency.BNB.String(),
 	}
 	assert.Equal(t, exp, response.Positions[0].Orders[0], "returned order should match the managed position order")
 	assert.Zero(t, response.Positions[0].Orders[1].GetExecutedQuoteAmount(), "an order without a quote total should return none")
+	assert.Equal(t, 60.9, response.Positions[0].Orders[1].GetAverageExecutedPrice(), "an order without a quote total should still carry its average price")
 	assert.Empty(t, response.Positions[0].Orders[1].GetFeeCurrency(), "a fee without its currency should return none")
 
 	t.Run("funding options need funding payments", func(t *testing.T) {

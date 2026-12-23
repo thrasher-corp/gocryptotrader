@@ -1231,6 +1231,26 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	t.Run("mixed clocks", testUpdateOrderFromDetailMixedClocks)
 	t.Run("delayed snapshots", testUpdateOrderFromDetailDelayedSnapshots)
 
+	for _, tc := range []struct {
+		asset                  asset.Item
+		stored, incoming, want float64
+	}{
+		{asset.Spread, -20, -1, -1},
+		{asset.FutureCombo, 15, -5, -5},
+		{asset.OptionCombo, 0, -0.1, -0.1},
+		{asset.Spread, -5, 3, 3},
+		{asset.Spread, -5, 0, -5},
+		{asset.Spot, 60000, -1, 60000},
+		{asset.PerpetualSwap, 60000, -1, 60000},
+	} {
+		t.Run(fmt.Sprintf("%s order repriced from %g to %g", tc.asset, tc.stored, tc.incoming), func(t *testing.T) {
+			t.Parallel()
+			stored := Detail{AssetType: tc.asset, Price: tc.stored}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Price: tc.incoming}), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, tc.want, stored.Price, "UpdateOrderFromDetail should store a price below zero for a multi-leg order only")
+		})
+	}
+
 	t.Run("quote-only progress invalidates an earlier base fill", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -1674,6 +1694,10 @@ func TestDetail_IsActive(t *testing.T) {
 			{"unknown status", Detail{QuoteAmount: 180, ExecutedAmount: 2, Status: UnknownStatus}, false},
 			{"cancelled", Detail{QuoteAmount: 180, Status: Cancelled}, false},
 			{"negative base quantity", Detail{Amount: -1, QuoteAmount: 180, Status: Open}, false},
+			{"market order past the base size it also gave", Detail{Type: Market, Side: Buy, Amount: 200, QuoteAmount: 180, ExecutedAmount: 300, ExecutedQuoteAmount: 180, Status: PartiallyFilled}, true},
+			{"market sell at the base size it also gave", Detail{Type: Market, Side: Sell, Amount: 2, QuoteAmount: 180, ExecutedAmount: 2, Status: PartiallyFilled}, true},
+			{"filled market order given both sizes", Detail{Type: Market, Amount: 4, QuoteAmount: 180, ExecutedAmount: 3, Status: Filled}, false},
+			{"market order past its only size", Detail{Type: Market, Amount: 1, ExecutedAmount: 2, Status: PartiallyFilled}, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1741,6 +1765,8 @@ func TestDetail_IsInactive(t *testing.T) {
 				t.Parallel()
 				detail := Detail{QuoteAmount: 180, ExecutedAmount: 3, Status: tc.status}
 				assert.Equal(t, tc.inactive, detail.IsInactive(), "IsInactive should use status when the base quantity is unknown")
+				detail.Type, detail.Side, detail.Amount, detail.ExecutedQuoteAmount = Market, Buy, 2, 180
+				assert.Equal(t, tc.inactive, detail.IsInactive(), "IsInactive should use status when a market order gave both sizes")
 			})
 		}
 	})
@@ -1750,6 +1776,8 @@ func TestDetail_IsInactive(t *testing.T) {
 		{Amount: 0.0, Status: Active, ClientID: "Amount = 0"},
 		{Amount: 1.0, ExecutedAmount: 1.0, Status: Active, ClientID: "Amount = ExecutedAmount"},
 		{Amount: 1.0, ExecutedAmount: 1.1, Status: Active, ClientID: "Amount < ExecutedAmount"},
+		{Type: Market, Amount: 1.0, ExecutedAmount: 2.0, Status: PartiallyFilled, ClientID: "Market order past its only size"},
+		{Type: Limit, Amount: 1.0, QuoteAmount: 180, ExecutedAmount: 2.0, Status: PartiallyFilled, ClientID: "Limit order past its base size"},
 	} {
 		assert.True(t, d.IsInactive(), d.ClientID+" should be Inactive")
 	}
@@ -1758,6 +1786,7 @@ func TestDetail_IsInactive(t *testing.T) {
 		{Amount: 1.0, Status: Active, ClientID: "Amount > 0"},
 		{Amount: 1.0, ExecutedAmount: 0.9, Status: PartiallyFilled, ClientID: "Amount > ExecutedAmount"},
 		{Amount: 1.0, Status: UnknownStatus, ClientID: "Regression: UnknownStatus"},
+		{Type: Market, Side: Sell, Amount: 2.0, QuoteAmount: 180, ExecutedAmount: 2.0, Status: PartiallyFilled, ClientID: "Market sell at the base size it also gave"},
 	} {
 		assert.False(t, d.IsInactive(), d.ClientID+" should not be Inactive")
 	}

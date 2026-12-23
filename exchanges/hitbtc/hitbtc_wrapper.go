@@ -666,8 +666,13 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 
 	var allOrders []OrderHistoryResponse
 	for i := range req.Pairs {
+		var symbol string
+		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
+		if err != nil {
+			return nil, err
+		}
 		var resp []OrderHistoryResponse
-		resp, err = e.GetOpenOrders(ctx, req.Pairs[i].String())
+		resp, err = e.GetOpenOrders(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
@@ -713,8 +718,13 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 	var allOrders []OrderHistoryResponse
 	for i := range req.Pairs {
+		var symbol string
+		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
+		if err != nil {
+			return nil, err
+		}
 		var resp []OrderHistoryResponse
-		resp, err = e.GetOrders(ctx, req.Pairs[i].String())
+		resp, err = e.GetOrders(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
