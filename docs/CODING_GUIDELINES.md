@@ -301,6 +301,12 @@ Use `require` and `assert` appropriately:
     combining and zero-width characters.
 - Give asynchronous test waits deadlines. Run tests sequentially when
     dependencies mutate package-level state.
+- When a callback runs at multiple lifecycle stages, exercise each stage through
+    its caller. Use distinct fixture values for configured and runtime inputs
+    so the test detects inconsistent arguments, and verify that replacing or
+    clearing the callback takes effect where supported.
+    If replacement can overlap an active operation, verify which invocation
+    first sees the new callback.
 - When testing timestamp precision with a simulated clock, advance it off the
     truncation boundaries being tested so precision loss cannot pass unnoticed.
 - Test stream consumers with success, error-only and subsequent valid
@@ -435,6 +441,9 @@ func TestUpdateAccountBalances(t *testing.T) {
 ## Comments
 
 - API methods and public types must have comments for GoDoc.
+- Document callback lock restrictions at the public entry point. Explain which
+    calls from callbacks can block, including when shutdown waits for the
+    callback's goroutine to exit.
 - Comments should explain **why** the code is doing something, not **what** it's doing, which should be self-explanatory.
 - Self-explanatory comments must be avoided.
 - Only retain comments for complex logic or where external behaviour needs clarification.
