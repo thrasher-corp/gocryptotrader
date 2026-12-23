@@ -478,6 +478,33 @@ func TestCustodialNewOrder(t *testing.T) {
 					"allowExpressTrade": {"true"},
 				},
 			},
+			{
+				name: "negative values",
+				req: &CustodialNewOrderRequest{
+					Rail:               custodialTestRail,
+					Symbol:             currency.NewBTCUSD(),
+					Side:               SideSell,
+					Type:               OrderTypeStopLossLimit,
+					TimeInForce:        TimeInForceGoodTillCancel,
+					Quantity:           -0.5,
+					QuoteOrderQuantity: -25.5,
+					Price:              -60000.01,
+					StopPrice:          -59000.5,
+					IcebergQuantity:    -0.1,
+				},
+				exp: url.Values{
+					"rail":          {custodialTestRail},
+					"symbol":        {"BTCUSD"},
+					"side":          {"SELL"},
+					"type":          {"STOP_LOSS_LIMIT"},
+					"timeInForce":   {"GTC"},
+					"quantity":      {"-0.5"},
+					"quoteOrderQty": {"-25.5"},
+					"price":         {"-60000.01"},
+					"stopPrice":     {"-59000.5"},
+					"icebergQty":    {"-0.1"},
+				},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -541,6 +568,10 @@ func TestCustodialNewOneCancelsTheOtherOrder(t *testing.T) {
 		{name: "no price", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.Price = 0 }, err: order.ErrPriceMustBeSetIfLimitOrder},
 		{name: "no stop price", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.StopPrice = 0 }, err: errStopPriceRequired},
 		{name: "a stop limit price without its time in force", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.StopLimitPrice = 0.97 }, err: errStopLimitTimeInForceRequired},
+		{name: "a negative quantity", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.Quantity = -0.624363 }, err: order.ErrAmountIsInvalid},
+		{name: "a negative price", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.Price = -0.036435 }, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "a negative stop price", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.StopPrice = -0.960664 }, err: errStopPriceRequired},
+		{name: "a negative stop limit price without its time in force", modify: func(r *CustodialNewOneCancelsTheOtherOrderRequest) { r.StopLimitPrice = -0.97 }, err: errStopLimitTimeInForceRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -598,6 +629,33 @@ func TestCustodialNewOneCancelsTheOtherOrder(t *testing.T) {
 					"stopLimitTimeInForce": {"FOK"},
 					"asset":                {"LTC"},
 					"allowExpressTrade":    {"true"},
+				},
+			},
+			{
+				name: "negative values",
+				req: &CustodialNewOneCancelsTheOtherOrderRequest{
+					Rail:                 custodialTestRail,
+					Symbol:               ltcbtc,
+					Side:                 SideSell,
+					Quantity:             0.00012345,
+					Price:                0.05,
+					LimitIcebergQuantity: -0.00002,
+					StopPrice:            0.03,
+					StopLimitPrice:       -0.0299,
+					StopIcebergQuantity:  -0.00003,
+					StopLimitTimeInForce: TimeInForceGoodTillCancel,
+				},
+				exp: url.Values{
+					"rail":                 {custodialTestRail},
+					"symbol":               {"LTCBTC"},
+					"side":                 {"SELL"},
+					"quantity":             {"0.00012345"},
+					"price":                {"0.05"},
+					"limitIcebergQty":      {"-0.00002"},
+					"stopPrice":            {"0.03"},
+					"stopLimitPrice":       {"-0.0299"},
+					"stopIcebergQty":       {"-0.00003"},
+					"stopLimitTimeInForce": {"GTC"},
 				},
 			},
 		} {

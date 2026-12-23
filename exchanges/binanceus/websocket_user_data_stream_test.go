@@ -437,9 +437,9 @@ func TestSubscribeUserDataStream(t *testing.T) {
 								return err
 							}
 						}
-						require.NoError(t, returnsWithin(t, subscribe(tc.first)), "subscribeUserDataStream must not error on the User Data Stream subscription limit")
+						require.NoError(t, returnsWithin(t, requestWait, subscribe(tc.first)), "subscribeUserDataStream must not error on the User Data Stream subscription limit")
 						requireOneDrawn(t)
-						err := returnsWithin(t, subscribe(tc.second))
+						err := returnsWithin(t, requestWait, subscribe(tc.second))
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "subscribeUserDataStream should draw on the User Data Stream subscription limit")
 						assert.Equal(t, 1, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send only the subscription its rate limit admits")
 						assert.Equal(t, 1, venue.total(), "subscribeUserDataStream should send nothing beside the subscription its rate limit admits")
@@ -520,41 +520,41 @@ func TestSubscribeWantedUserDataStream(t *testing.T) {
 	assert.ErrorIs(t, ex.subscribeWantedUserDataStream(t.Context(), ex.wsAPI.get()), errAPIResponse, "subscribeWantedUserDataStream should return a failed subscription")
 }
 
+// TestRetryUserDataStream is not parallel, as its limits can run out beside other tests
 func TestRetryUserDataStream(t *testing.T) {
-	t.Parallel()
 	venue := &userDataStreamVenue{failures: 2}
 	ex := newUserDataTestExchange(t, venue)
 	ex.userDataRetry.delay = 10 * time.Millisecond
 	conn := ex.wsAPI.get()
 	ex.retryUserDataStream(t.Context(), conn, true)
 	ex.retryUserDataStream(t.Context(), conn, true)
-	assert.Eventually(t, func() bool {
+	require.Eventually(t, func() bool {
 		_, ok := ex.userData.credentials(0)
 		return ok
-	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream should subscribe once the venue accepts")
-	assert.Eventually(t, func() bool {
+	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream must subscribe once the venue accepts")
+	require.Eventually(t, func() bool {
 		ex.userDataRetry.mu.Lock()
 		defer ex.userDataRetry.mu.Unlock()
 		return ex.userDataRetry.running == nil
-	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream should stop once subscribed")
+	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream must stop once subscribed")
 	assert.Equal(t, 3, venue.count("userDataStream.subscribe.signature"), "one retry should run at a time on a connection")
 
 	unwanted := new(userDataStreamVenue)
 	ex = newUserDataTestExchange(t, unwanted)
 	ex.userData.setWanted(false)
 	ex.retryUserDataStream(t.Context(), ex.wsAPI.get(), true)
-	assert.Eventually(t, func() bool {
+	require.Eventually(t, func() bool {
 		ex.userDataRetry.mu.Lock()
 		defer ex.userDataRetry.mu.Unlock()
 		return ex.userDataRetry.running == nil
-	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream should stop for an unwanted stream")
+	}, 5*time.Second, 10*time.Millisecond, "retryUserDataStream must stop for an unwanted stream")
 	assert.Zero(t, unwanted.count("userDataStream.subscribe.signature"), "retryUserDataStream should not subscribe an unwanted stream")
 
 	waiting := new(userDataStreamVenue)
 	ex = newUserDataTestExchange(t, waiting)
 	ex.userDataRetry.delay = time.Hour
 	ex.retryUserDataStream(t.Context(), ex.wsAPI.get(), false)
-	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
+	require.NoError(t, returnsWithin(t, time.Minute, ex.Websocket.Shutdown), "Shutdown must not error")
 	ex.userDataRetry.mu.Lock()
 	assert.Nil(t, ex.userDataRetry.running, "a websocket shutdown should end a waiting retry before it returns")
 	ex.userDataRetry.mu.Unlock()

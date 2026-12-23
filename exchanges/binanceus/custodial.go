@@ -167,19 +167,19 @@ func (e *Exchange) CustodialNewOrder(ctx context.Context, req *CustodialNewOrder
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", formatFloat(req.Quantity))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", formatFloat(req.QuoteOrderQuantity))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", formatFloat(req.Price))
 	}
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", formatFloat(req.StopPrice))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", formatFloat(req.IcebergQuantity))
 	}
 	if !req.Asset.IsEmpty() {
@@ -219,7 +219,7 @@ func (e *Exchange) CustodialNewOneCancelsTheOtherOrder(ctx context.Context, req 
 	if req.StopPrice <= 0 {
 		return nil, errStopPriceRequired
 	}
-	if req.StopLimitPrice > 0 && req.StopLimitTimeInForce == "" {
+	if req.StopLimitPrice != 0 && req.StopLimitTimeInForce == "" {
 		return nil, errStopLimitTimeInForceRequired
 	}
 	params.Set("symbol", symbol)
@@ -230,16 +230,16 @@ func (e *Exchange) CustodialNewOneCancelsTheOtherOrder(ctx context.Context, req 
 	if req.LimitClientOrderID != "" {
 		params.Set("limitClientOrderId", req.LimitClientOrderID)
 	}
-	if req.LimitIcebergQuantity > 0 {
+	if req.LimitIcebergQuantity != 0 {
 		params.Set("limitIcebergQty", formatFloat(req.LimitIcebergQuantity))
 	}
 	if req.StopClientOrderID != "" {
 		params.Set("stopClientOrderId", req.StopClientOrderID)
 	}
-	if req.StopLimitPrice > 0 {
+	if req.StopLimitPrice != 0 {
 		params.Set("stopLimitPrice", formatFloat(req.StopLimitPrice))
 	}
-	if req.StopIcebergQuantity > 0 {
+	if req.StopIcebergQuantity != 0 {
 		params.Set("stopIcebergQty", formatFloat(req.StopIcebergQuantity))
 	}
 	if req.StopLimitTimeInForce != "" {

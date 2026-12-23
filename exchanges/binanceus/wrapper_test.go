@@ -213,6 +213,11 @@ func TestSetDefaults(t *testing.T) {
 			assert.Equalf(t, exp, got, "SetDefaults should set the %s endpoint", endpoint)
 		})
 	}
+	capacities := make([]kline.IntervalCapacity, len(documentedKlineIntervals))
+	for i := range documentedKlineIntervals {
+		capacities[i].Interval = documentedKlineIntervals[i].Interval
+	}
+	assert.Equal(t, kline.DeployExchangeIntervals(capacities...), ex.Features.Enabled.Kline.Intervals, "SetDefaults should offer every documented kline interval")
 
 	t.Run("rate limits shared across instances", func(t *testing.T) {
 		t.Parallel()
@@ -1203,8 +1208,7 @@ func TestSpotTickerPrice(t *testing.T) {
 	}
 }
 
-func TestUpdateOrderbook(t *testing.T) {
-	t.Parallel()
+func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		skipUnlessLive(t, false)
@@ -1344,7 +1348,10 @@ func TestUpdateOrderbook(t *testing.T) {
 				if strings.Contains(string(data), `"stream"`) {
 					// The reader stalls on the stream's last frame, leaving the unsubscription's answer behind it unread
 					handlingOnce()
-					<-release
+					select {
+					case <-release:
+					case <-ex.Websocket.ShutdownC: // A shutdown waits for the reader
+					}
 				}
 				return ex.wsHandleData(ctx, conn, data)
 			}
@@ -1409,12 +1416,16 @@ func TestUpdateOrderbook(t *testing.T) {
 			fetchingOnce, releaseOnce := sync.OnceFunc(func() { close(fetching) }), sync.OnceFunc(func() { close(release) })
 			t.Cleanup(releaseOnce)
 			var requests atomic.Int32
-			require.NoError(t, ex.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
+			require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
 				if requests.Add(1) == 1 {
 					// The diff depth synchronisation's snapshot, held until the stream has stopped
 					fetchingOnce()
-					<-release
-					return orderBookResponse(11), nil
+					select {
+					case <-release:
+						return orderBookResponse(11), nil
+					case <-r.Context().Done():
+						return standin.Reply{}, r.Context().Err()
+					}
 				}
 				return orderBookResponse(12), nil
 			})), "SetHTTPClient must not error")
@@ -2058,15 +2069,21 @@ func TestGetHistoricTrades(t *testing.T) {
 			return
 		}
 		assert.Equal(t, url.Values{"symbol": {"BTCUSDT"}, "fromId": {"2"}, "limit": {"1000"}}, q, "a later page should start at the last trade")
-		writeResponse(t, w, `[{"a":2,"p":"70001","q":"0.2","T":1794466200000,"m":false},{"a":3,"p":"70002","q":"0.3","T":1794466500000,"m":false}]`)
+		writeResponse(t, w, `[{"a":2,"p":"70001","q":"0.2","T":1794466200000,"m":false},{"a":3,"p":"70002","q":"0.3","T":1794466400000,"m":true},{"a":4,"p":"70003","q":"0.4","T":1794466500000,"m":false}]`)
 	}})
 	trades, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, start, end)
 	require.NoError(t, err, "GetHistoricTrades must not error")
-	require.Len(t, trades, 2, "GetHistoricTrades must return the window's trades once each")
-	assert.Equal(t, trade.Data{
+	assert.Equal(t, []trade.Data{{
 		TID: "1", Exchange: ex.Name, CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell,
 		Price: 70000, Amount: 0.1, Timestamp: time.UnixMilli(1794466100000),
-	}, trades[0], "GetHistoricTrades should convert the aggregate trades")
+	}, {
+		TID: "2", Exchange: ex.Name, CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy,
+		Price: 70001, Amount: 0.2, Timestamp: time.UnixMilli(1794466200000),
+	}, {
+		TID: "3", Exchange: ex.Name, CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell,
+		Price: 70002, Amount: 0.3, Timestamp: end,
+	}}, trades, "GetHistoricTrades should return the window's trades once each")
+	assert.Equal(t, int32(2), requests.Load(), "GetHistoricTrades should ask for the trades after the first page")
 	_, err = ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Spot, end, start)
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetHistoricTrades should reject a reversed window")
 	_, err = ex.GetHistoricTrades(t.Context(), currency.NewBTCUSDT(), asset.Futures, start, end)
@@ -2246,7 +2263,8 @@ func TestRESTWithWebsocketAuthentication(t *testing.T) {
 			t.Parallel()
 			ex := newTestServerExchange(t, replyError(t, -1000, "An unknown error occurred while processing the request."))
 			ex.API.AuthenticatedWebsocketSupport = true
-			assert.ErrorIsf(t, tc.call(t.Context(), ex), errAPIResponse, "%s should return the refusal of its REST request", tc.name)
+			err := returnsWithin(t, time.Minute, func() error { return tc.call(t.Context(), ex) })
+			assert.ErrorIsf(t, err, errAPIResponse, "%s should return the refusal of its REST request", tc.name)
 		})
 	}
 }
@@ -2286,11 +2304,25 @@ func TestOrderSideString(t *testing.T) {
 
 func TestResolveTriggerOrderType(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, order.StopLimit, resolveTriggerOrderType(order.Stop, 1), "a priced stop should be a stop limit order")
-	assert.Equal(t, order.StopMarket, resolveTriggerOrderType(order.Stop, 0), "an unpriced stop should be a stop market order")
-	assert.Equal(t, order.TakeProfitLimit, resolveTriggerOrderType(order.TakeProfit, 1), "a priced take profit should be a take profit limit order")
-	assert.Equal(t, order.TakeProfitMarket, resolveTriggerOrderType(order.TakeProfit, 0), "an unpriced take profit should be a take profit market order")
-	assert.Equal(t, order.Limit, resolveTriggerOrderType(order.Limit, 1), "another type should be kept")
+	for _, tc := range []struct {
+		name  string
+		typ   order.Type
+		price float64
+		exp   order.Type
+	}{
+		{name: "a priced stop", typ: order.Stop, price: 1, exp: order.StopLimit},
+		{name: "an unpriced stop", typ: order.Stop, exp: order.StopMarket},
+		{name: "a stop with a negative price", typ: order.Stop, price: -1, exp: order.StopLimit},
+		{name: "a priced take profit", typ: order.TakeProfit, price: 1, exp: order.TakeProfitLimit},
+		{name: "an unpriced take profit", typ: order.TakeProfit, exp: order.TakeProfitMarket},
+		{name: "a take profit with a negative price", typ: order.TakeProfit, price: -1, exp: order.TakeProfitLimit},
+		{name: "a limit order", typ: order.Limit, price: 1, exp: order.Limit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, resolveTriggerOrderType(tc.typ, tc.price), "resolveTriggerOrderType should resolve the type from the order's type and price")
+		})
+	}
 }
 
 func TestSubmittedOrderType(t *testing.T) {
@@ -2335,6 +2367,8 @@ func TestNewSpotOrderValues(t *testing.T) {
 		{name: "market time in force", s: order.Submit{Side: order.Buy, Type: order.Market, Amount: 2, TimeInForce: order.FillOrKill}, err: order.ErrUnsupportedTimeInForce},
 		{name: "limit time in force", s: order.Submit{Side: order.Buy, Type: order.Limit, Price: 1, Amount: 2, TimeInForce: order.GoodTillDay}, err: order.ErrUnsupportedTimeInForce},
 		{name: "unpriced limit", s: order.Submit{Side: order.Buy, Type: order.Limit, Amount: 2}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "a stop with a negative price", s: order.Submit{Side: order.Sell, Type: order.Stop, Price: -1, TriggerPrice: 2, Amount: 3}, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "a take profit with a negative price", s: order.Submit{Side: order.Sell, Type: order.TakeProfit, Price: -1, TriggerPrice: 2, Amount: 3}, err: order.ErrPriceMustBeSetIfLimitOrder},
 		{name: "untriggered stop", s: order.Submit{Side: order.Buy, Type: order.StopMarket, Amount: 2}, err: errTriggerPriceRequired},
 		{name: "no amount", s: order.Submit{Side: order.Buy, Type: order.Limit, Price: 1}, err: order.ErrAmountIsInvalid},
 	} {
@@ -2624,6 +2658,12 @@ func TestSubmitOrder(t *testing.T) {
 			{name: "unsupported type with a rising trigger", modify: func(s *order.Submit) {
 				s.Type, s.TriggerPrice, s.StopDirection = order.TrailingStop, 69000, order.StopUp
 			}, err: order.ErrUnsupportedOrderType},
+			{name: "a stop with a negative price", modify: func(s *order.Submit) {
+				s.Type, s.Side, s.Price, s.TriggerPrice = order.Stop, order.Sell, -69000, 69500
+			}, err: order.ErrPriceMustBeSetIfLimitOrder},
+			{name: "a take profit with a negative price", modify: func(s *order.Submit) {
+				s.Type, s.Side, s.Price, s.TriggerPrice = order.TakeProfit, order.Sell, -80000, 80500
+			}, err: order.ErrPriceMustBeSetIfLimitOrder},
 			{name: "OCO order list with a negative stop limit price", modify: func(s *order.Submit) {
 				s.Type, s.Side, s.Price, s.TriggerPrice = order.OCO, order.Sell, 80000, 69000
 				s.RiskManagementModes.StopLoss.Enabled, s.RiskManagementModes.StopLoss.LimitPrice = true, -1
@@ -4681,8 +4721,10 @@ func TestGetHistoricCandles(t *testing.T) {
 	}})
 	candles, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneHour, start, start.Add(2*time.Hour))
 	require.NoError(t, err, "GetHistoricCandles must not error")
-	require.Len(t, candles.Candles, 2, "GetHistoricCandles must return the candles")
-	assert.Equal(t, kline.Candle{Time: start, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10}, candles.Candles[0], "GetHistoricCandles should convert the candles")
+	assert.Equal(t, []kline.Candle{
+		{Time: start, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10},
+		{Time: start.Add(time.Hour), Open: 1.5, High: 2.5, Low: 1, Close: 2, Volume: 20},
+	}, candles.Candles, "GetHistoricCandles should return the candles")
 	_, err = ex.GetHistoricCandles(t.Context(), currency.NewBTCUSDT(), asset.Futures, kline.OneHour, start, start.Add(time.Hour))
 	assert.Error(t, err, "GetHistoricCandles should reject an asset other than spot")
 }
@@ -4699,10 +4741,35 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	})
 
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/klines": reply(t, nil, `[[1793491200000,"1","2","0.5","1.5","10",1793494799999,"15",3,"5","7","0"],[1793494800000,"1.5","2.5","1","2","20",1793498399999,"40",4,"10","20","0"]]`)})
+	const firstHours = `[[1793491200000,"1","2","0.5","1.5","10",1793494799999,"15",3,"5","7","0"],[1793494800000,"1.5","2.5","1","2","20",1793498399999,"40",4,"10","20","0"]]`
+	exp := []kline.Candle{
+		{Time: start, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10},
+		{Time: start.Add(time.Hour), Open: 1.5, High: 2.5, Low: 1, Close: 2, Volume: 20},
+		{Time: start.Add(2 * time.Hour), Open: 2, High: 3, Low: 1.5, Close: 2.5, Volume: 30},
+	}
+	ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/klines": reply(t, nil, firstHours)})
 	candles, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneHour, start, start.Add(2*time.Hour))
 	require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-	assert.Len(t, candles.Candles, 2, "GetHistoricCandlesExtended should return the candles")
+	assert.Equal(t, exp[:2], candles.Candles, "GetHistoricCandlesExtended should return the candles")
+
+	t.Run("window of two requests", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/klines": func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				assert.Equal(t, url.Values{"symbol": {"BTCUSDT"}, "interval": {"1h"}, "startTime": {"1793491200000"}, "endTime": {"1793498400000"}, "limit": {"2"}}, r.URL.Query(), "the first request should cover the first two hours")
+				writeResponse(t, w, firstHours)
+				return
+			}
+			assert.Equal(t, url.Values{"symbol": {"BTCUSDT"}, "interval": {"1h"}, "startTime": {"1793498400000"}, "endTime": {"1793502000000"}, "limit": {"2"}}, r.URL.Query(), "the second request should cover the last hour")
+			writeResponse(t, w, `[[1793498400000,"2","3","1.5","2.5","30",1793501999999,"75",5,"15","37","0"]]`)
+		}})
+		ex.Features.Enabled.Kline.GlobalResultLimit = 2
+		candles, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneHour, start, start.Add(3*time.Hour))
+		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		assert.Equal(t, exp, candles.Candles, "GetHistoricCandlesExtended should return the candles of both requests")
+		assert.Equal(t, int32(2), requests.Load(), "GetHistoricCandlesExtended should ask for each part of the window once")
+	})
 }
 
 func TestKlineCandles(t *testing.T) {
@@ -4851,13 +4918,23 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 
 	var full strings.Builder
 	full.WriteByte('[')
+	exp := make([]exchange.WithdrawalHistory, 0, fundingHistoryPageLimit+1)
 	for i := range fundingHistoryPageLimit {
 		if i > 0 {
 			full.WriteByte(',')
 		}
 		full.WriteString(`{"id":"w` + strconv.Itoa(i) + `","amount":"0.1","transactionFee":"0.0005","coin":"BTC","status":6,"address":"addr","applyTime":"2026-11-12 08:00:00","network":"BTC"}`)
+		exp = append(exp, exchange.WithdrawalHistory{
+			Status: "Completed", TransferID: "w" + strconv.Itoa(i), Timestamp: time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC), Currency: "BTC",
+			Amount: 0.1, Fee: 0.0005, TransferType: "withdrawal", CryptoToAddress: "addr", CryptoChain: "BTC",
+		})
 	}
 	full.WriteByte(']')
+	// An undocumented status is reported by its code
+	exp = append(exp, exchange.WithdrawalHistory{
+		Status: "9", TransferID: "last", Timestamp: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC), Currency: "BTC",
+		Amount: 1, Fee: 0.0005, TransferType: "withdrawal", CryptoToAddress: "addr", CryptoChain: "BTC",
+	})
 	ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /sapi/v1/capital/withdraw/history": func(w http.ResponseWriter, r *http.Request) {
 		q := signedQuery(t, r)
 		assert.Equal(t, "BTC", q.Get("coin"), "each page should be requested for the coin")
@@ -4871,12 +4948,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	}})
 	history, err := ex.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
-	require.Len(t, history, fundingHistoryPageLimit+1, "GetWithdrawalsHistory must collect every page")
-	assert.Equal(t, exchange.WithdrawalHistory{
-		Status: "Completed", TransferID: "w0", Timestamp: time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC), Currency: "BTC",
-		Amount: 0.1, Fee: 0.0005, TransferType: "withdrawal", CryptoToAddress: "addr", CryptoChain: "BTC",
-	}, history[0], "GetWithdrawalsHistory should convert the withdrawals, which carry no transaction ID")
-	assert.Equal(t, "9", history[fundingHistoryPageLimit].Status, "an undocumented status should be reported by its code")
+	assert.Equal(t, exp, history, "GetWithdrawalsHistory should return every page's withdrawals in order")
 
 	_, err = ex.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Spot)
 	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetWithdrawalsHistory should require a coin")

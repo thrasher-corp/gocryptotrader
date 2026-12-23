@@ -405,6 +405,23 @@ func TestWebsocketAPINewOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.NewOneCancelsTheOtherOrder(offline, trailingDelta)
 	require.ErrorIs(t, err, errStopPriceRequired, "NewOneCancelsTheOtherOrder must still require a stop price over REST")
 
+	t.Run("a negative stop price without a trailing delta", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.WebsocketAPI().NewOneCancelsTheOtherOrder(offline, &OneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.002, Price: 80000, StopPrice: -70000})
+		assert.ErrorIs(t, err, errStopPriceOrTrailingDeltaRequired, "NewOneCancelsTheOtherOrder should refuse the order")
+	})
+
+	t.Run("sends negative values, which Binance.US refuses", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
+		_, err := ex.WebsocketAPI().NewOneCancelsTheOtherOrder(t.Context(), &OneCancelsTheOtherOrderRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.002, Price: 80000, LimitIcebergQuantity: -0.000006, TrailingDeltaInBasisPoints: 100,
+			StopPrice: -70000.5, StopLimitPrice: -69900.5, StopIcebergQuantity: -0.000004, StopLimitTimeInForce: TimeInForceGoodTillCancel,
+		})
+		assert.ErrorIs(t, err, errWebsocketAPIRequestFailed, "NewOneCancelsTheOtherOrder should return Binance.US's refusal")
+		assert.ErrorContains(t, err, "Illegal characters found in parameter 'limitIcebergQty'", "NewOneCancelsTheOtherOrder should say which parameter Binance.US refused")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	result, err := ex.WebsocketAPI().NewOneCancelsTheOtherOrder(t.Context(), &OneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "gct-oco-1", Side: SideSell, Quantity: 0.002, Price: 80000, StopPrice: 70000, StopLimitPrice: 69900, StopLimitTimeInForce: TimeInForceGoodTillCancel})
 	require.NoError(t, err, "NewOneCancelsTheOtherOrder must not error")

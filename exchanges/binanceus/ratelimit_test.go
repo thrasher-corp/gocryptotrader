@@ -22,6 +22,38 @@ func TestNewRateLimits(t *testing.T) {
 		})
 	}
 
+	// The cost of each endpoint limit that has one, written out rather than read from the table newRateLimits reads
+	costs := make(map[request.EndpointLimit]endpointCost, len(endpointCosts))
+	for _, c := range []struct {
+		endpointCost
+		limits []request.EndpointLimit
+	}{
+		{endpointCost{ipPool, 1}, []request.EndpointLimit{defaultRate, preventedMatchesRate}},
+		{endpointCost{ipPool, 2}, []request.EndpointLimit{klinesRate, averagePriceRate, symbolsTickerOneRate, ticker24Hour20Rate, queryOrderRate, queryOrderListRate, websocketAPIConnectRate, userDataStreamSubscriptionRate}},
+		{endpointCost{ipPool, 3}, []request.EndpointLimit{openOrdersRate, openOrderListsRate}},
+		{endpointCost{ipPool, 4}, []request.EndpointLimit{aggregatedTradesRate, symbolsTickerAllRate, rollingWindowTicker1Rate, tradingDayTicker1Rate}},
+		{endpointCost{ipPool, 5}, []request.EndpointLimit{orderbookDepth100Rate, accountTradesByOrderIDRate}},
+		{endpointCost{ipPool, 10}, []request.EndpointLimit{accountInformationRate, preventedMatchesByOrderIDRate, allOrdersRate, allOrderListsRate, withdrawalAddressListRate, convertDustRate, creditLineAccountRate}},
+		{endpointCost{ipPool, 20}, []request.EndpointLimit{exchangeInfoRate, rollingWindowTicker5Rate, tradingDayTicker5Rate, accountCommissionRate, orderRateLimitRate, accountTradesRate}},
+		{endpointCost{ipPool, 25}, []request.EndpointLimit{tradesRate, orderbookDepth500Rate}},
+		{endpointCost{ipPool, 40}, []request.EndpointLimit{ticker24Hour100Rate, rollingWindowTicker10Rate, tradingDayTicker10Rate, myFiltersRate, openOrdersAllRate}},
+		{endpointCost{ipPool, 50}, []request.EndpointLimit{orderbookDepth1000Rate}},
+		{endpointCost{ipPool, 80}, []request.EndpointLimit{ticker24HourAllRate}},
+		{endpointCost{ipPool, 100}, []request.EndpointLimit{rollingWindowTicker25Rate, tradingDayTicker25Rate}},
+		{endpointCost{ipPool, 200}, []request.EndpointLimit{rollingWindowTickerMaxRate, tradingDayTickerMaxRate}},
+		{endpointCost{ipPool, 250}, []request.EndpointLimit{orderbookDepth5000Rate}},
+		{endpointCost{cancelPool, 1}, []request.EndpointLimit{cancelRate}},
+		{endpointCost{cancelPool, 2}, []request.EndpointLimit{cancelLookupRate}},
+		{endpointCost{cancelPool, 40}, []request.EndpointLimit{cancelAllListingRate}},
+		{endpointCost{orderPool, 1}, []request.EndpointLimit{orderRate}},
+		{endpointCost{orderPool, 2}, []request.EndpointLimit{oneCancelsTheOtherOrderRate}},
+	} {
+		for _, epl := range c.limits {
+			costs[epl] = c.endpointCost
+		}
+	}
+	assert.Equal(t, costs, endpointCosts, "endpointCosts should hold the cost of each endpoint limit that has one")
+
 	pools := make(map[rateLimitPool]*request.RateLimiterWithWeight, len(poolBudgets))
 	for epl := defaultRate; epl < wsConnectionMessageRate; epl++ {
 		cost, ok := endpointCosts[epl]

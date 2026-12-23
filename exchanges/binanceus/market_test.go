@@ -480,7 +480,7 @@ func TestGetTickerData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTickerData must reject a nil request")
 	_, err = e.GetTickerData(t.Context(), &RollingWindowTickerRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "GetTickerData must reject a request without symbols")
-	_, err = e.GetTickerData(t.Context(), &RollingWindowTickerRequest{Symbols: make(currency.Pairs, tickerSymbolsLimit+1)})
+	_, err = e.GetTickerData(t.Context(), &RollingWindowTickerRequest{Symbols: make(currency.Pairs, 101)})
 	require.ErrorIs(t, err, errTooManySymbols, "GetTickerData must reject more than 100 symbols")
 	_, err = e.GetTickerData(t.Context(), &RollingWindowTickerRequest{Symbols: currency.Pairs{currency.EMPTYPAIR}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetTickerData must reject an empty pair")
@@ -532,7 +532,7 @@ func TestGetTradingDayTicker(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTradingDayTicker must reject a nil request")
 	_, err = e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "GetTradingDayTicker must reject a request without symbols")
-	_, err = e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{Symbols: make(currency.Pairs, tickerSymbolsLimit+1)})
+	_, err = e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{Symbols: make(currency.Pairs, 101)})
 	require.ErrorIs(t, err, errTooManySymbols, "GetTradingDayTicker must reject more than 100 symbols")
 	_, err = e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{Symbols: currency.Pairs{currency.EMPTYPAIR}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetTradingDayTicker must reject an empty pair")
@@ -610,9 +610,28 @@ func TestWindowSizeToString(t *testing.T) {
 	}
 }
 
+// documentedKlineIntervals lists the kline intervals Binance.US documents, independently of the table the code reads
+var documentedKlineIntervals = []klineInterval{
+	{String: "1m", Interval: kline.OneMin},
+	{String: "3m", Interval: kline.ThreeMin},
+	{String: "5m", Interval: kline.FiveMin},
+	{String: "15m", Interval: kline.FifteenMin},
+	{String: "30m", Interval: kline.ThirtyMin},
+	{String: "1h", Interval: kline.OneHour},
+	{String: "2h", Interval: kline.TwoHour},
+	{String: "4h", Interval: kline.FourHour},
+	{String: "6h", Interval: kline.SixHour},
+	{String: "8h", Interval: kline.EightHour},
+	{String: "12h", Interval: kline.TwelveHour},
+	{String: "1d", Interval: kline.OneDay},
+	{String: "3d", Interval: kline.ThreeDay},
+	{String: "1w", Interval: kline.OneWeek},
+	{String: "1M", Interval: kline.OneMonth},
+}
+
 func TestFormatToInterval(t *testing.T) {
 	t.Parallel()
-	for _, i := range klineIntervalList {
+	for _, i := range documentedKlineIntervals {
 		t.Run(i.String, func(t *testing.T) {
 			t.Parallel()
 			got, err := formatToInterval(i.String)
@@ -631,7 +650,7 @@ func TestFormatToInterval(t *testing.T) {
 
 func TestIntervalToString(t *testing.T) {
 	t.Parallel()
-	for _, i := range klineIntervalList {
+	for _, i := range documentedKlineIntervals {
 		t.Run(i.String, func(t *testing.T) {
 			t.Parallel()
 			got, err := intervalToString(i.Interval)
@@ -650,6 +669,6 @@ func TestIntervalToString(t *testing.T) {
 
 func TestCheckTickerSymbols(t *testing.T) {
 	t.Parallel()
-	assert.NoError(t, checkTickerSymbols(tickerSymbolsLimit), "checkTickerSymbols should accept the maximum")
-	assert.ErrorIs(t, checkTickerSymbols(tickerSymbolsLimit+1), errTooManySymbols, "checkTickerSymbols should refuse more than the maximum")
+	assert.NoError(t, checkTickerSymbols(100), "checkTickerSymbols should accept the maximum")
+	assert.ErrorIs(t, checkTickerSymbols(101), errTooManySymbols, "checkTickerSymbols should refuse more than the maximum")
 }

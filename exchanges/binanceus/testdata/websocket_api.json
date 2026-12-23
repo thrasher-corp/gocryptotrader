@@ -1139,6 +1139,26 @@
      }
     ]
    }
+  },
+  {
+   "security": "signed",
+   "params": {
+    "limitIcebergQty": "-0.000006",
+    "price": "80000",
+    "quantity": "0.002",
+    "side": "SELL",
+    "stopIcebergQty": "-0.000004",
+    "stopLimitPrice": "-69900.5",
+    "stopLimitTimeInForce": "GTC",
+    "stopPrice": "-70000.5",
+    "symbol": "BTCUSDT",
+    "trailingDelta": "100"
+   },
+   "status": 400,
+   "error": {
+    "code": -1100,
+    "msg": "Illegal characters found in parameter 'limitIcebergQty'; legal range is '^([0-9]{1,20})(\\.[0-9]{1,20})?$'."
+   }
   }
  ],
  "orderList.status": [

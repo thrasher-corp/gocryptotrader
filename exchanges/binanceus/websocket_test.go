@@ -129,7 +129,7 @@ func TestWebsocketManagerSetup(t *testing.T) {
 	assert.Same(t, exch, setup.ExchangeConfig, "ExchangeConfig should be the exchange's configuration")
 	assert.Same(t, &ex.Features.Supports.WebsocketCapabilities, setup.Features, "Features should be the exchange's websocket capabilities")
 	assert.True(t, setup.UseMultiConnectionManagement, "UseMultiConnectionManagement should be set")
-	assert.Equal(t, maxStreamsPerConnection, setup.MaxWebsocketSubscriptionsPerConnection, "MaxWebsocketSubscriptionsPerConnection should be the most streams a connection carries")
+	assert.Equal(t, 1024, setup.MaxWebsocketSubscriptionsPerConnection, "MaxWebsocketSubscriptionsPerConnection should be the most streams a connection carries")
 	assert.True(t, setup.InvalidateOrderbooksOnShutdown, "InvalidateOrderbooksOnShutdown should be set, as UpdateOrderbook defers to the books the streams load")
 
 	t.Run("newWebsocketTestExchange's websocket setups carry limits of their own in mock tests and the shared ones live", func(t *testing.T) {
@@ -317,8 +317,7 @@ func TestShutdownWebsocketFor(t *testing.T) {
 	})
 }
 
-func TestHandleServerShutdown(t *testing.T) {
-	t.Parallel()
+func TestHandleServerShutdown(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its case runs in parallel
 	ex := newStreamTestExchange(t)
 	apiConn := newFakeConnection()
 	ex.wsAPI.set(apiConn, time.Hour)
@@ -1394,8 +1393,11 @@ func TestManageSubs(t *testing.T) {
 
 	t.Run("order book stream unsubscription", func(t *testing.T) {
 		t.Parallel()
-		// Connecting subscribed with the connection's one message, so the next waits an hour
-		hourLimit := func(s *websocket.ConnectionSetup) { s.RateLimit = request.NewWeightedRateLimitByDuration(time.Hour) }
+		// Connecting subscribed with the connection's one message, so the next waits two minutes: past the deadline the
+		// request carries, yet not for good if it is sent without its context
+		longLimit := func(s *websocket.ConnectionSetup) {
+			s.RateLimit = request.NewWeightedRateLimitByDuration(2 * time.Minute)
+		}
 		for _, tc := range []struct {
 			name        string
 			stream      string
@@ -1410,8 +1412,8 @@ func TestManageSubs(t *testing.T) {
 			{name: "unanswered", stream: "silent@depth@100ms", setup: func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit = 2 * time.Second }, err: websocket.ErrSignatureTimeout, invalidated: true},
 			// No rate limit, as waiting for one could use up the context before the request is sent
 			{name: "wait for the answer ended", stream: "silent@depth@100ms", setup: func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit, s.RateLimit = time.Minute, nil }, ctxTimeout: time.Second, err: context.DeadlineExceeded, invalidated: true},
-			{name: "wait to send refused for its deadline", stream: "btcusdt@depth@100ms", setup: hourLimit, ctxTimeout: time.Minute, err: context.DeadlineExceeded},
-			{name: "cancelled before sending", stream: "btcusdt@depth@100ms", setup: hourLimit, cancelled: true, err: context.Canceled},
+			{name: "wait to send refused for its deadline", stream: "btcusdt@depth@100ms", setup: longLimit, ctxTimeout: time.Minute, err: context.DeadlineExceeded},
+			{name: "cancelled before sending", stream: "btcusdt@depth@100ms", setup: longLimit, cancelled: true, err: context.Canceled},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()

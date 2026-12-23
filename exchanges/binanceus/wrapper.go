@@ -677,16 +677,17 @@ func orderSideString(side order.Side) (Side, error) {
 }
 
 // resolveTriggerOrderType returns the limit form of a bare stop or take profit order when it has a price and the market
-// form otherwise, since Stop and TakeProfit leave open which of Binance.US's two order types is meant
+// form otherwise, since Stop and TakeProfit leave open which of Binance.US's two order types is meant. A negative price
+// counts as one, so that the order is refused rather than placed as a market order
 func resolveTriggerOrderType(t order.Type, price float64) order.Type {
 	switch t {
 	case order.Stop:
-		if price > 0 {
+		if price != 0 {
 			return order.StopLimit
 		}
 		return order.StopMarket
 	case order.TakeProfit:
-		if price > 0 {
+		if price != 0 {
 			return order.TakeProfitLimit
 		}
 		return order.TakeProfitMarket

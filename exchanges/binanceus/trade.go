@@ -70,25 +70,25 @@ func (e *Exchange) newOrderParams(req *NewOrderRequest) (url.Values, error) {
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", formatFloat(req.Quantity))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", formatFloat(req.QuoteOrderQuantity))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", formatFloat(req.Price))
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
 	}
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", formatFloat(req.StopPrice))
 	}
 	if req.TrailingDeltaInBasisPoints != 0 {
 		params.Set("trailingDelta", strconv.FormatUint(req.TrailingDeltaInBasisPoints, 10))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", formatFloat(req.IcebergQuantity))
 	}
 	if req.NewOrderResponseType != "" {
@@ -283,13 +283,13 @@ func (e *Exchange) cancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.TimeInForce != "" {
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", formatFloat(req.Quantity))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", formatFloat(req.QuoteOrderQuantity))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", formatFloat(req.Price))
 	}
 	if req.CancelNewClientOrderID != "" {
@@ -310,13 +310,13 @@ func (e *Exchange) cancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.StrategyType != 0 {
 		params.Set("strategyType", strconv.FormatUint(req.StrategyType, 10))
 	}
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", formatFloat(req.StopPrice))
 	}
 	if req.TrailingDeltaInBasisPoints != 0 {
 		params.Set("trailingDelta", strconv.FormatUint(req.TrailingDeltaInBasisPoints, 10))
 	}
-	if req.IcebergQuantity > 0 {
+	if req.IcebergQuantity != 0 {
 		params.Set("icebergQty", formatFloat(req.IcebergQuantity))
 	}
 	if req.NewOrderResponseType != "" {
@@ -440,7 +440,7 @@ func (e *Exchange) newOneCancelsTheOtherOrder(ctx context.Context, req *OneCance
 	case !useWebsocket && req.StopPrice <= 0:
 		return nil, errStopPriceRequired
 	}
-	if req.StopLimitPrice > 0 && req.StopLimitTimeInForce == "" {
+	if req.StopLimitPrice != 0 && req.StopLimitTimeInForce == "" {
 		return nil, errStopLimitTimeInForceRequired
 	}
 	params := url.Values{}
@@ -448,7 +448,7 @@ func (e *Exchange) newOneCancelsTheOtherOrder(ctx context.Context, req *OneCance
 	params.Set("side", string(req.Side))
 	params.Set("quantity", formatFloat(req.Quantity))
 	params.Set("price", formatFloat(req.Price))
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", formatFloat(req.StopPrice))
 	}
 	if req.ListClientOrderID != "" {
@@ -457,7 +457,7 @@ func (e *Exchange) newOneCancelsTheOtherOrder(ctx context.Context, req *OneCance
 	if req.LimitClientOrderID != "" {
 		params.Set("limitClientOrderId", req.LimitClientOrderID)
 	}
-	if req.LimitIcebergQuantity > 0 {
+	if req.LimitIcebergQuantity != 0 {
 		params.Set("limitIcebergQty", formatFloat(req.LimitIcebergQuantity))
 	}
 	if req.TrailingDeltaInBasisPoints != 0 {
@@ -466,10 +466,10 @@ func (e *Exchange) newOneCancelsTheOtherOrder(ctx context.Context, req *OneCance
 	if req.StopClientOrderID != "" {
 		params.Set("stopClientOrderId", req.StopClientOrderID)
 	}
-	if req.StopLimitPrice > 0 {
+	if req.StopLimitPrice != 0 {
 		params.Set("stopLimitPrice", formatFloat(req.StopLimitPrice))
 	}
-	if req.StopIcebergQuantity > 0 {
+	if req.StopIcebergQuantity != 0 {
 		params.Set("stopIcebergQty", formatFloat(req.StopIcebergQuantity))
 	}
 	if req.StopLimitTimeInForce != "" {

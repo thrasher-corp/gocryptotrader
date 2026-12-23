@@ -94,6 +94,18 @@ func TestNewOrderParams(t *testing.T) {
 			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket},
 			exp:  url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}},
 		},
+		{
+			name: "negative values",
+			req: &NewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeStopLossLimit, TimeInForce: TimeInForceGoodTillCancel,
+				Quantity: -0.00001234, QuoteOrderQuantity: -25.5, Price: -80000.01, StopPrice: -79999.99, IcebergQuantity: -0.000005,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"STOP_LOSS_LIMIT"}, "timeInForce": {"GTC"},
+				"quantity": {"-0.00001234"}, "quoteOrderQty": {"-25.5"}, "price": {"-80000.01"}, "stopPrice": {"-79999.99"},
+				"icebergQty": {"-0.000005"},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -509,28 +521,52 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 	_, err := e.CancelExistingOrderAndSendNewOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelExistingOrderAndSendNewOrder must reject a nil request")
 
-	t.Run("sends every parameter", func(t *testing.T) {
-		t.Parallel()
-		exp := url.Values{
-			"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_LOSS_LIMIT"}, "cancelReplaceMode": {"ALLOW_FAILURE"},
-			"timeInForce": {"IOC"}, "quantity": {"0.00001234"}, "quoteOrderQty": {"12.5"}, "price": {"69000.01"},
-			"cancelNewClientOrderId": {"cancel-1"}, "cancelOrigClientOrderId": {"orig-1"}, "cancelOrderId": {"9"},
-			"newClientOrderId": {"new-1"}, "strategyId": {"7"}, "strategyType": {"1000000"}, "stopPrice": {"69500.5"},
-			"trailingDelta": {"50"}, "icebergQty": {"0.000005"}, "newOrderRespType": {"ACK"},
-			"selfTradePreventionMode": {"EXPIRE_TAKER"}, "cancelRestrictions": {"ONLY_PARTIALLY_FILLED"},
-		}
-		ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order/cancelReplace", exp, `{"cancelResult":"SUCCESS","newOrderResult":"SUCCESS"}`)
-		result, err := ex.CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{
-			Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeStopLossLimit, CancelReplaceMode: CancelReplaceModeAllowFailure,
-			TimeInForce: TimeInForceImmediateOrCancel, Quantity: 0.00001234, QuoteOrderQuantity: 12.5, Price: 69000.01,
-			CancelNewClientOrderID: "cancel-1", CancelOriginalClientOrderID: "orig-1", CancelOrderID: 9, NewClientOrderID: "new-1",
-			StrategyID: 7, StrategyType: 1000000, StopPrice: 69500.5, TrailingDeltaInBasisPoints: 50, IcebergQuantity: 0.000005,
-			NewOrderResponseType: NewOrderResponseTypeAcknowledgement, SelfTradePreventionMode: SelfTradePreventionModeExpireTaker,
-			CancelRestrictions: CancelRestrictionsOnlyPartiallyFilled,
+	for _, tc := range []struct {
+		name string
+		req  *CancelReplaceOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "sends every parameter",
+			req: &CancelReplaceOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeStopLossLimit, CancelReplaceMode: CancelReplaceModeAllowFailure,
+				TimeInForce: TimeInForceImmediateOrCancel, Quantity: 0.00001234, QuoteOrderQuantity: 12.5, Price: 69000.01,
+				CancelNewClientOrderID: "cancel-1", CancelOriginalClientOrderID: "orig-1", CancelOrderID: 9, NewClientOrderID: "new-1",
+				StrategyID: 7, StrategyType: 1000000, StopPrice: 69500.5, TrailingDeltaInBasisPoints: 50, IcebergQuantity: 0.000005,
+				NewOrderResponseType: NewOrderResponseTypeAcknowledgement, SelfTradePreventionMode: SelfTradePreventionModeExpireTaker,
+				CancelRestrictions: CancelRestrictionsOnlyPartiallyFilled,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"STOP_LOSS_LIMIT"}, "cancelReplaceMode": {"ALLOW_FAILURE"},
+				"timeInForce": {"IOC"}, "quantity": {"0.00001234"}, "quoteOrderQty": {"12.5"}, "price": {"69000.01"},
+				"cancelNewClientOrderId": {"cancel-1"}, "cancelOrigClientOrderId": {"orig-1"}, "cancelOrderId": {"9"},
+				"newClientOrderId": {"new-1"}, "strategyId": {"7"}, "strategyType": {"1000000"}, "stopPrice": {"69500.5"},
+				"trailingDelta": {"50"}, "icebergQty": {"0.000005"}, "newOrderRespType": {"ACK"},
+				"selfTradePreventionMode": {"EXPIRE_TAKER"}, "cancelRestrictions": {"ONLY_PARTIALLY_FILLED"},
+			},
+		},
+		{
+			name: "sends negative values",
+			req: &CancelReplaceOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeStopLossLimit, CancelReplaceMode: CancelReplaceModeStopOnFailure,
+				TimeInForce: TimeInForceGoodTillCancel, Quantity: -0.00001234, QuoteOrderQuantity: -12.5, Price: -69000.01, CancelOrderID: 9,
+				StopPrice: -69500.5, IcebergQuantity: -0.000005,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"STOP_LOSS_LIMIT"}, "cancelReplaceMode": {"STOP_ON_FAILURE"},
+				"timeInForce": {"GTC"}, "quantity": {"-0.00001234"}, "quoteOrderQty": {"-12.5"}, "price": {"-69000.01"}, "cancelOrderId": {"9"},
+				"stopPrice": {"-69500.5"}, "icebergQty": {"-0.000005"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order/cancelReplace", tc.exp, `{"cancelResult":"SUCCESS","newOrderResult":"SUCCESS"}`)
+			result, err := ex.CancelExistingOrderAndSendNewOrder(t.Context(), tc.req)
+			require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")
+			assert.Equal(t, &CancelAndReplaceResponse{CancelResult: "SUCCESS", NewOrderResult: "SUCCESS"}, result, "CancelExistingOrderAndSendNewOrder should decode the outcome")
 		})
-		require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")
-		assert.Equal(t, &CancelAndReplaceResponse{CancelResult: "SUCCESS", NewOrderResult: "SUCCESS"}, result, "CancelExistingOrderAndSendNewOrder should decode the outcome")
-	})
+	}
 
 	t.Run("decodes the matches self-trade prevention prevented for the new order", func(t *testing.T) {
 		t.Parallel()
@@ -745,6 +781,10 @@ func TestNewOneCancelsTheOtherOrder(t *testing.T) {
 		{name: "no price", modify: func(r *OneCancelsTheOtherOrderRequest) { r.Price = 0 }, err: order.ErrPriceMustBeSetIfLimitOrder},
 		{name: "no stop price", modify: func(r *OneCancelsTheOtherOrderRequest) { r.StopPrice = 0 }, err: errStopPriceRequired},
 		{name: "a stop limit price without its time in force", modify: func(r *OneCancelsTheOtherOrderRequest) { r.StopLimitPrice = 69900 }, err: errStopLimitTimeInForceRequired},
+		{name: "a negative quantity", modify: func(r *OneCancelsTheOtherOrderRequest) { r.Quantity = -0.002 }, err: order.ErrAmountIsInvalid},
+		{name: "a negative price", modify: func(r *OneCancelsTheOtherOrderRequest) { r.Price = -80000 }, err: order.ErrPriceMustBeSetIfLimitOrder},
+		{name: "a negative stop price", modify: func(r *OneCancelsTheOtherOrderRequest) { r.StopPrice = -70000 }, err: errStopPriceRequired},
+		{name: "a negative stop limit price without its time in force", modify: func(r *OneCancelsTheOtherOrderRequest) { r.StopLimitPrice = -69900 }, err: errStopLimitTimeInForceRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -757,23 +797,45 @@ func TestNewOneCancelsTheOtherOrder(t *testing.T) {
 	_, err := e.NewOneCancelsTheOtherOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "NewOneCancelsTheOtherOrder must reject a nil request")
 
-	t.Run("sends every parameter at full precision", func(t *testing.T) {
-		t.Parallel()
-		exp := url.Values{
-			"symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"0.00001234"}, "price": {"60000.01"}, "stopPrice": {"80000.12"},
-			"listClientOrderId": {"list-1"}, "limitClientOrderId": {"limit-1"}, "limitIcebergQty": {"0.000006"}, "trailingDelta": {"25"},
-			"stopClientOrderId": {"stop-1"}, "stopLimitPrice": {"80100.5"}, "stopIcebergQty": {"0.000004"},
-			"stopLimitTimeInForce": {"FOK"}, "newOrderRespType": {"FULL"}, "selfTradePreventionMode": {"EXPIRE_MAKER"},
-		}
-		ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order/oco", exp, `{}`)
-		_, err := ex.NewOneCancelsTheOtherOrder(t.Context(), &OneCancelsTheOtherOrderRequest{
-			Symbol: currency.NewBTCUSDT(), ListClientOrderID: "list-1", Side: SideBuy, Quantity: 0.00001234, LimitClientOrderID: "limit-1",
-			Price: 60000.01, LimitIcebergQuantity: 0.000006, TrailingDeltaInBasisPoints: 25, StopClientOrderID: "stop-1", StopPrice: 80000.12,
-			StopLimitPrice: 80100.5, StopIcebergQuantity: 0.000004, StopLimitTimeInForce: TimeInForceFillOrKill,
-			NewOrderResponseType: NewOrderResponseTypeFull, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+	for _, tc := range []struct {
+		name string
+		req  *OneCancelsTheOtherOrderRequest
+		exp  url.Values
+	}{
+		{
+			name: "sends every parameter at full precision",
+			req: &OneCancelsTheOtherOrderRequest{
+				Symbol: currency.NewBTCUSDT(), ListClientOrderID: "list-1", Side: SideBuy, Quantity: 0.00001234, LimitClientOrderID: "limit-1",
+				Price: 60000.01, LimitIcebergQuantity: 0.000006, TrailingDeltaInBasisPoints: 25, StopClientOrderID: "stop-1", StopPrice: 80000.12,
+				StopLimitPrice: 80100.5, StopIcebergQuantity: 0.000004, StopLimitTimeInForce: TimeInForceFillOrKill,
+				NewOrderResponseType: NewOrderResponseTypeFull, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"BUY"}, "quantity": {"0.00001234"}, "price": {"60000.01"}, "stopPrice": {"80000.12"},
+				"listClientOrderId": {"list-1"}, "limitClientOrderId": {"limit-1"}, "limitIcebergQty": {"0.000006"}, "trailingDelta": {"25"},
+				"stopClientOrderId": {"stop-1"}, "stopLimitPrice": {"80100.5"}, "stopIcebergQty": {"0.000004"},
+				"stopLimitTimeInForce": {"FOK"}, "newOrderRespType": {"FULL"}, "selfTradePreventionMode": {"EXPIRE_MAKER"},
+			},
+		},
+		{
+			name: "sends negative values",
+			req: &OneCancelsTheOtherOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.002, Price: 80000, LimitIcebergQuantity: -0.000006, StopPrice: 70000,
+				StopLimitPrice: -69900.5, StopIcebergQuantity: -0.000004, StopLimitTimeInForce: TimeInForceGoodTillCancel,
+			},
+			exp: url.Values{
+				"symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.002"}, "price": {"80000"}, "limitIcebergQty": {"-0.000006"}, "stopPrice": {"70000"},
+				"stopLimitPrice": {"-69900.5"}, "stopIcebergQty": {"-0.000004"}, "stopLimitTimeInForce": {"GTC"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order/oco", tc.exp, `{}`)
+			_, err := ex.NewOneCancelsTheOtherOrder(t.Context(), tc.req)
+			require.NoError(t, err, "NewOneCancelsTheOtherOrder must not error")
 		})
-		require.NoError(t, err, "NewOneCancelsTheOtherOrder must not error")
-	})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.NewOneCancelsTheOtherOrder(t.Context(), &OneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "gct-oco-1", Side: SideSell, Quantity: 0.002, Price: 80000, StopPrice: 70000, StopLimitPrice: 69900, StopLimitTimeInForce: TimeInForceGoodTillCancel})

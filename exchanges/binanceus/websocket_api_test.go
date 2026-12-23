@@ -272,18 +272,18 @@ func limitToTwoRequests(tb testing.TB, ex *Exchange, epl request.EndpointLimit) 
 // ten seconds later
 const requestWait = 15 * time.Second
 
-// returnsWithin returns the error send returns, failing tb if send has not returned within requestWait, so that a
-// request left waiting on a limit with a context of its own fails the test rather than holding it until go test's
-// timeout
-func returnsWithin(tb testing.TB, send func() error) error {
+// returnsWithin returns the error call returns, failing tb if call has not returned within limit, so that a call left
+// waiting with a context of its own, or repeating what it does without end, fails the test rather than holding it until
+// go test's timeout
+func returnsWithin(tb testing.TB, limit time.Duration, call func() error) error {
 	tb.Helper()
-	sent := make(chan error, 1)
-	go func() { sent <- send() }()
+	returned := make(chan error, 1)
+	go func() { returned <- call() }()
 	select {
-	case err := <-sent:
+	case err := <-returned:
 		return err
-	case <-time.After(requestWait):
-		require.FailNow(tb, "the request must return within 15 seconds")
+	case <-time.After(limit):
+		require.FailNowf(tb, "call has not returned", "it must return within %s", limit)
 		return nil
 	}
 }
@@ -1450,8 +1450,7 @@ func TestSendAPIKeyWebsocketAPIRequest(t *testing.T) {
 	})
 }
 
-func TestSendSignedWebsocketAPIRequest(t *testing.T) {
-	t.Parallel()
+func TestSendSignedWebsocketAPIRequest(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	t.Run("errors while the websocket is disconnected", func(t *testing.T) {
 		t.Parallel()
 		err := newWebsocketTestExchange(t).SendSignedWebsocketAPIRequest(t.Context(), defaultRate, "account.status", nil, nil)
@@ -1608,9 +1607,9 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 						require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 						requireOneDrawn := limitToTwoRequests(t, ex, tc.epl)
 						send := func() error { return ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result) }
-						require.NoError(t, returnsWithin(t, send), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
+						require.NoError(t, returnsWithin(t, requestWait, send), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
 						requireOneDrawn(t)
-						err := returnsWithin(t, send)
+						err := returnsWithin(t, requestWait, send)
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "SendSignedWebsocketAPIRequest should draw on the endpoint limit it is given")
 						assert.EqualValues(t, 1, received.Load(), "only the admitted request should reach the server")
 						assert.EqualValues(t, 1, total.Load(), "SendSignedWebsocketAPIRequest should send nothing beside the request its rate limit admits")
