@@ -82,8 +82,7 @@ func executeStrategyFromFile(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func executeStrategyFromFileRequest(c *cli.Context) (*btrpc.ExecuteStrategyFromFileRequest, error) {
@@ -149,8 +148,7 @@ func listAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var startTaskCommand = &cli.Command{
@@ -187,8 +185,7 @@ func startTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var startAllTasksCommand = &cli.Command{
@@ -213,8 +210,7 @@ func startAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var stopTaskCommand = &cli.Command{
@@ -252,8 +248,7 @@ func stopTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var stopAllTasksCommand = &cli.Command{
@@ -278,8 +273,7 @@ func stopAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var clearTaskCommand = &cli.Command{
@@ -317,8 +311,7 @@ func clearTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var clearAllTasksCommand = &cli.Command{
@@ -343,8 +336,7 @@ func clearAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var executeStrategyFromConfigCommand = &cli.Command{
@@ -564,6 +556,5 @@ func executeStrategyFromConfig(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

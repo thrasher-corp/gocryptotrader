@@ -90,6 +90,33 @@ func TestRejectPositionalArguments(t *testing.T) {
 	})
 }
 
+func TestJSONOutput(t *testing.T) {
+	// These cases replace os.Stdout, so they run in order
+	output, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err, "Create must not error")
+	stdout := os.Stdout
+	defer func() { os.Stdout = stdout }()
+	os.Stdout = output
+
+	t.Run("prints indented JSON", func(t *testing.T) {
+		require.NoError(t, jsonOutput(map[string]bool{"started": true}), "jsonOutput must not error")
+		printed, err := os.ReadFile(output.Name())
+		require.NoError(t, err, "ReadFile must not error")
+		assert.Equal(t, "{\n \"started\": true\n}", string(printed), "jsonOutput should print the value")
+	})
+	t.Run("value which JSON can't hold", func(t *testing.T) {
+		err := jsonOutput(make(chan int))
+		assert.ErrorIs(t, err, errPrintResponse, "jsonOutput should return the printing error")
+		assert.ErrorContains(t, err, "chan int", "jsonOutput should return the encoding error")
+	})
+	require.NoError(t, output.Close(), "Close must not error")
+	t.Run("failed write", func(t *testing.T) {
+		err := jsonOutput("reply")
+		assert.ErrorIs(t, err, errPrintResponse, "jsonOutput should return the printing error")
+		assert.ErrorIs(t, err, fs.ErrClosed, "jsonOutput should return the write error")
+	})
+}
+
 func TestMainRejectsPositionalArguments(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("BTCLI_TEST_MAIN") == "1" {

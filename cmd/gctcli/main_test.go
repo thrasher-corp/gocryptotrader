@@ -29,7 +29,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -128,9 +127,10 @@ func testCommands(t *testing.T, tests []commandTest) {
 				require.Equal(t, tc.method, requests[0].method, "command must call the expected RPC")
 				assert.Truef(t, expected(requests[0].message), "command should send %v, not %v", wantAt(start), requests[0].message)
 			}
+			stream := rpcMethod(tc.method).IsStreamingServer()
 			t.Run("sends the request and prints the reply", func(t *testing.T) {
 				server.answer(tc.replies, nil)
-				printed, err := runCommand(t, server.address, server.certFile, command, flags)
+				printed, err := runCommand(t, server.address, server.certFile, command, flags, stream)
 				if tc.wantErr != nil {
 					assert.ErrorIs(t, err, tc.wantErr, "command should return the expected error")
 				} else {
@@ -156,7 +156,7 @@ func testCommands(t *testing.T, tests []commandTest) {
 			if tc.replies == nil {
 				t.Run("returns an error if it can't print the reply", func(t *testing.T) {
 					server.answer(nil, nil)
-					err := runCommandTo(t, closedFile(t), server.address, server.certFile, command, flags)
+					err := runCommandTo(t, closedFile(t), server.address, server.certFile, command, flags, false)
 					assert.ErrorIs(t, err, errPrintResponse, "command should return the printing error")
 					checkRequest(t)
 				})
@@ -164,16 +164,16 @@ func testCommands(t *testing.T, tests []commandTest) {
 			var printedWithoutReply string
 			t.Run("returns a rejection from the server", func(t *testing.T) {
 				server.answer(nil, errRejected)
-				printed, err := runCommand(t, server.address, server.certFile, command, flags)
+				printed, err := runCommand(t, server.address, server.certFile, command, flags, stream)
 				assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 				checkRequest(t)
 				printedWithoutReply = printed
 			})
-			if rpcMethod(tc.method).IsStreamingServer() {
+			if stream {
 				t.Run("returns an error which follows a reply", func(t *testing.T) {
 					require.NotEmpty(t, tc.replies, "a stream's test must have replies")
 					server.answer(tc.replies[:1], errRejected)
-					printed, err := runCommand(t, server.address, server.certFile, command, flags)
+					printed, err := runCommand(t, server.address, server.certFile, command, flags, stream)
 					assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 					assert.Greater(t, len(printed), len(printedWithoutReply), "command should print the reply")
 					if len(tc.replies) > 1 {
@@ -200,7 +200,7 @@ func testCommands(t *testing.T, tests []commandTest) {
 						for _, off := range switchedOff {
 							t.Run(off.name, func(t *testing.T) {
 								server.answer(nil, errRejected)
-								_, err := runCommand(t, server.address, server.certFile, command, off.flags)
+								_, err := runCommand(t, server.address, server.certFile, command, off.flags, false)
 								assert.ErrorContains(t, err, reason, "command should say what is missing")
 								assert.Empty(t, server.take(), "command should not send a request")
 							})
@@ -212,7 +212,7 @@ func testCommands(t *testing.T, tests []commandTest) {
 					for _, off := range switchedOff {
 						t.Run(off.name, func(t *testing.T) {
 							server.answer(nil, errRejected)
-							_, err := runCommand(t, server.address, server.certFile, command, off.flags)
+							_, err := runCommand(t, server.address, server.certFile, command, off.flags, false)
 							assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 							requests := server.take()
 							require.Len(t, requests, 1, "command must send one request")
@@ -249,7 +249,7 @@ func testCommands(t *testing.T, tests []commandTest) {
 				if slices.Contains(tc.serverChecks, invalid.name) {
 					t.Run("leaves an invalid "+invalid.name+" to the server", func(t *testing.T) {
 						server.answer(nil, errRejected)
-						_, err := runCommand(t, server.address, server.certFile, command, invalidFlags)
+						_, err := runCommand(t, server.address, server.certFile, command, invalidFlags, false)
 						assert.ErrorIs(t, err, errRejected, "command should return the server's error")
 						assert.Len(t, server.take(), 1, "command should send one request")
 					})
@@ -257,13 +257,13 @@ func testCommands(t *testing.T, tests []commandTest) {
 				}
 				t.Run("rejects an invalid "+invalid.name, func(t *testing.T) {
 					server.answer(nil, errRejected)
-					_, err := runCommand(t, server.address, server.certFile, command, invalidFlags)
+					_, err := runCommand(t, server.address, server.certFile, command, invalidFlags, false)
 					assert.ErrorContains(t, err, invalid.reason, "command should say what is invalid")
 					assert.Empty(t, server.take(), "command should not send a request")
 				})
 			}
 			t.Run("needs the server's certificate", func(t *testing.T) {
-				_, err := runCommand(t, server.address, filepath.Join(t.TempDir(), "cert.pem"), command, flags)
+				_, err := runCommand(t, server.address, filepath.Join(t.TempDir(), "cert.pem"), command, flags, false)
 				assert.ErrorIs(t, err, fs.ErrNotExist, "command should return the certificate error")
 				assert.Empty(t, server.take(), "command should not send a request")
 			})
@@ -271,26 +271,36 @@ func testCommands(t *testing.T, tests []commandTest) {
 	}
 }
 
-// runCommand runs gctcli against the server at address and returns what it printed
-func runCommand(t *testing.T, address, certFile, command string, flags []string) (string, error) {
+// runCommand runs gctcli against the server at address and returns what it printed. With stream set, it must return once its stream ends.
+func runCommand(t *testing.T, address, certFile, command string, flags []string, stream bool) (string, error) {
 	t.Helper()
 	output, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
 	require.NoError(t, err, "Create must not error")
-	runErr := runCommandTo(t, output, address, certFile, command, flags)
+	runErr := runCommandTo(t, output, address, certFile, command, flags, stream)
 	require.NoError(t, output.Close(), "Close must not error")
 	printed, err := os.ReadFile(output.Name())
 	require.NoError(t, err, "ReadFile must not error")
 	return string(printed), runErr
 }
 
-func runCommandTo(t *testing.T, output *os.File, address, certFile, command string, flags []string) error {
+func runCommandTo(t *testing.T, output *os.File, address, certFile, command string, flags []string, stream bool) error {
 	t.Helper()
-	// A stream command which ignores its stream's end never returns
-	testutils.EndWithin(t, time.Minute)
 	stdout := os.Stdout
 	os.Stdout = output
 	defer func() { os.Stdout = stdout }()
-	return testApp().RunContext(t.Context(), slices.Concat([]string{"gctcli", "--rpchost", address, "--cert", certFile, "--timeout", "10s"}, strings.Fields(command), flags))
+	args := slices.Concat([]string{"gctcli", "--rpchost", address, "--cert", certFile, "--timeout", "10s"}, strings.Fields(command), flags)
+	if !stream {
+		return testApp().RunContext(t.Context(), args)
+	}
+	// A command which ignores its stream's end never returns
+	returned := make(chan error, 1)
+	go func() { returned <- testApp().RunContext(t.Context(), args) }()
+	select {
+	case err := <-returned:
+		return err
+	case <-time.After(20 * time.Second): // Twice the RPC's timeout
+		return errors.New("command did not return when its stream ended")
+	}
 }
 
 type recordedRequest struct {
