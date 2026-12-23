@@ -937,7 +937,7 @@ func TestRetryBookSubscription(t *testing.T) {
 		// A resubscription refused once its unsubscription is answered leaves the channel so: unsubscribed, and off its
 		// connection
 		require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "UnsubscribeChannels must not error")
-		require.NoError(t, conn.Subscriptions().Remove(s), "Remove must not error")
+		require.Nil(t, conn.Subscriptions().Get(key), "UnsubscribeChannels must remove the book channel from its connection")
 
 		ex.retryBookSubscription(t.Context(), conn, s)
 		assert.Same(t, s, ex.Websocket.GetSubscription(key), "retryBookSubscription should subscribe the book channel again")

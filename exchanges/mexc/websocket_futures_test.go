@@ -28,7 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/config"
-	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v25"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -2826,7 +2826,7 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) { //nolint:tparallel 
 		// want holds the subscriptions expected as configured rows, expanded as the generator expands them
 		want subscription.List
 	}{
-		{name: "the defaults, which the v24 migration adds, as configured", subs: privateDefaults, want: privateDefaults},
+		{name: "the defaults, which the migration adds, as configured", subs: privateDefaults, want: privateDefaults},
 		{
 			name: "31 rows once per channel, as first configured",
 			subs: append(futuresAccountRows(30), orders),
